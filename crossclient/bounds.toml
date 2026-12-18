@@ -396,12 +396,12 @@ name = "DECLARED_ERROR_CODE_LENGTH_MAXIMUM"
 value = 64
 unit = "bytes"
 kind = "STORAGE"
-status = "open"
-question = "The longest declared error code: 64 bytes in the SQL regex and in core defaults. The terminalization write accepts 255. Decide the one value; the column holds 255 (bounds-classification.md D3 lists 64 as `the column holds 255`)."
-conflict = "core/src/core/defaults.rs:71 is 64 bytes; core/src/broker/terminalization.rs:904 accepts up to 255."
+status = "reasoned"
+reason = "The longest declared error code: the SQL check of the stored code and the terminalization write accept 64 bytes, one constant of the core."
+reason_source = "core/src/core/defaults.rs `DECLARED_ERROR_CODE_MAX_BYTES` (the terminalization write reads it: core/src/broker/terminalization.rs)"
 uses = [
   { language = "core", file = "core/src/core/defaults.rs", name = "DECLARED_ERROR_CODE_MAX_BYTES", expr = "64" },
-  { language = "core", file = "core/src/broker/terminalization.rs", name = "code", expr = "code.len() > 255" },
+  { language = "core", file = "core/src/broker/terminalization.rs", name = "DECLARED_ERROR_CODE_MAX_BYTES", expr = "code.len() > DECLARED_ERROR_CODE_MAX_BYTES" },
 ]
 
 [[bound]]
@@ -412,10 +412,9 @@ kind = "PROTOCOL"
 status = "reasoned"
 reason = "The size of the trace-context header that a stored carrier holds."
 reason_source = "roadmap bounds-classification.md section C (`TRACE_CARRIER_MAXIMUM`: the trace-context header size)"
-conflict = "core/src/telemetry/trace_carrier.rs:28 `MAX_TRACE_CARRIER_BYTES` is 2,048; core/src/events/values.rs:28 says every stored carrier fits in an event."
 uses = [
   { language = "core", file = "core/src/core/defaults.rs", name = "TRACE_CARRIER_MAXIMUM", expr = "4_096" },
-  { language = "core", file = "core/src/telemetry/trace_carrier.rs", name = "MAX_TRACE_CARRIER_BYTES", expr = "2_048" },
+  { language = "core", file = "core/src/telemetry/trace_carrier.rs", name = "MAX_TRACE_CARRIER_BYTES", expr = "TRACE_CARRIER_MAXIMUM" },
 ]
 
 [[bound]]
@@ -424,11 +423,10 @@ value = 5
 unit = "seconds"
 kind = "TIMING"
 status = "open"
-question = "How long the worker waits for a killed child to be gone. 5 s in core defaults and in the liveness check; 30 s in the executor supervisor channel. Decide the one value and its reason."
-conflict = "core/src/worker/executor/supervisor/channel.rs:52 is 30 s; core/src/core/defaults.rs:342 and core/src/worker/liveness.rs:69 are 5 s."
+question = "How long the worker waits for a killed child to be gone: 5 s, one constant of the core that the liveness check and the executor supervisor channel read. Give the reason for 5 s."
 uses = [
   { language = "core", file = "core/src/core/defaults.rs", name = "CHILD_KILL_WAIT_MICROS", expr = "5_000_000", unit = "microseconds" },
-  { language = "core", file = "core/src/worker/executor/supervisor/channel.rs", name = "CHILD_KILL_WAIT", expr = "Duration::from_secs(30)" },
+  { language = "core", file = "core/src/worker/executor/supervisor/channel.rs", name = "CHILD_KILL_WAIT", expr = "crate::worker::liveness::CHILD_KILL_WAIT" },
 ]
 
 [[bound]]
@@ -606,6 +604,134 @@ uses = [
 ]
 
 # ---------------------------------------------------------------------------------------------------------------------
+# Bounds that the Python client checks before the core is asked (clients/python/horsies/core/client_checks/bounds.py)
+# ---------------------------------------------------------------------------------------------------------------------
+
+[[bound]]
+name = "TASK_TIMEOUT_MAXIMUM_MILLISECONDS"
+value = 4294967295
+unit = "milliseconds"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The longest task timeout: the core stores it as an unsigned 32-bit count of milliseconds (about 49.7 days)."
+reason_source = "roadmap api/v10 model (task timeout `1 s..49.7 days`); the docstring of `TIMEOUT_MAXIMUM`"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "TIMEOUT_MAXIMUM", expr = "timedelta(milliseconds=4_294_967_295)" },
+]
+
+[[bound]]
+name = "RETRY_ATTEMPTS_MINIMUM"
+value = 2
+unit = "count"
+kind = "CALLER_CAP"
+status = "reasoned"
+reason = "The fewest attempts of a retry policy: the first attempt and one more; `Retry.none()` is no policy."
+no_limit = "none: a policy of one attempt is `Retry.none()`, so a smaller count is refused as `VALUE_OUT_OF_BOUND`."
+reason_source = "the docstring of `RETRY_ATTEMPTS_MINIMUM` (`Retry.none()` is the policy of one attempt)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "RETRY_ATTEMPTS_MINIMUM", expr = "2" },
+]
+
+[[bound]]
+name = "RETRY_ATTEMPTS_MAXIMUM"
+value = 32767
+unit = "count"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The most attempts of a retry policy: the core stores the attempt count as a signed 16-bit integer."
+reason_source = "core/src/core/defaults.rs `MAX_ATTEMPTS_MAX`; the `max_attempts: i16` columns of the broker"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "RETRY_ATTEMPTS_MAXIMUM", expr = "32_767" },
+  { language = "core", file = "core/src/core/defaults.rs", name = "MAX_ATTEMPTS_MAX", expr = "32_767" },
+]
+
+[[bound]]
+name = "QUEUE_PRIORITY_MAXIMUM"
+value = 100
+unit = "priority"
+kind = "CALLER_CAP"
+status = "reasoned"
+reason = "The last queue priority: priorities are 1 (first) to 100 (last)."
+no_limit = "none: the priority is a position in the closed range 1 to 100; a value outside it is refused as `VALUE_OUT_OF_BOUND`."
+reason_source = "roadmap api/v10 model (`Queue.priority` 1 to 100); core/src/broker/registries.rs `MAX_PRIORITY`"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "QUEUE_PRIORITY_MAXIMUM", expr = "100" },
+]
+
+[[bound]]
+name = "QUEUE_CAP_MAXIMUM"
+value = 2147483647
+unit = "count"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The largest queue cap: the core stores it as a signed 32-bit count."
+reason_source = "core/src/broker/registries.rs `QueueDeclaration.permit_limit: Option<i32>`"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "QUEUE_CAP_MAXIMUM", expr = "2_147_483_647" },
+]
+
+[[bound]]
+name = "METRICS_PORT_MAXIMUM"
+value = 65535
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The largest TCP port number."
+reason_source = "RFC 793 (a TCP port is a 16-bit number)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "METRICS_PORT_MAXIMUM", expr = "65_535" },
+]
+
+[[bound]]
+name = "SCHEDULER_CHECK_INTERVAL_MAXIMUM_SECONDS"
+value = 60
+unit = "seconds"
+kind = "CALLER_CAP"
+status = "reasoned"
+reason = "The longest check interval of the scheduler: whole seconds from 1 to 60."
+no_limit = "none: a longer interval is refused as `VALUE_OUT_OF_BOUND`."
+reason_source = "core/src/scheduler_manifest.rs (`check_interval_seconds`, `ge=1, le=60`)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "SCHEDULER_INTERVAL_MAXIMUM", expr = "timedelta(seconds=60)" },
+]
+
+[[bound]]
+name = "WIRE_UNSIGNED_INTEGER_MAXIMUM"
+value = "18446744073709551615"
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The widest unsigned field of the core (64 bits): no setting is above it."
+reason_source = "the docstring of `WIRE_INTEGER_MAXIMUM`; the `u64` fields of the core settings"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "WIRE_INTEGER_MAXIMUM", expr = "18_446_744_073_709_551_615" },
+]
+
+[[bound]]
+name = "WIRE_DURATION_MICROSECONDS_MINIMUM"
+value = "-9223372036854775808"
+unit = "microseconds"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The shortest duration on the wire: a duration is a signed 64-bit count of microseconds."
+reason_source = "the docstring of `_WIRE_MICROSECONDS_MAXIMUM` in clients/python/horsies/core/wire_sends.py"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/wire_sends.py", name = "_WIRE_MICROSECONDS_MINIMUM", expr = "-2 ** 63" },
+]
+
+[[bound]]
+name = "WIRE_DURATION_MICROSECONDS_MAXIMUM"
+value = "9223372036854775807"
+unit = "microseconds"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The longest duration on the wire: a duration is a signed 64-bit count of microseconds."
+reason_source = "the docstring of `_WIRE_MICROSECONDS_MAXIMUM` in clients/python/horsies/core/wire_sends.py"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/wire_sends.py", name = "_WIRE_MICROSECONDS_MAXIMUM", expr = "2**63 - 1" },
+]
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Structural numbers of the Python library code (not bounds)
 # ---------------------------------------------------------------------------------------------------------------------
 
@@ -648,14 +774,14 @@ reason = "The position of each weekday of a closed enum, Monday 0 to Sunday 6 (`
 language = "python"
 file = "clients/python/horsies/_runs.py"
 scopes = ["WORKER_EXIT_CODE_NUMBERS"]
-values = [2, 3, 4, 5]
-reason = "The process exit codes of the worker, one number per code of the closed set `WorkerExitCode` (0 to 5)."
+values = [2, 3, 4, 5, 6, 7, 64]
+reason = "The process exit codes of the worker, one number per code of the closed set `WorkerExitCode` (0 to 7, and 64 for a usage error, `EX_USAGE` of sysexits.h)."
 
 [[structural]]
 language = "python"
 file = "clients/python/horsies/core/cli.py"
-scopes = ["EXIT_REFUSED", "EXIT_TRANSIENT", "EXIT_BAD_ARGS", "EXIT_IMPORT_ERROR"]
-values = [2, 3, 4, 5]
+scopes = ["EXIT_REFUSED", "EXIT_TRANSIENT", "EXIT_IMPORT_ERROR"]
+values = [2, 3, 5]
 reason = "The exit codes of the command line, one number per outcome of a closed set."
 
 [[structural]]
@@ -710,9 +836,58 @@ reason = "The length of the prefix `sc_` or `hc_` of a codec root."
 [[structural]]
 language = "python"
 file = "clients/python/horsies/core/compile.py"
-scopes = ["_td_days", "_td_us"]
+scopes = ["_td_days"]
+values = [86400]
+reason = "Unit factor: seconds per day."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/retry_wire.py"
+scopes = ["td_us"]
 values = [86400, 1000000]
 reason = "Unit factors: seconds per day, microseconds per second."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/wire_sends.py"
+scopes = ["_duration_out_of_range"]
+values = [86400, 1000000]
+reason = "Unit factors: seconds per day, microseconds per second."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/client_checks/bounds.py"
+scopes = ["_MICROSECONDS_PER_SECOND"]
+values = [1000000]
+reason = "Unit factor: microseconds per second."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/client_checks/bounds.py"
+scopes = ["_PATTERN_PROBE_START", "_PATTERN_PROBE_END"]
+values = [2, 2000]
+reason = "A fixed day (2000-01-01 to 2000-01-02) on which the fire times of a schedule pattern are asked, so that a pattern that cannot be read is refused; any day reads a pattern the same way."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/declared_members.py"
+scopes = ["_walk", "_walk_tuple"]
+values = [2]
+reason = "The arity of a generic with two type arguments (`dict[K, V]`, `tuple[T, ...]`)."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/worker/child_launch.py"
+scopes = ["_read_child_words"]
+values = [2, 4]
+reason = "The words of a child command end with the socket fd and the worker pid (the last two words); the shortest command is the kind, the target and those two words (four words)."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/worker/rerun_entry.py"
+scopes = ["_split_options"]
+values = [2]
+reason = "An option that takes a value takes two words: the option and its value."
 
 [[structural]]
 language = "python"
@@ -772,17 +947,11 @@ reason = "The HTTP status `413 Content Too Large`."
 
 [[structural]]
 language = "python"
-file = "clients/python/horsies/core/worker/child_main.py"
-scopes = ["_parse_cli_args"]
+file = "clients/python/horsies/core/worker/arguments.py"
+scopes = ["parse_process_arguments"]
 values = [2]
 reason = "The child takes two positional arguments (socket fd and worker pid); `--app` takes one value, so the cursor moves by 2."
 
-[[structural]]
-language = "python"
-file = "clients/python/horsies/core/worker/preload_main.py"
-scopes = ["_parse_args"]
-values = [2]
-reason = "The child takes two positional arguments (socket fd and worker pid); `--app` takes one value, so the cursor moves by 2."
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Structural numbers of the TypeScript library code (not bounds)
