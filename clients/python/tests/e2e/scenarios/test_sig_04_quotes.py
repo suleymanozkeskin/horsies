@@ -171,14 +171,6 @@ async def test_sig_04_bug_a_buyer_signals_its_seller_and_waits_for_the_reply_thr
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        'The history of a durable run that ended with a buffered signal that has a reply type and was never taken '
-        'cannot be read: app.history raises HorsiesDefect (conversion: HistoryReadContract). A signal with no reply type '
-        'reads fine. Suspected: the decode of SignalNotConsumedAtEnd in core/src/feed/decode.rs'
-    ),
-)
 async def test_sig_04_bug_the_history_of_a_run_that_ends_with_an_untaken_reply_signal_is_readable(
     scenario: Scenario,
 ) -> None:

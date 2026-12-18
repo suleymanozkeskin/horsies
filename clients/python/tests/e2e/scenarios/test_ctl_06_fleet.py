@@ -219,14 +219,6 @@ async def wait_for_starts(app: horsies.AsyncHorsies, root: Any, url: str, body: 
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        'The history of a durable run that another run cancelled (ctx.cancel) or asked to end (ctx.request_end) cannot be read: '
-        'app.history raises HorsiesDefect (conversion: HistoryReadContract); a run that an operator cancelled reads '
-        'fine. Suspected: the decode of the events that name an issuing run in core/src/feed/decode.rs'
-    ),
-)
 async def test_ctl_06_bug_the_history_of_a_run_that_another_run_commanded_is_readable(scenario: Scenario) -> None:
     mode = Mode.SHARED_ASYNC
     prog = program(mode, supervisor_signals=False, inline_checkpoint=False)
@@ -237,12 +229,14 @@ async def test_ctl_06_bug_the_history_of_a_run_that_another_run_commanded_is_rea
         url = scenario.url
         root = await start_workflow(app, prog.supervisor, Label(label=LABEL))
         listener = await child_ref(app, root, MEMBER_STEP_NUMBERS['listener'], prog.listener)
+        idler = await child_ref(app, root, MEMBER_STEP_NUMBERS['idler'], prog.idler)
         sent = await app.signal(listener, Wake(note='caller'))
         assert isinstance(sent, horsies.Signaled), sent
         await wait_for_checkpoint(app, url, root)
         ledger.open_gate(url, f'checkpoint:{LABEL}')
         await wait_for_end(app, root, bound=RECOVERY_BOUND)
         await wait_for_end(app, listener, bound=RECOVERY_BOUND)
+        await wait_for_end(app, idler, bound=RECOVERY_BOUND)
         ledger.open_gate(url, f'hold:{LISTENER}')
         causes = await inv.state_causes(app, listener)
         assert causes.count(horsies.StateChangeCause.ENDING_BY_RUN_CANCEL) == 1, f'listener: {causes}'

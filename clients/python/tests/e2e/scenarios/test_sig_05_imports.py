@@ -119,15 +119,6 @@ async def test_sig_05_end_requests_reach_durable_parents_with_every_kind_of_open
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        'The history of a durable run that received an end request cannot be read: app.history raises HorsiesDefect '
-        '(conversion: HistoryReadContract) when the end window passed (ENDING_BY_END_WINDOW); the history of a run whose code '
-        'accepted the request reads fine. Suspected: the decode of the state change cause ENDING_BY_END_WINDOW in '
-        'core/src/feed/decode.rs'
-    ),
-)
 async def test_sig_05_bug_the_history_of_a_run_that_received_an_end_request_is_readable(scenario: Scenario) -> None:
     mode = Mode.SHARED_ASYNC
     prog = program(mode)
