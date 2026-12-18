@@ -372,6 +372,9 @@ export default defineConfig({
 							items: [
 								{ label: 'Installation', slug: 'typescript/installation' },
 								{ label: 'Getting Started', slug: 'typescript/quick-start/getting-started' },
+								{ label: 'First Graph', slug: 'typescript/quick-start/first-graph' },
+								{ label: 'First Durable Function', slug: 'typescript/quick-start/first-durable-function' },
+								{ label: 'Running a Worker', slug: 'typescript/quick-start/running-a-worker' },
 							],
 						},
 						{
@@ -382,6 +385,7 @@ export default defineConfig({
 								{ label: 'Task Errors', slug: 'typescript/tasks/errors' },
 								{ label: 'Sending Tasks', slug: 'typescript/tasks/sending-tasks' },
 								{ label: 'Retrieving Results', slug: 'typescript/tasks/retrieving-results' },
+								{ label: 'Retry Policy', slug: 'typescript/tasks/retry-policy' },
 								{ label: 'Cancellation', slug: 'typescript/tasks/cancellation' },
 							],
 						},
@@ -390,6 +394,8 @@ export default defineConfig({
 							items: [
 								{ label: 'Workflow API', slug: 'typescript/concepts/workflows/workflow-api' },
 								{ label: 'Subworkflows', slug: 'typescript/concepts/workflows/subworkflows' },
+								{ label: 'Durable Functions', slug: 'typescript/concepts/workflows/durable-functions' },
+								{ label: 'Signals', slug: 'typescript/concepts/workflows/signals' },
 							],
 						},
 						{
@@ -402,7 +408,7 @@ export default defineConfig({
 							label: 'Workers',
 							items: [
 								{ label: 'Worker Setup', slug: 'typescript/workers/worker-setup' },
-								{ label: 'Thread Seats', slug: 'typescript/workers/thread-seats' },
+								{ label: 'Execution Modes', slug: 'typescript/workers/thread-seats' },
 							],
 						},
 						{
