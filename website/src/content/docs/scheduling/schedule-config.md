@@ -154,7 +154,7 @@ Schedule(name, target, input, *, pattern, timezone, catch_up, retention=None, pr
 | Parameter | Meaning |
 |-----------|---------|
 | `name` | The name of the schedule. It is unique across code and data schedules. 1 to 255 bytes. |
-| `target` | A task, a durable function or a graph of the same `Definitions`. A target that no definition registers gives `SCHEDULE_TARGET_NOT_REGISTERED`. |
+| `target` | A task, a durable function or a graph of the same `Definitions`. A target that `Definitions` does not list gives the check problem `DEFINITION_REFERENCED_NOT_LISTED`. |
 | `input` | The one input value of every run. The type checker holds it to the input type of the target. It is stored once, with the schedule. |
 | `pattern` | A [`SchedulePattern`](/horsies/scheduling/schedule-patterns/). |
 | `timezone` | A `ZoneInfo`. The pattern is read in this zone. |
@@ -357,14 +357,16 @@ Each call takes a `reason` of up to 1,024 bytes. The name of the schedule is the
 
 - `fire_time` must be a fire time of the pattern in the time zone of the schedule, with a time zone of its own. Any other time gives `NOT_A_FIRE_TIME_OF_PATTERN`.
 - `fire` for a fire time that the scheduler fired already gives `AlreadyFired` with the same run.
-- The target of a data schedule must be a definition of the app that makes the call. A target that the workers do not register gives `SCHEDULE_TARGET_NOT_REGISTERED`.
+- The target of a data schedule must be registered in the database by a worker that has started. A target that no worker registered gives `SCHEDULE_TARGET_NOT_REGISTERED`.
 - A refused fire by hand gives `NotFired` with `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `RUN_LIMIT_FULL` or `ID_RANGE_CLOSED`. The refusal writes no fire record, so the scheduler can still fire that fire time.
 
 ## Closed Codes
 
 | Where | Code | Cause |
 |-------|------|-------|
-| `horsies check`, `app.serve()` | `SCHEDULE_TARGET_NOT_REGISTERED` | The target is not in `Definitions`. |
+| `horsies check`, `AsyncHorsies.create` | `DEFINITION_REFERENCED_NOT_LISTED` | The target is not in `Definitions`. |
+| `horsies check`, `AsyncHorsies.create` | `SCHEDULE_NAME_REPEATED` | Two code schedules have one name. |
+| `horsies check`, `AsyncHorsies.create` | `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_INPUT_TOO_LARGE` | The input does not fit the input type of the target, or it is larger than the stored value limit. |
 | `app.serve()` | `SCHEDULE_NAME_OWNED_BY_DATA` | A data schedule has the name of a code schedule. Remove the data schedule or rename the code schedule. |
 | `schedules.change`, `schedules.remove` | `SCHEDULE_OWNED_BY_CODE` | The schedule is a code schedule. Change the definition and deploy. |
 | `schedules.*` | `SCHEDULE_WAS_REMOVED` | The schedule existed and is removed. |

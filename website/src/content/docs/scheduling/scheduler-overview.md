@@ -104,7 +104,7 @@ A refused fire time is not fired again later. The schedule moves to its next fir
 
 ## Start-up Checks
 
-`horsies check` validates the schedules without a database: the target is registered, the time zone is an IANA name, the pattern parses, the input has the type of the target, and `catch_up` is in range. A schedule that fails gives a problem, and the worker does not start. See [CLI Reference](/horsies/cli/).
+`horsies check` validates the schedules without a database: the target is listed in `Definitions`, the name is not repeated, the input has the type of the target and fits the stored value limit, and `catch_up` is in range. A schedule that fails gives a problem, and `AsyncHorsies.create` refuses the definitions. See [CLI Reference](/horsies/cli/).
 
 ## Stop
 
