@@ -613,6 +613,7 @@ pub async fn waits_and_reads(
                         exit_kind,
                         exit_value,
                     }) => {}
+                    Some(horsies::AttemptEnd::ReleasedAtDrain { released_at }) => {}
                     None => {}
                 }
             }

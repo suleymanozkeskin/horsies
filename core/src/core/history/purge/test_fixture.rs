@@ -363,7 +363,7 @@ pub(crate) async fn members_of(client: &Client, root: Uuid) -> Members {
     }
 }
 
-/// The rows of `members` over the 13 fact tables.
+/// The rows of `members` over the 14 fact tables.
 pub(crate) async fn rows_of(client: &Client, members: &Members) -> i64 {
     let mut total = 0_i64;
     for spec in ALL_FACT_TABLES {

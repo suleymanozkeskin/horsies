@@ -117,7 +117,7 @@ pub(crate) use held_signal_calls::{
     HeldSignalKind, HeldSignalValues,
 };
 pub(crate) use held_workflow_calls::{
-    decode_held_workflow_payload, encode_start_batch_payload, encode_start_payload,
+    batch_keying, decode_held_workflow_payload, encode_start_batch_payload, encode_start_payload,
     encode_workflow_applied_answer, hold_starts_in_caller, run_entries_of,
     write_outbox_row_in_caller, HeldWorkflowCall, HeldWorkflowCommand, HeldWorkflowKind, HeldWrite,
     HeldWriteError,
@@ -149,7 +149,7 @@ pub const SWEEP_MARK_CALLER_COMMANDS: i16 = 1;
 
 const COMMAND_PAYLOAD_VERSION: u8 = 1;
 const ANSWER_DETAIL_VERSION: u8 = 1;
-const DEFERRED_CALL_VERSION: u8 = 2;
+const DEFERRED_CALL_VERSION: u8 = 3;
 
 /// The tag of a [`DeferredRunEntry::InClass`] in the text form.
 const RUN_ENTRY_TAG_IN_CLASS: u8 = 1;
@@ -438,6 +438,177 @@ impl CallerCommandKind {
             6 => Some(Self::WorkflowStartBatch),
             7 => Some(Self::TaskSendBatch),
             8 => Some(Self::WorkflowRerun),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a deferred call carries an idempotency key. Not a part of the
+/// stored command kind: the key travels in the payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Keying {
+    Unkeyed,
+    Keyed,
+}
+
+impl Keying {
+    /// `Keyed` when `once` holds a key. Pure.
+    pub const fn of_once<T>(once: &Option<T>) -> Self {
+        match once {
+            Some(_) => Self::Keyed,
+            None => Self::Unkeyed,
+        }
+    }
+
+    /// `Keyed` when any of `keyed_items` is keyed (a batch is keyed when any
+    /// item is). Pure.
+    pub fn of_any(mut keyed_items: impl Iterator<Item = Self>) -> Self {
+        match keyed_items.any(|keying| keying == Self::Keyed) {
+            true => Self::Keyed,
+            false => Self::Unkeyed,
+        }
+    }
+}
+
+/// The verb of a deferred call: its caller command kind and, for the verbs
+/// that have both forms, whether it is keyed. A call that is answered through
+/// `call_answer` gives the outcomes of its own verb only. Closed: a new verb
+/// is a new variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeferredVerb {
+    TaskSend,
+    TaskSendKeyed,
+    TaskSendBatch,
+    TaskSendBatchKeyed,
+    TaskRerun,
+    TaskRerunKeyed,
+    WorkflowStart,
+    WorkflowStartKeyed,
+    WorkflowStartBatch,
+    WorkflowStartBatchKeyed,
+    WorkflowRerun,
+    WorkflowRerunKeyed,
+    Signal,
+    SignalOrStart,
+}
+
+impl DeferredVerb {
+    /// Every verb, in the order of its byte.
+    pub const ALL: [Self; 14] = [
+        Self::TaskSend,
+        Self::TaskSendKeyed,
+        Self::TaskSendBatch,
+        Self::TaskSendBatchKeyed,
+        Self::TaskRerun,
+        Self::TaskRerunKeyed,
+        Self::WorkflowStart,
+        Self::WorkflowStartKeyed,
+        Self::WorkflowStartBatch,
+        Self::WorkflowStartBatchKeyed,
+        Self::WorkflowRerun,
+        Self::WorkflowRerunKeyed,
+        Self::Signal,
+        Self::SignalOrStart,
+    ];
+
+    /// The verb of a call of `kind` with `keying`. A signal and a signal or
+    /// start have one verb each: their `keying` is not part of it. Pure.
+    pub const fn of(kind: CallerCommandKind, keying: Keying) -> Self {
+        match (kind, keying) {
+            (CallerCommandKind::TaskSend, Keying::Unkeyed) => Self::TaskSend,
+            (CallerCommandKind::TaskSend, Keying::Keyed) => Self::TaskSendKeyed,
+            (CallerCommandKind::TaskSendBatch, Keying::Unkeyed) => Self::TaskSendBatch,
+            (CallerCommandKind::TaskSendBatch, Keying::Keyed) => Self::TaskSendBatchKeyed,
+            (CallerCommandKind::TaskRerun, Keying::Unkeyed) => Self::TaskRerun,
+            (CallerCommandKind::TaskRerun, Keying::Keyed) => Self::TaskRerunKeyed,
+            (CallerCommandKind::WorkflowStart, Keying::Unkeyed) => Self::WorkflowStart,
+            (CallerCommandKind::WorkflowStart, Keying::Keyed) => Self::WorkflowStartKeyed,
+            (CallerCommandKind::WorkflowStartBatch, Keying::Unkeyed) => Self::WorkflowStartBatch,
+            (CallerCommandKind::WorkflowStartBatch, Keying::Keyed) => Self::WorkflowStartBatchKeyed,
+            (CallerCommandKind::WorkflowRerun, Keying::Unkeyed) => Self::WorkflowRerun,
+            (CallerCommandKind::WorkflowRerun, Keying::Keyed) => Self::WorkflowRerunKeyed,
+            (CallerCommandKind::Signal, Keying::Unkeyed | Keying::Keyed) => Self::Signal,
+            (CallerCommandKind::SignalOrStart, Keying::Unkeyed | Keying::Keyed) => {
+                Self::SignalOrStart
+            }
+        }
+    }
+
+    /// The caller command kind that the verb is stored under. Pure.
+    pub const fn kind(self) -> CallerCommandKind {
+        match self {
+            Self::TaskSend | Self::TaskSendKeyed => CallerCommandKind::TaskSend,
+            Self::TaskSendBatch | Self::TaskSendBatchKeyed => CallerCommandKind::TaskSendBatch,
+            Self::TaskRerun | Self::TaskRerunKeyed => CallerCommandKind::TaskRerun,
+            Self::WorkflowStart | Self::WorkflowStartKeyed => CallerCommandKind::WorkflowStart,
+            Self::WorkflowStartBatch | Self::WorkflowStartBatchKeyed => {
+                CallerCommandKind::WorkflowStartBatch
+            }
+            Self::WorkflowRerun | Self::WorkflowRerunKeyed => CallerCommandKind::WorkflowRerun,
+            Self::Signal => CallerCommandKind::Signal,
+            Self::SignalOrStart => CallerCommandKind::SignalOrStart,
+        }
+    }
+
+    /// Whether the verb carries an idempotency key: the keyed verbs, and the
+    /// signal or start (it starts a run under a key). A plain signal does
+    /// not. Pure.
+    pub const fn keying(self) -> Keying {
+        match self {
+            Self::TaskSendKeyed
+            | Self::TaskSendBatchKeyed
+            | Self::TaskRerunKeyed
+            | Self::WorkflowStartKeyed
+            | Self::WorkflowStartBatchKeyed
+            | Self::WorkflowRerunKeyed
+            | Self::SignalOrStart => Keying::Keyed,
+            Self::TaskSend
+            | Self::TaskSendBatch
+            | Self::TaskRerun
+            | Self::WorkflowStart
+            | Self::WorkflowStartBatch
+            | Self::WorkflowRerun
+            | Self::Signal => Keying::Unkeyed,
+        }
+    }
+
+    /// The byte of the verb in the text form of a deferred call.
+    const fn to_byte(self) -> u8 {
+        match self {
+            Self::TaskSend => 1,
+            Self::TaskSendKeyed => 2,
+            Self::TaskSendBatch => 3,
+            Self::TaskSendBatchKeyed => 4,
+            Self::TaskRerun => 5,
+            Self::TaskRerunKeyed => 6,
+            Self::WorkflowStart => 7,
+            Self::WorkflowStartKeyed => 8,
+            Self::WorkflowStartBatch => 9,
+            Self::WorkflowStartBatchKeyed => 10,
+            Self::WorkflowRerun => 11,
+            Self::WorkflowRerunKeyed => 12,
+            Self::Signal => 13,
+            Self::SignalOrStart => 14,
+        }
+    }
+
+    /// The verb of `byte`, or `None` for a byte that no verb has.
+    const fn from_byte(byte: u8) -> Option<Self> {
+        match byte {
+            1 => Some(Self::TaskSend),
+            2 => Some(Self::TaskSendKeyed),
+            3 => Some(Self::TaskSendBatch),
+            4 => Some(Self::TaskSendBatchKeyed),
+            5 => Some(Self::TaskRerun),
+            6 => Some(Self::TaskRerunKeyed),
+            7 => Some(Self::WorkflowStart),
+            8 => Some(Self::WorkflowStartKeyed),
+            9 => Some(Self::WorkflowStartBatch),
+            10 => Some(Self::WorkflowStartBatchKeyed),
+            11 => Some(Self::WorkflowRerun),
+            12 => Some(Self::WorkflowRerunKeyed),
+            13 => Some(Self::Signal),
+            14 => Some(Self::SignalOrStart),
             _ => None,
         }
     }
@@ -747,8 +918,8 @@ impl DeferredRunEntry {
 /// Portable, payload-free reference to one caller-transaction call, encoded in
 /// the `dc_...` [`DeferredCallText`] opaque text form (`<= 32 KiB`).
 ///
-/// Text form, version 2, after the `dc_` frame: one version byte (`2`), one
-/// storage byte, the command kind (`i16`, big endian), the app database name
+/// Text form, version 3, after the `dc_` frame: one version byte (`3`), one
+/// storage byte, the verb (one byte, [`DeferredVerb`]), the app database name
 /// (`u32` length and bytes), the command id (16 bytes), the entry count
 /// (`u16`, `1..=1,000`), then each entry as a tag byte and its members: tag
 /// `1` (in a class) holds the run id (16 bytes) and the retention class
@@ -757,7 +928,7 @@ impl DeferredRunEntry {
 pub struct DeferredCallRecord {
     pub app_database: AppDatabaseName,
     pub storage: DeferredCallStorage,
-    pub kind: CallerCommandKind,
+    pub verb: DeferredVerb,
     pub command_id: Uuid,
     /// The runs that the call names (`1..=1,000`).
     pub run_entries: Vec<DeferredRunEntry>,
@@ -778,7 +949,7 @@ impl DeferredCallRecord {
         );
         buf.push(DEFERRED_CALL_VERSION);
         buf.push(self.storage.to_byte());
-        buf.extend_from_slice(&self.kind.to_db_code().to_be_bytes());
+        buf.push(self.verb.to_byte());
         write_len_prefixed(&mut buf, self.app_database.as_str().as_bytes())?;
         buf.extend_from_slice(self.command_id.as_bytes());
         let count =
@@ -835,10 +1006,10 @@ impl DeferredCallRecord {
                 expected: TextFormKind::DeferredCall,
                 reason: "unknown deferred call storage tag",
             })?;
-        let kind_code = reader.read_i16()?;
-        let kind = CallerCommandKind::from_db_code(kind_code).ok_or(TextFormError::Malformed {
+        let verb_byte = reader.read_u8()?;
+        let verb = DeferredVerb::from_byte(verb_byte).ok_or(TextFormError::Malformed {
             expected: TextFormKind::DeferredCall,
-            reason: "unknown caller command kind",
+            reason: "unknown deferred call verb",
         })?;
         let db_name_raw = reader.read_string()?;
         let app_database =
@@ -882,7 +1053,7 @@ impl DeferredCallRecord {
         Ok(Self {
             app_database,
             storage,
-            kind,
+            verb,
             command_id,
             run_entries,
         })
@@ -2127,7 +2298,7 @@ pub(crate) async fn call_answer_horsies(
         });
     }
 
-    match (call.storage, call.kind) {
+    match (call.storage, call.verb.kind()) {
         (DeferredCallStorage::SameDbInline, CallerCommandKind::WorkflowRerun) => {
             held_workflow_reruns::call_answer_inline_workflow_rerun(horsies_pool, log, call).await
         }
@@ -2194,7 +2365,7 @@ async fn call_answer_horsies_inline(
         column(first_row, &PROBE_HORSIES_INLINE_CALL, "found").map_err(BrokerError::from)?;
     if found {
         wait_for_replication_on(&mut conn, log, deadline).await?;
-        let outcome = match call.kind {
+        let outcome = match call.verb.kind() {
             CallerCommandKind::TaskSend => AppliedCommandOutcome::TaskSent {
                 task_run_id: first_run_id,
             },
@@ -2308,11 +2479,11 @@ async fn call_answer_horsies_held(
             .ok_or_else(|| OutboxError::CorruptCommandRecord {
                 reason: format!("unknown stored command kind {cmd_kind_raw:?}"),
             })?;
-        if stored_kind != call.kind {
+        if stored_kind != call.verb.kind() {
             return Err(OutboxError::CorruptCommandRecord {
                 reason: format!(
                     "stored command kind {stored_kind:?} disagrees with call kind {:?}",
-                    call.kind
+                    call.verb.kind()
                 ),
             });
         }
@@ -2565,11 +2736,11 @@ pub(crate) async fn call_answer_outbox(
             .ok_or_else(|| OutboxError::CorruptCommandRecord {
                 reason: format!("unknown stored command kind {cmd_kind_raw:?}"),
             })?;
-        if stored_kind != call.kind {
+        if stored_kind != call.verb.kind() {
             return Err(OutboxError::CorruptCommandRecord {
                 reason: format!(
                     "stored command kind {stored_kind:?} disagrees with call kind {:?}",
-                    call.kind
+                    call.verb.kind()
                 ),
             });
         }
@@ -2755,7 +2926,7 @@ mod tests {
         let record = DeferredCallRecord {
             app_database: db.clone(),
             storage: DeferredCallStorage::SeparateAppOutbox,
-            kind: CallerCommandKind::TaskSendBatch,
+            verb: DeferredVerb::of(CallerCommandKind::TaskSendBatch, Keying::Unkeyed),
             command_id: cmd_id,
             run_entries: entries,
         };
@@ -2785,10 +2956,81 @@ mod tests {
         DeferredCallRecord {
             app_database: AppDatabaseName::parse("billing").expect("valid db name"),
             storage: DeferredCallStorage::SeparateAppOutbox,
-            kind: CallerCommandKind::Signal,
+            verb: DeferredVerb::of(CallerCommandKind::Signal, Keying::Unkeyed),
             command_id: Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001),
             run_entries: entries,
         }
+    }
+
+    #[test]
+    fn each_verb_reads_back_from_its_byte_and_keeps_its_command_kind() {
+        let mut bytes: Vec<u8> = DeferredVerb::ALL
+            .iter()
+            .map(|verb| verb.to_byte())
+            .collect();
+        for verb in DeferredVerb::ALL {
+            assert_eq!(DeferredVerb::from_byte(verb.to_byte()), Some(verb));
+        }
+        bytes.sort_unstable();
+        bytes.dedup();
+        assert_eq!(bytes.len(), DeferredVerb::ALL.len());
+        assert_eq!(DeferredVerb::from_byte(0), None);
+        assert_eq!(DeferredVerb::from_byte(15), None);
+    }
+
+    #[test]
+    fn a_verb_of_a_kind_and_a_keying_gives_back_its_kind_and_a_keyed_verb_differs_from_an_unkeyed_one(
+    ) {
+        let kinds = [
+            CallerCommandKind::TaskSend,
+            CallerCommandKind::TaskSendBatch,
+            CallerCommandKind::TaskRerun,
+            CallerCommandKind::WorkflowStart,
+            CallerCommandKind::WorkflowStartBatch,
+            CallerCommandKind::WorkflowRerun,
+        ];
+        for kind in kinds {
+            let unkeyed = DeferredVerb::of(kind, Keying::Unkeyed);
+            let keyed = DeferredVerb::of(kind, Keying::Keyed);
+            assert_ne!(unkeyed, keyed, "{kind:?}");
+            assert_eq!(unkeyed.kind(), kind);
+            assert_eq!(keyed.kind(), kind);
+        }
+        for kind in [CallerCommandKind::Signal, CallerCommandKind::SignalOrStart] {
+            assert_eq!(
+                DeferredVerb::of(kind, Keying::Unkeyed),
+                DeferredVerb::of(kind, Keying::Keyed),
+                "{kind:?} has one verb"
+            );
+        }
+    }
+
+    #[test]
+    fn the_text_form_of_a_call_keeps_each_verb() {
+        for verb in DeferredVerb::ALL {
+            let mut record = record_with_entries(vec![DeferredRunEntry::in_class(
+                Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0002),
+                7,
+            )]);
+            record.verb = verb;
+            let parsed = DeferredCallRecord::parse(&record.to_text().expect("encode"))
+                .expect("the text form parses");
+            assert_eq!(parsed.verb, verb);
+        }
+    }
+
+    #[test]
+    fn a_batch_is_keyed_when_any_item_is_and_a_single_call_when_its_key_is_set() {
+        assert_eq!(Keying::of_once(&Some(1_u8)), Keying::Keyed);
+        assert_eq!(Keying::of_once::<u8>(&None), Keying::Unkeyed);
+        assert_eq!(
+            Keying::of_any([Keying::Unkeyed, Keying::Keyed, Keying::Unkeyed].into_iter()),
+            Keying::Keyed
+        );
+        assert_eq!(
+            Keying::of_any([Keying::Unkeyed, Keying::Unkeyed].into_iter()),
+            Keying::Unkeyed
+        );
     }
 
     #[test]
@@ -2800,7 +3042,7 @@ mod tests {
             DeferredRunEntry::NotYetFound { call_id: not_found },
         ]);
         let mut expected = vec![DEFERRED_CALL_VERSION, 3];
-        expected.extend_from_slice(&CallerCommandKind::Signal.to_db_code().to_be_bytes());
+        expected.push(DeferredVerb::Signal.to_byte());
         write_len_prefixed(&mut expected, b"billing").expect("a short name");
         expected.extend_from_slice(record.command_id.as_bytes());
         expected.extend_from_slice(&2_u16.to_be_bytes());
@@ -2809,11 +3051,11 @@ mod tests {
         expected.extend_from_slice(&7_i16.to_be_bytes());
         expected.push(2);
         expected.extend_from_slice(not_found.as_bytes());
-        assert_eq!(DEFERRED_CALL_VERSION, 2);
+        assert_eq!(DEFERRED_CALL_VERSION, 3);
         assert_eq!(
             record.to_text().expect("encode"),
             DeferredCallText(expected).to_text().expect("frame"),
-            "version 2: tag 1 holds a run id and a class, tag 2 holds a call id"
+            "version 3: tag 1 holds a run id and a class, tag 2 holds a call id"
         );
         let parsed = DeferredCallRecord::parse(&record.to_text().expect("encode"))
             .expect("the text form parses");
@@ -2838,8 +3080,8 @@ mod tests {
             Err(TextFormError::Malformed { .. })
         ));
         assert!(matches!(
-            reframed(&|edited| edited[0] = 3),
-            Err(TextFormError::NewerFormat { version: 3, .. })
+            reframed(&|edited| edited[0] = 4),
+            Err(TextFormError::NewerFormat { version: 4, .. })
         ));
         let tag_at = bytes.len() - 17;
         assert_eq!(bytes[tag_at], 2);
@@ -3454,14 +3696,14 @@ mod tests {
         let inline_call = DeferredCallRecord {
             app_database: db_name.clone(),
             storage: DeferredCallStorage::SameDbInline,
-            kind: CallerCommandKind::TaskSend,
+            verb: DeferredVerb::of(CallerCommandKind::TaskSend, Keying::Unkeyed),
             command_id: inline_id,
             run_entries: vec![DeferredRunEntry::in_class(inline_id, fx.period_14d_class)],
         };
         let held_call = DeferredCallRecord {
             app_database: db_name.clone(),
             storage: DeferredCallStorage::SameDbHeld,
-            kind: CallerCommandKind::TaskSend,
+            verb: DeferredVerb::of(CallerCommandKind::TaskSend, Keying::Unkeyed),
             command_id: held_id,
             run_entries: vec![DeferredRunEntry::in_class(held_id, fx.period_14d_class)],
         };

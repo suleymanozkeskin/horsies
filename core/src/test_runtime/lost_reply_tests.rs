@@ -29,8 +29,9 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::tests::{
-    app_call, idle, runtime_on, send_args, start_args, start_flow, ECHO, FAIL_FLOW, FAIL_TASK,
-    LIMIT, PANIC_FLOW, PUBLISHED_VALUE, SLEEP_FLOW, TASK_FLOW,
+    app_call, app_call_within, idle, runtime_on, send_args, start_args, start_flow, ECHO,
+    FAIL_FLOW, FAIL_TASK, LIMIT, PANIC_FLOW, PUBLISHED_VALUE, SHORT_GIVE_UP_MICROS, SLEEP_FLOW,
+    TASK_FLOW,
 };
 use super::*;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
@@ -187,6 +188,11 @@ impl Fx {
 
     async fn call(&self, op: &str, args: Value, values: &[u8]) -> WireReply {
         app_call(&self.runtime, op, args, values).await
+    }
+
+    /// The call `op` with the bound `SHORT_GIVE_UP_MICROS` of its own.
+    async fn call_giving_up_soon(&self, op: &str, args: Value, values: &[u8]) -> WireReply {
+        app_call_within(&self.runtime, op, args, values, Some(SHORT_GIVE_UP_MICROS)).await
     }
 
     /// A send of `task` with input `{}`: the id of its run.
@@ -661,8 +667,8 @@ fn assert_lost_form(record: &Value, form: Lost, op: &str) {
 /// copy.
 async fn lose_and_check(fx: &Fx, op: &str, call: CallName, args: Value, values: &[u8]) {
     let form = form_of(op);
-    fx.runtime.lose_next_reply(call);
-    let record = refused(fx.call(op, args, values).await);
+    fx.runtime.lose_reply_until_give_up(call);
+    let record = refused(fx.call_giving_up_soon(op, args, values).await);
     assert_lost_form(&record, form, op);
     assert_eq!(
         fx.runtime.lost_reply_armed(),
@@ -741,17 +747,17 @@ fn every_operation_of_the_client_wire_answers_its_lost_reply_form() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_reply_of_a_repeat_answers_a_lost_call_that_a_second_repeat_repairs() {
     let fx = Fx::new().await;
-    fx.runtime.lose_next_reply(CallName::Send);
+    fx.runtime.lose_reply_until_give_up(CallName::Send);
     let args = send_args(ECHO, b"1", Some("rr-1"));
-    let first = refused(fx.call("send_task", args, b"1").await);
+    let first = refused(fx.call_giving_up_soon("send_task", args, b"1").await);
     let text = first["lost_call"]["text"]
         .as_str()
         .expect("text")
         .to_owned();
     let repeat_args = json!({"lost": whole(text.as_bytes())});
-    fx.runtime.lose_next_reply(CallName::Repeat);
+    fx.runtime.lose_reply_until_give_up(CallName::Repeat);
     let lost = refused(
-        fx.call("repeat", repeat_args.clone(), text.as_bytes())
+        fx.call_giving_up_soon("repeat", repeat_args.clone(), text.as_bytes())
             .await,
     );
     assert_lost_form(&lost, Lost::Repeat, "repeat");

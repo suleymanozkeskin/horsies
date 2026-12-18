@@ -18,8 +18,8 @@ use crate::broker::registries::ClusterSettingsDeclaration;
 use crate::broker::PoolProfile;
 use crate::client::SchedulerSettings;
 use crate::client::{
-    ClientConfig, ClientConfigData, ConnectInputs, Connected, ConnectedScope, HostLoopOnThread,
-    LogFormat, MetricsPort, OtlpEndpoint, TelemetrySettings, WorkerChoice,
+    CallGiveUp, ClientConfig, ClientConfigData, ConnectInputs, Connected, ConnectedScope,
+    HostLoopOnThread, LogFormat, MetricsPort, OtlpEndpoint, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::history::rerun::{CallerResult, CallerStatement, SqlStateOf};
@@ -504,6 +504,7 @@ async fn a_call_with_its_own_bound_shorter_than_the_connect_answers_pool_wait_ti
             ProbeWait,
             CallForm::Async,
             ConnectWait::UpTo(Duration::from_millis(300)),
+            CallGiveUp::AppDefault,
         )
         .await
         .expect_err("the connect is slower than the bound");
@@ -947,7 +948,7 @@ macro_rules! turned_off_through_run_caller {
     ($client:expr, $($op:ident => $call:expr),+ $(,)?) => {
         $(
             let refused = $client
-                .run_caller($op, &mut NoStatements, CallForm::Async)
+                .run_caller($op, &mut RecordsStatements::default(), CallForm::Async)
                 .await
                 .expect_err("a creating call is refused");
             assert_eq!(refused.code(), RefusalCode::SendsAndStartsTurnedOff);
@@ -1225,6 +1226,26 @@ async fn a_refused_call_in_the_callers_transaction_runs_the_abort_statement_once
 }
 
 #[tokio::test]
+async fn a_refused_call_whose_abort_statement_gets_no_server_answer_raises_the_not_aborted_defect()
+{
+    let client = ClientCore::create(checked_on(
+        small_config("postgresql://postgres@127.0.0.1:1/horsies_v10r_unused"),
+        SendsAndStarts::TurnedOff,
+        CheckedWorker::NoWorker,
+    ));
+    let defect = defect_of(client.run_caller(CallerSend, &mut NoStatements, CallForm::Async))
+        .await
+        .expect("an unconfirmed abort raises a defect");
+    assert_eq!(defect.subject, DefectSubject::Call(CallName::Send));
+    assert_eq!(
+        defect.cause,
+        crate::refusal::DefectCause::CallerTransactionNotAborted {
+            cause: crate::refusal::AbortNotConfirmed::NoServerAnswer
+        }
+    );
+}
+
+#[tokio::test]
 async fn an_answered_call_in_the_callers_transaction_leaves_the_transaction_alone() {
     let database = TestDatabase::create().await;
     let client = client_on(database.url());
@@ -1283,4 +1304,57 @@ async fn a_transient_refusal_of_the_lazy_connect_is_retried_until_give_up_after_
     let counts = client.repair_counts();
     assert!(counts.transient_retried >= 1, "{counts:?}");
     assert_eq!(counts.gave_up_nothing_written, 1);
+}
+
+/// A client of a server that nobody serves, with the app bound `app_bound`.
+fn client_of_an_unreachable_server(app_bound: crate::client::GiveUpAfter) -> ClientCore {
+    ClientCore::create(checked_giving_up_after(
+        small_config("postgresql://postgres@127.0.0.1:1/horsies_v10r_unused"),
+        SendsAndStarts::Allowed,
+        CheckedWorker::NoWorker,
+        empty_definitions(),
+        app_bound,
+    ))
+}
+
+#[tokio::test]
+async fn a_call_with_its_own_give_up_after_shorter_than_the_app_bound_gives_up_at_its_own() {
+    let client =
+        client_of_an_unreachable_server(crate::client::GiveUpAfter::from_micros(60_000_000));
+    let begun = Instant::now();
+    let refused = client
+        .run_within(
+            ProbeWait,
+            CallForm::Async,
+            CallGiveUp::Own(crate::client::GiveUpAfter::from_micros(400_000)),
+        )
+        .await
+        .expect_err("no server answers");
+    assert_eq!(refused.code(), RefusalCode::DatabaseUnreachable);
+    assert!(
+        begun.elapsed() < Duration::from_secs(10),
+        "the call kept the bound of the app: {:?}",
+        begun.elapsed()
+    );
+    assert_eq!(client.repair_counts().gave_up_nothing_written, 1);
+}
+
+#[tokio::test]
+async fn a_call_with_its_own_give_up_after_longer_than_the_app_bound_keeps_trying_until_its_own() {
+    let client = client_of_an_unreachable_server(crate::client::GiveUpAfter::from_micros(100_000));
+    let begun = Instant::now();
+    let refused = client
+        .run_within(
+            ProbeWait,
+            CallForm::Async,
+            CallGiveUp::Own(crate::client::GiveUpAfter::from_micros(1_500_000)),
+        )
+        .await
+        .expect_err("no server answers");
+    assert_eq!(refused.code(), RefusalCode::DatabaseUnreachable);
+    assert!(
+        begun.elapsed() >= Duration::from_millis(1_000),
+        "the call gave up at the bound of the app: {:?}",
+        begun.elapsed()
+    );
 }

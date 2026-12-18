@@ -17,7 +17,6 @@ use crate::broker::output_chunks::OutputChunkError;
 use crate::broker::published_values::{PublishedValueData, PublishedValueError};
 use crate::broker::repeat::{TextFormError, TextFormKind};
 use crate::broker::task_waits::TaskWaitError;
-use crate::broker::wait_limit::WaitLimitRefused;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowReadError};
 use crate::broker::workflow_waits::{ChangeWaitError, WorkflowWaitError};
 use crate::catalog::{DeployCode, InvalidCallCode};
@@ -26,7 +25,7 @@ use crate::core::value_codec::{CodecRole, CodecRoot, ValueCodecError, ValueErase
 use crate::operations::reads::context::{read_failure, read_site};
 use crate::operations::reads::convert::{
     codec_failure, page_failure, plain_of, plain_of_published, task_absent_failure,
-    wait_limit_failure, workflow_absent_failure,
+    workflow_absent_failure,
 };
 use crate::operations::reads::target::ExpectedDefinition;
 use crate::operations::CallName;
@@ -59,14 +58,6 @@ fn erased() -> ValueErased {
 
 fn invalid(code: InvalidCallCode, field: CallField) -> RefusalKind {
     RefusalKind::InvalidCall { code, field }
-}
-
-#[test]
-fn a_wait_of_zero_is_a_duration_out_of_range_of_max_wait() {
-    assert_eq!(
-        refused_kind(wait_limit_failure(WaitLimitRefused::ZeroDuration)),
-        invalid(InvalidCallCode::DurationOutOfRange, CallField::MaxWait)
-    );
 }
 
 #[test]
@@ -306,23 +297,8 @@ fn each_workflow_read_error_has_its_own_answer() {
 }
 
 #[test]
-fn a_wait_error_wraps_a_read_error_or_a_wait_of_zero() {
+fn a_wait_error_wraps_a_read_error() {
     let call = CallName::Wait;
-    let zero = invalid(InvalidCallCode::DurationOutOfRange, CallField::MaxWait);
-    assert_eq!(
-        refused_kind(read_failure(
-            call,
-            TaskWaitError::InvalidLimit(WaitLimitRefused::ZeroDuration)
-        )),
-        zero
-    );
-    assert_eq!(
-        refused_kind(read_failure(
-            call,
-            WorkflowWaitError::InvalidLimit(WaitLimitRefused::ZeroDuration)
-        )),
-        zero
-    );
     assert_eq!(
         refused_kind(read_failure(
             call,
@@ -343,13 +319,6 @@ fn a_wait_error_wraps_a_read_error_or_a_wait_of_zero() {
 fn each_change_wait_error_has_its_own_answer() {
     let call = CallName::WaitPublished;
     let run = Uuid::nil();
-    assert_eq!(
-        refused_kind(read_failure(
-            call,
-            ChangeWaitError::InvalidLimit(WaitLimitRefused::ZeroDuration)
-        )),
-        invalid(InvalidCallCode::DurationOutOfRange, CallField::MaxWait)
-    );
     assert_eq!(
         refused_kind(read_failure(
             call,
@@ -401,10 +370,6 @@ fn each_change_wait_error_has_its_own_answer() {
 #[test]
 fn each_reply_wait_error_has_its_own_answer() {
     let call = CallName::WaitReply;
-    assert_eq!(
-        refused_kind(read_failure(call, ReplyWaitError::MaxWaitNotPositive)),
-        invalid(InvalidCallCode::DurationOutOfRange, CallField::MaxWait)
-    );
     assert_eq!(
         refused_kind(read_failure(
             call,

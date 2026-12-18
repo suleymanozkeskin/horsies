@@ -107,8 +107,8 @@ use super::link::FrameWriter;
 use super::panic::PanicRecord;
 use super::rss::read_rss;
 use super::run::{
-    async_body_in, kind_mismatch_end, prepare, refusal_end, result_end, run_blocking_body,
-    HostContext, Prepared, RunFacts,
+    async_body_in, checked_stop_return, kind_mismatch_end, prepare, refusal_end, result_end,
+    run_blocking_body, HostContext, Prepared, RunFacts,
 };
 use super::run_work::{
     in_end_path, left_report, millis_since, stuck_report, Alive, CancelCause, Fire, PollsNow,
@@ -437,6 +437,7 @@ fn body_end_of(end: &RunEnd) -> BodyEnd {
     match end {
         RunEnd::Result(envelope) => BodyEnd::Result(envelope.clone()),
         RunEnd::WorkerFailure(detail) => BodyEnd::WorkerFailure(detail.clone()),
+        RunEnd::StoppedAtDrain => BodyEnd::StoppedAtDrain,
     }
 }
 
@@ -651,6 +652,7 @@ pub(super) async fn isolated_body(
             }
         }
     };
+    let result = checked_stop_return(task_name, result, scope.cancel_state());
     match scope.cancel_state() {
         SignalState::NotFired
         | SignalState::EndPath
@@ -1382,6 +1384,8 @@ async fn async_body(
         tokio::select! {
             joined = &mut handle => {
                 let result = joined_result(&facts.task_name, module, joined);
+                let result =
+                    checked_stop_return(&facts.task_name, result, scope.cancel_state());
                 break match scope.cancel_state() {
                     SignalState::NotFired
                     | SignalState::EndPath
@@ -2445,6 +2449,7 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, PostBodyCh
     match gate_end {
         GateEnd::Returned => {
             timer.abort();
+            let result = checked_stop_return(&facts.task_name, result, cancel.signal.state());
             open.close(&BodyOutcome::of_result(&result));
             (
                 SeatEnd::Finished(result_end(&facts.task_name, result)),

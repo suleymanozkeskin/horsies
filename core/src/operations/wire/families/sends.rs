@@ -84,6 +84,14 @@ const _: () = assert!(matches!(
     ReachedFrom::AppAndAttempt
 ));
 const _: () = assert!(matches!(
+    reached_from_no_wait::<SendTaskBatch>(),
+    ReachedFrom::AppAndAttempt
+));
+const _: () = assert!(matches!(
+    reached_from_no_wait::<StartWorkflowBatch>(),
+    ReachedFrom::AppAndAttempt
+));
+const _: () = assert!(matches!(
     reached_from_no_wait::<SignalWorkflow>(),
     ReachedFrom::AppAndAttempt
 ));
@@ -104,7 +112,7 @@ impl WireOperation for SendTask {
 
 impl WireOperation for SendTaskBatch {
     const NAME: &'static str = "send_task_batch";
-    const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
+    const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = SendTaskBatchRequest;
 
     fn build<'a>(
@@ -146,7 +154,7 @@ impl WireOperation for StartWorkflow {
 
 impl WireOperation for StartWorkflowBatch {
     const NAME: &'static str = "start_workflow_batch";
-    const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
+    const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = StartWorkflowBatchRequest;
 
     fn build<'a>(

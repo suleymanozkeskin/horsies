@@ -224,6 +224,57 @@ async fn one_child_runs_its_seats_at_once() {
     stop_shared(pool, spawner).await;
 }
 
+/// A shared result frame with the end `stopped_at_drain` ends the run as the
+/// release of its begun attempt; the other run of the child ends as usual.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_run_that_stopped_at_a_drain_is_the_release_of_its_attempt() {
+    let dir = TestDir::new();
+    let tasks: Vec<ClaimedTask> = (1..=2).map(shared_task).collect();
+    let stopped = ChildFrame::SharedResult(SharedResultFrame {
+        run: run_ref(&tasks[0], 1),
+        end: SeatEnd::Finished(RunEnd::StoppedAtDrain),
+        started_at: crate::events::AttemptStart::Reported {
+            started_at: super::scripted::started_at(),
+        },
+        rss: RssReading::Unreadable,
+        child: ChildAfterFrame::ServesOn,
+    });
+    let actions = vec![
+        (&tasks[0], ":".to_owned()),
+        (
+            &tasks[1],
+            send(&[stopped, shared_result(run_ref(&tasks[1], 2), 2)]),
+        ),
+    ];
+    let script = children(&dir, 2, &actions, 2);
+    let spawner = Spawner::start().unwrap();
+    let (pool, _board) = async_pool(
+        &spawner,
+        1,
+        shared_config(shell(&script), shared_async_init(2)),
+    );
+
+    let receivers: Vec<_> = tasks
+        .iter()
+        .map(|task| submit_shared(&pool, task, long_work()))
+        .collect();
+    let mut answers = Vec::new();
+    for receiver in receivers {
+        answers.push(answer_of(receiver).await);
+    }
+
+    assert_eq!(
+        answers[0],
+        AttemptEnd::ReleasedAtDrain {
+            start: crate::events::AttemptStart::Reported {
+                started_at: super::scripted::started_at(),
+            },
+        }
+    );
+    assert_eq!(answers[1], reported(2));
+    stop_shared(pool, spawner).await;
+}
+
 /// Python `TestSeats::test_a_free_seat_takes_the_next_task_at_once`: the
 /// third task reaches the child as soon as the first run ends, while the
 /// second still runs.

@@ -129,14 +129,9 @@ fn retry_declaration(retry: &RetryData) -> RetryDeclaration {
                 .map(|text| RetryCodeDeclaration::Declared((*text).to_owned()))
                 .collect();
             for code in &retry.on_built_in {
-                codes.push(match crate::mirror::built_in_code_to_core(*code) {
-                    Some(core_code) => RetryCodeDeclaration::BuiltIn(core_code),
-                    // WAITS FOR A CORE PACKAGE: the core has no `UnhandledMaybeOutcome` yet, and `create` must refuse
-                    // a policy that names it (`RetryOnUnhandledMaybeOutcome`). Until the core lists the code, its text
-                    // goes as a declared code, which the core refuses as `RetryCodeNotDeclaredByTask`: the policy is
-                    // refused at `create` and never runs.
-                    None => RetryCodeDeclaration::Declared(code.text().to_owned()),
-                });
+                codes.push(RetryCodeDeclaration::BuiltIn(
+                    crate::mirror::built_in_code_to_core(*code),
+                ));
             }
             RetryDeclaration::RetryOn { codes }
         }

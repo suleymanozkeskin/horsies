@@ -35,6 +35,7 @@ use crate::broker::workflow_reads::{
 };
 use crate::db::{IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::operations::reads::public_state::{PublicTaskRunState, PublicWorkflowRunState};
+use crate::refusal::RegisteredName;
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::change_waiters::{
     read_change_fact_in_tx, ChangeMemberRefusal, MemberFactRead, SeenToken, TaskRunLocation,
@@ -104,14 +105,17 @@ pub enum RecordedReadWhat {
 }
 
 /// A recorded read that the target refuses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordedReadRefusal {
     RunNotFound,
     /// No row, and the id range of the run is open: a start may still commit.
     RunNotFoundMayStillCommit,
     RunDroppedByRetention,
-    /// The run is a run of another definition than the caller's ref names.
-    RunOfAnotherDefinition,
+    /// The run is a run of another definition than the caller's ref names;
+    /// `found` is the definition that the run has.
+    RunOfAnotherDefinition {
+        found: RegisteredName,
+    },
 }
 
 /// The recorded answer of a read. State reads return the full public state;
@@ -161,7 +165,7 @@ fn stored_read_outcome(stored: &StoredRecordedRead) -> Result<RecordedOutcome, D
         StoredRecordedRead::Refused(RecordedReadRefusal::RunDroppedByRetention) => {
             RecordedRefusalCode::RunDroppedByRetention
         }
-        StoredRecordedRead::Refused(RecordedReadRefusal::RunOfAnotherDefinition) => {
+        StoredRecordedRead::Refused(RecordedReadRefusal::RunOfAnotherDefinition { .. }) => {
             RecordedRefusalCode::RunOfAnotherDefinition
         }
     };
@@ -169,6 +173,21 @@ fn stored_read_outcome(stored: &StoredRecordedRead) -> Result<RecordedOutcome, D
         code,
         detail: encoded,
     })
+}
+
+/// The refusal of a read of a run whose definition is `found`.
+///
+/// Errors: a stored name that is no registered name is a broken contract of
+/// the history read.
+fn another_definition(found: &str) -> Result<StoredRecordedRead, DurableBodyError> {
+    let found = RegisteredName::new(found.to_owned()).map_err(|cause| {
+        DurableBodyError::Broker(BrokerError::HistoryReadContract(format!(
+            "the stored definition name of a read target is no registered name: {cause}"
+        )))
+    })?;
+    Ok(StoredRecordedRead::Refused(
+        RecordedReadRefusal::RunOfAnotherDefinition { found },
+    ))
 }
 
 fn unreadable_recorded_read(step_seq: i32, detail: &str) -> DurableBodyError {
@@ -329,9 +348,7 @@ async fn read_workflow_run(
             return absent_target(tx, log, absent_id, LeafPresence::Present, deadline).await;
         };
         if stored.run.workflow_name != workflow_name {
-            return Ok(StoredRecordedRead::Refused(
-                RecordedReadRefusal::RunOfAnotherDefinition,
-            ));
+            return another_definition(&stored.run.workflow_name);
         }
         return Ok(StoredRecordedRead::WorkflowState {
             state: Box::new(stored),
@@ -343,9 +360,7 @@ async fn read_workflow_run(
         return absent_target(tx, log, absent_id, LeafPresence::Present, deadline).await;
     };
     if facts.workflow_name != workflow_name {
-        return Ok(StoredRecordedRead::Refused(
-            RecordedReadRefusal::RunOfAnotherDefinition,
-        ));
+        return another_definition(&facts.workflow_name);
     }
     let RecordedReadWhat::PublishedValue { value_name_id } = what else {
         unreachable!("State handled above");
@@ -364,6 +379,7 @@ fn published_read(read: MemberFactRead) -> Result<StoredRecordedRead, DurableBod
         MemberFactRead::Changed(StoredObservedFact::WorkflowPublished {
             step_seq,
             publish_count: _,
+            value_name_id: _,
             stored_value,
             codec_root,
         }) => Ok(StoredRecordedRead::WorkflowPublished {
@@ -452,9 +468,7 @@ async fn read_task_run(
                 return absent_target(tx, log, absent_id, LeafPresence::Present, deadline).await;
             };
             if stored.run.task_name != task_name {
-                return Ok(StoredRecordedRead::Refused(
-                    RecordedReadRefusal::RunOfAnotherDefinition,
-                ));
+                return another_definition(&stored.run.task_name);
             }
             Ok(StoredRecordedRead::TaskState {
                 state: Box::new(stored),
@@ -482,10 +496,9 @@ async fn read_task_run(
             let Some(row) = first_row(rows) else {
                 return absent_target(tx, log, absent_id, LeafPresence::Present, deadline).await;
             };
-            if task_value::<String>(&row, "task_name")? != task_name {
-                return Ok(StoredRecordedRead::Refused(
-                    RecordedReadRefusal::RunOfAnotherDefinition,
-                ));
+            let found = task_value::<String>(&row, "task_name")?;
+            if found != task_name {
+                return another_definition(&found);
             }
             read_task_published(tx, log, &leaves, run, value_name_id, deadline).await
         }

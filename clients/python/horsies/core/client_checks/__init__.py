@@ -13,8 +13,7 @@ from horsies.core.client_checks.body_read import (
     read_body as read_body,
 )
 from horsies.core.client_checks.client_only import (
-    ClientOnlyProblem as ClientOnlyProblem,
-    client_only_problems as client_only_problems,
+    python_language_problems as python_language_problems,
     scan_discarded_outcomes as scan_discarded_outcomes,
 )
 from horsies.core.client_checks.run import ClientCheckFindings as ClientCheckFindings, run_client_checks as run_client_checks

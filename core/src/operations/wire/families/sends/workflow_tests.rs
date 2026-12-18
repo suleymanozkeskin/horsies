@@ -74,6 +74,54 @@ async fn a_wire_start_answers_started_by_the_first_copy() {
     assert_eq!(item["limit"]["kind"], "unlimited");
 }
 
+/// The stored deadline of the run `run`.
+async fn stored_deadline(h: &GraphTestHarness, run: Uuid) -> Option<chrono::DateTime<chrono::Utc>> {
+    h.db.client()
+        .query_one(
+            "SELECT deadline FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the run")
+        .get(0)
+}
+
+#[tokio::test]
+async fn a_wire_start_with_no_deadline_has_none_where_its_version_declares_one() {
+    let declaring = WorkflowSpecConfig {
+        run_deadline: crate::broker::registries::WorkflowRunDeadline::AfterDue(
+            std::time::Duration::from_secs(7_200),
+        ),
+        ..WorkflowSpecConfig::graph(GRAPH)
+    };
+    let h = GraphTestHarness::new(HarnessConfig::default().with_workflow(declaring)).await;
+    let client = client_on(h.db.url());
+    let input = b"{}";
+    let started_with = |deadline: Value| {
+        let mut item = workflow_item(whole(input));
+        item["deadline"] = deadline;
+        start_args(GRAPH, item)
+    };
+    let mut stored = Vec::new();
+    for deadline in [
+        json!({ "kind": "of_version" }),
+        json!({ "kind": "no_deadline" }),
+        json!({ "kind": "after_due", "after": 3_600_000_000_u64 }),
+    ] {
+        let args = started_with(deadline);
+        let (started, _) = answered(call(&client, "start_workflow", args, input).await);
+        assert_eq!(started["answer"]["item"]["kind"], "started");
+        stored.push(stored_deadline(&h, run_of(&started["answer"]["item"])).await);
+    }
+    assert!(
+        stored[0].is_some(),
+        "of_version takes the deadline of the version"
+    );
+    assert_eq!(stored[1], None, "no_deadline has none");
+    assert!(stored[2].is_some(), "a named deadline is stored");
+    assert_ne!(stored[0], stored[2]);
+}
+
 #[tokio::test]
 async fn a_wire_start_of_version_zero_is_refused_on_the_version() {
     let h = harness().await;

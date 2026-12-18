@@ -1,7 +1,7 @@
 //! The caller wait for the end of a workflow run (`app.wait` of a workflow
 //! run ref) over the shared process listener.
 //!
-//! - Accepts any positive wait limit or no limit (`WaitLimit::parse`).
+//! - Accepts any wait limit, zero included, or no limit (`WaitLimit::parse`).
 //! - Waits through pause and every quarantine: only an end (completed,
 //!   failed, cancelled, expired) answers; a run that is open when the limit
 //!   passes answers `TimedOut` with its state then.
@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::process_listener::{fixed_channel, ProcessListener, RUN_DONE_CHANNEL};
-use crate::broker::wait_limit::{WaitLimit, WaitLimitRefused};
+use crate::broker::wait_limit::WaitLimit;
 use crate::broker::workflow_reads::{
     read_workflow_run, WorkflowAbsenceReason, WorkflowReadError, WorkflowReadOutcome,
     WorkflowRunDetail,
@@ -102,8 +102,6 @@ pub enum WorkflowWaitOutcome {
 #[derive(Debug, thiserror::Error)]
 pub enum WorkflowWaitError {
     #[error(transparent)]
-    InvalidLimit(#[from] WaitLimitRefused),
-    #[error(transparent)]
     Read(#[from] WorkflowReadError),
 }
 
@@ -123,7 +121,7 @@ enum Probe {
 /// subscription), then reads at each notice or slice until the end or the
 /// limit.
 ///
-/// Errors: a zero limit (before any read); a failed read.
+/// Errors: a failed read.
 pub async fn wait_workflow_run_end(
     pool: &CorePool,
     listener: Option<&ProcessListener>,
@@ -132,7 +130,7 @@ pub async fn wait_workflow_run_end(
     options: &WorkflowWaitOptions,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<WorkflowWaitOutcome, WorkflowWaitError> {
-    let limit = WaitLimit::parse(options.max_wait)?;
+    let limit = WaitLimit::parse(options.max_wait);
     let deadline = limit.deadline_from(Instant::now());
     let known_class = options.known_retention_class_id;
     let expected = options.expected_workflow_name.as_deref();

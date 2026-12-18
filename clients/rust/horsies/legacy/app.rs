@@ -2386,6 +2386,7 @@ pub enum CheckProblemCode {
     TypeCannotCrossWire,
     RetryCodeNotDeclaredByTask,
     RetryCodeNamedTwice,
+    RetryOnUnhandledMaybeOutcome,
     /// A number is outside its bound (for example above the maximum).
     ValueOutOfBound,
     /// A duration has a part below one microsecond. PostgreSQL stores a duration in whole microseconds.
@@ -2513,6 +2514,10 @@ pub enum CheckProblemCode {
     AppDatabaseUnreadable,
     /// Live check: the server's connection limit cannot be read, so `ConnectionsAboveServerLimit` cannot be checked.
     ServerConnectionLimitUnreadable,
+    OutcomeDiscardedWithoutIgnore,
+    DeclaredErrorIsFinal,
+    CancelGraceOnBlockingSharedTask,
+    WorkerHasNoSeatForTaskMode,
 }
 
 impl CheckProblemCode {

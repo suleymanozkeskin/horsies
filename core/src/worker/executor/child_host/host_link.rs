@@ -60,8 +60,8 @@ pub const HOST_LINK_FRAME_BOUND: usize = 4 * MAX_SEATS_PER_SHARED_ASYNC_CHILD as
 /// which records no lease: one. With the one frame that the link thread
 /// holds while it waits, that is two `events` frames of at most
 /// `MAX_EVENTS_PER_FRAME × MAX_EVENT_WIRE_BYTES` (16.5 MiB) of events each,
-/// and the read buffer (at most `READ_BUFFER_BOUND`, about 1 MiB): about
-/// 34 MiB. The events that wait in the event queue of the worker parent are
+/// and the read buffer (at most `READ_BUFFER_BOUND`, about 7.3 MiB): about
+/// 40 MiB. The events that wait in the event queue of the worker parent are
 /// a separate bound (`EVENT_QUEUE_BYTE_BOUND`, 64 MiB of wire form); the
 /// handler child holds only this link's share.
 /// Past that the socket holds the parent back, as when the host read the

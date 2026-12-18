@@ -385,7 +385,6 @@ async def _idle(rt: horsies.TestRuntime) -> None:
     assert isinstance(res, horsies.Ok), f'run_until_idle failed: {res}'
 
 
-@pytest.mark.skip(reason='waits for a core package: the attempt facts of a test run (`AttemptPlace::TestRun`) carry no retention class of the claim, so a progress write or read of a task body on the test runtime raises the defect that says so; the client does not probe classes')
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_task_send_wait_state_and_once(db_url: str) -> None:
@@ -435,7 +434,6 @@ async def test_task_send_wait_state_and_once(db_url: str) -> None:
         assert isinstance(w1, horsies.Completed) and w1.value == 8
 
 
-@pytest.mark.skip(reason='waits for a core package: the attempt facts of a test run (`AttemptPlace::TestRun`) carry no retention class of the claim, so a progress write or read of a task body on the test runtime raises the defect that says so; the client does not probe classes')
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_attempt_facts_output_and_publish(db_url: str) -> None:
@@ -501,15 +499,15 @@ async def test_task_retries_deadlines_and_limits(db_url: str) -> None:
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_crash_and_lost_reply_repeat(db_url: str) -> None:
-    """`crash_at`, `lose_next_reply` + `repeat`, `lose_worker`, and `with_body` stand-ins work end-to-end."""
+    """`crash_at`, `lose_next_reply` (repaired in the call), `lose_worker`, and `with_body` stand-ins work end-to-end."""
     async with await _open_rt(db_url) as rt:
         rt.crash_at(horsies.CrashPoint.AFTER_CLAIM_COMMIT)
         rt.lose_next_reply(horsies.CallName.SEND)
         s = await rt.app.send(_flaky_retry_task, 1)
-        assert isinstance(s, horsies.MaybeSent)
-        repaired = await rt.app.repeat(s)
-        assert isinstance(repaired, horsies.Sent), repaired
-        run_ref = repaired.run
+        # The reply is lost once: the in-call repair repeats the call and the
+        # app sees the success.
+        assert isinstance(s, horsies.Sent), s
+        run_ref = s.run
 
         await _idle(rt)
         assert isinstance(await rt.clock.advance(timedelta(seconds=5)), horsies.Ok)
@@ -777,7 +775,6 @@ async def test_start_in_a_caller_transaction_is_held_then_applied_after_commit_a
         assert isinstance(answer2, (horsies.CallNotCommitted, horsies.CallNotCommittedYet)), answer2
 
 
-@pytest.mark.skip(reason='waits for a core package: the attempt facts of a test run (`AttemptPlace::TestRun`) carry no retention class of the claim, so a progress write or read of a task body on the test runtime raises the defect that says so; the client does not probe classes')
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_database_step_caller_tx_and_context_named_wire(db_url: str) -> None:

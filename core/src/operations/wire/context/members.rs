@@ -45,6 +45,10 @@ use crate::workflow_engine::signals::{
 
 /// A registered name (a task, a workflow, a signal, a published value).
 pub type NameText = Text<DEFINITION_NAME_MAX_BYTES>;
+/// The wire text of the registered name `name`.
+pub fn name_text_of(name: &crate::refusal::RegisteredName) -> NameText {
+    Text(name.as_str().to_owned())
+}
 /// An error code of a step or a body.
 pub type ErrorCodeText = Text<DECLARED_ERROR_CODE_MAX_BYTES>;
 /// An error message.
@@ -199,13 +203,27 @@ context_choice! {
     }
 }
 
-context_choice! {
-    /// Why a recorded read of another run was refused.
-    pub enum ReadRefusalWire mirrors RecordedReadRefusal {
-        RunNotFound = "RUN_NOT_FOUND",
-        RunNotFoundMayStillCommit = "RUN_NOT_FOUND_MAY_STILL_COMMIT",
-        RunDroppedByRetention = "RUN_DROPPED_BY_RETENTION",
-        RunOfAnotherDefinition = "RUN_OF_ANOTHER_DEFINITION",
+context_union! {
+    /// Why a recorded read of another run was refused. A run of another
+    /// definition names the definition that it has.
+    pub enum ReadRefusalWire, tag "kind" {
+        RunNotFound = "run_not_found" {},
+        RunNotFoundMayStillCommit = "run_not_found_may_still_commit" {},
+        RunDroppedByRetention = "run_dropped_by_retention" {},
+        RunOfAnotherDefinition = "run_of_another_definition" { found: NameText },
+    }
+}
+
+impl From<RecordedReadRefusal> for ReadRefusalWire {
+    fn from(refusal: RecordedReadRefusal) -> Self {
+        match refusal {
+            RecordedReadRefusal::RunNotFound => Self::RunNotFound {},
+            RecordedReadRefusal::RunNotFoundMayStillCommit => Self::RunNotFoundMayStillCommit {},
+            RecordedReadRefusal::RunDroppedByRetention => Self::RunDroppedByRetention {},
+            RecordedReadRefusal::RunOfAnotherDefinition { found } => Self::RunOfAnotherDefinition {
+                found: name_text_of(&found),
+            },
+        }
     }
 }
 

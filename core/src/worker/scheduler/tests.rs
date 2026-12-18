@@ -208,6 +208,11 @@ async fn tick_isolates_paused_and_refused_schedules_without_stalling_healthy_one
     .await
     .unwrap();
 
+    let paused_next_fire_at = get_schedule(&fx.core, StatementLog::Off, "iso.paused")
+        .await
+        .unwrap()
+        .next_fire_at;
+
     // Schedule B: healthy active.
     let cmd_b = fx.mint_id_at_db_now().await;
     create_data_schedule(
@@ -255,7 +260,11 @@ async fn tick_isolates_paused_and_refused_schedules_without_stalling_healthy_one
     let due_before = read_due_schedules(&fx.core, StatementLog::Off, None, 100)
         .await
         .unwrap();
-    assert_eq!(due_before.len(), 3);
+    assert_eq!(
+        due_before.len(),
+        2,
+        "the scan leaves the paused schedule out"
+    );
 
     let report = run_scheduler_tick(
         &fx.core,
@@ -265,8 +274,8 @@ async fn tick_isolates_paused_and_refused_schedules_without_stalling_healthy_one
     )
     .await
     .expect("tick isolates per-schedule failure");
-    assert_eq!(report.schedules_scanned, 3);
-    assert_eq!(report.paused_schedules_skipped, 1);
+    assert_eq!(report.schedules_scanned, 2);
+    assert_eq!(report.paused_races, 0);
     assert_eq!(report.slots_fired, 2);
     assert_eq!(report.failures.len(), 1);
 
@@ -283,7 +292,14 @@ async fn tick_isolates_paused_and_refused_schedules_without_stalling_healthy_one
         .await
         .unwrap();
     assert_eq!(paused_rec.fire_count, 0);
-    assert_eq!(paused_rec.skipped_since_fire, 2);
+    assert_eq!(
+        paused_rec.skipped_since_fire, 0,
+        "the missed fire times wait for the resume"
+    );
+    assert_eq!(
+        paused_rec.next_fire_at, paused_next_fire_at,
+        "a paused schedule keeps its next fire time"
+    );
 }
 
 #[tokio::test]

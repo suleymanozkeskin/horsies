@@ -31,6 +31,7 @@ pub(crate) const SEND_REFUSALS: &[RefusalCode] = refusal_set![
 pub(crate) const SEND_BATCH_REFUSALS: &[RefusalCode] = refusal_set![
     &[
         RefusalCode::BatchItemRefused,
+        RefusalCode::BatchItemKeyConflict,
         RefusalCode::BatchItemRunLimitFull,
         RefusalCode::OutcomeUnknown,
     ],

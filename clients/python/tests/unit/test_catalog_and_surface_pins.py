@@ -66,20 +66,10 @@ _CATALOG_ENUMS = _catalog_enum_classes()
 _IN_V10_NOT_IN_CORE: dict[str, set[str]] = {
     # WAITS FOR the core package that names `create` and `check` as calls of a refusal.
     'CallName': {'CREATE', 'CHECK'},
-    # WAITS FOR a later core package that adds these four codes (the client produces them: `client_only_problems`).
-    'CheckProblemCode': {
-        'CANCEL_GRACE_ON_BLOCKING_SHARED_TASK',
-        'DECLARED_ERROR_IS_FINAL',
-        'OUTCOME_DISCARDED_WITHOUT_IGNORE',
-        'RETRY_ON_UNHANDLED_MAYBE_OUTCOME',
-    },
-    # WAITS FOR the core package that adds the end code of a forgotten Maybe outcome (the client ends a body with it
-    # through the interim path of `_encode_task_end` and `encode_durable_end`).
-    'BuiltInCode': {'UNHANDLED_MAYBE_OUTCOME'},
 }
 """Names that the v10 public enum has and the generated core catalog has not yet. The test fails when a core package adds one."""
 _IN_CORE_NOT_IN_V10: dict[str, set[str]] = {
-    # Codes of the Rust client (a panic strategy): the Python surface has no such mistake.
+    # Codes of the Rust client (a panic strategy). The worker seat check is on this surface.
     'CheckProblemCode': {
         'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND',
         'PANIC_STRATEGY_IS_ABORT',

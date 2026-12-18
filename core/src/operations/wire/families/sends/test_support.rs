@@ -121,6 +121,27 @@ fn wire_call(op: &str, args: Value, values: &[u8]) -> WireCall {
     }
 }
 
+/// The bound of a call that loses every reply until it gives up.
+pub(crate) const SHORT_GIVE_UP_MICROS: u64 = 300_000;
+
+/// The reply of the call `op` with the bound `SHORT_GIVE_UP_MICROS` of its
+/// own.
+pub(crate) async fn call_giving_up_soon(
+    client: &ClientCore,
+    op: &str,
+    args: Value,
+    values: &[u8],
+) -> WireReply {
+    let mut meta = json!({ "op": op });
+    meta["args"] = args;
+    meta["give_up_after"] = json!(SHORT_GIVE_UP_MICROS);
+    let call = WireCall {
+        meta: serde_json::to_vec(&meta).expect("the metadata writes"),
+        values: values.to_vec(),
+    };
+    client.run_wire(call, CallForm::Async).await
+}
+
 /// The reply of the call `op` with `args` and the value bytes `values`.
 pub(crate) async fn call(client: &ClientCore, op: &str, args: Value, values: &[u8]) -> WireReply {
     client

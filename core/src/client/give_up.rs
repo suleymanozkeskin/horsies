@@ -60,6 +60,26 @@ impl Default for GiveUpAfter {
     }
 }
 
+/// The bound that one call asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallGiveUp {
+    /// The call names no bound: the `give_up_after` of the app applies.
+    AppDefault,
+    /// The call names its own bound. It replaces the one of the app, longer
+    /// or shorter.
+    Own(GiveUpAfter),
+}
+
+impl CallGiveUp {
+    /// The bound of the call, given `app` as the bound of the app. Pure.
+    pub const fn bound_given(self, app: GiveUpAfter) -> GiveUpAfter {
+        match self {
+            Self::AppDefault => app,
+            Self::Own(own) => own,
+        }
+    }
+}
+
 /// What is left of the bound of a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeLeft {

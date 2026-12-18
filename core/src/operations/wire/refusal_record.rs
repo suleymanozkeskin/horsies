@@ -76,6 +76,7 @@ pub fn class_name(kind: &RefusalKind) -> &'static str {
         RefusalKind::ScheduleOwnedByCode => "ScheduleOwnedByCode",
         RefusalKind::BatchItemRefused { .. } => "BatchItemRefused",
         RefusalKind::BatchItemRunLimitFull { .. } => "BatchItemRunLimitFull",
+        RefusalKind::BatchItemKeyConflict { .. } => "BatchItemKeyConflict",
         RefusalKind::NotQuarantined => "NotQuarantined",
         RefusalKind::QuarantineNotCurrent { .. } => "QuarantineNotCurrent",
         RefusalKind::RerunRefusedSourceCompleted => "RerunRefusedSourceCompleted",
@@ -92,6 +93,7 @@ pub fn class_name(kind: &RefusalKind) -> &'static str {
         RefusalKind::StepNotRecordedYet => "StepNotRecordedYet",
         RefusalKind::GraphNotBuiltYet => "GraphNotBuiltYet",
         RefusalKind::FeedReaderNotRegistered => "FeedReaderNotRegistered",
+        RefusalKind::ChildStepReleased { .. } => "ChildStepReleased",
     }
 }
 
@@ -148,9 +150,6 @@ fn caller_cause_json(cause: &CallerStatementCause) -> Value {
 
 fn batch_cause_json(cause: &BatchItemCause) -> Value {
     match cause {
-        BatchItemCause::KeyConflict { existing } => {
-            json!({"class": "KeyConflict", "existing": run_json(existing)})
-        }
         BatchItemCause::InvalidCall { code, field } => json!({
             "class": "InvalidCall",
             "code": code.as_str(),
@@ -271,6 +270,14 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
                 ("limit", json!(limit.as_str())),
             ]
         }
+        RefusalKind::BatchItemKeyConflict { item, existing } => vec![
+            ("item", json!(item.get())),
+            ("existing", run_json(existing)),
+        ],
+        RefusalKind::ChildStepReleased { child, released_at } => vec![
+            ("child", workflow_json(child)),
+            ("released_at", instant_json(released_at)),
+        ],
         RefusalKind::QuarantineNotCurrent { current } => vec![(
             "current",
             match current {

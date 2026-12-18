@@ -51,7 +51,9 @@ pub enum WorkflowStartDue {
 
 /// The deadline that a start names (strictly after `due_at`). A named
 /// deadline is the run's deadline, earlier or later than the version's run
-/// deadline; with none named, the run takes the version's.
+/// deadline; with none named, the run takes the version's. `NoDeadline` is
+/// the caller's choice of no deadline: the run has none, also when its
+/// version declares one.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WorkflowStartDeadline {
     /// The run deadline of the started version (its row): its due time plus
@@ -62,6 +64,8 @@ pub enum WorkflowStartDeadline {
     At(DateTime<Utc>),
     /// Positive duration after the resolved `due_at`, computed on the database clock.
     AfterDue(Duration),
+    /// The run has no deadline, whatever its version declares.
+    NoDeadline,
 }
 
 /// Producer trace context attached to a root workflow start.
@@ -312,7 +316,7 @@ fn prepare_single_item(
     }
 
     match item.deadline {
-        WorkflowStartDeadline::OfVersion => {}
+        WorkflowStartDeadline::OfVersion | WorkflowStartDeadline::NoDeadline => {}
         WorkflowStartDeadline::AfterDue(duration) => {
             if duration.is_zero() || chrono::Duration::from_std(duration).is_err() {
                 return Err(WorkflowStartValidationError::DeadlineNotAfterDueTime);

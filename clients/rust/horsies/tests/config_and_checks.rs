@@ -226,6 +226,27 @@ impl Task for DuplicateRetryCodeTask {
     }
 }
 
+struct RetryOnUnhandledMaybeOutcomeTask;
+impl Task for RetryOnUnhandledMaybeOutcomeTask {
+    const NAME: &'static str = "retry_on_unhandled_maybe_outcome_task";
+    type Input = ();
+    type Output = ();
+    type Error = WorkErr;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(Q_DEFAULT)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(
+                Retry::fixed(2, Duration::from_secs(1))
+                    .on_built_in(&[BuiltInCode::UnhandledMaybeOutcome]),
+            )
+            .retention(Retention::days(7))
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<WorkErr>> {
+        Ok(())
+    }
+}
+
 struct UnknownRetryCodeTask;
 impl Task for UnknownRetryCodeTask {
     const NAME: &'static str = "unknown_retry_code_task";
@@ -990,6 +1011,17 @@ fn definitions_refuse_invalid_retry_policies_hooks_limits_and_schedules() {
         .expect_err("unknown retry code must fail");
     assert!(
         has_code(&err, CheckProblemCode::RetryCodeNotDeclaredByTask),
+        "{err:?}"
+    );
+
+    let err = horsies::check(&Definitions::new().task::<RetryOnUnhandledMaybeOutcomeTask>())
+        .expect_err("a retry policy that names UNHANDLED_MAYBE_OUTCOME must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::RetryOnUnhandledMaybeOutcome),
+        "{err:?}"
+    );
+    assert!(
+        !has_code(&err, CheckProblemCode::RetryCodeNotDeclaredByTask),
         "{err:?}"
     );
 

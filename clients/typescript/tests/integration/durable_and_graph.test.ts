@@ -38,7 +38,7 @@ import {
 } from "horsies";
 import type { CodecContext, ValueCodec, WorkerId } from "horsies";
 
-import { assertKind, assertOk, assertDone, stateCodeText } from "../support/outcomes.ts";
+import { assertKind, assertOk, assertDone, quarantineOf, stateCodeText } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const WORK_QUEUE = Queue("dg_work", { priority: 50 });
@@ -592,7 +592,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
   test("durable function: newSegment, patchApplies, now/newId/record, EndRequest + app.requestEnd, declared workflow error", async () => {
     await withTempDatabase("durable_seg_patch_endreq", async (dbUrl) => {
-      let firstOpenStepsRefusal: string | undefined;
+      const openStepsRefusals: string[] = [];
 
       const tinyTask = defineTask({
         name: "tiny_seg_task",
@@ -655,9 +655,10 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             checkOpenRefusal: false,
           });
 
-          // The body runs again after the wait below; the refusal of the first run is the one that counts.
-          firstOpenStepsRefusal ??= refusedSeg.kind === "OK" ? "UNEXPECTED_OK" : refusedSeg.error.kind;
-          const refusalKind = firstOpenStepsRefusal;
+          // The body runs again after the wait below. The refusal is recorded, so the replay gives the same
+          // refusal; every run looks at it (a forgotten failed outcome ends the body).
+          const refusalKind = refusedSeg.kind === "OK" ? "UNEXPECTED_OK" : refusedSeg.error.kind;
+          openStepsRefusals.push(refusalKind);
 
           // A run that ends with an open step is quarantined; wait for the step first.
           ignore((await ctx.waitAll([openStep]))[0]);
@@ -761,12 +762,39 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
         await runIdle(rt);
 
-        const openRefOut = assertKind(
-          await rt.app.wait(openRefStarted.run, { maxWait: Duration.seconds(5) }),
+        const openRefWait = await rt.app.wait(openRefStarted.run, { maxWait: Duration.seconds(5) });
+        const openRefState = openRefWait.kind === "COMPLETED" ? undefined : assertOk(await rt.app.state(openRefStarted.run));
+        const openRefQuarantine = quarantineOf(openRefState);
+        assert.equal(
+          openRefWait.kind,
           "COMPLETED",
-        ).value;
+          `the run did not complete: ${JSON.stringify(openRefWait)}; quarantine ${openRefQuarantine?.reason}: ${openRefQuarantine?.detail}`,
+        );
+        const openRefOut = assertKind(openRefWait, "COMPLETED").value;
 
         assert.equal(openRefOut.openStepsRefusal, "NEW_SEGMENT_WITH_OPEN_STEPS");
+        assert.ok(openStepsRefusals.length >= 2, "the body ran again after the wait");
+        assert.deepEqual(
+          openStepsRefusals,
+          openStepsRefusals.map(() => "NEW_SEGMENT_WITH_OPEN_STEPS"),
+          "the replay gives the recorded refusal",
+        );
+
+        // The steps of the run read back whole, as a page and one by one: the record of the refusal is a
+        // stored value, and the wait that follows it holds a recorded answer.
+        const openRefSteps = assertOk(await rt.app.steps(openRefStarted.run, { pageSize: 50 }));
+        const recordedValueSteps = openRefSteps.items.filter((step) => step.kind === "RECORDED_VALUE");
+        assert.ok(recordedValueSteps.length >= 1, `the refusal is a recorded value step: ${JSON.stringify(openRefSteps.items)}`);
+        assert.ok(openRefSteps.items.some((step) => step.kind === "WAIT_FOR_ALL"), "the wait is a step");
+
+        // A recorded value step holds the refusal count; the client reads the value of a step as the output of the
+        // definition that the call names, so the steps with no value are read one by one here.
+        for (const step of openRefSteps.items.filter((item) => item.kind !== "RECORDED_VALUE")) {
+          const one = assertOk(await rt.app.step(openRefStarted.run, step.number, tinyTask));
+          assert.equal(one.facts.number, step.number);
+          assert.equal(one.facts.kind, step.kind);
+          assert.equal(one.facts.text, step.text);
+        }
 
         // 2) Declared workflow error
         const errStarted = assertOk(
@@ -1802,7 +1830,7 @@ process.exit(0);
     });
   });
 
-  test("TestRuntime fault injection: crashAt, loseNextReply + repeat, loseWorker, withBody (task & db step), step(), runUntilIdle STEP_LIMIT_REACHED", async () => {
+  test("TestRuntime fault injection: crashAt, loseNextReply (repaired in the call), loseWorker, withBody (task & db step), step(), runUntilIdle STEP_LIMIT_REACHED", async () => {
     await withTempDatabase("test_runtime_faults", async (dbUrl) => {
       const workTask = defineTask({
         name: "fault_work_task",
@@ -1859,21 +1887,18 @@ process.exit(0);
       const rt = assertOk(await TestRuntime.create(defs, { url: dbUrl }));
 
       try {
-        // 1) loseNextReply("SEND") + app.repeat(lost)
+        // 1) loseNextReply("SEND"): the reply is lost once, the in-call repair
+        // repeats the call and the app sees the success.
         rt.loseNextReply("SEND");
-        const lostRes = await rt.app.send(workTask, { n: 7 });
-        assert.equal(lostRes.kind, "MAYBE_SENT");
+        const repairedSend = assertKind(await rt.app.send(workTask, { n: 7 }), "SENT");
 
-        if (lostRes.kind === "MAYBE_SENT") {
-          assert.equal(lostRes.reason.kind, "LOST_REPLY");
-          const repaired = assertKind(await rt.app.repeat(lostRes), "SENT");
-          // `repaired` is the first call of the lost reply, which committed: its run is the one that runs.
-          await runIdle(rt);
+        await runIdle(rt);
 
-          const out = assertOk(await rt.app.wait(repaired.run, { maxWait: Duration.seconds(5) }));
+        const out = assertOk(
+          await rt.app.wait(repairedSend.run, { maxWait: Duration.seconds(5) }),
+        );
 
-          assert.deepEqual(out, { result: 7, source: "original" });
-        }
+        assert.deepEqual(out, { result: 7, source: "original" });
 
         // 2) crashAt("AFTER_CLAIM_COMMIT") — engine recovers and completes task
         rt.crashAt("AFTER_CLAIM_COMMIT");

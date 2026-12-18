@@ -20,9 +20,9 @@ pub struct FactTableSpec {
     pub storage: LeafStorageProfile,
 }
 
-/// The 5 task fact tables partitioned by `LIST (retention_class_id)` then
+/// The 6 task fact tables partitioned by `LIST (retention_class_id)` then
 /// `RANGE (<id_column>)`.
-pub const TASK_FACT_TABLES: [FactTableSpec; 5] = [
+pub const TASK_FACT_TABLES: [FactTableSpec; 6] = [
     FactTableSpec {
         table_name: "horsies_task_runs",
         id_column: "id",
@@ -45,6 +45,11 @@ pub const TASK_FACT_TABLES: [FactTableSpec; 5] = [
     },
     FactTableSpec {
         table_name: "horsies_task_run_published_values",
+        id_column: "task_run_id",
+        storage: LeafStorageProfile::AppendOnly,
+    },
+    FactTableSpec {
+        table_name: "horsies_attempt_drain_releases",
         id_column: "task_run_id",
         storage: LeafStorageProfile::AppendOnly,
     },
@@ -95,14 +100,15 @@ pub const WORKFLOW_FACT_TABLES: [FactTableSpec; 8] = [
     },
 ];
 
-/// All 13 fact tables (the 5 task fact tables followed by the 8 workflow fact
+/// All 14 fact tables (the 6 task fact tables followed by the 8 workflow fact
 /// tables).
-pub const ALL_FACT_TABLES: [FactTableSpec; 13] = [
+pub const ALL_FACT_TABLES: [FactTableSpec; 14] = [
     TASK_FACT_TABLES[0],
     TASK_FACT_TABLES[1],
     TASK_FACT_TABLES[2],
     TASK_FACT_TABLES[3],
     TASK_FACT_TABLES[4],
+    TASK_FACT_TABLES[5],
     WORKFLOW_FACT_TABLES[0],
     WORKFLOW_FACT_TABLES[1],
     WORKFLOW_FACT_TABLES[2],
@@ -116,9 +122,9 @@ pub const ALL_FACT_TABLES: [FactTableSpec; 13] = [
 /// Returns the fact tables that carry partitions for a retention class of
 /// `family`.
 ///
-/// - [`RetentionFamily::Task`] covers the 5 task fact tables.
-/// - [`RetentionFamily::Workflow`] covers all 13 fact tables: the 8 workflow
-///   fact tables plus the 5 task fact tables for workflow-owned step task runs
+/// - [`RetentionFamily::Task`] covers the 6 task fact tables.
+/// - [`RetentionFamily::Workflow`] covers all 14 fact tables: the 8 workflow
+///   fact tables plus the 6 task fact tables for workflow-owned step task runs
 ///   and hook task runs that inherit their root workflow's retention class.
 pub const fn fact_tables_for_family(family: RetentionFamily) -> &'static [FactTableSpec] {
     match family {
@@ -133,11 +139,11 @@ mod tests {
 
     #[test]
     fn fact_table_counts_and_storage_profiles_are_exact() {
-        assert_eq!(TASK_FACT_TABLES.len(), 5);
+        assert_eq!(TASK_FACT_TABLES.len(), 6);
         assert_eq!(WORKFLOW_FACT_TABLES.len(), 8);
-        assert_eq!(ALL_FACT_TABLES.len(), 13);
-        assert_eq!(fact_tables_for_family(RetentionFamily::Task).len(), 5);
-        assert_eq!(fact_tables_for_family(RetentionFamily::Workflow).len(), 13);
+        assert_eq!(ALL_FACT_TABLES.len(), 14);
+        assert_eq!(fact_tables_for_family(RetentionFamily::Task).len(), 6);
+        assert_eq!(fact_tables_for_family(RetentionFamily::Workflow).len(), 14);
 
         for spec in TASK_FACT_TABLES {
             assert_eq!(spec.storage, LeafStorageProfile::AppendOnly);

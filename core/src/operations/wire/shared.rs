@@ -18,9 +18,11 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::broker::ops::list_runs::{RunState, RunSubject};
+use crate::broker::ops::list_runs::{RunForm, RunState, RunSubject};
 use crate::broker::repeat::{FeedPositionText, TextFormError};
-use crate::catalog::{QuarantineReason, RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
+use crate::catalog::{
+    PauseReason, QuarantineReason, RunEndKind, TaskRunStateCode, WorkflowRunStateCode,
+};
 use crate::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, QUARANTINE_DETAIL_MAXIMUM, TEXT_FORM_MAX_FEED_POSITION,
     TEXT_FORM_MAX_PAGE_CURSOR,
@@ -94,6 +96,13 @@ wire_catalog_choice!(RunEndKind, RUN_END_TEXTS, 4);
 wire_catalog_choice!(TaskRunStateCode, TASK_RUN_STATE_TEXTS, 6);
 wire_catalog_choice!(WorkflowRunStateCode, WORKFLOW_RUN_STATE_TEXTS, 7);
 wire_catalog_choice!(QuarantineReason, QUARANTINE_REASON_TEXTS, 16);
+wire_catalog_choice!(PauseReason, PAUSE_REASON_TEXTS, 3);
+
+wire_choice!(RunForm {
+    RunForm::Task => "TASK",
+    RunForm::DurableFunction => "DURABLE_FUNCTION",
+    RunForm::Graph => "GRAPH",
+});
 
 wire_choice!(CommandEffect {
     CommandEffect::Applied => "APPLIED",
@@ -208,6 +217,8 @@ pub(crate) fn subject_of(run: RunId) -> RunSubject {
 
 wire_answer_rw!(PublicRunSummary {
     run: RunId = |summary| run_of(summary.subject),
+    form: RunForm = |summary| summary.form,
+    pause_reason: Option<PauseReason> = |summary| summary.pause_reason,
     retention_class_id: Int<1, INT2_MAXIMUM> = |summary| Int(i64::from(summary.retention_class_id)),
     name: Text<DEFINITION_NAME_MAX_BYTES> = |summary| Text(summary.name.clone()),
     workflow_version: Option<Int<1, INT2_MAXIMUM>> =
@@ -218,6 +229,8 @@ wire_answer_rw!(PublicRunSummary {
     quarantine: Option<PublicQuarantine> = |summary| summary.quarantine.clone(),
 } reads PublicRunSummary {
     subject: subject_of(run),
+    form,
+    pause_reason,
     retention_class_id: int2_of(retention_class_id),
     name: name.0,
     workflow_version: workflow_version.map(int2_of),

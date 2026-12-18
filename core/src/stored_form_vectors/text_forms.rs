@@ -5,8 +5,8 @@
 
 use crate::broker::outbox::{
     decode_caller_command_payload, encode_task_rerun_command_payload, CallerCommandKind,
-    DecodedCallerCommand, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry,
-    TaskRerunCommandPayload,
+    DecodedCallerCommand, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
+    Keying, TaskRerunCommandPayload,
 };
 use crate::broker::repeat::{
     decode_text_form, encode_text_form, FeedPositionText, FeedPositionWithin, TextFormError,
@@ -92,7 +92,7 @@ fn task_list_cursor_and_deferred_call_rerun_forms_round_trip() {
     let dc = DeferredCallRecord {
         app_database: AppDatabaseName::parse("billing").unwrap(),
         storage: DeferredCallStorage::SameDbHeld,
-        kind: CallerCommandKind::TaskRerun,
+        verb: DeferredVerb::of(CallerCommandKind::TaskRerun, Keying::Unkeyed),
         command_id: run_id,
         run_entries: vec![DeferredRunEntry::in_class(run_id, 3)],
     };

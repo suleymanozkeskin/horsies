@@ -29,6 +29,7 @@ use crate::core::value_codec::{
     STORED_VALUE_MAXIMUM,
 };
 use crate::db::{ParameterType, PooledConnection, Transaction, TypedStatement, WorkDeadline};
+use crate::refusal::RegisteredName;
 use crate::workflow_engine::signals::matching::{
     match_signals, read_matching_inputs_in_tx, UnconsumedSignal,
 };
@@ -124,6 +125,23 @@ struct EncodedSignal {
     arrived_at: DateTime<Utc>,
 }
 
+/// The refusal of a signal that names another workflow than `found_name`, the
+/// stored workflow of the run `workflow_run_id`. Pure.
+///
+/// Errors: a stored workflow name that is no registered name is a broken
+/// contract of the history read.
+fn other_definition_refusal(
+    workflow_run_id: Uuid,
+    found_name: &str,
+) -> Result<SignalRefusal, BrokerError> {
+    let found = RegisteredName::new(found_name.to_owned()).map_err(|cause| {
+        BrokerError::HistoryReadContract(format!(
+            "the stored workflow name of run {workflow_run_id} is no registered name: {cause}"
+        ))
+    })?;
+    Ok(SignalRefusal::RunOfAnotherDefinition { found })
+}
+
 /// The target of a locked send, read under its lock.
 struct LockedTarget {
     leaves: WorkflowRunLeaves,
@@ -146,9 +164,10 @@ pub(crate) async fn apply_signal_locked_in_tx(
     };
     if let Some(expected) = &prepared.expected_workflow_name {
         if *expected != target.facts.workflow_name {
-            return Ok(SignalApplyOutcome::Refused(
-                SignalRefusal::RunOfAnotherDefinition,
-            ));
+            return Ok(SignalApplyOutcome::Refused(other_definition_refusal(
+                prepared.target.workflow_run_id,
+                &target.facts.workflow_name,
+            )?));
         }
     }
     let name =

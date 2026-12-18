@@ -143,7 +143,7 @@ fn fired_one(outcome: &FireScheduleSlotOutcome) -> bool {
         }
         FireScheduleSlotOutcome::NotFoundOrRemoved
         | FireScheduleSlotOutcome::NotDueYet { .. }
-        | FireScheduleSlotOutcome::PausedSkipped { .. } => false,
+        | FireScheduleSlotOutcome::Paused { .. } => false,
     }
 }
 
@@ -369,7 +369,7 @@ async fn a_registration_that_changes_a_pattern_waits_for_a_held_fire_which_fires
         },
         other @ (FireScheduleSlotOutcome::NotFoundOrRemoved
         | FireScheduleSlotOutcome::NotDueYet { .. }
-        | FireScheduleSlotOutcome::PausedSkipped { .. }) => {
+        | FireScheduleSlotOutcome::Paused { .. }) => {
             panic!("expected a fire, got {other:?}")
         }
     };

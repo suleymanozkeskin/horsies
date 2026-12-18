@@ -45,48 +45,24 @@ use crate::workflow_engine::signals::SentSignalRef;
 
 use super::codes::{StoredInteger, StoredSmallint};
 
-/// The most microseconds of a wait. v9 states no maximum of `max_wait` (above
-/// 0, no maximum); the bound is the widest JSON integer, about 285 years.
+/// The most microseconds of a wait. The model states no maximum of `max_wait`
+/// (zero or more, no maximum); the bound is the widest JSON integer, about 285
+/// years.
 pub const WAIT_MICROS_MAXIMUM: i64 = JSON_INTEGER_MAXIMUM;
 
-/// The bound of a wait: above zero, at most [`WAIT_MICROS_MAXIMUM`]
-/// microseconds. Zero is refused, with `DurationOutOfRange`, so the connect
-/// of a wait never runs with a bound of zero. Only [`MaxWait::new`] and the
-/// reader of the wire make one.
+/// The bound of a wait: zero to [`WAIT_MICROS_MAXIMUM`] microseconds. Zero
+/// reads the current answer once. Only [`MaxWait::new`] and the reader of the
+/// wire make one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MaxWait(pub(crate) Duration);
-
-/// Why a length of time is not the bound of a wait. The reader of the wire
-/// refuses it with `DURATION_OUT_OF_RANGE`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum MaxWaitRefused {
-    /// The bound is zero.
-    #[error("max_wait must be above 0")]
-    NotAboveZero,
-    /// The bound is above [`WAIT_MICROS_MAXIMUM`] microseconds, or has a part
-    /// below one microsecond.
-    #[error(transparent)]
-    Length(LengthRefused),
-}
-
-impl MaxWaitRefused {
-    /// The `InvalidCall` code of the refusal.
-    pub const fn invalid_call(&self) -> InvalidCallCode {
-        InvalidCallCode::DurationOutOfRange
-    }
-}
 
 impl MaxWait {
     /// The bound `wait`.
     ///
-    /// Errors: [`MaxWaitRefused`] for zero and for a bound above
-    /// [`WAIT_MICROS_MAXIMUM`] microseconds.
-    pub fn new(wait: Duration) -> Result<Self, MaxWaitRefused> {
-        let span = Span::<WAIT_MICROS_MAXIMUM>::new(wait).map_err(MaxWaitRefused::Length)?;
-        match span.get().is_zero() {
-            true => Err(MaxWaitRefused::NotAboveZero),
-            false => Ok(Self(wait)),
-        }
+    /// Errors: [`LengthRefused`] for a part below one microsecond and for a
+    /// bound above [`WAIT_MICROS_MAXIMUM`] microseconds.
+    pub fn new(wait: Duration) -> Result<Self, LengthRefused> {
+        Span::<WAIT_MICROS_MAXIMUM>::new(wait).map(|span| Self(span.get()))
     }
 
     /// The bound.
@@ -97,7 +73,7 @@ impl MaxWait {
 
 impl WireShape for MaxWait {
     const SHAPE: WireType = WireType::Micros {
-        min: 1,
+        min: 0,
         max: WAIT_MICROS_MAXIMUM,
     };
 }

@@ -30,7 +30,7 @@ pub use filter::{
     RunsBefore, TaskRunScope, TaskTarget, WorkflowRunScope, WorkflowTarget,
 };
 pub use read::{list_runs, ListRunsError, RunPage, RunPageScan};
-pub use summary::{RunState, RunSummary};
+pub use summary::{RunForm, RunState, RunSummary};
 
 #[cfg(test)]
 mod tests;

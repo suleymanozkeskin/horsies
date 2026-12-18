@@ -397,422 +397,382 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
     }
 }
 
-/// `None` for a member that the core does not list yet.
 pub(crate) fn invalid_call_code_to_core(
     value: InvalidCallCode,
-) -> Option<horsies_core::catalog::InvalidCallCode> {
+) -> horsies_core::catalog::InvalidCallCode {
     match value {
-        InvalidCallCode::InputRefused => Some(horsies_core::catalog::InvalidCallCode::InputRefused),
-        InvalidCallCode::PayloadRefused => {
-            Some(horsies_core::catalog::InvalidCallCode::PayloadRefused)
-        }
-        InvalidCallCode::ValueTooLarge => {
-            Some(horsies_core::catalog::InvalidCallCode::ValueTooLarge)
-        }
+        InvalidCallCode::InputRefused => horsies_core::catalog::InvalidCallCode::InputRefused,
+        InvalidCallCode::PayloadRefused => horsies_core::catalog::InvalidCallCode::PayloadRefused,
+        InvalidCallCode::ValueTooLarge => horsies_core::catalog::InvalidCallCode::ValueTooLarge,
         InvalidCallCode::DeadlineNotAfterDueTime => {
-            Some(horsies_core::catalog::InvalidCallCode::DeadlineNotAfterDueTime)
+            horsies_core::catalog::InvalidCallCode::DeadlineNotAfterDueTime
         }
         InvalidCallCode::DueTimeOverMaximum => {
-            Some(horsies_core::catalog::InvalidCallCode::DueTimeOverMaximum)
+            horsies_core::catalog::InvalidCallCode::DueTimeOverMaximum
         }
-        InvalidCallCode::CountOutOfRange => {
-            Some(horsies_core::catalog::InvalidCallCode::CountOutOfRange)
-        }
+        InvalidCallCode::CountOutOfRange => horsies_core::catalog::InvalidCallCode::CountOutOfRange,
         InvalidCallCode::TextSizeOutOfRange => {
-            Some(horsies_core::catalog::InvalidCallCode::TextSizeOutOfRange)
+            horsies_core::catalog::InvalidCallCode::TextSizeOutOfRange
         }
         InvalidCallCode::DurationOutOfRange => {
-            Some(horsies_core::catalog::InvalidCallCode::DurationOutOfRange)
+            horsies_core::catalog::InvalidCallCode::DurationOutOfRange
         }
         InvalidCallCode::ByteSizeOutOfRange => {
-            Some(horsies_core::catalog::InvalidCallCode::ByteSizeOutOfRange)
+            horsies_core::catalog::InvalidCallCode::ByteSizeOutOfRange
         }
-        InvalidCallCode::TimeZoneMissing => {
-            Some(horsies_core::catalog::InvalidCallCode::TimeZoneMissing)
-        }
-        InvalidCallCode::NameInvalid => Some(horsies_core::catalog::InvalidCallCode::NameInvalid),
+        InvalidCallCode::TimeZoneMissing => horsies_core::catalog::InvalidCallCode::TimeZoneMissing,
+        InvalidCallCode::NameInvalid => horsies_core::catalog::InvalidCallCode::NameInvalid,
         InvalidCallCode::TextFormMalformed => {
-            Some(horsies_core::catalog::InvalidCallCode::TextFormMalformed)
+            horsies_core::catalog::InvalidCallCode::TextFormMalformed
         }
         InvalidCallCode::TextOfAnotherKind => {
-            Some(horsies_core::catalog::InvalidCallCode::TextOfAnotherKind)
+            horsies_core::catalog::InvalidCallCode::TextOfAnotherKind
         }
         InvalidCallCode::TextFromNewerFormat => {
-            Some(horsies_core::catalog::InvalidCallCode::TextFromNewerFormat)
+            horsies_core::catalog::InvalidCallCode::TextFromNewerFormat
         }
         InvalidCallCode::TextOfAnotherDefinition => {
-            Some(horsies_core::catalog::InvalidCallCode::TextOfAnotherDefinition)
+            horsies_core::catalog::InvalidCallCode::TextOfAnotherDefinition
         }
         InvalidCallCode::SignalNotDeclared => {
-            Some(horsies_core::catalog::InvalidCallCode::SignalNotDeclared)
+            horsies_core::catalog::InvalidCallCode::SignalNotDeclared
         }
         InvalidCallCode::PublishedValueNotDeclared => {
-            Some(horsies_core::catalog::InvalidCallCode::PublishedValueNotDeclared)
+            horsies_core::catalog::InvalidCallCode::PublishedValueNotDeclared
         }
         InvalidCallCode::NotAFireTimeOfPattern => {
-            Some(horsies_core::catalog::InvalidCallCode::NotAFireTimeOfPattern)
+            horsies_core::catalog::InvalidCallCode::NotAFireTimeOfPattern
         }
         InvalidCallCode::WorkerConfigMissing => {
-            Some(horsies_core::catalog::InvalidCallCode::WorkerConfigMissing)
+            horsies_core::catalog::InvalidCallCode::WorkerConfigMissing
         }
         InvalidCallCode::TestDatabaseIsProduction => {
-            Some(horsies_core::catalog::InvalidCallCode::TestDatabaseIsProduction)
+            horsies_core::catalog::InvalidCallCode::TestDatabaseIsProduction
         }
         InvalidCallCode::TestDatabaseInUse => {
-            Some(horsies_core::catalog::InvalidCallCode::TestDatabaseInUse)
+            horsies_core::catalog::InvalidCallCode::TestDatabaseInUse
         }
         InvalidCallCode::DurationOverMaximum => {
-            Some(horsies_core::catalog::InvalidCallCode::DurationOverMaximum)
+            horsies_core::catalog::InvalidCallCode::DurationOverMaximum
         }
         InvalidCallCode::StepOfAnotherDefinition => {
-            Some(horsies_core::catalog::InvalidCallCode::StepOfAnotherDefinition)
+            horsies_core::catalog::InvalidCallCode::StepOfAnotherDefinition
         }
         InvalidCallCode::NodeIdOnDurableFunctionRun => {
-            Some(horsies_core::catalog::InvalidCallCode::NodeIdOnDurableFunctionRun)
+            horsies_core::catalog::InvalidCallCode::NodeIdOnDurableFunctionRun
         }
         InvalidCallCode::AppDatabaseNotInConfig => {
-            Some(horsies_core::catalog::InvalidCallCode::AppDatabaseNotInConfig)
+            horsies_core::catalog::InvalidCallCode::AppDatabaseNotInConfig
         }
         InvalidCallCode::CursorOfAnotherList => {
-            Some(horsies_core::catalog::InvalidCallCode::CursorOfAnotherList)
+            horsies_core::catalog::InvalidCallCode::CursorOfAnotherList
         }
         InvalidCallCode::KeyRepeatedInBatch => {
-            Some(horsies_core::catalog::InvalidCallCode::KeyRepeatedInBatch)
+            horsies_core::catalog::InvalidCallCode::KeyRepeatedInBatch
         }
         InvalidCallCode::BatchItemOfAnotherDefinition => {
-            Some(horsies_core::catalog::InvalidCallCode::BatchItemOfAnotherDefinition)
+            horsies_core::catalog::InvalidCallCode::BatchItemOfAnotherDefinition
         }
         InvalidCallCode::CallOfAnotherDatabase => {
-            Some(horsies_core::catalog::InvalidCallCode::CallOfAnotherDatabase)
+            horsies_core::catalog::InvalidCallCode::CallOfAnotherDatabase
         }
         InvalidCallCode::FeedStartPositionOutOfRange => {
-            Some(horsies_core::catalog::InvalidCallCode::FeedStartPositionOutOfRange)
+            horsies_core::catalog::InvalidCallCode::FeedStartPositionOutOfRange
         }
         InvalidCallCode::RunLimitHasNoKeyField => {
-            Some(horsies_core::catalog::InvalidCallCode::RunLimitHasNoKeyField)
+            horsies_core::catalog::InvalidCallCode::RunLimitHasNoKeyField
         }
         InvalidCallCode::RunLimitNotKeyedByCreatingRun => {
-            Some(horsies_core::catalog::InvalidCallCode::RunLimitNotKeyedByCreatingRun)
+            horsies_core::catalog::InvalidCallCode::RunLimitNotKeyedByCreatingRun
         }
         InvalidCallCode::StepNotInSegment => {
-            Some(horsies_core::catalog::InvalidCallCode::StepNotInSegment)
+            horsies_core::catalog::InvalidCallCode::StepNotInSegment
         }
         InvalidCallCode::RunLimitKeyMissing => {
-            Some(horsies_core::catalog::InvalidCallCode::RunLimitKeyMissing)
+            horsies_core::catalog::InvalidCallCode::RunLimitKeyMissing
         }
         InvalidCallCode::ErrorCodeTextInvalid => {
-            Some(horsies_core::catalog::InvalidCallCode::ErrorCodeTextInvalid)
+            horsies_core::catalog::InvalidCallCode::ErrorCodeTextInvalid
         }
         InvalidCallCode::EndHookTargetNotQueuedTask => {
-            Some(horsies_core::catalog::InvalidCallCode::EndHookTargetNotQueuedTask)
+            horsies_core::catalog::InvalidCallCode::EndHookTargetNotQueuedTask
         }
         InvalidCallCode::RunLimitKeyOnEndHookTarget => {
-            Some(horsies_core::catalog::InvalidCallCode::RunLimitKeyOnEndHookTarget)
+            horsies_core::catalog::InvalidCallCode::RunLimitKeyOnEndHookTarget
         }
-        InvalidCallCode::WaitNeedsUntil => {
-            Some(horsies_core::catalog::InvalidCallCode::WaitNeedsUntil)
-        }
+        InvalidCallCode::WaitNeedsUntil => horsies_core::catalog::InvalidCallCode::WaitNeedsUntil,
         InvalidCallCode::WaitAllSignalNotEarly => {
-            Some(horsies_core::catalog::InvalidCallCode::WaitAllSignalNotEarly)
+            horsies_core::catalog::InvalidCallCode::WaitAllSignalNotEarly
         }
         InvalidCallCode::TimeBeforeMinimum => {
-            Some(horsies_core::catalog::InvalidCallCode::TimeBeforeMinimum)
+            horsies_core::catalog::InvalidCallCode::TimeBeforeMinimum
         }
         InvalidCallCode::TimeNotWholeMicroseconds => {
-            Some(horsies_core::catalog::InvalidCallCode::TimeNotWholeMicroseconds)
+            horsies_core::catalog::InvalidCallCode::TimeNotWholeMicroseconds
         }
         InvalidCallCode::DurationNotWholeMicroseconds => {
-            Some(horsies_core::catalog::InvalidCallCode::DurationNotWholeMicroseconds)
+            horsies_core::catalog::InvalidCallCode::DurationNotWholeMicroseconds
         }
     }
 }
 
-/// `None` for a member of the core that the client does not list.
 pub(crate) fn invalid_call_code_of_core(
     value: horsies_core::catalog::InvalidCallCode,
-) -> Option<InvalidCallCode> {
+) -> InvalidCallCode {
     match value {
-        horsies_core::catalog::InvalidCallCode::InputRefused => Some(InvalidCallCode::InputRefused),
-        horsies_core::catalog::InvalidCallCode::PayloadRefused => {
-            Some(InvalidCallCode::PayloadRefused)
-        }
-        horsies_core::catalog::InvalidCallCode::ValueTooLarge => {
-            Some(InvalidCallCode::ValueTooLarge)
-        }
+        horsies_core::catalog::InvalidCallCode::InputRefused => InvalidCallCode::InputRefused,
+        horsies_core::catalog::InvalidCallCode::PayloadRefused => InvalidCallCode::PayloadRefused,
+        horsies_core::catalog::InvalidCallCode::ValueTooLarge => InvalidCallCode::ValueTooLarge,
         horsies_core::catalog::InvalidCallCode::DeadlineNotAfterDueTime => {
-            Some(InvalidCallCode::DeadlineNotAfterDueTime)
+            InvalidCallCode::DeadlineNotAfterDueTime
         }
         horsies_core::catalog::InvalidCallCode::DueTimeOverMaximum => {
-            Some(InvalidCallCode::DueTimeOverMaximum)
+            InvalidCallCode::DueTimeOverMaximum
         }
-        horsies_core::catalog::InvalidCallCode::CountOutOfRange => {
-            Some(InvalidCallCode::CountOutOfRange)
-        }
+        horsies_core::catalog::InvalidCallCode::CountOutOfRange => InvalidCallCode::CountOutOfRange,
         horsies_core::catalog::InvalidCallCode::TextSizeOutOfRange => {
-            Some(InvalidCallCode::TextSizeOutOfRange)
+            InvalidCallCode::TextSizeOutOfRange
         }
         horsies_core::catalog::InvalidCallCode::DurationOutOfRange => {
-            Some(InvalidCallCode::DurationOutOfRange)
+            InvalidCallCode::DurationOutOfRange
         }
         horsies_core::catalog::InvalidCallCode::ByteSizeOutOfRange => {
-            Some(InvalidCallCode::ByteSizeOutOfRange)
+            InvalidCallCode::ByteSizeOutOfRange
         }
-        horsies_core::catalog::InvalidCallCode::TimeZoneMissing => {
-            Some(InvalidCallCode::TimeZoneMissing)
-        }
-        horsies_core::catalog::InvalidCallCode::NameInvalid => Some(InvalidCallCode::NameInvalid),
+        horsies_core::catalog::InvalidCallCode::TimeZoneMissing => InvalidCallCode::TimeZoneMissing,
+        horsies_core::catalog::InvalidCallCode::NameInvalid => InvalidCallCode::NameInvalid,
         horsies_core::catalog::InvalidCallCode::TextFormMalformed => {
-            Some(InvalidCallCode::TextFormMalformed)
+            InvalidCallCode::TextFormMalformed
         }
         horsies_core::catalog::InvalidCallCode::TextOfAnotherKind => {
-            Some(InvalidCallCode::TextOfAnotherKind)
+            InvalidCallCode::TextOfAnotherKind
         }
         horsies_core::catalog::InvalidCallCode::TextFromNewerFormat => {
-            Some(InvalidCallCode::TextFromNewerFormat)
+            InvalidCallCode::TextFromNewerFormat
         }
         horsies_core::catalog::InvalidCallCode::TextOfAnotherDefinition => {
-            Some(InvalidCallCode::TextOfAnotherDefinition)
+            InvalidCallCode::TextOfAnotherDefinition
         }
         horsies_core::catalog::InvalidCallCode::SignalNotDeclared => {
-            Some(InvalidCallCode::SignalNotDeclared)
+            InvalidCallCode::SignalNotDeclared
         }
         horsies_core::catalog::InvalidCallCode::PublishedValueNotDeclared => {
-            Some(InvalidCallCode::PublishedValueNotDeclared)
+            InvalidCallCode::PublishedValueNotDeclared
         }
-        horsies_core::catalog::InvalidCallCode::CallerTransactionNotOpen => None,
         horsies_core::catalog::InvalidCallCode::NotAFireTimeOfPattern => {
-            Some(InvalidCallCode::NotAFireTimeOfPattern)
+            InvalidCallCode::NotAFireTimeOfPattern
         }
         horsies_core::catalog::InvalidCallCode::WorkerConfigMissing => {
-            Some(InvalidCallCode::WorkerConfigMissing)
+            InvalidCallCode::WorkerConfigMissing
         }
         horsies_core::catalog::InvalidCallCode::TestDatabaseIsProduction => {
-            Some(InvalidCallCode::TestDatabaseIsProduction)
+            InvalidCallCode::TestDatabaseIsProduction
         }
         horsies_core::catalog::InvalidCallCode::TestDatabaseInUse => {
-            Some(InvalidCallCode::TestDatabaseInUse)
+            InvalidCallCode::TestDatabaseInUse
         }
         horsies_core::catalog::InvalidCallCode::DurationOverMaximum => {
-            Some(InvalidCallCode::DurationOverMaximum)
+            InvalidCallCode::DurationOverMaximum
         }
-        horsies_core::catalog::InvalidCallCode::TimeZonePresent => None,
-        horsies_core::catalog::InvalidCallCode::TextOfAnotherList => None,
         horsies_core::catalog::InvalidCallCode::StepOfAnotherDefinition => {
-            Some(InvalidCallCode::StepOfAnotherDefinition)
+            InvalidCallCode::StepOfAnotherDefinition
         }
         horsies_core::catalog::InvalidCallCode::NodeIdOnDurableFunctionRun => {
-            Some(InvalidCallCode::NodeIdOnDurableFunctionRun)
+            InvalidCallCode::NodeIdOnDurableFunctionRun
         }
-        horsies_core::catalog::InvalidCallCode::NoNodeNamed => None,
-        horsies_core::catalog::InvalidCallCode::GraphBuildRefused => None,
         horsies_core::catalog::InvalidCallCode::AppDatabaseNotInConfig => {
-            Some(InvalidCallCode::AppDatabaseNotInConfig)
+            InvalidCallCode::AppDatabaseNotInConfig
         }
         horsies_core::catalog::InvalidCallCode::CursorOfAnotherList => {
-            Some(InvalidCallCode::CursorOfAnotherList)
+            InvalidCallCode::CursorOfAnotherList
         }
         horsies_core::catalog::InvalidCallCode::KeyRepeatedInBatch => {
-            Some(InvalidCallCode::KeyRepeatedInBatch)
+            InvalidCallCode::KeyRepeatedInBatch
         }
         horsies_core::catalog::InvalidCallCode::BatchItemOfAnotherDefinition => {
-            Some(InvalidCallCode::BatchItemOfAnotherDefinition)
+            InvalidCallCode::BatchItemOfAnotherDefinition
         }
         horsies_core::catalog::InvalidCallCode::CallOfAnotherDatabase => {
-            Some(InvalidCallCode::CallOfAnotherDatabase)
+            InvalidCallCode::CallOfAnotherDatabase
         }
         horsies_core::catalog::InvalidCallCode::FeedStartPositionOutOfRange => {
-            Some(InvalidCallCode::FeedStartPositionOutOfRange)
+            InvalidCallCode::FeedStartPositionOutOfRange
         }
         horsies_core::catalog::InvalidCallCode::RunLimitHasNoKeyField => {
-            Some(InvalidCallCode::RunLimitHasNoKeyField)
+            InvalidCallCode::RunLimitHasNoKeyField
         }
         horsies_core::catalog::InvalidCallCode::RunLimitNotKeyedByCreatingRun => {
-            Some(InvalidCallCode::RunLimitNotKeyedByCreatingRun)
+            InvalidCallCode::RunLimitNotKeyedByCreatingRun
         }
         horsies_core::catalog::InvalidCallCode::StepNotInSegment => {
-            Some(InvalidCallCode::StepNotInSegment)
+            InvalidCallCode::StepNotInSegment
         }
         horsies_core::catalog::InvalidCallCode::RunLimitKeyMissing => {
-            Some(InvalidCallCode::RunLimitKeyMissing)
+            InvalidCallCode::RunLimitKeyMissing
         }
         horsies_core::catalog::InvalidCallCode::ErrorCodeTextInvalid => {
-            Some(InvalidCallCode::ErrorCodeTextInvalid)
+            InvalidCallCode::ErrorCodeTextInvalid
         }
         horsies_core::catalog::InvalidCallCode::EndHookTargetNotQueuedTask => {
-            Some(InvalidCallCode::EndHookTargetNotQueuedTask)
+            InvalidCallCode::EndHookTargetNotQueuedTask
         }
         horsies_core::catalog::InvalidCallCode::RunLimitKeyOnEndHookTarget => {
-            Some(InvalidCallCode::RunLimitKeyOnEndHookTarget)
+            InvalidCallCode::RunLimitKeyOnEndHookTarget
         }
-        horsies_core::catalog::InvalidCallCode::WaitNeedsUntil => {
-            Some(InvalidCallCode::WaitNeedsUntil)
-        }
+        horsies_core::catalog::InvalidCallCode::WaitNeedsUntil => InvalidCallCode::WaitNeedsUntil,
         horsies_core::catalog::InvalidCallCode::WaitAllSignalNotEarly => {
-            Some(InvalidCallCode::WaitAllSignalNotEarly)
+            InvalidCallCode::WaitAllSignalNotEarly
         }
         horsies_core::catalog::InvalidCallCode::TimeBeforeMinimum => {
-            Some(InvalidCallCode::TimeBeforeMinimum)
+            InvalidCallCode::TimeBeforeMinimum
         }
         horsies_core::catalog::InvalidCallCode::TimeNotWholeMicroseconds => {
-            Some(InvalidCallCode::TimeNotWholeMicroseconds)
+            InvalidCallCode::TimeNotWholeMicroseconds
         }
         horsies_core::catalog::InvalidCallCode::DurationNotWholeMicroseconds => {
-            Some(InvalidCallCode::DurationNotWholeMicroseconds)
+            InvalidCallCode::DurationNotWholeMicroseconds
         }
     }
 }
 
-/// `None` for a member that the core does not list yet.
-pub(crate) fn built_in_code_to_core(
-    value: BuiltInCode,
-) -> Option<horsies_core::catalog::BuiltInCode> {
+pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog::BuiltInCode {
     match value {
-        BuiltInCode::UnhandledException => {
-            Some(horsies_core::catalog::BuiltInCode::UnhandledException)
-        }
-        BuiltInCode::ReturnTypeMismatch => {
-            Some(horsies_core::catalog::BuiltInCode::ReturnTypeMismatch)
-        }
+        BuiltInCode::UnhandledException => horsies_core::catalog::BuiltInCode::UnhandledException,
+        BuiltInCode::ReturnTypeMismatch => horsies_core::catalog::BuiltInCode::ReturnTypeMismatch,
         BuiltInCode::ReturnNotATaskResult => {
-            Some(horsies_core::catalog::BuiltInCode::ReturnNotATaskResult)
+            horsies_core::catalog::BuiltInCode::ReturnNotATaskResult
         }
         BuiltInCode::StoredInputUnreadable => {
-            Some(horsies_core::catalog::BuiltInCode::StoredInputUnreadable)
+            horsies_core::catalog::BuiltInCode::StoredInputUnreadable
         }
-        BuiltInCode::ResultTooLarge => Some(horsies_core::catalog::BuiltInCode::ResultTooLarge),
-        BuiltInCode::TaskTimeout => Some(horsies_core::catalog::BuiltInCode::TaskTimeout),
-        BuiltInCode::TaskStuck => Some(horsies_core::catalog::BuiltInCode::TaskStuck),
+        BuiltInCode::ResultTooLarge => horsies_core::catalog::BuiltInCode::ResultTooLarge,
+        BuiltInCode::TaskTimeout => horsies_core::catalog::BuiltInCode::TaskTimeout,
+        BuiltInCode::TaskStuck => horsies_core::catalog::BuiltInCode::TaskStuck,
         BuiltInCode::InlineStepStoppedByWakeUpTimeLimit => {
-            Some(horsies_core::catalog::BuiltInCode::InlineStepStoppedByWakeUpTimeLimit)
+            horsies_core::catalog::BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
         }
         BuiltInCode::AttemptCrashedItsChildProcess => {
-            Some(horsies_core::catalog::BuiltInCode::AttemptCrashedItsChildProcess)
+            horsies_core::catalog::BuiltInCode::AttemptCrashedItsChildProcess
         }
         BuiltInCode::AttemptLostWithSharedChildProcess => {
-            Some(horsies_core::catalog::BuiltInCode::AttemptLostWithSharedChildProcess)
+            horsies_core::catalog::BuiltInCode::AttemptLostWithSharedChildProcess
         }
         BuiltInCode::AttemptLostWhenReusedChildProcessDied => {
-            Some(horsies_core::catalog::BuiltInCode::AttemptLostWhenReusedChildProcessDied)
+            horsies_core::catalog::BuiltInCode::AttemptLostWhenReusedChildProcessDied
         }
         BuiltInCode::AttemptLostWithWorker => {
-            Some(horsies_core::catalog::BuiltInCode::AttemptLostWithWorker)
+            horsies_core::catalog::BuiltInCode::AttemptLostWithWorker
         }
         BuiltInCode::AttemptLostAtWorkerShutdown => {
-            Some(horsies_core::catalog::BuiltInCode::AttemptLostAtWorkerShutdown)
+            horsies_core::catalog::BuiltInCode::AttemptLostAtWorkerShutdown
         }
         BuiltInCode::AttemptLostSeatLeaseExpired => {
-            Some(horsies_core::catalog::BuiltInCode::AttemptLostSeatLeaseExpired)
+            horsies_core::catalog::BuiltInCode::AttemptLostSeatLeaseExpired
         }
         BuiltInCode::AttemptLostSeatDefect => {
-            Some(horsies_core::catalog::BuiltInCode::AttemptLostSeatDefect)
+            horsies_core::catalog::BuiltInCode::AttemptLostSeatDefect
         }
         BuiltInCode::NeighbourBlockedLoop => {
-            Some(horsies_core::catalog::BuiltInCode::NeighbourBlockedLoop)
+            horsies_core::catalog::BuiltInCode::NeighbourBlockedLoop
         }
-        BuiltInCode::NeighbourStuck => Some(horsies_core::catalog::BuiltInCode::NeighbourStuck),
+        BuiltInCode::NeighbourStuck => horsies_core::catalog::BuiltInCode::NeighbourStuck,
         BuiltInCode::TaskBlockedEventLoop => {
-            Some(horsies_core::catalog::BuiltInCode::TaskBlockedEventLoop)
+            horsies_core::catalog::BuiltInCode::TaskBlockedEventLoop
         }
         BuiltInCode::DeadlinePassedBeforeAttempt => {
-            Some(horsies_core::catalog::BuiltInCode::DeadlinePassedBeforeAttempt)
+            horsies_core::catalog::BuiltInCode::DeadlinePassedBeforeAttempt
         }
         BuiltInCode::DeadlinePassedWaitingForLimitPlace => {
-            Some(horsies_core::catalog::BuiltInCode::DeadlinePassedWaitingForLimitPlace)
+            horsies_core::catalog::BuiltInCode::DeadlinePassedWaitingForLimitPlace
         }
         BuiltInCode::DeadlinePassedWhileQueuePaused => {
-            Some(horsies_core::catalog::BuiltInCode::DeadlinePassedWhileQueuePaused)
+            horsies_core::catalog::BuiltInCode::DeadlinePassedWhileQueuePaused
         }
-        BuiltInCode::StepInputRefused => Some(horsies_core::catalog::BuiltInCode::StepInputRefused),
-        BuiltInCode::RunLimitFull => Some(horsies_core::catalog::BuiltInCode::RunLimitFull),
+        BuiltInCode::StepInputRefused => horsies_core::catalog::BuiltInCode::StepInputRefused,
+        BuiltInCode::RunLimitFull => horsies_core::catalog::BuiltInCode::RunLimitFull,
         BuiltInCode::ChildDepthLimitReached => {
-            Some(horsies_core::catalog::BuiltInCode::ChildDepthLimitReached)
+            horsies_core::catalog::BuiltInCode::ChildDepthLimitReached
         }
-        BuiltInCode::SignalWaitTimedOut => {
-            Some(horsies_core::catalog::BuiltInCode::SignalWaitTimedOut)
-        }
+        BuiltInCode::SignalWaitTimedOut => horsies_core::catalog::BuiltInCode::SignalWaitTimedOut,
         BuiltInCode::UnhandledFailedOutcome => {
-            Some(horsies_core::catalog::BuiltInCode::UnhandledFailedOutcome)
+            horsies_core::catalog::BuiltInCode::UnhandledFailedOutcome
         }
         BuiltInCode::FailedOutcomeReturned => {
-            Some(horsies_core::catalog::BuiltInCode::FailedOutcomeReturned)
+            horsies_core::catalog::BuiltInCode::FailedOutcomeReturned
         }
-        BuiltInCode::UnhandledMaybeOutcome => None,
+        BuiltInCode::UnhandledMaybeOutcome => {
+            horsies_core::catalog::BuiltInCode::UnhandledMaybeOutcome
+        }
     }
 }
 
-/// `None` for a member of the core that the client does not list.
-pub(crate) fn built_in_code_of_core(
-    value: horsies_core::catalog::BuiltInCode,
-) -> Option<BuiltInCode> {
+pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -> BuiltInCode {
     match value {
-        horsies_core::catalog::BuiltInCode::UnhandledException => {
-            Some(BuiltInCode::UnhandledException)
-        }
-        horsies_core::catalog::BuiltInCode::ReturnTypeMismatch => {
-            Some(BuiltInCode::ReturnTypeMismatch)
-        }
+        horsies_core::catalog::BuiltInCode::UnhandledException => BuiltInCode::UnhandledException,
+        horsies_core::catalog::BuiltInCode::ReturnTypeMismatch => BuiltInCode::ReturnTypeMismatch,
         horsies_core::catalog::BuiltInCode::ReturnNotATaskResult => {
-            Some(BuiltInCode::ReturnNotATaskResult)
+            BuiltInCode::ReturnNotATaskResult
         }
         horsies_core::catalog::BuiltInCode::StoredInputUnreadable => {
-            Some(BuiltInCode::StoredInputUnreadable)
+            BuiltInCode::StoredInputUnreadable
         }
-        horsies_core::catalog::BuiltInCode::ResultTooLarge => Some(BuiltInCode::ResultTooLarge),
-        horsies_core::catalog::BuiltInCode::TaskTimeout => Some(BuiltInCode::TaskTimeout),
-        horsies_core::catalog::BuiltInCode::TaskStuck => Some(BuiltInCode::TaskStuck),
+        horsies_core::catalog::BuiltInCode::ResultTooLarge => BuiltInCode::ResultTooLarge,
+        horsies_core::catalog::BuiltInCode::TaskTimeout => BuiltInCode::TaskTimeout,
+        horsies_core::catalog::BuiltInCode::TaskStuck => BuiltInCode::TaskStuck,
         horsies_core::catalog::BuiltInCode::InlineStepStoppedByWakeUpTimeLimit => {
-            Some(BuiltInCode::InlineStepStoppedByWakeUpTimeLimit)
+            BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
         }
         horsies_core::catalog::BuiltInCode::AttemptCrashedItsChildProcess => {
-            Some(BuiltInCode::AttemptCrashedItsChildProcess)
+            BuiltInCode::AttemptCrashedItsChildProcess
         }
         horsies_core::catalog::BuiltInCode::AttemptLostWithSharedChildProcess => {
-            Some(BuiltInCode::AttemptLostWithSharedChildProcess)
+            BuiltInCode::AttemptLostWithSharedChildProcess
         }
         horsies_core::catalog::BuiltInCode::AttemptLostWhenReusedChildProcessDied => {
-            Some(BuiltInCode::AttemptLostWhenReusedChildProcessDied)
+            BuiltInCode::AttemptLostWhenReusedChildProcessDied
         }
         horsies_core::catalog::BuiltInCode::AttemptLostWithWorker => {
-            Some(BuiltInCode::AttemptLostWithWorker)
+            BuiltInCode::AttemptLostWithWorker
         }
         horsies_core::catalog::BuiltInCode::AttemptLostAtWorkerShutdown => {
-            Some(BuiltInCode::AttemptLostAtWorkerShutdown)
+            BuiltInCode::AttemptLostAtWorkerShutdown
         }
         horsies_core::catalog::BuiltInCode::AttemptLostSeatLeaseExpired => {
-            Some(BuiltInCode::AttemptLostSeatLeaseExpired)
+            BuiltInCode::AttemptLostSeatLeaseExpired
         }
         horsies_core::catalog::BuiltInCode::AttemptLostSeatDefect => {
-            Some(BuiltInCode::AttemptLostSeatDefect)
+            BuiltInCode::AttemptLostSeatDefect
         }
         horsies_core::catalog::BuiltInCode::NeighbourBlockedLoop => {
-            Some(BuiltInCode::NeighbourBlockedLoop)
+            BuiltInCode::NeighbourBlockedLoop
         }
-        horsies_core::catalog::BuiltInCode::NeighbourStuck => Some(BuiltInCode::NeighbourStuck),
+        horsies_core::catalog::BuiltInCode::NeighbourStuck => BuiltInCode::NeighbourStuck,
         horsies_core::catalog::BuiltInCode::TaskBlockedEventLoop => {
-            Some(BuiltInCode::TaskBlockedEventLoop)
+            BuiltInCode::TaskBlockedEventLoop
         }
         horsies_core::catalog::BuiltInCode::DeadlinePassedBeforeAttempt => {
-            Some(BuiltInCode::DeadlinePassedBeforeAttempt)
+            BuiltInCode::DeadlinePassedBeforeAttempt
         }
         horsies_core::catalog::BuiltInCode::DeadlinePassedWaitingForLimitPlace => {
-            Some(BuiltInCode::DeadlinePassedWaitingForLimitPlace)
+            BuiltInCode::DeadlinePassedWaitingForLimitPlace
         }
         horsies_core::catalog::BuiltInCode::DeadlinePassedWhileQueuePaused => {
-            Some(BuiltInCode::DeadlinePassedWhileQueuePaused)
+            BuiltInCode::DeadlinePassedWhileQueuePaused
         }
-        horsies_core::catalog::BuiltInCode::StepInputRefused => Some(BuiltInCode::StepInputRefused),
-        horsies_core::catalog::BuiltInCode::RunLimitFull => Some(BuiltInCode::RunLimitFull),
+        horsies_core::catalog::BuiltInCode::StepInputRefused => BuiltInCode::StepInputRefused,
+        horsies_core::catalog::BuiltInCode::RunLimitFull => BuiltInCode::RunLimitFull,
         horsies_core::catalog::BuiltInCode::ChildDepthLimitReached => {
-            Some(BuiltInCode::ChildDepthLimitReached)
+            BuiltInCode::ChildDepthLimitReached
         }
-        horsies_core::catalog::BuiltInCode::SignalWaitTimedOut => {
-            Some(BuiltInCode::SignalWaitTimedOut)
-        }
+        horsies_core::catalog::BuiltInCode::SignalWaitTimedOut => BuiltInCode::SignalWaitTimedOut,
         horsies_core::catalog::BuiltInCode::UnhandledFailedOutcome => {
-            Some(BuiltInCode::UnhandledFailedOutcome)
+            BuiltInCode::UnhandledFailedOutcome
         }
         horsies_core::catalog::BuiltInCode::FailedOutcomeReturned => {
-            Some(BuiltInCode::FailedOutcomeReturned)
+            BuiltInCode::FailedOutcomeReturned
+        }
+        horsies_core::catalog::BuiltInCode::UnhandledMaybeOutcome => {
+            BuiltInCode::UnhandledMaybeOutcome
         }
     }
 }
@@ -1547,7 +1507,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::RetryCodeNamedTwice => {
             Some(horsies_core::check::CheckProblemCode::RetryCodeNamedTwice)
         }
-        CheckProblemCode::RetryOnUnhandledMaybeOutcome => None,
+        CheckProblemCode::RetryOnUnhandledMaybeOutcome => {
+            Some(horsies_core::check::CheckProblemCode::RetryOnUnhandledMaybeOutcome)
+        }
         CheckProblemCode::ValueOutOfBound => {
             Some(horsies_core::check::CheckProblemCode::ValueOutOfBound)
         }
@@ -1856,7 +1818,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::GraphCheckInputDoesNotEncode => {
             Some(horsies_core::check::CheckProblemCode::GraphCheckInputDoesNotEncode)
         }
-        CheckProblemCode::CancelGraceOnBlockingSharedTask => None,
+        CheckProblemCode::CancelGraceOnBlockingSharedTask => {
+            Some(horsies_core::check::CheckProblemCode::CancelGraceOnBlockingSharedTask)
+        }
     }
 }
 
@@ -1948,6 +1912,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::RetryCodeNamedTwice => {
             Some(CheckProblemCode::RetryCodeNamedTwice)
+        }
+        horsies_core::check::CheckProblemCode::RetryOnUnhandledMaybeOutcome => {
+            Some(CheckProblemCode::RetryOnUnhandledMaybeOutcome)
         }
         horsies_core::check::CheckProblemCode::ValueOutOfBound => {
             Some(CheckProblemCode::ValueOutOfBound)
@@ -2254,6 +2221,12 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::ServerConnectionLimitUnreadable => {
             Some(CheckProblemCode::ServerConnectionLimitUnreadable)
         }
+        horsies_core::check::CheckProblemCode::OutcomeDiscardedWithoutIgnore => None,
+        horsies_core::check::CheckProblemCode::DeclaredErrorIsFinal => None,
+        horsies_core::check::CheckProblemCode::CancelGraceOnBlockingSharedTask => {
+            Some(CheckProblemCode::CancelGraceOnBlockingSharedTask)
+        }
+        horsies_core::check::CheckProblemCode::WorkerHasNoSeatForTaskMode => None,
     }
 }
 
@@ -2312,7 +2285,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::ValueErased => Some(horsies_core::refusal::RefusalCode::ValueErased),
         ReasonCode::IdRangeClosed => Some(horsies_core::refusal::RefusalCode::IdRangeClosed),
         ReasonCode::BatchItemRefused => Some(horsies_core::refusal::RefusalCode::BatchItemRefused),
-        ReasonCode::BatchItemKeyConflict => None,
+        ReasonCode::BatchItemKeyConflict => {
+            Some(horsies_core::refusal::RefusalCode::BatchItemKeyConflict)
+        }
         ReasonCode::BatchItemRunLimitFull => {
             Some(horsies_core::refusal::RefusalCode::BatchItemRunLimitFull)
         }
@@ -2372,7 +2347,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::StepLimitReached => Some(horsies_core::refusal::RefusalCode::StepLimitReached),
         ReasonCode::EndJoinNotMet => None,
         ReasonCode::NodeSkipped => None,
-        ReasonCode::ChildStepReleased => None,
+        ReasonCode::ChildStepReleased => {
+            Some(horsies_core::refusal::RefusalCode::ChildStepReleased)
+        }
         ReasonCode::DatabaseUnreachable => {
             Some(horsies_core::refusal::RefusalCode::DatabaseUnreachable)
         }
@@ -2985,7 +2962,6 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::PublishedValueNotDeclared => {
             Some(ReasonCode::PublishedValueNotDeclared)
         }
-        horsies_core::refusal::RefusalCode::CallerTransactionNotOpen => None,
         horsies_core::refusal::RefusalCode::NotAFireTimeOfPattern => {
             Some(ReasonCode::NotAFireTimeOfPattern)
         }
@@ -3004,16 +2980,12 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::DurationOverMaximum => {
             Some(ReasonCode::DurationOverMaximum)
         }
-        horsies_core::refusal::RefusalCode::TimeZonePresent => None,
-        horsies_core::refusal::RefusalCode::TextOfAnotherList => None,
         horsies_core::refusal::RefusalCode::StepOfAnotherDefinition => {
             Some(ReasonCode::StepOfAnotherDefinition)
         }
         horsies_core::refusal::RefusalCode::NodeIdOnDurableFunctionRun => {
             Some(ReasonCode::NodeIdOnDurableFunctionRun)
         }
-        horsies_core::refusal::RefusalCode::NoNodeNamed => None,
-        horsies_core::refusal::RefusalCode::GraphBuildRefused => None,
         horsies_core::refusal::RefusalCode::AppDatabaseNotInConfig => {
             Some(ReasonCode::AppDatabaseNotInConfig)
         }
@@ -3134,6 +3106,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
             Some(ReasonCode::ScheduleOwnedByCode)
         }
         horsies_core::refusal::RefusalCode::BatchItemRefused => Some(ReasonCode::BatchItemRefused),
+        horsies_core::refusal::RefusalCode::BatchItemKeyConflict => {
+            Some(ReasonCode::BatchItemKeyConflict)
+        }
         horsies_core::refusal::RefusalCode::BatchItemRunLimitFull => {
             Some(ReasonCode::BatchItemRunLimitFull)
         }
@@ -3168,6 +3143,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::GraphNotBuiltYet => Some(ReasonCode::GraphNotBuiltYet),
         horsies_core::refusal::RefusalCode::FeedReaderNotRegistered => {
             Some(ReasonCode::FeedReaderNotRegistered)
+        }
+        horsies_core::refusal::RefusalCode::ChildStepReleased => {
+            Some(ReasonCode::ChildStepReleased)
         }
         horsies_core::refusal::RefusalCode::OutcomeUnknown => None,
         horsies_core::refusal::RefusalCode::OutcomeUnknownCallAgain => None,

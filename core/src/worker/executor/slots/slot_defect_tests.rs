@@ -18,7 +18,7 @@ use crate::worker::executor::supervisor::Spawner;
 /// the bound.
 fn unsendable(number: u128) -> ClaimedTask {
     ClaimedTask {
-        task_name: "x".repeat(2 << 20),
+        task_name: "x".repeat(crate::worker::executor::protocol::MAX_META_BYTES as usize + 1),
         ..task(number, ExecutionMode::SharedAsync)
     }
 }

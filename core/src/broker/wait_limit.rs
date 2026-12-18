@@ -1,13 +1,13 @@
-//! The wait limit of a caller wait, checked once before any read.
+//! The wait limit of a caller wait.
 //!
 //! Caller waits run over the shared process listener with bounded internal wait
-//! slices and hold no pooled database connection across waits, so any positive
-//! duration or unlimited wait (`NoLimit` / `None`) is permitted. A zero
-//! duration is refused before any read.
+//! slices and hold no pooled database connection across waits, so any
+//! duration or unlimited wait (`NoLimit` / `None`) is permitted. A limit of
+//! zero reads the answer once and gives it: the run is open or it is not.
 //!
-//! The caller builds a [`WaitLimit`]. A client checks a `Within` limit with
-//! [`WaitLimit::as_read_limit`] before any statement, and core reads validate
-//! `Option<Duration>` with `WaitLimit::parse`.
+//! The caller builds a [`WaitLimit`]. A client reads it with
+//! [`WaitLimit::as_read_limit`], and core reads take `Option<Duration>` with
+//! `WaitLimit::parse`.
 
 use std::time::Duration;
 
@@ -18,49 +18,17 @@ use tokio::time::Instant;
 pub enum WaitLimit {
     /// Wait until the target condition settles, with no upper timeout.
     NoLimit,
-    /// Wait at most this positive duration. Zero is refused.
+    /// Wait at most this duration. Zero reads the answer once.
     Within(Duration),
 }
 
-/// A positive wait duration (`> Duration::ZERO`). Only [`BoundedWait::try_from`]
-/// builds one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct BoundedWait(Duration);
-
-impl BoundedWait {
-    /// The length of the wait.
-    pub(crate) const fn duration(self) -> Duration {
-        self.0
-    }
-}
-
-impl TryFrom<Duration> for BoundedWait {
-    type Error = WaitLimitRefused;
-
-    /// Accept any strictly positive duration; refuse `Duration::ZERO`. Pure.
-    fn try_from(limit: Duration) -> Result<Self, Self::Error> {
-        if limit.is_zero() {
-            return Err(WaitLimitRefused::ZeroDuration);
-        }
-        Ok(Self(limit))
-    }
-}
-
-/// Why a caller wait limit is refused before any read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum WaitLimitRefused {
-    /// A bounded wait must be strictly greater than zero.
-    #[error("wait limit must be greater than zero")]
-    ZeroDuration,
-}
-
-/// A validated wait limit used internally by core wait loops.
+/// A wait limit used internally by core wait loops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CheckedWaitLimit {
     /// Wait until the condition settles.
     NoLimit,
-    /// Wait at most this positive duration.
-    Within(BoundedWait),
+    /// Wait at most this duration (zero: read once).
+    Within(Duration),
 }
 
 impl CheckedWaitLimit {
@@ -70,34 +38,27 @@ impl CheckedWaitLimit {
     pub(crate) fn deadline_from(self, start: Instant) -> Option<Instant> {
         match self {
             Self::NoLimit => None,
-            Self::Within(bounded) => start.checked_add(bounded.duration()),
+            Self::Within(length) => start.checked_add(length),
         }
     }
 }
 
 impl WaitLimit {
-    /// Convert to the `Option<Duration>` representation taken by core reads:
-    /// `None` waits with no timeout; `Some` waits at most that positive duration.
-    /// Pure.
-    ///
-    /// Errors: [`WaitLimitRefused::ZeroDuration`] for `Within(Duration::ZERO)`.
-    pub fn as_read_limit(self) -> Result<Option<Duration>, WaitLimitRefused> {
+    /// The `Option<Duration>` representation taken by core reads: `None`
+    /// waits with no timeout; `Some` waits at most that duration. Pure.
+    pub fn as_read_limit(self) -> Option<Duration> {
         match self {
-            Self::NoLimit => Ok(None),
-            Self::Within(limit) => {
-                BoundedWait::try_from(limit).map(|bounded| Some(bounded.duration()))
-            }
+            Self::NoLimit => None,
+            Self::Within(limit) => Some(limit),
         }
     }
 
-    /// Parse the limit of a core read (`None`: no limit; `Some(d)`: positive
-    /// duration `d`). Pure.
-    ///
-    /// Errors: [`WaitLimitRefused::ZeroDuration`] for `Some(Duration::ZERO)`.
-    pub(crate) fn parse(timeout: Option<Duration>) -> Result<CheckedWaitLimit, WaitLimitRefused> {
+    /// The limit of a core read (`None`: no limit; `Some(d)`: at most `d`,
+    /// zero included). Pure.
+    pub(crate) fn parse(timeout: Option<Duration>) -> CheckedWaitLimit {
         match timeout {
-            None => Ok(CheckedWaitLimit::NoLimit),
-            Some(limit) => BoundedWait::try_from(limit).map(CheckedWaitLimit::Within),
+            None => CheckedWaitLimit::NoLimit,
+            Some(limit) => CheckedWaitLimit::Within(limit),
         }
     }
 }
@@ -107,28 +68,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn zero_duration_is_refused() {
-        assert_eq!(
-            BoundedWait::try_from(Duration::ZERO),
-            Err(WaitLimitRefused::ZeroDuration)
-        );
+    fn zero_duration_is_a_limit_that_reads_once() {
         assert_eq!(
             WaitLimit::Within(Duration::ZERO).as_read_limit(),
-            Err(WaitLimitRefused::ZeroDuration)
+            Some(Duration::ZERO)
         );
-        assert_eq!(
-            WaitLimit::parse(Some(Duration::ZERO)),
-            Err(WaitLimitRefused::ZeroDuration)
-        );
-        assert_eq!(
-            WaitLimitRefused::ZeroDuration.to_string(),
-            "wait limit must be greater than zero"
-        );
+        let start = Instant::now();
+        let limit = WaitLimit::parse(Some(Duration::ZERO));
+        assert_eq!(limit, CheckedWaitLimit::Within(Duration::ZERO));
+        assert_eq!(limit.deadline_from(start), Some(start));
     }
 
     #[test]
-    fn any_positive_duration_is_accepted_without_artificial_cap() {
+    fn any_duration_is_accepted_without_artificial_cap() {
         let cases = [
+            Duration::ZERO,
             Duration::from_nanos(1),
             Duration::from_millis(1_500),
             Duration::from_secs(7_200),
@@ -138,18 +92,13 @@ mod tests {
         ];
         for limit in cases {
             assert_eq!(
-                BoundedWait::try_from(limit).map(BoundedWait::duration),
-                Ok(limit),
-                "{limit:?}"
-            );
-            assert_eq!(
                 WaitLimit::Within(limit).as_read_limit(),
-                Ok(Some(limit)),
+                Some(limit),
                 "{limit:?}"
             );
             assert_eq!(
                 WaitLimit::parse(Some(limit)),
-                Ok(CheckedWaitLimit::Within(BoundedWait(limit))),
+                CheckedWaitLimit::Within(limit),
                 "{limit:?}"
             );
         }
@@ -157,8 +106,8 @@ mod tests {
 
     #[test]
     fn no_limit_has_no_deadline() {
-        assert_eq!(WaitLimit::NoLimit.as_read_limit(), Ok(None));
-        assert_eq!(WaitLimit::parse(None), Ok(CheckedWaitLimit::NoLimit));
+        assert_eq!(WaitLimit::NoLimit.as_read_limit(), None);
+        assert_eq!(WaitLimit::parse(None), CheckedWaitLimit::NoLimit);
         assert_eq!(
             CheckedWaitLimit::NoLimit.deadline_from(Instant::now()),
             None
@@ -169,10 +118,10 @@ mod tests {
     fn long_and_maximum_wait_deadlines_never_panic() {
         let start = Instant::now();
         let one_year = Duration::from_secs(365 * 86_400);
-        let yearly = WaitLimit::parse(Some(one_year)).expect("one-year wait accepted");
+        let yearly = WaitLimit::parse(Some(one_year));
         assert_eq!(yearly.deadline_from(start), start.checked_add(one_year));
 
-        let extreme = WaitLimit::parse(Some(Duration::MAX)).expect("Duration::MAX accepted");
+        let extreme = WaitLimit::parse(Some(Duration::MAX));
         // Overflowing monotonic clock returns None cleanly instead of panicking.
         assert_eq!(extreme.deadline_from(start), None);
     }

@@ -84,6 +84,7 @@ import type {
   CtxAwaitStepAns,
   CtxCommandWorkflowRunAnsRefusedRefusal,
   CtxCommandWorkflowRunReqAction,
+  CtxReadOtherRunAnsRefusedRefusal,
   CtxRunChildAns,
   CtxRunDatabaseStepAns,
   CtxRunInlineStepAns,
@@ -689,15 +690,20 @@ function makeAbsentRefusal(
   }
 }
 
-/** The run of the ref has another definition than the ref names (`found` is not known from the wire answer). */
-function makeRunOfAnotherDefinition(call: CallName, detail: string, isWorkflow: boolean): RunOfAnotherDefinition {
+/** The run of the ref has another definition than the ref names; `foundName` is the definition that the run has. */
+function makeRunOfAnotherDefinition(
+  call: CallName,
+  detail: string,
+  isWorkflow: boolean,
+  foundName: string,
+): RunOfAnotherDefinition {
   return {
     kind: "RUN_OF_ANOTHER_DEFINITION",
     code: "RUN_OF_ANOTHER_DEFINITION",
     retry: "AFTER_CALL_CHANGE",
     subject: makeSubject(call),
     detail,
-    found: { kind: isWorkflow ? "WORKFLOW" : "TASK", name: "" },
+    found: { kind: isWorkflow ? "WORKFLOW" : "TASK", name: foundName },
   };
 }
 
@@ -1473,7 +1479,7 @@ function decodeCtxSignalRefusal(
         retry: "AFTER_CALL_CHANGE",
         subject,
         detail: "run belongs to another workflow definition",
-        found: { kind: "WORKFLOW", name: "" },
+        found: { kind: "WORKFLOW", name: sig.found },
       };
     case "not_declared":
       return makeInvalidCall("SIGNAL_NOT_DECLARED", call, "signal not declared on target workflow", "payload");
@@ -2669,13 +2675,20 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   }
 
   #readRefusal(
-    refusal: "RUN_NOT_FOUND" | "RUN_DROPPED_BY_RETENTION" | "RUN_NOT_FOUND_MAY_STILL_COMMIT" | "RUN_OF_ANOTHER_DEFINITION",
+    refusal: CtxReadOtherRunAnsRefusedRefusal,
     call: CallName,
     isWorkflow: boolean,
   ): RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | RunOfAnotherDefinition {
-    return refusal === "RUN_OF_ANOTHER_DEFINITION"
-      ? makeRunOfAnotherDefinition(call, refusal, isWorkflow)
-      : makeAbsentRefusal(refusal, call);
+    switch (refusal.kind) {
+      case "run_of_another_definition":
+        return makeRunOfAnotherDefinition(call, "RUN_OF_ANOTHER_DEFINITION", isWorkflow, refusal.found);
+      case "run_not_found":
+        return makeAbsentRefusal("RUN_NOT_FOUND", call);
+      case "run_dropped_by_retention":
+        return makeAbsentRefusal("RUN_DROPPED_BY_RETENTION", call);
+      case "run_not_found_may_still_commit":
+        return makeAbsentRefusal("RUN_NOT_FOUND_MAY_STILL_COMMIT", call);
+    }
   }
 
   async published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<RecordedPublishedOutcome<V>> {

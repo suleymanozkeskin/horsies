@@ -124,7 +124,7 @@ mod tests {
         let before = codes.len();
         codes.dedup();
         assert_eq!(codes.len(), before);
-        assert_eq!(before, 28);
+        assert_eq!(before, 31);
     }
 
     #[test]

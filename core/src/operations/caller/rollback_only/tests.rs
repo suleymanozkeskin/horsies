@@ -58,27 +58,39 @@ pub(crate) async fn rows(fixture: &TaskSendFixture) -> Vec<i32> {
 fn each_driver_state_maps_to_one_outcome() {
     assert_eq!(
         rollback_only_of(state("22012")),
-        RollbackOnly::AbortedByStatement
+        Ok(RollbackOnly::AbortedByStatement)
     );
     assert_eq!(
         rollback_only_of(state("25P02")),
-        RollbackOnly::AbortedBefore
+        Ok(RollbackOnly::AbortedBefore)
     );
     assert_eq!(
         rollback_only_of(SqlStateOf::ConnectionLost),
-        RollbackOnly::ConnectionGone
+        Ok(RollbackOnly::ConnectionGone)
     );
-    for unconfirmed in [
+}
+
+#[test]
+fn any_error_answer_of_the_server_confirms_the_abort() {
+    for answered in [
         state("57014"),
+        state("42P01"),
         SqlStateOf::DatabaseCodeAbsent,
         SqlStateOf::DatabaseCodeMalformed,
-        SqlStateOf::NotADatabaseError,
     ] {
         assert_eq!(
-            rollback_only_of(unconfirmed),
-            RollbackOnly::NotConfirmed(NotConfirmed::OtherDriverFailure(unconfirmed))
+            rollback_only_of(answered),
+            Ok(RollbackOnly::AbortedByServerError(answered))
         );
     }
+}
+
+#[test]
+fn a_driver_failure_without_a_server_answer_is_not_confirmed() {
+    assert_eq!(
+        rollback_only_of(SqlStateOf::NotADatabaseError),
+        Err(NotConfirmed::NoServerAnswer(SqlStateOf::NotADatabaseError))
+    );
 }
 
 #[tokio::test]
@@ -86,8 +98,8 @@ async fn a_failed_call_leaves_a_transaction_that_commits_nothing() {
     let fixture = fixture_with_rows_table().await;
     let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
     insert(&caller, 1).await;
-    let outcome = make_rollback_only(&mut caller, &subject()).await;
-    assert_eq!(outcome, RollbackOnly::AbortedByStatement);
+    let outcome = make_rollback_only(&mut caller).await;
+    assert_eq!(outcome, Ok(RollbackOnly::AbortedByStatement));
     let later = caller.client().batch_execute("SELECT 1").await;
     let error = later.expect_err("a later statement fails in the aborted transaction");
     assert_eq!(error.code().map(|code| code.code()), Some("25P02"));
@@ -106,8 +118,8 @@ async fn a_savepoint_set_before_the_call_still_lets_the_caller_go_on() {
         .await
         .expect("set the savepoint");
     insert(&caller, 2).await;
-    let outcome = make_rollback_only(&mut caller, &subject()).await;
-    assert_eq!(outcome, RollbackOnly::AbortedByStatement);
+    let outcome = make_rollback_only(&mut caller).await;
+    assert_eq!(outcome, Ok(RollbackOnly::AbortedByStatement));
     caller
         .client()
         .batch_execute("ROLLBACK TO SAVEPOINT before_call")
@@ -128,8 +140,8 @@ async fn a_transaction_that_an_earlier_statement_aborted_is_already_rollback_onl
         .execute("INSERT INTO caller_rows (id) VALUES (1)", &[])
         .await
         .expect_err("the duplicate key aborts the transaction");
-    let outcome = make_rollback_only(&mut caller, &subject()).await;
-    assert_eq!(outcome, RollbackOnly::AbortedBefore);
+    let outcome = make_rollback_only(&mut caller).await;
+    assert_eq!(outcome, Ok(RollbackOnly::AbortedBefore));
     caller.commit().await;
     assert_eq!(rows(&fixture).await, Vec::<i32>::new());
 }
@@ -155,9 +167,60 @@ impl CallerTransaction for AnswersEverything {
 
 #[tokio::test]
 async fn a_driver_that_runs_the_abort_statement_to_its_end_is_not_confirmed() {
-    let outcome = make_rollback_only(&mut AnswersEverything, &subject()).await;
+    let outcome = make_rollback_only(&mut AnswersEverything).await;
+    assert_eq!(outcome, Err(NotConfirmed::StatementSucceeded));
+}
+
+/// A caller transaction whose driver fails the statement with no answer of
+/// the server.
+struct FailsOutsideTheServer;
+
+impl CallerTransaction for FailsOutsideTheServer {
+    type Error = Never;
+
+    async fn run(&mut self, _statement: &CallerStatement) -> Result<CallerResult, Never> {
+        Err(Never)
+    }
+
+    fn sql_state(_error: &Never) -> SqlStateOf {
+        SqlStateOf::NotADatabaseError
+    }
+}
+
+fn defect_of_unconfirmed_end<T: CallerTransaction + Send + 'static>(
+    mut caller: T,
+) -> HorsiesDefect {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.block_on(end_failed_call(&mut caller, &subject()))
+    }))
+    .expect_err("an unconfirmed abort raises a defect");
+    *raised
+        .downcast::<HorsiesDefect>()
+        .expect("the payload is a horsies defect")
+}
+
+#[test]
+fn a_statement_that_ran_to_its_end_raises_the_defect_with_the_call_as_subject() {
+    let defect = defect_of_unconfirmed_end(AnswersEverything);
+    assert_eq!(defect.subject, DefectSubject::Call(CallName::Send));
     assert_eq!(
-        outcome,
-        RollbackOnly::NotConfirmed(NotConfirmed::StatementSucceeded)
+        defect.cause,
+        DefectCause::CallerTransactionNotAborted {
+            cause: AbortNotConfirmed::StatementSucceeded
+        }
+    );
+}
+
+#[test]
+fn a_driver_failure_without_a_server_answer_raises_the_defect() {
+    let defect = defect_of_unconfirmed_end(FailsOutsideTheServer);
+    assert_eq!(
+        defect.cause,
+        DefectCause::CallerTransactionNotAborted {
+            cause: AbortNotConfirmed::NoServerAnswer
+        }
     );
 }

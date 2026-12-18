@@ -8,6 +8,7 @@ mod context_handle
 mod hosted_steps
 mod step_statements
 mod unhandled_failed_outcome
+mod unhandled_maybe_outcome
 use AppCode
 use AppCodeParts
 use AppCodec
@@ -262,11 +263,15 @@ use TaskRunFact
 use TaskRunLocation
 use TaskSendItem
 use TaskSendTrace
+use TestRunPlace
 use TextGraphBuilder
 use TypeMismatch
 use UnhandledFailedOutcome
 use UnhandledFailedOutcomeName
 use UnhandledFailedOutcomeRefused
+use UnhandledMaybeOutcome
+use UnhandledMaybeOutcomeName
+use UnhandledMaybeOutcomeRefused
 use UnreadableRecord
 use WaitAllAnswer
 use WaitAllMemberAnswer

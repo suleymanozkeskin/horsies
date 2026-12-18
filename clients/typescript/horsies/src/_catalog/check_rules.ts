@@ -199,6 +199,24 @@ export const CHECK_RULES: readonly CheckRule[] = [
     replacement: { kind: "NO_REPLACEMENT" },
     floors: { kind: "NO_FLOOR_LIST" },
   },
+  {
+    code: CheckProblemCode.OUTCOME_DISCARDED_WITHOUT_IGNORE,
+    text: "The body drops the outcome of a horsies call with `_ = <call>` instead of the explicit discard. `check` names the line, and this finding does not refuse the app.",
+    replacement: { kind: "REPLACE_WITH", text: "look at the outcome, or discard it with `ignore(...)`" },
+    floors: { kind: "NO_FLOOR_LIST" },
+  },
+  {
+    code: CheckProblemCode.DECLARED_ERROR_IS_FINAL,
+    text: "A declared error class is final; the copy of a run subclasses the declared error, and a final class cannot be subclassed.",
+    replacement: { kind: "REPLACE_WITH", text: "remove the final marker from the declared error class" },
+    floors: { kind: "NO_FLOOR_LIST" },
+  },
+  {
+    code: CheckProblemCode.CANCEL_GRACE_ON_BLOCKING_SHARED_TASK,
+    text: "A blocking task of the shared mode declares a cancel grace; a thread seat cannot be cancelled.",
+    replacement: { kind: "REPLACE_WITH", text: "declare the cancel grace on an async body or an isolated task, or remove it" },
+    floors: { kind: "NO_FLOOR_LIST" },
+  },
 ];
 
 export function ruleOf(code: CheckProblemCode): CheckRule | undefined {

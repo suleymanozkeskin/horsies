@@ -51,6 +51,9 @@ pub enum ClientCheckCode {
     PatchNotDeclared,
     NewSegmentOfAnotherWorkflow,
     AppImportRaised,
+    OutcomeDiscardedWithoutIgnore,
+    DeclaredErrorIsFinal,
+    CancelGraceOnBlockingSharedTask,
 }
 
 /// Why a code is not a client check code.
@@ -66,7 +69,7 @@ pub enum ClientCheckCodeRefused {
 
 impl ClientCheckCode {
     /// Every client check code, in the order of the catalog.
-    pub const ALL: [ClientCheckCode; 28] = [
+    pub const ALL: [ClientCheckCode; 31] = [
         ClientCheckCode::NodeValueUsedOutsideInput,
         ClientCheckCode::NodeOfAnotherBuilder,
         ClientCheckCode::GraphBuilderReadsClock,
@@ -95,6 +98,9 @@ impl ClientCheckCode {
         ClientCheckCode::PatchNotDeclared,
         ClientCheckCode::NewSegmentOfAnotherWorkflow,
         ClientCheckCode::AppImportRaised,
+        ClientCheckCode::OutcomeDiscardedWithoutIgnore,
+        ClientCheckCode::DeclaredErrorIsFinal,
+        ClientCheckCode::CancelGraceOnBlockingSharedTask,
     ];
 
     /// The member of the closed catalog of check problem codes. Pure.
@@ -152,17 +158,25 @@ impl ClientCheckCode {
                 CheckProblemCode::NewSegmentOfAnotherWorkflow
             }
             ClientCheckCode::AppImportRaised => CheckProblemCode::AppImportRaised,
+            ClientCheckCode::OutcomeDiscardedWithoutIgnore => {
+                CheckProblemCode::OutcomeDiscardedWithoutIgnore
+            }
+            ClientCheckCode::DeclaredErrorIsFinal => CheckProblemCode::DeclaredErrorIsFinal,
+            ClientCheckCode::CancelGraceOnBlockingSharedTask => {
+                CheckProblemCode::CancelGraceOnBlockingSharedTask
+            }
         }
     }
 
     /// Whether a problem of this code blocks `create`. A body that the scan
     /// could not read is a finding of `check`: an app that ships without its
-    /// sources still starts. Pure.
+    /// sources still starts. A discarded outcome is a finding too: `check`
+    /// names the line, and `create` does not refuse the app. Pure.
     pub const fn severity(self) -> CheckSeverity {
         match self {
-            ClientCheckCode::BodySourceNotAvailable | ClientCheckCode::BodyScanBoundReached => {
-                CheckSeverity::Finding
-            }
+            ClientCheckCode::BodySourceNotAvailable
+            | ClientCheckCode::BodyScanBoundReached
+            | ClientCheckCode::OutcomeDiscardedWithoutIgnore => CheckSeverity::Finding,
             ClientCheckCode::NodeValueUsedOutsideInput
             | ClientCheckCode::NodeOfAnotherBuilder
             | ClientCheckCode::GraphBuilderReadsClock
@@ -188,7 +202,9 @@ impl ClientCheckCode {
             | ClientCheckCode::PanicStrategyIsAbort
             | ClientCheckCode::PatchNotDeclared
             | ClientCheckCode::NewSegmentOfAnotherWorkflow
-            | ClientCheckCode::AppImportRaised => CheckSeverity::Problem,
+            | ClientCheckCode::AppImportRaised
+            | ClientCheckCode::DeclaredErrorIsFinal
+            | ClientCheckCode::CancelGraceOnBlockingSharedTask => CheckSeverity::Problem,
         }
     }
 

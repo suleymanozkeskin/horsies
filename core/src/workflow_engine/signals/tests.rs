@@ -293,12 +293,15 @@ async fn an_undeclared_name_another_definition_and_the_reserved_name_are_refused
         Err(SignalSendError::Refused(SignalRefusal::NotDeclared))
     ));
     let other = send(&h, request(&h, run, "dur.peer", "ask", b"1")).await;
-    assert!(matches!(
-        other,
-        Err(SignalSendError::Refused(
-            SignalRefusal::RunOfAnotherDefinition
-        ))
-    ));
+    assert!(
+        matches!(
+            &other,
+            Err(SignalSendError::Refused(
+                SignalRefusal::RunOfAnotherDefinition { found }
+            )) if found.as_str() == "dur.sig"
+        ),
+        "the refusal names the workflow that the run has: {other:?}"
+    );
     let reserved = prepare_signal(
         request(&h, run, "dur.sig", "horsies.end_request", b"1"),
         SignalSender::Caller,
@@ -842,6 +845,15 @@ async fn wait_for_reply_times_out_while_the_receiver_is_open_and_answers_not_com
     .expect("waited");
     assert!(matches!(
         waited,
+        ReplyWaitAnswer::TimedOut {
+            receiver_state: WorkflowRunState::Active
+        }
+    ));
+    let read_once = wait_for_reply(&h.pool, StatementLog::Off, None, sent, Duration::ZERO)
+        .await
+        .expect("a wait of zero reads the answer once");
+    assert!(matches!(
+        read_once,
         ReplyWaitAnswer::TimedOut {
             receiver_state: WorkflowRunState::Active
         }

@@ -94,6 +94,28 @@ pub(crate) async fn apply_under_seam<O: CoreOperation>(
     }
 }
 
+/// Runs `op` once, under the fault seam, for the in-call repair: a reply that
+/// the test runtime armed as lost is lost here, so the repair judges it as it
+/// judges a real one. The commit of the call stays.
+pub(crate) async fn apply_losing_armed_reply<O: CoreOperation>(
+    on: &Connected,
+    op: O,
+    mode: CallMode,
+    faults: &FaultSeam,
+) -> Applied<O::Answer> {
+    let lost_kind = lost_reply_kind(&op.lost_reply());
+    match apply_under_seam(on, op, mode, faults).await {
+        Applied::Answered(answer) => match faults.take_lost_reply(O::CALL) {
+            LostReplyArm::NotArmed => Applied::Answered(answer),
+            LostReplyArm::ArmedForNextTry | LostReplyArm::ArmedUntilGiveUp => {
+                drop(answer);
+                Applied::Failed(Failure::refused(lost_kind, LOST_REPLY_DETAIL))
+            }
+        },
+        other @ (Applied::Crashed(_) | Applied::Failed(_)) => other,
+    }
+}
+
 /// The log target of the record of a failed progress write.
 const PROGRESS_WRITE_FAILED: &str = "horsies.progress_write";
 
@@ -154,7 +176,9 @@ pub(crate) async fn settle<A>(
     match applied {
         Applied::Answered(answer) => match faults.take_lost_reply(call) {
             LostReplyArm::NotArmed => Ok(answer),
-            LostReplyArm::Armed => lost(subject, Some(answer)),
+            LostReplyArm::ArmedForNextTry | LostReplyArm::ArmedUntilGiveUp => {
+                lost(subject, Some(answer))
+            }
         },
         Applied::Crashed(point) => {
             if let FaultSeam::TestRuntime(hooks) = faults {

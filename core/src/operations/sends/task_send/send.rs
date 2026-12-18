@@ -336,6 +336,8 @@ impl SendTaskBatch {
 
 impl sealed::Sealed for SendTaskBatch {}
 
+impl NoWaitOperation for SendTaskBatch {}
+
 impl CoreOperation for SendTaskBatch {
     const CALL: CallName = CallName::SendBatch;
     const REFUSALS: &'static [RefusalCode] = SEND_BATCH_REFUSALS;

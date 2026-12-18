@@ -25,6 +25,7 @@ pub mod context_handle;
 pub mod hosted_steps;
 pub mod step_statements;
 pub mod unhandled_failed_outcome;
+pub mod unhandled_maybe_outcome;
 
 pub use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuildFuture, GraphBuildUserError,
@@ -66,6 +67,9 @@ pub use unhandled_failed_outcome::{
     ReturnedFailedOutcome, UnhandledFailedOutcome, UnhandledFailedOutcomeName,
     UnhandledFailedOutcomeRefused,
 };
+pub use unhandled_maybe_outcome::{
+    UnhandledMaybeOutcome, UnhandledMaybeOutcomeName, UnhandledMaybeOutcomeRefused,
+};
 
 // The task bodies of an app: the registry that `AppCode` holds, the two body
 // traits that a client implements, and what a body answers.
@@ -105,7 +109,7 @@ pub use crate::worker::executor::supervisor::ChildCommand;
 // child workflow that a task error carries.
 pub use crate::core::task::{
     AttemptLineage, AttemptOrigin, AttemptPlace, ClaimedPlace, FencingToken, FencingTokenRefused,
-    RerunEpoch, RootOrigin, SubWorkflowFailure, TaskAttempt, TaskAttemptRefused,
+    RerunEpoch, RootOrigin, SubWorkflowFailure, TaskAttempt, TaskAttemptRefused, TestRunPlace,
 };
 
 // The version of a workflow in the code registry.

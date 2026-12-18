@@ -265,6 +265,7 @@ context_union! {
         OfVersion = "of_version" {},
         At = "at" { instant: DateTime<Utc> },
         AfterDue = "after_due" { duration: DurationMicros },
+        NoDeadline = "no_deadline" {},
     }
 }
 
@@ -274,6 +275,7 @@ impl From<StartDeadlineWire> for WorkflowStartDeadline {
             StartDeadlineWire::OfVersion {} => Self::OfVersion,
             StartDeadlineWire::At { instant } => Self::At(instant),
             StartDeadlineWire::AfterDue { duration } => Self::AfterDue(duration.0),
+            StartDeadlineWire::NoDeadline {} => Self::NoDeadline,
         }
     }
 }

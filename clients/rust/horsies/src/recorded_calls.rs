@@ -202,6 +202,7 @@ fn start_call_named<S: StartCall>(
     let version = crate::link::narrowed::<u16, i16>("version", parts.version);
     let deadline = match item.deadline.0 {
         WorkflowStartDeadline::OfVersion => StartDeadlineWire::OfVersion {},
+        WorkflowStartDeadline::NoDeadline => StartDeadlineWire::NoDeadline {},
         WorkflowStartDeadline::At(instant) => StartDeadlineWire::At { instant },
         WorkflowStartDeadline::AfterDue(duration) => StartDeadlineWire::AfterDue {
             duration: wire::wire_span(name, "deadline", duration)?,
@@ -524,15 +525,21 @@ impl OtherRun {
     }
 }
 
-/// A refusal that the core records without a fact that the reason of the API holds. The reason is not made up: the
-/// read is a defect that names the missing fact.
-fn core_sends_no(call: CallName, refusal: &str, fact: &str) -> ! {
-    crate::link::defect(
-        format!("{call:?}"),
-        format!(
-            "the recorded refusal {refusal} carries no {fact} (WAITS FOR CORE: the core sends it with the refusal)"
-        ),
-    )
+/// The refusal `RunOfAnotherDefinition`: `found` is the definition that the run has, of the kind of the run.
+fn run_of_another_definition(
+    kind: NameKind,
+    found: &horsies_core::refusal::RegisteredName,
+    subject: ReasonSubject,
+    call: CallName,
+) -> AnyRefusal {
+    AnyRefusal::RunOfAnotherDefinition(RunOfAnotherDefinition {
+        found: NamedTarget {
+            kind,
+            name: found.as_str().to_owned(),
+        },
+        subject,
+        detail: format!("{call:?}: the target run belongs to another definition"),
+    })
 }
 
 fn absence_refusal(
@@ -560,8 +567,11 @@ fn absence_refusal(
     }
 }
 
+/// The refusal of a recorded read. `read_kind` is the kind of the run that the read named: the definition that the run
+/// has, when it is another one, is of the same kind.
 fn read_refusal_any(
     call: CallName,
+    read_kind: NameKind,
     subject: ReasonSubject,
     refusal: RecordedReadRefusal,
 ) -> AnyRefusal {
@@ -577,11 +587,9 @@ fn read_refusal_any(
         RecordedReadRefusal::RunDroppedByRetention => {
             absence_refusal(call, subject, WorkflowAbsenceReason::RunDroppedByRetention)
         }
-        RecordedReadRefusal::RunOfAnotherDefinition => core_sends_no(
-            call,
-            "RunOfAnotherDefinition",
-            "definition that the run has (`found`)",
-        ),
+        RecordedReadRefusal::RunOfAnotherDefinition { found } => {
+            run_of_another_definition(read_kind, &found, subject, call)
+        }
     }
 }
 
@@ -636,11 +644,9 @@ fn signal_refusal_any(
                 detail: "the target workflow run has ended".to_owned(),
             })
         }
-        CoreSignalRefusal::RunOfAnotherDefinition => core_sends_no(
-            call,
-            "RunOfAnotherDefinition",
-            "definition that the run has (`found`)",
-        ),
+        CoreSignalRefusal::RunOfAnotherDefinition { found } => {
+            run_of_another_definition(NameKind::Workflow, &found, subject, call)
+        }
         CoreSignalRefusal::NotDeclared => AnyRefusal::InvalidCall(InvalidCall {
             code: InvalidCallCode::SignalNotDeclared,
             field: "signal".to_owned(),
@@ -803,7 +809,7 @@ fn signal_or_start_refusal_any(
         RecordedSignalOrStartRefusal::Signal(
             refusal @ (CoreSignalRefusal::RunEnding
             | CoreSignalRefusal::RunEnded { .. }
-            | CoreSignalRefusal::RunOfAnotherDefinition),
+            | CoreSignalRefusal::RunOfAnotherDefinition { .. }),
         ) => crate::link::defect(
             format!("{call:?}"),
             format!(
@@ -925,6 +931,10 @@ async fn read_other_run<N: FromAnyRefusal>(
     {
         ContextAnswer::Read(RecordedRead::Refused(refusal)) => Err(from_any(read_refusal_any(
             call,
+            match target.id {
+                RunId::Task(_) => NameKind::Task,
+                RunId::Workflow(_) => NameKind::Workflow,
+            },
             target.subject(call),
             refusal,
         ))),
@@ -1533,16 +1543,40 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_signal_refusal_without_the_facts_of_its_reason_is_a_defect_that_names_the_missing_fact()
-     {
-        let other = defect_of(|| {
-            let _ = signal_refusal_any(
-                CallName::Signal,
-                subject(),
-                CoreSignalRefusal::RunOfAnotherDefinition,
-            );
-        });
-        assert!(other.cause.contains("found"), "{other}");
+    fn a_recorded_signal_refusal_of_another_definition_names_the_definition_that_the_run_has() {
+        let found = horsies_core::refusal::RegisteredName::new("dur.peer".to_owned())
+            .expect("a registered name");
+        let reason: RecordedSignalReason = from_any(signal_refusal_any(
+            CallName::Signal,
+            subject(),
+            CoreSignalRefusal::RunOfAnotherDefinition { found },
+        ));
+        match reason {
+            RecordedSignalReason::RunOfAnotherDefinition(other) => {
+                assert_eq!(other.found.kind, NameKind::Workflow);
+                assert_eq!(other.found.name, "dur.peer");
+            }
+            other => panic!("expected RunOfAnotherDefinition, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_recorded_read_refusal_of_another_definition_names_the_definition_with_the_kind_of_the_read_run() {
+        let found = horsies_core::refusal::RegisteredName::new("work.peer".to_owned())
+            .expect("a registered name");
+        let reason: RecordedReadReason = from_any(read_refusal_any(
+            CallName::State,
+            NameKind::Task,
+            subject(),
+            RecordedReadRefusal::RunOfAnotherDefinition { found },
+        ));
+        match reason {
+            RecordedReadReason::RunOfAnotherDefinition(other) => {
+                assert_eq!(other.found.kind, NameKind::Task);
+                assert_eq!(other.found.name, "work.peer");
+            }
+            other => panic!("expected RunOfAnotherDefinition, got {other:?}"),
+        }
     }
 
     #[test]

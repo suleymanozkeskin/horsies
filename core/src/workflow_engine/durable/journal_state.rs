@@ -148,6 +148,7 @@ pub(crate) enum StoredObservedFact {
     WorkflowPublished {
         step_seq: i32,
         publish_count: i32,
+        value_name_id: i32,
         stored_value: Vec<u8>,
         codec_root: Uuid,
     },
@@ -161,6 +162,7 @@ pub(crate) enum StoredObservedFact {
     },
     TaskPublished {
         publish_count: i32,
+        value_name_id: i32,
         stored_value: Vec<u8>,
     },
 }
@@ -450,11 +452,13 @@ impl StoredObservedFact {
             Self::WorkflowPublished {
                 step_seq,
                 publish_count,
+                value_name_id,
                 stored_value,
                 codec_root,
             } => ObservedFact::WorkflowPublished {
                 step_seq: *step_seq,
                 publish_count: *publish_count,
+                value_name_id: *value_name_id,
                 stored_value: stored_value.clone(),
                 codec_root: *codec_root,
             },
@@ -475,9 +479,11 @@ impl StoredObservedFact {
             },
             Self::TaskPublished {
                 publish_count,
+                value_name_id,
                 stored_value,
             } => ObservedFact::TaskPublished {
                 publish_count: *publish_count,
+                value_name_id: *value_name_id,
                 stored_value: stored_value.clone(),
             },
         })
@@ -542,7 +548,7 @@ impl StoredRecordedRead {
                 stored_value: stored_value.clone(),
             },
             Self::NotPublished => RecordedRead::NotPublished,
-            Self::Refused(refusal) => RecordedRead::Refused(*refusal),
+            Self::Refused(refusal) => RecordedRead::Refused(refusal.clone()),
         })
     }
 }
@@ -761,6 +767,7 @@ enum ObservedFactMeta {
     WorkflowPublished {
         step_seq: i32,
         publish_count: i32,
+        value_name_id: i32,
         value_slot: u8,
         codec_root: Uuid,
     },
@@ -775,6 +782,7 @@ enum ObservedFactMeta {
     },
     TaskPublished {
         publish_count: i32,
+        value_name_id: i32,
         value_slot: u8,
     },
 }
@@ -1210,11 +1218,13 @@ fn pack_observed_fact<'a>(
         StoredObservedFact::WorkflowPublished {
             step_seq,
             publish_count,
+            value_name_id,
             stored_value,
             codec_root,
         } => Ok(ObservedFactMeta::WorkflowPublished {
             step_seq: *step_seq,
             publish_count: *publish_count,
+            value_name_id: *value_name_id,
             value_slot: push_slot(
                 slots,
                 stored_value,
@@ -1225,9 +1235,11 @@ fn pack_observed_fact<'a>(
         }),
         StoredObservedFact::TaskPublished {
             publish_count,
+            value_name_id,
             stored_value,
         } => Ok(ObservedFactMeta::TaskPublished {
             publish_count: *publish_count,
+            value_name_id: *value_name_id,
             value_slot: push_slot(slots, stored_value, STORED_VALUE_MAXIMUM, "task published")?,
         }),
     }
@@ -1354,11 +1366,13 @@ fn unpack_observed_fact(
         ObservedFactMeta::WorkflowPublished {
             step_seq,
             publish_count,
+            value_name_id,
             value_slot,
             codec_root,
         } => Ok(StoredObservedFact::WorkflowPublished {
             step_seq,
             publish_count,
+            value_name_id,
             stored_value: take_slot(
                 slots,
                 value_slot,
@@ -1369,9 +1383,11 @@ fn unpack_observed_fact(
         }),
         ObservedFactMeta::TaskPublished {
             publish_count,
+            value_name_id,
             value_slot,
         } => Ok(StoredObservedFact::TaskPublished {
             publish_count,
+            value_name_id,
             stored_value: take_slot(slots, value_slot, STORED_VALUE_MAXIMUM, "task published")?,
         }),
     }
@@ -1473,7 +1489,9 @@ impl StoredRecordedRead {
                 )?,
             },
             Self::NotPublished => RecordedReadMeta::NotPublished,
-            Self::Refused(refusal) => RecordedReadMeta::Refused { refusal: *refusal },
+            Self::Refused(refusal) => RecordedReadMeta::Refused {
+                refusal: refusal.clone(),
+            },
         };
         let meta_val = serde_json::to_value(&meta)
             .map_err(|err| format!("recorded read metadata did not serialize: {err}"))?;
@@ -1874,6 +1892,39 @@ mod pure_tests {
             StoredRecordedRead::decode(&live_bytes).expect("decode live task"),
             live_read
         );
+    }
+
+    #[test]
+    fn a_published_fact_keeps_its_value_name_id_through_the_journal() {
+        let workflow = StoredChangeAnswer::Observed(StoredObservedFact::WorkflowPublished {
+            step_seq: 3,
+            publish_count: 2,
+            value_name_id: 41,
+            stored_value: b"w".to_vec(),
+            codec_root: Uuid::from_u128(10),
+        });
+        let task = StoredChangeAnswer::Observed(StoredObservedFact::TaskPublished {
+            publish_count: 5,
+            value_name_id: 42,
+            stored_value: b"t".to_vec(),
+        });
+        for answer in [workflow, task] {
+            let bytes = answer.encode_member_answer().expect("encode");
+            assert_eq!(
+                StoredChangeAnswer::decode_member_answer(&bytes).expect("decode"),
+                answer,
+                "the replay reads the id that was recorded"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_read_keeps_the_definition_that_the_run_has_through_the_journal() {
+        let refused = StoredRecordedRead::Refused(RecordedReadRefusal::RunOfAnotherDefinition {
+            found: crate::refusal::RegisteredName::new("dur.peer".to_owned()).expect("a name"),
+        });
+        let bytes = refused.encode().expect("encode");
+        assert_eq!(StoredRecordedRead::decode(&bytes).expect("decode"), refused);
     }
 
     #[test]

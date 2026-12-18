@@ -461,27 +461,18 @@ pub(crate) fn due_wire(call: CallName, delay: Option<Bound>) -> Result<DueWire, 
 }
 
 /// The deadline of a workflow start as the core holds it. `call_deadline` is the deadline that the call chose (none:
-/// the deadline of the version); `version_deadline` is the deadline of the started version.
+/// the deadline of the version; `RunDeadline::NoDeadline`: the run has none, also when its version declares one).
 ///
-/// A call with `RunDeadline::NoDeadline` over a version that has a deadline cannot be written: the core's start has
-/// no "no deadline" form for a version that has one.
-///
-/// Errors: the refusals of [`wire_span`] for the field `deadline`; `DurationOutOfRange` for the case above. Pure.
+/// Errors: the refusals of [`wire_span`] for the field `deadline`. Pure.
 pub(crate) fn workflow_start_deadline_of(
     call: CallName,
     call_deadline: Option<RunDeadline>,
-    version_deadline: Option<std::time::Duration>,
 ) -> Result<WorkflowStartDeadline, InvalidCall> {
-    match (call_deadline, version_deadline) {
-        (None, _) | (Some(RunDeadline::NoDeadline), None) => Ok(WorkflowStartDeadline::OfVersion),
-        (Some(RunDeadline::After(after)), _) => wire_span(call, "deadline", after)
+    match call_deadline {
+        None => Ok(WorkflowStartDeadline::OfVersion),
+        Some(RunDeadline::NoDeadline) => Ok(WorkflowStartDeadline::NoDeadline),
+        Some(RunDeadline::After(after)) => wire_span(call, "deadline", after)
             .map(|span| WorkflowStartDeadline::AfterDue(span.get())),
-        (Some(RunDeadline::NoDeadline), Some(_)) => Err(invalid_call(
-            call,
-            InvalidCallCode::DurationOutOfRange,
-            "deadline",
-            "the core cannot start a run with no deadline of a version that has a deadline",
-        )),
     }
 }
 
@@ -700,11 +691,9 @@ pub(crate) fn workflow_target_and_item<S: StartCall>(
         name: registered_name(name_of_call, "workflow", parts.name)?,
         version: Some(version),
     };
-    let version_deadline = entry.and_then(|entry| entry.deadline);
     let deadline = WorkflowDeadlineWire(workflow_start_deadline_of(
         name_of_call,
         options.deadline,
-        version_deadline,
     )?);
     let item = WorkflowItem {
         input,
@@ -987,7 +976,7 @@ mod tests {
     #[test]
     fn a_workflow_deadline_above_the_wire_range_is_refused() {
         let refused =
-            workflow_start_deadline_of(CALL, Some(RunDeadline::After(above_wire_range())), None);
+            workflow_start_deadline_of(CALL, Some(RunDeadline::After(above_wire_range())));
         assert_eq!(code_of(refused), InvalidCallCode::DurationOutOfRange);
     }
 
@@ -995,39 +984,24 @@ mod tests {
 
     #[test]
     fn a_workflow_start_without_a_chosen_deadline_takes_the_version_deadline() {
-        let none = workflow_start_deadline_of(CALL, None, Some(Duration::from_secs(60)))
-            .expect("accepted");
+        let none = workflow_start_deadline_of(CALL, None).expect("accepted");
         assert!(matches!(none, WorkflowStartDeadline::OfVersion));
     }
 
     #[test]
     fn a_workflow_start_with_a_chosen_length_counts_it_from_the_due_time() {
-        let after = workflow_start_deadline_of(
-            CALL,
-            Some(RunDeadline::After(Duration::from_secs(30))),
-            None,
-        )
-        .expect("accepted");
+        let after = workflow_start_deadline_of(CALL, Some(RunDeadline::After(Duration::from_secs(30))))
+            .expect("accepted");
         assert!(
             matches!(after, WorkflowStartDeadline::AfterDue(length) if length == Duration::from_secs(30))
         );
     }
 
     #[test]
-    fn no_deadline_over_a_version_with_no_deadline_is_the_version_deadline() {
-        let none = workflow_start_deadline_of(CALL, Some(RunDeadline::NoDeadline), None)
+    fn no_deadline_is_the_core_form_of_no_deadline_whatever_the_version_declares() {
+        let none = workflow_start_deadline_of(CALL, Some(RunDeadline::NoDeadline))
             .expect("accepted");
-        assert!(matches!(none, WorkflowStartDeadline::OfVersion));
-    }
-
-    #[test]
-    fn no_deadline_over_a_version_with_a_deadline_is_refused_not_dropped() {
-        let refused = workflow_start_deadline_of(
-            CALL,
-            Some(RunDeadline::NoDeadline),
-            Some(Duration::from_secs(60)),
-        );
-        assert_eq!(code_of(refused), InvalidCallCode::DurationOutOfRange);
+        assert!(matches!(none, WorkflowStartDeadline::NoDeadline));
     }
 
     // ---- the requests

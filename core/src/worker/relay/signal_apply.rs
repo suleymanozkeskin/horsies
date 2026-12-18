@@ -366,12 +366,12 @@ async fn apply_signal(
             )),
             Err(refusal) => Ok(ApplyDisposition::Refused(signal_refusal(
                 receiver.workflow_run_id,
-                refusal,
+                &refusal,
             ))),
         },
         Ok(SignalApplyOutcome::Refused(refusal)) => Ok(ApplyDisposition::Refused(signal_refusal(
             receiver.workflow_run_id,
-            refusal,
+            &refusal,
         ))),
         Ok(SignalApplyOutcome::Absent(reason)) => Ok(ApplyDisposition::Refused(absence_refusal(
             receiver.workflow_run_id,
@@ -382,7 +382,7 @@ async fn apply_signal(
 }
 
 /// The stored refusal of a signal that `workflow_run_id` refused. Pure.
-fn signal_refusal(workflow_run_id: Uuid, refusal: SignalRefusal) -> CallRefusedAtApply {
+fn signal_refusal(workflow_run_id: Uuid, refusal: &SignalRefusal) -> CallRefusedAtApply {
     match refusal {
         SignalRefusal::RunEnding => {
             CallRefusedAtApply::Signal(SignalRefusedAtApply::RunEnding { workflow_run_id })
@@ -390,9 +390,11 @@ fn signal_refusal(workflow_run_id: Uuid, refusal: SignalRefusal) -> CallRefusedA
         SignalRefusal::RunEnded { .. } => {
             CallRefusedAtApply::Signal(SignalRefusedAtApply::RunEnded { workflow_run_id })
         }
-        SignalRefusal::RunOfAnotherDefinition => CallRefusedAtApply::RunOfAnotherDefinition {
-            target_id: workflow_run_id,
-        },
+        SignalRefusal::RunOfAnotherDefinition { .. } => {
+            CallRefusedAtApply::RunOfAnotherDefinition {
+                target_id: workflow_run_id,
+            }
+        }
         SignalRefusal::NotDeclared => CallRefusedAtApply::InvalidCallRefused {
             item_index: 0,
             code: InvalidCallCode::SignalNotDeclared,
@@ -400,13 +402,13 @@ fn signal_refusal(workflow_run_id: Uuid, refusal: SignalRefusal) -> CallRefusedA
         SignalRefusal::BufferFull { buffer_limit } => {
             CallRefusedAtApply::Signal(SignalRefusedAtApply::BufferFull {
                 workflow_run_id,
-                buffer_limit,
+                buffer_limit: *buffer_limit,
             })
         }
         SignalRefusal::DedupKeyConflict { first_sent_at } => {
             CallRefusedAtApply::Signal(SignalRefusedAtApply::DedupKeyConflict {
                 workflow_run_id,
-                first_sent_at,
+                first_sent_at: *first_sent_at,
             })
         }
         SignalRefusal::PayloadOverLimit { .. } => CallRefusedAtApply::DeployRefused {
@@ -547,7 +549,7 @@ fn signal_or_start_refusal(refusal: SignalOrStartRefusal) -> CallRefusedAtApply 
         SignalOrStartRefusal::Signal {
             workflow_run_id,
             refusal,
-        } => signal_refusal(workflow_run_id, refusal),
+        } => signal_refusal(workflow_run_id, &refusal),
     }
 }
 

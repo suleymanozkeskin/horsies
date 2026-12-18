@@ -866,6 +866,15 @@ rule_case!(
 );
 
 rule_case!(
+    a_retry_policy_that_names_the_unhandled_maybe_outcome_is_retry_on_unhandled_maybe_outcome,
+    RetryOnUnhandledMaybeOutcome,
+    |f| {
+        let code = RetryCodeDeclaration::BuiltIn(BuiltInCode::UnhandledMaybeOutcome);
+        f.task_checks = vec![retry_check("t.a", &[], vec![code])];
+    }
+);
+
+rule_case!(
     a_retry_code_named_twice_is_retry_code_named_twice,
     RetryCodeNamedTwice,
     |f| {
@@ -1142,6 +1151,35 @@ rule_case!(
         f.worker.shared_async = SharedProcessesSettings::NoProcesses;
     }
 );
+
+rule_case!(
+    a_worker_with_no_isolated_children_and_an_isolated_task_is_worker_has_no_seat_for_task_mode,
+    WorkerHasNoSeatForTaskMode,
+    |f| {
+        f.worker.queues = vec![queue_of("default", QueueCapSettings::Unlimited)];
+        f.worker.isolated = IsolatedProcessesSettings::NoProcesses;
+    }
+);
+
+#[test]
+fn a_shared_task_with_no_shared_children_is_served_by_the_isolated_children() {
+    let mut fixture = Fixture::clean();
+    fixture.worker.queues = vec![queue_of("default", QueueCapSettings::Unlimited)];
+    fixture.worker.shared_async = SharedProcessesSettings::NoProcesses;
+    assert!(!fixture
+        .problems()
+        .contains(&CheckProblemCode::WorkerHasNoSeatForTaskMode));
+}
+
+#[test]
+fn a_task_on_a_queue_that_the_worker_does_not_serve_needs_no_seat() {
+    let mut fixture = Fixture::clean();
+    fixture.worker.isolated = IsolatedProcessesSettings::NoProcesses;
+    fixture.worker.queues = vec![queue_of("other", QueueCapSettings::Unlimited)];
+    assert!(!fixture
+        .problems()
+        .contains(&CheckProblemCode::WorkerHasNoSeatForTaskMode));
+}
 
 rule_case!(
     a_slice_and_linger_not_below_the_limit_is_wake_up_slice_and_linger_not_below_time_limit,
@@ -1779,13 +1817,13 @@ fn a_finding_of_the_host_does_not_stop_create() {
 }
 
 #[test]
-fn check_definitions_lists_a_finding_of_the_host() {
+fn check_definitions_answers_a_list_of_findings_alone_as_passed_with_the_findings() {
     let defs = clean_definitions();
     let code = code_of(&defs);
     let findings = [unreadable_body_problem(
         crate::check::ClientCheckCode::BodySourceNotAvailable,
     )];
-    let answer = crate::check::check_definitions(&crate::check::DefinitionInputs {
+    let inputs = crate::check::DefinitionInputs {
         family: ClientFamily::Python,
         definitions: &defs,
         code: &code,
@@ -1793,9 +1831,100 @@ fn check_definitions_lists_a_finding_of_the_host() {
         task_checks: &[],
         body_scans: &[],
         host_problems: &findings,
-    });
-    let invalid = answer.expect_err("check lists the finding");
-    let listed = &invalid.problems.problems()[0];
-    assert_eq!(listed.code, CheckProblemCode::BodySourceNotAvailable);
-    assert_eq!(listed.severity, crate::check::CheckSeverity::Finding);
+    };
+    let passed = crate::check::check_definitions(&inputs).expect("findings alone pass");
+    assert_eq!(passed.findings.len(), 1);
+    assert_eq!(
+        passed.findings[0].code,
+        CheckProblemCode::BodySourceNotAvailable
+    );
+    assert_eq!(
+        passed.findings[0].severity,
+        crate::check::CheckSeverity::Finding
+    );
+}
+
+#[test]
+fn check_definitions_lists_a_finding_beside_a_blocking_problem_in_invalid_config() {
+    let defs = clean_definitions();
+    let code = code_of(&defs);
+    let found = [
+        unreadable_body_problem(crate::check::ClientCheckCode::BodySourceNotAvailable),
+        unreadable_body_problem(crate::check::ClientCheckCode::DurableBodyReadsClock),
+    ];
+    let inputs = crate::check::DefinitionInputs {
+        family: ClientFamily::Python,
+        definitions: &defs,
+        code: &code,
+        blueprints: &[],
+        task_checks: &[],
+        body_scans: &[],
+        host_problems: &found,
+    };
+    let invalid =
+        crate::check::check_definitions(&inputs).expect_err("a blocking problem fails the check");
+    assert_eq!(invalid.problems.problems().len(), 2);
+}
+
+#[test]
+fn a_discarded_outcome_is_a_finding_and_does_not_stop_create() {
+    let problem = crate::check::ClientCheckProblem::new(
+        crate::check::ClientCheckCode::OutcomeDiscardedWithoutIgnore,
+        crate::check::CheckSubject::Task {
+            name: "t.a".to_owned(),
+        },
+        "line 4",
+    );
+    let mut fixture = Fixture::clean();
+    fixture.host_problems = vec![problem.clone()];
+    assert_eq!(fixture.problems(), Vec::new());
+
+    let defs = clean_definitions();
+    let code = code_of(&defs);
+    let findings = [problem];
+    let inputs = crate::check::DefinitionInputs {
+        family: ClientFamily::Python,
+        definitions: &defs,
+        code: &code,
+        blueprints: &[],
+        task_checks: &[],
+        body_scans: &[],
+        host_problems: &findings,
+    };
+    let passed = crate::check::check_definitions(&inputs).expect("a finding passes");
+    assert_eq!(passed.findings.len(), 1);
+    assert_eq!(
+        passed.findings[0].code,
+        CheckProblemCode::OutcomeDiscardedWithoutIgnore
+    );
+    assert_eq!(
+        passed.findings[0].severity,
+        crate::check::CheckSeverity::Finding
+    );
+    assert_eq!(passed.findings[0].subject.as_str(), "task t.a");
+}
+
+#[test]
+fn the_two_python_only_client_codes_that_block_are_listed_with_their_subject() {
+    for code in [
+        crate::check::ClientCheckCode::DeclaredErrorIsFinal,
+        crate::check::ClientCheckCode::CancelGraceOnBlockingSharedTask,
+    ] {
+        let mut fixture = Fixture::clean();
+        fixture.host_problems = vec![crate::check::ClientCheckProblem::new(
+            code,
+            crate::check::CheckSubject::Task {
+                name: "t.a".to_owned(),
+            },
+            "found",
+        )];
+        let invalid = fixture
+            .checked()
+            .err()
+            .expect("a blocking problem stops create");
+        let listed = &invalid.problems.problems()[0];
+        assert_eq!(listed.code, code.code());
+        assert_eq!(listed.subject.as_str(), "task t.a");
+        assert_eq!(listed.severity, crate::check::CheckSeverity::Problem);
+    }
 }

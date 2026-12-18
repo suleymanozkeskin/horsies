@@ -86,7 +86,7 @@ async fn a_signal_or_start_is_held_through_a_driver_adapter_and_survives_only_it
     let HeldCallAnswer::SameDatabase { call, .. } = answer else {
         panic!("a call on the horsies database is held");
     };
-    assert_eq!(call.kind, CallerCommandKind::SignalOrStart);
+    assert_eq!(call.verb, DeferredVerb::SignalOrStart);
     assert_eq!(call.storage, DeferredCallStorage::SameDbHeld);
     assert!(
         payload_of(&h, call.command_id).await.is_none(),
@@ -193,7 +193,7 @@ async fn a_signal_or_start_is_outboxed_on_the_app_database_and_never_committed_b
         panic!("outboxed");
     };
     assert_eq!(call.storage, DeferredCallStorage::SeparateAppOutbox);
-    assert_eq!(call.kind, CallerCommandKind::SignalOrStart);
+    assert_eq!(call.verb, DeferredVerb::SignalOrStart);
     let sql = format!("SELECT count(*) FROM public.{APP_OUTBOX_TABLE} WHERE command_id = $1");
     let inside: i64 = caller
         .client()

@@ -347,6 +347,7 @@ context_union! {
         WorkflowPublished = "workflow_published" {
             step_seq: Int32,
             publish_count: Int32,
+            value_name_id: Int32,
             stored_value: StoredBytes,
             codec_root: Uuid,
         },
@@ -358,7 +359,7 @@ context_union! {
             failure: Option<TaskEndFailureWire>,
             stored_result: Option<StoredBytes>,
         },
-        TaskPublished = "task_published" { publish_count: Int32, stored_value: StoredBytes },
+        TaskPublished = "task_published" { publish_count: Int32, value_name_id: Int32, stored_value: StoredBytes },
     }
 }
 
@@ -444,11 +445,13 @@ impl From<ObservedFact> for ObservedFactWire {
             ObservedFact::WorkflowPublished {
                 step_seq,
                 publish_count,
+                value_name_id,
                 stored_value,
                 codec_root,
             } => Self::WorkflowPublished {
                 step_seq: Int32(step_seq),
                 publish_count: Int32(publish_count),
+                value_name_id: Int32(value_name_id),
                 stored_value: RawBytes(stored_value),
                 codec_root,
             },
@@ -469,9 +472,11 @@ impl From<ObservedFact> for ObservedFactWire {
             },
             ObservedFact::TaskPublished {
                 publish_count,
+                value_name_id,
                 stored_value,
             } => Self::TaskPublished {
                 publish_count: Int32(publish_count),
+                value_name_id: Int32(value_name_id),
                 stored_value: RawBytes(stored_value),
             },
         }

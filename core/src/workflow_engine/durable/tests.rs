@@ -42,6 +42,7 @@ use crate::core::history::commands::CoverageOptions;
 use crate::core::history::enqueue::{
     prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
 };
+use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::lifecycle::AttemptFence;
 use crate::core::task::DeadlineScope;
 use crate::core::value_codec::NoValueCodec;
@@ -208,8 +209,13 @@ impl DurableFixture {
                         workflow_name: "dur.parent".to_owned(),
                         body: WorkflowVersionBody::DurableFunction {
                             segment_limit: TEST_DURABLE_SEGMENT_STEPS,
-                            observed_definitions: vec![],
-                            sent_definitions: vec![],
+                            observed_definitions: vec![WaitTarget::Workflow(
+                                "dur.child".to_owned(),
+                            )],
+                            sent_definitions: vec![
+                                WaitTarget::Task("work.echo".to_owned()),
+                                WaitTarget::Workflow("dur.child".to_owned()),
+                            ],
                         },
                         version: 1,
                         wake_up_queue: "default".to_owned(),
@@ -490,6 +496,25 @@ impl DurableFixture {
             "expected Applied task end, got {outcome:?}"
         );
         item.task_run_id
+    }
+
+    /// The stored quarantine detail of a run, for a failure message; empty
+    /// when the run has none.
+    pub(super) async fn quarantine_text(&self, run_id: Uuid) -> String {
+        let row = self
+            .db
+            .client()
+            .query_one(
+                "SELECT quarantine_detail FROM horsies.horsies_workflow_runs \
+                 WHERE id = $1 AND retention_class_id = $2",
+                &[&run_id, &self.wf_rc_id],
+            )
+            .await
+            .unwrap();
+        let detail: Option<Vec<u8>> = row.get("quarantine_detail");
+        detail
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default()
     }
 
     pub(super) async fn read_run_state_and_quarantine(&self, run_id: Uuid) -> (i16, Option<i16>) {
@@ -1136,6 +1161,13 @@ async fn durable_segments_open_step_refusal_o_segment_replay_and_segment_full() 
                 let h = ctx
                     .start_task(DurableTaskRequest::new("work.echo", b"\"s1\"".to_vec()))
                     .await?;
+                // The replay of the refused call gives the recorded refusal,
+                // though the step has ended.
+                let err = ctx.new_segment(b"{\"round\":2}".to_vec(), None).unwrap_err();
+                assert!(matches!(
+                    err,
+                    DurableBodyError::NewSegment(NewSegmentError::NewSegmentWithOpenSteps { open_steps }) if open_steps >= 1
+                ));
                 let out = ctx.await_step(h)?;
                 assert_eq!(out, DurableStepOutcome::Succeeded(b"\"s1-done\"".to_vec()));
                 ctx.new_segment(b"{\"round\":2}".to_vec(), None)
@@ -1144,12 +1176,15 @@ async fn durable_segments_open_step_refusal_o_segment_replay_and_segment_full() 
     )
     .await
     .unwrap();
-    assert_eq!(r2.loaded_segment_steps, 1);
+    assert_eq!(
+        r2.loaded_segment_steps, 2,
+        "the step and the record of the refused call"
+    );
     assert!(matches!(
         r2.outcome,
         DurableTurnOutcome::NewSegment {
             new_segment: 2,
-            new_segment_first_seq: 1,
+            new_segment_first_seq: 2,
             ..
         }
     ));
@@ -1179,7 +1214,11 @@ async fn durable_segments_open_step_refusal_o_segment_replay_and_segment_full() 
         |ctx| {
             Box::pin(async move {
                 assert_eq!(ctx.segment(), 2);
-                assert_eq!(ctx.segment_first_seq(), 1);
+                assert_eq!(
+                    ctx.segment_first_seq(),
+                    2,
+                    "the step and the record of the refused call are the first segment"
+                );
                 assert_eq!(ctx.loaded_step_count(), 0);
                 assert_eq!(ctx.input(), b"{\"round\":2}");
                 let r = ctx.record(|| b"\"carried-ok\"".to_vec()).await?;
@@ -3542,4 +3581,541 @@ async fn durable_step_outcome_deadline_expired_carries_ended_at_and_deadline_cau
     );
     let (st, _) = fx.read_run_state_and_quarantine(run_id).await;
     assert_eq!(st, 7);
+}
+
+/// A recorded refusal of a send or a start by a run limit answers the
+/// capacity that the limit has when the answer is encoded, not a capacity of
+/// its definition: the answer after a change of the capacity names the new one.
+#[tokio::test]
+async fn a_recorded_run_limit_refusal_answers_the_current_capacity_of_its_limit() {
+    use crate::host::ContextAnswer;
+    use crate::operations::wire::context::{prepare_answer, PreparedAnswer};
+    use crate::workflow_engine::durable::recorded_calls::{
+        RecordedRunRefusal, RecordedSend, RecordedStart,
+    };
+
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let limit_id: i32 = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT run_limit_id FROM horsies.horsies_run_limits WHERE name = 'refuse_one'",
+            &[],
+        )
+        .await
+        .expect("read the run limit")
+        .get(0);
+    let url = fx.db.url().to_owned();
+    let heard = Arc::new(std::sync::Mutex::new(Vec::<(i64, i64, i64)>::new()));
+    let seen = Arc::clone(&heard);
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begun,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            let seen = Arc::clone(&seen);
+            let url = url.clone();
+            Box::pin(async move {
+                let refusal = || RecordedRunRefusal::RunLimitFull {
+                    run_limit_id: limit_id,
+                    limit_key_digest: Uuid::nil(),
+                };
+                let max_open_of = |prepared: PreparedAnswer| match prepared {
+                    PreparedAnswer::Encoded(answer) => answer.json["refusal"]["max_open"]
+                        .as_i64()
+                        .expect("the refusal names its max_open"),
+                    PreparedAnswer::RecordBegun(_) => panic!("a refusal is an encoded answer"),
+                };
+                let sent =
+                    prepare_answer(ctx, ContextAnswer::Sent(RecordedSend::Refused(refusal())))
+                        .await?;
+                let started = prepare_answer(
+                    ctx,
+                    ContextAnswer::Started(RecordedStart::Refused(refusal())),
+                )
+                .await?;
+                let first = max_open_of(sent);
+                let second = max_open_of(started);
+                crate::test_support::connect(&url)
+                    .await
+                    .execute(
+                    "UPDATE horsies.horsies_run_limits SET max_open = 7 WHERE run_limit_id = $1",
+                    &[&limit_id],
+                )
+                .await
+                .expect("change the capacity");
+                let later =
+                    prepare_answer(ctx, ContextAnswer::Sent(RecordedSend::Refused(refusal())))
+                        .await?;
+                seen.lock()
+                    .unwrap()
+                    .push((first, second, max_open_of(later)));
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .expect("the wake-up runs");
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    assert_eq!(
+        *heard.lock().unwrap(),
+        vec![(1, 1, 7)],
+        "the capacity of the definition is 1; the answer after the change names 7"
+    );
+}
+
+/// A `new_segment` that met an open step is refused, and its record keeps the
+/// refusal: the replay in the next wake-up gives the same refusal after the
+/// step ended, and a call that follows it in the same wake-up gives its own.
+#[tokio::test]
+async fn a_refused_new_segment_is_recorded_and_a_replay_gives_the_same_refusal() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let refusals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+    let first_wake_up = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let seen = Arc::clone(&refusals);
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first_wake_up,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            let seen = Arc::clone(&seen);
+            Box::pin(async move {
+                let handle = ctx
+                    .start_child(DurableChildRequest::new(
+                        "dur.child_limited",
+                        b"\"first\"".to_vec(),
+                    ))
+                    .await?;
+                for _ in 0..2 {
+                    let refused = ctx.new_segment(b"carry".to_vec(), None);
+                    seen.lock().unwrap().push(format!("{refused:?}"));
+                }
+                let _ = ctx.await_step(handle)?;
+                Ok(DurableBodyResult::Completed(b"\"never\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .expect("the first wake-up runs");
+    assert!(matches!(report.outcome, DurableTurnOutcome::Suspend { .. }));
+    let journal: Vec<(i32, i16)> = fx
+        .db
+        .client()
+        .query(
+            "SELECT step_seq, kind FROM horsies.horsies_workflow_run_steps \
+             WHERE workflow_run_id = $1 ORDER BY step_seq",
+            &[&run],
+        )
+        .await
+        .expect("read the journal")
+        .iter()
+        .map(|row| (row.get("step_seq"), row.get("kind")))
+        .collect();
+    assert_eq!(
+        journal.iter().filter(|(_, kind)| *kind == 9).count(),
+        2,
+        "each refused call recorded one step: {journal:?}"
+    );
+
+    let child = fx
+        .claim_and_begin(fx.limited_child_route_id, fx.limited_child_vid)
+        .await;
+    let _ = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &child,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        |_ctx| Box::pin(async move { Ok(DurableBodyResult::Completed(b"\"lim_ok\"".to_vec())) }),
+    )
+    .await
+    .expect("the child runs");
+
+    let second_wake_up = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    assert_eq!(second_wake_up.workflow_run_id, run);
+    let seen = Arc::clone(&refusals);
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &second_wake_up,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            let seen = Arc::clone(&seen);
+            Box::pin(async move {
+                let handle = ctx
+                    .start_child(DurableChildRequest::new(
+                        "dur.child_limited",
+                        b"\"first\"".to_vec(),
+                    ))
+                    .await?;
+                for _ in 0..2 {
+                    let refused = ctx.new_segment(b"carry".to_vec(), None);
+                    seen.lock().unwrap().push(format!("{refused:?}"));
+                }
+                let outcome = ctx.await_step(handle)?;
+                assert_eq!(
+                    outcome,
+                    DurableStepOutcome::Succeeded(b"\"lim_ok\"".to_vec())
+                );
+                let closed = ctx.new_segment(b"carry".to_vec(), None);
+                seen.lock().unwrap().push(format!("{closed:?}"));
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .expect("the second wake-up runs");
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    let seen = refusals.lock().unwrap().clone();
+    assert_eq!(seen.len(), 5, "{seen:?}");
+    let refused = "Err(NewSegment(NewSegmentWithOpenSteps { open_steps: 1 }))";
+    assert_eq!(seen[0], refused);
+    assert_eq!(seen[1], refused);
+    assert_eq!(seen[2], refused, "the replay gives the recorded refusal");
+    assert_eq!(
+        seen[3], refused,
+        "and for the second call of the first wake-up"
+    );
+    assert!(
+        seen[4].starts_with("Ok(NewSegment"),
+        "with no step open the call after the end of the step succeeds: {}",
+        seen[4]
+    );
+}
+
+/// Reads the steps of `run` as a list and one by one, and checks that the list
+/// holds `recorded_values` steps of the kind recorded value and that each step
+/// reads alone as the list gives it.
+async fn assert_steps_read_back(fx: &DurableFixture, run: Uuid, recorded_values: usize) {
+    use crate::broker::workflow_reads::{
+        read_workflow_step, read_workflow_steps, StepSelector, WorkflowStepReadOutcome,
+        WorkflowStepsReadOutcome,
+    };
+    let steps = match read_workflow_steps(
+        &fx.pool,
+        StatementLog::Off,
+        run,
+        Some(fx.wf_rc_id),
+        Some(&NoValueCodec),
+    )
+    .await
+    .expect("the steps read")
+    {
+        WorkflowStepsReadOutcome::Found(steps) => steps,
+        other => panic!("expected the steps, got {other:?}"),
+    };
+    let found_values = steps.iter().filter(|step| step.kind as i16 == 9).count();
+    assert_eq!(
+        found_values, recorded_values,
+        "patch, now, new_id, record, refusal: {steps:?}"
+    );
+    for step in &steps {
+        let one = read_workflow_step(
+            &fx.pool,
+            StatementLog::Off,
+            run,
+            &StepSelector::BySeq(step.step_seq),
+            Some(fx.wf_rc_id),
+            Some(&NoValueCodec),
+        )
+        .await
+        .expect("the step reads");
+        match one {
+            WorkflowStepReadOutcome::Found(found) => assert_eq!(&found, step),
+            other => panic!("expected step {}, got {other:?}", step.step_seq),
+        }
+    }
+}
+
+/// The body of the read test: every kind of recorded call, then a refused
+/// `new_segment` while a child step is open.
+async fn record_every_kind_then_refuse(
+    ctx: &mut DurableContext,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let _applies = ctx.patch("p1").await?;
+    let _now = ctx.now().await?;
+    let _id = ctx.new_id().await?;
+    let _value = ctx.record(|| b"\"kept\"".to_vec()).await?;
+    let handle = ctx
+        .start_child(DurableChildRequest::new(
+            "dur.child_limited",
+            b"\"first\"".to_vec(),
+        ))
+        .await?;
+    let refused = ctx.new_segment(b"carry".to_vec(), None);
+    assert!(refused.is_err(), "a step is open: {refused:?}");
+    let _outcome = ctx.await_step(handle)?;
+    Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+}
+
+/// The steps of a run that recorded every kind of recorded call and a refusal
+/// of `new_segment` read back whole, as a list and one by one: the record of a
+/// refusal is a stored value like the others.
+#[tokio::test]
+async fn a_run_with_every_recorded_call_and_a_refused_new_segment_reads_back_step_by_step() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+
+    let first = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first,
+        &options,
+        |ctx| Box::pin(record_every_kind_then_refuse(ctx)),
+    )
+    .await
+    .expect("the first wake-up runs");
+    assert!(matches!(report.outcome, DurableTurnOutcome::Suspend { .. }));
+    let child = fx
+        .claim_and_begin(fx.limited_child_route_id, fx.limited_child_vid)
+        .await;
+    let _ = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &child,
+        &options,
+        |_ctx| Box::pin(async move { Ok(DurableBodyResult::Completed(b"\"lim_ok\"".to_vec())) }),
+    )
+    .await
+    .expect("the child runs");
+    let second = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &second,
+        &options,
+        |ctx| Box::pin(record_every_kind_then_refuse(ctx)),
+    )
+    .await
+    .expect("the second wake-up runs");
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+
+    assert_steps_read_back(&fx, run, 5).await;
+}
+
+/// The classes that the body of the recorded-call read test needs.
+#[derive(Clone, Copy)]
+struct RecordedCallClasses {
+    task_class_id: i16,
+    workflow_class_id: i16,
+}
+
+/// The body of the recorded-call read test: a send, a start, a signal, a read
+/// of another run, an end request and a command of the child (each is a
+/// recorded call; the child run takes some of them and refuses others), then
+/// both waits.
+async fn make_every_recorded_call(
+    ctx: &mut DurableContext,
+    classes: RecordedCallClasses,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    use crate::workflow_engine::durable::recorded_calls::{RecordedReadTarget, RecordedReadWhat};
+    use crate::workflow_engine::durable::waits::{WaitMember, WaitUntil};
+    use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+    use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalSendRequest};
+
+    let child = ctx
+        .start_child(DurableChildRequest::new("dur.child", b"{}".to_vec()))
+        .await?;
+    let child_run = child
+        .child_workflow_run_id
+        .expect("the child run is made with its step");
+    let child_at = WorkflowRunLocation {
+        workflow_run_id: child_run,
+        retention_class_id: classes.workflow_class_id,
+    };
+    let _ = ctx
+        .send(crate::core::history::enqueue::TaskSendItem::new(
+            "work.echo",
+            classes.task_class_id,
+            b"1".to_vec(),
+        ))
+        .await?;
+    let _ = ctx
+        .start(WorkflowStartItem::new(
+            "dur.child",
+            Some(1),
+            classes.workflow_class_id,
+            b"{}".to_vec(),
+        ))
+        .await?;
+    let _ = ctx
+        .signal(SignalSendRequest {
+            target: child_at,
+            expected_workflow_name: "dur.child".to_owned(),
+            signal_name: "approval".to_owned(),
+            payload: b"1".to_vec(),
+            match_key: SignalMatchKey::NoKey,
+            dedup: SignalDedup::ByRequestId,
+            request_id: mint_workflow_id().expect("a request id"),
+        })
+        .await?;
+    let _ = ctx
+        .read_other_run(
+            RecordedReadTarget::WorkflowRun {
+                run: child_at,
+                workflow_name: "dur.child".to_owned(),
+            },
+            RecordedReadWhat::State,
+        )
+        .await?;
+    let _ = ctx
+        .request_end(child_at, Duration::from_secs(60), "done")
+        .await?;
+    let _ = ctx
+        .command_workflow_run(child_at, WorkflowRunCommandAction::Resume, "continue")
+        .await?;
+    let _first = ctx
+        .wait_first(
+            &[WaitMember::Step(child)],
+            WaitUntil::Bound(GraphTimerTarget::AfterDuration {
+                duration_micros: 3_600_000_000,
+            }),
+        )
+        .await?;
+    let _all = ctx
+        .wait_all(
+            &[WaitMember::Step(child)],
+            &[],
+            WaitUntil::Bound(GraphTimerTarget::AfterDuration {
+                duration_micros: 3_600_000_000,
+            }),
+        )
+        .await?;
+    Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+}
+
+/// A run that made every kind of recorded call and both waits reads back step
+/// by step: the answer of a recorded call or a wait is a journal form, not a
+/// stored value, and the step read does not decode it as one.
+#[tokio::test]
+async fn a_run_with_every_recorded_call_and_both_waits_reads_back_step_by_step() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let classes = RecordedCallClasses {
+        task_class_id: fx.task_rc_id,
+        workflow_class_id: fx.wf_rc_id,
+    };
+    let first = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first,
+        &options,
+        move |ctx| Box::pin(make_every_recorded_call(ctx, classes)),
+    )
+    .await
+    .expect("the first wake-up runs");
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}: {}",
+        report.outcome,
+        fx.quarantine_text(run).await
+    );
+    let child = fx.claim_and_begin(fx.child_route_id, fx.child_vid).await;
+    let _ = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &child,
+        &options,
+        |_ctx| Box::pin(async move { Ok(DurableBodyResult::Completed(b"\"c\"".to_vec())) }),
+    )
+    .await
+    .expect("the child runs");
+    let second = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &second,
+        &options,
+        move |ctx| Box::pin(make_every_recorded_call(ctx, classes)),
+    )
+    .await
+    .expect("the second wake-up runs");
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}: {}",
+        report.outcome,
+        fx.quarantine_text(run).await
+    );
+    assert_steps_read_back(&fx, run, 0).await;
+}
+
+fn refuse_then_wait(
+    ctx: &mut DurableContext,
+) -> crate::workflow_engine::port_tests::support::DurableBodyFuture<'_> {
+    use crate::workflow_engine::durable::waits::{WaitMember, WaitUntil};
+    use crate::workflow_engine::graph_runtime::GraphTimerTarget;
+    Box::pin(async move {
+        let handle = ctx
+            .start_task(DurableTaskRequest::new("work.echo", b"\"s1\"".to_vec()))
+            .await?;
+        let refused = ctx.new_segment(b"carry".to_vec(), None);
+        assert!(refused.is_err());
+        let until = WaitUntil::Bound(GraphTimerTarget::AfterDuration {
+            duration_micros: 3_600_000_000,
+        });
+        let _ended = ctx
+            .wait_all(&[WaitMember::Step(handle)], &[], until)
+            .await?;
+        Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+    })
+}
+
+/// The refusal of `new_segment` while a step is open, followed by a wait for
+/// that step: the wait takes the step after the record, and the replay after
+/// the step ended completes the run.
+#[tokio::test]
+async fn a_refused_new_segment_before_a_wait_is_replayed_and_the_run_completes() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let first = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        refuse_then_wait,
+    )
+    .await
+    .expect("the first wake-up runs");
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}",
+        report.outcome
+    );
+    let _ = fx.complete_one_queued_task(b"\"s1-done\"").await;
+    let second = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    assert_eq!(second.workflow_run_id, run);
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &second,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        refuse_then_wait,
+    )
+    .await
+    .expect("the second wake-up runs");
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        report.outcome
+    );
+    assert_steps_read_back(&fx, run, 1).await;
 }

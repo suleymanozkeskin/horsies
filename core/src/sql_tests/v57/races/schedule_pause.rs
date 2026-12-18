@@ -73,7 +73,7 @@ fn fired_time(outcome: &FireScheduleSlotOutcome) -> DateTime<Utc> {
         },
         other @ (FireScheduleSlotOutcome::NotFoundOrRemoved
         | FireScheduleSlotOutcome::NotDueYet { .. }
-        | FireScheduleSlotOutcome::PausedSkipped { .. }) => {
+        | FireScheduleSlotOutcome::Paused { .. }) => {
             panic!("expected a fire, got {other:?}")
         }
     }

@@ -45,12 +45,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer};
 
 use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
-use crate::catalog::InvalidCallCode;
 use crate::core::config::bounded::BoundedU32;
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::task::DeadlineScope;
-use crate::operations::CallSite;
-use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf};
 use crate::workflow_engine::args_merge::{encode_plain_json_bytes, NodeInputBinding};
 use crate::workflow_engine::graph_runtime::{
     ChildAtParentEnd, GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuildFuture,
@@ -94,21 +91,6 @@ impl GraphBlueprintDataRefused {
             Self::TextTooLong { .. } => ".",
             Self::FieldRefused { field_path, .. } => field_path,
         }
-    }
-}
-
-/// The refusal of a call that carries a graph blueprint text the parse refused:
-/// `InvalidCall GRAPH_BUILD_REFUSED` on the field `Workflow`. The detail holds
-/// the field path and the cause, never a value.
-impl RefusalOf for GraphBlueprintDataRefused {
-    fn failure(self, _site: &CallSite) -> Failure {
-        Failure::refused(
-            RefusalKind::InvalidCall {
-                code: InvalidCallCode::GraphBuildRefused,
-                field: CallField::Workflow,
-            },
-            &self.to_string(),
-        )
     }
 }
 
@@ -274,6 +256,7 @@ enum TaskDeadlineData {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 enum ChildDeadlineData {
     OfVersion,
+    NoDeadline,
     At { instant: DateTime<Utc> },
     AfterDue { micros: u64 },
 }
@@ -633,6 +616,7 @@ impl ChildDeadlineData {
     fn into_deadline(self) -> WorkflowStartDeadline {
         match self {
             Self::OfVersion => WorkflowStartDeadline::OfVersion,
+            Self::NoDeadline => WorkflowStartDeadline::NoDeadline,
             Self::At { instant } => WorkflowStartDeadline::At(instant),
             Self::AfterDue { micros } => {
                 WorkflowStartDeadline::AfterDue(Duration::from_micros(micros))

@@ -122,13 +122,9 @@ fn key_conflict(site: &CallSite, item_index: usize, existing: Uuid, detail: &str
     match is_batch(site) {
         false => Failure::refused(RefusalKind::KeyConflict { existing }, detail),
         true => match batch_index(item_index) {
-            Ok(item) => Failure::refused(
-                RefusalKind::BatchItemRefused {
-                    item,
-                    cause: BatchItemCause::KeyConflict { existing },
-                },
-                detail,
-            ),
+            Ok(item) => {
+                Failure::refused(RefusalKind::BatchItemKeyConflict { item, existing }, detail)
+            }
             Err(failure) => failure,
         },
     }

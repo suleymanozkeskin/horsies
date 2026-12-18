@@ -452,7 +452,6 @@ impl GraphBuilderInner {
         };
         let wf_spec = self.specs.workflow(parts.name, parts.version);
         let run_limit = wf_spec.and_then(|spec| spec.run_limit.clone());
-        let version_deadline = wf_spec.and_then(|spec| spec.deadline);
         let (run_limit_key_field, static_limit_key_text) =
             self.limit_fields_of(run_limit.as_ref(), parts.input, &input_bindings);
 
@@ -463,11 +462,7 @@ impl GraphBuilderInner {
         if opts.retention.is_some() {
             self.record_error("graph child nodes inherit the workflow's retention");
         }
-        let deadline = match crate::wire::workflow_start_deadline_of(
-            CallName::Check,
-            opts.deadline,
-            version_deadline,
-        ) {
+        let deadline = match crate::wire::workflow_start_deadline_of(CallName::Check, opts.deadline) {
             Ok(deadline) => deadline,
             Err(refused) => {
                 self.record_error(format!("graph child node deadline: {}", refused.detail));

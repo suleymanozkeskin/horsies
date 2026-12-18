@@ -1529,6 +1529,27 @@ CREATE TABLE horsies_task_run_superseded_attempts (
     )
 ) PARTITION BY LIST (retention_class_id);
 
+-- One release of a begun attempt at a worker drain. The attempt goes back to waiting: the same attempt number, no
+-- retry, no end row. This row is the record that the attempt began and that worker W released it. One row per claim
+-- (claim_generation), so the same attempt can be released more than once. released_at = greatest(horsies_now,
+-- began_at). The history read orders these rows before the later entry of the same attempt.
+CREATE TABLE horsies_attempt_drain_releases (
+    task_run_id uuid NOT NULL,
+    claimed_at timestamptz NOT NULL,
+    began_at timestamptz NOT NULL,
+    released_at timestamptz NOT NULL,
+    claim_generation bigint NOT NULL,
+    worker_id integer NOT NULL,
+    attempt smallint NOT NULL,
+    claims smallint NOT NULL,
+    retention_class_id smallint NOT NULL,
+    CONSTRAINT horsies_attempt_drain_releases_pkey PRIMARY KEY (task_run_id, retention_class_id, claim_generation),
+    CONSTRAINT horsies_attempt_drain_releases_attempt_range CHECK (attempt BETWEEN 1 AND 32767 AND claims >= 1),
+    CONSTRAINT horsies_attempt_drain_releases_times CHECK (
+        claimed_at <= began_at AND began_at <= released_at
+    )
+) PARTITION BY LIST (retention_class_id);
+
 ------------------------------------------------------------------------------------------------------------------------
 -- Workflow runs and what they own (one writer per workflow run: its wake-up; partitioned by the root's birth)
 ------------------------------------------------------------------------------------------------------------------------

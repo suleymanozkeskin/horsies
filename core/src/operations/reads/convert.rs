@@ -18,7 +18,6 @@ use crate::broker::history_reads::TaskReadError;
 use crate::broker::output_chunks::OutputChunkError;
 use crate::broker::published_values::{PublishedValueData, PublishedValueError};
 use crate::broker::task_waits::TaskWaitError;
-use crate::broker::wait_limit::WaitLimitRefused;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowReadError};
 use crate::broker::workflow_waits::{ChangeWaitError, WorkflowWaitError};
 use crate::catalog::InvalidCallCode;
@@ -33,17 +32,6 @@ use crate::refusal::{
 };
 use crate::workflow_engine::hooks::read::EndHooksReadError;
 use crate::workflow_engine::signals::ReplyWaitError;
-
-/// The refusal of a wait limit of zero: the argument `max_wait` is out of range.
-pub(super) fn wait_limit_failure(refused: WaitLimitRefused) -> Failure {
-    match refused {
-        WaitLimitRefused::ZeroDuration => invalid_call(
-            InvalidCallCode::DurationOutOfRange,
-            CallField::MaxWait,
-            "max_wait must be above 0",
-        ),
-    }
-}
 
 /// The plain value of a decoded stored value.
 ///
@@ -196,7 +184,6 @@ impl RefusalOf for WorkflowReadError {
 impl RefusalOf for TaskWaitError {
     fn failure(self, site: &CallSite) -> Failure {
         match self {
-            TaskWaitError::InvalidLimit(refused) => wait_limit_failure(refused),
             TaskWaitError::Read(read) => read.failure(site),
         }
     }
@@ -205,7 +192,6 @@ impl RefusalOf for TaskWaitError {
 impl RefusalOf for WorkflowWaitError {
     fn failure(self, site: &CallSite) -> Failure {
         match self {
-            WorkflowWaitError::InvalidLimit(refused) => wait_limit_failure(refused),
             WorkflowWaitError::Read(read) => read.failure(site),
         }
     }
@@ -215,7 +201,6 @@ impl RefusalOf for ChangeWaitError {
     fn failure(self, site: &CallSite) -> Failure {
         let detail = self.to_string();
         match self {
-            ChangeWaitError::InvalidLimit(refused) => wait_limit_failure(refused),
             ChangeWaitError::ValueNameNotDeclared { .. } => invalid_call(
                 InvalidCallCode::PublishedValueNotDeclared,
                 CallField::Published,
@@ -233,11 +218,6 @@ impl RefusalOf for ReplyWaitError {
     fn failure(self, site: &CallSite) -> Failure {
         let detail = self.to_string();
         match self {
-            ReplyWaitError::MaxWaitNotPositive => invalid_call(
-                InvalidCallCode::DurationOutOfRange,
-                CallField::MaxWait,
-                &detail,
-            ),
             ReplyWaitError::ReceiverAbsent(WorkflowAbsenceReason::RunDroppedByRetention) => {
                 Failure::refused(RefusalKind::RunDroppedByRetention, &detail)
             }

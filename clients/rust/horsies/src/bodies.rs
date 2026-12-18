@@ -103,22 +103,15 @@ fn failed_outcome_returned_error(failure: &AttemptCallFailure) -> TaskError {
         .into_task_error()
 }
 
-/// The result of a body that stopped with `stop`.
-// WAITS FOR A CORE PACKAGE: `RawTaskResult` has no clean end after a stop request (`AttemptStop::Stopped`), so a body
-// that returns it is a defect until the core gives that end.
+/// The result of a body that stopped with `stop`. `AttemptStop::Stopped` is the clean end after a stop request: the
+/// core ends the attempt as `StoppedAtStopRequest` when a stop was signalled at the return.
 fn result_of_stop<E: HorsiesError>(stop: &AttemptStop<E>) -> RawTaskResult {
     match stop {
         AttemptStop::Failed(error) => RawTaskResult::Err(task_error_of(error)),
         AttemptStop::CallFailed(failure) => {
             RawTaskResult::Err(failed_outcome_returned_error(failure))
         }
-        AttemptStop::Stopped(requested) => crate::link::defect(
-            "AttemptStop::Stopped".to_owned(),
-            format!(
-                "the body ended cleanly after the stop request {:?}; the core has no clean end after a stop request yet",
-                requested.cause
-            ),
-        ),
+        AttemptStop::Stopped(_requested) => RawTaskResult::StopRequested,
     }
 }
 
@@ -867,18 +860,16 @@ mod task_body_tests {
     }
 
     #[test]
-    fn a_stop_that_the_core_cannot_end_cleanly_yet_is_a_loud_defect() {
+    fn a_body_that_ends_cleanly_after_a_stop_request_gives_the_stop_requested_result() {
         let stop =
             AttemptStop::<crate::definitions::NoError>::Stopped(crate::runs::StopRequested {
                 cause: crate::runs::StopCause::WorkerDraining,
                 requested_at: "2026-12-17T10:00:00Z".parse().expect("an instant"),
             });
-        let caught = std::panic::catch_unwind(|| result_of_stop(&stop));
-        let defect = caught
-            .expect_err("a defect")
-            .downcast::<crate::HorsiesDefect>()
-            .expect("a HorsiesDefect");
-        assert!(defect.cause.contains("clean end"), "{}", defect.cause);
+        assert!(matches!(
+            result_of_stop(&stop),
+            RawTaskResult::StopRequested
+        ));
     }
 }
 

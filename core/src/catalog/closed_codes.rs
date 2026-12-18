@@ -43,7 +43,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (27 variants) + PROCESS_LOSS_CODES (8 variants)
+// 1. BuiltInCode (28 variants) + PROCESS_LOSS_CODES (8 variants)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by horsies for task runs, attempts, and steps.
@@ -81,6 +81,11 @@ pub enum BuiltInCode {
     /// A client ended a task attempt or a durable run because its code returned
     /// a failed outcome of one of its calls.
     FailedOutcomeReturned,
+    /// A client ended a task attempt or a durable run because its code never
+    /// looked at a Maybe outcome (a call whose effect is not known). A retry
+    /// never names it: the forgotten call may be unkeyed, and a repeat could
+    /// write twice.
+    UnhandledMaybeOutcome,
 }
 
 /// The 8 codes of an attempt that a process loss ended and that the attempt did
@@ -97,7 +102,7 @@ pub const PROCESS_LOSS_CODES: [BuiltInCode; 8] = [
 ];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
@@ -125,6 +130,7 @@ impl BuiltInCode {
         Self::SignalWaitTimedOut,
         Self::UnhandledFailedOutcome,
         Self::FailedOutcomeReturned,
+        Self::UnhandledMaybeOutcome,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -158,6 +164,7 @@ impl BuiltInCode {
             Self::SignalWaitTimedOut => "SIGNAL_WAIT_TIMED_OUT",
             Self::UnhandledFailedOutcome => "UNHANDLED_FAILED_OUTCOME",
             Self::FailedOutcomeReturned => "FAILED_OUTCOME_RETURNED",
+            Self::UnhandledMaybeOutcome => "UNHANDLED_MAYBE_OUTCOME",
         }
     }
 
@@ -198,6 +205,7 @@ impl BuiltInCode {
             "SIGNAL_WAIT_TIMED_OUT" => Some(Self::SignalWaitTimedOut),
             "UNHANDLED_FAILED_OUTCOME" => Some(Self::UnhandledFailedOutcome),
             "FAILED_OUTCOME_RETURNED" => Some(Self::FailedOutcomeReturned),
+            "UNHANDLED_MAYBE_OUTCOME" => Some(Self::UnhandledMaybeOutcome),
             _ => None,
         }
     }
@@ -975,18 +983,13 @@ pub enum InvalidCallCode {
     TextOfAnotherDefinition,
     SignalNotDeclared,
     PublishedValueNotDeclared,
-    CallerTransactionNotOpen,
     NotAFireTimeOfPattern,
     WorkerConfigMissing,
     TestDatabaseIsProduction,
     TestDatabaseInUse,
     DurationOverMaximum,
-    TimeZonePresent,
-    TextOfAnotherList,
     StepOfAnotherDefinition,
     NodeIdOnDurableFunctionRun,
-    NoNodeNamed,
-    GraphBuildRefused,
     AppDatabaseNotInConfig,
     CursorOfAnotherList,
     KeyRepeatedInBatch,
@@ -1008,7 +1011,7 @@ pub enum InvalidCallCode {
 }
 
 impl InvalidCallCode {
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 42] = [
         Self::InputRefused,
         Self::PayloadRefused,
         Self::ValueTooLarge,
@@ -1026,18 +1029,13 @@ impl InvalidCallCode {
         Self::TextOfAnotherDefinition,
         Self::SignalNotDeclared,
         Self::PublishedValueNotDeclared,
-        Self::CallerTransactionNotOpen,
         Self::NotAFireTimeOfPattern,
         Self::WorkerConfigMissing,
         Self::TestDatabaseIsProduction,
         Self::TestDatabaseInUse,
         Self::DurationOverMaximum,
-        Self::TimeZonePresent,
-        Self::TextOfAnotherList,
         Self::StepOfAnotherDefinition,
         Self::NodeIdOnDurableFunctionRun,
-        Self::NoNodeNamed,
-        Self::GraphBuildRefused,
         Self::AppDatabaseNotInConfig,
         Self::CursorOfAnotherList,
         Self::KeyRepeatedInBatch,
@@ -1077,18 +1075,13 @@ impl InvalidCallCode {
             Self::TextOfAnotherDefinition => "TEXT_OF_ANOTHER_DEFINITION",
             Self::SignalNotDeclared => "SIGNAL_NOT_DECLARED",
             Self::PublishedValueNotDeclared => "PUBLISHED_VALUE_NOT_DECLARED",
-            Self::CallerTransactionNotOpen => "CALLER_TRANSACTION_NOT_OPEN",
             Self::NotAFireTimeOfPattern => "NOT_A_FIRE_TIME_OF_PATTERN",
             Self::WorkerConfigMissing => "WORKER_CONFIG_MISSING",
             Self::TestDatabaseIsProduction => "TEST_DATABASE_IS_PRODUCTION",
             Self::TestDatabaseInUse => "TEST_DATABASE_IN_USE",
             Self::DurationOverMaximum => "DURATION_OVER_MAXIMUM",
-            Self::TimeZonePresent => "TIME_ZONE_PRESENT",
-            Self::TextOfAnotherList => "TEXT_OF_ANOTHER_LIST",
             Self::StepOfAnotherDefinition => "STEP_OF_ANOTHER_DEFINITION",
             Self::NodeIdOnDurableFunctionRun => "NODE_ID_ON_DURABLE_FUNCTION_RUN",
-            Self::NoNodeNamed => "NO_NODE_NAMED",
-            Self::GraphBuildRefused => "GRAPH_BUILD_REFUSED",
             Self::AppDatabaseNotInConfig => "APP_DATABASE_NOT_IN_CONFIG",
             Self::CursorOfAnotherList => "CURSOR_OF_ANOTHER_LIST",
             Self::KeyRepeatedInBatch => "KEY_REPEATED_IN_BATCH",
@@ -1129,18 +1122,13 @@ impl InvalidCallCode {
             "TEXT_OF_ANOTHER_DEFINITION" => Some(Self::TextOfAnotherDefinition),
             "SIGNAL_NOT_DECLARED" => Some(Self::SignalNotDeclared),
             "PUBLISHED_VALUE_NOT_DECLARED" => Some(Self::PublishedValueNotDeclared),
-            "CALLER_TRANSACTION_NOT_OPEN" => Some(Self::CallerTransactionNotOpen),
             "NOT_A_FIRE_TIME_OF_PATTERN" => Some(Self::NotAFireTimeOfPattern),
             "WORKER_CONFIG_MISSING" => Some(Self::WorkerConfigMissing),
             "TEST_DATABASE_IS_PRODUCTION" => Some(Self::TestDatabaseIsProduction),
             "TEST_DATABASE_IN_USE" => Some(Self::TestDatabaseInUse),
             "DURATION_OVER_MAXIMUM" => Some(Self::DurationOverMaximum),
-            "TIME_ZONE_PRESENT" => Some(Self::TimeZonePresent),
-            "TEXT_OF_ANOTHER_LIST" => Some(Self::TextOfAnotherList),
             "STEP_OF_ANOTHER_DEFINITION" => Some(Self::StepOfAnotherDefinition),
             "NODE_ID_ON_DURABLE_FUNCTION_RUN" => Some(Self::NodeIdOnDurableFunctionRun),
-            "NO_NODE_NAMED" => Some(Self::NoNodeNamed),
-            "GRAPH_BUILD_REFUSED" => Some(Self::GraphBuildRefused),
             "APP_DATABASE_NOT_IN_CONFIG" => Some(Self::AppDatabaseNotInConfig),
             "CURSOR_OF_ANOTHER_LIST" => Some(Self::CursorOfAnotherList),
             "KEY_REPEATED_IN_BATCH" => Some(Self::KeyRepeatedInBatch),
@@ -3089,7 +3077,7 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 27);
+        assert_eq!(BuiltInCode::ALL.len(), 28);
         assert_eq!(PROCESS_LOSS_CODES.len(), 8);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
@@ -3097,7 +3085,7 @@ mod tests {
         assert_eq!(QuarantineReason::ALL.len(), 16);
         assert_eq!(TransientCode::ALL.len(), 15);
         assert_eq!(DeployCode::ALL.len(), 56);
-        assert_eq!(InvalidCallCode::ALL.len(), 47);
+        assert_eq!(InvalidCallCode::ALL.len(), 42);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);
@@ -3442,7 +3430,7 @@ mod tests {
         }
         assert!(codes.contains(&TASK_CANCELLED_CODE));
         assert!(codes.contains(&"CANCELLED_BY_RUN"));
-        assert_eq!(codes.len(), 45);
+        assert_eq!(codes.len(), 46);
     }
 
     #[test]

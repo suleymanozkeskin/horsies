@@ -10,7 +10,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use horsies_core::client::{CallForm, ClientCore};
+use horsies_core::client::{CallForm, CallGiveUp, ClientCore, GiveUpAfter};
 use horsies_core::operations::wire::operation::WireOperation;
 use horsies_core::refusal::{DefectSubject, Refusal as CoreRefusal};
 use horsies_core::text_forms::TextFormError;
@@ -51,17 +51,11 @@ pub(crate) fn text_of(text: Result<String, TextFormError>) -> String {
     }
 }
 
-/// The code of the client for a core `InvalidCallCode`. A code that API v10 removed is a defect of the core.
+/// The code of the client for a core `InvalidCallCode`.
 pub(crate) fn invalid_call_code_of_core(
     code: horsies_core::catalog::InvalidCallCode,
 ) -> crate::reasons::InvalidCallCode {
-    match crate::mirror::invalid_call_code_of_core(code) {
-        Some(found) => found,
-        None => defect(
-            "core".to_owned(),
-            format!("the core gave the invalid-call code {code:?}, which API v10 does not list"),
-        ),
-    }
+    crate::mirror::invalid_call_code_of_core(code)
 }
 
 /// The call name of the client for a core call name. A name that API v10 does not list is a defect of the core.
@@ -79,13 +73,7 @@ pub(crate) fn call_name_of_core(call: horsies_core::operations::CallName) -> Cal
 pub(crate) fn built_in_code_of_core(
     code: horsies_core::catalog::BuiltInCode,
 ) -> crate::definitions::BuiltInCode {
-    match crate::mirror::built_in_code_of_core(code) {
-        Some(found) => found,
-        None => defect(
-            "core".to_owned(),
-            format!("the core gave the built-in code {code:?}, which API v10 does not list"),
-        ),
-    }
+    crate::mirror::built_in_code_of_core(code)
 }
 
 /// The `InvalidCall` that a text that does not parse is refused with (the call `parse`).
@@ -178,6 +166,8 @@ pub(crate) fn subject_text(subject: &DefectSubject) -> String {
 pub(crate) struct Link {
     core: CoreOwner,
     form: CallForm,
+    /// The bound of the calls of this link: the `give_up_after` of the app, or the bound of its own.
+    give_up: CallGiveUp,
 }
 
 /// What owns the client core of a link: the client itself, or the test runtime that made it.
@@ -214,6 +204,7 @@ impl Link {
         Link {
             core: CoreOwner::Own(core),
             form,
+            give_up: CallGiveUp::AppDefault,
         }
     }
 
@@ -224,6 +215,15 @@ impl Link {
         Link {
             core: CoreOwner::Runtime(runtime),
             form,
+            give_up: CallGiveUp::AppDefault,
+        }
+    }
+
+    /// The same link with `bound` as the `give_up_after` of every call. It shares the core.
+    pub(crate) fn with_give_up_after(&self, bound: GiveUpAfter) -> Link {
+        Link {
+            give_up: CallGiveUp::Own(bound),
+            ..self.clone()
         }
     }
 
@@ -246,7 +246,9 @@ impl Link {
     ) -> Result<O::Answer, CoreRefusal> {
         with_defects(async {
             let operation = self.core().build::<O>(request, self.form).await?;
-            self.core().run(operation, self.form).await
+            self.core()
+                .run_within(operation, self.form, self.give_up)
+                .await
         })
         .await
     }

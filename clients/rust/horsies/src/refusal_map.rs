@@ -530,6 +530,14 @@ fn any_command_refusal(kind: RefusalKind, subject: ReasonSubject, detail: String
         RefusalKind::BatchItemRefused { item, cause } => {
             batch_item_refusal(item.get(), &cause, subject, detail)
         }
+        RefusalKind::BatchItemKeyConflict { item, existing } => {
+            AnyRefusal::BatchItemKeyConflict(BatchItemKeyConflict {
+                item: u32::from(item.get()),
+                existing: run_id_of(existing),
+                subject,
+                detail,
+            })
+        }
         RefusalKind::BatchItemRunLimitFull { item, limit } => {
             AnyRefusal::BatchItemRunLimitFull(BatchItemRunLimitFull {
                 item: u32::from(item.get()),
@@ -740,8 +748,8 @@ fn narrowed_or_defect<A, B: Reason>(narrowed: Result<A, B>) -> A {
     }
 }
 
-/// A batch item that the core refused: a key conflict is the reason `BatchItemKeyConflict`, any other cause is
-/// `BatchItemRefused` with its check.
+/// A batch item that the core refused on a check of the item: `BatchItemRefused` with the check. The key conflict of
+/// an item has its own core refusal.
 fn batch_item_refusal(
     item: u16,
     cause: &core_refusal::BatchItemCause,
@@ -749,14 +757,6 @@ fn batch_item_refusal(
     detail: String,
 ) -> AnyRefusal {
     match cause {
-        core_refusal::BatchItemCause::KeyConflict { existing } => {
-            AnyRefusal::BatchItemKeyConflict(BatchItemKeyConflict {
-                item: u32::from(item),
-                existing: run_id_of(*existing),
-                subject,
-                detail,
-            })
-        }
         core_refusal::BatchItemCause::InvalidCall { code, field } => {
             AnyRefusal::BatchItemRefused(BatchItemRefused {
                 item: u32::from(item),

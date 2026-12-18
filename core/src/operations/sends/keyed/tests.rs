@@ -12,6 +12,7 @@
 use uuid::Uuid;
 
 use super::call_answer::stored_refusal_kind;
+use super::call_answer::{applied_within_verb, held_refusals, within_verb};
 use super::run_for_key::{task_key_failure, workflow_key_failure};
 use super::*;
 use crate::broker::core_rows::StatementLog;
@@ -19,7 +20,8 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::broker::history_reads::{KeyedTaskRunRead, TaskReadError};
 use crate::broker::outbox::DeferredCallStorage;
 use crate::broker::outbox::{
-    CallRefusedAtApply, CallerCommandKind, DeferredCallRecord, DeferredRunEntry,
+    CallRefusedAtApply, CallerCommandKind, DeferredCallRecord, DeferredRunEntry, DeferredVerb,
+    Keying,
 };
 use crate::broker::workflow_reads::{KeyedWorkflowRunRead, WorkflowReadError};
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
@@ -31,8 +33,8 @@ use crate::operations::{
     dispatch, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, StatementAccess,
 };
 use crate::refusal::{
-    ApplyRefusedCause, BatchItemCause, CallField, Failure, KeyText, NameKind, RefusalCode,
-    RefusalKind, RegisteredName, RunId, SubjectTarget, TaskRunId,
+    ApplyRefusedCause, CallField, Failure, KeyText, NameKind, RefusalCode, RefusalKind,
+    RegisteredName, RunId, SubjectTarget, TaskRunId,
 };
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -216,7 +218,7 @@ fn call(kind: CallerCommandKind) -> DeferredCallRecord {
     DeferredCallRecord {
         app_database: AppDatabaseName::parse("main").expect("a database name"),
         storage: DeferredCallStorage::SameDbHeld,
-        kind,
+        verb: DeferredVerb::of(kind, Keying::Unkeyed),
         command_id: Uuid::nil(),
         run_entries: vec![DeferredRunEntry::in_class(Uuid::nil(), 1)],
     }
@@ -251,16 +253,15 @@ async fn a_stored_key_conflict_is_a_key_conflict_of_a_single_call_and_an_item_of
     let batch = stored(&fx, CallerCommandKind::TaskSendBatch, refusal())
         .await
         .expect("a refusal");
-    let RefusalKind::BatchItemRefused { item, cause } = batch else {
+    let RefusalKind::BatchItemKeyConflict {
+        item,
+        existing: held,
+    } = batch
+    else {
         panic!("a batch names the item");
     };
     assert_eq!(item.get(), 3);
-    assert_eq!(
-        cause,
-        BatchItemCause::KeyConflict {
-            existing: RunId::Task(TaskRunId::new(existing)),
-        }
-    );
+    assert_eq!(held, RunId::Task(TaskRunId::new(existing)));
 }
 
 #[tokio::test]
@@ -394,4 +395,135 @@ fn call_answer_answers_the_codes_of_its_v9_union() {
     assert!(codes.contains(&RefusalCode::DatabaseUnreachable));
     assert!(!codes.contains(&RefusalCode::OutcomeUnknown));
     let _transient = TransientCode::DatabaseUnreachable;
+}
+
+/// The verbs whose held answer can be a key conflict of the call: the keyed
+/// single verbs and the signal or start.
+const VERBS_WITH_A_KEY_CONFLICT: [DeferredVerb; 5] = [
+    DeferredVerb::TaskSendKeyed,
+    DeferredVerb::WorkflowStartKeyed,
+    DeferredVerb::TaskRerunKeyed,
+    DeferredVerb::WorkflowRerunKeyed,
+    DeferredVerb::SignalOrStart,
+];
+
+#[test]
+fn the_held_answer_of_each_verb_holds_refusals_of_the_call_answer_union_only() {
+    let union = <CallAnswer as CoreOperation>::REFUSALS;
+    for verb in DeferredVerb::ALL {
+        for code in held_refusals(verb) {
+            assert!(union.contains(code), "{verb:?}: {code:?}");
+        }
+    }
+}
+
+#[test]
+fn a_key_conflict_is_in_the_held_answer_of_a_keyed_single_verb_only() {
+    for verb in DeferredVerb::ALL {
+        let has_key_conflict = held_refusals(verb).contains(&RefusalCode::KeyConflict);
+        assert_eq!(
+            has_key_conflict,
+            VERBS_WITH_A_KEY_CONFLICT.contains(&verb),
+            "{verb:?}"
+        );
+    }
+}
+
+#[test]
+fn a_batch_names_the_item_that_met_a_key_or_a_limit_and_a_single_call_does_not() {
+    let batches = [
+        (DeferredVerb::TaskSendBatch, false),
+        (DeferredVerb::WorkflowStartBatch, false),
+        (DeferredVerb::TaskSendBatchKeyed, true),
+        (DeferredVerb::WorkflowStartBatchKeyed, true),
+    ];
+    for (verb, keyed) in batches {
+        let set = held_refusals(verb);
+        assert!(
+            set.contains(&RefusalCode::BatchItemRunLimitFull),
+            "{verb:?}"
+        );
+        assert!(!set.contains(&RefusalCode::RunLimitFull), "{verb:?}");
+        assert_eq!(
+            set.contains(&RefusalCode::BatchItemRefused),
+            keyed,
+            "{verb:?}"
+        );
+    }
+    for verb in DeferredVerb::ALL {
+        if batches.iter().all(|(batch, _)| *batch != verb) {
+            let set = held_refusals(verb);
+            assert!(
+                !set.contains(&RefusalCode::BatchItemRunLimitFull),
+                "{verb:?}"
+            );
+            assert!(!set.contains(&RefusalCode::BatchItemRefused), "{verb:?}");
+        }
+    }
+}
+
+#[test]
+fn a_stored_key_conflict_of_a_verb_with_no_key_is_the_defect_and_of_a_keyed_verb_is_kept() {
+    let conflict = || RefusalKind::KeyConflict {
+        existing: RunId::Task(TaskRunId::new(Uuid::from_u128(9))),
+    };
+    for verb in DeferredVerb::ALL
+        .into_iter()
+        .filter(|verb| !VERBS_WITH_A_KEY_CONFLICT.contains(verb))
+    {
+        let answer = within_verb(verb, conflict());
+        assert!(
+            matches!(answer, Err(Failure::Defect(_))),
+            "{verb:?}: {answer:?}"
+        );
+    }
+    for verb in VERBS_WITH_A_KEY_CONFLICT {
+        assert_eq!(
+            within_verb(verb, conflict()).expect("kept"),
+            conflict(),
+            "{verb:?}"
+        );
+    }
+}
+
+#[test]
+fn a_run_limit_refusal_is_kept_for_a_single_start_and_refused_for_a_signal() {
+    let full = || RefusalKind::RunLimitFull {
+        limit: RegisteredName::new("limit".to_owned()).expect("a name"),
+        max_open: 2,
+    };
+    assert!(within_verb(DeferredVerb::WorkflowStart, full()).is_ok());
+    let signal = within_verb(DeferredVerb::Signal, full());
+    assert!(matches!(signal, Err(Failure::Defect(_))), "{signal:?}");
+}
+
+#[test]
+fn an_applied_answer_that_replays_a_key_is_the_answer_of_a_keyed_verb_only() {
+    use crate::broker::enqueue_task::ReplayedRunEnd;
+    use crate::broker::outbox::AppliedCommandOutcome;
+    let replayed = || AppliedCommandOutcome::TaskKeyReplayed {
+        task_run_id: Uuid::from_u128(5),
+        end_kind: ReplayedRunEnd::NotEnded,
+        kept_until: None,
+    };
+    let sent = || AppliedCommandOutcome::TaskSent {
+        task_run_id: Uuid::from_u128(5),
+    };
+    for verb in DeferredVerb::ALL {
+        assert_eq!(
+            applied_within_verb(verb, sent()).expect("a send"),
+            sent(),
+            "{verb:?}"
+        );
+        let answer = applied_within_verb(verb, replayed());
+        match verb.keying() {
+            Keying::Keyed => assert_eq!(answer.expect("kept"), replayed(), "{verb:?}"),
+            Keying::Unkeyed => {
+                assert!(
+                    matches!(answer, Err(Failure::Defect(_))),
+                    "{verb:?}: {answer:?}"
+                );
+            }
+        }
+    }
 }

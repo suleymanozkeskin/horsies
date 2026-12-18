@@ -12,7 +12,7 @@ from typing import Any, cast
 import pytest
 
 import horsies
-from horsies import BuiltInCode, CallName, CheckProblemCode, HorsiesDefect, ReasonSubject, RetryCondition
+from horsies import BuiltInCode, CallName, CheckProblemCode, ReasonSubject, RetryCondition
 from horsies._outcome_support import (
     BodyEndClean,
     FailedOutcomeReturned,
@@ -23,7 +23,7 @@ from horsies._outcome_support import (
     judge_body_end,
     track_failed_outcome,
 )
-from horsies.core.client_checks import client_only_problems
+from horsies.core.client_checks import python_language_problems
 from horsies.core.compile import wrap_task_body
 from horsies.core.durable import encode_durable_end, wrap_async_durable_body
 
@@ -123,9 +123,7 @@ def _task_that_forgets(outcome_of_body: Any) -> Any:
 def test_a_task_body_that_forgets_a_maybe_ends_with_the_code_unhandled_maybe_outcome() -> None:
     runner = _task_that_forgets(_maybe_sent)
     end = asyncio.run(runner(_core_attempt(), b'null'))
-    assert end['kind'] == 'UNHANDLED'
-    assert str(end['message']).startswith('UNHANDLED_MAYBE_OUTCOME: ')
-    assert 'MaybeSent of SEND' in str(end['message'])
+    assert end == {'kind': 'UNHANDLED_MAYBE_OUTCOME', 'call': 'SEND', 'outcome': 'MaybeSent'}
 
 
 def test_a_task_body_that_forgets_a_certain_failure_ends_with_the_code_unhandled_failed_outcome() -> None:
@@ -134,12 +132,15 @@ def test_a_task_body_that_forgets_a_certain_failure_ends_with_the_code_unhandled
     assert end == {'kind': 'UNHANDLED_FAILED_OUTCOME', 'call': 'SEND', 'outcome': 'NotRead'}
 
 
-def test_a_durable_body_that_forgets_a_maybe_names_the_missing_core_end() -> None:
+def test_a_durable_body_that_forgets_a_maybe_ends_with_the_code_unhandled_maybe_outcome() -> None:
     ledger, token = begin_ledger()
     try:
         _ = track_failed_outcome(_maybe_sent(), 'SEND')
-        with pytest.raises(HorsiesDefect, match='UNHANDLED_MAYBE_OUTCOME'):
-            _ = encode_durable_end(None, ledger)
+        assert encode_durable_end(None, ledger) == {
+            'kind': 'UNHANDLED_MAYBE_OUTCOME',
+            'call': 'SEND',
+            'outcome': 'MaybeSent',
+        }
     finally:
         end_ledger(token)
 
@@ -157,7 +158,7 @@ def test_a_durable_body_that_forgets_a_certain_failure_ends_with_the_code_unhand
         end_ledger(token)
 
 
-def test_the_durable_runner_reports_a_forgotten_maybe_as_a_raised_defect() -> None:
+def test_the_durable_runner_reports_a_forgotten_maybe_as_the_bridge_kind() -> None:
     async def body(ctx: object, value: object) -> None:
         _ = track_failed_outcome(_maybe_sent(), 'SEND')
 
@@ -165,9 +166,7 @@ def test_the_durable_runner_reports_a_forgotten_maybe_as_a_raised_defect() -> No
     core_context = SimpleNamespace(origin={'kind': 'SENT_BY_CALLER'}, root_origin={'kind': 'SENT_BY_CALLER'}, input_bytes=b'null')
     runner = wrap_async_durable_body(cast('Any', workflow))
     end = asyncio.run(runner(cast('Any', core_context)))
-    assert end['kind'] == 'RAISED'
-    assert end['error_type'] == 'HorsiesDefect'
-    assert 'UNHANDLED_MAYBE_OUTCOME' in str(end['message'])
+    assert end == {'kind': 'UNHANDLED_MAYBE_OUTCOME', 'call': 'SEND', 'outcome': 'MaybeSent'}
 
 
 # --- a retry policy that names UNHANDLED_MAYBE_OUTCOME
@@ -197,18 +196,15 @@ def _fixed_retry(*codes: BuiltInCode) -> horsies.Retry:
     return horsies.Retry.fixed(max_attempts=3, delay=timedelta(seconds=1), on=tuple(codes))
 
 
-def test_a_retry_policy_that_names_unhandled_maybe_outcome_is_a_problem() -> None:
+def test_a_retry_policy_that_names_unhandled_maybe_outcome_is_not_a_host_problem() -> None:
     task = _task_with_retry('uhm_names_it', _fixed_retry(BuiltInCode.UNHANDLED_EXCEPTION, BuiltInCode.UNHANDLED_MAYBE_OUTCOME))
-    found = client_only_problems(horsies.Definitions(tasks=(task,)))
-    assert [(item.code, item.severity, str(item.subject)) for item in found] == [
-        ('RETRY_ON_UNHANDLED_MAYBE_OUTCOME', 'PROBLEM', 'task uhm_names_it')
-    ]
+    assert python_language_problems(horsies.Definitions(tasks=(task,))) == []
 
 
-def test_a_retry_policy_without_it_is_no_problem_also_when_it_names_unhandled_failed_outcome() -> None:
+def test_a_retry_policy_without_it_is_no_host_problem_also_when_it_names_unhandled_failed_outcome() -> None:
     task = _task_with_retry('uhm_other_codes', _fixed_retry(BuiltInCode.UNHANDLED_EXCEPTION, BuiltInCode.UNHANDLED_FAILED_OUTCOME))
-    assert client_only_problems(horsies.Definitions(tasks=(task,))) == []
-    assert client_only_problems(horsies.Definitions(tasks=(_task_with_retry('uhm_none', horsies.Retry.none()),))) == []
+    assert python_language_problems(horsies.Definitions(tasks=(task,))) == []
+    assert python_language_problems(horsies.Definitions(tasks=(_task_with_retry('uhm_none', horsies.Retry.none()),))) == []
 
 
 def test_create_refuses_a_retry_policy_that_names_unhandled_maybe_outcome() -> None:

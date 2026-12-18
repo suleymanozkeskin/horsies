@@ -607,17 +607,18 @@ fn task_open_code(code: TaskRunStateCode) -> TaskRunOpenCode {
     }
 }
 
-/// The form of a workflow that a run list names: the form of the definition when this shared lists it, else the form
+/// The form of a workflow that a run list names: the form of the definition when this client lists it, else the form
 /// that a read of the run answers.
-// WAITS FOR CORE (the run summary carries the form and the pause reason): the core's summary names neither, so a form
-// that this shared does not list and the pause reason of a paused run come from one state read of the run.
-async fn form_and_pause_of(
+// WAITS FOR CORE (the form of a run summary is not nameable): `PublicRunSummary::form` holds a `RunForm`, and the core
+// exports `RunState` and `RunSubject` from `operations::ops`, not `RunForm` (it is `pub` in
+// `broker/ops/list_runs/summary.rs` and re-exported by no public path), so a client cannot match it. The pause reason
+// of the summary is read from `PublicRunSummary::pause_reason`.
+async fn form_of(
     shared: &ClientShared,
     run: &WorkflowRunId,
     name: &str,
     version: u16,
-    need_pause: bool,
-) -> (WorkflowForm, Option<crate::runs::PauseReason>) {
+) -> WorkflowForm {
     let listed = shared
         .registry
         .workflow(name, version)
@@ -625,8 +626,8 @@ async fn form_and_pause_of(
             crate::registry::WorkflowKindEntry::Durable { .. } => WorkflowForm::DurableFunction,
             crate::registry::WorkflowKindEntry::Graph { .. } => WorkflowForm::Graph,
         });
-    if let (Some(form), false) = (listed, need_pause) {
-        return (form, None);
+    if let Some(form) = listed {
+        return form;
     }
     match crate::reads::state_workflow(
         &crate::link::CallRunner::client(shared.link.clone()),
@@ -635,14 +636,7 @@ async fn form_and_pause_of(
     )
     .await
     {
-        Ok(state) => {
-            let pause = match state.state {
-                WorkflowRunStatus::Paused(paused) => Some(paused.pause_reason),
-                WorkflowRunStatus::QuarantinedWhilePaused(paused) => Some(paused.pause_reason),
-                _ => None,
-            };
-            (state.form, pause)
-        }
+        Ok(state) => state.form,
         Err(reason) => crate::link::defect(
             "list_runs".to_owned(),
             format!("the form of the listed workflow run {run} could not be read: {reason}"),
@@ -687,14 +681,9 @@ pub(crate) async fn run_summary_of(
                 ),
             };
             let code = crate::mirror::workflow_run_state_code_of_core(code);
-            let need_pause = matches!(
-                code,
-                WorkflowRunStateCode::Paused | WorkflowRunStateCode::QuarantinedWhilePaused
-            );
-            let (form, pause) =
-                form_and_pause_of(shared, &run, &summary.name, version, need_pause).await;
-            let pause_reason = || match pause {
-                Some(reason) => reason,
+            let form = form_of(shared, &run, &summary.name, version).await;
+            let pause_reason = || match summary.pause_reason {
+                Some(reason) => crate::mirror::pause_reason_of_core(reason),
                 None => crate::link::defect(
                     "list_runs".to_owned(),
                     format!("the paused run {run} has no pause reason"),

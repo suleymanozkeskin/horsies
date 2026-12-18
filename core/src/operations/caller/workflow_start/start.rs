@@ -17,9 +17,9 @@
 )]
 
 use crate::broker::outbox::{
-    encode_start_batch_payload, encode_start_payload, hold_starts_in_caller, run_entries_of,
-    write_outbox_row_in_caller, CallerCommandKind, DeferredCallRecord, DeferredCallStorage,
-    HeldWrite, HeldWriteError,
+    batch_keying, encode_start_batch_payload, encode_start_payload, hold_starts_in_caller,
+    run_entries_of, write_outbox_row_in_caller, CallerCommandKind, DeferredCallRecord,
+    DeferredCallStorage, DeferredVerb, HeldWrite, HeldWriteError, Keying,
 };
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
@@ -57,7 +57,7 @@ async fn write_held<T: CallerTransaction>(
                 call: DeferredCallRecord {
                     app_database: target.main_database.clone(),
                     storage: DeferredCallStorage::SameDbHeld,
-                    kind: held.kind,
+                    verb: held.verb,
                     command_id: held.command_id,
                     run_entries: run_entries_of(items),
                 },
@@ -105,7 +105,10 @@ impl StartWorkflowInCaller {
         let payload = encode_start_payload(&self.prepared).map_err(|error| error.failure(&site))?;
         let held = HeldWrite {
             command_id: self.prepared.workflow_run_id,
-            kind: CallerCommandKind::WorkflowStart,
+            verb: DeferredVerb::of(
+                CallerCommandKind::WorkflowStart,
+                Keying::of_once(&self.prepared.once),
+            ),
             payload: &payload,
         };
         let target = HeldTarget {
@@ -183,7 +186,10 @@ impl StartWorkflowBatchInCaller {
             encode_start_batch_payload(&self.prepared).map_err(|error| error.failure(&site))?;
         let held = HeldWrite {
             command_id: self.command_id(),
-            kind: CallerCommandKind::WorkflowStartBatch,
+            verb: DeferredVerb::of(
+                CallerCommandKind::WorkflowStartBatch,
+                batch_keying(&self.prepared.items),
+            ),
             payload: &payload,
         };
         let target = HeldTarget {
@@ -212,6 +218,7 @@ impl CallerOperation for StartWorkflowBatchInCaller {
     const REFUSALS: &'static [RefusalCode] = refusal_set![
         &[
             RefusalCode::BatchItemRefused,
+            RefusalCode::BatchItemKeyConflict,
             RefusalCode::CallerTransactionFailed,
         ],
         INVALID_CALL_CODES,

@@ -17,7 +17,7 @@ use crate::broker::client_family::ClientFamily;
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::operations::wire::refusal_record::refusal_record;
 use crate::refusal::tests::one_of_each_domain_class;
-use crate::refusal::{RunId, TaskRunId};
+use crate::refusal::{BatchIndex, RunId, TaskRunId};
 
 fn subject() -> RefusalSubject {
     RefusalSubject {
@@ -131,6 +131,51 @@ fn a_class_outside_the_closed_set_is_unreadable() {
     };
     assert_eq!(shape.cause, ShapeCause::VariantUnknown);
     assert!(shape.path.ends_with(".class"), "{}", shape.path);
+}
+
+/// The key conflict of a batch item has a class of its own, with the index of
+/// the item and the run that holds the key. The old form, a key conflict as
+/// the cause of `BatchItemRefused`, is no class of the closed set.
+#[test]
+fn the_key_conflict_of_a_batch_item_has_its_own_record_and_is_no_cause_of_another() {
+    let refusal = Refusal::new(
+        RefusalKind::BatchItemKeyConflict {
+            item: BatchIndex::new(2).unwrap(),
+            existing: RunId::Task(TaskRunId::new(uuid::Uuid::from_u128(9))),
+        },
+        subject(),
+        RefusalDetail::new("the detail"),
+    );
+    let mut record = refusal_record(&refusal, ClientFamily::Rust);
+    assert_eq!(record["class"], json!("BatchItemKeyConflict"));
+    assert_eq!(record["item"], json!(2));
+    assert_eq!(read_refusal(&record), Ok(refusal));
+
+    record["class"] = json!("BatchItemRefused");
+    record["cause"] = json!({"class": "KeyConflict", "existing": record["existing"].clone()});
+    let Err(RefusalRecordUnreadable::Shape(shape)) = read_refusal(&record) else {
+        panic!("a key conflict is no cause of a refused item");
+    };
+    assert_eq!(shape.cause, ShapeCause::VariantUnknown);
+}
+
+/// The reason of a released child step carries the child run and the time of
+/// the release, and its retry is never.
+#[test]
+fn a_released_child_step_has_its_own_record_with_the_child_and_the_time() {
+    let refusal = Refusal::new(
+        RefusalKind::ChildStepReleased {
+            child: crate::refusal::WorkflowRunId::new(uuid::Uuid::from_u128(5)),
+            released_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+        },
+        subject(),
+        RefusalDetail::new("the detail"),
+    );
+    let record = refusal_record(&refusal, ClientFamily::Rust);
+    assert_eq!(record["class"], json!("ChildStepReleased"));
+    assert!(record.get("child").is_some() && record.get("released_at").is_some());
+    assert_eq!(record["retry"], json!("NEVER"));
+    assert_eq!(read_refusal(&record), Ok(refusal));
 }
 
 /// A record that lacks a member that every record has is a shape failure

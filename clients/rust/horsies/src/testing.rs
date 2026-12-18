@@ -24,6 +24,17 @@ use crate::runs::Timestamp;
 /// The `give_up_after` of a test runtime that does not set one.
 const DEFAULT_GIVE_UP_AFTER: Duration = Duration::from_secs(5);
 
+/// The bound of `length`. A length with a part below a microsecond, or above `u64::MAX` microseconds, is a defect.
+fn give_up_after_of(length: Duration, subject: &str) -> horsies_core::client::GiveUpAfter {
+    match horsies_core::client::GiveUpAfter::new(length) {
+        Ok(bound) => bound,
+        Err(refused) => crate::link::defect(
+            subject.to_owned(),
+            format!("the bound {length:?} is no give_up_after: {refused}"),
+        ),
+    }
+}
+
 /// Where the next pass of the engine dies, as a process crash would.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CrashPoint {
@@ -53,7 +64,7 @@ pub enum CrashPoint {
 pub struct TestSettings {
     database_url: String,
     wake_up_crash_limit: u32,
-    give_up_after: Duration,
+    give_up_after: horsies_core::client::GiveUpAfter,
 }
 
 impl TestSettings {
@@ -64,7 +75,7 @@ impl TestSettings {
         TestSettings {
             database_url: database_url.into(),
             wake_up_crash_limit: horsies_core::testing::DEFAULT_WAKE_UP_CRASH_LIMIT,
-            give_up_after: DEFAULT_GIVE_UP_AFTER,
+            give_up_after: give_up_after_of(DEFAULT_GIVE_UP_AFTER, "TestSettings::new"),
         }
     }
     /// 1 to 1,000. A value outside the range is refused by `TestRuntime::run` (`CountOutOfRange`).
@@ -73,9 +84,10 @@ impl TestSettings {
         self
     }
     /// The bound that a call of the test runtime's client repairs a lost reply within. A bound of 0 is one try, as
-    /// in every client.
+    /// in every client. A bound with a part below a microsecond, or above `u64::MAX` microseconds, is a defect (a
+    /// panic with `HorsiesDefect`).
     pub fn give_up_after(mut self, bound: Duration) -> TestSettings {
-        self.give_up_after = bound;
+        self.give_up_after = give_up_after_of(bound, "TestSettings::give_up_after");
         self
     }
 }
@@ -217,11 +229,12 @@ impl TestRuntime {
         let link = crate::link::Link::of_runtime(
             Arc::clone(&runtime),
             horsies_core::client::CallForm::Async,
-        );
+        )
+        .with_give_up_after(settings.give_up_after);
         let registry = Arc::new(definitions.into_registry());
         let specs = registry.call_specs();
         let app =
-            Client::over_test_runtime(link, registry, Arc::clone(&specs), settings.give_up_after);
+            Client::over_test_runtime(link, registry, Arc::clone(&specs));
         Ok(TestRuntime {
             app,
             clock: TestClock {
@@ -267,9 +280,6 @@ impl TestRuntime {
     /// The next call of this name commits and then loses its reply; the call repeats it inside `give_up_after`.
     /// `CallName::Serve`, `CallName::Parse` and `CallName::TestRuntime` have no reply to lose: naming one is a defect
     /// (a panic with `HorsiesDefect`).
-    // WAITS FOR CORE (in-call repair): the core answers the lost reply form of the call at once, with no repair
-    // between (`core/src/test_runtime/mod.rs`, `lose_next_reply`), so the app sees the `Maybe` answer where the API
-    // says that the repair gives the success.
     pub fn lose_next_reply(&self, call: CallName) {
         let core_call = lost_reply_call_of(call);
         crate::link::with_defects_sync(|| self.runtime.lose_next_reply(core_call));
@@ -277,14 +287,9 @@ impl TestRuntime {
     /// The next call of this name commits, and the reply of every try is lost until the bound of `give_up_after`
     /// passes: the app sees the `Maybe` answer (`LostReply`). `lose_next_reply` loses one reply, which the in-call
     /// repair repairs, so the app sees the success. The same `CallName` values are a defect as for `lose_next_reply`.
-    // WAITS FOR CORE (a later core package): the core has no fault that loses every try's reply. Until it has,
-    // this call is a defect after the name check; it arms nothing.
     pub fn lose_reply_until_give_up(&self, call: CallName) {
-        let _core_call = lost_reply_call_of(call);
-        crate::link::defect(
-            "TestRuntime::lose_reply_until_give_up".to_owned(),
-            "the core has no fault that loses the reply of every try; it comes with a later core package".to_owned(),
-        )
+        let core_call = lost_reply_call_of(call);
+        crate::link::with_defects_sync(|| self.runtime.lose_reply_until_give_up(core_call));
     }
     /// Runs due work until none is due; answers the step count. `max_steps`: 1 to 1,000,000.
     pub async fn run_until_idle(&self, max_steps: u32) -> Result<u32, RunUntilIdleReason> {
@@ -668,12 +673,10 @@ mod tests {
                     rt.runtime.lost_reply_armed(),
                     Some(horsies_core::operations::CallName::Send)
                 );
-                // The reply is lost after the commit: the answer is a sent run or a `MaybeSent`, never `NotSent`.
+                // The reply is lost after the commit: the call repeats the send inside `give_up_after`, so the answer is
+                // the sent run.
                 let answer = rt.app().send(Echo::call(7)).await;
-                assert!(
-                    !matches!(answer, crate::SendOutcome::NotSent(_)),
-                    "{answer:?}"
-                );
+                assert!(matches!(answer, crate::SendOutcome::Sent(_)), "{answer:?}");
                 assert_eq!(
                     rt.runtime.lost_reply_armed(),
                     None,
@@ -693,38 +696,100 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_call_with_no_reply_to_lose_is_a_defect_and_the_until_give_up_form_waits_for_the_core()
-     {
+    async fn a_call_with_no_reply_to_lose_is_a_defect_for_both_forms() {
         let database = ScratchDatabase::create("no_reply");
         let answered: Result<(), TestRuntimeReason> = TestRuntime::run(
             definitions(),
             TestSettings::new(database.url.clone()),
             async |rt| {
-                let serve = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    rt.lose_next_reply(CallName::Serve);
-                }));
-                let defect = serve
-                    .expect_err("a defect")
-                    .downcast::<HorsiesDefect>()
-                    .expect("a HorsiesDefect");
-                assert!(!defect.cause.is_empty());
-                let until = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    rt.lose_reply_until_give_up(CallName::Send);
-                }));
-                let defect = until
-                    .expect_err("a defect")
-                    .downcast::<HorsiesDefect>()
-                    .expect("a HorsiesDefect");
+                for arm in [
+                    TestRuntime::lose_next_reply as fn(&TestRuntime, CallName),
+                    TestRuntime::lose_reply_until_give_up,
+                ] {
+                    let armed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        arm(rt, CallName::Serve);
+                    }));
+                    let defect = armed
+                        .expect_err("a defect")
+                        .downcast::<HorsiesDefect>()
+                        .expect("a HorsiesDefect");
+                    assert!(!defect.cause.is_empty());
+                }
+                assert_eq!(rt.runtime.lost_reply_armed(), None);
+                Ok(())
+            },
+        )
+        .await;
+        answered.expect("the scope answers the body");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reply_lost_until_give_up_answers_maybe_sent_and_the_run_exists_once() {
+        let database = ScratchDatabase::create("until_give_up");
+        let calls = std::sync::Arc::new(AtomicU32::new(0));
+        let counted = std::sync::Arc::clone(&calls);
+        let answered: Result<(), TestRuntimeReason> = TestRuntime::run(
+            definitions(),
+            TestSettings::new(database.url.clone()).give_up_after(Duration::from_millis(300)),
+            async |rt| {
+                let counted = std::sync::Arc::clone(&counted);
+                rt.with_body::<Echo, _, _>(move |_attempt, input| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    async move { Ok(input) }
+                });
+                rt.lose_reply_until_give_up(CallName::Send);
+                let answer = rt.app().send(Echo::call(7)).await;
                 assert!(
-                    defect.cause.contains("later core package"),
-                    "{}",
-                    defect.cause
+                    matches!(answer, crate::SendOutcome::MaybeSent(_)),
+                    "{answer:?}"
+                );
+                assert_eq!(rt.runtime.lost_reply_armed(), None, "the arm ends with the call");
+                rt.run_until_idle(100).await.expect("the engine goes idle");
+                Ok(())
+            },
+        )
+        .await;
+        answered.expect("the scope answers the body");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the committed run ran once");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_client_with_a_bound_of_its_own_gives_up_at_that_bound_not_at_the_bound_of_the_runtime() {
+        let database = ScratchDatabase::create("own_bound");
+        let answered: Result<(), TestRuntimeReason> = TestRuntime::run(
+            definitions(),
+            TestSettings::new(database.url.clone()),
+            async |rt| {
+                rt.lose_reply_until_give_up(CallName::Send);
+                let started = std::time::Instant::now();
+                let shorter = rt.app().with_give_up_after(Duration::from_millis(100));
+                let answer = shorter.send(Echo::call(7)).await;
+                drop(shorter);
+                assert!(
+                    matches!(answer, crate::SendOutcome::MaybeSent(_)),
+                    "{answer:?}"
+                );
+                assert!(
+                    started.elapsed() < Duration::from_secs(4),
+                    "the call gave up at its own bound of 100 ms, not at the 5 s of the runtime"
                 );
                 Ok(())
             },
         )
         .await;
         answered.expect("the scope answers the body");
+    }
+
+    #[test]
+    fn a_give_up_after_with_a_part_below_a_microsecond_is_a_defect() {
+        let caught = std::panic::catch_unwind(|| {
+            let _ = TestSettings::new("postgres://unused").give_up_after(Duration::from_nanos(1_500));
+        });
+        let defect = caught
+            .expect_err("a defect")
+            .downcast::<HorsiesDefect>()
+            .expect("a HorsiesDefect");
+        assert!(defect.cause.contains("microsecond"), "{}", defect.cause);
     }
 
     #[tokio::test(flavor = "multi_thread")]

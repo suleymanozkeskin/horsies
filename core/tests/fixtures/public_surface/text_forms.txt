@@ -1,4 +1,6 @@
+enum LostCallRuns
 enum LostCallSubtag
+fn runs_of_text
 fn subtag_of_text
 mod convert
 mod signal

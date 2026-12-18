@@ -886,6 +886,7 @@ const VALUES_BUILT_IN_CODE: ReadonlyArray<BuiltInCode> = Object.freeze([
   "SIGNAL_WAIT_TIMED_OUT",
   "UNHANDLED_FAILED_OUTCOME",
   "FAILED_OUTCOME_RETURNED",
+  "UNHANDLED_MAYBE_OUTCOME",
 ]);
 
 function readBuiltInCode(value: EventWireValue | undefined): FieldResult<BuiltInCode> {

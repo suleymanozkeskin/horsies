@@ -98,12 +98,21 @@ pub(crate) fn refusal_of<A: std::fmt::Debug>(outcome: Result<A, Refusal>) -> Ref
 #[derive(Default)]
 pub(crate) struct LostReplyHooks {
     armed: Mutex<Vec<CallName>>,
+    armed_until_give_up: Mutex<Vec<CallName>>,
 }
 
 impl LostReplyHooks {
     /// Arms the loss of the next reply of `call`.
     pub(crate) fn arm(&self, call: CallName) {
         self.armed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call);
+    }
+
+    /// Arms the loss of every reply of `call` until the call ends.
+    pub(crate) fn arm_until_give_up(&self, call: CallName) {
+        self.armed_until_give_up
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(call);
@@ -121,14 +130,29 @@ impl TestFaultHooks for LostReplyHooks {
     }
 
     fn take_lost_reply(&self, call: CallName) -> LostReplyArm {
+        let until_give_up = self
+            .armed_until_give_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if until_give_up.contains(&call) {
+            return LostReplyArm::ArmedUntilGiveUp;
+        }
+        drop(until_give_up);
         let mut armed = self.armed.lock().unwrap_or_else(PoisonError::into_inner);
         match armed.iter().position(|candidate| *candidate == call) {
             Some(index) => {
                 armed.remove(index);
-                LostReplyArm::Armed
+                LostReplyArm::ArmedForNextTry
             }
             None => LostReplyArm::NotArmed,
         }
+    }
+
+    fn end_of_call(&self, call: CallName) {
+        self.armed_until_give_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|candidate| *candidate != call);
     }
 
     fn recover_after_crash(&self, _point: CrashPoint) -> RecoveryFuture<'_> {

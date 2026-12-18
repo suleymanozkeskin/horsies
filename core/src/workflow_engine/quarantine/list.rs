@@ -28,9 +28,10 @@ use uuid::Uuid;
 use super::{QuarantineDetail, QuarantineId, QuarantineStanding, QuarantinedState};
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{QuarantineReason, WorkflowRunState};
+use crate::catalog::{PauseReason, QuarantineReason, WorkflowRunState};
 use crate::core::history::reads::pages::{validate_page_size, PageRequestError};
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 
@@ -45,7 +46,8 @@ macro_rules! page_columns {
         "q.quarantine_reason, q.workflow_version_id, q.quarantined_at, \
          q.workflow_run_id, q.quarantine_event_seq, q.retention_class_id, \
          w.state, w.quarantine_event_seq AS run_quarantine_event_seq, \
-         w.quarantine_detail, w.started_at, v.version, wf.name AS workflow_name"
+         w.quarantine_detail, w.started_at, w.pause_reason, v.version, wf.name AS workflow_name, \
+         wf.form AS workflow_form"
     };
 }
 
@@ -246,6 +248,10 @@ pub struct ListedQuarantine {
 pub struct QuarantinedRun {
     pub run: WorkflowRunLocation,
     pub workflow_name: String,
+    /// The form of the workflow of the run.
+    pub form: WorkflowForm,
+    /// Why the run is paused: set for a run that is quarantined while paused.
+    pub pause_reason: Option<PauseReason>,
     pub version: i16,
     pub workflow_version_id: i32,
     pub state: QuarantinedState,
@@ -460,6 +466,8 @@ fn listed_run(statement: &TypedStatement, row: &Row) -> Result<QuarantinedRun, B
             retention_class_id: column(row, statement, "retention_class_id")?,
         },
         workflow_name: column(row, statement, "workflow_name")?,
+        form: stored_form(statement, row, run_id)?,
+        pause_reason: stored_pause_reason(statement, row, run_id)?,
         version: column(row, statement, "version")?,
         workflow_version_id: column(row, statement, "workflow_version_id")?,
         state,
@@ -470,6 +478,39 @@ fn listed_run(statement: &TypedStatement, row: &Row) -> Result<QuarantinedRun, B
             since: column(row, statement, "quarantined_at")?,
         },
     })
+}
+
+/// The form of the workflow of a listed run.
+fn stored_form(
+    statement: &TypedStatement,
+    row: &Row,
+    run_id: Uuid,
+) -> Result<WorkflowForm, BrokerError> {
+    let code: i16 = column(row, statement, "workflow_form")?;
+    WorkflowForm::from_i16(code).map_err(|cause| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason: format!("workflow run {run_id}: {cause}"),
+        })
+    })
+}
+
+/// The reason that a listed run is paused, when it is.
+fn stored_pause_reason(
+    statement: &TypedStatement,
+    row: &Row,
+    run_id: Uuid,
+) -> Result<Option<PauseReason>, BrokerError> {
+    let code: Option<i16> = column(row, statement, "pause_reason")?;
+    match code {
+        None => Ok(None),
+        Some(code) => PauseReason::from_db_code(code).map(Some).ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: statement.name(),
+                reason: format!("workflow run {run_id}: pause reason {code}"),
+            })
+        }),
+    }
 }
 
 /// The quarantined state of a listed run's state code.

@@ -28,6 +28,7 @@ pub use execution::{
 };
 pub use fencing::{
     AttemptPlace, ClaimedPlace, FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
+    TestRunPlace,
 };
 pub use fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask};
 pub use info::{

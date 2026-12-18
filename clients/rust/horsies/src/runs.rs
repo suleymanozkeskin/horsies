@@ -1222,20 +1222,22 @@ pub enum AttemptEnd {
     },
 }
 
-/// One attempt of a task run, open or ended. An open attempt has no end and no exit facts; they exist only in an
-/// ended attempt.
+/// One attempt of a task run: open, released at a drain, or ended. An attempt that is not ended has no end and no exit
+/// facts; they exist only in an ended attempt.
 #[derive(Debug, Clone)]
 pub enum AttemptFacts {
     Open(AttemptOpen),
+    ReleasedAtDrain(AttemptReleasedAtDrain),
     Ended(AttemptEnded),
 }
 
 impl fmt::Display for AttemptFacts {
-    /// The text form: `OPEN`, or `ENDED` and the end: `ENDED COMPLETED`, `ENDED FAILED`, `ENDED BY_HORSIES <code>`,
-    /// `ENDED CANCELLED <cause>`.
+    /// The text form: `OPEN`, `RELEASED_AT_DRAIN`, or `ENDED` and the end: `ENDED COMPLETED`, `ENDED FAILED`,
+    /// `ENDED BY_HORSIES <code>`, `ENDED CANCELLED <cause>`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Open(_) => f.write_str("OPEN"),
+            Self::ReleasedAtDrain(_) => f.write_str("RELEASED_AT_DRAIN"),
             Self::Ended(ended) => match &ended.end {
                 AttemptEnd::Completed { .. } => f.write_str("ENDED COMPLETED"),
                 AttemptEnd::Failed { .. } => f.write_str("ENDED FAILED"),
@@ -1255,6 +1257,7 @@ impl AttemptFacts {
     pub fn number(&self) -> u32 {
         match self {
             Self::Open(open) => open.number,
+            Self::ReleasedAtDrain(released) => released.number,
             Self::Ended(ended) => ended.number,
         }
     }
@@ -1263,6 +1266,7 @@ impl AttemptFacts {
     pub fn worker(&self) -> &WorkerId {
         match self {
             Self::Open(open) => &open.worker,
+            Self::ReleasedAtDrain(released) => &released.worker,
             Self::Ended(ended) => &ended.worker,
         }
     }
@@ -1271,6 +1275,7 @@ impl AttemptFacts {
     pub fn claims(&self) -> u32 {
         match self {
             Self::Open(open) => open.claims,
+            Self::ReleasedAtDrain(released) => released.claims,
             Self::Ended(ended) => ended.claims,
         }
     }
@@ -1279,6 +1284,7 @@ impl AttemptFacts {
     pub fn claimed_at(&self) -> Timestamp {
         match self {
             Self::Open(open) => open.claimed_at,
+            Self::ReleasedAtDrain(released) => released.claimed_at,
             Self::Ended(ended) => ended.claimed_at,
         }
     }
@@ -1287,6 +1293,7 @@ impl AttemptFacts {
     pub fn began_at(&self) -> Option<Timestamp> {
         match self {
             Self::Open(open) => open.began_at,
+            Self::ReleasedAtDrain(released) => Some(released.began_at),
             Self::Ended(ended) => ended.began_at,
         }
     }
@@ -1301,6 +1308,19 @@ pub struct AttemptOpen {
     pub claims: u32,
     pub claimed_at: Timestamp,
     pub began_at: Option<Timestamp>,
+}
+
+/// An attempt that began, and that its worker released at a drain. It is not ended: the same `number` appears again
+/// when a worker claims it again. `began_at` is always set.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct AttemptReleasedAtDrain {
+    pub number: u32,
+    pub worker: WorkerId,
+    pub claims: u32,
+    pub claimed_at: Timestamp,
+    pub began_at: Timestamp,
+    pub released_at: Timestamp,
 }
 
 /// An attempt that ended: how (`end`), and the exit facts that the end gave (`None`: none).

@@ -271,6 +271,16 @@ static CALL_RELEASE_ATTEMPT: TypedStatement = TypedStatement::new(
     ],
 );
 
+static CALL_RELEASE_BEGUN_ATTEMPT: TypedStatement = TypedStatement::new(
+    "claims_release_begun_attempt",
+    "SELECT horsies.horsies_release_begun_attempt($1, $2, $3) AS outcome",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int4,
+        ParameterType::Int8,
+    ],
+);
+
 static CALL_RENEW_ATTEMPT_LEASES: TypedStatement = TypedStatement::new(
     "claims_renew_attempt_leases",
     "SELECT horsies.horsies_renew_attempt_leases( \
@@ -836,6 +846,24 @@ pub enum ReleaseAttemptOutcome {
     Released,
     SourceStateConflict,
     LostClaim,
+    TaskAbsent,
+}
+
+/// Outcome of [`release_begun_attempt`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseBegunAttemptOutcome {
+    /// The attempt went back to waiting (`state = 1`): same attempt number, no
+    /// retry used, no end row written.
+    Released,
+    /// A stop request reached the attempt (`state = 5`): it stays, and its end
+    /// is owed with the stopper's cause.
+    StopRequested,
+    /// The row is owned by this worker and generation in a state that is
+    /// neither begun nor stop requested.
+    SourceStateConflict,
+    /// The row is owned by another worker or generation.
+    LostClaim,
+    /// No row of the task run: it ended.
     TaskAbsent,
 }
 
@@ -2511,6 +2539,57 @@ pub(crate) async fn release_attempt_without_drain(
         }
         .into()),
     }
+}
+
+/// Releases a begun (`state = 3`) attempt back to waiting (`state = 1`) via
+/// `horsies_release_begun_attempt`: the release of a body that returned at a
+/// worker drain. Effects: one drain-release row (the attempt began, and this
+/// worker released it), then the queue row returns to waiting; its permits
+/// return and a route wake notice is owed (drained after the commit on
+/// `Released`). It writes no end row, uses no retry and does not touch the
+/// run's limit place. A stop, a lost claim, a state conflict and an absent
+/// task write no drain-release row.
+///
+/// Errors: [`BrokerError`] when the statement fails or its answer is not one
+/// of the listed outcomes; nothing is known to have changed then, and the
+/// release may be sent again.
+pub async fn release_begun_attempt(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    worker_id: i32,
+    claim_generation: i64,
+    drain: NoticeDrain<'_>,
+) -> Result<ReleaseBegunAttemptOutcome, BrokerError> {
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &CALL_RELEASE_BEGUN_ATTEMPT, deadline).await?;
+    let stmt = CALL_RELEASE_BEGUN_ATTEMPT
+        .bind()
+        .value(&task_run_id)
+        .value(&worker_id)
+        .value(&claim_generation)
+        .finish();
+    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
+    let row = one_row(rows, &CALL_RELEASE_BEGUN_ATTEMPT)?;
+    let status: String = column(&row, &CALL_RELEASE_BEGUN_ATTEMPT, "outcome")?;
+    let outcome = match status.as_str() {
+        "RELEASED" => ReleaseBegunAttemptOutcome::Released,
+        "STOP_REQUESTED" => ReleaseBegunAttemptOutcome::StopRequested,
+        "SOURCE_STATE_CONFLICT" => ReleaseBegunAttemptOutcome::SourceStateConflict,
+        "LOST_CLAIM" => ReleaseBegunAttemptOutcome::LostClaim,
+        "TASK_ABSENT" => ReleaseBegunAttemptOutcome::TaskAbsent,
+        other => {
+            return Err(RowDecodeError::Shape {
+                statement: CALL_RELEASE_BEGUN_ATTEMPT.name(),
+                reason: format!("unexpected horsies_release_begun_attempt outcome {other:?}"),
+            }
+            .into())
+        }
+    };
+    if outcome == ReleaseBegunAttemptOutcome::Released {
+        drain.after_commit();
+    }
+    Ok(outcome)
 }
 
 /// Extends `lease_until` for claimed-not-begun (`state = 2`) attempts owned by

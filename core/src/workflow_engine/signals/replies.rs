@@ -214,8 +214,6 @@ pub enum ReplyWaitAnswer {
 /// Why a reply wait did not answer.
 #[derive(Debug, thiserror::Error)]
 pub enum ReplyWaitError {
-    #[error("max_wait must be above 0")]
-    MaxWaitNotPositive,
     #[error("the receiving run is absent: {0:?}")]
     ReceiverAbsent(WorkflowAbsenceReason),
     #[error("the receiving run holds no signal of this identity")]
@@ -244,7 +242,7 @@ pub async fn wait_for_reply(
 /// reads again at the `run_done` notice of the receiver; a listener that
 /// cannot subscribe, or that stops, leaves the wait on the backoff.
 ///
-/// Errors: a bound of zero (before any read); a failed read; a receiver or a
+/// Errors: a failed read; a receiver or a
 /// signal that is not there; a reply that does not decode.
 pub async fn wait_for_reply_listening(
     pool: &CorePool,
@@ -254,9 +252,6 @@ pub async fn wait_for_reply_listening(
     sent: SentSignalRef,
     max_wait: Duration,
 ) -> Result<ReplyWaitAnswer, ReplyWaitError> {
-    if max_wait.is_zero() {
-        return Err(ReplyWaitError::MaxWaitNotPositive);
-    }
     let started = Instant::now();
     let mut pause = REPLY_POLL_FIRST_PAUSE;
     let mut wake = subscribe_receiver_end(listener, sent, max_wait).await;

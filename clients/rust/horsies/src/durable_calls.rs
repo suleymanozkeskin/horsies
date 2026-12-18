@@ -650,7 +650,6 @@ fn build_child_request<S: crate::definitions::StartCall>(
     let entry = inner.specs.workflow(parts.name, parts.version);
     let limit = entry.and_then(|entry| entry.run_limit.as_ref());
     let limit_key_text = limit_key_text_of(name, limit, parts.input)?;
-    let version_deadline = entry.and_then(|entry| entry.deadline);
     Ok(DurableChildRequest {
         workflow_name: parts.name.to_owned(),
         version: Some(version),
@@ -662,11 +661,7 @@ fn build_child_request<S: crate::definitions::StartCall>(
         },
         limit_key_text,
         end_hooks: end_hooks_of(name, hooks)?,
-        deadline: crate::wire::workflow_start_deadline_of(
-            name,
-            parts.options.deadline,
-            version_deadline,
-        )?,
+        deadline: crate::wire::workflow_start_deadline_of(name, parts.options.deadline)?,
     })
 }
 

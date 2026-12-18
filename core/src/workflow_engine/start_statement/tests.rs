@@ -82,6 +82,20 @@ fn a_start_deadline_wins_over_the_run_deadline_of_its_version() {
 }
 
 #[test]
+fn a_start_with_no_deadline_has_none_whatever_its_version_declares() {
+    let due = utc(1_000);
+    for version in [
+        WorkflowRunDeadline::AfterDue(StdDuration::from_secs(60)),
+        WorkflowRunDeadline::NoDeadline,
+    ] {
+        assert_eq!(
+            run_deadline_of(TimingDeadline::NoDeadline, version, due),
+            None
+        );
+    }
+}
+
+#[test]
 fn each_lineage_writes_its_origin_and_only_its_own_columns() {
     let run = Uuid::from_u128(7);
     let root = Uuid::from_u128(9);

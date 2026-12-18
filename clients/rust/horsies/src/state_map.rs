@@ -535,10 +535,11 @@ fn attempt_end_of(entry: &PublicTaskAttempt, ended_at: Timestamp) -> AttemptEnd 
             cause: mirror::cancel_cause_of_core(*cause),
             ended_at,
         },
-        CoreEndCause::StoppedAtStopRequest => AttemptEnd::Cancelled {
-            cause: CancelCause::TaskRunCancelledByOperator,
-            ended_at,
-        },
+        CoreEndCause::StoppedAtStopRequest => defect(
+            "attempts".to_owned(),
+            "the attempts read gives the stop request end as its cancel cause, never as StoppedAtStopRequest"
+                .to_owned(),
+        ),
         CoreEndCause::Deadline(_) => AttemptEnd::EndedByHorsies {
             code: ended_how.unwrap_or(BuiltInCode::TaskTimeout),
             ended_by: ended_by_of(entry.ended_by),
@@ -547,17 +548,23 @@ fn attempt_end_of(entry: &PublicTaskAttempt, ended_at: Timestamp) -> AttemptEnd 
     }
 }
 
-/// The facts of one attempt: open while the attempt is live, ended otherwise.
+/// The facts of one attempt: open while the attempt is live, released at a drain, or ended. A row of the attempts read
+/// always has a worker and a claim time; the read does not list an attempt that no worker claimed. A row without one
+/// is a defect of the core.
 pub(crate) fn attempt_facts_of(entry: &PublicTaskAttempt) -> AttemptFacts {
     let number = narrowed::<_, u32>("attempts", entry.attempt);
-    let worker = WorkerId::of_core(horsies_core::text_forms::WorkerIdText(
-        entry.worker_id.unwrap_or(0),
-    ));
-    let claims = narrowed::<_, u32>("attempts", entry.claims);
-    let Some(claimed_at) = entry.claimed_at.or(entry.began_at).or(entry.ended_at) else {
+    let Some(worker_id) = entry.worker_id else {
         defect(
             "attempts".to_owned(),
-            "an attempt record has no timestamp".to_owned(),
+            format!("the attempt {number} has no worker, which the attempts read always gives"),
+        )
+    };
+    let worker = WorkerId::of_core(horsies_core::text_forms::WorkerIdText(worker_id));
+    let claims = narrowed::<_, u32>("attempts", entry.claims);
+    let Some(claimed_at) = entry.claimed_at else {
+        defect(
+            "attempts".to_owned(),
+            format!("the attempt {number} has no claim time, which the attempts read always gives"),
         )
     };
     match entry.status {
@@ -568,6 +575,24 @@ pub(crate) fn attempt_facts_of(entry: &PublicTaskAttempt) -> AttemptFacts {
             claimed_at,
             began_at: entry.began_at,
         }),
+        TaskAttemptEntryStatus::ReleasedAtDrain => {
+            let (Some(began_at), Some(released_at)) = (entry.began_at, entry.ended_at) else {
+                defect(
+                    "attempts".to_owned(),
+                    format!(
+                        "the drain release of the attempt {number} has no begin time or no release time"
+                    ),
+                )
+            };
+            AttemptFacts::ReleasedAtDrain(AttemptReleasedAtDrain {
+                number,
+                worker,
+                claims,
+                claimed_at,
+                began_at,
+                released_at,
+            })
+        }
         TaskAttemptEntryStatus::Superseded | TaskAttemptEntryStatus::Final(_) => {
             let Some(ended_at) = entry.ended_at else {
                 defect(

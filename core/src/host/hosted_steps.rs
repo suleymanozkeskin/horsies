@@ -223,6 +223,12 @@ fn inline_end_of(raw: RawTaskResult) -> Result<Vec<u8>, InlineStepBodyError> {
             message: crate::core::task::result_blocks::result_over_bound_message(),
             retryable: false,
         }),
+        RawTaskResult::StopRequested => Err(InlineStepBodyError::Unhandled {
+            message: "an inline step body returned StopRequested: only the body of a task \
+                      attempt can stop at a stop request"
+                .to_owned(),
+            retryable: false,
+        }),
         RawTaskResult::Err(error) => match &error.error_code {
             TaskErrorCode::Custom(code) => Err(InlineStepBodyError::Declared {
                 error_code: code.as_str().to_owned(),

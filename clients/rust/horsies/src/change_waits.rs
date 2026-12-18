@@ -394,23 +394,27 @@ pub(crate) fn decode_published<V: Value, N: FromAnyRefusal>(
     if let Some(detail) = after.mismatch() {
         return Err(from_any(token_of_another_run(subject, detail)));
     }
-    let (publish_count, stored, root) = match answer {
+    let (publish_count, value_name_id, stored, root) = match answer {
         ChangeAnswer::Refused(refusal) => return Err(from_any(refusal_any(subject, refusal))),
         ChangeAnswer::Observed(ObservedFact::WorkflowPublished {
             publish_count,
+            value_name_id,
             stored_value,
             codec_root,
             ..
         }) => (
             publish_count,
+            value_name_id,
             stored_value,
             CoreCodecRoot::WorkflowRun(horsies_core::refusal::WorkflowRunId::new(codec_root)),
         ),
         ChangeAnswer::Observed(ObservedFact::TaskPublished {
             publish_count,
+            value_name_id,
             stored_value,
         }) => (
             publish_count,
+            value_name_id,
             stored_value,
             CoreCodecRoot::TaskRun(horsies_core::refusal::TaskRunId::new(run.uuid())),
         ),
@@ -426,24 +430,15 @@ pub(crate) fn decode_published<V: Value, N: FromAnyRefusal>(
             format!("the published value does not read as its type: {cause}"),
         ),
     };
-    // The token holds the id of the value name that the core registered for the workflow. The observed fact names
-    // none (`ObservedFact::WorkflowPublished` and `ObservedFact::TaskPublished`, `core/src/workflow_engine/
-    // change_waiters.rs`), and the client cannot read it: the core resolves it from its own tables. A token with
-    // another id is refused by the core as `TokenOfAnotherValue`, so no id is made up here.
-    // WAITS FOR CORE: `value_name_id` in `ObservedFact::WorkflowPublished` and `ObservedFact::TaskPublished`
-    // (the facts are made at `change_waiters.rs` `read_workflow_fact` and `read_task_fact`, and sent by
-    // `core/src/operations/wire/context/wait_answers.rs`, `ObservedFactWire`).
-    let _read = (
+    Ok(Seen {
         value,
-        publish_count,
-        skipped_of(publish_count, after.seen_before()),
-    );
-    crate::link::defect(
-        "ChangeOf::published".to_owned(),
-        "the observed fact of the core carries no value name id, which the change token holds (waits for the core: \
-         `value_name_id` in `ObservedFact::WorkflowPublished` and `ObservedFact::TaskPublished`)"
-            .to_owned(),
-    )
+        token: token_text(CoreChangeToken::of_published(
+            run.uuid(),
+            value_name_id,
+            publish_count,
+        )),
+        skipped: skipped_of(publish_count, after.seen_before()),
+    })
 }
 
 /// The answer of `ChangeOf::reply`.
@@ -1075,7 +1070,7 @@ mod tests {
     }
 
     #[test]
-    fn a_published_value_of_a_task_run_is_a_defect_that_names_the_missing_value_name_id() {
+    fn a_published_value_of_a_task_run_gives_a_token_with_the_value_name_id_of_the_fact() {
         let id = Uuid::from_u128(8);
         let kind = WaitMemberKind::ChangePublished {
             run: task(8),
@@ -1085,15 +1080,18 @@ mod tests {
         let root = CoreCodecRoot::TaskRun(horsies_core::refusal::TaskRunId::new(id));
         let answer = ChangeAnswer::Observed(ObservedFact::TaskPublished {
             publish_count: 4,
+            value_name_id: 7,
             stored_value: stored(b"\"v\"", root, CoreCodecRole::PublishedValue),
         });
-        let defect = defect_of(|| {
-            let _ = decode_published::<String, ChangeOfPublishedAfterReason>(
-                &kind,
-                answer,
-                &ErasedCodec,
-            );
-        });
-        assert!(defect.cause.contains("value_name_id"), "{defect}");
+        let seen = decode_published::<String, ChangeOfPublishedAfterReason>(
+            &kind,
+            answer,
+            &ErasedCodec,
+        )
+        .expect("the published value is read");
+        assert_eq!(seen.value, "v");
+        assert_eq!(seen.skipped, 2);
+        let expected = token_text(CoreChangeToken::of_published(id, 7, 4));
+        assert_eq!(seen.token, expected);
     }
 }

@@ -94,6 +94,22 @@ pub(crate) fn retry_code_problems(
             not_declared_problem(found, &owner, check, code);
         }
         crash_without_loss_codes_problem(found, &owner, codes);
+        maybe_outcome_problem(found, &owner, codes);
+    }
+}
+
+/// `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`: a retry policy that names
+/// `UNHANDLED_MAYBE_OUTCOME`. The forgotten Maybe may be the Maybe of an
+/// unkeyed call, and a retry could write twice.
+fn maybe_outcome_problem(found: &mut Found, owner: &str, codes: &[RetryCodeDeclaration]) {
+    let named = RetryCodeDeclaration::BuiltIn(BuiltInCode::UnhandledMaybeOutcome);
+    if codes.contains(&named) {
+        found.add(
+            CheckProblemCode::RetryOnUnhandledMaybeOutcome,
+            owner,
+            "`UNHANDLED_MAYBE_OUTCOME` is in the retry codes; a forgotten Maybe outcome may \
+             be the Maybe of an unkeyed call, and a retry could write twice",
+        );
     }
 }
 

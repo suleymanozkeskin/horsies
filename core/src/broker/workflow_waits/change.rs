@@ -43,7 +43,7 @@ use crate::broker::published_values::{
     read_workflow_published_snapshot, PublishedValueData, PublishedValueError, RunPublishedValue,
     WorkflowPublishedSnapshotOutcome,
 };
-use crate::broker::wait_limit::{WaitLimit, WaitLimitRefused};
+use crate::broker::wait_limit::WaitLimit;
 use crate::broker::workflow_reads::{
     locate_workflow_run, WorkflowAbsenceReason, WorkflowReadError, WorkflowReadOutcome,
     WorkflowRunLocation,
@@ -273,8 +273,6 @@ pub enum ChangeWaitOutcome {
 /// Why a change wait did not answer.
 #[derive(Debug, thiserror::Error)]
 pub enum ChangeWaitError {
-    #[error(transparent)]
-    InvalidLimit(#[from] WaitLimitRefused),
     /// The run's workflow declares no published value of this name.
     #[error("the workflow of run {workflow_run_id} declares no published value {value_name:?}")]
     ValueNameNotDeclared {
@@ -383,7 +381,7 @@ pub async fn wait_workflow_run_change(
     request: &ChangeWaitRequest<'_>,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<ChangeWaitOutcome, ChangeWaitError> {
-    let limit = WaitLimit::parse(request.max_wait)?;
+    let limit = WaitLimit::parse(request.max_wait);
     let deadline = limit.deadline_from(Instant::now());
     let id = request.workflow_run_id;
     let run = match locate_workflow_run(pool, log, id).await? {

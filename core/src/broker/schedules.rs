@@ -74,9 +74,9 @@ use crate::db::{
 };
 use crate::worker::retry::stored_max_retries;
 use crate::worker::scheduler::calculator::{
-    canonical_pattern_text, compute_due_slots, compute_paused_skip, initial_next_fire_at,
-    is_fire_time_of_pattern, parse_schedule_pattern, parse_timezone, InvalidTimezone,
-    SchedulePatternTextError, SCHEDULE_TIMEZONE_MAX_BYTES,
+    canonical_pattern_text, compute_due_slots, initial_next_fire_at, is_fire_time_of_pattern,
+    parse_schedule_pattern, parse_timezone, InvalidTimezone, SchedulePatternTextError,
+    SCHEDULE_TIMEZONE_MAX_BYTES,
 };
 use crate::worker::scheduler::config_digest::config_digest;
 
@@ -816,11 +816,9 @@ pub enum FireScheduleSlotOutcome {
     NotFoundOrRemoved,
     /// Locked `next_fire_at` is strictly in the future (another scheduler already advanced it).
     NotDueYet { next_fire_at: DateTime<Utc> },
-    /// Schedule was paused (`firing_state = 2`); elapsed slots were counted as skipped.
-    PausedSkipped {
-        skipped: i32,
-        next_fire_at: DateTime<Utc>,
-    },
+    /// Schedule is paused (`firing_state = 2`): nothing fired and nothing moved. The fire times
+    /// that pass during the pause wait for the resume, where `catch_up` decides which fire.
+    Paused { next_fire_at: DateTime<Utc> },
     /// Schedule was active and due; emitted slots and advanced `next_fire_at`.
     Processed {
         slots: Vec<FireSlotOutcome>,
@@ -3386,8 +3384,9 @@ pub(crate) async fn pause_schedule(
 /// Resume a paused schedule (operator command kind `15`), setting inline
 /// `horsies_schedule_state.firing_state = 1` and `resumed_at = horsies_clock_timestamp()`.
 ///
-/// Any fire time strictly before `resumed_at` is skipped rather than fired as
-/// backlog even if no scheduler tick ran during the pause.
+/// The fire times that passed during the pause are not skipped: the scheduler leaves a paused
+/// schedule as it is, and the first tick after the resume plans the missed fire times under
+/// `catch_up` (the newest `catch_up` fire, the older ones are skipped and counted).
 pub(crate) async fn resume_schedule(
     pool: &CorePool,
     log: StatementLog,
@@ -4084,9 +4083,6 @@ pub(crate) async fn fire_schedule_slot_in_tx(
     let current_next_fire_at: DateTime<Utc> =
         column(&state_row, &LOCK_SCHEDULE_STATE_FOR_UPDATE, "next_fire_at")
             .map_err(BrokerError::from)?;
-    let resumed_at: Option<DateTime<Utc>> =
-        column(&state_row, &LOCK_SCHEDULE_STATE_FOR_UPDATE, "resumed_at")
-            .map_err(BrokerError::from)?;
     let old_fire_count: i32 = column(&state_row, &LOCK_SCHEDULE_STATE_FOR_UPDATE, "fire_count")
         .map_err(BrokerError::from)?;
     let old_skipped: i32 = column(
@@ -4110,60 +4106,29 @@ pub(crate) async fn fire_schedule_slot_in_tx(
         ));
     }
 
+    // A paused schedule keeps its `next_fire_at`: the fire times that pass during the pause are
+    // planned at the resume by `compute_due_slots`, under `catch_up`.
+    if firing_state == SCHEDULE_FIRING_STATE_PAUSED {
+        return Ok((
+            FireScheduleSlotOutcome::Paused {
+                next_fire_at: current_next_fire_at,
+            },
+            false,
+            false,
+        ));
+    }
+
     // 2. Read horsies_schedule_definitions in a separate query AFTER acquiring the row lock.
     let Some(def) = read_schedule_definition_row_in_tx(tx, log, schedule_name_id, deadline).await?
     else {
         return Ok((FireScheduleSlotOutcome::NotFoundOrRemoved, false, false));
     };
 
-    // 3. Paused schedules advance next_fire_at past db_now and count elapsed slots as skipped.
-    if firing_state == SCHEDULE_FIRING_STATE_PAUSED {
-        let Some(skip_plan) =
-            compute_paused_skip(&def.pattern, &def.time_zone, current_next_fire_at, db_now)
-                .map_err(|err| ScheduleError::InvalidTimezone {
-                    timezone: def.time_zone.clone(),
-                    reason: err.to_string(),
-                })?
-        else {
-            return Ok((
-                FireScheduleSlotOutcome::NotDueYet {
-                    next_fire_at: current_next_fire_at,
-                },
-                false,
-                false,
-            ));
-        };
-        let new_skipped = old_skipped.saturating_add(skip_plan.skipped);
-        let _ = execute_in(
-            tx,
-            log,
-            &UPDATE_SCHEDULE_STATE_AFTER_SKIP
-                .bind()
-                .value(&schedule_name_id)
-                .value(&skip_plan.next_fire_at)
-                .value(&new_skipped)
-                .value(&db_now)
-                .finish(),
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
-        return Ok((
-            FireScheduleSlotOutcome::PausedSkipped {
-                skipped: skip_plan.skipped,
-                next_fire_at: skip_plan.next_fire_at,
-            },
-            true,
-            false,
-        ));
-    }
-
-    // 4. Plan due slots (respecting resumed_at, catch_up >= 1, and batch_cap).
+    // 4. Plan due slots (respecting catch_up >= 1 and batch_cap).
     let Some(plan) = compute_due_slots(
         &def.pattern,
         &def.time_zone,
         current_next_fire_at,
-        resumed_at,
         def.catch_up,
         db_now,
         batch_cap,

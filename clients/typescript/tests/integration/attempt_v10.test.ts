@@ -134,7 +134,8 @@ describe("task body on the test runtime", () => {
     const result = await runMode("maybe_unlooked", { loseReplyOfBodySend: true });
 
     assert.equal(result.kind, "NOT_COMPLETED");
-    assert.match(result.text, /UNHANDLED_MAYBE_OUTCOME: MAYBE_SENT of/);
+    assert.match(result.text, /UNHANDLED_MAYBE_OUTCOME/);
+    assert.match(result.text, /the code did not look at the Maybe outcome MAYBE_SENT of the call/);
     assert.doesNotMatch(result.text, /UNHANDLED_FAILED_OUTCOME/);
   });
 
@@ -142,7 +143,8 @@ describe("task body on the test runtime", () => {
     const result = await runMode("maybe_after_failed_unlooked", { loseReplyOfBodySend: true });
 
     assert.equal(result.kind, "NOT_COMPLETED");
-    assert.match(result.text, /UNHANDLED_MAYBE_OUTCOME: MAYBE_SENT of/);
+    assert.match(result.text, /UNHANDLED_MAYBE_OUTCOME/);
+    assert.match(result.text, /the code did not look at the Maybe outcome MAYBE_SENT of the call/);
   });
 
   test("a Maybe outcome that the body read the kind of does not end the run", async () => {

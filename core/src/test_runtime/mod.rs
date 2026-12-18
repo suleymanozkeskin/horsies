@@ -67,7 +67,9 @@ pub use connection::ConnectionRefused;
 use connection::{plan_of, DirectConnection};
 pub use engine::WorkerBootRefused;
 use engine::{BootInputs, Worker};
-use faults::{BootFacts, EngineState, LostReplyTable, RuntimeShared, LOST_REPLY_NOT_ARMABLE};
+use faults::{
+    BootFacts, EngineState, LostReplyReach, LostReplyTable, RuntimeShared, LOST_REPLY_NOT_ARMABLE,
+};
 pub use guard::GuardRefusal;
 use guard::{hold_database, read_schema_state, DatabaseGuard, SchemaState};
 
@@ -467,16 +469,34 @@ impl TestRuntime {
         self.shared.crash.armed()
     }
 
-    /// The next call of this name commits and then answers its lost reply
-    /// form: `OutcomeUnknown` for a call that a repeat repairs,
-    /// `OutcomeUnknownCallAgain` for a call that is safe to call again, the
-    /// answer of a lost read for a read, and `CallerTransactionFailed` for a
-    /// call in the caller's transaction.
+    /// The next call of this name commits and then loses its reply once.
+    /// The in-call repair of the app judges the lost reply as it judges a
+    /// real one: a write is repeated (or called again, with a key), a read
+    /// is retried, and the app sees the success. A call that no repair
+    /// covers (a call in the caller's transaction, a call of an attempt)
+    /// answers its lost reply form: `OutcomeUnknown` for a call that a
+    /// repeat repairs, `OutcomeUnknownCallAgain` for a call that is safe to
+    /// call again, the answer of a lost read for a read, and
+    /// `CallerTransactionFailed` for a call in the caller's transaction.
     ///
     /// A defect, not a refusal: `LostReplyNotArmable` for the calls `PARSE`,
     /// `TEST_RUNTIME` and `SERVE`, which run under no fault seam. Nothing is
     /// armed then.
     pub fn lose_next_reply(&self, call: CallName) {
+        self.arm_lost_reply(call, LostReplyReach::NextReply);
+    }
+
+    /// The next call of this name loses the reply of every try until its
+    /// `give_up_after` passes: the app sees the Maybe outcome (`OutcomeUnknown`
+    /// for a write, the transient fault for a read). The arm ends with the
+    /// call.
+    ///
+    /// A defect, not a refusal: as [`TestRuntime::lose_next_reply`].
+    pub fn lose_reply_until_give_up(&self, call: CallName) {
+        self.arm_lost_reply(call, LostReplyReach::UntilGiveUp);
+    }
+
+    fn arm_lost_reply(&self, call: CallName, reach: LostReplyReach) {
         if LOST_REPLY_NOT_ARMABLE.contains(&call) {
             crate::refusal::HorsiesDefect {
                 subject: crate::refusal::DefectSubject::Call(call),
@@ -484,7 +504,7 @@ impl TestRuntime {
             }
             .raise();
         }
-        self.shared.lost_replies.arm(call);
+        self.shared.lost_replies.arm(call, reach);
     }
 
     /// The call whose lost reply is armed: `None` once a call used it.

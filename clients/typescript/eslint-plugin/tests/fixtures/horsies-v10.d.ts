@@ -1184,6 +1184,18 @@ export interface AttemptOpen {
   /** The text form: `OPEN`. */
   readonly text: string;
 }
+/** The attempt began, and its worker released it at a drain. The attempt is not ended: the same `number` appears again when a worker claims it again. */
+export interface AttemptReleasedAtDrain {
+  readonly kind: "RELEASED_AT_DRAIN";
+  readonly number: number;
+  readonly worker: WorkerId;
+  readonly claims: number;
+  readonly claimedAt: Date;
+  readonly beganAt: Date;
+  readonly releasedAt: Date;
+  /** The text form: `RELEASED_AT_DRAIN`. */
+  readonly text: string;
+}
 /** An attempt that ended: how it ended (`end`) and the exit facts that the end gave (absent: none). */
 export interface AttemptEnded {
   readonly kind: "ENDED";
@@ -1199,8 +1211,8 @@ export interface AttemptEnded {
   /** The text form: `ENDED` and the end: `ENDED COMPLETED`, `ENDED FAILED`, `ENDED BY_HORSIES <code>`, `ENDED CANCELLED <cause>`. */
   readonly text: string;
 }
-/** One attempt of a task run: open, or ended. */
-export type AttemptFacts = AttemptOpen | AttemptEnded;
+/** One attempt of a task run: open, released at a drain, or ended. */
+export type AttemptFacts = AttemptOpen | AttemptReleasedAtDrain | AttemptEnded;
 
 /** Closed lifecycle state of one workflow step (durable function step or graph node). */
 export type StepStateCode = "PENDING" | "READY" | "STARTED" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "CANCELLED" | "RELEASED";
@@ -4762,7 +4774,8 @@ export type CheckProblemCode =
   | "SERVER_CONNECTION_LIMIT_UNREADABLE"
   | "BODY_SOURCE_NOT_AVAILABLE"
   | "BODY_SCAN_BOUND_REACHED"
-  | "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE";
+  | "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE"
+  | "WORKER_HAS_NO_SEAT_FOR_TASK_MODE";
 
 /** What a problem or a finding of `Horsies.create`, `check` or `ops.checkLive` is about (a task, a workflow version, a
  * schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`,

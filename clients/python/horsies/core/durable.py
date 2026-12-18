@@ -471,7 +471,7 @@ def _decode_change_answer(
     if isinstance(answer, (wc.CtxWaitFirstAnsChangedAnswerRefused, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused)):
         if answer.refusal == 'WAIT_TARGET_RUNS_INSIDE_WAKE_UP':
             return NotRead(WaitTargetRunsInsideWakeUp(subject=_subject(CallName.WAIT), detail=answer.refusal))
-        return NotRead(_decode_read_other_refusal(answer.refusal, CallName.WAIT))
+        return NotRead(_decode_absent_reason(answer.refusal, CallName.WAIT))
     if isinstance(answer, (wc.CtxWaitFirstAnsChangedAnswerReplySignalNotFound, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound)):
         return NotRead(RunDroppedByRetention(subject=_subject(CallName.WAIT_REPLY), detail='signal not found'))
     if isinstance(answer, (wc.CtxWaitFirstAnsChangedAnswerReplyNotComing, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing)):
@@ -1349,7 +1349,7 @@ class DurableContextEngine:
             case wc.CtxReadOtherRunAnsTaskState(state=st):
                 return Found(decode_task_state_record(st, CallName.STATE))
             case wc.CtxReadOtherRunAnsRefused(refusal=r):
-                return NotRead(_decode_read_other_refusal(r, CallName.STATE))
+                return NotRead(_decode_read_refusal(r, _name_kind_of_run(run), CallName.STATE))
             case _:
                 raise HorsiesDefect('ctx.state', f'unexpected state read answer {type(ans).__name__}')
 
@@ -1369,7 +1369,7 @@ class DurableContextEngine:
             case wc.CtxReadOtherRunAnsNotPublished():
                 return NotPublishedYet()
             case wc.CtxReadOtherRunAnsRefused(refusal=r):
-                return NotRead(_decode_read_other_refusal(r, CallName.PUBLISHED))
+                return NotRead(_decode_read_refusal(r, _name_kind_of_run(run), CallName.PUBLISHED))
             case _:
                 raise HorsiesDefect('ctx.published', f'unexpected published read answer {type(ans).__name__}')
         plain = _unwrap_stored_bytes(
@@ -1647,11 +1647,25 @@ def _signal_sent_of(
     return SignalAwaitingReply[Any](run, delivery, buffered, signal_seq, reply_tp, 1, dedup, retention=retention)
 
 
-def _decode_read_other_refusal(r: str, call: CallName) -> Any:
+def _name_kind_of_run(run: TaskRunRef[object, object, object] | AnyWorkflowRunRef) -> NameKind:
+    """The kind of the definition that the ref of `run` names."""
+    return NameKind.TASK if isinstance(run, TaskRunRef) else NameKind.WORKFLOW
+
+
+def _decode_read_refusal(ref: wc.CtxReadOtherRunAnsRefusedRefusal, kind: NameKind, call: CallName) -> Any:
+    """The reason of a read of another run that the core refused in a durable body."""
     subj = _subject(call)
-    if r == 'RUN_OF_ANOTHER_DEFINITION':
-        return RunOfAnotherDefinition(found=NamedTarget(kind=NameKind.WORKFLOW, name=''), subject=subj, detail=r)
-    return _decode_absent_reason(r, call)
+    match ref:
+        case wc.CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition(found=found):
+            return RunOfAnotherDefinition(found=NamedTarget(kind=kind, name=found), subject=subj, detail='another definition')
+        case wc.CtxReadOtherRunAnsRefusedRefusalRunNotFound():
+            return RunNotFound(subject=subj, detail='RUN_NOT_FOUND')
+        case wc.CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit():
+            return RunNotFoundMayStillCommit(subject=subj, detail='RUN_NOT_FOUND_MAY_STILL_COMMIT')
+        case wc.CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention():
+            return RunDroppedByRetention(subject=subj, detail='RUN_DROPPED_BY_RETENTION')
+        case _:
+            assert_never(ref)
 
 
 def _decode_ctx_signal_refusal(ref: wc.CtxSignalAnsRefusedRefusal, call: CallName) -> Any:
@@ -1665,8 +1679,8 @@ def _decode_ctx_signal_refusal(ref: wc.CtxSignalAnsRefusedRefusal, call: CallNam
             return SignalRefusedWorkflowRunEnding(subject=subj, detail='workflow run ending')
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunEnded(end=end, ended_at=ended_at):
             return RunAlreadyEnded(end=RunEndKind(end), ended_at=ended_at, subject=subj, detail='workflow run ended')
-        case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition():
-            return RunOfAnotherDefinition(found=NamedTarget(kind=NameKind.WORKFLOW, name=''), subject=subj, detail='another definition')
+        case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition(found=found):
+            return RunOfAnotherDefinition(found=NamedTarget(kind=NameKind.WORKFLOW, name=found), subject=subj, detail='another definition')
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalNotDeclared():
             return _make_invalid(call, InvalidCallCode.INPUT_REFUSED.value, 'payload', 'signal not declared')
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalBufferFull(buffer_limit=bl):
@@ -1768,18 +1782,11 @@ def decode_reply_answer(meta: bytes, values: bytes) -> None:
 def encode_durable_end(result: object, ledger: LookedAtLedger) -> dict[str, object]:
     """The end of a durable body: its return value, or the end that the core builds for a failed outcome that the body
     left unlooked at (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` for a Maybe) or returned
-    (`FAILED_OUTCOME_RETURNED`).
-
-    WAITS FOR the core package that gives `UNHANDLED_MAYBE_OUTCOME`: the bridge has no kind for it yet, so the wake-up
-    raises a defect that names the missing fact and the run takes the path of a raised exception.
+    (`FAILED_OUTCOME_RETURNED`). The client names the call and the outcome. The core builds the code and the message.
     """
     match judge_body_end(result, ledger):
         case UnhandledMaybeOutcome(call=call, outcome_type=outcome_type):
-            raise HorsiesDefect(
-                'durable body',
-                f'core fact missing: the end UNHANDLED_MAYBE_OUTCOME for the {outcome_type} of {call} that was never '
-                'looked at (the core gives the code)',
-            )
+            return {'kind': 'UNHANDLED_MAYBE_OUTCOME', 'call': call, 'outcome': outcome_type}
         case UnhandledFailedOutcome(call=call, outcome_type=outcome_type):
             return {'kind': 'UNHANDLED_FAILED_OUTCOME', 'call': call, 'outcome': outcome_type}
         case FailedOutcomeReturned(call=call, outcome_type=outcome_type, reason_code=reason_code):

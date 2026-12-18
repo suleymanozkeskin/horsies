@@ -1,0 +1,246 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""What a task body can call (no result waits), and what a stored input that cannot be read does to a task run."""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any
+
+import psycopg
+import pydantic
+import pytest
+
+import horsies
+
+WAIT_NAMES: tuple[str, ...] = ('wait', 'wait_change', 'wait_output', 'wait_published', 'wait_reply')
+
+
+@dataclass(frozen=True)
+class Point:
+    x: int
+    y: int
+
+
+class Person(pydantic.BaseModel):
+    first: str
+    age: int
+
+
+@dataclass(frozen=True)
+class BodyFacts:
+    wait_members: list[str]
+    wait_members_on_a_thread: list[str]
+    sent_run_text: str
+    read_state_of_sent_run: bool
+
+
+@horsies.task(
+    'surface_child',
+    execution=horsies.Execution.SHARED,
+    timeout=timedelta(seconds=10),
+    cancel_grace=timedelta(seconds=1),
+    retention=horsies.Retention.days(7),
+)
+async def _child(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(value * 2)
+
+
+@horsies.task(
+    'surface_async_parent',
+    execution=horsies.Execution.SHARED,
+    timeout=timedelta(seconds=10),
+    cancel_grace=timedelta(seconds=1),
+    retention=horsies.Retention.days(7),
+)
+async def _async_parent(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[BodyFacts]:
+    members = [name for name in WAIT_NAMES if hasattr(attempt.app, name)]
+    on_thread: list[str] = []
+
+    def _probe() -> None:
+        on_thread.extend(name for name in WAIT_NAMES if hasattr(attempt.app, name))
+
+    thread = threading.Thread(target=_probe)
+    thread.start()
+    await asyncio.to_thread(thread.join)
+    sent = await attempt.app.send(_child, value)
+    assert isinstance(sent, horsies.SentOnCommit | horsies.Sent), sent
+    state = await attempt.app.state(sent.run)
+    return horsies.Ok(
+        BodyFacts(
+            wait_members=members,
+            wait_members_on_a_thread=on_thread,
+            sent_run_text=sent.run.id.to_text(),
+            read_state_of_sent_run=isinstance(state, horsies.Found),
+        )
+    )
+
+
+@horsies.task(
+    'surface_thread_parent',
+    execution=horsies.Execution.SHARED,
+    timeout=timedelta(seconds=10),
+    retention=horsies.Retention.days(7),
+)
+def _thread_parent(attempt: horsies.Attempt, value: int) -> horsies.TaskResult[BodyFacts]:
+    members = [name for name in WAIT_NAMES if hasattr(attempt.app, name)]
+    on_thread: list[str] = []
+
+    def _probe() -> None:
+        on_thread.extend(name for name in WAIT_NAMES if hasattr(attempt.app, name))
+
+    thread = threading.Thread(target=_probe)
+    thread.start()
+    thread.join()
+    sent = attempt.app.send(_child, value)
+    assert isinstance(sent, horsies.SentOnCommit | horsies.Sent), sent
+    state = attempt.app.state(sent.run)
+    return horsies.Ok(
+        BodyFacts(
+            wait_members=members,
+            wait_members_on_a_thread=on_thread,
+            sent_run_text=sent.run.id.to_text(),
+            read_state_of_sent_run=isinstance(state, horsies.Found),
+        )
+    )
+
+
+@horsies.task(
+    'surface_point',
+    execution=horsies.Execution.SHARED,
+    timeout=timedelta(seconds=10),
+    cancel_grace=timedelta(seconds=1),
+    retention=horsies.Retention.days(7),
+)
+async def _point_task(attempt: horsies.AsyncAttempt, value: Point) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(value.x + value.y)
+
+
+@horsies.task(
+    'surface_person',
+    execution=horsies.Execution.SHARED,
+    timeout=timedelta(seconds=10),
+    cancel_grace=timedelta(seconds=1),
+    retention=horsies.Retention.days(7),
+)
+async def _person_task(attempt: horsies.AsyncAttempt, value: Person) -> horsies.TaskResult[str]:
+    _ = attempt
+    return horsies.Ok(value.first)
+
+
+DEFS = horsies.Definitions(tasks=(_child, _async_parent, _thread_parent, _point_task, _person_task))
+
+
+async def _open(db_url: str) -> horsies.TestRuntime:
+    res = await horsies.TestRuntime.create(DEFS, url=db_url)
+    assert isinstance(res, horsies.Ok), f'TestRuntime.create failed: {res}'
+    return res.value
+
+
+async def _idle(rt: horsies.TestRuntime) -> None:
+    res = await rt.run_until_idle(max_steps=500)
+    assert isinstance(res, horsies.Ok), f'run_until_idle failed: {res}'
+
+
+async def _run_body_with_sends(task: Any, db_url: str) -> tuple[BodyFacts, object]:
+    async with await _open(db_url) as rt:
+        sent = await rt.app.send(task, 21)
+        assert isinstance(sent, horsies.Sent), sent
+        await _idle(rt)
+        out = await rt.app.wait(sent.run, max_wait=timedelta(seconds=5))
+        assert isinstance(out, horsies.Completed), out
+        facts: BodyFacts = out.value
+        parsed = horsies.TaskRunId.parse(facts.sent_run_text)
+        assert isinstance(parsed, horsies.Ok), parsed
+        child_out = await rt.app.wait(_child.ref(parsed.value), max_wait=timedelta(seconds=5))
+        return facts, child_out
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_def_task_has_no_result_wait_but_can_send_and_read_state(db_url: str) -> None:
+    facts, child_out = await _run_body_with_sends(_thread_parent, db_url)
+    assert facts.wait_members == [] and facts.wait_members_on_a_thread == []
+    assert facts.read_state_of_sent_run is True
+    assert child_out == horsies.Completed(42)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_an_async_task_has_no_result_wait_and_its_sent_task_runs_for_the_caller(db_url: str) -> None:
+    facts, child_out = await _run_body_with_sends(_async_parent, db_url)
+    assert facts.wait_members == [] and facts.wait_members_on_a_thread == []
+    assert facts.read_state_of_sent_run is True
+    assert child_out == horsies.Completed(42)
+
+
+async def _overwrite_stored_input(db_url: str, stored_text: str) -> None:
+    async with await psycopg.AsyncConnection.connect(db_url, autocommit=True) as conn:
+        await conn.execute(
+            "UPDATE horsies.horsies_task_runs SET input = '\\x00'::bytea || convert_to(%s, %s)",
+            (stored_text, 'UTF8'),
+        )
+
+
+async def _fail_with_stored_input(task: Any, valid_value: object, stored_text: str, db_url: str) -> object:
+    async with await _open(db_url) as rt:
+        sent = await rt.app.send(task, valid_value)
+        assert isinstance(sent, horsies.Sent), sent
+        await _overwrite_stored_input(db_url, stored_text)
+        await _idle(rt)
+        return await rt.app.wait(sent.run, max_wait=timedelta(seconds=5))
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason='a stored input that does not decode to the input type ends the attempt as STORED_INPUT_UNREADABLE with no body run: it ends UNHANDLED_EXCEPTION (detail CodecError: expected object for Point, got str)',
+)
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_stored_input_of_the_wrong_json_type_fails_the_task_as_stored_input_unreadable(db_url: str) -> None:
+    out = await _fail_with_stored_input(_point_task, Point(x=1, y=2), '"not an object"', db_url)
+    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), out
+    assert out.reason.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason='a stored input that does not decode to the input type ends the attempt as STORED_INPUT_UNREADABLE with no body run: it ends UNHANDLED_EXCEPTION (detail CodecError: Person validation failed)',
+)
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_stored_input_that_fails_a_model_check_fails_the_task_as_stored_input_unreadable(db_url: str) -> None:
+    out = await _fail_with_stored_input(_person_task, Person(first='Ada', age=36), '{"first": "Ada", "age": "old"}', db_url)
+    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), out
+    assert out.reason.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_the_blocking_app_reads_the_task_name_state_and_times_of_a_completed_task(db_url: str) -> None:
+    async with await _open(db_url) as rt:
+        sent = await rt.app.send(_point_task, Point(x=3, y=4))
+        assert isinstance(sent, horsies.Sent), sent
+        await _idle(rt)
+
+        def _read_with_the_blocking_app() -> tuple[horsies.TaskRunState, horsies.AttemptEnded]:
+            created = horsies.Horsies.create(DEFS, database=horsies.Database(url=db_url))
+            assert isinstance(created, horsies.Ok), created
+            with created.value as blocking_app:
+                state = blocking_app.state(sent.run)
+                attempts = blocking_app.attempts(sent.run)
+                assert isinstance(state, horsies.Found) and isinstance(attempts, horsies.Found)
+                first = attempts.value[0]
+                assert isinstance(first, horsies.AttemptEnded)
+                return state.value, first
+
+        state, attempt = await asyncio.to_thread(_read_with_the_blocking_app)
+    assert state.task_name == 'surface_point'
+    assert isinstance(state.state, horsies.RunEnded) and state.state.end is horsies.RunEndKind.COMPLETED
+    assert isinstance(state.queue, horsies.OnQueue) and state.queue.name == 'default'
+    assert isinstance(attempt.end, horsies.AttemptCompleted)
+    assert attempt.began_at is not None and attempt.claimed_at <= attempt.began_at <= attempt.end.ended_at

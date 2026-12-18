@@ -23,6 +23,8 @@ use crate::broker::core_rows::{
     checkout_batch, first_row, query_unnamed_in, roll_back, StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::ops::list_runs::RunForm;
+use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{AttemptEndedBy, RunEndKind, WorkflowOrigin, WorkflowRunState};
 use crate::core::defaults::WORKFLOW_TREE_DEPTH_MAXIMUM;
@@ -94,6 +96,8 @@ pub struct ResolvedRunEnd<Input = ResolvedRunInput> {
     pub workflow_name: String,
     /// The number of the run's version.
     pub workflow_version: i16,
+    /// The form of the run: a durable function or a graph.
+    pub form: RunForm,
     /// The run's input.
     pub input: Input,
     pub end: RunEndKind,
@@ -114,6 +118,7 @@ impl<Input> ResolvedRunEnd<Input> {
             workflow_version_id,
             workflow_name,
             workflow_version,
+            form,
             input,
             end,
             end_cause,
@@ -127,6 +132,7 @@ impl<Input> ResolvedRunEnd<Input> {
             workflow_version_id,
             workflow_name,
             workflow_version,
+            form,
             input: (),
             end,
             end_cause,
@@ -145,6 +151,7 @@ impl<Input> ResolvedRunEnd<Input> {
             workflow_version_id: self.workflow_version_id,
             workflow_name: self.workflow_name,
             workflow_version: self.workflow_version,
+            form: self.form,
             input,
             end: self.end,
             end_cause: self.end_cause,
@@ -382,6 +389,15 @@ fn get<'row, T: tokio_postgres::types::FromSql<'row>>(row: &'row Row, name: &'st
         .unwrap_or_else(|cause| panic!("end hook resolve: column {name}: {cause}"))
 }
 
+/// The form of the workflow run `run` from its stored form code. A code
+/// outside the form list breaks the table's CHECK.
+fn run_form(run: Uuid, stored: i16) -> RunForm {
+    match WorkflowForm::from_i16(stored) {
+        Ok(form) => RunForm::of_workflow(form),
+        Err(cause) => panic!("end hook resolve: run {run}: {cause}"),
+    }
+}
+
 /// The end kind of a run in the stored state `stored`: `None` while the run
 /// has not ended. A code outside the state list breaks the table's CHECK.
 fn run_end_kind(run: Uuid, stored: i16) -> Option<RunEndKind> {
@@ -411,7 +427,7 @@ async fn read_run_end_in(
 ) -> Result<Option<ResolvedRunEnd<StoredRunInput>>, BrokerError> {
     let sql = format!(
         "SELECT r.root_workflow_run_id, r.workflow_version_id, wf.name AS workflow_name, \
-                wv.version AS workflow_version, r.input, r.state, r.result_or_error, \
+                wv.version AS workflow_version, r.form, r.input, r.state, r.result_or_error, \
                 r.ended_at, r.end_window_ends_at, r.origin, r.segment, \
                 sn.name AS schedule_name \
          FROM horsies.{} r \
@@ -451,6 +467,7 @@ async fn read_run_end_in(
         workflow_version_id: get(&row, "workflow_version_id"),
         workflow_name: get(&row, "workflow_name"),
         workflow_version: get(&row, "workflow_version"),
+        form: run_form(run.workflow_run_id, get(&row, "form")),
         end,
         end_cause: run_end_cause(run.workflow_run_id, end, event),
         stored_result_or_error: get(&row, "result_or_error"),

@@ -153,7 +153,7 @@ pub(crate) use crate::broker::{
     TaskInfoRow,
 };
 // The wait limit of a result wait; a client checks it before the read.
-pub(crate) use crate::broker::wait_limit::{WaitLimit, WaitLimitRefused};
+pub(crate) use crate::broker::wait_limit::WaitLimit;
 
 pub(crate) use crate::core::history::errors::HistoryError;
 pub(crate) use crate::core::history::periods::RetentionDays;

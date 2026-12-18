@@ -146,7 +146,7 @@ impl NoWaitApp {
         &self,
         calls: Vec<TaskCall<In, T, E>>,
     ) -> BatchSendOutcome<TaskRunRef<In, T, E>> {
-        no_wait_batch("send_batch")
+        crate::calls::send_batch(&self.runner, &self.specs, calls).await
     }
     /// 1 to 1,000 keyed sends in one transaction.
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
@@ -154,7 +154,7 @@ impl NoWaitApp {
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>
     {
-        no_wait_batch("send_batch_keyed")
+        crate::calls::send_batch_keyed(&self.runner, &self.specs, items).await
     }
     pub async fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run> {
         crate::calls::start(&self.runner, &self.specs, call).await
@@ -164,14 +164,14 @@ impl NoWaitApp {
     }
     /// 1 to 1,000 unkeyed starts of one workflow in one transaction.
     pub async fn start_batch<S: StartCall>(&self, calls: Vec<S>) -> BatchStartOutcome<S::Run> {
-        no_wait_batch("start_batch")
+        crate::calls::start_batch(&self.runner, &self.specs, calls).await
     }
     /// 1 to 1,000 keyed starts of one workflow in one transaction.
     pub async fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
     ) -> BatchStartOutcome<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
-        no_wait_batch("start_batch_keyed")
+        crate::calls::start_batch_keyed(&self.runner, &self.specs, items).await
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
     pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
@@ -290,16 +290,6 @@ impl NoWaitApp {
         )
         .await
     }
-}
-
-/// A batch of a task body's no-wait app. The core runs a batch as one of its caller operations only, not as an
-/// operation of an attempt's app (`ATTEMPT_APP_NAMES` lists none), so the call has no way to its transaction.
-fn no_wait_batch(call: &str) -> ! {
-    // WAITS FOR CORE: a batch send or start as an operation of an attempt's app.
-    crate::link::defect(
-        format!("NoWaitApp::{call}"),
-        "the core has no batch operation for the app of an attempt (waits for the core package that adds it)".to_owned(),
-    )
 }
 
 /// The facts of an attempt that do not change.
@@ -540,7 +530,7 @@ impl Attempt {
 
     /// The facts of a run that the core gave as a task attempt (a claimed attempt, or the attempt of a test run).
     fn facts_of_task_attempt(attempt: &horsies_core::host::TaskAttempt) -> AttemptFacts {
-        use horsies_core::host::AttemptPlace;
+        use horsies_core::host::{AttemptPlace, TestRunPlace};
         use horsies_core::operations::attempts::{AttemptRun, RetentionClassId};
 
         let core_run = horsies_core::refusal::TaskRunId::new(attempt.task_id());
@@ -563,7 +553,22 @@ impl Attempt {
                     ),
                 }
             }
-            AttemptPlace::TestRun => (0, ProgressRun::ClassNotGiven),
+            AttemptPlace::TestRun(TestRunPlace::OfRuntimeRun { retention_class_id }) => {
+                match RetentionClassId::new(retention_class_id) {
+                    Ok(retention_class) => (
+                        0,
+                        ProgressRun::Claimed(AttemptRun {
+                            run: core_run,
+                            retention_class,
+                        }),
+                    ),
+                    Err(refused) => crate::link::defect(
+                        "Attempt".to_owned(),
+                        format!("the retention class {retention_class_id} is refused: {refused}"),
+                    ),
+                }
+            }
+            AttemptPlace::TestRun(TestRunPlace::NoDatabase) => (0, ProgressRun::ClassNotGiven),
         };
         AttemptFacts {
             run: TaskRunId::of_core(core_run),

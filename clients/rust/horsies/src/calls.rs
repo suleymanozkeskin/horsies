@@ -179,24 +179,26 @@ pub(crate) async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
     )
 }
 
-/// `Client::send_batch`.
+/// `Client::send_batch` and `NoWaitApp::send_batch`.
 pub(crate) async fn send_batch<In: Value, T: Value, E: HorsiesError>(
-    client: &Client,
+    runner: &CallRunner,
+    specs: &CallSpecs,
     calls: Vec<TaskCall<In, T, E>>,
 ) -> BatchSendOutcome<TaskRunRef<In, T, E>> {
     let items: Vec<(&TaskCall<In, T, E>, Option<&Once>)> =
         calls.iter().map(|call| (call, None)).collect();
-    batch_send_outcome(send_batch_of(client, &items).await)
+    batch_send_outcome(send_batch_of(runner, specs, &items).await)
 }
 
-/// `Client::send_batch_keyed`.
+/// `Client::send_batch_keyed` and `NoWaitApp::send_batch_keyed`.
 pub(crate) async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
-    client: &Client,
+    runner: &CallRunner,
+    specs: &CallSpecs,
     items: Vec<(TaskCall<In, T, E>, Once)>,
 ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>> {
     let refs: Vec<(&TaskCall<In, T, E>, Option<&Once>)> =
         items.iter().map(|(call, key)| (call, Some(key))).collect();
-    batch_send_keyed_outcome(send_batch_of(client, &refs).await)
+    batch_send_keyed_outcome(send_batch_of(runner, specs, &refs).await)
 }
 
 /// How a batch was refused.
@@ -210,10 +212,11 @@ enum BatchRefused<R, N> {
 }
 
 async fn send_batch_of<In: Value, T: Value, E: HorsiesError, N: FromAnyRefusal>(
-    client: &Client,
+    runner: &CallRunner,
+    specs: &CallSpecs,
     items: &[(&TaskCall<In, T, E>, Option<&Once>)],
 ) -> Result<BatchSent<TaskRunRef<In, T, E>>, BatchRefused<TaskRunRef<In, T, E>, N>> {
-    let request = match wire::send_task_batch_request(&client.shared.specs, items) {
+    let request = match wire::send_task_batch_request(specs, items) {
         Ok(request) => request,
         Err(invalid) => return Err(BatchRefused::Reason(reason_of_invalid(invalid))),
     };
@@ -224,7 +227,7 @@ async fn send_batch_of<In: Value, T: Value, E: HorsiesError, N: FromAnyRefusal>(
             "a batch request was built from no item".to_owned(),
         ),
     };
-    match client.shared.link.run::<SendTaskBatch>(request).await {
+    match runner.run::<SendTaskBatch>(request).await {
         Ok(answer) => Ok(BatchSent {
             answers: answer
                 .items
@@ -320,30 +323,33 @@ pub(crate) async fn start_keyed<S: StartCall>(
     )
 }
 
-/// `Client::start_batch`.
+/// `Client::start_batch` and `NoWaitApp::start_batch`.
 pub(crate) async fn start_batch<S: StartCall>(
-    client: &Client,
+    runner: &CallRunner,
+    specs: &CallSpecs,
     calls: Vec<S>,
 ) -> BatchStartOutcome<S::Run> {
     let items: Vec<(&S, Option<&Once>)> = calls.iter().map(|call| (call, None)).collect();
-    batch_start_outcome(start_batch_of(client, &items).await)
+    batch_start_outcome(start_batch_of(runner, specs, &items).await)
 }
 
-/// `Client::start_batch_keyed`.
+/// `Client::start_batch_keyed` and `NoWaitApp::start_batch_keyed`.
 pub(crate) async fn start_batch_keyed<S: StartCall>(
-    client: &Client,
+    runner: &CallRunner,
+    specs: &CallSpecs,
     items: Vec<(S, Once)>,
 ) -> BatchStartOutcome<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
     let refs: Vec<(&S, Option<&Once>)> =
         items.iter().map(|(call, key)| (call, Some(key))).collect();
-    batch_start_keyed_outcome(start_batch_of(client, &refs).await)
+    batch_start_keyed_outcome(start_batch_of(runner, specs, &refs).await)
 }
 
 async fn start_batch_of<S: StartCall, N: FromAnyRefusal>(
-    client: &Client,
+    runner: &CallRunner,
+    specs: &CallSpecs,
     items: &[(&S, Option<&Once>)],
 ) -> Result<BatchStarted<S::Run>, BatchRefused<S::Run, N>> {
-    let request = match wire::start_workflow_batch_request(&client.shared.specs, items) {
+    let request = match wire::start_workflow_batch_request(specs, items) {
         Ok(request) => request,
         Err(invalid) => return Err(BatchRefused::Reason(reason_of_invalid(invalid))),
     };
@@ -354,7 +360,7 @@ async fn start_batch_of<S: StartCall, N: FromAnyRefusal>(
             "a batch request was built from no item".to_owned(),
         ),
     };
-    match client.shared.link.run::<StartWorkflowBatch>(request).await {
+    match runner.run::<StartWorkflowBatch>(request).await {
         Ok(answered) => Ok(BatchStarted {
             answers: answered
                 .answer

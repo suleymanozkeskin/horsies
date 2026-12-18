@@ -372,7 +372,11 @@ fn hand_built_values_outside_their_bounds_are_refused() -> Result<(), LifeFailur
         other => return Err(LifeFailure::unexpected(step, &other)),
     }
     match MaxWait::new(Duration::ZERO) {
-        Err(refused) if refused.invalid_call() == InvalidCallCode::DurationOutOfRange => {}
+        Ok(wait) if wait.get() == Duration::ZERO => {}
+        other => return Err(LifeFailure::unexpected(step, &other)),
+    }
+    match MaxWait::new(Duration::from_nanos(1)) {
+        Err(_) => {}
         other => return Err(LifeFailure::unexpected(step, &other)),
     }
     match UserJson::new("not json".to_owned()) {

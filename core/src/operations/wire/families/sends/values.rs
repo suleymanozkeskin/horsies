@@ -403,7 +403,8 @@ impl WriteWire for TaskDeadlineWire {
 
 /// The deadline of a workflow start: `{"kind": "of_version"}` (v9
 /// `deadline=None`: the version's run deadline), `{"kind": "at", "at":
-/// micros}` or `{"kind": "after_due", "after": micros}`.
+/// micros}`, `{"kind": "after_due", "after": micros}` or `{"kind":
+/// "no_deadline"}` (the run has no deadline, whatever its version declares).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkflowDeadlineWire(pub WorkflowStartDeadline);
 
@@ -423,6 +424,10 @@ impl WireShape for WorkflowDeadlineWire {
                 tag: "after_due",
                 fields: &[member::<Span<WIRE_DURATION_MAXIMUM_MICROS>>("after")],
             },
+            WireVariant {
+                tag: "no_deadline",
+                fields: &[],
+            },
         ],
     };
 }
@@ -434,6 +439,7 @@ impl ReadWire for WorkflowDeadlineWire {
             "at" => inner(from, "at").map(|at| Self(WorkflowStartDeadline::At(at))),
             "after_due" => inner::<Span<WIRE_DURATION_MAXIMUM_MICROS>>(from, "after")
                 .map(|after| Self(WorkflowStartDeadline::AfterDue(after.0))),
+            "no_deadline" => Ok(Self(WorkflowStartDeadline::NoDeadline)),
             _ => Err(unknown_variant(from)),
         }
     }
@@ -451,6 +457,7 @@ impl WriteWire for WorkflowDeadlineWire {
                     Span::<WIRE_DURATION_MAXIMUM_MICROS>(after).write(out),
                 )],
             ),
+            WorkflowStartDeadline::NoDeadline => tagged_json("no_deadline", Vec::new()),
         }
     }
 }

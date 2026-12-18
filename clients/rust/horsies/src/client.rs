@@ -1916,10 +1916,6 @@ pub struct ClientShared {
     pub(crate) registry: Arc<Registry>,
     pub(crate) specs: Arc<CallSpecs>,
     pub(crate) host: Arc<HostState>,
-    /// The bound of `with_give_up_after` for the calls of this client (`None`: the bound of the config).
-    // WAITS FOR CORE (per-call `give_up_after`): the core reads the bound from the config of the client only, so the
-    // bound of `with_give_up_after` is kept here and is not sent. The config's own bound is sent (`config_data.rs`).
-    pub(crate) give_up_after: Option<Duration>,
 }
 
 impl std::fmt::Debug for ClientShared {
@@ -1991,13 +1987,22 @@ impl Client {
     }
     /// The same client with another `give_up_after` bound for its calls (zero is one try). It shares the connections.
     // v10 decision: the Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
+    ///
+    /// A bound with a part below a microsecond, or above `u64::MAX` microseconds, is a defect (a panic with
+    /// `HorsiesDefect`): the core holds the bound in whole microseconds, and the call has no refusal for it.
     pub fn with_give_up_after(&self, bound: Duration) -> Client {
+        let bound = match horsies_core::client::GiveUpAfter::new(bound) {
+            Ok(bound) => bound,
+            Err(refused) => crate::link::defect(
+                "Client::with_give_up_after".to_owned(),
+                format!("the bound {bound:?} is no give_up_after: {refused}"),
+            ),
+        };
         Client::over(Arc::new(ClientShared {
-            link: self.shared.link.clone(),
+            link: self.shared.link.with_give_up_after(bound),
             registry: Arc::clone(&self.shared.registry),
             specs: Arc::clone(&self.shared.specs),
             host: Arc::clone(&self.shared.host),
-            give_up_after: Some(bound),
         }))
     }
     pub fn schedules(&self) -> &Schedules {
@@ -2035,7 +2040,7 @@ impl Client {
         &self,
         calls: Vec<TaskCall<In, T, E>>,
     ) -> BatchSendOutcome<TaskRunRef<In, T, E>> {
-        crate::calls::send_batch(self, calls).await
+        crate::calls::send_batch(&self.runner(), &self.shared.specs, calls).await
     }
     /// Sends 1 to 1,000 keyed task runs of one task in one transaction.
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
@@ -2043,7 +2048,7 @@ impl Client {
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>
     {
-        crate::calls::send_batch_keyed(self, items).await
+        crate::calls::send_batch_keyed(&self.runner(), &self.shared.specs, items).await
     }
     /// Starts one workflow run (a durable function or a graph).
     pub async fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run> {
@@ -2055,14 +2060,14 @@ impl Client {
     }
     /// Starts 1 to 1,000 unkeyed runs of one workflow in one transaction.
     pub async fn start_batch<S: StartCall>(&self, calls: Vec<S>) -> BatchStartOutcome<S::Run> {
-        crate::calls::start_batch(self, calls).await
+        crate::calls::start_batch(&self.runner(), &self.shared.specs, calls).await
     }
     /// Starts 1 to 1,000 keyed runs of one workflow in one transaction.
     pub async fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
     ) -> BatchStartOutcome<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
-        crate::calls::start_batch_keyed(self, items).await
+        crate::calls::start_batch_keyed(&self.runner(), &self.shared.specs, items).await
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
     pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
@@ -2428,7 +2433,6 @@ impl Client {
             registry,
             specs,
             host: Arc::new(HostState::new(pending_child)),
-            give_up_after: None,
         })))
     }
 
@@ -2467,14 +2471,12 @@ impl Client {
         link: Link,
         registry: Arc<Registry>,
         specs: Arc<CallSpecs>,
-        give_up_after: Duration,
     ) -> Client {
         Client::over(Arc::new(ClientShared {
             link,
             registry,
             specs,
             host: Arc::new(HostState::new(None)),
-            give_up_after: Some(give_up_after),
         }))
     }
 }

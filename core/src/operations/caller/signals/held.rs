@@ -24,7 +24,7 @@ use uuid::Uuid;
 use crate::broker::outbox::{
     app_outbox_insert_statement, check_call_id_skew, declared_signal_of, encode_held_values,
     encode_signal_payload, held_caller_command_statement, AppOutbox, CallerCommandKind,
-    DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, HeldPayloadTooLarge,
+    DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb, HeldPayloadTooLarge,
     HeldSignalCallError, OutboxError, PayloadBound,
 };
 use crate::broker::registries::RetentionFamily;
@@ -429,7 +429,7 @@ pub async fn hold_signal_on_horsies<T: CallerTransaction>(
         call: DeferredCallRecord {
             app_database,
             storage: DeferredCallStorage::SameDbHeld,
-            kind: CallerCommandKind::Signal,
+            verb: DeferredVerb::Signal,
             command_id,
             run_entries: DeferredRunEntry::in_classes(&admission.entries),
         },
@@ -477,7 +477,7 @@ pub async fn hold_signal_in_outbox<T: CallerTransaction>(
     Ok(DeferredCallRecord {
         app_database: outbox.database().clone(),
         storage: DeferredCallStorage::SeparateAppOutbox,
-        kind: CallerCommandKind::Signal,
+        verb: DeferredVerb::Signal,
         command_id,
         run_entries: vec![outbox_entry_of(prepared, command_id)],
     })

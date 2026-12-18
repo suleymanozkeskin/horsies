@@ -190,6 +190,7 @@ pub(crate) fn live_check_of(
         None => LiveCheck::Passed(CheckPassed {
             definitions,
             builders_run: LIVE_CHECK_BUILDERS_RUN,
+            findings: Vec::new(),
         }),
     }
 }
@@ -395,6 +396,7 @@ mod tests {
             LiveCheck::Passed(CheckPassed {
                 definitions: 3,
                 builders_run: LIVE_CHECK_BUILDERS_RUN,
+                findings: Vec::new(),
             })
         );
     }
