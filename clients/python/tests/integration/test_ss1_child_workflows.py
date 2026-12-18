@@ -264,12 +264,6 @@ async def test_a_later_task_reads_that_a_child_graph_failed_and_the_parent_compl
     assert end.value.failed is True
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a task that reads the outcome of a failed child graph gets the count of the nodes that did not complete: '
-    'the input decoder reads the keys not_completed and total, the core writes not_completed_node_ids and '
-    'total_not_completed, so the task sees an empty list and a total of 0',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_later_task_reads_which_node_of_a_failed_child_graph_did_not_complete_and_how_many(

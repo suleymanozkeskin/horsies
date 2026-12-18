@@ -6,7 +6,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, assert_never, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, assert_never, cast
 
 from horsies._catalog import wire_ops as wo
 from horsies._outcomes import (
@@ -181,8 +181,37 @@ def _zone_missing(call: CallName, field: str, instant: object) -> InvalidCall | 
     return None
 
 
-def _zones_missing(call: CallName, delay: object, deadline: object) -> InvalidCall | None:
-    return _zone_missing(call, 'delay', delay) or _zone_missing(call, 'deadline', deadline)
+_WIRE_MICROSECONDS_MINIMUM: Final[int] = -(2**63)
+_WIRE_MICROSECONDS_MAXIMUM: Final[int] = 2**63 - 1
+"""A duration is a signed 64-bit count of microseconds on the wire."""
+
+
+def _duration_out_of_range(call: CallName, field: str, instant: object) -> InvalidCall | None:
+    """`DURATION_OUT_OF_RANGE` for a duration (or the duration inside a `Deadline`) that does not fit the wire count
+    of microseconds, else `None`. The wire encoder trusts this check."""
+    value = getattr(instant, '_start_by', instant)
+    if not isinstance(value, timedelta):
+        return None
+    microseconds = (value.days * 86_400 + value.seconds) * 1_000_000 + value.microseconds
+    if _WIRE_MICROSECONDS_MINIMUM <= microseconds <= _WIRE_MICROSECONDS_MAXIMUM:
+        return None
+    return InvalidCall(
+        code=InvalidCallCode.DURATION_OUT_OF_RANGE,
+        field=field,
+        subject=ReasonSubject(call=call, target=None),
+        detail=f'{field} is {value}; it does not fit a signed 64-bit count of microseconds',
+    )
+
+
+def _times_refused(call: CallName, delay: object, deadline: object) -> InvalidCall | None:
+    """The first refusal of the two times of a send or a start: a datetime without a time zone, or a duration that
+    does not fit the wire."""
+    return (
+        _zone_missing(call, 'delay', delay)
+        or _zone_missing(call, 'deadline', deadline)
+        or _duration_out_of_range(call, 'delay', delay)
+        or _duration_out_of_range(call, 'deadline', deadline)
+    )
 
 
 def _encoded(
@@ -264,7 +293,7 @@ def build_send_task_call(
     plain_input = _encoded(input_val, CallName.SEND, 'input')
     if isinstance(plain_input, InvalidCall):
         return plain_input
-    zone_refusal = _zones_missing(CallName.SEND, delay, deadline)
+    zone_refusal = _times_refused(CallName.SEND, delay, deadline)
     if zone_refusal is not None:
         return zone_refusal
     refused_key = key_refusal(CallName.SEND, 'key', key)
@@ -322,7 +351,7 @@ def build_send_batch_call(task: Task[Any, Any, Any], items: Sequence[SendItem[An
         plain_input = _encoded(it._input, CallName.SEND_BATCH, 'items')
         if isinstance(plain_input, InvalidCall):
             return plain_input
-        zone_refusal = _zones_missing(CallName.SEND_BATCH, it._delay, it._deadline)
+        zone_refusal = _times_refused(CallName.SEND_BATCH, it._delay, it._deadline)
         if zone_refusal is not None:
             return zone_refusal
         refused_key = key_refusal(CallName.SEND_BATCH, 'items', getattr(it, '_key', None))
@@ -386,7 +415,7 @@ def build_start_workflow_call(
     plain_input = _encoded(input_val, CallName.START, 'input')
     if isinstance(plain_input, InvalidCall):
         return plain_input
-    zone_refusal = _zones_missing(CallName.START, delay, deadline)
+    zone_refusal = _times_refused(CallName.START, delay, deadline)
     if zone_refusal is not None:
         return zone_refusal
     refused_key = key_refusal(CallName.START, 'key', key)
@@ -442,7 +471,7 @@ def build_start_batch_call(workflow: WorkflowDefinition, items: Sequence[StartIt
         plain_input = _encoded(it._input, CallName.START_BATCH, 'items')
         if isinstance(plain_input, InvalidCall):
             return plain_input
-        zone_refusal = _zones_missing(CallName.START_BATCH, it._delay, it._deadline)
+        zone_refusal = _times_refused(CallName.START_BATCH, it._delay, it._deadline)
         if zone_refusal is not None:
             return zone_refusal
         refused_key = key_refusal(CallName.START_BATCH, 'items', getattr(it, '_key', None))
@@ -806,7 +835,7 @@ def build_send_in_caller_call(
     plain_input = _encoded(input_val, CallName.SEND, 'input')
     if isinstance(plain_input, InvalidCall):
         return plain_input
-    zone_refusal = _zones_missing(CallName.SEND, delay, deadline)
+    zone_refusal = _times_refused(CallName.SEND, delay, deadline)
     if zone_refusal is not None:
         return zone_refusal
     refused_key = key_refusal(CallName.SEND, 'key', key)
@@ -865,7 +894,7 @@ def build_send_batch_in_caller_call(
         plain_input = _encoded(it._input, CallName.SEND_BATCH, 'items')
         if isinstance(plain_input, InvalidCall):
             return plain_input
-        zone_refusal = _zones_missing(CallName.SEND_BATCH, it._delay, it._deadline)
+        zone_refusal = _times_refused(CallName.SEND_BATCH, it._delay, it._deadline)
         if zone_refusal is not None:
             return zone_refusal
         refused_key = key_refusal(CallName.SEND_BATCH, 'items', getattr(it, '_key', None))
@@ -933,7 +962,7 @@ def build_start_in_caller_call(
     plain_input = _encoded(input_val, CallName.START, 'input')
     if isinstance(plain_input, InvalidCall):
         return plain_input
-    zone_refusal = _zones_missing(CallName.START, delay, deadline)
+    zone_refusal = _times_refused(CallName.START, delay, deadline)
     if zone_refusal is not None:
         return zone_refusal
     refused_key = key_refusal(CallName.START, 'key', key)
@@ -987,7 +1016,7 @@ def build_start_batch_in_caller_call(
         plain_input = _encoded(it._input, CallName.START_BATCH, 'items')
         if isinstance(plain_input, InvalidCall):
             return plain_input
-        zone_refusal = _zones_missing(CallName.START_BATCH, it._delay, it._deadline)
+        zone_refusal = _times_refused(CallName.START_BATCH, it._delay, it._deadline)
         if zone_refusal is not None:
             return zone_refusal
         refused_key = key_refusal(CallName.START_BATCH, 'items', getattr(it, '_key', None))

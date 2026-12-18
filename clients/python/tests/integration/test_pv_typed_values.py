@@ -220,11 +220,6 @@ async def test_a_stored_value_that_does_not_fit_its_type_ends_the_task_and_the_r
     assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a stored input that does not fit its type ends the task as STORED_INPUT_UNREADABLE: it ends '
-    'UNHANDLED_EXCEPTION with a CodecError (PB-6 of the tasks round)',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_stored_value_that_does_not_fit_its_type_ends_as_stored_input_unreadable(db_url: str) -> None:
@@ -264,8 +259,7 @@ async def test_the_data_of_a_declared_error_is_stored_in_its_wire_form_and_the_e
 
 @pytest.mark.xfail(
     strict=True,
-    reason='a declared error whose data cannot be stored keeps its code and its data becomes a refusal: the task ends '
-    'UNHANDLED_EXCEPTION with a CodecError and the declared code is lost',
+    reason='open decision: a declared error whose data cannot be stored keeps its code (the 0.8 form), or ends the run as RETURN_TYPE_MISMATCH (the form that the client answers today and that the next test pins for the dict case)',
 )
 @pytest.mark.integration
 @pytest.mark.asyncio

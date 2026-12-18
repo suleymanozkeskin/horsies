@@ -137,27 +137,23 @@ async def _run_with_stored_input(db_url: str, task: Any, sent_value: Any, stored
         return await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
 
 
-def _leak(reason: str) -> Any:
-    return pytest.mark.xfail(strict=True, reason=f'the failure of a stored input that does not read holds no part of it: {reason}')
-
-
 _CASES = [
     pytest.param(_count, _Count(1), f'{{"n":"{_MARKER}"}}', id='wrong_scalar'),
     pytest.param(_id, _Id(uuid.uuid4()), f'{{"id":"{_MARKER}"}}', id='uuid'),
     pytest.param(
-        _mode, _Mode('a'), f'{{"mode":"{_MARKER}"}}', id='literal', marks=_leak("the detail has the value 'secretMARKER' of the Literal"),
+        _mode, _Mode('a'), f'{{"mode":"{_MARKER}"}}', id='literal',
     ),
     pytest.param(
-        _paint, _Paint(_Color.RED), f'{{"color":"{_MARKER}"}}', id='enum', marks=_leak("the detail has invalid Color value 'secretMARKER'"),
+        _paint, _Paint(_Color.RED), f'{{"color":"{_MARKER}"}}', id='enum',
     ),
     pytest.param(
-        _day, _Day(datetime.date(2026, 1, 1)), f'{{"day":"{_MARKER}"}}', id='date', marks=_leak("the detail has Invalid isoformat string: 'secretMARKER'"),
+        _day, _Day(datetime.date(2026, 1, 1)), f'{{"day":"{_MARKER}"}}', id='date',
     ),
     pytest.param(
-        _maybe, _Maybe(1), f'{{"value":"{_MARKER}"}}', id='union', marks=_leak("the detail has no union branch matched 'secretMARKER'"),
+        _maybe, _Maybe(1), f'{{"value":"{_MARKER}"}}', id='union',
     ),
     pytest.param(
-        _model, _Model(n=1), f'{{"n":"{_MARKER}"}}', id='pydantic_model', marks=_leak("the detail has the pydantic error with input_value='secretMARKER'"),
+        _model, _Model(n=1), f'{{"n":"{_MARKER}"}}', id='pydantic_model',
     ),
 ]
 
@@ -170,7 +166,8 @@ async def test_a_stored_input_that_does_not_read_fails_the_run_and_the_failure_h
 ) -> None:
     ended = await _run_with_stored_input(db_url, task, sent_value, stored_json)
     assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
-    assert 'CodecError' in ended.reason.detail
+    assert ended.reason.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE
+    assert ended.reason.detail.startswith('the stored input does not read as the input type: ')
     assert _MARKER not in ended.reason.detail, ended.reason.detail
 
 
@@ -180,8 +177,8 @@ async def test_a_stored_input_that_does_not_read_stops_the_run_before_the_body_a
     _BODY_RUNS.clear()
     ended = await _run_with_stored_input(db_url, _count, _Count(1), f'{{"n":"{_MARKER}"}}')
     assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
-    assert ended.reason.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
-    assert ended.reason.detail == 'CodecError: expected int, got str'
+    assert ended.reason.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE
+    assert ended.reason.detail == 'the stored input does not read as the input type: expected int, got str'
     assert _BODY_RUNS == []
     # The same task reads an input that is valid.
     ok = await _run_with_stored_input(db_url, _count, _Count(1), '{"n":4}')

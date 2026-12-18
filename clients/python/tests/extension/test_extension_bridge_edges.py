@@ -569,11 +569,6 @@ async def test_a_fork_pool_worker_started_after_the_core_inherits_its_state_and_
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason='ops.health on an unreachable database answers a bare TransientError; HealthOutcome lists '
-    'NotRead[TransientError] (the same call on the blocking client gives the same bare value)',
-)
 async def test_the_health_read_on_an_unreachable_database_is_not_read_with_a_transient_unreachable_reason() -> None:
     created = horsies.AsyncHorsies.create(
         _EXT_DEFS, database=horsies.Database(url='postgresql://postgres@127.0.0.1:1/x?connect_timeout=1')

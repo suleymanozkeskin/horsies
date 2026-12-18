@@ -461,11 +461,6 @@ async def test_a_tagged_union_result_of_three_variants_and_of_a_thousand_rows_co
     assert isinstance(many, horsies.Completed) and many.value == [VariantA(x=n) for n in range(1000)]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a result whose tag no variant holds is refused before it is stored (the task fails): the task completes '
-    'and app.wait raises CodecError (no union branch matched)',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_tagged_value_with_a_tag_that_no_variant_holds_fails_the_task_and_the_wait_does_not_raise(
