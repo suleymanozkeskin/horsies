@@ -3,11 +3,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
 import json
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Final, cast
 
@@ -26,6 +27,7 @@ from horsies._reasons import BuiltInCode, CallName, CheckProblemCode, HorsiesDef
 from horsies._outcomes import Err, Ok
 from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection
 from horsies.core.client_checks import HOST_FINDING_CODES, HostSubject, run_client_checks
+from horsies.core.client_checks.bounds import config_bound_problems, definition_bounds
 from horsies.core.client_checks.durable_scan import UNREADABLE_BODY, UNRESOLVED_CHILD, UNRESOLVED_STEP
 from horsies.core.codec_failures import DecodeFailure
 from horsies.core.codec import (
@@ -109,31 +111,32 @@ def _retry_dict(retry: Retry | None) -> dict[str, object] | None:
     }
 
 
-def _retry_code_strings(retry: Retry) -> list[str]:
-    out: list[str] = []
-    for item in retry._on:
-        if isinstance(item, BuiltInCode):
-            out.append(item.value)
-        else:
+def _retry_entry_code(item: object) -> str:
+    """The code text of one entry of `Retry.on`: a built-in code, a declared error class, or a code text (the check of
+    the task then refuses a text that the task does not declare)."""
+    match item:
+        case BuiltInCode():
+            return item.value
+        case str():
+            return item
+        case type():
             code = getattr(item, ERROR_CODE_ATTR, None)
-            if isinstance(code, str):
-                out.append(code)
-            else:
-                out.append(item.__name__)
-    return out
+            return code if isinstance(code, str) else item.__name__
+        case _:
+            raise HorsiesDefect('Retry.on', f'an entry is {item!r}; it is a built-in code, a declared error class or a code text')
+
+
+def _retry_code_strings(retry: Retry) -> list[str]:
+    return [_retry_entry_code(item) for item in retry._on]
 
 
 def _retry_check_entries(retry: Retry | None) -> list[dict[str, str]] | None:
     if retry is None or retry._kind == 'NONE':
         return None
-    entries: list[dict[str, str]] = []
-    for item in retry._on:
-        if isinstance(item, BuiltInCode):
-            entries.append({'kind': 'BUILT_IN', 'code': item.value})
-        else:
-            code = getattr(item, ERROR_CODE_ATTR, None)
-            entries.append({'kind': 'DECLARED', 'code': code if isinstance(code, str) else item.__name__})
-    return entries
+    return [
+        {'kind': 'BUILT_IN' if isinstance(item, BuiltInCode) else 'DECLARED', 'code': _retry_entry_code(item)}
+        for item in retry._on
+    ]
 
 
 def _run_limit_binding(rl: RunLimit | KeyedRunLimit | None) -> dict[str, str] | None:
@@ -744,6 +747,8 @@ def compile_client_config(
     refuse_sends_and_starts: bool,
     give_up_after: timedelta | None = None,
 ) -> dict[str, object]:
+    from horsies._app import LogFormat
+
     app_dbs: dict[str, dict[str, object]] = {}
     for adb in app_databases:
         rw = adb._relay_wake
@@ -814,8 +819,9 @@ def compile_client_config(
         }
 
     sched_dict = None if scheduler is None else {'check_interval_us': _td_us(scheduler._check_interval)}
+    logs = cast('object', telemetry._logs)
     tel_dict: dict[str, object] = {
-        'logs': telemetry._logs.value,
+        'logs': logs.value if isinstance(logs, LogFormat) else logs,
         'metrics_port': telemetry._metrics_port,
         'otlp_trace': telemetry._otlp_trace_endpoint,
     }
@@ -1084,24 +1090,75 @@ def give_up_after_problem(give_up_after: timedelta | None) -> ConfigProblem | No
 
 
 def client_refusal(
-    definitions: Definitions, call: CallName, *, give_up_after: timedelta | None = None
+    definitions: Definitions,
+    call: CallName,
+    *,
+    give_up_after: timedelta | None = None,
+    settings: ClientSettings | None = None,
 ) -> InvalidConfig | None:
-    """`InvalidConfig` when `give_up_after` is outside the bound the core stores. `None` when it is in bound.
+    """`InvalidConfig` when a value is outside the bound the core stores, else `None`.
 
-    The refusal also lists the problems that the core finds in the definitions, so the definitions are refused all at
+    It checks `give_up_after`, the bounds of the tasks and queues of `definitions` (`definition_bound_problems`), and,
+    when `settings` is given, the bounds of the settings of the app (`config_bound_problems`). Every problem is in
+    the one refusal, after the problems that the core finds in the definitions, so the definitions are refused all at
     once. A host problem is not decided here: `create` sends it, and the core gives it its severity. Pure, no I/O.
     """
     from horsies._app import InvalidConfig as PublicInvalidConfig
 
-    bound = give_up_after_problem(give_up_after)
-    if bound is None:
+    bounds: list[ConfigProblem] = []
+    given_up = give_up_after_problem(give_up_after)
+    if given_up is not None:
+        bounds.append(given_up)
+    worker_configured = settings is not None and settings.config['worker'] is not None
+    definition_found = definition_bounds(definitions, queues_checked_by_core=worker_configured)
+    bounds.extend(definition_found.problems)
+    if settings is not None:
+        bounds.extend(config_bound_problems(settings.config, settings.cluster_settings))
+    if not bounds:
         return None
-    raw = _core.check_definitions(compile_check_inputs(definitions))
     core_problems: tuple[ConfigProblem, ...] = ()
-    if not raw.get('ok'):
-        core_problems = decode_invalid_config(raw.get('problems', []), call).problems
-    problems = (*core_problems, bound)
+    if definition_found.core_can_read:
+        raw = _core.check_definitions(compile_check_inputs(definitions))
+        if not raw.get('ok'):
+            core_problems = decode_invalid_config(raw.get('problems', []), call).problems
+    problems = (*core_problems, *bounds)
     return PublicInvalidConfig(problems=(problems[0], *problems[1:]), call=call)
+
+
+@dataclasses.dataclass(frozen=True)
+class ClientSettings:
+    """The compiled settings of an app, as the bound check reads them: the config of the client and the cluster
+    settings of its worker."""
+
+    config: Mapping[str, object]
+    cluster_settings: Mapping[str, object]
+
+
+def client_settings_of(
+    definitions: Definitions,
+    *,
+    database: Database,
+    worker: Worker | None,
+    scheduler: Scheduler | None,
+    app_databases: tuple[AppDatabase, ...],
+    telemetry: Telemetry,
+    refuse_sends_and_starts: bool,
+    give_up_after: timedelta | None,
+) -> ClientSettings:
+    """The compiled settings of the arguments of `create`. Pure."""
+    return ClientSettings(
+        config=compile_client_config(
+            definitions,
+            database=database,
+            worker=worker,
+            scheduler=scheduler,
+            app_databases=app_databases,
+            telemetry=telemetry,
+            refuse_sends_and_starts=refuse_sends_and_starts,
+            give_up_after=give_up_after,
+        ),
+        cluster_settings=_compile_cluster_settings(worker._cluster if worker is not None else None),
+    )
 
 
 def host_findings(host_problems: object) -> list[ConfigProblem]:

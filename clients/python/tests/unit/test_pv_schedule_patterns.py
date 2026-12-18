@@ -273,11 +273,6 @@ def test_a_schedule_that_names_a_name_twice_is_refused() -> None:
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a schedule with a pattern that cannot be read is an InvalidConfig: create raises ValueError '
-    '(invalid schedule pattern "0 24 * * *": ... value 24 out of range 0-23)',
-)
 def test_a_schedule_with_a_cron_pattern_outside_its_domain_is_refused_at_create_and_create_does_not_raise() -> None:
     bad = _schedule('pv_bad_cron', sum_task, Nums(values=(1,)), pattern=horsies.SchedulePattern.cron('0 24 * * *'))
     created = _create(bad)

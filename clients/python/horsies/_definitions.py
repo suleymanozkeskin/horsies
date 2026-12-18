@@ -295,6 +295,8 @@ def resolve_execution(
             kind = ExecutionKind.SHARED_ASYNC if inspect.iscoroutinefunction(body) else ExecutionKind.SHARED_THREAD
         case Execution.ISOLATED:
             kind = ExecutionKind.ISOLATED
+        case _:
+            raise HorsiesDefect('horsies.task', f'execution is {word!r}; it is Execution.SHARED or Execution.ISOLATED')
     # A thread seat cannot be cancelled: its task keeps no grace unless the author wrote one (that is a check problem).
     resolved_grace = cancel_grace
     if resolved_grace is None and kind is not ExecutionKind.SHARED_THREAD:

@@ -1214,17 +1214,26 @@ def parse_iso_datetime(text: str) -> Ok[datetime] | Err[ValueRefused]:
     return Ok(dt)
 
 
-def extract_error_classes(error_type: object) -> dict[str, type]:
-    """Extract `{code: cls}` from a declared error type or union (ignoring `Never`)."""
-    out: dict[str, type] = {}
+def declared_error_classes(error_type: object) -> list[type]:
+    """The classes of a declared error type or union that carry an error code of any kind (ignoring `Never`)."""
+    classes: list[type] = []
     for member in _flatten_union(error_type):
         unwrapped = unwrap_type(member)
         if is_never_type(unwrapped) or unwrapped is object or unwrapped is Any or unwrapped is EncodedError:
             continue
-        if isinstance(unwrapped, type):
-            code = getattr(unwrapped, ERROR_CODE_ATTR, None)
-            if isinstance(code, str):
-                out[code] = unwrapped
+        if isinstance(unwrapped, type) and hasattr(unwrapped, ERROR_CODE_ATTR):
+            classes.append(unwrapped)
+    return classes
+
+
+def extract_error_classes(error_type: object) -> dict[str, type]:
+    """Extract `{code: cls}` from a declared error type or union (ignoring `Never`). A class whose code is not text
+    is left out here and refused by the check of the definitions (`declared_error_code_problems`)."""
+    out: dict[str, type] = {}
+    for cls in declared_error_classes(error_type):
+        code = getattr(cls, ERROR_CODE_ATTR)
+        if isinstance(code, str):
+            out[code] = cls
     return out
 
 

@@ -1364,6 +1364,8 @@ class AsyncOps:
         from horsies._app import _MAX_NOTICE_HANDLERS
         from horsies.core.events_conv import decode_feed_event_raw
 
+        if not callable(handler):
+            raise HorsiesDefect('ops.on_notice', f'the handler is {handler!r}; it is a function that takes one FeedEvent')
         if self._worker is None:
             raise HorsiesDefect('ops.on_notice', 'on_notice requires a Worker configuration')
         if len(self._notice_handlers) >= _MAX_NOTICE_HANDLERS:
@@ -1436,9 +1438,29 @@ class AsyncHorsies(AsyncNoWaitApp):
     ) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
         from horsies._app import _DEFAULT_TELEMETRY
         from horsies._outcomes import Err as _Err, Ok as _Ok
-        from horsies.core.compile import client_refusal, compile_client_inputs, decode_invalid_config
+        from horsies.core.compile import (
+            client_refusal,
+            client_settings_of,
+            compile_client_inputs,
+            decode_invalid_config,
+        )
 
-        refusal = client_refusal(definitions, CallName.CREATE, give_up_after=give_up_after)
+        telemetry = telemetry if telemetry is not None else _DEFAULT_TELEMETRY
+        refusal = client_refusal(
+            definitions,
+            CallName.CREATE,
+            give_up_after=give_up_after,
+            settings=client_settings_of(
+                definitions,
+                database=database,
+                worker=worker,
+                scheduler=scheduler,
+                app_databases=app_databases,
+                telemetry=telemetry,
+                refuse_sends_and_starts=refuse_sends_and_starts,
+                give_up_after=give_up_after,
+            ),
+        )
         if refusal is not None:
             return _Err(refusal)
         inputs = compile_client_inputs(
@@ -1447,7 +1469,7 @@ class AsyncHorsies(AsyncNoWaitApp):
             worker=worker,
             scheduler=scheduler,
             app_databases=app_databases,
-            telemetry=telemetry if telemetry is not None else _DEFAULT_TELEMETRY,
+            telemetry=telemetry,
             value_codec=value_codec,
             refuse_sends_and_starts=refuse_sends_and_starts,
             give_up_after=give_up_after,

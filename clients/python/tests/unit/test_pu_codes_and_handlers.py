@@ -106,11 +106,6 @@ def test_a_task_with_two_declared_errors_that_are_both_refused_lists_both() -> N
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='the code of a declared error is text: create accepts a class with code=None and a class with code=7 '
-    '(the 0.8 code refused a null code and a non-text enum value)',
-)
 @pytest.mark.parametrize('code', [None, 7])
 def test_a_declared_error_whose_code_is_not_text_is_refused(code: Any) -> None:
     created = _create(_task_declaring('pu_code_type', _error_class(code)))
@@ -202,11 +197,6 @@ def test_a_function_a_bound_method_and_a_lambda_are_each_accepted_as_a_notice_ha
     app.ops.on_notice(lambda event: None)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a value that is not callable is refused at on_notice: the call accepts the number 5 and the event '
-    'delivery then has no function to call (the 0.8 registration refused a handler that cannot take the event)',
-)
 def test_a_notice_handler_that_is_not_callable_is_refused_at_registration() -> None:
     app = _app(with_worker=True)
     with pytest.raises(horsies.HorsiesDefect):

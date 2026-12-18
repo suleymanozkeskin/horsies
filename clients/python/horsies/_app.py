@@ -44,6 +44,7 @@ from horsies._runs import (
     TaskRunRef,
     WorkflowRunStateCode,
 )
+from horsies.core.client_checks.bounds import definition_bounds
 from horsies.core.compile import (
     compile_check_inputs,
     decode_config_problems,
@@ -573,7 +574,8 @@ def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
     findings_of_host = host_findings(inputs['host_problems'])
     inputs['host_problems'] = host_problems_that_block(inputs['host_problems'])
     raw = _core.check_definitions(inputs)
-    if raw.get('ok'):
+    bounds = definition_bounds(definitions).problems
+    if raw.get('ok') and not bounds:
         core_findings = decode_config_problems(raw['findings'])
         return Ok(
             CheckPassed(
@@ -582,8 +584,9 @@ def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
                 findings=(*core_findings, *findings_of_host),
             )
         )
-    core_failure = decode_invalid_config(raw.get('problems', []), CallName.CHECK)
-    return Err(InvalidConfig(problems=(*core_failure.problems, *findings_of_host), call=CallName.CHECK))
+    core_problems = () if raw.get('ok') else decode_invalid_config(raw.get('problems', []), CallName.CHECK).problems
+    problems = (*core_problems, *bounds, *findings_of_host)
+    return Err(InvalidConfig(problems=(problems[0], *problems[1:]), call=CallName.CHECK))
 
 
 # --- Caller transactions and outbox

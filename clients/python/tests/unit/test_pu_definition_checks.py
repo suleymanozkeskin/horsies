@@ -87,11 +87,6 @@ def test_a_task_with_no_timeout_is_a_type_error_that_names_the_argument(executio
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='an execution that is not one of the classes is refused with an error that names it: '
-    'horsies.task(execution="PARALLEL") raises UnboundLocalError (cannot access local variable kind)',
-)
 def test_an_execution_value_that_is_not_a_class_is_refused_with_an_error_that_names_the_value() -> None:
     with pytest.raises((TypeError, ValueError, horsies.HorsiesDefect), match='PARALLEL'):
         _async_task('pu_parallel', execution='PARALLEL')
@@ -106,11 +101,6 @@ def test_a_queue_cap_of_zero_is_refused_naming_the_least_cap_when_a_worker_is_co
     assert '`max_concurrency` is 0 tasks; a cap is at least 1' in problem.detail
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a queue cap below 1 is an InvalidConfig: create raises OverflowError (out of range integral type '
-    'conversion attempted) for a cap of -1',
-)
 def test_a_negative_queue_cap_is_refused_as_an_invalid_config() -> None:
     queue = horsies.Queue('pu_cap_negative', priority=1, cap=horsies.Cap.at_most(-1))
     created = _create(_async_task('pu_cap_negative_task', queue=queue))

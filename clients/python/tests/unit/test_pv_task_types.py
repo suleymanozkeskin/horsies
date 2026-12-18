@@ -212,10 +212,6 @@ def test_a_retry_policy_of_the_least_and_the_greatest_number_of_attempts_is_acce
     assert isinstance(_created(_retrying_task(retry)), horsies.Ok)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a retry policy counts 2 to 32,767 attempts (the stub of Retry.exponential): create accepts 32,768, 1 and 0',
-)
 @pytest.mark.parametrize('attempts', [32_768, 1, 0])
 def test_a_retry_policy_outside_2_to_32767_attempts_is_refused_at_create(attempts: int) -> None:
     retry = horsies.Retry.fixed(max_attempts=attempts, delay=SECONDS, on=(FlowError,))

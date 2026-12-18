@@ -143,12 +143,6 @@ def _cases_of(alert: str) -> tuple[int, int]:
     return firing, quiet
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='every alert has a promtool case that fires and a promtool case that stays quiet: '
-    'deploy/prometheus/horsies-alerts.test.yaml has no case for HorsiesScheduleFireRefused, HorsiesReaperPassFailing '
-    'and HorsiesSeriesDropped',
-)
 def test_every_alert_has_a_promtool_case_that_fires_and_one_that_stays_quiet() -> None:
     lacking = {alert: _cases_of(alert) for alert in ALERT_NAMES if min(_cases_of(alert)) == 0}
     assert lacking == {}

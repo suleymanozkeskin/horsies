@@ -90,12 +90,6 @@ def test_a_task_with_the_least_or_the_largest_timeout_passes_the_check_and_compi
     assert entry['timeout_micros'] == micros  # pyright: ignore[reportIndexIssue]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a task timeout outside 1 s to 49.7 days (4,294,967,295 ms) is refused by the check as a problem: the check '
-    'passes, and a test runtime that registers the task is created; the core refuses it as HRS-102 only where it '
-    'declares task options',
-)
 @pytest.mark.parametrize(
     'timeout',
     [
@@ -162,11 +156,6 @@ def test_each_retry_code_that_the_task_does_not_declare_is_its_own_problem_and_a
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a text in the list of retry codes is refused with an error that names the entry: horsies.task raises '
-    "AttributeError (\"'str' object has no attribute '__name__'\") when the task is defined",
-)
 def test_a_text_in_the_list_of_retry_codes_is_refused_with_an_error_that_names_the_entry() -> None:
     entry: Any = 'BROKR_ERROR'
     try:
@@ -181,11 +170,6 @@ def test_a_text_in_the_list_of_retry_codes_is_refused_with_an_error_that_names_t
 # --- a log format that does not exist -------------------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a log format that is not a LogFormat member is refused: Telemetry takes it, and the client create then '
-    "raises AttributeError (\"'str' object has no attribute 'value'\") instead of refusing it",
-)
 def test_a_log_format_that_is_not_a_member_of_the_closed_enum_is_refused() -> None:
     kind: Any = 'XML'
     try:
