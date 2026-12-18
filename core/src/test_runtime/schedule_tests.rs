@@ -161,6 +161,9 @@ async fn the_default_queue_has_the_default_queue_priority() {
         .await
         .expect("read the default queue")
         .get(0);
-    assert_eq!(stored, 50, "the API model fixes the default queue priority at 50");
+    assert_eq!(
+        stored, 50,
+        "the API model fixes the default queue priority at 50"
+    );
     runtime.close().await.expect("close");
 }

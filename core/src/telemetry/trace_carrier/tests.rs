@@ -246,7 +246,11 @@ fn an_escaped_character_counts_in_the_text_bound() {
     // Each quote is written as two bytes, so values within their own bound
     // can give a text over the bound.
     let value = "\"".repeat(MAX_TRACE_CARRIER_VALUE_BYTES);
-    let trace = propagated(&[("a", value.as_str()), ("b", value.as_str()), ("c", value.as_str())]);
+    let trace = propagated(&[
+        ("a", value.as_str()),
+        ("b", value.as_str()),
+        ("c", value.as_str()),
+    ]);
     // The frame `{"a":"..","b":"..","c":".."}` is 22 bytes; each quote is two bytes.
     assert_eq!(
         refusal(&trace),
