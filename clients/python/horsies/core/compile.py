@@ -30,6 +30,7 @@ from horsies.core.client_checks import HOST_FINDING_CODES, HostSubject, run_clie
 from horsies.core.client_checks.bounds import config_bound_problems, definition_bounds
 from horsies.core.client_checks.durable_scan import UNREADABLE_BODY, UNRESOLVED_CHILD, UNRESOLVED_STEP
 from horsies.core.codec_failures import DecodeFailure
+from horsies.core.exception_text import exception_end_text
 from horsies.core.codec import (
     ERROR_CODE_ATTR,
     SIGNAL_BUFFER_LIMIT_ATTR,
@@ -450,7 +451,7 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
                 res = await fn(AsyncAttempt(core_attempt), decoded_in.value)
                 return _encode_task_end(res, ledger, ok_tp)
             except Exception as exc:
-                return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+                return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
             finally:
                 end_ledger(token)
 
@@ -465,7 +466,7 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
             res = fn(Attempt(core_attempt), decoded_in.value)
             return _encode_task_end(res, ledger, ok_tp)
         except Exception as exc:
-            return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+            return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
         finally:
             end_ledger(token)
 
@@ -496,7 +497,7 @@ def wrap_database_step_body(
                 res = await fn(tx, decoded_in.value)
                 return _encode_task_end(res, ledger, ok_tp)
             except Exception as exc:
-                return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+                return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
             finally:
                 end_ledger(token)
 
@@ -512,7 +513,7 @@ def wrap_database_step_body(
             res = fn(tx, decoded_in.value)
             return _encode_task_end(res, ledger, ok_tp)
         except Exception as exc:
-            return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+            return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
         finally:
             end_ledger(token)
 

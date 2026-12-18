@@ -103,6 +103,7 @@ from horsies._runs import (
 from horsies.core.codec_failures import DecodeFailure
 from horsies.core.text_refusal import key_refusal, text_refusal
 from horsies.core.end_kind import run_end_kind_of
+from horsies.core.exception_text import exception_message
 from horsies.core.outcome_map import value_unreadable
 from horsies.core.codec import (
     SIGNAL_NAME_ATTR,
@@ -1950,7 +1951,7 @@ def wrap_async_durable_body(
         except _HorsiesSuspend:
             return {'kind': 'SUSPENDED'}
         except Exception as exc:
-            return {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': str(exc)}
+            return {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': exception_message(exc)}
         finally:
             end_ledger(token)
 
@@ -1975,7 +1976,7 @@ def wrap_blocking_durable_body(
         except _HorsiesSuspend:
             return {'kind': 'SUSPENDED'}
         except Exception as exc:
-            return {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': str(exc)}
+            return {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': exception_message(exc)}
         finally:
             end_ledger(token)
 

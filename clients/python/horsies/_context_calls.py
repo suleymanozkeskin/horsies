@@ -35,6 +35,7 @@ from horsies.core.durable import (
     retention_of_ref,
 )
 from horsies.core.events_conv import decode_origin_dict
+from horsies.core.exception_text import exception_message
 from horsies.core.wire_sends import (
     build_attempt_publish_call,
     build_attempt_read_published_call,
@@ -893,7 +894,7 @@ class AsyncWorkflowContext:
             f_meta, f_values = wc.encode_ctx_record_finish(
                 wc.CtxRecordFinishReq(
                     slot=slot,
-                    computed=wc.CtxRecordFinishReqComputedRaised(error_type=type(exc).__name__, message=str(exc)),
+                    computed=wc.CtxRecordFinishReqComputedRaised(error_type=type(exc).__name__, message=exception_message(exc)),
                 )
             )
             await self._eng._call_async(
@@ -1697,7 +1698,7 @@ class WorkflowContext:
             f_meta, f_values = wc.encode_ctx_record_finish(
                 wc.CtxRecordFinishReq(
                     slot=slot,
-                    computed=wc.CtxRecordFinishReqComputedRaised(error_type=type(exc).__name__, message=str(exc)),
+                    computed=wc.CtxRecordFinishReqComputedRaised(error_type=type(exc).__name__, message=exception_message(exc)),
                 )
             )
             self._eng._call_blocking(

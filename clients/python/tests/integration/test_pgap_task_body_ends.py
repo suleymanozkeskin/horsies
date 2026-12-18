@@ -239,11 +239,6 @@ async def test_a_validator_error_raised_in_a_body_ends_the_task_as_unhandled_exc
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason='possible bug: the stored end text of a pydantic ValidationError raised in a body holds input_value=<the refused value>; '
-    'the stored-input path holds no part of the input (test_pt_stored_input_text.py)',
-)
 async def test_a_validation_error_raised_in_a_body_stores_no_part_of_the_value_that_the_validator_refused(
     db_url: str,
 ) -> None:
@@ -252,6 +247,7 @@ async def test_a_validation_error_raised_in_a_body_stores_no_part_of_the_value_t
         failure = _system_failure(await _end_of(runtime, _raises, Num(n=3)))
     assert failure.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
     assert 'secret-marker-77' not in failure.detail, failure.detail
+    assert 'count' in failure.detail, failure.detail
 
 
 async def _end_with_stored_input(db_url: str, task: Any, sent_value: Any, stored_json: str) -> Any:
