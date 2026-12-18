@@ -104,7 +104,7 @@ import type {
   WorkflowRunRef,
 } from "./types.ts";
 import { DurationNotWholeMicroseconds, durationToMicros } from "./units.ts";
-import { dateToMicros } from "./wire_convert.ts";
+import { dateToMicros, workflowFormOnWire } from "./wire_convert.ts";
 
 type AnyWorkflowDefInternal =
   | DurableFunctionDefinitionInternal<unknown, unknown, unknown>
@@ -1095,7 +1095,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     const reply = await this.#dispatch(
       encodeStartWorkflowInCaller({
         database: this.#database,
-        call: { workflow: { name: def.name, version: def.version }, trace: null, item },
+        call: { workflow: { name: def.name, version: def.version, form: workflowFormOnWire(def) }, trace: null, item },
       }),
     );
 
@@ -1199,7 +1199,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       encodeSignalOrStartWorkflowInCaller({
         database: this.#database,
         call: {
-          workflow: { name: def.name, version: def.version },
+          workflow: { name: def.name, version: def.version, form: workflowFormOnWire(def) },
           trace: null,
           item,
           signal: {
@@ -1460,7 +1460,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     const reply = await this.#dispatch(
       encodeStartWorkflowBatchInCaller({
         database: this.#database,
-        call: { workflow: { name: def.name, version: def.version }, trace: null, items: encodedItems },
+        call: { workflow: { name: def.name, version: def.version, form: workflowFormOnWire(def) }, trace: null, items: encodedItems },
       }),
     );
 

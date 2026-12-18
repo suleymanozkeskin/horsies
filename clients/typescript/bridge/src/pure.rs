@@ -3,9 +3,10 @@
 //! installation reset CLI bridge.
 
 use chrono::{DateTime, Utc};
+use horsies_core::operations::caller::RunDefinition;
 use horsies_core::check::{check_definitions, DefinitionInputs};
 use horsies_core::client::{ClientFamily, ConnectInputs, PoolProfile};
-use horsies_core::definitions::{fire_times_between, parse_schedule_pattern};
+use horsies_core::definitions::{fire_times_between, parse_schedule_pattern, WorkflowForm};
 use horsies_core::host::{
     parse_graph_blueprint_data as core_parse_graph_blueprint_data, AppCode, AppCodeParts, AppCodec,
     TaskRegistry, WorkflowCode,
@@ -94,13 +95,20 @@ pub struct NativeFireTimesOutcome {
     pub detail: Option<String>,
 }
 
-/// The runs that a lost call text names: `form` is `"TASK"` or `"WORKFLOW"`,
-/// `runs` the run ids as hyphenated UUID texts in call order.
+/// The runs that a lost call text names, and what they are runs of. `form`
+/// is `"TASK"`, `"WORKFLOW"` or `"SIGNAL_TARGET"`; `runs` the run ids as
+/// hyphenated UUID texts in call order. `"TASK"` sets `task_name`;
+/// `"WORKFLOW"` sets `workflow_name`, `workflow_version` and `workflow_form`
+/// (`"GRAPH"` or `"DURABLE_FUNCTION"`); `"SIGNAL_TARGET"` sets none of them.
 #[napi(object)]
 pub struct NativeLostCallRunsOutcome {
     pub ok: bool,
     pub form: Option<String>,
     pub runs: Option<Vec<String>>,
+    pub task_name: Option<String>,
+    pub workflow_name: Option<String>,
+    pub workflow_version: Option<i32>,
+    pub workflow_form: Option<String>,
     pub code: Option<String>,
     pub detail: Option<String>,
 }
@@ -373,35 +381,83 @@ pub fn lost_call_subtag(text: String) -> Envelope<NativeTextOutcome> {
     })
 }
 
+fn lost_runs_outcome(found: LostCallRuns) -> Result<NativeLostCallRunsOutcome, String> {
+    let empty = NativeLostCallRunsOutcome {
+        ok: true,
+        form: None,
+        runs: None,
+        task_name: None,
+        workflow_name: None,
+        workflow_version: None,
+        workflow_form: None,
+        code: None,
+        detail: None,
+    };
+    match found {
+        LostCallRuns::Task { runs, task_name } => Ok(NativeLostCallRunsOutcome {
+            form: Some("TASK".to_owned()),
+            runs: Some(runs.iter().map(|run| run.uuid().to_string()).collect()),
+            task_name: Some(task_name),
+            ..empty
+        }),
+        LostCallRuns::Workflow { runs, definition } => {
+            let runs = Some(runs.iter().map(|run| run.uuid().to_string()).collect());
+            match definition {
+                RunDefinition::Workflow {
+                    workflow_name,
+                    version,
+                    form,
+                } => Ok(NativeLostCallRunsOutcome {
+                    form: Some("WORKFLOW".to_owned()),
+                    runs,
+                    workflow_name: Some(workflow_name),
+                    workflow_version: Some(i32::from(version)),
+                    workflow_form: Some(
+                        match form {
+                            WorkflowForm::Graph => "GRAPH",
+                            WorkflowForm::DurableFunction => "DURABLE_FUNCTION",
+                        }
+                        .to_owned(),
+                    ),
+                    ..empty
+                }),
+                RunDefinition::SignalTarget => Ok(NativeLostCallRunsOutcome {
+                    form: Some("SIGNAL_TARGET".to_owned()),
+                    runs,
+                    ..empty
+                }),
+                RunDefinition::Task { .. } => {
+                    Err("a lost workflow call names a task definition".to_owned())
+                }
+            }
+        }
+    }
+}
+
 #[napi(ts_return_type = "NativeEnvelope<NativeLostCallRunsOutcome>")]
 pub fn lost_call_runs(text: String) -> Envelope<NativeLostCallRunsOutcome> {
-    sync_call("lost_call_runs", || match runs_of_text(&text) {
-        Ok(found) => {
-            let (form, runs) = match found {
-                LostCallRuns::Task(runs) => (
-                    "TASK",
-                    runs.iter().map(|run| run.uuid().to_string()).collect(),
-                ),
-                LostCallRuns::Workflow(runs) => (
-                    "WORKFLOW",
-                    runs.iter().map(|run| run.uuid().to_string()).collect(),
-                ),
-            };
-            Envelope::Value(NativeLostCallRunsOutcome {
-                ok: true,
-                form: Some(form.to_owned()),
-                runs: Some(runs),
-                code: None,
-                detail: None,
-            })
-        }
-        Err(err) => Envelope::Value(NativeLostCallRunsOutcome {
+    sync_call("lost_call_runs", || {
+        let failed = |code: String, detail: String| NativeLostCallRunsOutcome {
             ok: false,
             form: None,
             runs: None,
-            code: Some(err.invalid_call_code().as_str().to_owned()),
-            detail: Some(err.to_string()),
-        }),
+            task_name: None,
+            workflow_name: None,
+            workflow_version: None,
+            workflow_form: None,
+            code: Some(code),
+            detail: Some(detail),
+        };
+        match runs_of_text(&text) {
+            Ok(found) => Envelope::Value(match lost_runs_outcome(found) {
+                Ok(outcome) => outcome,
+                Err(detail) => failed("TEXT_FORM_MALFORMED".to_owned(), detail),
+            }),
+            Err(err) => Envelope::Value(failed(
+                err.invalid_call_code().as_str().to_owned(),
+                err.to_string(),
+            )),
+        }
     })
 }
 

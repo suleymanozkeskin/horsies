@@ -1234,3 +1234,10 @@ export function convertWireEvent(ev: WireEvent): FeedEvent {
 }
 
 export { makeFeedPosition };
+
+/** The form of a workflow on a request: the core records it with the runs of a held call. */
+export function workflowFormOnWire(definition: { readonly kind: "DURABLE_FUNCTION" | "GRAPH" }):
+  | { readonly kind: "graph" }
+  | { readonly kind: "durable_function" } {
+  return definition.kind === "GRAPH" ? { kind: "graph" } : { kind: "durable_function" };
+}

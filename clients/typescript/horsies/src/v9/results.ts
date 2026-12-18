@@ -238,7 +238,21 @@ export function isWireReason(wire: WireRefusal): wire is Reason {
 export interface ParsedLostCall {
   readonly subtag: string;
   readonly reason: LostReply<"ONLY_AS_REPEAT">;
+  readonly named: LostRunsFacts;
 }
+
+/** The runs that a lost call text names and what they are runs of, as the core reads them from the text. A signal
+ * names the run it went to and no definition of it. */
+export type LostRunsFacts =
+  | { readonly kind: "TASK"; readonly runs: readonly TaskRunId[]; readonly taskName: string }
+  | {
+      readonly kind: "WORKFLOW";
+      readonly runs: readonly WorkflowRunId[];
+      readonly workflowName: string;
+      readonly workflowVersion: number;
+      readonly form: "GRAPH" | "DURABLE_FUNCTION";
+    }
+  | { readonly kind: "SIGNAL_TARGET"; readonly runs: readonly WorkflowRunId[] };
 
 let parseLostCallFn: ((text: string, expectedSubtag?: string) => Ok<ParsedLostCall> | Err<InvalidCall<ParseLostInvalid>>) | null = null;
 

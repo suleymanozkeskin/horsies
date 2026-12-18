@@ -1,7 +1,7 @@
 // Branded IDs, refs, tokens, cursors, and DeferredCall wired directly to
 // horsies-core text-form parsers and formatters via the native bridge.
 
-import type { ParsedLostCall } from "./results.ts";
+import type { LostRunsFacts, ParsedLostCall } from "./results.ts";
 import { getAddon, unwrapSync } from "./bridge.ts";
 import {
   err,
@@ -301,8 +301,9 @@ export function makeTaskRunRef<I, O, E>(
   id: TaskRunIdType,
   definition?: unknown,
   isUntyped?: boolean,
+  taskName?: string,
 ): TaskRunRefType<I, O, E> {
-  const defName = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ definition as { readonly name?: string } | undefined)?.name ?? "";
+  const defName = taskName ?? (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ definition as { readonly name?: string } | undefined)?.name ?? "";
 
   const ref: TaskRunRefInternal<I, O, E> = {
     id,
@@ -328,6 +329,7 @@ export function makeWorkflowRunRef<I, O, E>(
   definition?: unknown,
   isUntyped?: boolean,
   form?: "DURABLE_FUNCTION" | "GRAPH",
+  named?: { readonly workflowName: string; readonly workflowVersion: number },
 ): WorkflowRunRefType<I, O, E> {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const defObj = definition as { readonly name?: string; readonly version?: number; readonly kind?: string } | undefined;
@@ -335,8 +337,8 @@ export function makeWorkflowRunRef<I, O, E>(
   const ref = {
     form: form ?? formOf(defObj),
     id,
-    workflowName: defObj?.name ?? "",
-    workflowVersion: defObj?.version ?? 0,
+    workflowName: named?.workflowName ?? defObj?.name ?? "",
+    workflowVersion: named?.workflowVersion ?? defObj?.version ?? 0,
     _definition: definition,
     _isUntyped: isUntyped,
   };
@@ -511,7 +513,48 @@ export const DeferredCall: DeferredCallApi = Object.freeze({
   },
 });
 
-/** Reads the text form of a lost call and checks its operation (`expectedSubtag`, when given). The text form holds no run id that the client can read, so the reason carries the text only. */
+/** The facts that the core reads from a lost call text: the runs and what they are runs of. */
+function lostRunsOf(text: string): Ok<LostRunsFacts> | Err<InvalidCall<ParseLostInvalid>> {
+  const found = unwrapSync("lostCallRuns", () => getAddon().lostCallRuns(text));
+
+  if (!found.ok) {
+    return invalidTextCall<ParseLostInvalid>(found.code, found.detail);
+  }
+
+  const runs = found.runs ?? [];
+
+  switch (found.form) {
+    case "TASK": {
+      if (typeof found.taskName !== "string") {
+        throw new HorsiesDefect("lostCallRuns", "the core named task runs and no task name");
+      }
+
+      return ok({ kind: "TASK", runs: runs.map(makeTaskRunIdFromWire), taskName: found.taskName });
+    }
+
+    case "WORKFLOW": {
+      if (typeof found.workflowName !== "string" || typeof found.workflowVersion !== "number" || found.workflowForm == null) {
+        throw new HorsiesDefect("lostCallRuns", "the core named workflow runs and no workflow name, version and form");
+      }
+
+      return ok({
+        kind: "WORKFLOW",
+        runs: runs.map(makeWorkflowRunIdFromWire),
+        workflowName: found.workflowName,
+        workflowVersion: found.workflowVersion,
+        form: found.workflowForm,
+      });
+    }
+
+    case "SIGNAL_TARGET":
+      return ok({ kind: "SIGNAL_TARGET", runs: runs.map(makeWorkflowRunIdFromWire) });
+
+    default:
+      throw new HorsiesDefect("lostCallRuns", `the core named the runs of a lost call with the form ${String(found.form)}`);
+  }
+}
+
+/** Reads the text form of a lost call, checks its operation (`expectedSubtag`, when given) and reads what its runs are runs of. */
 function parseLostCallText(
   text: string,
   expectedSubtag?: string,
@@ -534,9 +577,16 @@ function parseLostCallText(
     );
   }
 
+  const named = lostRunsOf(text);
+
+  if (named.kind !== "OK") {
+    return named;
+  }
+
   return ok({
     subtag: res.value,
     reason: makeLostReply({ call: "PARSE" }, "parsed lost call", { keyed: false, text }),
+    named: named.value,
   });
 }
 

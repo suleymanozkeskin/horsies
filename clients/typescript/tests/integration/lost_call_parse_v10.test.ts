@@ -1,0 +1,310 @@
+// A lost call read back from its text carries the definition of its runs: the name of a task, or the name, version
+// and form of a workflow. The texts come from real lost replies of the test runtime (`loseReplyUntilGiveUp`).
+
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { describe, test } from "node:test";
+
+import {
+  Definitions,
+  Duration,
+  Queue,
+  TestRuntime,
+  defineDurableFunction,
+  defineError,
+  defineSignal,
+  defineTask,
+  err,
+  h,
+  implement,
+  ok,
+  parseLostCall,
+} from "../../horsies/src/index.ts";
+import type { Horsies as HorsiesApp } from "../../horsies/src/index.ts";
+import { withTempDatabase } from "../support/pg.ts";
+import { assertDone } from "../support/outcomes.ts";
+
+const QUEUE = Queue("lost_parse_q", { priority: 50 });
+const Boom = defineError("LOST_PARSE_BOOM");
+
+const echo = defineTask({
+  name: "lost_parse_echo",
+  input: h.object({ text: h.string() }),
+  output: h.object({ text: h.string() }),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(30),
+  queue: QUEUE,
+});
+
+const echoBody = implement(echo, async (_attempt, input) => ok({ text: input.text }));
+
+const refuses = defineTask({
+  name: "lost_parse_refuses",
+  input: h.object({ text: h.string() }),
+  output: h.object({ text: h.string() }),
+  errors: [Boom],
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(30),
+  queue: QUEUE,
+});
+
+const refusesBody = implement(refuses, async () => err(Boom()));
+
+const nudge = defineSignal({ name: "lost_parse_nudge", payload: h.object({ note: h.string() }), bufferLimit: 8 });
+
+const flow = defineDurableFunction({
+  name: "lost_parse_flow",
+  version: 3,
+  input: h.object({ id: h.string() }),
+  output: h.object({ id: h.string() }),
+  execution: "SHARED_ASYNC",
+  deadline: null,
+  queue: QUEUE,
+  signals: [nudge],
+});
+
+const flowBody = implement(flow, async (_ctx, input) => ok({ id: input.id }));
+
+const otherFlow = defineDurableFunction({
+  name: "lost_parse_other_flow",
+  version: 1,
+  input: h.object({ id: h.string() }),
+  output: h.object({ id: h.string() }),
+  execution: "SHARED_ASYNC",
+  deadline: null,
+  queue: QUEUE,
+});
+
+const otherFlowBody = implement(otherFlow, async (_ctx, input) => ok({ id: input.id }));
+
+const DEFINITIONS = Definitions({
+  tasks: [echoBody, refusesBody],
+  workflows: [flowBody, otherFlowBody],
+});
+
+async function withApp(label: string, body: (app: HorsiesApp, rt: TestRuntime) => Promise<void>): Promise<void> {
+  await withTempDatabase(label, async (url) => {
+    const created = await TestRuntime.create(DEFINITIONS, { url });
+
+    assert.equal(created.kind, "OK");
+
+    if (created.kind !== "OK") {
+      return;
+    }
+
+    try {
+      await body(created.value.app, created.value);
+    } finally {
+      await created.value.close();
+    }
+  });
+}
+
+const CHECKSUM_DOMAIN = Buffer.from("horsies.text_form.v1\0", "utf8");
+
+/** The same text with another format version in its header and a checksum that matches the new header. */
+function withFormatVersion(text: string, version: number): string {
+  const underscore = text.indexOf("_");
+  const raw = Buffer.from(text.slice(underscore + 1), "base64url");
+  const content = Buffer.from(raw.subarray(0, raw.length - 4));
+
+  content[0] = version;
+
+  const digest = createHash("sha256").update(CHECKSUM_DOMAIN).update(content).digest();
+
+  return `${text.slice(0, underscore + 1)}${Buffer.concat([content, digest.subarray(0, 4)]).toString("base64url")}`;
+}
+
+function parsed(text: string): { readonly kind: string; readonly run?: any; readonly runs?: any; toText(): string } {
+  const read = parseLostCall(text);
+
+  assert.equal(read.kind, "OK");
+
+  if (read.kind !== "OK") {
+    throw new Error("the text was refused");
+  }
+
+  // SAFETY: the test reads the run fields of the outcome kind that it expects.
+  return read.value as never;
+}
+
+describe("a lost call read back from its text", () => {
+  test("a lost send has the name of its task, typed and untyped", async () => {
+    await withApp("send", async (app, rt) => {
+      rt.loseReplyUntilGiveUp("SEND");
+
+      const lost = await app.send(echo, { text: "a" });
+
+      assert.equal(lost.kind, "MAYBE_SENT");
+
+      if (lost.kind !== "MAYBE_SENT") {
+        return;
+      }
+
+      const text = lost.toText();
+      const untyped = parsed(text);
+
+      assert.equal(untyped.kind, "MAYBE_SENT");
+      assert.equal(untyped.run.id.toText(), lost.run.id.toText());
+      assert.equal(untyped.run.taskName, "lost_parse_echo");
+      assert.equal(untyped.toText(), text);
+
+      const typed = echo.parseLostSend(text);
+
+      assert.equal(typed.kind, "OK");
+
+      if (typed.kind === "OK") {
+        assert.equal(typed.value.run.id.toText(), lost.run.id.toText());
+        assert.equal(typed.value.run.taskName, "lost_parse_echo");
+      }
+
+      const another = refuses.parseLostSend(text);
+
+      assert.equal(another.kind, "ERR");
+
+      if (another.kind === "ERR") {
+        assert.equal(another.error.code, "TEXT_OF_ANOTHER_KIND");
+      }
+    });
+  });
+
+  test("a lost send batch has every run with the name of its task", async () => {
+    await withApp("batch", async (app, rt) => {
+      rt.loseReplyUntilGiveUp("SEND_BATCH");
+
+      const lost = await app.sendBatch(echo, [{ input: { text: "a" } }, { input: { text: "b" } }]);
+
+      assert.equal(lost.kind, "MAYBE_BATCH_SENT");
+
+      if (lost.kind !== "MAYBE_BATCH_SENT") {
+        return;
+      }
+
+      const read = parsed(lost.toText());
+
+      assert.deepEqual(
+        read.runs.map((run: { id: { toText(): string } }) => run.id.toText()),
+        lost.runs.map((run) => run.id.toText()),
+      );
+      assert.deepEqual(new Set(read.runs.map((run: { taskName: string }) => run.taskName)), new Set(["lost_parse_echo"]));
+    });
+  });
+
+  test("a lost start has the name, version and form of its workflow", async () => {
+    await withApp("start", async (app, rt) => {
+      rt.loseReplyUntilGiveUp("START");
+
+      const lost = await app.start(flow, { id: "1" });
+
+      assert.equal(lost.kind, "MAYBE_STARTED");
+
+      if (lost.kind !== "MAYBE_STARTED") {
+        return;
+      }
+
+      const read = parsed(lost.toText());
+
+      assert.equal(read.run.id.toText(), lost.run.id.toText());
+      assert.equal(read.run.workflowName, "lost_parse_flow");
+      assert.equal(read.run.workflowVersion, 3);
+      assert.equal(read.run.form, "DURABLE_FUNCTION");
+
+      const typed = flow.parseLostStart(lost.toText());
+
+      assert.equal(typed.kind, "OK");
+
+      const another = otherFlow.parseLostStart(lost.toText());
+
+      assert.equal(another.kind, "ERR");
+
+      if (another.kind === "ERR") {
+        assert.equal(another.error.code, "TEXT_OF_ANOTHER_KIND");
+      }
+    });
+  });
+
+  test("a lost signal reads back as a lost signal", async () => {
+    await withApp("signal", async (app, rt) => {
+      const started = await app.start(flow, { id: "1" });
+
+      assert.equal(started.kind, "STARTED");
+
+      if (started.kind !== "STARTED") {
+        return;
+      }
+
+      rt.loseReplyUntilGiveUp("SIGNAL");
+
+      const lost = await app.signal(started.run, nudge, { note: "x" });
+
+      assert.equal(lost.kind, "MAYBE_SIGNALED");
+
+      if (lost.kind !== "MAYBE_SIGNALED") {
+        return;
+      }
+
+      const read = parsed(lost.toText());
+
+      assert.equal(read.kind, "MAYBE_SIGNALED");
+      assert.equal(read.toText(), lost.toText());
+    });
+  });
+
+  test("a lost rerun has the name of its task", async () => {
+    await withApp("rerun", async (app, rt) => {
+      const sent = await app.send(refuses, { text: "a" });
+
+      assert.equal(sent.kind, "SENT");
+
+      if (sent.kind !== "SENT") {
+        return;
+      }
+
+      assertDone(await rt.runUntilIdle({ maxSteps: 200 }));
+      rt.loseReplyUntilGiveUp("RERUN");
+
+      const lost = await app.rerun(sent.run, { reason: "again" });
+
+      assert.equal(lost.kind, "MAYBE_RERUN");
+
+      if (lost.kind !== "MAYBE_RERUN") {
+        return;
+      }
+
+      const read = parsed(lost.toText());
+
+      assert.equal(read.run.id.toText(), lost.run.id.toText());
+      assert.equal(read.run.taskName, "lost_parse_refuses");
+    });
+  });
+
+  test("a text of an older format version is malformed, of a newer one is from a newer format", async () => {
+    await withApp("version", async (app, rt) => {
+      rt.loseReplyUntilGiveUp("SEND");
+
+      const lost = await app.send(echo, { text: "a" });
+
+      assert.equal(lost.kind, "MAYBE_SENT");
+
+      if (lost.kind !== "MAYBE_SENT") {
+        return;
+      }
+
+      const older = parseLostCall(withFormatVersion(lost.toText(), 2));
+
+      assert.equal(older.kind, "ERR");
+
+      if (older.kind === "ERR") {
+        assert.equal(older.error.code, "TEXT_FORM_MALFORMED");
+      }
+
+      const newer = parseLostCall(withFormatVersion(lost.toText(), 4));
+
+      assert.equal(newer.kind, "ERR");
+
+      if (newer.kind === "ERR") {
+        assert.equal(newer.error.code, "TEXT_FROM_NEWER_FORMAT");
+      }
+    });
+  });
+});

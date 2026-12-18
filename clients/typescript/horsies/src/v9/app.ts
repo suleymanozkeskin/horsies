@@ -215,6 +215,7 @@ import {
   parseOriginJson,
   taskRunQueue,
   taskRunStatus,
+  workflowFormOnWire,
   workflowRunStatus,
 } from "./wire_convert.ts";
 import { brand } from "./types.ts";
@@ -2391,7 +2392,7 @@ export function createHorsiesApp(
 
     const encoded = encodingDurations(() =>
       encodeStartWorkflow({
-        workflow: { name: workflow.name, version: workflow.version },
+        workflow: { name: workflow.name, version: workflow.version, form: workflowFormOnWire(workflow) },
         trace: null,
         item: {
           input: inputBytes,
@@ -2550,7 +2551,7 @@ export function createHorsiesApp(
     }
 
     const call = encodeStartWorkflowBatch({
-      workflow: { name: workflow.name, version: workflow.version },
+      workflow: { name: workflow.name, version: workflow.version, form: workflowFormOnWire(workflow) },
       trace: null,
       items: wireItems,
     });
@@ -2691,7 +2692,7 @@ export function createHorsiesApp(
 
     const encoded = encodingDurations(() =>
       encodeSignalOrStartWorkflow({
-        workflow: { name: workflow.name, version: workflow.version },
+        workflow: { name: workflow.name, version: workflow.version, form: workflowFormOnWire(workflow) },
         trace: null,
         item: {
           input: inputBytes,
