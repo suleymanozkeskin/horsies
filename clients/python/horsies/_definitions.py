@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Never, Self, ca
 from zoneinfo import ZoneInfo
 
 import horsies._core as _core
+from horsies._class_markers import mark_signal
 from horsies._catalog.catalog import (
     ExecutionKind as ExecutionKind,
     Weekday as Weekday,
@@ -36,8 +37,6 @@ from horsies._runs import (
     WorkflowRunId,
 )
 from horsies.core.codec import (
-    SIGNAL_BUFFER_LIMIT_ATTR,
-    SIGNAL_NAME_ATTR,
     extract_callable_types,
     extract_error_classes,
 )
@@ -570,8 +569,7 @@ def signal[S: AnySignal](name: str, *, buffer_limit: int) -> Callable[[type[S]],
     """Declares a signal name and its buffer limit (1 to 10,000)."""
 
     def _decorate(cls: type[S]) -> type[S]:
-        setattr(cls, SIGNAL_NAME_ATTR, name)
-        setattr(cls, SIGNAL_BUFFER_LIMIT_ATTR, buffer_limit)
+        mark_signal(cls, name, buffer_limit)
         return cls
 
     return _decorate

@@ -7,15 +7,15 @@ import dataclasses
 import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, TypeIs, cast
 
 from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
+from horsies._class_markers import signal_name_of
 from horsies._outcomes import Err
 from horsies._reasons import HorsiesDefect
 from horsies.core.graph_mistake import GraphBuildMistake, GraphBuildMistakeCode
 from horsies._runs import Origin, SentByCaller
 from horsies.core.codec import (
-    SIGNAL_NAME_ATTR,
     NodeBindingPlaceholder,
     encode_value,
     to_json_native,
@@ -118,7 +118,13 @@ def _encode_join_rule(join: Join) -> object:
     raise HorsiesDefect('GraphBuilder', f'unknown Join subclass {type(join).__name__}')
 
 
-def _is_pydantic_instance(val: object) -> bool:
+class _PydanticModel(Protocol):
+    """The part of a pydantic model that the graph builder uses."""
+
+    model_fields: ClassVar[Mapping[str, object]]
+
+
+def _is_pydantic_instance(val: object) -> TypeIs[_PydanticModel]:
     return not isinstance(val, type) and hasattr(type(val), 'model_fields') and hasattr(type(val), 'model_validate')
 
 
@@ -129,10 +135,11 @@ def _extract_top_level_fields(input_val: object) -> dict[str, object] | None:
             return {str(k): v for k, v in m.items()}
         return None
     if dataclasses.is_dataclass(input_val) and not isinstance(input_val, type):
+        # kein-slop: ignore[no-dynamic-getattr] -- each field is read by the name that `dataclasses.fields` returned
         return {f.name: getattr(input_val, f.name) for f in dataclasses.fields(input_val)}
     if _is_pydantic_instance(input_val):
-        model_fields = cast('Mapping[str, object]', getattr(type(input_val), 'model_fields'))
-        return {name: getattr(input_val, name) for name in model_fields}
+        # kein-slop: ignore[no-dynamic-getattr] -- each field is read by the name that the model declares in `model_fields`
+        return {name: getattr(input_val, name) for name in type(input_val).model_fields}
     return None
 
 
@@ -366,8 +373,8 @@ class GraphBuildState:
         match_key: str | None,
         waits_for: Join | None,
     ) -> int:
-        sig_name = getattr(signal_cls, SIGNAL_NAME_ATTR, None)
-        if not isinstance(sig_name, str):
+        sig_name = signal_name_of(signal_cls)
+        if sig_name is None:
             raise HorsiesDefect('GraphBuilder', f'signal class {signal_cls.__name__} is not decorated with @horsies.signal')
         join_tree = self._compile_waits_for(waits_for)
         seq = self._next_step_seq()

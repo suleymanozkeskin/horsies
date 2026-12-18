@@ -1442,4 +1442,5 @@ def bind_runtime_names() -> None:
     for module_name, names in _LATE_NAMES:
         module = importlib.import_module(module_name)
         for name in names:
+            # kein-slop: ignore[no-dynamic-getattr] -- `_LATE_NAMES` lists the names that each late module must export
             namespace[name] = getattr(module, name)

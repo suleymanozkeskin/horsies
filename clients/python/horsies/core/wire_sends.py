@@ -46,9 +46,9 @@ from horsies._runs import (
     TaskRunRef,
     WorkflowRunId,
 )
+from horsies._class_markers import signal_name_of
 from horsies._definitions import retention_of
 from horsies.core.codec import (
-    SIGNAL_NAME_ATTR,
     decode_bytes,
     encode_value,
     extract_signal_reply_type,
@@ -506,8 +506,8 @@ def build_signal_call(
     match_key: str | None,
     dedup_key: str | None,
 ) -> tuple[bytes, bytes] | InvalidCall:
-    sig_name = getattr(type(payload), SIGNAL_NAME_ATTR, None)
-    if not isinstance(sig_name, str):
+    sig_name = signal_name_of(type(payload))
+    if sig_name is None:
         return _input_invalid(CallName.SIGNAL, 'payload', 'signal payload is not decorated with @horsies.signal', InvalidCallCode.SIGNAL_NOT_DECLARED)
     refused_match_key = text_refusal(CallName.SIGNAL, 'match_key', match_key)
     if refused_match_key is not None:
@@ -568,8 +568,8 @@ def build_signal_or_start_call(
     match_key: str | None,
     dedup_key: str | None,
 ) -> tuple[bytes, bytes] | InvalidCall:
-    sig_name = getattr(type(payload), SIGNAL_NAME_ATTR, None)
-    if not isinstance(sig_name, str):
+    sig_name = signal_name_of(type(payload))
+    if sig_name is None:
         return _input_invalid(CallName.SIGNAL_OR_START, 'payload', 'signal payload is not decorated with @horsies.signal', InvalidCallCode.SIGNAL_NOT_DECLARED)
     plain_input = _encoded(input_val, CallName.SIGNAL_OR_START, 'input')
     if isinstance(plain_input, InvalidCall):
@@ -1044,8 +1044,8 @@ def build_signal_in_caller_call(
     match_key: str | None,
     dedup_key: str | None,
 ) -> tuple[bytes, bytes] | InvalidCall:
-    sig_name = getattr(type(payload), SIGNAL_NAME_ATTR, None)
-    if not isinstance(sig_name, str):
+    sig_name = signal_name_of(type(payload))
+    if sig_name is None:
         return _input_invalid(CallName.SIGNAL, 'payload', 'signal payload is not decorated with @horsies.signal', InvalidCallCode.SIGNAL_NOT_DECLARED)
     refused_match_key = text_refusal(CallName.SIGNAL, 'match_key', match_key)
     if refused_match_key is not None:
@@ -1088,8 +1088,8 @@ def build_signal_or_start_in_caller_call(
     match_key: str | None,
     dedup_key: str | None,
 ) -> tuple[bytes, bytes] | InvalidCall:
-    sig_name = getattr(type(payload), SIGNAL_NAME_ATTR, None)
-    if not isinstance(sig_name, str):
+    sig_name = signal_name_of(type(payload))
+    if sig_name is None:
         return _input_invalid(CallName.SIGNAL_OR_START, 'payload', 'signal payload is not decorated with @horsies.signal', InvalidCallCode.SIGNAL_NOT_DECLARED)
     plain_input = _encoded(input_val, CallName.SIGNAL_OR_START, 'input')
     if isinstance(plain_input, InvalidCall):

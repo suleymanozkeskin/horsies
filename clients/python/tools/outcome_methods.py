@@ -166,6 +166,7 @@ class Reason:
         names: list[str] = []
         for klass in type(self).__mro__:
             names.extend(cast('tuple[str, ...]', getattr(klass, '__slots__', ())))
+        # kein-slop: ignore[no-dynamic-getattr] -- the names are the `__slots__` of the class and its bases
         return tuple(getattr(self, name) for name in names)
 
     def __eq__(self, other: object) -> bool:

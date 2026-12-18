@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Final, dataclass_transform
+from typing import dataclass_transform
 
+from horsies._class_markers import error_code_of, mark_error_code
 from horsies._outcome_support import LookedAtKind
-
-ERROR_CODE_ATTR: Final[str] = '__horsies_error_code__'
-"""The class attribute that holds the code of a declared error."""
+from horsies._reasons import HorsiesDefect
 
 
 class _DeclaredErrorKind(LookedAtKind):
@@ -16,7 +15,10 @@ class _DeclaredErrorKind(LookedAtKind):
     made of a hidden subclass (see `LookedAtKind`)."""
 
     def hidden_subclass_keywords(cls) -> dict[str, object]:
-        return {'code': getattr(cls, ERROR_CODE_ATTR)}
+        code = error_code_of(cls)
+        if code is None:
+            raise HorsiesDefect('Error', f'{cls.__name__} has no error code mark')
+        return {'code': code}
 
 
 @dataclass_transform(frozen_default=True)
@@ -31,5 +33,5 @@ class Error(metaclass=_DeclaredErrorKind):
         super().__init_subclass__()
         if cls.__dict__.get('_is_looked_at_subclass', False):
             return  # the hidden subclass that instances are made of: it keeps the code and the fields of its class
-        setattr(cls, ERROR_CODE_ATTR, code)
+        mark_error_code(cls, code)
         _ = dataclass(frozen=True)(cls)

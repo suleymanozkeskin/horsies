@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from typing import Any
 from typing import cast as typing_cast
 
+from horsies._reasons import HorsiesDefect
+
 
 @dataclass(frozen=True, slots=True)
 class OpenFailedOutcome:
@@ -160,12 +162,15 @@ def _value_methods_of_hidden_subclass(public_class: 'LookedAtKind') -> dict[str,
     def equal(self: object, other: object) -> bool:
         if not is_value_of_public_class(other):
             return NotImplemented
+        # kein-slop: ignore[no-dynamic-getattr] -- the names are the dataclass fields of the public class
         return all(getattr(self, name) == getattr(other, name) for name in field_names)
 
     def hashed(self: object) -> int:
+        # kein-slop: ignore[no-dynamic-getattr] -- the names are the dataclass fields of the public class
         return hash(tuple(getattr(self, name) for name in field_names))
 
     def reduced(self: object) -> tuple[object, ...]:
+        # kein-slop: ignore[no-dynamic-getattr] -- the names are the dataclass fields of the public class
         return (_restore_looked_at_instance, (public_class, tuple((name, getattr(self, name)) for name in field_names)))
 
     return {'__eq__': equal, '__hash__': hashed, '__reduce__': reduced}
@@ -240,10 +245,14 @@ type BodyEnd = UnhandledMaybeOutcome | UnhandledFailedOutcome | FailedOutcomeRet
 
 def reason_code_of_failed_outcome(outcome: object) -> str:
     """The code of the reason of a failed outcome, or the code of a declared error."""
-    from horsies._errors import ERROR_CODE_ATTR, _DeclaredErrorKind  # pyright: ignore[reportPrivateUsage]
+    from horsies._class_markers import error_code_of
+    from horsies._errors import _DeclaredErrorKind  # pyright: ignore[reportPrivateUsage]
 
     if isinstance(type(outcome), _DeclaredErrorKind):
-        return str(getattr(outcome, ERROR_CODE_ATTR))
+        code = error_code_of(type(outcome))
+        if code is None:
+            raise HorsiesDefect('outcome', f'{type(outcome).__name__} has no error code mark')
+        return code
     reason: Any = typing_cast('Any', outcome).reason
     return str(reason.code.value)
 

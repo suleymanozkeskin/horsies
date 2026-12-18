@@ -333,6 +333,7 @@ def runtime_names_of_aliases(module_text: str, sources: tuple[str, ...], late_so
             '    for module_name, names in _LATE_NAMES:',
             '        module = importlib.import_module(module_name)',
             '        for name in names:',
+            '            # kein-slop: ignore[no-dynamic-getattr] -- `_LATE_NAMES` lists the names that each late module must export',
             '            namespace[name] = getattr(module, name)',
         ]
     return '\n'.join(lines) + '\n'

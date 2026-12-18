@@ -10,7 +10,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Final, cast, final
+from typing import Any, Final, Literal, Protocol, cast, final
 
 import horsies._core as _core
 from horsies._reasons import CallName, InvalidCall, InvalidCallCode, ReasonSubject
@@ -38,8 +38,7 @@ def _normalize_rows(rows: Sequence[Sequence[object]]) -> list[list[object]]:
 
 def _extract_sqlstate(exc: BaseException) -> tuple[str | None, bool]:
     """Extract PostgreSQL SQLSTATE and connection-loss hint from a driver exception."""
-    for attr in ('sqlstate', 'pgcode'):
-        val = getattr(exc, attr, None)
+    for val in (getattr(exc, 'sqlstate', None), getattr(exc, 'pgcode', None)):
         if isinstance(val, str) and len(val) == 5:
             return val, val.startswith('08')
     orig = getattr(exc, 'orig', None)
@@ -66,7 +65,29 @@ def _extract_affected_from_status(status: object) -> int:
     return 0
 
 
-def _driver_kind(conn: object) -> str:
+class _HasExecute(Protocol):
+    execute: Callable[..., object]
+
+
+class _PsycopgConnection(Protocol):
+    autocommit: bool
+
+    @property
+    def info(self) -> _PsycopgInfo: ...
+
+
+class _PsycopgInfo(Protocol):
+    transaction_status: int
+
+
+class _AsyncpgConnection(Protocol):
+    def is_in_transaction(self) -> bool: ...
+
+
+type DriverKind = Literal['asyncpg', 'psycopg_sync', 'psycopg_async', 'sqlalchemy_sync', 'sqlalchemy_async', 'generic']
+
+
+def _driver_kind(conn: object) -> DriverKind:
     """Identify the database driver family of `conn` without importing optional drivers eagerly."""
     mod = type(conn).__module__
     name = type(conn).__name__
@@ -81,7 +102,8 @@ def _driver_kind(conn: object) -> str:
             return 'sqlalchemy_async'
         return 'sqlalchemy_sync'
     if hasattr(conn, 'fetch') and hasattr(conn, 'execute'):
-        if inspect.iscoroutinefunction(getattr(conn, 'execute')):
+        # SAFETY: `hasattr` above proved that `execute` exists; the cast only gives its name a type.
+        if inspect.iscoroutinefunction(cast('_HasExecute', conn).execute):
             return 'asyncpg'
     return 'generic'
 
@@ -126,13 +148,16 @@ def transaction_state_of(conn: object) -> TransactionState:
     """
     kind = _driver_kind(conn)
     if kind in ('psycopg_sync', 'psycopg_async'):
-        autocommit = bool(getattr(conn, 'autocommit', False))
-        status = int(getattr(getattr(conn, 'info'), 'transaction_status'))
+        # SAFETY: the driver kind says the module of the connection class is psycopg: its connection has `autocommit` and `info.transaction_status`.
+        psycopg_conn = cast('_PsycopgConnection', conn)
+        autocommit = psycopg_conn.autocommit
+        status = int(psycopg_conn.info.transaction_status)
         if autocommit and status == _PSYCOPG_IDLE_STATUS:
             return TransactionNotOpen('the psycopg connection is in autocommit and has no open transaction')
         return TransactionOpen()
     if kind == 'asyncpg':
-        if getattr(conn, 'is_in_transaction')():
+        # SAFETY: the driver kind says the module of the connection class is asyncpg: its connection has `is_in_transaction()`.
+        if cast('_AsyncpgConnection', conn).is_in_transaction():
             return TransactionOpen()
         return TransactionNotOpen('the asyncpg connection has no open transaction block')
     return TransactionStateUnknown(kind)
@@ -351,6 +376,15 @@ def _decode_step_cell(cell: object) -> object:
     return cell
 
 
+class DatabaseStepFailed(RuntimeError):
+    """A statement of a database step failed in the database. `sqlstate` is the SQLSTATE that the database gave, or
+    `None` when it gave none."""
+
+    def __init__(self, message: str, sqlstate: str | None) -> None:
+        super().__init__(message)
+        self.sqlstate = sqlstate
+
+
 def _unwrap_step_outcome(outcome: dict[str, object]) -> list[tuple[object, ...]]:
     kind = str(outcome.get('kind', ''))
     if kind == 'ROWS':
@@ -359,10 +393,7 @@ def _unwrap_step_outcome(outcome: dict[str, object]) -> list[tuple[object, ...]]
     msg = str(outcome.get('message', 'database step statement failed'))
     if kind == 'FAILED':
         sqlstate = outcome.get('sqlstate')
-        err = RuntimeError(f'{sqlstate}: {msg}' if sqlstate else msg)
-        if isinstance(sqlstate, str):
-            setattr(err, 'sqlstate', sqlstate)
-        raise err
+        raise DatabaseStepFailed(f'{sqlstate}: {msg}' if sqlstate else msg, sqlstate if isinstance(sqlstate, str) else None)
     refusal = outcome.get('refusal', 'REFUSED')
     raise RuntimeError(f'{refusal}: {msg}')
 

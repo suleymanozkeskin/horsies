@@ -78,6 +78,7 @@ def resolve_dotted_name(dotted: str | None, fn: Callable[..., Any]) -> object | 
     for part in parts[1:]:
         if obj is None:
             return None
+        # kein-slop: ignore[no-dynamic-getattr] -- the path comes from the source of the checked function: each part names an attribute to follow
         obj = getattr(obj, part, None)
     return obj
 

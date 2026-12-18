@@ -15,10 +15,10 @@ import uuid
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Any, Final, Literal, Never, cast, get_args, get_origin
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Final, Literal, Never, Protocol, TypeIs, cast, get_args, get_origin
 
 import horsies._core as _core
-from horsies._errors import ERROR_CODE_ATTR as ERROR_CODE_ATTR
+from horsies._class_markers import error_code_of
 from horsies._outcomes import Completed, Err, NodeNotEnded, NotCompleted, Ok
 from horsies._reasons import (
     BuiltInCode,
@@ -67,12 +67,12 @@ from horsies._runs import (
     WorkflowRunId,
 )
 
+if TYPE_CHECKING:
+    from horsies._app import CodecContext, ValueCodec
+
 _END_SUBJECT: Final[ReasonSubject] = ReasonSubject(call=CallName.WAIT, target=None)
 
 MAX_ENCODE_DEPTH: Final[int] = 300
-SIGNAL_NAME_ATTR: Final[str] = '__horsies_signal_name__'
-SIGNAL_BUFFER_LIMIT_ATTR: Final[str] = '__horsies_signal_buffer_limit__'
-SIGNAL_REPLY_TYPE_ATTR: Final[str] = '__horsies_signal_reply_type__'
 
 _BUILTIN_CODE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in BuiltInCode)
 _WORKFLOW_FAILURE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in WorkflowFailureCause)
@@ -142,13 +142,29 @@ class NodeBindingPlaceholder:
         self._reject_direct_use('float()')
 
 
-def _is_pydantic_model_class(tp: object) -> bool:
+class _PydanticModel(Protocol):
+    """The part of a pydantic model class that the codec uses."""
+
+    model_fields: ClassVar[Mapping[str, object]]
+
+    @classmethod
+    def model_validate(cls, obj: object) -> object: ...
+
+
+class _ParsedId(Protocol):
+    """The part of an id class (`TaskRunId`, `FeedPosition`, ...) that the decoder uses."""
+
+    @staticmethod
+    def parse(text: str) -> Ok[object] | Err[object]: ...
+
+
+def _is_pydantic_model_class(tp: object) -> TypeIs[type[_PydanticModel]]:
     if not isinstance(tp, type):
         return False
     return hasattr(tp, 'model_validate') and hasattr(tp, 'model_fields')
 
 
-def _is_pydantic_model_instance(val: object) -> bool:
+def _is_pydantic_model_instance(val: object) -> TypeIs[_PydanticModel]:
     return not isinstance(val, type) and _is_pydantic_model_class(type(val))
 
 
@@ -327,10 +343,11 @@ def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[
             text_keyed[k] = v
         return _native_fields(text_keyed, depth=depth)
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        # kein-slop: ignore[no-dynamic-getattr] -- each field is read by the name that `dataclasses.fields` returned
         return _native_fields({f.name: getattr(value, f.name) for f in dataclasses.fields(value)}, depth=depth)
     if _is_pydantic_model_instance(value):
-        fields_dict = cast('Mapping[str, object]', getattr(type(value), 'model_fields'))
-        return _native_fields({name: getattr(value, name) for name in fields_dict}, depth=depth)
+        # kein-slop: ignore[no-dynamic-getattr] -- each field is read by the name that the model declares in `model_fields`
+        return _native_fields({name: getattr(value, name) for name in type(value).model_fields}, depth=depth)
     return Err(TypeCannotCrossWire(type(value).__name__))
 
 
@@ -792,10 +809,10 @@ def _decode_structured_type(
     if tp in (TaskRunId, WorkflowRunId, QuarantineId, WorkerId, FeedPosition, ChangeToken, PageCursor):
         if not isinstance(value, str):
             return Err(WrongJsonKind(f'str for {tp.__name__}', _found(value)))
-        parse_fn = getattr(tp, 'parse')
-        res = parse_fn(value)
+        # SAFETY: every class of the tuple above declares a static `parse(text)` that returns `Ok` or `Err`.
+        res = cast('type[_ParsedId]', tp).parse(value)
         if isinstance(res, Ok):
-            return Ok(cast('Ok[object]', res).value)
+            return Ok(res.value)
         return Err(ValueRefused(tp.__name__, f'invalid {tp.__name__} text: {value!r}'))
     if tp is TaskRunRef:
         return _decode_task_run_ref(value)
@@ -819,9 +836,8 @@ def _decode_structured_type(
     if dataclasses.is_dataclass(tp):
         return _decode_dataclass(value, tp, error_map=error_map)
     if _is_pydantic_model_class(tp):
-        validate = getattr(tp, 'model_validate')
         try:
-            return Ok(validate(value))
+            return Ok(tp.model_validate(value))
         except ValueError as err:  # pydantic `ValidationError` is a `ValueError`: the model refuses the content
             return Err(ValueRefused(tp.__name__, f'{tp.__name__} validation failed: {err}'))
     raise HorsiesDefect('codec.decode', f'cannot decode into unsupported type {tp.__name__}: registration did not check it')
@@ -1222,8 +1238,8 @@ def extract_error_classes(error_type: object) -> dict[str, type]:
         if is_never_type(unwrapped) or unwrapped is object or unwrapped is Any or unwrapped is EncodedError:
             continue
         if isinstance(unwrapped, type):
-            code = getattr(unwrapped, ERROR_CODE_ATTR, None)
-            if isinstance(code, str):
+            code = error_code_of(unwrapped)
+            if code is not None:
                 out[code] = unwrapped
     return out
 
@@ -1235,8 +1251,8 @@ def extract_declared_error_payload(err_obj: object) -> Ok[tuple[str, str | None,
     decorated with `@horsies.error` is a `HorsiesDefect`: the types make it impossible.
     """
     cls = type(err_obj)
-    code = getattr(cls, ERROR_CODE_ATTR, None)
-    if not isinstance(code, str):
+    code = error_code_of(cls)
+    if code is None:
         raise HorsiesDefect('codec.error_payload', f'Err value of type {cls.__name__} is not decorated with @horsies.error')
     data_bytes = encode_value(err_obj)
     if isinstance(data_bytes, Err):
@@ -1521,9 +1537,6 @@ def _join_union(items: Sequence[object]) -> object:
 
 def extract_signal_reply_type(sig_cls: type[object]) -> object:
     """Extract `R` from `class MySignal(Signal[R])` (returns `Never` for `Signal` / `Signal[Never]`)."""
-    cached = getattr(sig_cls, SIGNAL_REPLY_TYPE_ATTR, _NOT_HANDLED)
-    if cached is not _NOT_HANDLED:
-        return cached
     from horsies._definitions import Signal
 
     for base in getattr(sig_cls, '__orig_bases__', ()):
@@ -1538,12 +1551,12 @@ class ValueCodecBridgeAdapter:
     """Adapts a v9 `ValueCodec` object to `bridge/src/value_codec.rs` (`dict` context protocol)."""
 
     __slots__ = ('_codec',)
-    _codec: object
+    _codec: ValueCodec
 
-    def __init__(self, codec: object) -> None:
+    def __init__(self, codec: ValueCodec) -> None:
         self._codec = codec
 
-    def _build_context(self, raw_ctx: dict[str, object]) -> object:
+    def _build_context(self, raw_ctx: dict[str, object]) -> CodecContext:
         from horsies._app import CodecContext, CodecHeldCallRoot, CodecRole, CodecScheduleRoot
 
         role = CodecRole(str(raw_ctx['role']))
@@ -1573,10 +1586,8 @@ class ValueCodecBridgeAdapter:
 
     def encode(self, data: bytes, raw_ctx: dict[str, object]) -> bytes:
         ctx = self._build_context(raw_ctx)
-        encode_fn = cast('typing.Callable[[bytes, object], bytes]', getattr(self._codec, 'encode'))
-        return encode_fn(data, ctx)
+        return self._codec.encode(data, ctx)
 
     def decode(self, data: bytes, raw_ctx: dict[str, object]) -> bytes | None:
         ctx = self._build_context(raw_ctx)
-        decode_fn = cast('typing.Callable[[bytes, object], bytes | None]', getattr(self._codec, 'decode'))
-        return decode_fn(data, ctx)
+        return self._codec.decode(data, ctx)

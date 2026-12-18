@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, assert_never, cast
 
 import horsies._core as _core
+from horsies._class_markers import signal_name_of
 from horsies._catalog import wire_context as wc
 from horsies._catalog.defaults import CLUSTER_STORED_VALUE_LIMIT_BYTES
 from horsies._outcomes import (
@@ -104,7 +105,6 @@ from horsies.core.codec_failures import DecodeFailure
 from horsies.core.text_refusal import key_refusal, text_refusal
 from horsies.core.outcome_map import value_unreadable
 from horsies.core.codec import (
-    SIGNAL_NAME_ATTR,
     cancelled_ordeadline_passed_end,
     decode_bytes,
     decode_error_outcome,
@@ -672,7 +672,7 @@ def encode_wait_first_member(member: WaitMember[Any]) -> wc.CtxWaitFirstReqMembe
     if isinstance(member, SignalArrival):
         if member._is_end_request:
             return wc.CtxWaitFirstReqMembersItemSignal(arrival=wc.CtxWaitFirstReqMembersItemSignalArrivalEndRequest())
-        sig_name = getattr(member._signal_cls, SIGNAL_NAME_ATTR, '')
+        sig_name = _required_signal_name(member._signal_cls)
         mk: wc.CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKey = (
             wc.CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKeyNoKey()
             if member._match_key is None
@@ -684,6 +684,17 @@ def encode_wait_first_member(member: WaitMember[Any]) -> wc.CtxWaitFirstReqMembe
     if isinstance(member, _ChangeMember):
         return wc.CtxWaitFirstReqMembersItemChange(member=_encode_change_member_first(member))
     raise HorsiesDefect('ctx.wait_first', f'unsupported wait member {type(member).__name__}')
+
+
+def _required_signal_name(signal_cls: type | None) -> str:
+    """The declared name of a signal class. A class without one never reaches a durable call: the send path refuses it
+    with `SIGNAL_NOT_DECLARED`, and an arrival that is no end request carries a class. A missing name here is a defect."""
+    if signal_cls is None:
+        raise HorsiesDefect('ctx', 'a signal arrival that is no end request carries no signal class')
+    name = signal_name_of(signal_cls)
+    if name is None:
+        raise HorsiesDefect('ctx', f'signal class {signal_cls.__name__} is not decorated with @horsies.signal')
+    return name
 
 
 def _change_token_number(token: ChangeToken) -> int:
@@ -859,7 +870,7 @@ def _encode_change_member_all(cm: Any) -> wc.CtxWaitAllReqMembersItemChangeMembe
 def encode_wait_all_early(arr: SignalArrival[Any]) -> wc.CtxWaitAllReqEarlyItem:
     if arr._is_end_request:
         return wc.CtxWaitAllReqEarlyItemEndRequest()
-    sig_name = getattr(arr._signal_cls, SIGNAL_NAME_ATTR, '')
+    sig_name = _required_signal_name(arr._signal_cls)
     mk: wc.CtxWaitAllReqEarlyItemDeclaredMatchKey = (
         wc.CtxWaitAllReqEarlyItemDeclaredMatchKeyNoKey()
         if arr._match_key is None
@@ -1284,7 +1295,7 @@ class DurableContextEngine:
         raw_payload = _encoded_or_invalid(payload, CallName.SIGNAL, 'payload', InvalidCallCode.PAYLOAD_REFUSED)
         if isinstance(raw_payload, InvalidCall):
             return raw_payload
-        sig_name = getattr(type(payload), SIGNAL_NAME_ATTR, '')
+        sig_name = _required_signal_name(type(payload))
         mk: wc.CtxSignalReqMatchKey = (
             wc.CtxSignalReqMatchKeyNoKey() if match_key is None else wc.CtxSignalReqMatchKeyKey(key=match_key)
         )
@@ -1357,7 +1368,7 @@ class DurableContextEngine:
         raw_payload = _encoded_or_invalid(payload, CallName.SIGNAL_OR_START, 'payload', InvalidCallCode.PAYLOAD_REFUSED)
         if isinstance(raw_payload, InvalidCall):
             return raw_payload
-        sig_name = getattr(type(payload), SIGNAL_NAME_ATTR, '')
+        sig_name = _required_signal_name(type(payload))
         keep: wc.CtxSignalOrStartReqStartOnceKeep = (
             wc.CtxSignalOrStartReqStartOnceKeepForever()
             if key._keep is None

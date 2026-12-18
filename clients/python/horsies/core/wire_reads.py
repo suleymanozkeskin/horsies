@@ -286,11 +286,13 @@ def _origin_from_wf_state(run: Any) -> Origin:
 
 
 def _decode_idempotency_key(raw: object, call: CallName) -> str | ValueErased | None:
-    if raw is None:
-        return None
-    if hasattr(raw, 'text'):
-        return str(getattr(raw, 'text'))
-    return ValueErased(subject=ReasonSubject(call=call, target=None), detail='value erased by codec')
+    match raw:
+        case None:
+            return None
+        case object(text=str() as text):
+            return text
+        case _:
+            return ValueErased(subject=ReasonSubject(call=call, target=None), detail='value erased by codec')
 
 
 def _quarantine_of(raw: Any, run: uuid.UUID) -> Quarantine:

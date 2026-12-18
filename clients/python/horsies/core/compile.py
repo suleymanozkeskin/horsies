@@ -11,6 +11,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Final, cast
 
 import horsies._core as _core
+from horsies._class_markers import error_code_of, signal_buffer_limit_of, signal_name_of
 from horsies._outcome_support import (
     BodyEndClean,
     FailedOutcomeReturned,
@@ -28,9 +29,6 @@ from horsies.core.client_checks import HOST_FINDING_CODES, HostSubject, run_clie
 from horsies.core.client_checks.durable_scan import UNREADABLE_BODY, UNRESOLVED_CHILD, UNRESOLVED_STEP
 from horsies.core.codec_failures import DecodeFailure
 from horsies.core.codec import (
-    ERROR_CODE_ATTR,
-    SIGNAL_BUFFER_LIMIT_ATTR,
-    SIGNAL_NAME_ATTR,
     ValueCodecBridgeAdapter,
     decode_bytes,
     encode_value,
@@ -115,8 +113,8 @@ def _retry_code_strings(retry: Retry) -> list[str]:
         if isinstance(item, BuiltInCode):
             out.append(item.value)
         else:
-            code = getattr(item, ERROR_CODE_ATTR, None)
-            if isinstance(code, str):
+            code = error_code_of(item)
+            if code is not None:
                 out.append(code)
             else:
                 out.append(item.__name__)
@@ -131,8 +129,8 @@ def _retry_check_entries(retry: Retry | None) -> list[dict[str, str]] | None:
         if isinstance(item, BuiltInCode):
             entries.append({'kind': 'BUILT_IN', 'code': item.value})
         else:
-            code = getattr(item, ERROR_CODE_ATTR, None)
-            entries.append({'kind': 'DECLARED', 'code': code if isinstance(code, str) else item.__name__})
+            code = error_code_of(item)
+            entries.append({'kind': 'DECLARED', 'code': code if code is not None else item.__name__})
     return entries
 
 
@@ -315,10 +313,12 @@ def compile_app_definitions(
         sig_entries: list[dict[str, object]] = []
         sig_names: list[str] = []
         for s in wf_impl._signals:
-            s_name = getattr(s, SIGNAL_NAME_ATTR, s.__name__)
-            s_limit = getattr(s, SIGNAL_BUFFER_LIMIT_ATTR, 1)
-            sig_entries.append({'name': str(s_name), 'buffer_limit': int(s_limit)})
-            sig_names.append(str(s_name))
+            declared_name = signal_name_of(s)
+            declared_limit = signal_buffer_limit_of(s)
+            s_name = declared_name if declared_name is not None else s.__name__
+            s_limit = declared_limit if declared_limit is not None else 1
+            sig_entries.append({'name': s_name, 'buffer_limit': s_limit})
+            sig_names.append(s_name)
         if wf.name not in workflows_by_name:
             workflows_by_name[wf.name] = {
                 'name': wf.name,

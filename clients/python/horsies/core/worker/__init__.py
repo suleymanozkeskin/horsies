@@ -24,5 +24,6 @@ def load_app_object(locator: str) -> Any:
     mod = importlib.import_module(mod_name)
     obj: Any = mod
     for part in attr_path.split('.'):
+        # kein-slop: ignore[no-dynamic-getattr] -- the locator names the attribute path of the app object
         obj = getattr(obj, part)
     return obj
