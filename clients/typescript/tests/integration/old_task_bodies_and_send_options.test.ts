@@ -199,7 +199,7 @@ describe("the end of a task body", () => {
     });
   });
 
-  test.failing("an error that the task does not declare ends RETURN_TYPE_MISMATCH (the step of the test runtime fails with a core defect)", async () => {
+  test("an error that the task does not declare ends RETURN_TYPE_MISMATCH (the step of the test runtime fails with a core defect)", async () => {
     await withRuntime("oldbody6", async (runtime) => {
       assert.equal(reasonOf(await endOf(runtime, UndeclaredFailure, 1)).code, "RETURN_TYPE_MISMATCH");
     });

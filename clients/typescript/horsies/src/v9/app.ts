@@ -618,6 +618,10 @@ export function encodeTaskResultToNativeAnswer(
 
     const { errorCode, errorMessage, errorData } = declared;
 
+    if (!declaredErrors.some((definition) => definition.code === errorCode)) {
+      return returnTypeMismatchAnswer(`the task does not declare the error code ${errorCode}`);
+    }
+
     return {
       kind: "DECLARED_ERROR",
       errorCode,
