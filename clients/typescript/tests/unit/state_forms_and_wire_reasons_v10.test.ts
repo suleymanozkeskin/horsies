@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { RefusalRecord } from "../../horsies/src/_catalog/wire_common.ts";
-import { getAddon, unwrapSync } from "../../horsies/src/v9/bridge.ts";
 import { isWireReason, refusalFromRecord } from "../../horsies/src/v9/results.ts";
 import type { Quarantine } from "../../horsies/src/index.ts";
 import { taskRunStatus, workflowRunStatus } from "../../horsies/src/v9/wire_convert.ts";
@@ -31,8 +30,7 @@ describe("isWireReason", () => {
   });
 
   it("is false for a key conflict", () => {
-    const taskIdText = unwrapSync("formatTaskRunId", () => getAddon().formatTaskRunId(SAMPLE_UUID)).value!;
-    const wire = refusalFromRecord(record("KEY_CONFLICT", { existing: taskIdText }));
+    const wire = refusalFromRecord(record("KEY_CONFLICT", { existing: { kind: "task", id: SAMPLE_UUID } }));
 
     assert.equal(wire.kind, "KEY_CONFLICT");
     assert.equal(isWireReason(wire), false);

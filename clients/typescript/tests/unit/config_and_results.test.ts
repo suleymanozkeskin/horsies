@@ -378,7 +378,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
   it("decodes infrastructure refusal classes: TransientError, DeployError, InvalidCall", () => {
     const transient = refusalFromRecord(
       makeRecord("Transient", "DATABASE_UNREACHABLE", {}, {
-        target: { kind: "named", named: { kind: "TASK", name: "sample_task" } },
+        target: { kind: "named", named: { name_kind: "TASK", name: "sample_task" } },
       }),
     );
 
@@ -425,7 +425,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     const tsUs = 1_780_000_000_000_000;
 
     const keyConflict = refusalFromRecord(
-      makeRecord("Domain", "KEY_CONFLICT", { existing: taskIdText }),
+      makeRecord("Domain", "KEY_CONFLICT", { existing: { kind: "task", id: SAMPLE_UUID } }),
     );
 
     assert.equal(keyConflict.kind, "KEY_CONFLICT");
@@ -436,7 +436,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
 
     const otherDef = refusalFromRecord(
       makeRecord("Domain", "RUN_OF_ANOTHER_DEFINITION", {
-        found: { kind: "WORKFLOW", name: "other_wf" },
+        found: { name_kind: "WORKFLOW", name: "other_wf" },
       }),
     );
 
@@ -448,7 +448,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const stepOfWf = refusalFromRecord(
-      makeRecord("Domain", "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN", { workflow_run: wfIdText }),
+      makeRecord("Domain", "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN", { workflow_run: SAMPLE_UUID }),
     );
 
     assert.equal(stepOfWf.kind, "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN");
@@ -463,7 +463,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     assert.equal(graphEndReq.kind === "DEFECT" ? graphEndReq.wireCode : "", "GRAPH_RUN_REFUSES_END_REQUEST");
 
     const sigDedup = refusalFromRecord(
-      makeRecord("Domain", "SIGNAL_DEDUP_KEY_CONFLICT", { first_sent_at_us: tsUs }),
+      makeRecord("Domain", "SIGNAL_DEDUP_KEY_CONFLICT", { first_sent_at: tsUs }),
     );
 
     assert.equal(sigDedup.kind, "SIGNAL_DEDUP_KEY_CONFLICT");
@@ -484,7 +484,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const rerunChild = refusalFromRecord(
-      makeRecord("Domain", "RERUN_SOURCE_IS_CHILD", { root: wfIdText }),
+      makeRecord("Domain", "RERUN_SOURCE_IS_CHILD", { root: SAMPLE_UUID }),
     );
 
     assert.equal(rerunChild.kind, "RERUN_SOURCE_IS_CHILD");
@@ -494,7 +494,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const fireTaken = refusalFromRecord(
-      makeRecord("Domain", "FIRE_TIME_TAKEN_BY_ANOTHER_RUN", { run: taskIdText }),
+      makeRecord("Domain", "FIRE_TIME_TAKEN_BY_ANOTHER_RUN", { run: { kind: "task", id: SAMPLE_UUID } }),
     );
 
     assert.equal(fireTaken.kind, "FIRE_TIME_TAKEN_BY_ANOTHER_RUN");
@@ -524,9 +524,9 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const batchItemKeyConflict = refusalFromRecord(
-      makeRecord("Domain", "BATCH_ITEM_REFUSED", {
+      makeRecord("Domain", "BATCH_ITEM_KEY_CONFLICT", {
         item: 2,
-        cause: { class: "KeyConflict", existing: taskIdText },
+        existing: { kind: "task", id: SAMPLE_UUID },
       }),
     );
 
@@ -552,7 +552,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const alreadyEnded = refusalFromRecord(
-      makeRecord("Domain", "RUN_ALREADY_ENDED", { end: "COMPLETED", ended_at_us: tsUs }),
+      makeRecord("Domain", "RUN_ALREADY_ENDED", { end: "COMPLETED", ended_at: tsUs }),
     );
 
     assert.equal(alreadyEnded.kind, "RUN_ALREADY_ENDED");
@@ -564,7 +564,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const sigReplied = refusalFromRecord(
-      makeRecord("Domain", "SIGNAL_ALREADY_REPLIED", { replied_at_us: tsUs }),
+      makeRecord("Domain", "SIGNAL_ALREADY_REPLIED", { replied_at: tsUs }),
     );
 
     // v10: a second reply is a defect of the code, not a reason.
@@ -572,7 +572,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     assert.equal(sigReplied.kind === "DEFECT" ? sigReplied.wireCode : "", "SIGNAL_ALREADY_REPLIED");
 
     const qNotCurrent = refusalFromRecord(
-      makeRecord("Domain", "QUARANTINE_NOT_CURRENT", { current: qidText }),
+      makeRecord("Domain", "QUARANTINE_NOT_CURRENT", { current: { kind: "quarantine", quarantine_id: qidText } }),
     );
 
     assert.equal(qNotCurrent.kind, "QUARANTINE_NOT_CURRENT");
@@ -593,7 +593,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const workerDead = refusalFromRecord(
-      makeRecord("Domain", "WORKER_ALREADY_DECLARED_DEAD", { dead_at_us: tsUs }),
+      makeRecord("Domain", "WORKER_ALREADY_DECLARED_DEAD", { dead_at: tsUs }),
     );
 
     assert.equal(workerDead.kind, "WORKER_ALREADY_DECLARED_DEAD");
@@ -628,7 +628,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const cmdState = refusalFromRecord(
-      makeRecord("Domain", "COMMAND_NOT_ALLOWED_IN_STATE", { state: "PAUSED" }),
+      makeRecord("Domain", "COMMAND_NOT_ALLOWED_IN_STATE", { state: { run_kind: "workflow", state: "PAUSED" } }),
     );
 
     assert.equal(cmdState.kind, "COMMAND_NOT_ALLOWED_IN_STATE");
@@ -648,7 +648,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
       assert.equal(sigBufFull.bufferLimit, 16);
     }
 
-    const keyEnding = refusalFromRecord(makeRecord("Domain", "KEY_RUN_ENDING", { run: wfIdText }));
+    const keyEnding = refusalFromRecord(makeRecord("Domain", "KEY_RUN_ENDING", { run: SAMPLE_UUID }));
     assert.equal(keyEnding.kind, "KEY_RUN_ENDING");
 
     if (keyEnding.kind === "KEY_RUN_ENDING") {
@@ -657,8 +657,8 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
 
     const keyWindow = refusalFromRecord(
       makeRecord("Domain", "KEY_RUN_ENDED_INSIDE_WINDOW", {
-        ended_run: wfIdText,
-        window_ends_at_us: tsUs,
+        ended_run: SAMPLE_UUID,
+        window_ends_at: tsUs,
       }),
     );
 
@@ -671,7 +671,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const keyForever = refusalFromRecord(
-      makeRecord("Domain", "KEY_RUN_ENDED_KEY_KEPT_FOREVER", { ended_run: wfIdText }),
+      makeRecord("Domain", "KEY_RUN_ENDED_KEY_KEPT_FOREVER", { ended_run: SAMPLE_UUID }),
     );
 
     assert.equal(keyForever.kind, "KEY_RUN_ENDED_KEY_KEPT_FOREVER");
@@ -708,7 +708,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
 
     const outcomeUnknown = refusalFromRecord(
       makeRecord("Domain", "OUTCOME_UNKNOWN", {
-        lost_call: { text: "ou_test", new_runs: [taskIdText] },
+        lost_call: { text: "ou_test", new_runs: [{ kind: "task", id: SAMPLE_UUID }] },
       }),
     );
 
@@ -721,7 +721,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
 
     const outcomeUnknowable = refusalFromRecord(
       makeRecord("Domain", "OUTCOME_UNKNOWABLE", {
-        run_ids: { kind: "runs", runs: [taskIdText, wfIdText] },
+        run_ids: { kind: "runs", runs: [{ kind: "task", id: SAMPLE_UUID }, { kind: "workflow", id: SAMPLE_UUID }] },
       }),
     );
 
@@ -734,7 +734,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
 
     const callerTxFailed = refusalFromRecord(
       makeRecord("Domain", "CALLER_TRANSACTION_FAILED", {
-        cause: { code: "DATABASE_TRANSACTION_CONFLICT" },
+        cause: { class: "Transient", code: "DATABASE_TRANSACTION_CONFLICT" },
       }),
     );
 

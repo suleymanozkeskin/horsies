@@ -3,7 +3,10 @@
 // The rule refuses, in the files that the config names (the modules that decode answers of the core):
 // - `x ?? <literal>` and `x || <literal>`;
 // - `x === undefined ? <literal> : y`, `x == null ? <literal> : y`, `x !== undefined ? y : <literal>` (and the `!=` and
-//   `=== null` forms).
+//   `=== null` forms);
+// - `typeof x === "string" ? x : <literal>` (a `typeof` test of a value, with the `!==` form): a helper that reads a field
+//   and falls back to a literal when the type is not the expected one;
+// - `return new Date(<literals>)`: the epoch as the answer of a function.
 //
 // A literal is a text, a number, a bigint, a boolean, a template text without placeholders, an empty array, an empty
 // object, a negative number, and `new Date(<literals>)`. The values `null` and `undefined` are no literal: a rule about
@@ -68,10 +71,35 @@ function isMissingValue(node: TSESTree.Node): boolean {
   return (node.type === AST_NODE_TYPES.Identifier && node.name === "undefined") || (node.type === AST_NODE_TYPES.Literal && node.value === null);
 }
 
+/** True when one side of `test` is `typeof <expression>`. Pure. */
+function isTypeofTest(test: TSESTree.BinaryExpression): boolean {
+  return [test.left, test.right].some((side) => side.type === AST_NODE_TYPES.UnaryExpression && side.operator === "typeof");
+}
+
+/** What `typeof x === "T"` asks: `present` for a type name, `missing` for `"undefined"`; the `!==` forms invert. Pure. */
+function askedByTypeof(test: TSESTree.BinaryExpression): "missing" | "present" | "other" {
+  const named = [test.left, test.right].find((side) => side.type === AST_NODE_TYPES.Literal && typeof side.value === "string");
+  const equal = test.operator === "===" || test.operator === "==";
+  const unequal = test.operator === "!==" || test.operator === "!=";
+
+  if (named === undefined || !(equal || unequal)) {
+    return "other";
+  }
+
+  const isUndefinedName = named.type === AST_NODE_TYPES.Literal && named.value === "undefined";
+  const namesPresence = equal !== isUndefinedName;
+
+  return namesPresence ? "present" : "missing";
+}
+
 /** What a conditional test asks: whether a value is missing (`missing`), is there (`present`), or something else. Pure. */
 function askedPresence(test: TSESTree.Expression): "missing" | "present" | "other" {
   if (test.type !== AST_NODE_TYPES.BinaryExpression) {
     return "other";
+  }
+
+  if (isTypeofTest(test)) {
+    return askedByTypeof(test);
   }
 
   const comparesMissing = isMissingValue(test.right) || isMissingValue(test.left);
@@ -168,6 +196,11 @@ export const noMadeUpFact: TSESLint.RuleModule<MadeUpFactMessage, [MadeUpFactOpt
     return {
       LogicalExpression(node: TSESTree.LogicalExpression): void {
         if ((node.operator === "??" || node.operator === "||") && isLiteralFact(node.right)) {
+          reportUnlessAllowed(node);
+        }
+      },
+      NewExpression(node: TSESTree.NewExpression): void {
+        if (node.parent.type === AST_NODE_TYPES.ReturnStatement && isLiteralFact(node)) {
           reportUnlessAllowed(node);
         }
       },

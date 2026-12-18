@@ -138,7 +138,7 @@ describe("reasons of the wire", () => {
   });
 
   it("a key conflict decodes to the wire fact with the run that holds the key", () => {
-    const fact = refusalFromRecord(record({ code: "KEY_CONFLICT", payload: { existing: "tr_x" } }));
+    const fact = refusalFromRecord(record({ code: "KEY_CONFLICT", payload: { existing: { kind: "task", id: "00000000-0000-4000-8000-000000000001" } } }));
 
     assert.equal(fact.kind, "KEY_CONFLICT");
     assert.equal("run" in fact, true);
@@ -159,7 +159,7 @@ describe("reasons of the wire", () => {
 
   it("a key conflict of a batch item is its own reason", () => {
     const reason = refusalFromRecord(
-      record({ code: "BATCH_ITEM_REFUSED", payload: { item: 2, cause: { class: "KeyConflict", existing: "tr_y" } } }),
+      record({ code: "BATCH_ITEM_KEY_CONFLICT", payload: { item: 2, existing: { kind: "task", id: "00000000-0000-4000-8000-000000000002" } } }),
     );
 
     assert.equal(reason.kind, "BATCH_ITEM_KEY_CONFLICT");
@@ -181,7 +181,7 @@ describe("reasons of the wire", () => {
 
   it("an ended-run answer with the end facts gives them", () => {
     const reason = refusalFromRecord(
-      record({ code: "RUN_ALREADY_ENDED", payload: { end: "CANCELLED", ended_at_us: 1_700_000_000_000_000 } }),
+      record({ code: "RUN_ALREADY_ENDED", payload: { end: "CANCELLED", ended_at: 1_700_000_000_000_000 } }),
     );
 
     assert.equal(reason.kind, "RUN_ALREADY_ENDED");

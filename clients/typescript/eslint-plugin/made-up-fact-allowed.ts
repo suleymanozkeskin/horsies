@@ -32,9 +32,6 @@ const ARRAY_INDEX =
 const NO_ERRORS =
   "A definition that declares no errors has no `errors` list. The empty list is its true value, not a fact that the core did not give.";
 
-const LEGACY_DECODER =
-  "OPEN: a decoder that reads several key spellings of a dictionary of the core and ends with a literal. Each key and each type is a fact of the core; the decoder needs a rewrite on the generated wire decoders, which a missing fact turns into a defect.";
-
 /** The allowed sites of each module, by the path under `horsies/src/`. */
 export const MADE_UP_FACT_ALLOWED: Readonly<Record<string, readonly AllowedMadeUpFact[]>> = {
   "v9/attempt.ts": [
@@ -85,37 +82,13 @@ export const MADE_UP_FACT_ALLOWED: Readonly<Record<string, readonly AllowedMadeU
     { text: "detail ?? \"invalid text form\"", reason: DETAIL_TEXT },
   ],
   "v9/results.ts": [
-    { text: "field ?? \"\"", reason: DETAIL_TEXT },
-    { text: "optStrField(p, \"inner_code\") ?? optStrField(p, \"innerCode\") ?? \"INPUT_REFUSED\"", reason: OPEN_OTHER },
-    { text: "optStrField(p, \"inner_field\") ?? optStrField(p, \"innerField\") ?? \"\"", reason: DETAIL_TEXT },
+    { text: "field ?? \"\"", reason: "OPEN: `makeInvalidCall` without a field gives the empty text. The spec `InvalidCall.field` names the argument and has no form for a refusal that names none." },
     { text: "options.runs ?? []", reason: API_DEFAULT },
-    { text: "record.field ?? \"\"", reason: DETAIL_TEXT },
   ],
   "v9/subsurfaces.ts": [
     { text: "internal?._workflows ?? []", reason: OPEN_OTHER },
     { text: "options?.reasons !== undefined ? [...options.reasons] : []", reason: API_DEFAULT },
     { text: "ret._days ?? 1", reason: OPEN_OTHER },
   ],
-  "v9/wire_convert.ts": [
-    { text: "(/* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ raw as Record<string, unknown>)[\"tag\"] ?? \"\"", reason: LEGACY_DECODER },
-    { text: "limit._keyFn !== undefined ? String(limit._keyFn(input)) : \"\"", reason: LEGACY_DECODER },
-    { text: "obj[\"fireTime\"] ?? obj[\"fireTimeUs\"] ?? 0", reason: LEGACY_DECODER },
-    { text: "obj[\"schedule\"] ?? obj[\"scheduleName\"] ?? \"\"", reason: LEGACY_DECODER },
-    { text: "obj[\"sourceRunId\"] ?? obj[\"sourceTaskRunId\"] ?? obj[\"sourceWorkflowRunId\"] ?? obj[\"source\"] ?? \"\"", reason: LEGACY_DECODER },
-    { text: "obj[\"tag\"] ?? obj[\"kind\"] ?? \"SENT_BY_CALLER\"", reason: LEGACY_DECODER },
-    { text: "obj[\"taskRunId\"] ?? obj[\"runId\"] ?? \"\"", reason: LEGACY_DECODER },
-    { text: "obj[\"workflowRunId\"] ?? obj[\"parentWorkflowRunId\"] ?? obj[\"runId\"] ?? \"\"", reason: LEGACY_DECODER },
-    { text: "obj[\"workflowRunId\"] ?? obj[\"runId\"] ?? obj[\"run\"] ?? \"\"", reason: LEGACY_DECODER },
-    { text: "once._window !== undefined ? durationToMicros(once._window, \"key.window\") : 0", reason: LEGACY_DECODER },
-    { text: "raw[\"cause\"] ?? \"CANCELLED_BY_OPERATOR\"", reason: LEGACY_DECODER },
-    { text: "raw[\"cause\"] ?? \"DEADLINE_PASSED_BEFORE_ATTEMPT\"", reason: LEGACY_DECODER },
-    { text: "raw[\"errorCode\"] ?? raw[\"code\"] ?? \"UNHANDLED_EXCEPTION\"", reason: LEGACY_DECODER },
-    { text: "raw[\"errorMessage\"] ?? raw[\"message\"] ?? \"\"", reason: LEGACY_DECODER },
-    { text: "raw[\"tag\"] ?? raw[\"kind\"] ?? raw[\"end\"] ?? \"\"", reason: LEGACY_DECODER },
-    { text: "ret._days ?? 1", reason: LEGACY_DECODER },
-    { text: "runObj[\"id\"] ?? \"\"", reason: LEGACY_DECODER },
-    { text: "runObj[\"kind\"] ?? \"workflow\"", reason: LEGACY_DECODER },
-    { text: "srcObj[\"id\"] ?? \"\"", reason: LEGACY_DECODER },
-    { text: "srcObj[\"kind\"] ?? \"task\"", reason: LEGACY_DECODER },
-  ],
+  "v9/wire_convert.ts": [],
 };

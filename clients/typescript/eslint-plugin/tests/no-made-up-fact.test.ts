@@ -29,6 +29,8 @@ const allowedReason = "A documented default of an option of the API: a call that
 
 ruleTester.run("no-made-up-fact", noMadeUpFact, {
   valid: [
+    { name: "a typeof test that picks between two values", code: `declare const v: unknown;\ndeclare const other: string;\nexport const a = typeof v === "string" ? v : other;` },
+    { name: "a function that returns a date that is there", code: `declare const ms: number;\nexport function when(): Date {\n  return new Date(ms);\n}` },
     { name: "a value that is there, read without a default", code: `${header}export const a = raw.name;` },
     { name: "a fallback that is another value", code: `${header}declare const other: string;\nexport const a = raw.name ?? other;` },
     { name: "a fallback to null", code: `${header}export const a = raw.name ?? null;` },
@@ -49,6 +51,10 @@ ruleTester.run("no-made-up-fact", noMadeUpFact, {
     },
   ],
   invalid: [
+    { name: "a typeof test with an empty text", code: `declare const v: unknown;\nexport const a = typeof v === "string" ? v : "";`, errors: [{ messageId: "madeUpFact" }] },
+    { name: "a typeof test of the other form with zero", code: `declare const v: unknown;\nexport const a = typeof v !== "number" ? 0 : v;`, errors: [{ messageId: "madeUpFact" }] },
+    { name: "a typeof undefined test with a text", code: `declare const v: string | undefined;\nexport const a = typeof v === "undefined" ? "none" : v;`, errors: [{ messageId: "madeUpFact" }] },
+    { name: "a function that returns the epoch", code: `export function when(): Date {\n  return new Date(0);\n}`, errors: [{ messageId: "madeUpFact" }] },
     { name: "?? an empty text", code: `${header}export const a = raw.name ?? "";`, errors: [{ messageId: "madeUpFact" }] },
     { name: "?? a text", code: `${header}export const a = raw.name ?? "UNKNOWN";`, errors: [{ messageId: "madeUpFact" }] },
     { name: "?? zero", code: `${header}export const a = raw.count ?? 0;`, errors: [{ messageId: "madeUpFact" }] },
