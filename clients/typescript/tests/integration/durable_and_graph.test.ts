@@ -786,6 +786,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         const recordedValueSteps = openRefSteps.items.filter((step) => step.kind === "RECORDED_VALUE");
         assert.ok(recordedValueSteps.length >= 1, `the refusal is a recorded value step: ${JSON.stringify(openRefSteps.items)}`);
         assert.ok(openRefSteps.items.some((step) => step.kind === "WAIT_FOR_ALL"), "the wait is a step");
+
         // A recorded value step holds the refusal count; the client reads the value of a step as the output of the
         // definition that the call names, so the steps with no value are read one by one here.
         for (const step of openRefSteps.items.filter((item) => item.kind !== "RECORDED_VALUE")) {
