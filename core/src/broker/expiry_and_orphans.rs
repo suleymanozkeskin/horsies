@@ -1021,6 +1021,47 @@ mod tests {
         assert_eq!(ended_ids().await, sorted(&by_deadline));
     }
 
+    /// A pass that ends its batch leaves what expires after it to the next
+    /// pass: a task that arrived and expired after the first pass is ended by
+    /// the second, with the one that the first left.
+    #[tokio::test]
+    async fn a_pass_at_its_batch_leaves_the_tasks_that_expire_after_it_to_the_next_pass() {
+        let fx = TaskSendFixture::new().await;
+        let mut sent = Vec::new();
+        for tag in ["a", "b", "c"] {
+            sent.push(send_expiring(&fx, tag, 10).await);
+        }
+        fx.advance_clock(Duration::from_secs(120)).await;
+        let first = run_deadline_pass(
+            &fx.core,
+            StatementLog::Off,
+            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.total_expired(), 2);
+
+        sent.push(send_expiring(&fx, "d", 10).await);
+        fx.advance_clock(Duration::from_secs(120)).await;
+        let second = run_deadline_pass(
+            &fx.core,
+            StatementLog::Off,
+            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.total_expired(), 2);
+
+        let mut ended: Vec<Uuid> =
+            sql::query_scalar("SELECT task_run_id FROM horsies.horsies_task_run_ends")
+                .fetch_all(&fx.pool)
+                .await
+                .unwrap();
+        ended.sort();
+        sent.sort();
+        assert_eq!(ended, sent);
+    }
+
     async fn claim_one_each(fx: &TaskSendFixture, count: usize) {
         use crate::broker::claims::{
             claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
