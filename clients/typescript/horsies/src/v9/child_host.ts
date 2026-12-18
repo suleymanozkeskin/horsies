@@ -1,6 +1,7 @@
 // Worker child-process entry point: detects child mode from argv and serves
 // task/workflow/notice host callbacks with a 100 ms event-loop heartbeat.
 
+import { childFlagIndex } from "./child_flag.ts";
 import { createHostCallbacks } from "./app.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type { NativeNoticeAnswer, NativeNoticeInvocation } from "./bridge.ts";
@@ -42,7 +43,10 @@ export function checkChildMode(argv?: readonly string[]): {
   readonly error?: string;
 } {
   const args = argv !== undefined ? [...argv] : [...process.argv];
-  const raw = unwrapSync("childMode", () => getAddon().childMode(args));
+  const flagIndex = childFlagIndex(args);
+  // The core reads the flag as the first argument after the program name; the entry point and module come before it.
+  const coreArgs = flagIndex === undefined ? args : [args[0] ?? "horsies", ...args.slice(flagIndex)];
+  const raw = unwrapSync("childMode", () => getAddon().childMode(coreArgs));
 
   const mode: "WORKER" | "CHILD" | "BAD_ARGUMENTS" =
     raw.mode === "CHILD"

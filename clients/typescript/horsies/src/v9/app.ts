@@ -1,6 +1,7 @@
 // Horsies application runtime: static `check`, native host callbacks,
 // `createHorsiesApp`, and `Horsies.create`.
 
+import { childLaunchArguments } from "./child_flag.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import {
   decodeCallAnswerAnswer,
@@ -1991,7 +1992,7 @@ export function serializeAppConfigForBridge(
       launch: {
         command: {
           program: process.execPath,
-          args: process.argv.slice(1),
+          args: childLaunchArguments(process.argv),
         },
         preload: null,
         log_level: "INFO",

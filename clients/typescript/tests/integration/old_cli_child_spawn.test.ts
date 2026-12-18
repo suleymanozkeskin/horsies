@@ -52,7 +52,7 @@ function stopAll(modulePath: string): void {
 }
 
 describe("the worker command starts its children", () => {
-  test.failing("a worker with one shared async process has at most 3 processes, not one for each restart of a child", async () => {
+  test("a worker with one shared async process has at most 3 processes, not one for each restart of a child", async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-children-"));
     const modulePath = path.join(directory, "worker_module.ts");
 
