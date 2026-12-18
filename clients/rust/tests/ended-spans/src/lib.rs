@@ -1,18 +1,30 @@
-//! The app of the ended-span test: one isolated task that outlives its timeout, and the worker that serves it with an
-//! OTLP trace endpoint.
+//! The app of the attempt-span tests: tasks in each execution mode that complete, fail or outlive their deadline, a
+//! graph of three nodes across the modes, and a durable function that runs that graph as a child; and the worker that
+//! serves them with an OTLP trace endpoint.
 
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Config, Database, Definitions, Execution, IsolatedProcesses, NoError,
-    Task, TaskSpec, Telemetry, Worker,
+    AllOf, Attempt, AttemptStop, Config, Database, Definitions, DurableFunction, DurableFunctionSpec, Execution, Graph,
+    GraphBuilder, GraphEnd, GraphSpec, HorsiesError, IsolatedProcesses, NoError, RunStop, SharedAsyncProcesses,
+    SharedProcessSpec, Task, TaskSpec, Telemetry, Worker, WorkflowContext, WorkflowPolicy,
 };
+use serde::{Deserialize, Serialize};
 
-/// The timeout of [`HoldUntilTimeout`]: the worker kills its child at this time.
+pub mod otlp;
+
+/// The timeout of the tasks that outlive it: the worker kills the child of an isolated one at this time, and a shared
+/// child ends the attempt of a shared one at this time.
 pub const TASK_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// How long the body waits: far past [`TASK_TIMEOUT`].
+/// How long a body that outlives its timeout waits: far past [`TASK_TIMEOUT`].
 const BODY_WAIT: Duration = Duration::from_secs(60);
+
+/// The timeout of the tasks that complete or fail.
+const COMPLETE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The deadline of the workflow runs.
+const RUN_DEADLINE: Duration = Duration::from_secs(300);
 
 pub struct HoldUntilTimeout;
 
@@ -32,13 +44,159 @@ impl Task for HoldUntilTimeout {
     }
 }
 
-pub fn definitions() -> Definitions {
-    Definitions::new().task::<HoldUntilTimeout>()
+/// An isolated task that completes.
+pub struct IsolatedValue;
+
+impl Task for IsolatedValue {
+    const NAME: &'static str = "span_isolated_value";
+    type Input = u32;
+    type Output = u32;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, COMPLETE_TIMEOUT)
+    }
+
+    async fn run(_attempt: Attempt, input: u32) -> Result<u32, AttemptStop<NoError>> {
+        Ok(input)
+    }
 }
 
-/// The config of the worker: one isolated child, spans exported to `otlp_trace_endpoint`.
+/// A shared task that completes.
+pub struct SharedValue;
+
+impl Task for SharedValue {
+    const NAME: &'static str = "span_shared_value";
+    type Input = u32;
+    type Output = u32;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, COMPLETE_TIMEOUT)
+    }
+
+    async fn run(_attempt: Attempt, input: u32) -> Result<u32, AttemptStop<NoError>> {
+        Ok(input)
+    }
+}
+
+/// The declared failure of [`IsolatedRejects`].
+#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+pub enum SpanError {
+    #[horsies(code = "SPAN_REJECTED")]
+    Rejected { why: String },
+}
+
+/// An isolated task that fails with a declared error.
+pub struct IsolatedRejects;
+
+impl Task for IsolatedRejects {
+    const NAME: &'static str = "span_isolated_rejects";
+    type Input = u32;
+    type Output = u32;
+    type Error = SpanError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, COMPLETE_TIMEOUT)
+    }
+
+    async fn run(_attempt: Attempt, _input: u32) -> Result<u32, AttemptStop<SpanError>> {
+        Err(AttemptStop::Failed(SpanError::Rejected { why: "declined".to_owned() }))
+    }
+}
+
+/// A shared task that outlives its timeout: its child ends the attempt at the deadline.
+pub struct SharedHolds;
+
+impl Task for SharedHolds {
+    const NAME: &'static str = "span_shared_holds";
+    type Input = u32;
+    type Output = u32;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, TASK_TIMEOUT).cancel_grace(Duration::from_secs(1))
+    }
+
+    async fn run(_attempt: Attempt, input: u32) -> Result<u32, AttemptStop<NoError>> {
+        tokio::time::sleep(BODY_WAIT).await;
+        Ok(input)
+    }
+}
+
+/// The names of the tasks of the nodes of [`SpanChain`], in the order of its nodes.
+pub const CHAIN_NODE_TASKS: [&str; 3] = [SharedValue::NAME, IsolatedValue::NAME, SharedValue::NAME];
+
+/// A graph of three nodes across the modes: a shared task, an isolated task, a shared task.
+pub struct SpanChain;
+
+#[horsies::workflow]
+impl Graph for SpanChain {
+    const NAME: &'static str = "span_chain";
+    const VERSION: u16 = 1;
+    type Input = u32;
+    type Output = u32;
+
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(Execution::Shared, RUN_DEADLINE, 1).check_input(1)
+    }
+
+    fn build(g: &mut GraphBuilder, input: u32) -> GraphEnd<u32> {
+        let first = g.task("first", SharedValue::call(input));
+        let second = g.task_after("second", IsolatedValue::call(input), AllOf::new().completed(&first));
+        let third = g.task_after("third", SharedValue::call(input), AllOf::new().completed(&second));
+        g.end(&third, AllOf::new().completed(&third))
+    }
+}
+
+/// A durable function that runs [`SpanChain`] as a child and returns its output.
+pub struct GraphUnderDurable;
+
+#[horsies::workflow]
+impl DurableFunction for GraphUnderDurable {
+    const NAME: &'static str = "span_graph_under_durable";
+    const VERSION: u16 = 1;
+    type Input = u32;
+    type Output = u32;
+    type Error = NoError;
+
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, RUN_DEADLINE)
+    }
+
+    async fn run(ctx: WorkflowContext, input: u32) -> Result<u32, RunStop<NoError>> {
+        match ctx.run_child(SpanChain::call(input)).await {
+            Ok(value) => Ok(value),
+            // The test compares the output with its input, so a child that did not complete fails it.
+            Err(_refused) => Ok(u32::MAX),
+        }
+    }
+}
+
+pub fn definitions() -> Definitions {
+    Definitions::new()
+        .task::<HoldUntilTimeout>()
+        .task::<IsolatedValue>()
+        .task::<SharedValue>()
+        .task::<IsolatedRejects>()
+        .task::<SharedHolds>()
+        .graph::<SpanChain>()
+        .durable_function::<GraphUnderDurable>()
+}
+
+/// The config of the worker: one isolated child and one shared child, spans exported to `otlp_trace_endpoint`.
 pub fn worker_config(database_url: &str, otlp_trace_endpoint: &str) -> Config {
+    let shared = SharedAsyncProcesses::new(SharedProcessSpec {
+        count: 1,
+        seats_per_process: 4,
+        max_drain_time: Duration::from_secs(5),
+    });
     Config::new(Database::new(database_url))
-        .worker(Worker::new("ended-spans").isolated(IsolatedProcesses::new(1)))
+        .worker(
+            Worker::new("ended-spans")
+                .isolated(IsolatedProcesses::new(1))
+                .shared_async(shared)
+                .workflows(WorkflowPolicy::new(3)),
+        )
         .telemetry(Telemetry::new().otlp_trace_endpoint(otlp_trace_endpoint))
 }

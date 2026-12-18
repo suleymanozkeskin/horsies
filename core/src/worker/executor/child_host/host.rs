@@ -56,7 +56,15 @@ use crate::worker_manifest::WorkerEndedSpans;
 const INIT_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
 /// Runtime threads of an isolated or a shared thread child: the start and
 /// marker writes and one async body at a time.
+///
+/// At least two: the end of an isolated attempt waits (bounded) for the export
+/// of its span on one thread while the batch task of the exporter runs on
+/// another. One thread would make that wait always run to its bound.
 const SMALL_RUNTIME_THREADS: usize = 2;
+const _: () = assert!(
+    SMALL_RUNTIME_THREADS >= 2,
+    "the isolated flush of a span needs a second runtime thread"
+);
 const RUNTIME_THREAD_NAME: &str = "horsies-child-runtime";
 /// The most threads of the blocking pool of a child runtime (tokio's
 /// default).

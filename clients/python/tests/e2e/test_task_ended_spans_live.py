@@ -8,6 +8,7 @@ import http.server
 import pathlib
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -148,6 +149,19 @@ async def _spans_named(collector: Collector, task_name: str, *, wait_s: float = 
     raise AssertionError(f'no span for {task_name}: {len(collector.bodies)} POST bodies, spans={collector.spans()}')
 
 
+async def _spans_of_each(collector: Collector, task_names: tuple[str, ...], *, wait_s: float = 20.0) -> dict[str, list[SpanFacts]]:
+    """The spans of each task name, once every name has one and a late second span for the same attempt had time to come."""
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        seen = {span.attributes.get('horsies.task.name') for span in collector.spans()}
+        if all(name in seen for name in task_names):
+            await asyncio.sleep(3.0)
+            break
+        await asyncio.sleep(0.2)
+    spans = collector.spans()
+    return {name: [s for s in spans if s.attributes.get('horsies.task.name') == name] for name in task_names}
+
+
 def _tracer() -> trace.Tracer:
     provider = TracerProvider()
     return provider.get_tracer('horsies-test')
@@ -227,3 +241,182 @@ async def test_a_shared_task_that_its_child_ended_at_its_deadline_has_one_span_w
     assert len(spans) == 1, spans
     assert spans[0].attributes['error.type'] == 'TASK_TIMEOUT'
     assert spans[0].attributes['horsies.execution'] in {'SHARED_ASYNC', 'shared_async'}
+    assert spans[0].attributes['horsies.attempt.end'] == 'timed_out'
+    assert spans[0].status_code == 2  # STATUS_CODE_ERROR
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('task', 'task_name', 'execution'),
+    [
+        pytest.param(apps.report_pid, 'lv_pid', 'ISOLATED', id='isolated'),
+        pytest.param(apps.async_value, 'lv_async_value', 'SHARED_ASYNC', id='shared_async'),
+        pytest.param(apps.thread_value, 'lv_thread_value', 'SHARED_THREAD', id='shared_thread'),
+    ],
+)
+async def test_a_task_that_its_child_completed_has_one_span_in_the_trace_of_its_send(
+    db_url: str, task: Any, task_name: str, execution: str
+) -> None:
+    server, collector = _start_collector()
+    try:
+        endpoint = f'http://127.0.0.1:{server.server_address[1]}/v1/traces'
+        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}):
+            async with _producer(apps.LIVE_DEFS, db_url) as app:
+                await _wait_for_live_worker(app)
+                with _tracer().start_as_current_span('test-send') as sending:
+                    run = await _sent(app, task, 7)
+                    sent_context = sending.get_span_context()
+                out = await _end(app, run)
+                spans = await _spans_named(collector, task_name)
+    finally:
+        server.shutdown()
+    assert isinstance(out, horsies.Completed), out
+    assert len(spans) == 1, spans
+    span = spans[0]
+    assert span.trace_id == f'{sent_context.trace_id:032x}'
+    assert span.parent_span_id == f'{sent_context.span_id:016x}'
+    assert span.attributes['horsies.attempt'] == 1
+    assert span.attributes['horsies.execution'] == execution
+    assert span.attributes['horsies.attempt.end'] == 'returned'
+    assert 'error.type' not in span.attributes
+    assert 'horsies.workflow.id' not in span.attributes
+    assert span.status_code == 0  # STATUS_CODE_UNSET
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('task', 'task_name', 'argument', 'error_type'),
+    [
+        pytest.param(apps.declared_failure, 'lv_declared_failure', 'no good', 'LV_DECLARED_FAILURE', id='declared_error_isolated'),
+        pytest.param(apps.raises_unhandled, 'lv_raises_unhandled', 3, 'UNHANDLED_EXCEPTION', id='raised_shared_async'),
+    ],
+)
+async def test_a_task_that_its_child_failed_has_one_span_with_its_error_code(
+    db_url: str, task: Any, task_name: str, argument: object, error_type: str
+) -> None:
+    server, collector = _start_collector()
+    try:
+        endpoint = f'http://127.0.0.1:{server.server_address[1]}/v1/traces'
+        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}):
+            async with _producer(apps.LIVE_DEFS, db_url) as app:
+                await _wait_for_live_worker(app)
+                with _tracer().start_as_current_span('test-send') as sending:
+                    run = await _sent(app, task, argument)
+                    sent_trace = f'{sending.get_span_context().trace_id:032x}'
+                out = await _end(app, run)
+                spans = await _spans_named(collector, task_name)
+    finally:
+        server.shutdown()
+    assert isinstance(out, horsies.NotCompleted), out
+    assert len(spans) == 1, spans
+    span = spans[0]
+    assert span.trace_id == sent_trace
+    assert span.attributes['horsies.attempt.end'] == 'failed'
+    assert span.attributes['error.type'] == error_type
+    assert span.status_code == 2  # STATUS_CODE_ERROR
+
+
+_CHAIN_NODES = ('lv_def_step', 'lv_async_step', 'lv_def_last_step')
+
+
+def _assert_chain_spans_name_their_nodes(
+    spans: dict[str, list[SpanFacts]], *, workflow_id: str, root_id: str
+) -> None:
+    """One span per node, in the three modes; each names the workflow run, its own node and the root run."""
+    node_indexes: list[int] = []
+    for name, found in spans.items():
+        assert len(found) == 1, (name, found)
+        attributes = found[0].attributes
+        assert attributes['horsies.workflow.id'] == workflow_id, (name, attributes)
+        assert attributes['horsies.workflow.root_id'] == root_id, (name, attributes)
+        assert attributes['horsies.attempt.end'] == 'returned', (name, attributes)
+        node_index = attributes['horsies.workflow.node_index']
+        assert isinstance(node_index, int), (name, attributes)
+        node_indexes.append(node_index)
+    first, second, third = (node_indexes[position] for position in range(3))
+    assert first < second < third, node_indexes
+    assert [spans[name][0].attributes['horsies.execution'] for name in _CHAIN_NODES] == [
+        'SHARED_THREAD',
+        'ISOLATED',
+        'SHARED_THREAD',
+    ]
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_each_node_of_a_graph_that_its_children_completed_has_a_span_that_names_its_node_and_root_run(
+    db_url: str,
+) -> None:
+    server, collector = _start_collector()
+    try:
+        endpoint = f'http://127.0.0.1:{server.server_address[1]}/v1/traces'
+        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}):
+            async with _producer(apps.LIVE_DEFS, db_url) as app:
+                await _wait_for_live_worker(app)
+                with _tracer().start_as_current_span('test-start') as starting:
+                    started = await _start_ready(app, apps.chain_graph, 1)
+                    assert isinstance(started, horsies.Started), started
+                    start_trace = f'{starting.get_span_context().trace_id:032x}'
+                out = await _end(app, started.run)
+                spans = await _spans_of_each(collector, _CHAIN_NODES)
+    finally:
+        server.shutdown()
+    assert isinstance(out, horsies.Completed), out
+    run_id = started.run.id.to_text().removeprefix('wf_')
+    _assert_chain_spans_name_their_nodes(spans, workflow_id=run_id, root_id=run_id)
+    for name, found in spans.items():
+        assert found[0].trace_id == start_trace, name
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_each_node_of_a_graph_that_a_durable_body_ran_as_a_child_names_the_graph_run_and_the_root_run(
+    db_url: str,
+) -> None:
+    server, collector = _start_collector()
+    try:
+        endpoint = f'http://127.0.0.1:{server.server_address[1]}/v1/traces'
+        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}):
+            async with _producer(apps.LIVE_DEFS, db_url) as app:
+                await _wait_for_live_worker(app)
+                started = await _start_ready(app, apps.graph_under_durable, 1)
+                assert isinstance(started, horsies.Started), started
+                out = await _end(app, started.run)
+                spans = await _spans_of_each(collector, _CHAIN_NODES)
+    finally:
+        server.shutdown()
+    assert isinstance(out, horsies.Completed), out
+    root_id = started.run.id.to_text().removeprefix('wf_')
+    workflow_ids = {found[0].attributes['horsies.workflow.id'] for found in spans.values()}
+    assert len(workflow_ids) == 1, workflow_ids
+    (graph_id,) = workflow_ids
+    assert graph_id != root_id  # the graph is a child run: its nodes name it, and the durable run as the root
+    _assert_chain_spans_name_their_nodes(spans, workflow_id=str(graph_id), root_id=root_id)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_send_and_a_start_made_by_a_durable_body_continue_the_trace_of_the_body(db_url: str) -> None:
+    server, collector = _start_collector()
+    body_trace_id = f'{uuid.uuid4().int:032x}'
+    try:
+        endpoint = f'http://127.0.0.1:{server.server_address[1]}/v1/traces'
+        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}):
+            async with _producer(apps.LIVE_DEFS, db_url) as app:
+                await _wait_for_live_worker(app)
+                started = await _start_ready(app, apps.trace_parent, apps.Traced(trace_id=body_trace_id, value=5))
+                assert isinstance(started, horsies.Started), started
+                out = await _end(app, started.run)
+                spans = await _spans_of_each(collector, ('lv_async_value', 'lv_thread_value'))
+    finally:
+        server.shutdown()
+    assert isinstance(out, horsies.Completed), out
+    sent_spans = spans['lv_async_value']
+    assert len(sent_spans) == 1, sent_spans
+    assert sent_spans[0].trace_id == body_trace_id
+    assert sent_spans[0].parent_span_id == f'{apps.BODY_SPAN_ID:016x}'
+    started_spans = spans['lv_thread_value']
+    assert len(started_spans) == 1, started_spans
+    assert started_spans[0].trace_id == body_trace_id

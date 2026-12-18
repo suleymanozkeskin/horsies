@@ -787,6 +787,7 @@ version = "0.9.0"
 dependencies = [
  "horsies",
  "horsies-program-test-support",
+ "serde",
  "tokio",
 ]
 

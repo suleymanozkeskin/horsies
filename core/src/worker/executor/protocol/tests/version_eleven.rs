@@ -171,6 +171,7 @@ fn v10_init_is_protocol_mismatch_and_invalid_origin_or_generation_is_rejected() 
         "tree_root": "00000000-0000-0000-0000-000000007007",
         "operation_chain_root": "00000000-0000-0000-0000-000000007007",
         "origin": 1,
+        "workflow": {"kind": "not_in_workflow"},
         "lineage": {"rerun_epoch": null, "origin": {"kind": "sent_by_caller"}, "root_origin": {"kind": "sent_by_caller"}},
         "work": {"kind": "run"},
         "trace": {"kind": "no_carrier"},
