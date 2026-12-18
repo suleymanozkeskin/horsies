@@ -1,0 +1,250 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Scenario LIM-02 (limits): WAIT limits in arrival order, deadlines while waiting, a live bound change, a reuse delay,
+per-key limits and a quarantined holder."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any, Final
+
+import pytest
+
+import horsies
+from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.conftest import Scenario
+from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
+from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_fresh_app_reads, describe_run, live_worker_id, wait_for_end
+from tests.e2e.scenarios.programs.common import Mode
+from tests.e2e.scenarios.programs.dock import (
+    COOL_NAME,
+    COOL_REUSE_DELAY,
+    DOCK_NAME,
+    DOCK_RAISED_MAX_OPEN,
+    DOOR_NAME,
+    CoolIn,
+    DoorIn,
+    DoorOut,
+    ParentIn,
+    SessionIn,
+    SessionOut,
+    UnloadIn,
+    dock_gate,
+    door_gate,
+    program,
+)
+
+MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC)]
+START_BY: Final = timedelta(seconds=1)
+"""The start-by time of the unload and the deadline of the session that wait for a place."""
+
+
+async def holders(app: horsies.AsyncHorsies, name: str, role: horsies.LimitPlace, key: Any = None) -> list[Any]:
+    found = await app.limits.list_runs(name, role=role, key=key, page_size=inv.PAGE_SIZE)
+    assert isinstance(found, horsies.Found), found
+    return [item.run for item in found.value.items]
+
+
+async def wait_places(
+    app: horsies.AsyncHorsies, name: str, *, holding: list[Any], waiting: list[Any], key: Any = None, what: str
+) -> None:
+    """Wait until the holders and the waiting runs of a limit are exactly the given runs, in the given order."""
+
+    holding_ids = [getattr(run, 'id', run) for run in holding]
+    waiting_ids = [getattr(run, 'id', run) for run in waiting]
+
+    async def read() -> bool | None:
+        held = await holders(app, name, horsies.LimitPlace.HOLDS_PLACE, key)
+        waits = await holders(app, name, horsies.LimitPlace.WAITS_FOR_PLACE, key)
+        return True if sorted(map(str, held)) == sorted(map(str, holding_ids)) and waits == waiting_ids else None
+
+    await wait_until(read, bound=STEP_BOUND, what=what)
+
+
+async def wait_starts(url: str, body: str, count: int, what: str) -> None:
+    async def read() -> bool | None:
+        return True if len(ledger.body_starts(url, body)) >= count else None
+
+    await wait_until(read, bound=STEP_BOUND, what=what)
+
+
+def deadline_code(outcome: object) -> str:
+    """The code of a deadline end, whichever reason class carries it (see the bug of GRF-02)."""
+    assert isinstance(outcome, horsies.NotCompleted), outcome
+    return str(outcome.reason.code.value)
+
+
+async def place_of(app: horsies.AsyncHorsies, run: Any) -> horsies.LimitPlace:
+    state = await app.state(run)
+    assert isinstance(state, horsies.Found), state
+    return state.value.limit_place
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODE_PARAMS)
+async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds_delays_keys_and_quarantine(
+    scenario: Scenario, mode: Mode
+) -> None:
+    prog = program(mode)
+    worker = scenario.workers.start(f'tests.e2e.scenarios.programs.dock:app_{mode.value}', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+
+        # limit_where wait|caller_send: five unloads, a limit of two: the first two hold, the other three wait in order.
+        unloads: list[Any] = []
+        for number in range(1, 6):
+            sent = await when_range_open(lambda number=number: app.send(prog.unload, UnloadIn(ref=f'u{number}')))
+            assert isinstance(sent, horsies.Sent), sent
+            unloads.append(sent.run)
+        await wait_places(
+            app, DOCK_NAME, holding=unloads[:2], waiting=unloads[2:], what='two holders and three waiting unloads'
+        )
+        await wait_starts(scenario.url, 'unload', 2, 'two unload bodies at the gate')
+        assert {s.key for s in ledger.body_starts(scenario.url, 'unload')} == {'u1', 'u2'}
+        assert await place_of(app, unloads[0]) is horsies.LimitPlace.HOLDS_PLACE
+        assert await place_of(app, unloads[2]) is horsies.LimitPlace.WAITS_FOR_PLACE
+
+        # limit_where set_max_open|caller_send: a live bound of three lets the next waiting unload begin at once.
+        raised = await app.limits.set_max_open(DOCK_NAME, max_open=DOCK_RAISED_MAX_OPEN, reason='scenario')
+        assert raised == horsies.MaxOpenChanged(max_open=DOCK_RAISED_MAX_OPEN, holders_above=0), raised
+        await wait_places(
+            app, DOCK_NAME, holding=unloads[:3], waiting=unloads[3:], what='three holders after the bound change'
+        )
+        await wait_starts(scenario.url, 'unload', 3, 'the third unload at the gate')
+        assert {s.key for s in ledger.body_starts(scenario.url, 'unload')} == {'u1', 'u2', 'u3'}
+        state = await app.limits.state(DOCK_NAME)
+        assert isinstance(state, horsies.Found) and state.value.max_open == DOCK_RAISED_MAX_OPEN, state
+
+        # limit_where deadline_waiting|caller_send and |caller_start: a run whose deadline passes while it waits.
+        late_unload = await app.send(prog.unload, UnloadIn(ref='late'), deadline=horsies.Deadline.first_attempt(START_BY))
+        assert isinstance(late_unload, horsies.Sent), late_unload
+        late_session = await app.start(prog.dock_session, SessionIn(ref='late', raises=False), deadline=START_BY)
+        assert isinstance(late_session, horsies.Started), late_session
+        late_unload_end = await app.wait(late_unload.run, max_wait=STEP_BOUND)
+        assert deadline_code(late_unload_end) == 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', late_unload_end
+        late_session_end = await wait_for_end(app, late_session.run, bound=STEP_BOUND)
+        assert deadline_code(late_session_end) == 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', late_session_end
+        assert await place_of(app, late_unload.run) is horsies.LimitPlace.PLACE_RELEASED
+
+        # limit_where wait|child_start and wait|graph_child_node: a durable and a graph start a dock_session each.
+        parent = await app.start(prog.dock_parent, ParentIn(ref='pd'))
+        assert isinstance(parent, horsies.Started), parent
+
+        async def parent_child_waits() -> bool | None:
+            return True if len(await holders(app, DOCK_NAME, horsies.LimitPlace.WAITS_FOR_PLACE)) == 3 else None
+
+        await wait_until(parent_child_waits, bound=STEP_BOUND, what="the durable parent's child waiting for a place")
+        graph = await app.start(prog.dock_graph, ParentIn(ref='pg'))
+        assert isinstance(graph, horsies.Started), graph
+
+        async def graph_child_waits() -> bool | None:
+            return True if len(await holders(app, DOCK_NAME, horsies.LimitPlace.WAITS_FOR_PLACE)) == 4 else None
+
+        await wait_until(graph_child_waits, bound=STEP_BOUND, what="the graph's child node waiting for a place")
+        waiting = await holders(app, DOCK_NAME, horsies.LimitPlace.WAITS_FOR_PLACE)
+        assert waiting[:2] == [run.id for run in unloads[3:]], 'the waiting unloads are first, in arrival order'
+
+        # The gates open one at a time: each place that frees goes to the next waiting run in arrival order.
+        # u1 frees: u4 begins; u2 frees: u5 begins; u3 frees: the durable parent's child session begins and ends, which
+        # frees its place for the graph's child session.
+        async def began(body: str, key: str) -> bool | None:
+            return True if any(s.key == key for s in ledger.body_starts(scenario.url, body)) else None
+
+        ledger.open_gate(scenario.url, dock_gate('u1'))
+        await wait_until(lambda: began('unload', 'u4'), bound=STEP_BOUND, what='u4 begins when u1 ends')
+        assert not await began('unload', 'u5') and not await began('session', 'pd')
+        ledger.open_gate(scenario.url, dock_gate('u2'))
+        await wait_until(lambda: began('unload', 'u5'), bound=STEP_BOUND, what='u5 begins when u2 ends')
+        assert not await began('session', 'pd') and not await began('session', 'pg')
+        ledger.open_gate(scenario.url, dock_gate('u3'))
+        await wait_until(lambda: began('session', 'pd'), bound=STEP_BOUND, what='the parent child session begins when u3 ends')
+        await wait_until(lambda: began('session', 'pg'), bound=STEP_BOUND, what='the graph child session begins after it')
+        ledger.open_gate(scenario.url, dock_gate('u4'))
+        ledger.open_gate(scenario.url, dock_gate('u5'))
+        parent_end = await wait_for_end(app, parent.run, bound=STEP_BOUND)
+        graph_end = await wait_for_end(app, graph.run, bound=STEP_BOUND)
+        assert parent_end == horsies.Completed(SessionOut(ref='pd')), f'{parent_end}: {await describe_run(app, parent.run)}'
+        assert graph_end == horsies.Completed(SessionOut(ref='pg')), f'{graph_end}: {await describe_run(app, graph.run)}'
+        for run in unloads:
+            assert isinstance(await app.wait(run, max_wait=STEP_BOUND), horsies.Completed)
+        session_starts = ledger.start_times(scenario.url, 'session')
+        assert session_starts['pd'][0] < session_starts['pg'][0], session_starts
+        assert await holders(app, DOCK_NAME, horsies.LimitPlace.HOLDS_PLACE) == []
+
+        # limit_where per_key|caller_start: door A twice and door B: B and the first A run, the second A waits.
+        doors: dict[str, Any] = {}
+        for door, number in (('A', 1), ('A', 2), ('B', 1)):
+            started = await app.start(prog.door_session, DoorIn(door=door, number=number))
+            assert isinstance(started, horsies.Started), started
+            doors[f'{door}:{number}'] = started.run
+        await wait_places(
+            app, DOOR_NAME, holding=[doors['A:1']], waiting=[doors['A:2']], key='A', what='door A: one holder, one waiting'
+        )
+        await wait_places(app, DOOR_NAME, holding=[doors['B:1']], waiting=[], key='B', what='door B holds its own place')
+        await wait_starts(scenario.url, 'door', 2, 'the first run of each door at its gate')
+        assert {s.key for s in ledger.body_starts(scenario.url, 'door')} == {'A:1', 'B:1'}
+        ledger.open_gate(scenario.url, door_gate('A', 1))
+        await wait_starts(scenario.url, 'door', 3, 'the second run of door A begins after the first ended')
+        ledger.open_gate(scenario.url, door_gate('A', 2))
+        ledger.open_gate(scenario.url, door_gate('B', 1))
+        for label, run in doors.items():
+            door, number = label.split(':')
+            assert await wait_for_end(app, run, bound=STEP_BOUND) == horsies.Completed(DoorOut(door=door, number=int(number)))
+
+        # limit_where held_by_quarantined|caller_start: a session that raises is quarantined and keeps its place.
+        bad = await app.start(prog.dock_session, SessionIn(ref='bad', raises=True))
+        assert isinstance(bad, horsies.Started), bad
+
+        async def bad_quarantined() -> bool | None:
+            read = await app.state(bad.run)
+            assert isinstance(read, horsies.Found), read
+            return True if isinstance(read.value.state, horsies.WorkflowRunQuarantined) else None
+
+        await wait_until(bad_quarantined, bound=STEP_BOUND, what='the raising session quarantined')
+        assert await holders(app, DOCK_NAME, horsies.LimitPlace.HOLDS_PLACE) == [bad.run.id]
+        cancelled = await app.cancel(bad.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
+        assert isinstance(cancelled, horsies.Applied), cancelled
+        bad_end = await wait_for_end(app, bad.run, bound=STEP_BOUND)
+        assert isinstance(bad_end, horsies.NotCompleted) and isinstance(bad_end.reason, horsies.Cancelled), bad_end
+        assert await holders(app, DOCK_NAME, horsies.LimitPlace.HOLDS_PLACE) == []
+        assert await place_of(app, bad.run) is horsies.LimitPlace.PLACE_RELEASED
+
+        # limit_where reuse_delay|caller_send: the second cool_down begins no earlier than the reuse delay after the
+        # first run took its place (a place is taken until max(end, taken + place_reuse_delay)).
+        first_cool = await app.send(prog.cool_down, CoolIn(ref='c1'))
+        second_cool = await app.send(prog.cool_down, CoolIn(ref='c2'))
+        assert isinstance(first_cool, horsies.Sent) and isinstance(second_cool, horsies.Sent), (first_cool, second_cool)
+        assert await app.wait(first_cool.run, max_wait=STEP_BOUND) == horsies.Completed(prog_cooled('c1'))
+        assert await app.wait(second_cool.run, max_wait=STEP_BOUND) == horsies.Completed(prog_cooled('c2'))
+        first_state = await app.state(first_cool.run)
+        assert isinstance(first_state, horsies.Found), first_state
+        cool_starts = ledger.start_times(scenario.url, 'cool')
+        gap = cool_starts['c2'][0] - first_state.value.sent_at
+        assert gap >= COOL_REUSE_DELAY, f'the second cool_down began {gap} after the first run took its place'
+        assert await holders(app, COOL_NAME, horsies.LimitPlace.HOLDS_PLACE) == []
+
+        # outcome_everywhere and lineage.
+        await inv.check_workflow_end(app, parent.run, horsies.RunEndKind.COMPLETED, parent_end)
+        await inv.check_workflow_end(app, graph.run, horsies.RunEndKind.COMPLETED, graph_end)
+        await check_fresh_app_reads(prog.definitions, scenario.url, [(parent.run, parent_end), (graph.run, graph_end)])
+
+        # effects_once and bodies_bounded: every begun run ran once; the late runs never began.
+        inv.check_effects_once(
+            scenario.url,
+            {
+                'unload': {f'u{n}' for n in range(1, 6)}, 'session': {'pd', 'pg'},
+                'door': {'A:1', 'A:2', 'B:1'}, 'cool': {'c1', 'c2'},
+            },
+        )
+        starts: dict[tuple[str, str], int] = {('unload', f'u{n}'): 1 for n in range(1, 6)}
+        starts.update({('session', 'pd'): 1, ('session', 'pg'): 1, ('cool', 'c1'): 1, ('cool', 'c2'): 1})
+        starts.update({('door', key): 1 for key in ('A:1', 'A:2', 'B:1')})
+        inv.check_body_starts(scenario.url, starts)
+        await inv.check_no_stuck_run(app)
+
+
+def prog_cooled(ref: str) -> Any:
+    from tests.e2e.scenarios.programs.dock import Cooled
+
+    return Cooled(ref=ref)

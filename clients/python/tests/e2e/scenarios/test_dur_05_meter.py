@@ -1,0 +1,181 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Scenario DUR-05 (durable): a meter rolls into new segments and moves to version 2, with a worker killed before the
+roll; a run that ignores the segment size quarantines."""
+
+from __future__ import annotations
+
+from typing import Any, Final
+
+import pytest
+
+import horsies
+from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.conftest import Scenario
+from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
+from tests.e2e.scenarios.helpers_a import (
+    RECOVERY_BOUND,
+    STEP_BOUND,
+    check_fresh_app_reads,
+    describe_run,
+    live_worker_id,
+    wait_for_end,
+)
+from tests.e2e.scenarios.helpers_g import pids_of
+from tests.e2e.scenarios.programs.common import Mode
+from tests.e2e.scenarios.programs.meter import (
+    GREEDY_SEGMENT_STEPS,
+    ROLL_GATE,
+    TOTAL_USAGES,
+    GreedyIn,
+    DEFAULT_SEGMENT_STEPS,
+    PROBE_SLEEP,
+    ProbeIn,
+    ProbeOut,
+    MeterIn,
+    MeterOut,
+    Usage,
+    program,
+)
+
+MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in (Mode.SHARED_ASYNC, Mode.SHARED_THREAD)]
+
+CUSTOMER: Final = 'c1'
+# The specification of DUR-05: usage n bills 10 * n cents; version 1 has 12 steps per segment and a usage takes 2 of
+# them (the record of the steps left, the wait and the bill), so with the roll below 5 steps left, version 1 bills 3
+# usages (12 - 3 * 3 = 3 < 5; after 2 usages 6 are left).
+CENTS_OF_USAGE: Final = {n: 10 * n for n in range(1, TOTAL_USAGES + 1)}
+EXPECTED_TOTAL_CENTS: Final = sum(CENTS_OF_USAGE.values())
+USAGES_IN_FIRST_SEGMENT: Final = 3
+REPEATED_KEYS: Final = (2, 9)
+"""Usages that the caller sends a second time with the same dedup key."""
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODE_PARAMS)
+async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_kill_and_a_greedy_run_quarantines(
+    scenario: Scenario, mode: Mode
+) -> None:
+    prog = program(mode)
+    locator = f'tests.e2e.scenarios.programs.meter:app_{mode.value}'
+    first = scenario.workers.start(locator, name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        killed_worker = await live_worker_id(app, first.pid)
+        started = await when_range_open(lambda: app.start(prog.meter_v1, MeterIn(customer=CUSTOMER, billed=0, cents=0)))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+
+        # The usages come with dedup keys; the repeats of two keys are reported DUPLICATE and never consumed.
+        deliveries: list[horsies.SignalDelivery] = []
+        for number, cents in CENTS_OF_USAGE.items():
+            sent = await app.signal(run, Usage(usage_id=f'u{number}', cents=cents), dedup_key=f'u{number}')
+            assert isinstance(sent, horsies.Signaled), sent
+            deliveries.append(sent.sent.delivery)
+            assert sent.sent.delivery in (horsies.SignalDelivery.DELIVERED, horsies.SignalDelivery.BUFFERED), sent
+        for number in REPEATED_KEYS:
+            again = await app.signal(
+                run, Usage(usage_id=f'u{number}', cents=CENTS_OF_USAGE[number]), dedup_key=f'u{number}'
+            )
+            assert isinstance(again, horsies.Signaled), again
+            assert again.sent.delivery is horsies.SignalDelivery.DUPLICATE, again
+
+        # Version 1 bills its usages, then stands in the inline step before the roll: kill the worker there.
+        async def checkpoint_stands() -> bool | None:
+            return True if ledger.body_starts(scenario.url, 'checkpoint') else None
+
+        try:
+            await wait_until(checkpoint_stands, bound=STEP_BOUND, what='the checkpoint standing at its gate')
+        except AssertionError as failure:
+            raise AssertionError(
+                f'{failure}: {await describe_run(app, run)}; bills {[e.key for e in ledger.effects(scenario.url)]}'
+            ) from failure
+        first_try = ledger.body_starts(scenario.url, 'checkpoint')
+        assert len(first_try) == 1 and first_try[0].pid in pids_of(first), first_try
+        billed_before_roll = {e.key for e in ledger.effects(scenario.url) if e.effect == 'bill'}
+        assert billed_before_roll == {f'u{n}' for n in range(1, USAGES_IN_FIRST_SEGMENT + 1)}, billed_before_roll
+        first.kill_tree()
+        second = scenario.workers.start(locator, name='w2')
+        await live_worker_id(app, second.pid)
+        ledger.open_gate(scenario.url, ROLL_GATE)
+
+        end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
+        assert end == horsies.Completed(MeterOut(customer=CUSTOMER, usages=TOTAL_USAGES, cents=EXPECTED_TOTAL_CENTS)), (
+            f'{end}: {await describe_run(app, run)}'
+        )
+
+        # outcome_everywhere; the run keeps its id and reads version 2.
+        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end)])
+        state = await app.state(run)
+        assert isinstance(state, horsies.Found) and state.value.workflow_version == 2, state
+        assert state.value.workflow_name == prog.meter_v2.name
+
+        # history_matches_effects: one roll; no quarantine; the wake-ups that the kill ended name the killed worker.
+        events = await inv.history(app, run)
+        wake_ups = inv.events_of(events, horsies.WakeUpEndedEvent)
+        rolls = [w for w in wake_ups if w.ended_how is horsies.WakeUpEndCode.NEW_SEGMENT]
+        assert len(rolls) == 1, [w.ended_how for w in wake_ups]
+        causes = await inv.state_causes(app, run)
+        assert not any('QUARANTINE' in cause.value for cause in causes), causes
+        await inv.check_lost_wake_ups(app, run, killed_worker)
+
+        # effects_once, bodies_bounded: each usage billed once; the checkpoint started twice (one try lost).
+        inv.check_effects_once(scenario.url, {'bill': {f'u{n}' for n in CENTS_OF_USAGE}})
+        expected_starts: dict[tuple[str, str], int] = {('bill', f'u{n}'): 1 for n in CENTS_OF_USAGE}
+        expected_starts[('checkpoint', CUSTOMER)] = 2
+        inv.check_body_starts(scenario.url, expected_starts)
+        # The steps of two segments never share an operation key (step numbers restart in each segment).
+        keys = [e.operation_key for e in ledger.effects(scenario.url) if e.effect == 'bill']
+        assert len(set(keys)) == TOTAL_USAGES, keys
+
+        # signals_once: the 20 accepted usages, in order, each consumed once; the repeats are not accepted.
+        await inv.check_signals_once(app, run, deliveries)
+        await inv.check_origin(app, run, horsies.SentByCaller())
+
+        # The greedy run ignores its segment size: it is quarantined SEGMENT_FULL after its fifth step, then cancelled.
+        greedy = await when_range_open(lambda: app.start(prog.greedy, GreedyIn(name='greedy')))
+        assert isinstance(greedy, horsies.Started), greedy
+
+        async def quarantined() -> Any | None:
+            read = await app.state(greedy.run)
+            assert isinstance(read, horsies.Found), read
+            status = read.value.state
+            return status if isinstance(status, horsies.WorkflowRunQuarantined) else None
+
+        status = await wait_until(quarantined, bound=STEP_BOUND, what='the greedy run quarantined')
+        assert status.quarantine.reason is horsies.QuarantineReason.SEGMENT_FULL, status
+        recorded = [s for s in await inv.steps(app, greedy.run) if s.kind is horsies.StepKind.RECORDED_VALUE]
+        assert len(recorded) == GREEDY_SEGMENT_STEPS, recorded
+        cancelled = await app.cancel(greedy.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
+        assert isinstance(cancelled, horsies.Applied), cancelled
+        gone = await wait_for_end(app, greedy.run, bound=STEP_BOUND)
+        assert isinstance(gone, horsies.NotCompleted) and isinstance(gone.reason, horsies.Cancelled), gone
+        await inv.check_workflow_end(app, greedy.run, horsies.RunEndKind.CANCELLED, gone)
+        await inv.check_no_stuck_run(app)
+
+
+BUG_STEPS_LEFT: Final = (
+    'BUG: ctx.segment_steps_left() counts the steps recorded by now, not the steps before the replay position '
+    '(core/src/workflow_engine/durable/replay.rs ReplayCursor::segment_steps_used: highest recorded step). A body '
+    'that branches on it reads a smaller number in every later wake-up and the run is quarantined JOURNAL_MISMATCH.'
+)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODE_PARAMS)
+@pytest.mark.xfail(strict=True, reason=BUG_STEPS_LEFT)
+async def test_dur_05_repro_segment_steps_left_gives_the_same_number_on_every_replay(
+    scenario: Scenario, mode: Mode
+) -> None:
+    prog = program(mode)
+    worker = scenario.workers.start(f'tests.e2e.scenarios.programs.meter:app_{mode.value}', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        started = await when_range_open(lambda: app.start(prog.steps_left_probe, ProbeIn(name='probe')))
+        assert isinstance(started, horsies.Started), started
+        end = await wait_for_end(app, started.run, bound=STEP_BOUND + PROBE_SLEEP)
+        assert end == horsies.Completed(ProbeOut(left_at_start=DEFAULT_SEGMENT_STEPS)), (
+            f'{end}: {await describe_run(app, started.run)}'
+        )
