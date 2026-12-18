@@ -47,6 +47,13 @@ from tests.e2e.caller_tx_apps import (
 _PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 _ANSWER_WAIT = timedelta(seconds=30)
 _RUN_WAIT = timedelta(seconds=20)
+_CLAIM_POLL = timedelta(seconds=5)
+"""The claim poll of a worker (`CLAIM_POLL_INTERVAL` of the core): its claim turns drain every owed notice at least
+this often."""
+_NOTICE_APPLY_BOUND = _CLAIM_POLL / 2
+"""A held call that the relay notice of its commit wakes is applied well before the claim poll: half of it."""
+_APPLY_POLL_PAUSE = timedelta(milliseconds=20)
+"""The answer poll of the apply-time test: short against its bound."""
 
 
 @dataclass(frozen=True)
@@ -626,6 +633,49 @@ async def test_signal_or_start_in_a_caller_transaction(live_env: LiveEnv, form: 
         assert started.run.id == first.run.id
         await _completed(app, started.run, f'note-{label}')
         assert len(_markers(live_env, label)) == 1
+
+
+async def _applied_after(app: horsies.AsyncHorsies, call: horsies.DeferredCall, committed_at: float) -> tuple[Any, float]:
+    """The answer of a held call once applied, and the seconds from `committed_at` to the read that saw it."""
+    answer = await app.call_answer(call)  # type: ignore[arg-type]
+    while isinstance(answer, _PENDING):
+        waited = time.monotonic() - committed_at
+        assert waited < _ANSWER_WAIT.total_seconds(), f'still {answer!r} {waited:.1f} s after the commit'
+        await asyncio.sleep(_APPLY_POLL_PAUSE.total_seconds())
+        answer = await app.call_answer(call)  # type: ignore[arg-type]
+    return answer, time.monotonic() - committed_at
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_held_signal_or_start_is_applied_at_the_relay_notice_that_its_commit_sends(live_env: LiveEnv) -> None:
+    """Round after round, the commit of a caller's transaction sends the relay notice of its held `signal_or_start`, the
+    worker applies the call at that notice (well before the claim poll and the recovery turn), the durable function
+    starts with the signal and completes with its note, and the worker process stays up."""
+    async with _app_of(live_env) as app:
+        for round_number in range(3):
+            label = f'sos-notice-{round_number}'
+            data = _effect(live_env, label)
+            note = GoSignal(note=f'note-{label}')
+            held = await _in_psycopg_transaction(
+                app,
+                live_env,
+                HORSIES_FORM,
+                True,
+                lambda tx, data=data, note=note, label=label: tx.signal_or_start(
+                    tx_wait, data, note, key=_key(label), match_key=label
+                ),
+            )
+            committed_at = time.monotonic()
+            assert isinstance(held, horsies.SignalOrStartHeld), held
+            started, applied_after = await _applied_after(app, held.call, committed_at)
+            assert isinstance(started, horsies.StartedWithSignal), started
+            assert applied_after < _NOTICE_APPLY_BOUND.total_seconds(), (
+                f'round {round_number}: applied {applied_after:.2f} s after the commit; the relay notice of the commit '
+                f'applies it within {_NOTICE_APPLY_BOUND} (claim poll {_CLAIM_POLL}, recovery turn 30 s); '
+                f'{_database_state(live_env)}'
+            )
+            await _completed(app, started.run, f'note-{label}')
 
 
 @pytest.mark.e2e

@@ -43,6 +43,15 @@ const POLL_PAUSE_MS = 200;
 const WORKER_LIVE_WAIT_MS = 30_000;
 const WORKER_STOP_WAIT_MS = 20_000;
 
+/** The claim poll of a worker (`CLAIM_POLL_INTERVAL` of the core): its claim turns drain every owed notice at least this often. */
+const CLAIM_POLL_MS = 5_000;
+
+/** A held call that the relay notice of its commit wakes is applied well before the claim poll: half of it. */
+const NOTICE_APPLY_BOUND_MS = CLAIM_POLL_MS / 2;
+
+/** The answer poll of the apply-time test: short against its bound. */
+const APPLY_POLL_PAUSE_MS = 20;
+
 const WORKER_SCRIPT = path.resolve(import.meta.dirname, "caller_tx_worker.ts");
 
 interface LiveEnv {
@@ -913,6 +922,55 @@ describe("caller transactions on a live worker", () => {
       }
     });
   }
+
+  test("a held signalOrStart is applied at the relay notice that its commit sends, round after round", async () => {
+    const app = newApp(liveEnv());
+
+    try {
+      for (const round of [0, 1, 2]) {
+        const label = `sos-notice-${String(round)}`;
+        const note = `note-${label}`;
+
+        const held = asOutcome(
+          await inTransaction(app, "horsies", true, (tx) =>
+            tx.signalOrStart(TX_WAIT, effect(label), GO, { note }, { key: onceOf(label), matchKey: label }),
+          ),
+        );
+
+        const committedAt = Date.now();
+
+        assert.equal(held.kind, "SIGNAL_OR_START_HELD");
+
+        let answer = asOutcome(await app.callAnswer(held["call"]));
+
+        while (isPending(answer)) {
+          assert.ok(
+            Date.now() - committedAt < ANSWER_WAIT_MS,
+            `round ${String(round)}: still ${answer.kind} after ${String(ANSWER_WAIT_MS)} ms`,
+          );
+          await sleep(APPLY_POLL_PAUSE_MS);
+          answer = asOutcome(await app.callAnswer(held["call"]));
+        }
+
+        const appliedAfterMs = Date.now() - committedAt;
+
+        assert.equal(answer.kind, "STARTED_WITH_SIGNAL");
+        assert.ok(
+          appliedAfterMs < NOTICE_APPLY_BOUND_MS,
+          `round ${String(round)}: applied ${String(appliedAfterMs)} ms after the commit; the relay notice of the ` +
+            `commit applies it within ${String(NOTICE_APPLY_BOUND_MS)} ms (claim poll ${String(CLAIM_POLL_MS)} ms, ` +
+            "recovery turn 30 s)",
+        );
+
+        const done = asOutcome(await app.wait(answer["run"], { maxWait: RUN_WAIT }));
+
+        assert.equal(done.kind, "COMPLETED");
+        assert.deepEqual(done["value"], { out: note });
+      }
+    } finally {
+      await app.close();
+    }
+  });
 
   test("a text of no held call is refused as an invalid call", () => {
     const parsed = DeferredCall.parse("not-a-held-call");
