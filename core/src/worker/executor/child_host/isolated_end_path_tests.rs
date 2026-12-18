@@ -335,3 +335,50 @@ async fn a_latch_that_lost_to_a_stop_sends_no_frame() {
     assert_eq!(end, TaskServeEnd::Stopped);
     assert!(matches!(frame, ChildFrame::RunCancelled(_)), "{frame:?}");
 }
+
+/// An async body that latches and then returns an error result.
+struct LatchesThenReturnsAnError;
+
+impl AsyncTaskFn for LatchesThenReturnsAnError {
+    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        Box::pin(async move {
+            let entry = enter_end_path().expect("a body of a run latches");
+            assert_eq!(entry, EndPathEntry::Latched);
+            RawTaskResult::Err(
+                crate::core::task::TaskError::custom("PAYMENT_REFUSED", "the card was refused")
+                    .expect("a custom error"),
+            )
+        })
+    }
+}
+
+/// An error result latches too: the latch frame with the count 0 goes out
+/// before the result frame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_error_result_sends_the_latch_frame_before_its_result() {
+    let (task_id, begun_at) = begun_attempt();
+    let (context, mut child) = context_with(async_task(LatchesThenReturnsAnError));
+    let (parent, mut frames) = mpsc::channel(16);
+    let serve = serve_isolated(context, &mut frames);
+    let script = async {
+        parent
+            .send(run_of(task_id, begun_at))
+            .await
+            .expect("the serve loop reads");
+        let latch = latch_frame(child.next().await, task_id);
+        let result = child.next().await;
+        parent
+            .send(ParentFrame::Stop)
+            .await
+            .expect("the serve loop reads");
+        (latch, result)
+    };
+    let (end, (latch, result)) = tokio::join!(serve, script);
+
+    assert_eq!(end, TaskServeEnd::Stopped);
+    assert_eq!(latch.work.get(), 0);
+    match result {
+        ChildFrame::Result(result) => assert_eq!(result.task_id, task_id),
+        other => panic!("expected the result after the latch, got {other:?}"),
+    }
+}

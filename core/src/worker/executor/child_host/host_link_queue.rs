@@ -251,6 +251,20 @@ mod tests {
     }
 
     #[test]
+    fn a_take_waits_for_a_later_put_and_gets_its_item() {
+        let queue = Arc::new(LinkQueue::<u8>::new(bound(1)));
+        let taker = Arc::clone(&queue);
+        let take = thread::spawn(move || taker.take());
+        thread::sleep(BLOCKED_PAUSE);
+        assert!(
+            !take.is_finished(),
+            "the take waits while the queue is empty"
+        );
+        queue.put(7).unwrap();
+        assert_eq!(join_within(take), Taken::Item(7));
+    }
+
+    #[test]
     fn the_end_of_the_putter_ends_a_waiting_take() {
         let queue = Arc::new(LinkQueue::<u8>::new(bound(1)));
         let taker = Arc::clone(&queue);

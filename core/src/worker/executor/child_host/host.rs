@@ -1686,4 +1686,227 @@ mod tests {
         );
         assert!(config.validate().is_ok());
     }
+
+    // ----- The first frame of a parent, and the boot report of a child -----
+
+    use std::io::{Read, Write};
+
+    use crate::test_support::LogCapture;
+    use crate::worker::executor::protocol::{
+        decode_child_frame, BAD_PARENT_FRAME_EXIT_CODE, HEADER_BYTES, MAX_META_BYTES,
+        PROTOCOL_MISMATCH_EXIT_CODE, PROTOCOL_VERSION,
+    };
+
+    /// A frame of `meta` and `body`, with its header.
+    fn frame_bytes(meta: &str, body: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(
+            &u32::try_from(meta.len())
+                .expect("a short meta")
+                .to_be_bytes(),
+        );
+        bytes.extend_from_slice(
+            &u64::try_from(body.len())
+                .expect("a short body")
+                .to_be_bytes(),
+        );
+        bytes.extend_from_slice(meta.as_bytes());
+        bytes.extend_from_slice(body);
+        bytes
+    }
+
+    /// The exit code that [`read_init`] gives for `bytes` as the first
+    /// bytes of the parent, and the error lines it logged.
+    fn init_read_of(bytes: &[u8]) -> (Option<i32>, Vec<String>) {
+        let (ours, mut theirs) = UnixStream::pair().expect("a socket pair");
+        theirs.write_all(bytes).expect("the parent side writes");
+        let capture = LogCapture::new();
+        let _default = capture.set_default();
+        let read = read_init(&ours, &mut FrameReader::new());
+        let lines = capture
+            .events()
+            .into_iter()
+            .filter(|event| event.level == tracing::Level::ERROR)
+            .map(|event| event.message)
+            .collect();
+        (read.err().map(|exit| exit.exit_code()), lines)
+    }
+
+    #[test]
+    fn a_header_over_the_bounds_ends_the_child_with_the_bad_frame_code_and_the_log_names_both_sizes(
+    ) {
+        let mut header = Vec::new();
+        header.extend_from_slice(&(MAX_META_BYTES + 1).to_be_bytes());
+        header.extend_from_slice(&7_u64.to_be_bytes());
+        assert_eq!(header.len(), HEADER_BYTES);
+        let (exit, lines) = init_read_of(&header);
+        assert_eq!(exit, Some(BAD_PARENT_FRAME_EXIT_CODE));
+        let named = format!(
+            "declares {} bytes of metadata and 7 bytes of body",
+            MAX_META_BYTES + 1
+        );
+        assert!(
+            lines.iter().any(
+                |line| line.starts_with("Parent sent a frame over the bounds")
+                    && line.contains(&named)
+            ),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_run_frame_without_its_begin_time_ends_the_child_with_the_bad_frame_code_and_the_log_names_the_field(
+    ) {
+        let meta = concat!(
+            r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
+            r#""task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"#,
+            r#""worker_id":1,"claim_generation":7}"#,
+        );
+        let (exit, lines) = init_read_of(&frame_bytes(meta, b"{}"));
+        assert_eq!(exit, Some(BAD_PARENT_FRAME_EXIT_CODE));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("Parent sent a bad frame") && line.contains("begun_at")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn an_init_frame_of_another_protocol_version_ends_the_child_with_the_mismatch_code() {
+        for version in [1, 3, PROTOCOL_VERSION + 1] {
+            let meta = format!(r#"{{"kind":"init","protocol":{version}}}"#);
+            let (exit, lines) = init_read_of(&frame_bytes(&meta, b""));
+            assert_eq!(exit, Some(PROTOCOL_MISMATCH_EXIT_CODE), "version {version}");
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.contains(&format!("version {version}"))),
+                "version {version}: {lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_init_frame_that_names_no_protocol_ends_the_child_with_the_mismatch_code() {
+        let (exit, _lines) = init_read_of(&frame_bytes(r#"{"kind":"init"}"#, b""));
+        assert_eq!(exit, Some(PROTOCOL_MISMATCH_EXIT_CODE));
+    }
+
+    #[test]
+    fn a_frame_of_an_unknown_kind_ends_the_child_with_the_bad_frame_code() {
+        let (exit, lines) = init_read_of(&frame_bytes(r#"{"kind":"dance"}"#, b""));
+        assert_eq!(exit, Some(BAD_PARENT_FRAME_EXIT_CODE));
+        assert!(lines.iter().any(|line| line.contains("dance")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_stop_frame_before_the_init_frame_ends_the_child_with_the_bad_frame_code() {
+        let (exit, lines) = init_read_of(&frame_bytes(r#"{"kind":"stop"}"#, b""));
+        assert_eq!(exit, Some(BAD_PARENT_FRAME_EXIT_CODE));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("the first parent frame was not an init frame")),
+            "{lines:?}"
+        );
+    }
+
+    /// Every errno of the shortage table is a resource shortage of that
+    /// errno, whatever the cause of the step that failed.
+    #[test]
+    fn an_errno_in_the_table_is_a_resource_shortage_for_each_step() {
+        for step in [
+            ReportedBootCause::ThreadStartRefused,
+            ReportedBootCause::ChildPoolSetupFailed,
+        ] {
+            for (errno, shortage) in [
+                (libc::EMFILE, ShortageErrno::Emfile),
+                (libc::ENFILE, ShortageErrno::Enfile),
+                (libc::ENOMEM, ShortageErrno::Enomem),
+                (libc::EAGAIN, ShortageErrno::Eagain),
+            ] {
+                assert_eq!(
+                    shortage_or(&io::Error::from_raw_os_error(errno), step),
+                    ReportedBootCause::ResourceShortage(shortage),
+                    "errno {errno} at {step:?}"
+                );
+            }
+        }
+    }
+
+    /// An errno outside the table, and an error that is no OS error, keep
+    /// the cause of the step that raised them.
+    #[test]
+    fn any_other_error_keeps_the_cause_of_its_step() {
+        for step in [
+            ReportedBootCause::ThreadStartRefused,
+            ReportedBootCause::ChildPoolSetupFailed,
+        ] {
+            for error in [
+                io::Error::from_raw_os_error(libc::ENOENT),
+                io::Error::from_raw_os_error(libc::EPERM),
+                io::Error::other("no socket"),
+            ] {
+                assert_eq!(shortage_or(&error, step), step, "{error} at {step:?}");
+            }
+        }
+    }
+
+    /// A refused seat thread that is no shortage is a thread-start refusal
+    /// whose detail names the thread.
+    #[test]
+    fn a_refused_seat_thread_that_is_no_shortage_is_a_thread_start_refusal() {
+        let refused = SeatThreadRefused {
+            index: 1,
+            seats: 4,
+            source: io::Error::from_raw_os_error(libc::EPERM),
+        };
+        let (cause, name, detail) = BootThreadsError::SeatThread(refused).boot_report();
+        assert_eq!(cause, ReportedBootCause::ThreadStartRefused);
+        assert_eq!(name, "SeatThreadStartFailed");
+        assert!(detail.contains("seat thread 1 of 4"), "{detail}");
+    }
+
+    /// The boot report is the one frame that the parent gets: it names the
+    /// cause, the error name and the detail, and the child ends with the
+    /// boot-failed code. A parent that is gone ends the child as parent-gone.
+    #[test]
+    fn a_boot_failure_writes_its_frame_with_its_cause_name_and_detail() {
+        let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+        let exit = boot_failed(
+            &ours,
+            ReportedBootCause::ThreadStartRefused,
+            "ThreadStartFailed",
+            "cannot start the task loop",
+        );
+        assert_eq!(exit, ChildHostExit::BootFailed);
+        drop(ours);
+        let mut written = Vec::new();
+        let mut parent = &theirs;
+        let _read = parent.read_to_end(&mut written).expect("the frame is read");
+        let mut reader = FrameReader::new();
+        reader.read_space()[..written.len()].copy_from_slice(&written);
+        reader.arrived(written.len());
+        let raw = reader
+            .next_frame()
+            .expect("the header is inside the bounds")
+            .expect("one whole frame");
+        assert_eq!(
+            decode_child_frame(&raw.meta, raw.body),
+            Ok(ChildFrame::BootFailed(BootFailedFrame {
+                cause: ReportedBootCause::ThreadStartRefused,
+                error_name: BootErrorName::cut("ThreadStartFailed"),
+                detail: BootDetail::cut("cannot start the task loop"),
+            }))
+        );
+        assert!(reader.next_frame().expect("no bad header").is_none());
+
+        let (gone, peer) = UnixStream::pair().expect("a socket pair");
+        drop(peer);
+        assert_eq!(
+            boot_failed(&gone, ReportedBootCause::ThreadStartRefused, "E", "d"),
+            ChildHostExit::ParentGone
+        );
+    }
 }

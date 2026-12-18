@@ -823,6 +823,94 @@ mod tests {
         assert_eq!(state.report, Report::NotSent);
     }
 
+    /// A sample that holds no run among samples that hold one: the block has
+    /// no named culprit.
+    #[test]
+    fn a_sample_with_no_run_among_samples_with_a_run_names_no_culprit() {
+        let reports = passes(0, LIMIT_MS, |now_ms| match now_ms == 2_500 {
+            true => LoopHolder::NoRun,
+            false => LoopHolder::Run(run(1)),
+        });
+        assert_eq!(
+            reports,
+            vec![(
+                LIMIT_MS,
+                HostPass::Blocked {
+                    blocked_ms: LIMIT_MS,
+                    culprit: HostCulprit::Unknown,
+                }
+            )]
+        );
+    }
+
+    /// A block past the limit in an end-path span that was open at every
+    /// pass took no sample: the report names no culprit.
+    #[test]
+    fn a_block_that_took_no_sample_names_no_culprit() {
+        let mut state = LoopWatchState::new(0);
+        let in_span = LoopRead {
+            excluded_span: ExcludedSpan::Open,
+            ..read(0, LIMIT_MS, LoopHolder::Run(run(1)))
+        };
+        assert_eq!(
+            state.pass(in_span),
+            HostPass::Blocked {
+                blocked_ms: LIMIT_MS,
+                culprit: HostCulprit::Unknown,
+            }
+        );
+    }
+
+    /// A turn clears the samples: task code past the limit after a turn, seen
+    /// by no sample because a span is open, does not name the run that the
+    /// samples before the turn saw.
+    #[test]
+    fn a_block_in_an_open_span_does_not_name_the_run_of_an_earlier_turn() {
+        let mut state = LoopWatchState::new(0);
+        for now_ms in [250, 500, 750] {
+            assert_eq!(
+                state.pass(read(0, now_ms, LoopHolder::Run(run(1)))),
+                HostPass::NoReport
+            );
+        }
+        let turn_ms = 800;
+        let in_span = LoopRead {
+            excluded_span: ExcludedSpan::Open,
+            ..read(turn_ms, turn_ms + LIMIT_MS, LoopHolder::Run(run(2)))
+        };
+        assert_eq!(
+            state.pass(in_span),
+            HostPass::Blocked {
+                blocked_ms: LIMIT_MS,
+                culprit: HostCulprit::Unknown,
+            }
+        );
+    }
+
+    /// A turn starts the charged time again: just under the limit before a
+    /// turn and just under it after are not a block.
+    #[test]
+    fn a_turn_starts_the_count_again() {
+        let just_under = LIMIT_MS - PASS_MS;
+        let mut state = LoopWatchState::new(0);
+        let mut reports: Vec<HostPass> = Vec::new();
+        for pass in 1..=just_under / PASS_MS {
+            reports.push(state.pass(read(0, pass * PASS_MS, LoopHolder::Run(run(1)))));
+        }
+        for pass in 1..=just_under / PASS_MS {
+            reports.push(state.pass(read(
+                just_under,
+                just_under + pass * PASS_MS,
+                LoopHolder::Run(run(1)),
+            )));
+        }
+        let found: Vec<HostPass> = reports
+            .into_iter()
+            .filter(|found| *found != HostPass::NoReport)
+            .collect();
+        assert!(found.is_empty(), "{found:?}");
+    }
+
     /// A loop that is not watched reports nothing.
     #[test]
     fn a_loop_that_is_not_watched_gives_no_report() {

@@ -3,6 +3,8 @@
 //! keeps the frames in the lanes, and the test takes them in the order that
 //! the writer thread writes them.
 
+use std::io::Read;
+use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use uuid::Uuid;
@@ -10,9 +12,11 @@ use uuid::Uuid;
 use super::frame_writer::ProgressSet;
 use super::link::FrameWriter;
 use crate::events::AttemptStart;
+use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{
-    BlockedWhere, ChildAfterFrame, ChildFrame, DispatchNumber, EndProgressFrame, EndWork,
-    LoopBlockedFrame, LoopCulprit, RssReading, RunRef, SeatEnd, SharedResultFrame,
+    encode_child_frame, BlockedWhere, ChildAfterFrame, ChildFrame, DispatchNumber,
+    EndProgressFrame, EndWork, LoopBlockedFrame, LoopCulprit, NoLeftWork, ResultEnvelopeText,
+    ResultFrame, RssReading, RunEnd, RunRef, SeatEnd, SharedResultFrame,
 };
 
 /// The bound of the lanes in the tests of the bound.
@@ -398,4 +402,42 @@ async fn the_relay_lane_has_its_own_bound_and_a_control_frame_never_waits_for_it
         .await
         .expect("the waiting call frame goes in once a call frame left")
         .expect("the send ends");
+}
+
+/// A result frame whose body is an envelope text of `body_bytes` bytes.
+fn result_with_body(body_bytes: usize) -> ChildFrame {
+    ChildFrame::Result(ResultFrame {
+        task_id: Uuid::from_u128(5),
+        end: RunEnd::Result(ResultEnvelopeText::new("x".repeat(body_bytes))),
+        started_at: AttemptStart::NotReported,
+        rss: RssReading::Unreadable,
+        task_loop: NoLeftWork::NoTaskLoop,
+        child: ChildAfterFrame::ServesOn,
+    })
+}
+
+/// The writer thread puts on the socket the bytes that the encoder gives for
+/// the frame, for an empty body, a body of one byte and a body of 3 MiB.
+#[test]
+fn the_writer_thread_writes_the_bytes_that_the_encoder_gives() {
+    const THREE_MIB: usize = 3 * 1024 * 1024;
+    for body_bytes in [0, 1, THREE_MIB] {
+        let frame = result_with_body(body_bytes);
+        let expected = encode_child_frame(&frame)
+            .expect("the frame encodes")
+            .to_bytes();
+        let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+        theirs
+            .set_read_timeout(Some(SEND_WAIT))
+            .expect("a read timeout");
+        let writer = FrameWriter::start(ours, SMALL_BOUND, ProcessExit::Standard)
+            .expect("the writer thread starts");
+        writer.send_blocking(frame);
+        let mut written = vec![0_u8; expected.len()];
+        let mut parent = &theirs;
+        parent
+            .read_exact(&mut written)
+            .unwrap_or_else(|error| panic!("{body_bytes} body bytes: {error}"));
+        assert!(written == expected, "{body_bytes} body bytes differ");
+    }
 }
