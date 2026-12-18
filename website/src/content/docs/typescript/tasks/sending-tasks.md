@@ -1,300 +1,268 @@
 ---
 title: Sending Tasks
-summary: Send a task with app.send, now or after a delay, with per-send options, and handle the closed union TaskSendError and resend.
-related: [defining-tasks, retrieving-results, ../configuration/app-config, ../../tasks/errors]
-tags: [typescript, send, TaskSendOptions, TaskSendError, resend, idempotency, retention]
+summary: Send a task run with send, sendKeyed, sendBatch and sendBatchKeyed; set delay, deadline, priority and a key; read each outcome; repair a lost reply.
+related: [defining-tasks, retrieving-results, errors, retry-policy, ../operations/send-in-your-transaction]
+tags: [typescript, tasks, send, sendKeyed, sendBatch, Once, Deadline, outcomes]
 ---
 
 # Sending Tasks
 
-`app.send(contract, input, options)` sends one task of a contract that the app lists. It returns `Promise<Result<TaskHandle<O, E>, TaskSendError<O, E>>>`: the handle of the new task, or the send error. `O` is the output type of the contract and `E` its code type. A send never throws for an expected failure: each failure is a member of `TaskSendError`. Each member has a `kind` and a `code`.
+A send writes one task run, or one batch of runs, to the database. Every send call returns an outcome. It does not throw for an expected failure. The outcome names what is true after the call: `SENT`, `NOT_SENT` or `MAYBE_SENT`.
 
-## Send a Task
+## A Complete Example
 
-```ts
-import { defineTask, h, Horsies, OutageTolerance } from "horsies";
+`tasks.ts` defines two tasks. `single_flight` has a run limit of one open run, with `whenFull: "REFUSE"`.
 
-const sendReceipt = defineTask({
-  name: "send_receipt",
-  input: { orderId: h.string() },
-  output: h.null(),
+```ts title="tasks.ts"
+import { defineTask, Definitions, Duration, h, implement, ok, Retention, RunLimit, type TaskResult } from "horsies";
+
+const ONE_AT_A_TIME = RunLimit("one_at_a_time", { initialMaxOpen: 1, whenFull: "REFUSE" });
+
+export const echo = defineTask({
+  name: "echo",
+  input: h.string(),
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(15),
+  retention: Retention.days(1),
 });
 
-const created = Horsies.create({
-  database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
-  databaseOutageTolerance: OutageTolerance.none(),
-  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
-  tasks: [sendReceipt],
+export const singleFlight = defineTask({
+  name: "single_flight",
+  input: h.string(),
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(15),
+  retention: Retention.days(1),
+  runLimit: ONE_AT_A_TIME,
 });
 
-if (!created.ok) {
-  throw new Error(created.error.refusals.map((refusal) => `${refusal.code} ${refusal.path}: ${refusal.message}`).join("\n"));
+export const echoBody = implement(echo, async (_attempt, input): Promise<TaskResult<string>> => ok(input));
+
+export const singleFlightBody = implement(singleFlight, async (_attempt, input): Promise<TaskResult<string>> => {
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  return ok(input);
+});
+
+export const definitions = Definitions({ tasks: [echoBody, singleFlightBody] });
+```
+
+`app.ts` is the app of the worker, as in [Defining Tasks](/horsies/typescript/tasks/defining-tasks/):
+
+```ts title="app.ts"
+import { Duration, Horsies } from "horsies";
+
+import { definitions } from "./tasks.ts";
+
+export { definitions };
+
+const created = Horsies.create(definitions, {
+  database: { url: process.env["DATABASE_URL"] ?? "" },
+  worker: { name: "docs-worker", sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) } },
+});
+
+if (created.kind !== "OK") {
+  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
+}
+
+export const app = created.value;
+```
+
+`producer.ts` sends with a repair, a delay and a deadline, a key, a batch and a run limit.
+
+```ts title="producer.ts"
+import { Deadline, Duration, Horsies, Once } from "horsies";
+
+import { definitions, echo, singleFlight } from "./tasks.ts";
+
+const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+
+if (created.kind !== "OK") {
+  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
 }
 
 const app = created.value;
 
-export async function sendReceipts(): Promise<void> {
-  const now = await app.send(sendReceipt, { orderId: "order-1042" });
-  const later = await app.send(sendReceipt, { orderId: "order-1043" }, { delaySeconds: 300 });
+/** A send without a key: a lost reply is repaired with app.repeat, never by sending again. */
+async function sendWithRepair(text: string): Promise<void> {
+  const sent = await app.send(echo, text);
 
-  if (now.ok && later.ok) {
-    console.log(now.value.taskId, later.value.taskId);
-  }
-}
-```
+  switch (sent.kind) {
+    case "SENT":
+      console.log("sent", sent.run.taskName);
+      return;
+    case "NOT_SENT":
+      throw new Error(`send refused (${sent.reason.code}, retry ${sent.reason.retry}): ${sent.reason.detail}`);
+    case "MAYBE_SENT": {
+      const repaired = await app.repeat(sent);
 
-- The input is an object with one member per parameter of the contract. A parameter with a default or `.optional()` can be left out. See [Wire Types](/horsies/typescript/tasks/wire-types/).
-- The typecheck refuses an input with a missing, unknown or wrong-type member.
-- A contract with a required `h.taskOutcome(contract)` parameter takes the outcome of an upstream task. Its input type is a text that names the rule, so the typecheck refuses every send of it: only a workflow node runs it. See [Workflow API](/horsies/typescript/concepts/workflows/workflow-api/).
-- The app sends only the contracts of its `tasks` list. See [App Config](/horsies/typescript/configuration/app-config/).
+      if (repaired.kind !== "SENT") {
+        throw new Error(`repair did not settle: ${repaired.kind}`);
+      }
 
-## What a Send Does
-
-A send runs these steps in order, and stops at the first refusal. Every refusal before the enqueue writes nothing.
-
-1. The list check: a contract that the app does not list returns `VALIDATION_FAILED`.
-2. The suppression check: a suppressed send returns `SEND_SUPPRESSED`. See [Suppressed Sends](#suppressed-sends).
-3. The options check: the first option that breaks its rule, in the order `idempotencyKey` (with its horizon), `goodUntil`, `delaySeconds`, `retention`, returns `VALIDATION_FAILED`.
-4. The upstream check: a contract with a required `h.taskOutcome(contract)` parameter returns `VALIDATION_FAILED`.
-5. The read-back of the input: the client encodes the input to text, decodes the text with the contract's types, and encodes that value again. A refusal, or two different texts, returns `VALIDATION_FAILED`.
-6. The core's prepare step: the retention of the send (`VALIDATION_FAILED` for a period that the app does not register), the payload bound (`PAYLOAD_TOO_LARGE`), a new task id, and the priority of the task's queue.
-7. One enqueue through the core. The core's check of the send runs first: a key horizon above the retention period of the send's class returns `VALIDATION_FAILED`, and nothing is written.
-
-A send on a `worker_threads` thread that the app code started throws `AddonOutsideMainThread`: the addon loads only on the main thread of a process.
-
-## Send Options
-
-```ts
-import type { TaskSendOptions } from "horsies";
-
-function invoiceOptions(invoiceId: number): TaskSendOptions {
-  return {
-    idempotencyKey: `invoice-${invoiceId}`,
-    goodUntil: Temporal.Now.instant().add({ hours: 1 }),
-    retention: { kind: "forever" },
-  };
-}
-
-export async function sendInvoiceReceipt(invoiceId: number): Promise<void> {
-  const sent = await app.send(sendReceipt, { orderId: `invoice-${invoiceId}` }, invoiceOptions(invoiceId));
-
-  if (!sent.ok) {
-    console.error(sent.error.code, sent.error.message);
-  }
-}
-```
-
-| Option | Type | Does |
-|--------|------|------|
-| `delaySeconds` | `number` | Whole seconds from 0 to 4,294,967,295 before a worker may start the task. Left out: no delay |
-| `goodUntil` | `Temporal.Instant` | The task expires if no worker starts it before this instant. An instant of the years 1 to 9999; a part below the microsecond is cut toward the past |
-| `idempotencyKey` | `string \| IdempotencyKey` | A key of 1 to 255 UTF-8 bytes, with no lone surrogate. Until the [key horizon](#the-key-horizon) after the end of its task, a second send of the same command with the key gives the task that holds the key. `{ key, horizon }` names the horizon of this send |
-| `retention` | `SendRetention` | The retention of the task's history record. Left out: the retention of the task's queue, else the 30-day default |
-
-A delay is the only start option. A send has no start time.
-
-`SendRetention`:
-
-| Value | History record kept |
-|-------|---------------------|
-| `{ kind: "period", days }` | For a period of whole days that the app registers: the 30-day default, a period of `retention.queueRetention`, or a period of `retention.retentionPeriods`. Another period returns `VALIDATION_FAILED`, and the message names the allowed periods |
-| `{ kind: "forever" }` | Forever |
-
-The meaning of retention is on [Retention Config](/horsies/configuration/retention-config/) and [Atomic Enqueue and Topology](/horsies/operations/atomic-enqueue-and-topology/#make-the-send-repeatable-with-an-idempotency-key).
-
-### The Key Horizon
-
-A key holds its task while the task is live and for the key horizon after the task ends. After the horizon the key is free, and a send with it starts a new task. The database measures the horizon on its own clock.
-
-Three sources declare the horizon. A send takes the key's horizon, else the task's, else the app's:
-
-| Source | Where | Required |
-|--------|-------|----------|
-| App | `idempotencyKeyHorizon` of `Horsies.create` (`AppConfigInput`) | Yes |
-| Task | `idempotencyKeyHorizon` of `defineTask` | No |
-| Key | `idempotencyKey: { key, horizon }` of a send (`IdempotencyKey`) | No |
-
-```ts
-import type { IdempotencyKey } from "horsies";
-
-const sendInvoice = defineTask({
-  name: "send_invoice",
-  input: { orderId: h.string() },
-  output: h.null(),
-  idempotencyKeyHorizon: Temporal.Duration.from({ days: 7 }),
-});
-
-export async function sendInvoiceOnce(orderId: string): Promise<void> {
-  const key: IdempotencyKey = { key: `invoice:${orderId}`, horizon: Temporal.Duration.from({ days: 3 }) };
-  const sent = await app.send(sendInvoice, { orderId }, { idempotencyKey: key });
-
-  if (!sent.ok) {
-    console.error(sent.error.code, sent.error.message);
-  }
-}
-```
-
-Bounds:
-
-- Each horizon is a `Temporal.Duration` in days and smaller units (a year, a month or a week has no fixed length), a whole number of microseconds, from 1 microsecond to 1825 days. `Horsies.create` refuses an app or task horizon outside with `HRS-233` (`KEY_HORIZON_INVALID`); a send with a key horizon outside returns `VALIDATION_FAILED`.
-- The horizon of a task (its own, else the app's) must be at most the retention period of the task's history record: its queue's `retention.queueRetention`, else the 30-day default. `Horsies.create` refuses a longer one with `HRS-234` (`KEY_HORIZON_ABOVE_RETENTION`). After the record is gone, a repeat would name a task that cannot be read.
-- A send whose horizon is above the retention period of its own class (a key horizon, or a shorter `retention`) returns `VALIDATION_FAILED`, and nothing is written. A record kept forever caps the horizon at 1825 days.
-- A repeat with the same key and another horizon is still a repeat: the first reservation keeps its horizon.
-- `resend` sends the key with the horizon that the first send resolved.
-
-## TaskSendError
-
-`TaskSendError<O, E>` is a closed union. Its members are told apart by `kind`, the variant name. Each `code` names the same state. Each member holds only the facts of its state.
-
-| `kind` | `code` | Type | Members | `resend` |
-|--------|--------|------|---------|----------|
-| `suppressed` | `SEND_SUPPRESSED` | `TaskSendSuppressed` | `message` | Refused by the typecheck |
-| `validationFailed` | `VALIDATION_FAILED` | `TaskSendValidationFailed` | `message`, `cause` | Refused by the typecheck |
-| `enqueueFailed` | `ENQUEUE_FAILED` | `RetryableSendError<O, E>` | `taskId`, `payload`, `message`, `retryable`, `cause` | Accepted |
-| `payloadMismatch` | `PAYLOAD_MISMATCH` | `TaskSendPayloadMismatch` | `taskId`, `payload`, `message` | Refused by the typecheck |
-| `payloadTooLarge` | `PAYLOAD_TOO_LARGE` | `TaskSendPayloadTooLarge` | `message`, `sizeBytes`, `limitBytes` (both `bigint`) | Refused by the typecheck |
-| `idempotencyKeyConflict` | `IDEMPOTENCY_KEY_CONFLICT` | `TaskSendIdempotencyKeyConflict` | `taskId`, `payload`, `message`, `ownerTaskId`, `retryable: false` | Refused by the typecheck |
-| `releaseLineNewer` | `RELEASE_LINE_NEWER` | `TaskSendReleaseLineNewer` | `taskId`, `payload`, `message`, `stored`, `ownLine` (`number`, 1 to 65535), `retryable: false` | Refused by the typecheck |
-| `releaseLineSuperseded` | `RELEASE_LINE_SUPERSEDED` | `TaskSendReleaseLineSuperseded` | `taskId`, `payload`, `message`, `ownLine`, `toLine` (both `number`, 1 to 65535), `retryable: false` | Refused by the typecheck |
-| `releaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `RetryableSendError<O, E>` | `taskId`, `payload`, `message`, `stored`, `ownLine` (`number`, 1 to 65535), `retryable: true` | Accepted |
-| `releaseLineMigrationFailed` | `RELEASE_LINE_MIGRATION_FAILED` | `TaskSendReleaseLineMigrationFailed` | `taskId`, `payload`, `message`, `fromLine`, `toLine`, `ownLine` (`number`, 1 to 65535), `version` (`bigint`), `sqlstate`, `failure`, `failedAt`, `retryable: false` | Refused by the typecheck |
-| `seatRelayFull` | `SEAT_RELAY_FULL` | `SeatRelayFull` | `message`, `retryable: true`, `cause` | Refused by the typecheck |
-
-<!-- members: TaskSendErrorCode subset -->
-- `ENQUEUE_FAILED`: the row may or may not exist. `retryable` is the classification of the cause: `true` when the condition may clear. `cause` is the cause that the send met, or `{ kind: "noCause" }`.
-- `PAYLOAD_MISMATCH`: the task id exists with another command or idempotency key. Nothing was written.
-- `IDEMPOTENCY_KEY_CONFLICT`: another task (`ownerTaskId`) holds the key with another command. Nothing was written. `retryable` is always `false`: a resend under this task id meets the same reservation.
-- `RELEASE_LINE_NEWER`: the database is at a release line above the line of this build (`ownLine`). `stored` is the stored release line as text. Nothing was written. A build of the database's line sends; this build never does.
-- `RELEASE_LINE_SUPERSEDED`: an advance away from the line of this build (`ownLine`) is migrating. `toLine` is the target line. Nothing was written. Run a build of the target line; this build never sends.
-- `RELEASE_LINE_NOT_YET_ADVANCED`: the database does not admit the release line of this build yet: it is at an older line, or the migrations of the advance run. Nothing was written. `resend` succeeds after the advance settles.
-- `RELEASE_LINE_MIGRATION_FAILED`: `horsies upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. Nothing was written. `fromLine` and `toLine` are the lines of the advance. `failedAt` is the time of the record (UTC, as text). `resend` refuses it. Fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `toLine`. The settle of that upgrade clears the record.
-
-`SEAT_RELAY_FULL` comes only from a `SHARED_THREAD` body: the seat relay holds its bound of waiting calls. Nothing was sent. Send again.
-
-- `cause` of `VALIDATION_FAILED` is the cause that the send met, or `{ kind: "noCause" }`.
-- `payload` is a `TaskSendPayload`: the task name, the queue, the priority, the input text, the sent instant and the options of the send. It is not enumerable, so `JSON.stringify` of an error does not write the input.
-- `message` is not enumerable either.
-
-The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#send-error-codes).
-
-### Handle Every Code
-
-<!-- ts-check: alone -->
-```ts
-import { defineTask, h, type Horsies, type TaskHandle } from "horsies";
-
-const chargeCard = defineTask({
-  name: "charge_card",
-  input: { orderId: h.string(), amountCents: h.int() },
-  output: h.string(),
-  errorCodes: ["CARD_DECLINED"],
-});
-
-function assertNever(value: never): never {
-  throw new TypeError(`no case for ${String(value)}`);
-}
-
-export async function charge(app: Horsies, orderId: string): Promise<TaskHandle<string, "CARD_DECLINED"> | undefined> {
-  const sent = await app.send(chargeCard, { orderId, amountCents: 4_200 }, { idempotencyKey: `charge-${orderId}` });
-
-  if (sent.ok) {
-    return sent.value;
-  }
-
-  switch (sent.error.kind) {
-    case "enqueueFailed":
-      console.warn(`the row of ${sent.error.taskId} may exist; retryable: ${String(sent.error.retryable)}`);
-      return undefined;
-    case "idempotencyKeyConflict":
-      console.warn(`the key is held by ${sent.error.ownerTaskId}`);
-      return undefined;
-    case "releaseLineNotYetAdvanced":
-    case "releaseLineNewer":
-      console.warn(`release line ${sent.error.stored} in the database; this build: ${sent.error.ownLine}`);
-      return undefined;
-    case "releaseLineSuperseded":
-      console.warn(`advance to line ${sent.error.toLine}; this build: ${sent.error.ownLine}`);
-      return undefined;
-    case "releaseLineMigrationFailed":
-      console.warn(`migration ${String(sent.error.version)} failed with ${sent.error.sqlstate}: ${sent.error.failure}`);
-      return undefined;
-    case "validationFailed":
-    case "payloadTooLarge":
-    case "payloadMismatch":
-    case "suppressed":
-    case "seatRelayFull":
-      console.warn(sent.error.message);
-      return undefined;
+      console.log("repaired", repaired.run.taskName);
+      return;
+    }
     default:
-      return assertNever(sent.error);
+      return sent satisfies never;
   }
+}
+
+try {
+  await sendWithRepair("plain");
+
+  // A delay, a deadline for the first attempt, and a priority within the queue.
+  const later = await app.send(echo, "later", {
+    delay: Duration.seconds(2),
+    deadline: Deadline.firstAttempt({ startBy: Duration.minutes(5) }),
+    priority: 1,
+  });
+
+  if (later.kind !== "SENT") {
+    throw new Error(`send refused: ${later.kind}`);
+  }
+
+  const laterEnd = await app.wait(later.run, { maxWait: Duration.seconds(30) });
+
+  if (laterEnd.kind !== "COMPLETED") {
+    throw new Error(`delayed run: ${laterEnd.kind}`);
+  }
+
+  console.log("delayed run completed:", laterEnd.value);
+
+  // A key: the same request again names the same run; another request under the key is a conflict.
+  const key = Once("greeting-1", { keep: Duration.hours(1) });
+  const first = await app.sendKeyed(echo, "hello", { key });
+
+  if (first.kind !== "SENT" || first.alreadySent) {
+    throw new Error(`keyed send: ${first.kind}`);
+  }
+
+  console.log("keyed: first send");
+
+  const again = await app.sendKeyed(echo, "hello", { key });
+
+  if (again.kind !== "SENT" || !again.alreadySent) {
+    throw new Error(`keyed repeat: ${again.kind}`);
+  }
+
+  console.log("keyed: same request, same run");
+
+  const conflict = await app.sendKeyed(echo, "something else", { key });
+
+  if (conflict.kind !== "KEY_CONFLICT") {
+    throw new Error(`keyed conflict: ${conflict.kind}`);
+  }
+
+  console.log("keyed: conflict with", conflict.run.taskName);
+
+  // A batch: every item commits in one transaction, or none does.
+  const batch = await app.sendBatch(echo, [{ input: "a" }, { input: "b", priority: 1 }, { input: "c" }]);
+
+  if (batch.kind !== "BATCH_SENT") {
+    throw new Error(`batch: ${batch.kind}`);
+  }
+
+  console.log("batch: sent", batch.answers.length);
+
+  // A run limit with whenFull REFUSE: the second run is refused while the first is open.
+  const firstRun = await app.send(singleFlight, "first");
+
+  if (firstRun.kind !== "SENT") {
+    throw new Error(`limit first: ${firstRun.kind}`);
+  }
+
+  console.log("limit: first run sent");
+
+  const secondRun = await app.send(singleFlight, "second");
+
+  if (secondRun.kind !== "NOT_SENT" || secondRun.reason.code !== "RUN_LIMIT_FULL") {
+    throw new Error(`limit second: ${secondRun.kind}`);
+  }
+
+  console.log(`limit: second run refused by ${secondRun.reason.limit}, maxOpen ${secondRun.reason.maxOpen}`);
+} finally {
+  await app.close();
 }
 ```
 
-A `switch` that leaves out a `kind` fails the typecheck at `assertNever`.
-
-### Resend a Failed Send
-
-<!-- ts-check: alone -->
-```ts
-import { defineTask, h, type Horsies, type Result, type TaskHandle, type TaskSendError } from "horsies";
-
-const sendReceipt = defineTask({
-  name: "send_receipt",
-  input: { orderId: h.string() },
-  output: h.null(),
-});
-
-export async function sendWithOneRetry(
-  app: Horsies,
-  orderId: string,
-): Promise<Result<TaskHandle<null, string>, TaskSendError<null, string>>> {
-  const sent = await app.send(sendReceipt, { orderId });
-
-  if (!sent.ok && sent.error.kind === "enqueueFailed" && sent.error.retryable) {
-    return app.resend(sent.error);
-  }
-
-  return sent;
-}
+```bash
+export DATABASE_URL=postgresql://postgres@127.0.0.1:5432/horsies
+horsies check app.ts
+horsies worker app.ts
+bun producer.ts
 ```
 
-`app.resend(error)` sends the payload of an `ENQUEUE_FAILED` or `RELEASE_LINE_NOT_YET_ADVANCED` error again, under the same task id, as a repeat. A task that an earlier call wrote answers with its task id, also after it finished, and does not run again.
+```text
+horsies check passed (2 definitions, 0 builders run)
+sent echo
+delayed run completed: later
+keyed: first send
+keyed: same request, same run
+keyed: conflict with echo
+batch: sent 3
+limit: first run sent
+limit: second run refused by one_at_a_time, maxOpen 1
+```
 
-- The typecheck accepts only `ENQUEUE_FAILED` and `RELEASE_LINE_NOT_YET_ADVANCED`. At run time any other error from untyped code returns `VALIDATION_FAILED`.
-- The error of another app instance is accepted when this app lists a contract with the task name of `error.payload`. Else the call returns `VALIDATION_FAILED`.
-- The suppression check runs again: a suppressed process returns `SEND_SUPPRESSED`.
-- The handle reads with the types of the error's contract: `O` and `E` come from the send that failed.
+## The Calls
 
-### Resend on Transient Errors
+| Call | Writes | Notes |
+|------|--------|-------|
+| `app.send(task, input, options?)` | one run | No key. A lost reply gives `MAYBE_SENT` with `retry` `ONLY_AS_REPEAT`. |
+| `app.sendKeyed(task, input, { key, ... })` | one run, or names an existing run | A lost reply gives `MAYBE_SENT` with `retry` `SAME_CALL_AGAIN`. |
+| `app.sendBatch(task, items)` | 1 to 1,000 runs in one transaction | Each item is `{ input, ...options }`. No key. |
+| `app.sendBatchKeyed(task, items)` | 1 to 1,000 runs in one transaction | Each item has a `key`. |
 
-With `resendOnTransientError: true` in the config, a send whose enqueue fails with a retryable `ENQUEUE_FAILED` is sent again with the same task id and payload, as a repeat. The first resend waits 200 ms, each later wait doubles up to 2,000 ms, and at most 3 resends run. `RELEASE_LINE_NOT_YET_ADVANCED` is not sent again: it clears only when an advance of the release line settles, so the caller sends it again with `resend`. With the option on, `resend` resends the same way. The answer of a repeat is on [Atomic Enqueue and Topology](/horsies/operations/atomic-enqueue-and-topology/#resend-transient-failures).
+The input is checked against the type of the task at compile time. horsies checks it again against the schema at run time.
 
-## Payload Size
+Each call takes these options. Each item of a batch takes the same options.
 
-The `payload` field of the config sets two bounds on the UTF-8 bytes of the input text:
+| Option | Meaning |
+|--------|---------|
+| `delay` | A `Duration` from now, or a `Date`. The run is not claimable before then. |
+| `deadline` | `Deadline.firstAttempt({ startBy })`: only the first attempt must begin by then. `Deadline.everyAttempt({ startBy })`: every attempt, retries included, must begin by then. `startBy` is a `Duration` from the due time or a `Date`. A run that cannot begin in time ends with a `DEADLINE_PASSED_*` code. |
+| `priority` | 1 to 100. 1 is the highest. The default is the priority of the queue. |
+| `retention` | A `Retention` that replaces the retention of the task for this run. |
+| `queue` | A `Queue` that replaces the queue of the task for this run. |
 
-| Field | Type | Does |
-|-------|------|------|
-| `warnBytes` | `PayloadBound` | A send above this size logs a warning, once per task name and payload kind in a process |
-| `rejectBytes` | `PayloadBound` | A send above this size returns `PAYLOAD_TOO_LARGE` before any row is written |
+A call keeps repeating a lost write, always with the same run id, for the `giveUpAfter` time of `Horsies.create` (default 5 seconds). Then it gives `NOT_SENT` or `MAYBE_SENT`.
 
-`PayloadBound` is `{ kind: "bytes", bytes }` or `{ kind: "noBound" }`. A field left out has the core's default. See [App Config](/horsies/typescript/configuration/app-config/).
+## The Outcomes
 
-## Suppressed Sends
+| Outcome | Meaning |
+|---------|---------|
+| `SENT` | The send committed. `run` names the task run. `alreadySent` is true when a key named a run of an earlier equal request. |
+| `NOT_SENT` | Nothing was sent, and nothing will be. `reason` has `code`, `retry` and `detail`. |
+| `MAYBE_SENT` | The send may have committed. `reason.retry` says the repair. |
+| `KEY_CONFLICT` | Keyed calls only. The key names a run of another request. `run` is that run. Nothing was written. |
+| `BATCH_SENT` | Every item committed. `answers` has one `SENT` per item, in input order. |
 
-A suppressed send returns `SEND_SUPPRESSED` and writes nothing. Sends are suppressed:
+Switch on `kind`. End the switch with `satisfies never`, so that the type checker finds a missing case.
 
-| Where | Until |
-|-------|-------|
-| A task child of a worker | `cli.run` starts to serve the child: a send at module level of the app entry does not run once per child |
-| The `check` command | The end of the process |
-| Any process with `HORSIES_SUPPRESS_SENDS=1` | The variable changes: it is read at each send, with the whitespace around the value ignored |
+## Keys
 
-See [Worker Setup](/horsies/typescript/workers/worker-setup/) and [Testing](/horsies/typescript/operations/testing/#suppress-sends).
+`Once(key, { keep })` names one request. A key has 1 to 255 bytes. While the run is open, and for `keep` after it ends, the same request gives the existing run: `SENT` with `alreadySent` true. A different input under the key gives `KEY_CONFLICT`, and the run of the first request is untouched. `Once.forever(key)` never frees the key.
 
-## Things to Avoid
+A key is the safe way to send from code that may run twice: a retried HTTP request, a redelivered message, a restarted job.
 
-**Do not resend `idempotencyKeyConflict` or `payloadMismatch`.** Nothing was written, and a repeat meets the same row. Choose a new key or a new command.
+## Run Limits
 
-**Do not read `retryable` as "safe to repeat".** `retryable: true` means that the cause may clear. The row of an `ENQUEUE_FAILED` may exist; `resend` is safe because it repeats the same task id.
+A task that names a `runLimit` takes a place when its run is sent. With `whenFull: "REFUSE"`, a send at a full limit gives `NOT_SENT` with the code `RUN_LIMIT_FULL` and writes nothing. With `whenFull: "WAIT"`, the run waits for a place in arrival order, bounded by its deadline. `RunLimit.perKey(key, { field })` keeps one limit per key that the input gives.
+
+## When the Reply Is Lost
+
+A database call can lose its reply: the write may have committed. The call then gives `MAYBE_SENT`, and the repair depends on the key.
+
+- With a key, `reason.retry` is `SAME_CALL_AGAIN`. Make the same call again. The key makes it safe.
+- Without a key, `reason.retry` is `ONLY_AS_REPEAT`. Call `app.repeat(maybe)`. It uses the same run id as the first call, so it never writes a second run.
+- `maybe.toText()` stores the outcome, and `task.parseLostSend(text)` reads it back. The text holds the input: treat it as private data.
+- `app.repeat` can give `MAYBE_SENT` with `OUTCOME_UNKNOWABLE` when retention removed the record of the first call. Then reconcile by run ids.
+
+Never answer `MAYBE_SENT` by sending again with no key. That can write the run twice.
+
+## Next Steps
+
+- [Retrieving Results](/horsies/typescript/tasks/retrieving-results/)
+- [Errors Reference](/horsies/typescript/tasks/errors/)
+- [Send in Your Transaction](/horsies/typescript/operations/send-in-your-transaction/)
