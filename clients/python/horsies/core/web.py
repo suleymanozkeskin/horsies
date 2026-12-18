@@ -11,6 +11,7 @@ from horsies._reasons import HorsiesDefect
 _INTENT_HEADER_LOWER: Final[bytes] = b'x-horsies-intent'
 _CONTENT_TYPE_LOWER: Final[bytes] = b'content-type'
 
+# SAFETY: an ASGI message is a dict with `str` keys whose value kinds depend on the message type; each read below narrows the value with an isinstance check.
 type _AsgiMessage = Mapping[str, object]
 
 
@@ -81,6 +82,7 @@ class AsgiWebUi:
         qs_bytes = raw_qs if isinstance(raw_qs, (bytes, bytearray)) else b''
         raw_query = bytes(qs_bytes).decode('latin-1') if qs_bytes else None
 
+        # SAFETY: the ASGI spec makes `scope['headers']` an iterable of `(name, value)` byte pairs.
         raw_headers = cast('Sequence[tuple[bytes, bytes]]', scope.get('headers', ()))
         intent_header = _extract_header(raw_headers, _INTENT_HEADER_LOWER)
         content_type = _extract_header(raw_headers, _CONTENT_TYPE_LOWER)

@@ -11,9 +11,10 @@ import os
 import socket
 import sys
 from dataclasses import dataclass
-from typing import Any, Final, final
+from typing import Final, final
 
 import horsies._core as _core
+from horsies.core.bridge_dict import BridgeDict
 from horsies._reasons import HorsiesDefect
 from horsies.core.logging import configure_logging
 from horsies.core.worker import load_app_object
@@ -64,7 +65,7 @@ def _send_all(sock: socket.socket, data: bytes) -> None:
         sent += n
 
 
-def _read_init_frame(sock: socket.socket) -> dict[str, object] | ParentClosed | BadParentFrame:
+def _read_init_frame(sock: socket.socket) -> BridgeDict | ParentClosed | BadParentFrame:
     reader = _core.PreloadFrameReader()
     while True:
         try:
@@ -100,7 +101,8 @@ def _double_fork_child(
     preload_sock: socket.socket,
     child_fd: int,
     worker_pid: int,
-    app_obj: Any,
+    # SAFETY: `app_obj` is the object that the locator names, of any type; `run_child_with_app` refuses anything but `AsyncHorsies` or `Horsies`.
+    app_obj: object,
     reparent_failed_exit_code: int,
 ) -> int | ForkFailed:
     """Double-fork so the grandchild is reparented to the worker parent (subreaper).

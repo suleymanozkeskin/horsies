@@ -4,23 +4,42 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Mapping
-from typing import Literal, cast
+from typing import Literal, NotRequired, TypedDict
 
 from horsies._catalog.catalog import CheckProblemCode
+
+type SubjectKind = Literal['TASK', 'WORKFLOW_VERSION', 'CHECK_INPUT', 'SCHEDULE', 'APP_MODULE', 'PROGRAM']
+
+
+class SubjectWire(TypedDict):
+    """The subject as the bridge takes it. `name` is absent for the kind `PROGRAM`."""
+
+    kind: SubjectKind
+    name: NotRequired[str]
+    version: NotRequired[int]
+    index: NotRequired[int]
+
+
+class HostProblem(TypedDict):
+    """A host problem as the bridge takes it: the core gives it its severity."""
+
+    code: str
+    subject: SubjectWire
+    detail: str
+
 
 @dataclasses.dataclass(frozen=True)
 class HostSubject:
     """What a client problem is about. The core renders the subject text, so the three clients print the same one."""
 
-    kind: Literal['TASK', 'WORKFLOW_VERSION', 'CHECK_INPUT', 'SCHEDULE', 'APP_MODULE', 'PROGRAM']
+    kind: SubjectKind
     name: str = ''
     version: int | None = None
     index: int | None = None
 
-    def wire(self) -> dict[str, object]:
+    def wire(self) -> SubjectWire:
         """The subject as the bridge takes it."""
-        wire: dict[str, object] = {'kind': self.kind}
+        wire: SubjectWire = {'kind': self.kind}
         if self.kind != 'PROGRAM':
             wire['name'] = self.name
         if self.version is not None:
@@ -30,16 +49,13 @@ class HostSubject:
         return wire
 
     @staticmethod
-    def of_wire(wire: Mapping[str, object]) -> HostSubject:
+    def of_wire(wire: SubjectWire) -> HostSubject:
         """The subject of a wire dict (the inverse of `wire`)."""
-        kind = cast("Literal['TASK', 'WORKFLOW_VERSION', 'CHECK_INPUT', 'SCHEDULE', 'APP_MODULE', 'PROGRAM']", wire['kind'])
-        version = wire.get('version')
-        index = wire.get('index')
         return HostSubject(
-            kind,
-            name=str(wire.get('name', '')),
-            version=int(cast('int', version)) if version is not None else None,
-            index=int(cast('int', index)) if index is not None else None,
+            wire['kind'],
+            name=wire.get('name', ''),
+            version=wire.get('version'),
+            index=wire.get('index'),
         )
 
     def __str__(self) -> str:
@@ -62,5 +78,5 @@ def workflow_subject(name: str, version: int) -> HostSubject:
     return HostSubject('WORKFLOW_VERSION', name=name, version=version)
 
 
-def host_problem(code: CheckProblemCode, subject: HostSubject, detail: str) -> dict[str, object]:
+def host_problem(code: CheckProblemCode, subject: HostSubject, detail: str) -> HostProblem:
     return {'code': code.value, 'subject': subject.wire(), 'detail': detail}

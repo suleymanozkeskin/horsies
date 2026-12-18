@@ -21,7 +21,8 @@ import signal
 import sys
 import threading
 from types import FrameType
-from typing import Any, Final
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Final
 
 import horsies._core as _core
 from horsies._reasons import HorsiesDefect
@@ -29,7 +30,14 @@ from horsies.core.compile import compile_app_code
 from horsies.core.worker import load_app_object
 from horsies.core.worker.arguments import BadArguments, parse_process_arguments
 
+if TYPE_CHECKING:
+    from horsies._app import ValueCodec, Worker
+    from horsies._definitions import Definitions
+
 _LOOP_TICK_SECONDS: Final[float] = 0.1
+
+type AppParts = tuple[Definitions, Worker | None, ValueCodec | None, list[tuple[str, Callable[[object], None]]]]
+"""`(definitions, worker, value_codec, notice_handlers)` of an app."""
 
 
 def _sigterm_noop(_signum: int, _frame: FrameType | None) -> None:
@@ -43,7 +51,8 @@ def install_child_signal_handlers() -> None:
         signal.signal(signal.SIGTERM, _sigterm_noop)
 
 
-def _extract_app_parts(app_obj: Any) -> tuple[Any, Any, Any, list[tuple[str, Any]]]:
+# SAFETY: `app_obj` is the object that the locator names, of any type; the isinstance check below refuses anything but `AsyncHorsies` or `Horsies`.
+def _extract_app_parts(app_obj: object) -> AppParts:
     """Extract `(definitions, worker, value_codec, notice_handlers)` from `AsyncHorsies` or `Horsies`."""
     from horsies._app import AsyncHorsies
     from horsies._blocking import Horsies
@@ -61,7 +70,8 @@ def _extract_app_parts(app_obj: Any) -> tuple[Any, Any, Any, list[tuple[str, Any
     )
 
 
-def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: Any) -> int:
+# SAFETY: `app_obj` is the object that the locator names, of any type; `_extract_app_parts` refuses anything but `AsyncHorsies` or `Horsies`.
+def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: object) -> int:
     """Serve a child host on `socket_fd` for `worker_pid` using an already-loaded app object."""
     install_child_signal_handlers()
     definitions, worker, value_codec, notice_handlers = _extract_app_parts(app_obj)

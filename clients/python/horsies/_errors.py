@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import dataclass_transform
 
 from horsies._class_markers import error_code_of, mark_error_code
-from horsies._outcome_support import LookedAtKind
+from horsies._outcome_support import HiddenSubclassKeywords, LookedAtKind
 from horsies._reasons import HorsiesDefect
 
 
@@ -14,7 +14,7 @@ class _DeclaredErrorKind(LookedAtKind):
     """Metaclass of `Error`: `isinstance(error, DeclaredError)` marks the error as looked at, and every instance is
     made of a hidden subclass (see `LookedAtKind`)."""
 
-    def hidden_subclass_keywords(cls) -> dict[str, object]:
+    def hidden_subclass_keywords(cls) -> HiddenSubclassKeywords:
         code = error_code_of(cls)
         if code is None:
             raise HorsiesDefect('Error', f'{cls.__name__} has no error code mark')

@@ -11,7 +11,7 @@ from __future__ import annotations
 import ast
 import inspect
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal, TypedDict
 
 from horsies._catalog.catalog import CheckProblemCode
 from horsies.core.client_checks.body_read import parse_function_tree
@@ -22,7 +22,7 @@ from horsies.core.client_checks.names import (
     names_bound_in,
     resolve_dotted_name,
 )
-from horsies.core.client_checks.subject import HostSubject, host_problem, workflow_subject
+from horsies.core.client_checks.subject import HostProblem, HostSubject, host_problem, workflow_subject
 
 if TYPE_CHECKING:
     from horsies._definitions import DurableFunction
@@ -90,12 +90,25 @@ _CONCURRENCY_CALLS: Final[frozenset[str]] = frozenset(
 )
 
 
+class DurableBodyScan(TypedDict):
+    """What the scan of one durable body found, as the bridge takes it."""
+
+    workflow_name: str
+    version: int
+    body_kind: Literal['ASYNC', 'BLOCKING']
+    step_calls: list[dict[str, str]]
+    observed_calls: list[dict[str, str]]
+    sent_calls: list[dict[str, str]]
+    inline_step_tasks: list[str]
+    unresolved_calls: list[str]
+
+
 def scan_durable_body(
     wf: DurableFunction[Any, Any, Any],
-) -> tuple[dict[str, object], list[dict[str, object]]]:
+) -> tuple[DurableBodyScan, list[HostProblem]]:
     """Scan a durable function body AST for forbidden operations and collect `DurableBodyScan` data."""
     subject = workflow_subject(wf.name, wf.version)
-    problems: list[dict[str, object]] = []
+    problems: list[HostProblem] = []
     step_calls: list[dict[str, str]] = []
     observed_calls: list[dict[str, str]] = []
     sent_calls: list[dict[str, str]] = []
@@ -116,7 +129,7 @@ def scan_durable_body(
             unresolved_calls=unresolved_calls,
             function_tree=fn_ast,
         ).scan(fn_ast)
-    scan_dict: dict[str, object] = {
+    scan_dict: DurableBodyScan = {
         'workflow_name': wf.name,
         'version': wf.version,
         'body_kind': 'ASYNC' if wf._is_async else 'BLOCKING',
@@ -154,19 +167,19 @@ class _DurableBodyScanner:
         *,
         wf: DurableFunction[Any, Any, Any],
         subject: HostSubject,
-        problems: list[dict[str, object]],
+        problems: list[HostProblem],
         step_calls: list[dict[str, str]],
         observed_calls: list[dict[str, str]],
         sent_calls: list[dict[str, str]],
         inline_step_tasks: list[str],
         unresolved_calls: list[str],
         function_tree: ast.AST,
-        function: Callable[..., Any] | None = None,
+        function: Callable[..., object] | None = None,
         depth: int = 0,
         visited: set[int] | None = None,
     ) -> None:
         self._wf = wf
-        self._function: Callable[..., Any] = function if function is not None else wf._body
+        self._function: Callable[..., object] = function if function is not None else wf._body
         self._depth = depth
         self._visited: set[int] = visited if visited is not None else {id(self._function)}
         self._subject = subject

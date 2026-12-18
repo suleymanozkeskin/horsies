@@ -17,4 +17,4 @@ from horsies.core.client_checks.client_only import (
     scan_discarded_outcomes as scan_discarded_outcomes,
 )
 from horsies.core.client_checks.run import ClientCheckFindings as ClientCheckFindings, run_client_checks as run_client_checks
-from horsies.core.client_checks.subject import HostSubject as HostSubject
+from horsies.core.client_checks.subject import HostProblem as HostProblem, HostSubject as HostSubject

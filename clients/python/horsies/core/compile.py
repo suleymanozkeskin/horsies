@@ -3,14 +3,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import sys
 from collections.abc import Callable
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, TypedDict, cast
 
 import horsies._core as _core
+from horsies.core.bridge_dict import BridgeDict
 from horsies._class_markers import error_code_of, signal_buffer_limit_of, signal_name_of
 from horsies._outcome_support import (
     BodyEndClean,
@@ -25,7 +27,9 @@ from horsies._outcome_support import (
 from horsies._reasons import BuiltInCode, CallName, CheckProblemCode, HorsiesDefect
 from horsies._outcomes import Err, Ok
 from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection
-from horsies.core.client_checks import HOST_FINDING_CODES, HostSubject, run_client_checks
+from horsies.core.client_checks import HOST_FINDING_CODES, HostProblem, HostSubject, run_client_checks
+from horsies.core.client_checks.durable_scan import DurableBodyScan
+from horsies.core.client_checks.graph_check import GraphBlueprint
 from horsies.core.client_checks.durable_scan import UNREADABLE_BODY, UNRESOLVED_CHILD, UNRESOLVED_STEP
 from horsies.core.codec_failures import DecodeFailure
 from horsies.core.codec import (
@@ -75,13 +79,13 @@ def _td_days(td: timedelta) -> int:
     return int(td.total_seconds() // 86_400)
 
 
-def _retention_dict(ret: Retention) -> dict[str, object]:
+def _retention_dict(ret: Retention) -> BridgeDict:
     if ret._days is None:
         return {'kind': 'FOREVER'}
     return {'kind': 'PERIOD', 'days': ret._days}
 
 
-def _retry_dict(retry: Retry | None) -> dict[str, object] | None:
+def _retry_dict(retry: Retry | None) -> BridgeDict | None:
     if retry is None or retry._kind == 'NONE':
         return None
     codes = _retry_code_strings(retry)
@@ -144,7 +148,7 @@ def _run_limit_binding(rl: RunLimit | KeyedRunLimit | None) -> dict[str, str] | 
     return {'limit_name': rl._limit._name, 'scope': rl._scope}
 
 
-def _hook_target_dict(hook: EndHook) -> dict[str, object]:
+def _hook_target_dict(hook: EndHook) -> BridgeDict:
     if hook._kind == 'TASK':
         return {
             'kind': 'TASK',
@@ -166,7 +170,7 @@ def _wait_target_dict(defn: AnyTask | AnyWorkflow) -> dict[str, str]:
     return {'kind': 'TASK', 'name': defn.name}
 
 
-def _compile_cluster_settings(cluster: Cluster | None) -> dict[str, object]:
+def _compile_cluster_settings(cluster: Cluster | None) -> BridgeDict:
     from horsies._app import Cluster
 
     c = cluster if cluster is not None else Cluster()
@@ -182,16 +186,17 @@ def _compile_cluster_settings(cluster: Cluster | None) -> dict[str, object]:
     }
 
 
-def _collect_queues(definitions: Definitions) -> list[dict[str, object]]:
+def _collect_queues(definitions: Definitions) -> list[BridgeDict]:
     from horsies._definitions import Task
 
-    seen: dict[str, dict[str, object]] = {}
+    seen: dict[str, BridgeDict] = {}
     for t in definitions._tasks:
         if isinstance(t, Task):
             q = t._execution.queue
             if q.name not in seen:
                 seen[q.name] = {'name': q.name, 'priority': q._priority, 'cap': q._cap._limit}
     for wf in definitions._workflows:
+        # SAFETY: `AnyWorkflow` has one subclass, `_WorkflowBase`, whose subclasses are `DurableFunction` and `Graph`; `WorkflowDefinition` is that union.
         wf_impl = cast('WorkflowDefinition', wf)
         q = wf_impl._execution.queue
         if q.name not in seen:
@@ -199,7 +204,7 @@ def _collect_queues(definitions: Definitions) -> list[dict[str, object]]:
     return list(seen.values())
 
 
-def _collect_queue_declarations(definitions: Definitions) -> list[dict[str, object]]:
+def _collect_queue_declarations(definitions: Definitions) -> list[BridgeDict]:
     return [
         {
             'name': q['name'],
@@ -215,19 +220,21 @@ def compile_app_definitions(
     definitions: Definitions,
     *,
     cluster: Cluster | None = None,
-) -> tuple[dict[str, object], list[dict[str, object]]]:
+) -> tuple[BridgeDict, list[BridgeDict]]:
     """Compile `Definitions` into `(app_definitions_dict, task_checks_list)` for core."""
     from horsies._definitions import DatabaseStepTask, DurableFunction, RunLimit, Task, retention_of
 
     ret_seen: set[tuple[str, str, int | None]] = set()
-    retention_classes: list[dict[str, object]] = []
+    retention_classes: list[BridgeDict] = []
     error_codes_seen: set[str] = set()
-    run_limits_seen: dict[str, dict[str, object]] = {}
-    tasks_list: list[dict[str, object]] = []
-    task_checks: list[dict[str, object]] = []
-    workflows_by_name: dict[str, dict[str, object]] = {}
-    workflow_versions: list[dict[str, object]] = []
-    code_schedules: list[dict[str, object]] = []
+    run_limits_seen: dict[str, BridgeDict] = {}
+    tasks_list: list[BridgeDict] = []
+    task_checks: list[BridgeDict] = []
+    workflows_by_name: dict[str, BridgeDict] = {}
+    workflow_versions: list[BridgeDict] = []
+    code_schedules: list[BridgeDict] = []
+    signal_entries_of: dict[str, list[BridgeDict]] = {}
+    published_names_of: dict[str, list[str]] = {}
 
     def _add_ret(family: str, ret: Retention) -> None:
         key = (family, 'FOREVER' if ret._days is None else 'PERIOD', ret._days)
@@ -256,6 +263,7 @@ def compile_app_definitions(
 
     for t in definitions._tasks:
         if isinstance(t, Task):
+            # SAFETY: the isinstance above narrows to `Task` with unknown type arguments; `Any` names them, and this code reads no type argument.
             _add_ret('TASK', retention_of(cast('Task[Any, Any, Any]', t)))
             _add_run_limit(t._run_limit)
             decl_codes = sorted(t._error_map.keys())
@@ -305,12 +313,13 @@ def compile_app_definitions(
             )
 
     for wf in definitions._workflows:
+        # SAFETY: `AnyWorkflow` has one subclass, `_WorkflowBase`, whose subclasses are `DurableFunction` and `Graph`; `WorkflowDefinition` is that union.
         wf_impl = cast('WorkflowDefinition', wf)
         _add_ret('WORKFLOW', retention_of(wf_impl))
         _add_run_limit(wf_impl._run_limit)
         error_codes_seen.update(wf_impl._error_map.keys())
         form = 'DURABLE_FUNCTION' if isinstance(wf, DurableFunction) else 'GRAPH'
-        sig_entries: list[dict[str, object]] = []
+        sig_entries: list[BridgeDict] = []
         sig_names: list[str] = []
         for s in wf_impl._signals:
             declared_name = signal_name_of(s)
@@ -320,25 +329,27 @@ def compile_app_definitions(
             sig_entries.append({'name': s_name, 'buffer_limit': s_limit})
             sig_names.append(s_name)
         if wf.name not in workflows_by_name:
+            published_names = [p.name for p in wf_impl._published]
+            signal_entries_of[wf.name] = sig_entries
+            published_names_of[wf.name] = published_names
             workflows_by_name[wf.name] = {
                 'name': wf.name,
                 'form': form,
                 'signals': sig_entries,
-                'published_value_names': [p.name for p in wf_impl._published],
+                'published_value_names': published_names,
             }
         else:
-            existing = workflows_by_name[wf.name]
-            existing_sigs = cast('list[dict[str, object]]', existing['signals'])
+            existing_sigs = signal_entries_of[wf.name]
             existing_names = {str(s['name']) for s in existing_sigs}
             for se in sig_entries:
                 if str(se['name']) not in existing_names:
                     existing_sigs.append(se)
-            existing_pubs = cast('list[str]', existing['published_value_names'])
+            existing_pubs = published_names_of[wf.name]
             for p in wf_impl._published:
                 if p.name not in existing_pubs:
                     existing_pubs.append(p.name)
 
-        ver_entry: dict[str, object] = {
+        ver_entry: BridgeDict = {
             'workflow_name': wf.name,
             'version': wf.version,
             'wake_up_queue': wf_impl._execution.queue.name,
@@ -362,7 +373,7 @@ def compile_app_definitions(
         if code_schedule is not None:
             code_schedules.append(code_schedule)
 
-    app_defs: dict[str, object] = {
+    app_defs: BridgeDict = {
         'retention_classes': retention_classes,
         'error_codes': sorted(error_codes_seen),
         'run_limits': list(run_limits_seen.values()),
@@ -378,7 +389,7 @@ def compile_app_definitions(
 def _compile_code_schedule(
     sched: Schedule,
     add_ret: Callable[[str, Retention], None],
-) -> dict[str, object] | None:
+) -> BridgeDict | None:
     """The code schedule for the core, or `None` for a schedule whose input does not encode.
 
     Such a schedule is not compiled: the read of the definitions reports `SCHEDULE_INPUT_DOES_NOT_FIT`, and `create`
@@ -397,7 +408,7 @@ def _compile_code_schedule(
         ret = target._retention
     if isinstance(target, (Task, DatabaseStepTask)):
         add_ret('TASK', ret)
-        target_dict: dict[str, object] = {
+        target_dict: BridgeDict = {
             'kind': 'TASK',
             'task_name': target.name,
             'priority': sched._priority,
@@ -426,6 +437,7 @@ def _compile_code_schedule(
     }
 
 
+# SAFETY: a task body has the signature `(Attempt, In) -> Result | Awaitable[Result]` and `In` and the result differ per task, so no `Callable` form names them; `inspect.iscoroutinefunction` and `decode_bytes` then tell the call apart.
 def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | None = None) -> tuple[Callable[..., Any], bool]:
     """Wrap a Python task body (or TestRuntime stand-in) for `bridge/src/app_code.rs`."""
     from horsies._blocking import Attempt
@@ -438,7 +450,7 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
 
     if is_async:
 
-        async def _async_runner(core_attempt: _core.CoreAttempt, raw_input: bytes) -> dict[str, object]:
+        async def _async_runner(core_attempt: _core.CoreAttempt, raw_input: bytes) -> BridgeDict:
             ledger, token = begin_ledger()
             try:
                 decoded_in = decode_bytes(raw_input, in_tp)
@@ -453,7 +465,7 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
 
         return _async_runner, False
 
-    def _sync_runner(core_attempt: _core.CoreAttempt, raw_input: bytes) -> dict[str, object]:
+    def _sync_runner(core_attempt: _core.CoreAttempt, raw_input: bytes) -> BridgeDict:
         ledger, token = begin_ledger()
         try:
             decoded_in = decode_bytes(raw_input, in_tp)
@@ -469,6 +481,7 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
     return _sync_runner, True
 
 
+# SAFETY: a database step body has the signature `(CallerTransaction, In) -> Result | Awaitable[Result]` and `In` and the result differ per task, so no `Callable` form names them.
 def wrap_database_step_body(
     task: DatabaseStepTask[Any, Any, Any], *, stand_in: Callable[..., Any] | None = None
 ) -> tuple[Callable[..., Any], bool]:
@@ -483,7 +496,7 @@ def wrap_database_step_body(
 
     if is_async:
 
-        async def _async_runner(core_tx: _core.CoreStepTx, raw_input: bytes) -> dict[str, object]:
+        async def _async_runner(core_tx: _core.CoreStepTx, raw_input: bytes) -> BridgeDict:
             ledger, token = begin_ledger()
             try:
                 decoded_in = decode_bytes(raw_input, in_tp)
@@ -499,7 +512,7 @@ def wrap_database_step_body(
 
         return _async_runner, False
 
-    def _sync_runner(core_tx: _core.CoreStepTx, raw_input: bytes) -> dict[str, object]:
+    def _sync_runner(core_tx: _core.CoreStepTx, raw_input: bytes) -> BridgeDict:
         ledger, token = begin_ledger()
         try:
             decoded_in = decode_bytes(raw_input, in_tp)
@@ -516,19 +529,20 @@ def wrap_database_step_body(
     return _sync_runner, True
 
 
-def _built_in_failure_end(code: BuiltInCode, message: str) -> dict[str, object]:
+def _built_in_failure_end(code: BuiltInCode, message: str) -> BridgeDict:
     """The end of a body with a built-in failure code and a message. No value is stored."""
     return {'kind': 'DECLARED_ERROR', 'error_code': code.value, 'error_message': message, 'error_data': None}
 
 
-def _stored_input_unreadable_end(failure: DecodeFailure) -> dict[str, object]:
+def _stored_input_unreadable_end(failure: DecodeFailure) -> BridgeDict:
     """The end of an attempt whose stored input does not decode into the input type. No body runs."""
     return _built_in_failure_end(
         BuiltInCode.STORED_INPUT_UNREADABLE, f'the stored input does not read as the input type: {failure.message}'
     )
 
 
-def _encode_task_end(res: object, ledger: LookedAtLedger, ok_tp: object) -> dict[str, object]:
+# SAFETY: `res` is what a user body returned, of any type; `judge_body_end` and the isinstance checks of `_encode_task_result` test it before use, and `ok_tp` is a type form that only `decode_bytes` reads.
+def _encode_task_end(res: object, ledger: LookedAtLedger, ok_tp: object) -> BridgeDict:
     """The end of a task body: the result, or the end that the core builds for a failed outcome that the body left
     unlooked at (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` for a Maybe) or returned
     (`FAILED_OUTCOME_RETURNED`). The client names the call and the outcome. The core builds the code and the message.
@@ -549,7 +563,8 @@ def _encode_task_end(res: object, ledger: LookedAtLedger, ok_tp: object) -> dict
             return _encode_task_result(res, ok_tp)
 
 
-def _encode_task_result(res: object, ok_tp: object) -> dict[str, object]:
+# SAFETY: `res` is what a user body returned, of any type; the isinstance checks below test it before use, and `ok_tp` is a type form that only `decode_bytes` reads.
+def _encode_task_result(res: object, ok_tp: object) -> BridgeDict:
     """The end of a body that returned `res`.
 
     `Ok(value)`: the value must encode and must read back as the declared type, or the end is
@@ -557,6 +572,7 @@ def _encode_task_result(res: object, ok_tp: object) -> dict[str, object]:
     else is `RETURN_NOT_A_TASK_RESULT`.
     """
     if isinstance(res, Ok):
+        # SAFETY: the isinstance above makes `res` an `Ok` with unknown type argument; `encode_value` takes any value, so `object` is the type read.
         encoded = encode_value(cast('Ok[object]', res).value)
         if isinstance(encoded, Err):
             return _built_in_failure_end(
@@ -570,6 +586,7 @@ def _encode_task_result(res: object, ok_tp: object) -> dict[str, object]:
             )
         return {'kind': 'OK', 'output': encoded.value}
     if isinstance(res, Err):
+        # SAFETY: the isinstance above makes `res` an `Err` with unknown type argument; `extract_declared_error_payload` takes the error as `object`.
         payload = extract_declared_error_payload(cast('Err[object]', res).error)
         if isinstance(payload, Err):
             return _built_in_failure_end(
@@ -600,6 +617,7 @@ def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes], str]
     return _run_builder
 
 
+# SAFETY: `tp` is the declared type of a task or workflow value, in any annotation form; `decode_bytes` resolves the form and refuses one it cannot read.
 def _make_value_checker(tp: object) -> Callable[[bytes], str | None]:
     def _check(raw: bytes) -> str | None:
         decoded = decode_bytes(raw, tp)
@@ -615,25 +633,27 @@ def compile_app_code(
     *,
     worker: Worker | None = None,
     value_codec: ValueCodec | None = None,
-    event_loop: object | None = None,
-) -> dict[str, object]:
+    event_loop: asyncio.AbstractEventLoop | None = None,
+) -> BridgeDict:
     """Compile Python task/db-step/workflow bodies, value checks, hooks, and codec for `parse_app_code`."""
     from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task
 
-    tasks_map: dict[str, dict[str, object]] = {}
-    db_steps_map: dict[str, dict[str, object]] = {}
-    durable_list: list[dict[str, object]] = []
-    graph_list: list[dict[str, object]] = []
-    value_types: list[dict[str, object]] = []
+    tasks_map: dict[str, BridgeDict] = {}
+    db_steps_map: dict[str, BridgeDict] = {}
+    durable_list: list[BridgeDict] = []
+    graph_list: list[BridgeDict] = []
+    value_types: list[BridgeDict] = []
 
     for t in definitions._tasks:
         if isinstance(t, Task):
+            # SAFETY: the isinstance above narrows to `Task` with unknown type arguments; `Any` names them, and this code reads no type argument.
             t_impl = cast('Task[Any, Any, Any]', t)
             runner, is_blocking = wrap_task_body(t_impl)
             tasks_map[t_impl.name] = {'is_blocking': is_blocking, 'body': runner}
             value_types.append({'kind': 'TASK_INPUT', 'name': t_impl.name, 'check': _make_value_checker(t_impl._input_type)})
             value_types.append({'kind': 'TASK_OUTCOME', 'name': t_impl.name, 'check': _make_value_checker(t_impl._ok_type)})
         elif isinstance(t, DatabaseStepTask):
+            # SAFETY: the isinstance above narrows to `DatabaseStepTask` with unknown type arguments; `Any` names them, and this code reads no type argument.
             db_impl = cast('DatabaseStepTask[Any, Any, Any]', t)
             runner, is_blocking = wrap_database_step_body(db_impl)
             db_steps_map[db_impl.name] = {'is_blocking': is_blocking, 'body': runner}
@@ -646,6 +666,7 @@ def compile_app_code(
         if wf_key in seen_wf_keys:
             continue
         seen_wf_keys.add(wf_key)
+        # SAFETY: `AnyWorkflow` has one subclass, `_WorkflowBase`, whose subclasses are `DurableFunction` and `Graph`; `WorkflowDefinition` is that union.
         wf_impl = cast('WorkflowDefinition', wf)
         value_types.append(
             {'kind': 'WORKFLOW_INPUT', 'name': wf.name, 'version': wf.version, 'check': _make_value_checker(wf_impl._input_type)}
@@ -654,6 +675,7 @@ def compile_app_code(
             {'kind': 'WORKFLOW_OUTCOME', 'name': wf.name, 'version': wf.version, 'check': _make_value_checker(wf_impl._ok_type)}
         )
         if isinstance(wf, DurableFunction):
+            # SAFETY: the isinstance above narrows to `DurableFunction` with unknown type arguments; `Any` names them, and this code reads no type argument.
             df_impl = cast('DurableFunction[Any, Any, Any]', wf)
             durable_list.append(
                 {
@@ -667,6 +689,7 @@ def compile_app_code(
                 }
             )
         elif isinstance(wf, Graph):
+            # SAFETY: the isinstance above narrows to `Graph` with unknown type arguments; `Any` names them, and this code reads no type argument.
             gr_impl = cast('Graph[Any, Any]', wf)
             graph_list.append(
                 {
@@ -676,7 +699,7 @@ def compile_app_code(
                 }
             )
 
-    child_start: list[dict[str, object]] = []
+    child_start: list[BridgeDict] = []
     if worker is not None and worker._child_process_start is not None:
         hook_fn = worker._child_process_start._function
         if inspect.iscoroutinefunction(hook_fn):
@@ -690,8 +713,6 @@ def compile_app_code(
             def _sync_hook(_kind: str) -> None:
                 res = hook_fn()
                 if inspect.isawaitable(res):
-                    import asyncio
-
                     async def _await_res() -> None:
                         await res
 
@@ -710,7 +731,7 @@ def compile_app_code(
     }
 
 
-def compile_database_config(db: Database) -> dict[str, object]:
+def compile_database_config(db: Database) -> BridgeDict:
     return {
         'url': db._url,
         'pooler_session_url': db._pooler_session_url,
@@ -721,7 +742,7 @@ def compile_database_config(db: Database) -> dict[str, object]:
     }
 
 
-def _default_child_launch() -> dict[str, object]:
+def _default_child_launch() -> BridgeDict:
     app_locator = app_locator_from_environment()
     child_args = ['-m', 'horsies.core.worker.child_main']
     if app_locator:
@@ -743,8 +764,8 @@ def compile_client_config(
     telemetry: Telemetry,
     refuse_sends_and_starts: bool,
     give_up_after: timedelta | None = None,
-) -> dict[str, object]:
-    app_dbs: dict[str, dict[str, object]] = {}
+) -> BridgeDict:
+    app_dbs: dict[str, BridgeDict] = {}
     for adb in app_databases:
         rw = adb._relay_wake
         if rw._kind == 'LISTEN_ON_DATABASE_URL':
@@ -760,7 +781,7 @@ def compile_client_config(
             'relay_wake': rw_dict,
         }
 
-    worker_dict: dict[str, object] | None = None
+    worker_dict: BridgeDict | None = None
     if worker is not None:
         worker_dict = {
             'name': worker._name,
@@ -814,7 +835,7 @@ def compile_client_config(
         }
 
     sched_dict = None if scheduler is None else {'check_interval_us': _td_us(scheduler._check_interval)}
-    tel_dict: dict[str, object] = {
+    tel_dict: BridgeDict = {
         'logs': telemetry._logs.value,
         'metrics_port': telemetry._metrics_port,
         'otlp_trace': telemetry._otlp_trace_endpoint,
@@ -861,92 +882,120 @@ def _targets_of_unresolved_calls(
     return targets
 
 
+class _BlueprintTaskBody(TypedDict):
+    task_name: str
+
+
+class _BlueprintChildBody(TypedDict):
+    workflow_name: str
+
+
+class _BlueprintNodeBody(TypedDict, total=False):
+    TASK: _BlueprintTaskBody
+    CHILD_WORKFLOW: _BlueprintChildBody
+
+
+class _BlueprintNode(TypedDict, total=False):
+    body: _BlueprintNodeBody
+
+
+class _BlueprintDocument(TypedDict, total=False):
+    """The parts of a graph blueprint document that the wait edges read."""
+
+    nodes: list[_BlueprintNode]
+
+
+def _version_entries(app_defs: BridgeDict) -> list[BridgeDict]:
+    """The `workflow_versions` list that `compile_app_definitions` put in `app_defs`."""
+    # SAFETY: `compile_app_definitions` builds `workflow_versions` as the list of the version entries (`BridgeDict`).
+    return cast('list[BridgeDict]', app_defs['workflow_versions'])
+
+
+def _wait_targets_of(entry: BridgeDict, key: str) -> list[dict[str, str]]:
+    """A list of `{kind, name}` wait targets of a version entry: `step_definitions`, `observed_definitions` or
+    `sent_definitions`."""
+    # SAFETY: `compile_app_definitions` sets these keys of an entry to lists of `_wait_target_dict` results.
+    return cast('list[dict[str, str]]', entry[key])
+
+
+def _version_key(entry: BridgeDict) -> tuple[str, int]:
+    """The `(workflow_name, version)` of a version entry."""
+    # SAFETY: `compile_app_definitions` sets `workflow_name` to a `str` and `version` to an `int` in each entry.
+    return (cast('str', entry['workflow_name']), cast('int', entry['version']))
+
+
+def _blueprint_targets(raw_json: str, key: tuple[str, int]) -> list[tuple[str, str]]:
+    """The tasks and the child workflows that the nodes of a blueprint name."""
+    try:
+        # SAFETY: the text is the blueprint that `_core.parse_graph_blueprint_data` accepted in `check_graph_workflow`: an object with `nodes`, each node with a `body` keyed by the node kind.
+        doc = cast('_BlueprintDocument', json.loads(raw_json))
+    except json.JSONDecodeError as error:
+        raise HorsiesDefect(
+            f'graph {key[0]} v{key[1]}',
+            f'the blueprint JSON that the core returned is not JSON: {error}',
+        ) from error
+    found_targets: list[tuple[str, str]] = []
+    for node in doc.get('nodes', []):
+        body = node.get('body', {})
+        if 'TASK' in body:
+            found_targets.append(('TASK', body['TASK']['task_name']))
+        elif 'CHILD_WORKFLOW' in body:
+            found_targets.append(('WORKFLOW', body['CHILD_WORKFLOW']['workflow_name']))
+    return found_targets
+
+
+def _calls_of(scan: DurableBodyScan, field: Literal['step_calls', 'observed_calls', 'sent_calls']) -> list[tuple[str, str]]:
+    return [(item['kind'], item['name']) for item in scan[field]]
+
+
 def _enrich_workflow_version_targets(
-    app_defs: dict[str, object],
+    app_defs: BridgeDict,
     definitions: Definitions,
-    blueprints: list[dict[str, object]],
-    body_scans: list[dict[str, object]],
+    blueprints: list[GraphBlueprint],
+    body_scans: list[DurableBodyScan],
 ) -> None:
     listed_tasks = {t.name for t in definitions._tasks}
     listed_workflows = {wf.name for wf in definitions._workflows}
-    versions = cast('list[dict[str, object]]', app_defs['workflow_versions'])
-    by_key = {(str(v['workflow_name']), int(cast('int', v['version']))): v for v in versions}
+    by_key = {_version_key(v): v for v in _version_entries(app_defs)}
 
     for bp in blueprints:
-        key = (str(bp['workflow_name']), int(cast('int', bp['version'])))
+        key = (bp['workflow_name'], bp['version'])
         ver = by_key.get(key)
         if ver is None:
             continue
-        raw_json = bp.get('blueprint_json')
-        if not isinstance(raw_json, str):
-            continue
-        try:
-            doc = cast('dict[str, object]', json.loads(raw_json))
-        except json.JSONDecodeError as error:
-            raise HorsiesDefect(
-                f'graph {key[0]} v{key[1]}',
-                f'the blueprint JSON that the core returned is not JSON: {error}',
-            ) from error
-        nodes = cast('list[dict[str, object]]', doc.get('nodes', []))
-        found_targets: list[tuple[str, str]] = []
-        for node in nodes:
-            body = cast('dict[str, object]', node.get('body', {}))
-            if 'TASK' in body:
-                t_body = cast('dict[str, object]', body['TASK'])
-                found_targets.append(('TASK', str(t_body['task_name'])))
-            elif 'CHILD_WORKFLOW' in body:
-                c_body = cast('dict[str, object]', body['CHILD_WORKFLOW'])
-                found_targets.append(('WORKFLOW', str(c_body['workflow_name'])))
         _merge_listed_targets(
-            cast('list[dict[str, str]]', ver['step_definitions']),
-            found_targets,
+            _wait_targets_of(ver, 'step_definitions'),
+            _blueprint_targets(bp['blueprint_json'], key),
             listed_tasks,
             listed_workflows,
         )
 
     for scan in body_scans:
-        key = (str(scan['workflow_name']), int(cast('int', scan['version'])))
+        key = (scan['workflow_name'], scan['version'])
         ver = by_key.get(key)
         if ver is None:
             continue
-        step_cands: list[tuple[str, str]] = [
-            (str(item['kind']), str(item['name']))
-            for item in cast('list[dict[str, str]]', scan.get('step_calls', []))
-        ]
-        for inline_name in cast('list[str]', scan.get('inline_step_tasks', [])):
-            step_cands.append(('TASK', inline_name))
-        step_cands.extend(_targets_of_unresolved_calls(cast('list[str]', scan.get('unresolved_calls', [])), definitions, key))
-        _merge_listed_targets(
-            cast('list[dict[str, str]]', ver['step_definitions']),
-            step_cands,
-            listed_tasks,
-            listed_workflows,
-        )
-        obs_cands = [
-            (str(item['kind']), str(item['name']))
-            for item in cast('list[dict[str, str]]', scan.get('observed_calls', []))
-        ]
+        step_cands = _calls_of(scan, 'step_calls')
+        step_cands.extend(('TASK', inline_name) for inline_name in scan['inline_step_tasks'])
+        step_cands.extend(_targets_of_unresolved_calls(scan['unresolved_calls'], definitions, key))
+        _merge_listed_targets(_wait_targets_of(ver, 'step_definitions'), step_cands, listed_tasks, listed_workflows)
         if 'observed_definitions' in ver:
             _merge_listed_targets(
-                cast('list[dict[str, str]]', ver['observed_definitions']),
-                obs_cands,
+                _wait_targets_of(ver, 'observed_definitions'),
+                _calls_of(scan, 'observed_calls'),
                 listed_tasks,
                 listed_workflows,
             )
-        sent_cands = [
-            (str(item['kind']), str(item['name']))
-            for item in cast('list[dict[str, str]]', scan.get('sent_calls', []))
-        ]
         if 'sent_definitions' in ver:
             _merge_listed_targets(
-                cast('list[dict[str, str]]', ver['sent_definitions']),
-                sent_cands,
+                _wait_targets_of(ver, 'sent_definitions'),
+                _calls_of(scan, 'sent_calls'),
                 listed_tasks,
                 listed_workflows,
             )
 
 
-def compile_check_inputs(definitions: Definitions) -> dict[str, object]:
+def compile_check_inputs(definitions: Definitions) -> BridgeDict:
     app_defs, task_checks = compile_app_definitions(definitions)
     found = run_client_checks(definitions)
     blueprints, body_scans, host_problems = found.blueprints, found.body_scans, found.host_problems
@@ -973,7 +1022,7 @@ def compile_client_inputs(
     value_codec: ValueCodec | None,
     refuse_sends_and_starts: bool,
     give_up_after: timedelta | None,
-) -> dict[str, object]:
+) -> BridgeDict:
     cluster = worker._cluster if worker is not None else None
     app_defs, task_checks = compile_app_definitions(definitions, cluster=cluster)
     found = run_client_checks(definitions)
@@ -1001,7 +1050,7 @@ def compile_client_inputs(
     }
 
 
-def compile_test_runtime_inputs(definitions: Definitions) -> dict[str, object]:
+def compile_test_runtime_inputs(definitions: Definitions) -> BridgeDict:
     app_defs, task_checks = compile_app_definitions(definitions)
     found = run_client_checks(definitions)
     blueprints, body_scans, host_problems = found.blueprints, found.body_scans, found.host_problems
@@ -1018,10 +1067,12 @@ def compile_test_runtime_inputs(definitions: Definitions) -> dict[str, object]:
     }
 
 
+# SAFETY: `raw_problems` is the `findings` or `problems` value of a core answer (a `BridgeDict` value, so `object`): a list of dicts with the string keys `code`, `severity`, `subject` and `detail`.
 def decode_config_problems(raw_problems: object) -> tuple[ConfigProblem, ...]:
     """The problems of a core check answer, as public problems. A passed check sends its findings here. Pure."""
     from horsies._app import CheckSubject, ConfigProblem
 
+    # SAFETY: the core answer lists dicts with the string keys `code`, `severity`, `subject` and `detail`.
     items = cast('list[dict[str, str]]', raw_problems)
     return tuple(
         ConfigProblem(
@@ -1034,9 +1085,11 @@ def decode_config_problems(raw_problems: object) -> tuple[ConfigProblem, ...]:
     )
 
 
+# SAFETY: `raw_problems` is the `problems` value of a core answer (a `BridgeDict` value, so `object`): a list of dicts with the string keys `code`, `severity`, `subject` and `detail`.
 def decode_invalid_config(raw_problems: object, call: CallName) -> InvalidConfig:
     from horsies._app import CheckSubject, ConfigProblem, InvalidConfig
 
+    # SAFETY: the core answer lists dicts with the string keys `code`, `severity`, `subject` and `detail`.
     items = cast('list[dict[str, str]]', raw_problems)
     parsed: list[ConfigProblem] = [
         ConfigProblem(
@@ -1107,23 +1160,28 @@ def client_refusal(
     return PublicInvalidConfig(problems=(problems[0], *problems[1:]), call=call)
 
 
+# SAFETY: the parameter is the `host_problems` value of the check inputs (a `BridgeDict` value, so `object`); it is the `list[HostProblem]` that `run_client_checks` built, and the cast below checks nothing more.
 def host_findings(host_problems: object) -> list[ConfigProblem]:
     """The host problems that the core gives the severity `FINDING`, as public problems. The core answer of a passed
     `check` does not list findings, so `check` picks them here (see `HOST_FINDING_CODES`)."""
     from horsies._app import CheckSubject as PublicCheckSubject, ConfigProblem as PublicConfigProblem
 
+    # SAFETY: `host_problems` is the `list[HostProblem]` that `run_client_checks` put in the check inputs.
+    items = cast('list[HostProblem]', host_problems)
     return [
         PublicConfigProblem(
-            code=CheckProblemCode(cast('str', item['code'])),
+            code=CheckProblemCode(item['code']),
             severity='FINDING',
-            subject=PublicCheckSubject(text=str(HostSubject.of_wire(cast('dict[str, object]', item['subject'])))),
-            detail=cast('str', item['detail']),
+            subject=PublicCheckSubject(text=str(HostSubject.of_wire(item['subject']))),
+            detail=item['detail'],
         )
-        for item in cast('list[dict[str, object]]', host_problems)
+        for item in items
         if item['code'] in HOST_FINDING_CODES
     ]
 
 
-def host_problems_that_block(host_problems: object) -> list[dict[str, object]]:
+# SAFETY: the parameter is the `host_problems` value of the check inputs (a `BridgeDict` value, so `object`); it is the `list[HostProblem]` that `run_client_checks` built.
+def host_problems_that_block(host_problems: object) -> list[HostProblem]:
     """The host problems without the findings (`HOST_FINDING_CODES`)."""
-    return [item for item in cast('list[dict[str, object]]', host_problems) if item['code'] not in HOST_FINDING_CODES]
+    # SAFETY: `host_problems` is the `list[HostProblem]` that `run_client_checks` put in the check inputs.
+    return [item for item in cast('list[HostProblem]', host_problems) if item['code'] not in HOST_FINDING_CODES]

@@ -15,6 +15,7 @@ from horsies._reasons import CallName, HorsiesDefect, InvalidCall, InvalidCallCo
 
 if TYPE_CHECKING:
     from horsies._codes import ParseDeferredInvalid, ParseInvalid, ParseLostInvalid
+    from horsies._definitions import AnyTask, AnyWorkflow
 
 
 def _parse_error(text_error: ValueError, call: CallName) -> InvalidCall[Any]:
@@ -47,7 +48,7 @@ def parse_lost_call_text(text: str) -> Ok[Any] | Err[InvalidCall[ParseInvalid]]:
     raise _missing_run_ids('parse_lost_call')
 
 
-def parse_lost_send_text(task: object, text: str) -> Ok[Any] | Err[InvalidCall[ParseLostInvalid]]:
+def parse_lost_send_text(task: AnyTask, text: str) -> Ok[Any] | Err[InvalidCall[ParseLostInvalid]]:
     """`task.parse_lost_send`: the `MaybeSent` of a send of `task` with no key."""
     try:
         subtag = _core.lost_call_subtag(text)
@@ -65,7 +66,7 @@ def parse_lost_send_text(task: object, text: str) -> Ok[Any] | Err[InvalidCall[P
     raise _missing_run_ids('parse_lost_send')
 
 
-def parse_lost_start_text(workflow: object, text: str) -> Ok[Any] | Err[InvalidCall[ParseLostInvalid]]:
+def parse_lost_start_text(workflow: AnyWorkflow, text: str) -> Ok[Any] | Err[InvalidCall[ParseLostInvalid]]:
     """`workflow.parse_lost_start`: the `MaybeStarted` of a start of `workflow` with no key."""
     try:
         subtag = _core.lost_call_subtag(text)

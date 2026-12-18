@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, TypeIs, cast
 
+from horsies.core.bridge_dict import BridgeDict
 from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
 from horsies._class_markers import signal_name_of
 from horsies._outcomes import Err
@@ -40,6 +41,7 @@ def _timedelta_to_micros(td: timedelta) -> int:
     return (td.days * 86_400 + td.seconds) * 1_000_000 + td.microseconds
 
 
+# SAFETY: `value` is a field of a user value of any type; `to_json_native` accepts any value and returns an error for one that cannot cross the wire.
 def _native_or_defect(value: object, field: str) -> object:
     """The JSON-native form of an input field of a node. A value that cannot cross the wire is a graph builder mistake."""
     native = to_json_native(value)
@@ -48,6 +50,7 @@ def _native_or_defect(value: object, field: str) -> object:
     return native.value
 
 
+# SAFETY: `value` is the input of a node, a user value of any type; `encode_value` accepts any value and returns an error for one that cannot cross the wire.
 def _encoded_or_defect(value: object, what: str) -> bytes:
     """The wire bytes of the input of a node. A value that cannot cross the wire is a graph builder mistake."""
     encoded = encode_value(value)
@@ -56,7 +59,7 @@ def _encoded_or_defect(value: object, what: str) -> bytes:
     return encoded.value
 
 
-def _encode_timer(until: timedelta | datetime) -> dict[str, object]:
+def _encode_timer(until: timedelta | datetime) -> BridgeDict:
     if isinstance(until, timedelta):
         return {'AFTER_DURATION': {'duration_micros': _timedelta_to_micros(until)}}
     if until.tzinfo is None or until.utcoffset() is None:
@@ -66,7 +69,7 @@ def _encode_timer(until: timedelta | datetime) -> dict[str, object]:
     return {'UNTIL': {'instant': iso}}
 
 
-def _encode_task_deadline(deadline: Deadline | None) -> dict[str, object] | None:
+def _encode_task_deadline(deadline: Deadline | None) -> BridgeDict | None:
     if deadline is None:
         return None
     scope = 'BEFORE_FIRST_ATTEMPT' if deadline._scope == 'FIRST_ATTEMPT' else 'BEFORE_EVERY_ATTEMPT'
@@ -90,8 +93,8 @@ def _encode_child_deadline(deadline: timedelta | datetime | None) -> object:
     return {'AT': {'instant': iso}}
 
 
-def _encode_hooks(hooks: Sequence[EndHook]) -> list[dict[str, object]]:
-    out: list[dict[str, object]] = []
+def _encode_hooks(hooks: Sequence[EndHook]) -> list[BridgeDict]:
+    out: list[BridgeDict] = []
     for hook in hooks:
         if hook._kind == 'TASK':
             if hook._deadline is None:
@@ -121,15 +124,17 @@ def _encode_join_rule(join: Join) -> object:
 class _PydanticModel(Protocol):
     """The part of a pydantic model that the graph builder uses."""
 
-    model_fields: ClassVar[Mapping[str, object]]
+    model_fields: ClassVar[Collection[str]]
 
 
 def _is_pydantic_instance(val: object) -> TypeIs[_PydanticModel]:
     return not isinstance(val, type) and hasattr(type(val), 'model_fields') and hasattr(type(val), 'model_validate')
 
 
-def _extract_top_level_fields(input_val: object) -> dict[str, object] | None:
+# SAFETY: `input_val` is the input of a node, a user value of any type; the checks below read fields only from a mapping, a dataclass or a pydantic instance and give `None` for the rest.
+def _extract_top_level_fields(input_val: object) -> BridgeDict | None:
     if isinstance(input_val, Mapping):
+        # SAFETY: the isinstance above makes `input_val` a `Mapping` with unknown key and value types; `object` names them, and the next line checks that every key is a `str`.
         m = cast('Mapping[object, object]', input_val)
         if all(isinstance(k, str) for k in m):
             return {str(k): v for k, v in m.items()}
@@ -158,10 +163,10 @@ class GraphBuildState:
     builder_id: int
     origin: Origin
     root_origin: Origin
-    nodes: list[dict[str, object]]
+    nodes: list[BridgeDict]
     step_by_node_id: dict[str, int]
     node_targets: list[tuple[str, str, int | None, bool, bool, object]]
-    final_end: dict[str, object] | None
+    final_end: BridgeDict | None
 
     def __init__(self, *, origin: Origin | None = None, root_origin: Origin | None = None) -> None:
         self.builder_id = id(self)
@@ -184,10 +189,10 @@ class GraphBuildState:
             )
         return node._step_seq
 
-    def _compile_join_tree(self, join: Join) -> dict[str, object]:
+    def _compile_join_tree(self, join: Join) -> BridgeDict:
         from horsies._context import Ended, Node
 
-        encoded_members: list[dict[str, object]] = []
+        encoded_members: list[BridgeDict] = []
         for member in join._members:
             if isinstance(member, Node):
                 seq = self._check_node_owner(member)
@@ -199,16 +204,17 @@ class GraphBuildState:
                 encoded_members.append({'JOIN': self._compile_join_tree(member)})
         return {'rule': _encode_join_rule(join), 'members': encoded_members}
 
-    def _compile_waits_for(self, join: Join | None) -> dict[str, object] | None:
+    def _compile_waits_for(self, join: Join | None) -> BridgeDict | None:
         if join is None:
             return None
         return self._compile_join_tree(join)
 
     def _compile_input_and_bindings(
         self,
+        # SAFETY: the input of a node is a user value of any type; `_compile_input_and_bindings` reads fields only from a mapping, a dataclass or a pydantic instance, and `encode_value` refuses a value that cannot cross the wire.
         input_val: object,
         run_limit: RunLimit | KeyedRunLimit | None,
-    ) -> tuple[str | None, list[dict[str, object]], str | None, str | None]:
+    ) -> tuple[str | None, list[BridgeDict], str | None, str | None]:
         from horsies._definitions import KeyedRunLimit
 
         key_field: str | None = None
@@ -218,10 +224,10 @@ class GraphBuildState:
             key_fn = run_limit._key_fn
 
         fields = _extract_top_level_fields(input_val)
-        bindings: list[dict[str, object]] = []
+        bindings: list[BridgeDict] = []
         bound_field_names: set[str] = set()
         if fields is not None:
-            static_dict: dict[str, object] = {}
+            static_dict: BridgeDict = {}
             for name, val in fields.items():
                 if isinstance(val, NodeBindingPlaceholder):
                     if val.kind in ('VALUES_OF', 'OUTCOMES_OF') and not val.node_ids:
@@ -253,7 +259,7 @@ class GraphBuildState:
                 static_limit_key = None
         return static_json, bindings, key_field, static_limit_key
 
-    def _compile_placeholder(self, field: str, ph: NodeBindingPlaceholder) -> dict[str, object]:
+    def _compile_placeholder(self, field: str, ph: NodeBindingPlaceholder) -> BridgeDict:
         if ph.builder_id != self.builder_id:
             raise GraphBuildMistake(
                 'GraphBuilder',
@@ -280,6 +286,7 @@ class GraphBuildState:
         self,
         node_id: str,
         task: Task[Any, Any, Any],
+        # SAFETY: the input of a node is a user value of any type; `_compile_input_and_bindings` reads fields only from a mapping, a dataclass or a pydantic instance, and `encode_value` refuses a value that cannot cross the wire.
         input_val: object,
         *,
         waits_for: Join | None,
@@ -324,6 +331,7 @@ class GraphBuildState:
         self,
         node_id: str,
         workflow: WorkflowDefinition,
+        # SAFETY: the input of a node is a user value of any type; `_compile_input_and_bindings` reads fields only from a mapping, a dataclass or a pydantic instance, and `encode_value` refuses a value that cannot cross the wire.
         input_val: object,
         *,
         waits_for: Join | None,
@@ -444,7 +452,7 @@ class GraphBuildState:
         _ = end_obj
         if self.final_end is None:
             raise HorsiesDefect('GraphBuilder', 'graph builder did not call g.end(...)')
-        doc: dict[str, object] = {
+        doc: BridgeDict = {
             'data_version': GRAPH_BLUEPRINT_DATA_VERSION,
             'nodes': self.nodes,
             'end': self.final_end,

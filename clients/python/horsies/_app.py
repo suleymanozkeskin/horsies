@@ -577,7 +577,9 @@ def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
         core_findings = decode_config_problems(raw['findings'])
         return Ok(
             CheckPassed(
+                # SAFETY: when `ok` is true the core puts the count of the definitions under `definitions` as an int.
                 definitions=int(cast('int', raw['definitions'])),
+                # SAFETY: when `ok` is true the core puts the count of the builders it ran under `builders_run` as an int.
                 builders_run=int(cast('int', raw['builders_run'])),
                 findings=(*core_findings, *findings_of_host),
             )
@@ -776,6 +778,7 @@ class RunFilter:
         scope: wo.ListRunsReqFilterTaskRunsScope = (
             wo.ListRunsReqFilterTaskRunsScopeOpenAndNotCompleted()
             if state is None
+            # SAFETY: the value of an open state is the text of the wire literal of the same name.
             else wo.ListRunsReqFilterTaskRunsScopeOpenInState(state=cast('Any', state.value))
         )
         return RunFilter(wo.ListRunsReqFilterTaskRuns(target=_task_target(task), scope=scope, before=before))
@@ -790,8 +793,10 @@ class RunFilter:
     ) -> RunFilter:
         scope: wo.ListRunsReqFilterWorkflowRunsScope
         if end is not None:
+            # SAFETY: the value of a `RunEndKind` is the text of the wire literal of the same name.
             scope = wo.ListRunsReqFilterWorkflowRunsScopeEndedAs(end=cast('Any', end.value))
         elif state is not None:
+            # SAFETY: the value of a `WorkflowRunStateCode` is the text of the wire literal of the same name.
             scope = wo.ListRunsReqFilterWorkflowRunsScopeInState(state=cast('Any', state.value))
         else:
             scope = wo.ListRunsReqFilterWorkflowRunsScopeEveryRun()
@@ -804,6 +809,7 @@ class RunFilter:
         reasons: frozenset[QuarantineReason] = _EMPTY_QUARANTINE_REASONS,
         before: datetime | None = None,
     ) -> RunFilter:
+        # SAFETY: the value of a `QuarantineReason` is the text of the wire literal of the same name.
         reason_vals = [cast('Any', r.value) for r in reasons]
         return RunFilter(
             wo.ListRunsReqFilterQuarantined(target=_quar_target(workflow), reasons=reason_vals, before=before)
@@ -871,6 +877,7 @@ type _OpenTaskState = Literal[
     TaskRunStateCode.CANCELLING,
 ]
 
+# SAFETY: an ASGI message is a dict of the ASGI spec with values of many kinds; the app of the author reads the keys.
 type _AsgiMessage = Mapping[str, object]
 
 
@@ -949,17 +956,21 @@ class WorkerStopped:
     stopped_at: datetime
 
 
+# SAFETY: `raw` is the answer dict of the native serve call; the function reads only the keys the core sets for `ok`.
 def decode_serve_outcome(
     raw: dict[str, object],
 ) -> Ok[WorkerStopped] | Err[InvalidCall[ServeInvalid] | DeployError[ServeDeploy] | TransientError[ServeTransient]]:
     if raw.get('ok'):
         cause = WorkerStopCause(str(raw['cause']))
+        # SAFETY: when `ok` is true the core puts the stop time in microseconds under `stopped_at_us` as an int.
         us = int(cast('int', raw['stopped_at_us']))
         stopped_at = datetime.fromtimestamp(us / 1_000_000, tz=timezone.utc)
         return Ok(WorkerStopped(cause=cause, stopped_at=stopped_at))
+    # SAFETY: when `ok` is false the core puts the refusal bytes under `refusal_meta`.
     meta = cast('bytes', raw['refusal_meta'])
     refusal = decode_refusal(meta)
     return Err(
+        # SAFETY: the core refuses `serve` only with the reasons that the catalog lists for it; the cast names them.
         cast('InvalidCall[ServeInvalid] | DeployError[ServeDeploy] | TransientError[ServeTransient]', reason_of(refusal, CallName.SERVE))
     )
 

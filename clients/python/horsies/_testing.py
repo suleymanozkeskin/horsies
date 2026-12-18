@@ -67,6 +67,7 @@ class TestClock:
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:
             return Err(
+                # SAFETY: the core refuses this call only with the reasons that the catalog lists for it; the cast names them.
                 cast(
                     'InvalidCall[TestClockAdvanceInvalid] | DeployError[TestClockAdvanceDeploy] | TransientError[TestClockAdvanceTransient]',
                     reason_of(decode_refusal(ans_meta), CallName.TEST_RUNTIME),
@@ -79,6 +80,7 @@ class TestClock:
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:
             return Err(
+                # SAFETY: the core refuses this call only with the reasons that the catalog lists for it; the cast names them.
                 cast(
                     'DeployError[TestClockNowDeploy] | TransientError[TestClockNowTransient]',
                     reason_of(decode_refusal(ans_meta), CallName.TEST_RUNTIME),
@@ -116,12 +118,15 @@ class TestRuntime:
         inputs = compile_test_runtime_inputs(definitions)
         raw = await _core.CoreTestRuntime.create_async(inputs, url, wake_up_crash_limit)
         if raw.get('ok'):
+            # SAFETY: when `ok` is true the core puts the `CoreTestRuntime` it made under `runtime`.
             core_rt = cast('_core.CoreTestRuntime', raw['runtime'])
             return Ok(TestRuntime(core_rt, definitions, url))
         if raw.get('kind') == 'invalid_config':
             return Err(decode_invalid_config(raw.get('problems', []), CallName.CREATE))
+        # SAFETY: when `ok` is false and the kind is not `invalid_config`, the core puts the refusal bytes under `refusal_meta`.
         meta = cast('bytes', raw['refusal_meta'])
         return Err(
+            # SAFETY: the core refuses this call only with the reasons that the catalog lists for it; the cast names them.
             cast(
                 'InvalidCall[TestCreateInvalid] | DeployError[TestCreateDeploy] | TransientError[TestCreateTransient]',
                 reason_of(decode_refusal(meta), CallName.TEST_RUNTIME),
@@ -178,6 +183,7 @@ class TestRuntime:
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:
             return Err(
+                # SAFETY: the core refuses this call only with the reasons that the catalog lists for it; the cast names them.
                 cast(
                     'DeployError[TestRunDeploy] | TransientError[TestRunTransient]',
                     reason_of(decode_refusal(ans_meta), CallName.TEST_RUNTIME),
@@ -190,6 +196,7 @@ class TestRuntime:
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:
             return Err(
+                # SAFETY: the core refuses this call only with the reasons that the catalog lists for it; the cast names them.
                 cast(
                     'DeployError[TestRunDeploy] | TransientError[TestRunTransient]',
                     reason_of(decode_refusal(ans_meta), CallName.TEST_RUNTIME),
@@ -214,6 +221,7 @@ class TestRuntime:
     def with_body(
         self,
         task: Task[Any, Any, Any] | DatabaseStepTask[Any, Any, Any],
+        # SAFETY: the stand-in has the signature of the body of the task; the typed overloads above check it.
         stand_in: Callable[..., Any],
     ) -> None:
         if isinstance(task, DatabaseStepTask):
@@ -238,6 +246,7 @@ class TestRuntime:
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:
             return Err(
+                # SAFETY: the core refuses this call only with the reasons that the catalog lists for it; the cast names them.
                 cast(
                     'StepLimitReached | InvalidCall[TestRunUntilIdleInvalid] | DeployError[TestRunUntilIdleDeploy] | TransientError[TestRunUntilIdleTransient]',
                     reason_of(decode_refusal(ans_meta), CallName.TEST_RUNTIME),

@@ -3,6 +3,7 @@
 A text with a lone surrogate has no bytes and no size, so it is not a size refusal: `TEXT_NOT_UTF8` answers it (its own
 cause, its own code). The check is made before a call is built, so the core never sees such a text.
 """
+# pyright: reportPrivateUsage=false
 
 from __future__ import annotations
 
@@ -29,4 +30,4 @@ def text_refusal(call: CallName, field: str, text: str | None) -> InvalidCall | 
 
 def key_refusal(call: CallName, field: str, key: Once | None) -> InvalidCall | None:
     """`text_refusal` of the text of a key, or `None` when there is no key."""
-    return None if key is None else text_refusal(call, field, key._key)  # pyright: ignore[reportPrivateUsage]
+    return None if key is None else text_refusal(call, field, key._key)

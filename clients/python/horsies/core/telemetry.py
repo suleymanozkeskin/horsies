@@ -25,6 +25,7 @@ from horsies._outcomes import (
 from horsies._reasons import BatchItemRunLimitFull, DeployError, RunLimitFull, TransientError
 
 
+# SAFETY: `outcome` is the result of a send, a start or a batch, in any of its variants; the match below tests each variant and the default is `INVALID_CALL`.
 def _result_label(outcome: object) -> str:
     """The metric label of the outcome of a send, a start or a batch."""
     match outcome:
@@ -40,6 +41,7 @@ def _result_label(outcome: object) -> str:
             return 'INVALID_CALL'
 
 
+# SAFETY: `reason` is the reason of a refused send or start, in any of its variants; the match below tests each variant and the default is `INVALID_CALL`.
 def _reason_label(reason: object) -> str:
     match reason:
         case RunLimitFull() | BatchItemRunLimitFull():
@@ -107,6 +109,7 @@ class ProducerMetrics:
     def start_timer(self) -> float:
         return time.perf_counter()
 
+    # SAFETY: `outcome` is the result of a send, in any of its variants; `_result_label` tests each variant.
     def record_task_send(self, task_name: str, queue_name: str, outcome: object, started_at: float) -> None:
         if not self._enabled:
             return
@@ -123,6 +126,7 @@ class ProducerMetrics:
         except Exception:  # noqa: S110 -- the reason is on the kein-slop suppression line above
             pass
 
+    # SAFETY: `outcome` is the result of a start, in any of its variants; `_result_label` tests each variant.
     def record_workflow_start(self, workflow_name: str, outcome: object, started_at: float) -> None:
         if not self._enabled:
             return

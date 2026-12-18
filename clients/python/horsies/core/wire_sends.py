@@ -6,7 +6,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, assert_never, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, assert_never, runtime_checkable
 
 from horsies._catalog import wire_ops as wo
 from horsies._outcomes import (
@@ -19,8 +19,22 @@ from horsies._outcomes import (
     DeferredCall,
     Err,
     Found,
+    KeyConflict,
+    MaybeBatchSent,
+    MaybeBatchStarted,
+    MaybeRerun,
+    MaybeSent,
+    MaybeSignaled,
+    MaybeSignaledOrStarted,
+    MaybeStarted,
     NoRunForKey,
     NotPublishedYet,
+    NotRead,
+    NotRerun,
+    NotSent,
+    NotSignaled,
+    NotSignaledOrStarted,
+    NotStarted,
     Published,
     Rerun,
     RerunOnCommit,
@@ -33,6 +47,8 @@ from horsies._outcomes import (
 )
 from horsies._reasons import CallName, HorsiesDefect, InvalidCall, InvalidCallCode, ReasonSubject
 from horsies._runs import (
+    AnyRunRef,
+    AnyTaskRunRef,
     AnyWorkflowRunRef,
     DurableRunRef,
     GraphRunRef,
@@ -65,7 +81,7 @@ from horsies.core.outcome_map import (
     not_read,
     not_written,
 )
-from horsies.core.refusals import WireRefusal, decode_refusal
+from horsies.core.refusals import RepairedWrite, WireRefusal, decode_refusal
 
 if TYPE_CHECKING:
     from horsies._app import KeyedSendItem, KeyedStartItem, SendItem, StartItem
@@ -83,22 +99,24 @@ if TYPE_CHECKING:
     )
 
 
-def _encode_ret[D, F](retention: Retention, days_cls: type[D], forever_cls: type[F]) -> D | F:
+def _encode_ret[D, F](retention: Retention, days_cls: Callable[..., D], forever_cls: type[F]) -> D | F:
     if retention._days is None:
         return forever_cls()
-    return days_cls(days=retention._days)  # type: ignore[call-arg]
+    return days_cls(days=retention._days)
 
 
-def _encode_due[N, A, D](delay: timedelta | datetime | None, now_cls: type[N], at_cls: type[A], after_cls: type[D]) -> N | A | D:
+def _encode_due[N, A, D](
+    delay: timedelta | datetime | None, now_cls: type[N], at_cls: Callable[..., A], after_cls: Callable[..., D]
+) -> N | A | D:
     if delay is None:
         return now_cls()
     if isinstance(delay, timedelta):
-        return after_cls(delay=delay)  # type: ignore[call-arg]
-    return at_cls(at=delay)  # type: ignore[call-arg]
+        return after_cls(delay=delay)
+    return at_cls(at=delay)
 
 
 def _encode_task_deadline[A, D](
-    deadline: Deadline | None, at_cls: type[A], after_cls: type[D]
+    deadline: Deadline | None, at_cls: Callable[..., A], after_cls: Callable[..., D]
 ) -> A | D | None:
     if deadline is None:
         return None
@@ -106,33 +124,36 @@ def _encode_task_deadline[A, D](
         'first_attempt' if deadline._scope == 'FIRST_ATTEMPT' else 'every_attempt'
     )
     if isinstance(deadline._start_by, timedelta):
-        return after_cls(after=deadline._start_by, scope=scope)  # type: ignore[call-arg]
-    return at_cls(at=deadline._start_by, scope=scope)  # type: ignore[call-arg]
+        return after_cls(after=deadline._start_by, scope=scope)
+    return at_cls(at=deadline._start_by, scope=scope)
 
 
 def _encode_wf_deadline[O, A, D](
-    deadline: timedelta | datetime | None, of_ver_cls: type[O], at_cls: type[A], after_cls: type[D]
+    deadline: timedelta | datetime | None, of_ver_cls: type[O], at_cls: Callable[..., A], after_cls: Callable[..., D]
 ) -> O | A | D:
     if deadline is None:
         return of_ver_cls()
     if isinstance(deadline, timedelta):
-        return after_cls(after=deadline)  # type: ignore[call-arg]
-    return at_cls(at=deadline)  # type: ignore[call-arg]
+        return after_cls(after=deadline)
+    return at_cls(at=deadline)
 
 
-def _encode_once[K, W, F](key: Once | None, key_cls: type[K], win_cls: type[W], forever_cls: type[F]) -> K | None:
+def _encode_once[K, W, F](
+    key: Once | None, key_cls: Callable[..., K], win_cls: Callable[..., W], forever_cls: type[F]
+) -> K | None:
     if key is None:
         return None
-    keep: W | F = forever_cls() if key._keep is None else win_cls(keep=key._keep)  # type: ignore[call-arg]
-    return key_cls(key=key._key, keep=keep)  # type: ignore[call-arg]
+    keep: W | F = forever_cls() if key._keep is None else win_cls(keep=key._keep)
+    return key_cls(key=key._key, keep=keep)
 
 
+# SAFETY: `input_val` is the caller's input of any type; it goes unchanged to the key function that the run limit declared for that input, and `_encoded` checks the key that the function gives.
 def _encode_run_limit[W, I, C](
     run_limit: RunLimit | KeyedRunLimit | None,
     input_val: object,
-    whole_cls: type[W],
-    field_cls: type[I],
-    creating_cls: type[C],
+    whole_cls: Callable[..., W],
+    field_cls: Callable[..., I],
+    creating_cls: Callable[..., C],
     call: CallName,
     field: str,
 ) -> W | I | C | None | InvalidCall:
@@ -142,15 +163,15 @@ def _encode_run_limit[W, I, C](
     if run_limit is None:
         return None
     if isinstance(run_limit, RunLimit):
-        return whole_cls(limit=run_limit._name)  # type: ignore[call-arg]
+        return whole_cls(limit=run_limit._name)
     if run_limit._scope == 'CREATING_RUN':
-        return creating_cls(limit=run_limit._limit._name)  # type: ignore[call-arg]
+        return creating_cls(limit=run_limit._limit._name)
     if run_limit._field is not None and run_limit._key_fn is not None:
         key_val = run_limit._key_fn(input_val)
         encoded_key = _encoded(key_val, call, field)
         if isinstance(encoded_key, InvalidCall):
             return encoded_key
-        return field_cls(limit=run_limit._limit._name, field=run_limit._field, value=encoded_key)  # type: ignore[call-arg]
+        return field_cls(limit=run_limit._limit._name, field=run_limit._field, value=encoded_key)
     return None
 
 
@@ -165,12 +186,14 @@ def _input_invalid(
     )
 
 
-def _zone_missing(call: CallName, field: str, instant: object) -> InvalidCall | None:
+def _zone_missing(call: CallName, field: str, instant: timedelta | datetime | Deadline | None) -> InvalidCall | None:
     """`TIME_ZONE_MISSING` for a datetime without a time zone (or the datetime inside a `Deadline`), else `None`.
 
     The wire encoder trusts this check: it treats a datetime without a time zone as a defect.
     """
-    value = getattr(instant, '_start_by', instant)
+    from horsies._definitions import Deadline
+
+    value = instant._start_by if isinstance(instant, Deadline) else instant
     if isinstance(value, datetime) and (value.tzinfo is None or value.utcoffset() is None):
         return InvalidCall(
             code=InvalidCallCode.TIME_ZONE_MISSING,
@@ -181,10 +204,13 @@ def _zone_missing(call: CallName, field: str, instant: object) -> InvalidCall | 
     return None
 
 
-def _zones_missing(call: CallName, delay: object, deadline: object) -> InvalidCall | None:
+def _zones_missing(
+    call: CallName, delay: timedelta | datetime | None, deadline: timedelta | datetime | Deadline | None
+) -> InvalidCall | None:
     return _zone_missing(call, 'delay', delay) or _zone_missing(call, 'deadline', deadline)
 
 
+# SAFETY: `value` is a user value of any type; `encode_value` returns an `Err` for a value that cannot cross the wire, and the function turns it into an `InvalidCall`.
 def _encoded(
     value: object, call: CallName, field: str, code: InvalidCallCode = InvalidCallCode.INPUT_REFUSED
 ) -> bytes | InvalidCall:
@@ -196,14 +222,14 @@ def _encoded(
 
 
 def _task_refs(task: Task[Any, Any, Any]) -> RefsOf:
-    def refs(ids: RunIds) -> tuple[Any, ...]:
+    def refs(ids: RunIds) -> tuple[AnyTaskRunRef, ...]:
         return tuple(task.ref(i) for i in ids if isinstance(i, TaskRunId))
 
     return refs
 
 
 def _workflow_refs(workflow: WorkflowDefinition) -> RefsOf:
-    def refs(ids: RunIds) -> tuple[Any, ...]:
+    def refs(ids: RunIds) -> tuple[AnyWorkflowRunRef, ...]:
         return tuple(workflow.ref(i) for i in ids if isinstance(i, WorkflowRunId))
 
     return refs
@@ -226,6 +252,7 @@ def _core_fact_missing(call: str, what: str) -> HorsiesDefect:
     return HorsiesDefect(call, f'core fact missing: {what}')
 
 
+# SAFETY: only the class name of `delivery` is read; the wire decoder gives one of the generated `Delivered` or `Buffered` classes.
 def _signal_delivery_from_wire(delivery: object) -> SignalDelivery:
     name = type(delivery).__name__
     if name.endswith('Delivered'):
@@ -233,6 +260,7 @@ def _signal_delivery_from_wire(delivery: object) -> SignalDelivery:
     return SignalDelivery.BUFFERED
 
 
+# SAFETY: `reply_tp` is the typing form of the reply type of a signal (any form); `is_never_type` is the only check that reads it, and `SignalAwaitingReply` stores it unread.
 def _build_signal_obj(
     run_id: WorkflowRunId,
     delivery: SignalDelivery,
@@ -250,6 +278,7 @@ def _build_signal_obj(
 # --- Send / Start / Batch / Rerun / Signal / Key lookups
 
 
+# SAFETY: `input_val` is the caller's input of any type; `_encoded` refuses a value that cannot cross the wire before the call is built.
 def build_send_task_call(
     task: Task[Any, Any, Any],
     input_val: object,
@@ -301,7 +330,7 @@ def build_send_task_call(
 
 def decode_send_task_reply(
     answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any]
-) -> Any:
+) -> Sent | NotSent | MaybeSent | KeyConflict[AnyTaskRunRef]:
     if not answered:
         return failed_write(
             decode_refusal(meta, lost_decoder=lambda raw, first: decode_repeat_task_send(raw, task, first)),
@@ -358,7 +387,7 @@ def build_send_batch_call(task: Task[Any, Any, Any], items: Sequence[SendItem[An
 
 def decode_send_batch_reply(
     answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any]
-) -> Any:
+) -> BatchSent | NotSent | MaybeBatchSent:
     if not answered:
         return failed_write(
             decode_refusal(meta, lost_decoder=lambda raw, first: _decode_repeat_task_batch(raw, task, first)),
@@ -373,6 +402,7 @@ def decode_send_batch_reply(
     return BatchSent(out)
 
 
+# SAFETY: `input_val` is the caller's input of any type; `_encoded` refuses a value that cannot cross the wire before the call is built.
 def build_start_workflow_call(
     workflow: WorkflowDefinition,
     input_val: object,
@@ -422,7 +452,7 @@ def build_start_workflow_call(
 
 def decode_start_workflow_reply(
     answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition
-) -> Any:
+) -> Started | NotStarted | MaybeStarted | KeyConflict[AnyWorkflowRunRef]:
     if not answered:
         return failed_write(
             decode_refusal(meta, lost_decoder=lambda raw, first: decode_repeat_workflow_start(raw, workflow, first)),
@@ -481,7 +511,7 @@ def build_start_batch_call(workflow: WorkflowDefinition, items: Sequence[StartIt
 
 def decode_start_batch_reply(
     answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition
-) -> Any:
+) -> BatchStarted | NotStarted | MaybeBatchStarted:
     if not answered:
         return failed_write(
             decode_refusal(meta, lost_decoder=lambda raw, first: _decode_repeat_wf_batch(raw, workflow, first)),
@@ -537,7 +567,7 @@ def decode_signal_reply(
     values: bytes,
     run: AnyWorkflowRunRef,
     payload: Signal[Any],
-) -> Any:
+) -> Signaled | NotSignaled | MaybeSignaled:
     reply_tp = extract_signal_reply_type(type(payload))
     if not answered:
         refusal = decode_refusal(meta, lost_decoder=lambda raw, first: _decode_repeat_signal(raw, run.id, reply_tp))
@@ -546,19 +576,78 @@ def decode_signal_reply(
     return Signaled(_signal_from_wire_ans(ans, run.id, reply_tp))
 
 
-def _signal_from_wire_ans(ans: Any, run_id: WorkflowRunId, reply_tp: object) -> SignalSent | SignalAwaitingReply[Any]:
-    name = type(ans).__name__
+class _SignalReceiverShape(Protocol):
+    """The receiver of a sent signal, as each generated signal answer class carries it."""
+
+    @property
+    def retention_class_id(self) -> int: ...
+
+
+class _SignalSentShape(Protocol):
+    """The `sent` record of a signal answer, as each generated signal answer class carries it."""
+
+    @property
+    def receiver(self) -> _SignalReceiverShape: ...
+
+    @property
+    def dedup_digest(self) -> uuid.UUID: ...
+
+
+class _DuplicateSignalAnswer(Protocol):
+    """A signal answer of the core for a signal that it had seen before (no delivery)."""
+
+    @property
+    def signal_seq(self) -> int: ...
+
+    @property
+    def sent(self) -> _SignalSentShape: ...
+
+
+@runtime_checkable
+class _DeliveredSignalAnswer(_DuplicateSignalAnswer, Protocol):
+    """A signal answer of the core for a signal that it delivered or buffered (`Accepted`, `AlreadyApplied`)."""
+
+    @property
+    def delivery(self) -> object: ...
+
+    @property
+    def buffered(self) -> int | None: ...
+
+
+@runtime_checkable
+class _StartedWithSignalAnswer(_DeliveredSignalAnswer, Protocol):
+    """The answer of the core when a signal-or-start started the run."""
+
+    @property
+    def run(self) -> uuid.UUID: ...
+
+
+class _SignaledOpenRunAnswer(Protocol):
+    """The answer of the core when a signal-or-start signaled an open run."""
+
+    @property
+    def run(self) -> uuid.UUID: ...
+
+    @property
+    def signal(self) -> _DuplicateSignalAnswer: ...
+
+
+def _signal_from_wire_ans(
+    ans: _DuplicateSignalAnswer,
+    run_id: WorkflowRunId,
+    # SAFETY: `reply_tp` is the typing form of the reply type of a signal (any form); `_build_signal_obj` only asks `is_never_type` about it.
+    reply_tp: object,
+) -> SignalSent | SignalAwaitingReply[Any]:
     rc_id = ans.sent.receiver.retention_class_id
     dd = ans.sent.dedup_digest
-    if name.endswith('Accepted'):
-        return _build_signal_obj(run_id, _signal_delivery_from_wire(ans.delivery), ans.buffered, ans.signal_seq, reply_tp, rc_id, dd)
-    if name.endswith('AlreadyApplied'):
+    if isinstance(ans, _DeliveredSignalAnswer):
         return _build_signal_obj(
-            run_id, _signal_delivery_from_wire(ans.delivery), getattr(ans, 'buffered', None), ans.signal_seq, reply_tp, rc_id, dd
+            run_id, _signal_delivery_from_wire(ans.delivery), ans.buffered, ans.signal_seq, reply_tp, rc_id, dd
         )
     return _build_signal_obj(run_id, SignalDelivery.DUPLICATE, None, ans.signal_seq, reply_tp, rc_id, dd)
 
 
+# SAFETY: `input_val` is the caller's input of any type; `_encoded` refuses a value that cannot cross the wire before the call is built.
 def build_signal_or_start_call(
     workflow: WorkflowDefinition,
     input_val: object,
@@ -625,7 +714,7 @@ def decode_signal_or_start_reply(
     values: bytes,
     workflow: WorkflowDefinition,
     payload: Signal[Any],
-) -> Any:
+) -> SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | KeyConflict[AnyWorkflowRunRef]:
     reply_tp = extract_signal_reply_type(type(payload))
     if not answered:
         return failed_write(
@@ -638,11 +727,12 @@ def decode_signal_or_start_reply(
     return _sos_from_wire_ans(ans, workflow, reply_tp)
 
 
+# SAFETY: `reply_tp` is the typing form of the reply type of a signal (any form); `_build_signal_obj` only asks `is_never_type` about it.
 def _sos_from_wire_ans(
-    ans: Any, workflow: WorkflowDefinition, reply_tp: object
+    ans: _StartedWithSignalAnswer | _SignaledOpenRunAnswer, workflow: WorkflowDefinition, reply_tp: object
 ) -> SignaledOpenRun[Any, Any] | StartedWithSignal[Any, Any]:
     wf_id = WorkflowRunId._from_uuid(ans.run)
-    if type(ans).__name__.endswith('StartedWithSignal'):
+    if isinstance(ans, _StartedWithSignalAnswer):
         sig_obj = _build_signal_obj(
             wf_id,
             _signal_delivery_from_wire(ans.delivery),
@@ -699,13 +789,13 @@ def decode_rerun_reply(
     meta: bytes,
     values: bytes,
     source: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef,
-) -> Any:
-    def refs_of(ids: RunIds) -> tuple[Any, ...]:
+) -> Rerun | NotRerun | MaybeRerun | KeyConflict[AnyRunRef]:
+    def refs_of(ids: RunIds) -> tuple[AnyRunRef, ...]:
         if isinstance(source, TaskRunRef):
             return tuple(_ref_for_rerun_task(source, i._uuid) for i in ids if isinstance(i, TaskRunId))
         return tuple(_ref_for_rerun_wf(source, i._uuid) for i in ids if isinstance(i, WorkflowRunId))
 
-    def conflict_ref_of(run: TaskRunId | WorkflowRunId) -> Any:
+    def conflict_ref_of(run: TaskRunId | WorkflowRunId) -> AnyRunRef:
         return _ref_for_rerun_task(source, run._uuid) if isinstance(source, TaskRunRef) else _ref_for_rerun_wf(source, run._uuid)
 
     if isinstance(source, TaskRunRef):
@@ -751,6 +841,13 @@ def build_run_for_key_call(
     return wo.encode_workflow_run_for_key(wo.WorkflowRunForKeyReq(workflow=definition.name, key=key))
 
 
+type FoundTaskKeyRun = Found[KeyedRunOpen[TaskRunRef[Any, Any, Any]] | KeyedRunEnded[TaskRunRef[Any, Any, Any]]]
+type FoundWorkflowKeyRun = Found[
+    KeyedRunOpen[DurableRunRef[Any, Any, Any] | GraphRunRef[Any, Any]]
+    | KeyedRunEnded[DurableRunRef[Any, Any, Any] | GraphRunRef[Any, Any]]
+]
+
+
 def _keyed_run[R](run: R, end: str | None) -> KeyedRunOpen[R] | KeyedRunEnded[R]:
     return KeyedRunOpen(run) if end is None else KeyedRunEnded(run, RunEndKind(end))
 
@@ -760,7 +857,7 @@ def decode_run_for_key_reply(
     meta: bytes,
     values: bytes,
     definition: Task[Any, Any, Any] | WorkflowDefinition,
-) -> Any:
+) -> NotRead | NoRunForKey | FoundTaskKeyRun | FoundWorkflowKeyRun:
     from horsies._definitions import Task
 
     if not answered:
@@ -785,12 +882,13 @@ def _held(call: str) -> HorsiesDefect:
     )
 
 
-def _encode_db[H, A](database: str | None, horsies_cls: type[H], app_cls: type[A]) -> H | A:
+def _encode_db[H, A](database: str | None, horsies_cls: type[H], app_cls: Callable[..., A]) -> H | A:
     if database is None:
         return horsies_cls()
-    return app_cls(name=database)  # type: ignore[call-arg]
+    return app_cls(name=database)
 
 
+# SAFETY: `input_val` is the caller's input of any type; `_encoded` refuses a value that cannot cross the wire before the call is built.
 def build_send_in_caller_call(
     database: str | None,
     task: Task[Any, Any, Any],
@@ -846,7 +944,7 @@ def build_send_in_caller_call(
 
 def decode_send_in_caller_reply(
     answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any], *, keyed: bool
-) -> Any:
+) -> SentOnCommit | NotSent:
     if not answered:
         return not_written(WriteVerb.SEND, caller_refusal(decode_refusal(meta), 'send'))
     ans = wo.decode_send_task_in_caller_answer(meta, values)
@@ -908,7 +1006,7 @@ def build_send_batch_in_caller_call(
 
 def decode_send_batch_in_caller_reply(
     answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any], *, keyed: bool
-) -> Any:
+) -> BatchSentOnCommit | NotSent:
     if not answered:
         return not_written(WriteVerb.SEND_BATCH, caller_refusal(decode_refusal(meta), 'send_batch'))
     ans = wo.decode_send_task_batch_in_caller_answer(meta, values)
@@ -919,6 +1017,7 @@ def decode_send_batch_in_caller_reply(
     raise _held('send_batch')
 
 
+# SAFETY: `input_val` is the caller's input of any type; `_encoded` refuses a value that cannot cross the wire before the call is built.
 def build_start_in_caller_call(
     database: str | None,
     workflow: WorkflowDefinition,
@@ -972,7 +1071,7 @@ def build_start_in_caller_call(
 
 def decode_start_in_caller_reply(
     answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition
-) -> Any:
+) -> NotStarted:
     if not answered:
         return not_written(WriteVerb.START, caller_refusal(decode_refusal(meta), 'start'))
     _ = wo.decode_start_workflow_in_caller_answer(meta, values)
@@ -1029,7 +1128,7 @@ def build_start_batch_in_caller_call(
 
 def decode_start_batch_in_caller_reply(
     answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition
-) -> Any:
+) -> NotStarted:
     if not answered:
         return not_written(WriteVerb.START_BATCH, caller_refusal(decode_refusal(meta), 'start_batch'))
     _ = wo.decode_start_workflow_batch_in_caller_answer(meta, values)
@@ -1071,13 +1170,14 @@ def build_signal_in_caller_call(
 
 def decode_signal_in_caller_reply(
     answered: bool, meta: bytes, values: bytes, run: AnyWorkflowRunRef, payload: Signal[Any]
-) -> Any:
+) -> NotSignaled:
     if not answered:
         return not_written(WriteVerb.SIGNAL, caller_refusal(decode_refusal(meta), 'signal'))
     _ = wo.decode_signal_workflow_in_caller_answer(meta, values)
     raise _held('signal')
 
 
+# SAFETY: `input_val` is the caller's input of any type; `_encoded` refuses a value that cannot cross the wire before the call is built.
 def build_signal_or_start_in_caller_call(
     database: str | None,
     workflow: WorkflowDefinition,
@@ -1141,7 +1241,7 @@ def build_signal_or_start_in_caller_call(
 
 def decode_signal_or_start_in_caller_reply(
     answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition, payload: Signal[Any]
-) -> Any:
+) -> NotSignaledOrStarted:
     if not answered:
         return not_written(WriteVerb.SIGNAL_OR_START, caller_refusal(decode_refusal(meta), 'signal_or_start'))
     _ = wo.decode_signal_or_start_workflow_in_caller_answer(meta, values)
@@ -1183,7 +1283,7 @@ def build_rerun_in_caller_call(
 
 def decode_rerun_in_caller_reply(
     answered: bool, meta: bytes, values: bytes, source: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef, *, keyed: bool
-) -> Any:
+) -> RerunOnCommit | NotRerun:
     if not answered:
         return not_written(WriteVerb.RERUN, caller_refusal(decode_refusal(meta), 'rerun'))
     if isinstance(source, TaskRunRef):
@@ -1199,7 +1299,9 @@ def decode_rerun_in_caller_reply(
     raise _held('rerun')
 
 
-def decode_call_answer_reply(answered: bool, meta: bytes, values: bytes, call: DeferredCall) -> Any:
+def decode_call_answer_reply(
+    answered: bool, meta: bytes, values: bytes, call: DeferredCall
+) -> NotRead | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | RepairedWrite:
     if not answered:
         return not_read(decode_refusal(meta), CallName.CALL_ANSWER)
     ans = wo.decode_call_answer_answer(meta, values)
@@ -1221,54 +1323,104 @@ def decode_call_answer_reply(answered: bool, meta: bytes, values: bytes, call: D
 # --- Repeat decoders
 
 
+def _repaired_of_other_verb(verb: str, repaired_class: str) -> HorsiesDefect:
+    """A defect for the repaired answer of a repeat that is not the answer of the lost call's verb."""
+    return HorsiesDefect('repeat', f'the repeat of a lost {verb} got the repaired answer {repaired_class}')
+
+
+# SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost send.
 def decode_repeat_task_send(raw: object, task: Task[Any, Any, Any], first_call_committed: bool) -> Sent[Any]:
-    rep = cast('wo.RepeatAnsRepairedSendTask', raw)
-    return Sent(task.ref(TaskRunId._from_uuid(rep.answer.item.run)), first_call_committed)
+    if not isinstance(raw, wo.RepeatAnsRepairedSendTask):
+        raise _repaired_of_other_verb('send', type(raw).__name__)
+    return Sent(task.ref(TaskRunId._from_uuid(raw.answer.item.run)), first_call_committed)
 
 
+# SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost start.
 def decode_repeat_workflow_start(raw: object, workflow: WorkflowDefinition, first_call_committed: bool) -> Started[Any]:
-    rep = cast('wo.RepeatAnsRepairedStartWorkflow', raw)
-    return Started(workflow.ref(WorkflowRunId._from_uuid(rep.answer.answer.item.run)), first_call_committed)
+    if not isinstance(raw, wo.RepeatAnsRepairedStartWorkflow):
+        raise _repaired_of_other_verb('start', type(raw).__name__)
+    return Started(workflow.ref(WorkflowRunId._from_uuid(raw.answer.answer.item.run)), first_call_committed)
 
 
+# SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost send_batch.
 def _decode_repeat_task_batch(raw: object, task: Task[Any, Any, Any], first_call_committed: bool) -> BatchSent[Any]:
-    rep = cast('wo.RepeatAnsRepairedSendTaskBatch', raw)
-    return BatchSent(tuple(Sent(task.ref(TaskRunId._from_uuid(it.run)), first_call_committed) for it in rep.answer.items))
+    if not isinstance(raw, wo.RepeatAnsRepairedSendTaskBatch):
+        raise _repaired_of_other_verb('send_batch', type(raw).__name__)
+    return BatchSent(tuple(Sent(task.ref(TaskRunId._from_uuid(it.run)), first_call_committed) for it in raw.answer.items))
 
 
+# SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost start_batch.
 def _decode_repeat_wf_batch(raw: object, wf: WorkflowDefinition, first_call_committed: bool) -> BatchStarted[Any]:
-    rep = cast('wo.RepeatAnsRepairedStartWorkflowBatch', raw)
+    if not isinstance(raw, wo.RepeatAnsRepairedStartWorkflowBatch):
+        raise _repaired_of_other_verb('start_batch', type(raw).__name__)
     return BatchStarted(
-        tuple(Started(wf.ref(WorkflowRunId._from_uuid(it.run)), first_call_committed) for it in rep.answer.answer.items)
+        tuple(Started(wf.ref(WorkflowRunId._from_uuid(it.run)), first_call_committed) for it in raw.answer.answer.items)
     )
 
 
+# SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost signal. `reply_tp` is the typing form of the reply type of the signal (any form).
 def _decode_repeat_signal(raw: object, run_id: WorkflowRunId, reply_tp: object) -> Signaled[Any]:
-    rep = cast('wo.RepeatAnsRepairedSignalWorkflow', raw)
-    return Signaled(_signal_from_wire_ans(rep.answer, run_id, reply_tp))
+    if not isinstance(raw, wo.RepeatAnsRepairedSignalWorkflow):
+        raise _repaired_of_other_verb('signal', type(raw).__name__)
+    return Signaled(_signal_from_wire_ans(raw.answer, run_id, reply_tp))
 
 
+# SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost signal_or_start. `reply_tp` is the typing form of the reply type of the signal (any form).
 def _decode_repeat_sos(
     raw: object, wf: WorkflowDefinition, reply_tp: object
 ) -> SignaledOpenRun[Any, Any] | StartedWithSignal[Any, Any]:
-    rep = cast('wo.RepeatAnsRepairedSignalOrStartWorkflow', raw)
-    return _sos_from_wire_ans(rep.answer, wf, reply_tp)
+    if not isinstance(raw, wo.RepeatAnsRepairedSignalOrStartWorkflow):
+        raise _repaired_of_other_verb('signal_or_start', type(raw).__name__)
+    return _sos_from_wire_ans(raw.answer, wf, reply_tp)
 
 
+# SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost rerun of a task run.
 def _decode_repeat_task_rerun(raw: object, src: TaskRunRef[Any, Any, Any], first_call_committed: bool) -> Rerun[Any]:
-    rep = cast('wo.RepeatAnsRepairedRerunTaskRun', raw)
-    return Rerun(_ref_for_rerun_task(src, rep.answer.run), first_call_committed)
+    if not isinstance(raw, wo.RepeatAnsRepairedRerunTaskRun):
+        raise _repaired_of_other_verb('rerun', type(raw).__name__)
+    return Rerun(_ref_for_rerun_task(src, raw.answer.run), first_call_committed)
 
 
+# SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost rerun of a workflow run.
 def _decode_repeat_wf_rerun(raw: object, src: AnyWorkflowRunRef, first_call_committed: bool) -> Rerun[Any]:
-    rep = cast('wo.RepeatAnsRepairedRerunWorkflowRun', raw)
-    return Rerun(_ref_for_rerun_wf(src, rep.answer.answer.run), first_call_committed)
+    if not isinstance(raw, wo.RepeatAnsRepairedRerunWorkflowRun):
+        raise _repaired_of_other_verb('rerun', type(raw).__name__)
+    return Rerun(_ref_for_rerun_wf(src, raw.answer.answer.run), first_call_committed)
 
 
-def decode_repeat_reply(answered: bool, meta: bytes, values: bytes, maybe: Any, *, verb: WriteVerb) -> Any:
+type LostWrite = MaybeSent | MaybeBatchSent | MaybeStarted | MaybeBatchStarted | MaybeSignaled | MaybeRerun
+type RepeatReply = (
+    RepairedWrite
+    | NotSent
+    | NotStarted
+    | NotSignaled
+    | NotRerun
+    | MaybeSent
+    | MaybeBatchSent
+    | MaybeStarted
+    | MaybeBatchStarted
+    | MaybeSignaled
+    | MaybeRerun
+)
+
+
+def _runs_of_lost_write(maybe: LostWrite) -> tuple[object, ...]:
+    """The typed refs of the runs that the lost write would have made (none for a signal)."""
+    match maybe:
+        case MaybeSent() | MaybeStarted() | MaybeRerun():
+            return (maybe.run,)
+        case MaybeBatchSent() | MaybeBatchStarted():
+            return tuple(maybe.runs)
+        case MaybeSignaled():
+            return ()
+
+
+def decode_repeat_reply(
+    answered: bool, meta: bytes, values: bytes, maybe: LostWrite, *, verb: WriteVerb
+) -> RepeatReply:
     """The answer of `app.repeat(maybe)`: the repaired outcome, or the failed outcome of the repeat itself."""
-    decoder = cast('Callable[[object, bool], Any] | None', maybe._decoder)
-    refs: tuple[Any, ...] = (maybe.run,) if hasattr(maybe, 'run') else tuple(getattr(maybe, 'runs', ()))
+    decoder = maybe._decoder
+    refs = _runs_of_lost_write(maybe)
     if not answered:
         return failed_write(
             decode_refusal(meta, lost_decoder=decoder),
@@ -1302,6 +1454,7 @@ def decode_write_output_reply(answered: bool, meta: bytes, values: bytes) -> Wir
     return None
 
 
+# SAFETY: `value` is a user value of any type; `_encoded` refuses a value that cannot cross the wire before the call is built.
 def build_attempt_publish_call(
     task_run_uuid: uuid.UUID, retention_class: int, published: PublishedValue[Any], value: object
 ) -> tuple[bytes, bytes] | InvalidCall:

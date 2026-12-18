@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Final, Literal, assert_never
 
 from horsies._catalog import events as ev
+from horsies.core.bridge_dict import BridgeDict
 from horsies._catalog.catalog import WorkflowStateChangeCause
 from horsies._reasons import (
     BuiltInCode,
@@ -80,6 +81,7 @@ def decode_feed_event_json(raw_json: str) -> FeedEvent:
     return decode_feed_event_raw(parsed)
 
 
+# SAFETY: `raw_wire` is the parsed JSON of a wire event, of unknown shape; `ev.decode_event` checks every part and returns a decode result, and a result that is no notice is a defect below.
 def decode_feed_event_raw(raw_wire: object) -> FeedEvent:
     """Decode a raw JSON wire event (parsed object or JSON string from `read_feed` or `on_notice`) into a v9 `FeedEvent`."""
     if isinstance(raw_wire, str):
@@ -90,6 +92,7 @@ def decode_feed_event_raw(raw_wire: object) -> FeedEvent:
     raise HorsiesDefect('events.decode', f'unexpected event decode result: {decoded!r}')
 
 
+# SAFETY: `raw_wire` is the parsed JSON of a wire event, of unknown shape; `ev.decode_event` checks every part and returns a decode result, and a result that is no workflow run notice is a defect below.
 def decode_workflow_run_event_raw(raw_wire: object) -> WorkflowRunEvent:
     """Decode a raw JSON wire notice from `read_history` into a v9 `WorkflowRunEvent`."""
     decoded = ev.decode_event(raw_wire)
@@ -103,7 +106,7 @@ def convert_state_change_cause(cause: WorkflowStateChangeCause) -> StateChangeCa
     return StateChangeCause(cause.value)
 
 
-def decode_origin_dict(raw: dict[str, object]) -> Origin:
+def decode_origin_dict(raw: BridgeDict) -> Origin:
     """Decode a bridge origin dict (`CoreAttempt` / `CoreDurableContext`) into a v9 `Origin`."""
     kind = str(raw.get('kind', 'SENT_BY_CALLER'))
     match kind:
