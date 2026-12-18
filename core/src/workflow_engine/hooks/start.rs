@@ -465,10 +465,18 @@ async fn owe_route_notice_in(
     Ok(())
 }
 
+/// The `origin` of a task run that the end of a workflow step starts (a step
+/// end hook).
+pub(crate) const ORIGIN_STEP_END_HOOK: i16 = 5;
+
+/// The `origin` of a task run that the end of a workflow run starts (a run
+/// end hook).
+pub(crate) const ORIGIN_RUN_END_HOOK: i16 = 6;
+
 const fn task_origin(subject: HookSubject) -> i16 {
     match subject {
-        HookSubject::StepEnd { .. } => 5,
-        HookSubject::RunEnd => 6,
+        HookSubject::StepEnd { .. } => ORIGIN_STEP_END_HOOK,
+        HookSubject::RunEnd => ORIGIN_RUN_END_HOOK,
     }
 }
 

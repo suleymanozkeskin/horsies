@@ -24,6 +24,7 @@ use crate::core::value_codec::CodecRoot;
 use crate::events::{RunTrace, TraceCarrierText};
 use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::worker::claim_pass::PreparedBegunAttempt;
+use crate::workflow_engine::hooks::start::{ORIGIN_RUN_END_HOOK, ORIGIN_STEP_END_HOOK};
 use crate::worker::executor::protocol::is_carrier_object;
 use crate::worker::executor::protocol::{TaskInputText, WorkflowNodeIndex};
 use crate::worker::executor::slots::{
@@ -135,17 +136,24 @@ pub(crate) fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueName
 }
 
 /// The workflow node that the attempt is: a task run that names a workflow
-/// run is a node of it, with the step number of its claim and the root
-/// workflow run of its tree. Pure.
+/// run and a step number is a node of it, with the root workflow run of its
+/// tree. A task run that an end hook started (`ORIGIN_STEP_END_HOOK`,
+/// `ORIGIN_RUN_END_HOOK`) names the workflow run whose end started it and no
+/// step number: it is no node of a workflow. Pure.
 ///
-/// Defect (panics with its subject and cause): a claim that names a
-/// workflow run with no step number, with a negative one, or with a tree
-/// that no workflow run roots, or that names a step number with no workflow
-/// run. The claim statement writes the two columns together, and a node's
-/// tree is rooted at a workflow run.
+/// Defect (panics with its subject and cause): any other claim that names a
+/// workflow run with no step number, a negative step number, a tree that no
+/// workflow run roots, or a step number with no workflow run. The claim
+/// statement writes the two columns together for a node, and a node's tree
+/// is rooted at a workflow run.
 fn run_workflow_of(attempt: &PreparedBegunAttempt) -> RunWorkflow {
     match (attempt.workflow_run_id, attempt.step_seq, attempt.tree_root) {
         (None, None, _) => RunWorkflow::NotInWorkflow,
+        (Some(_), None, _)
+            if matches!(attempt.origin, ORIGIN_STEP_END_HOOK | ORIGIN_RUN_END_HOOK) =>
+        {
+            RunWorkflow::NotInWorkflow
+        }
         (Some(workflow_id), Some(step_seq), CodecRoot::WorkflowRun(root)) => {
             let node_index = WorkflowNodeIndex::try_from(step_seq).unwrap_or_else(|refused| {
                 panic!(
