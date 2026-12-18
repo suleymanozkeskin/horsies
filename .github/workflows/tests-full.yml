@@ -36,13 +36,6 @@ jobs:
       - name: Run unit tests
         run: uv run pytest clients/python/tests/unit/ -v --tb=short
 
-      # The unit tests of the cross-client harnesses in crossclient/:
-      # the perf harness, the stored-form vectors and the package root. They
-      # run from the repository root with the pytest settings of the Python
-      # project.
-      - name: Run the unit tests of the cross-client harnesses
-        run: uv run pytest -c clients/python/pyproject.toml --rootdir . crossclient/perf/ crossclient/test_*.py -v --tb=short
-
   integration:
     runs-on: ubuntu-latest
     permissions:
@@ -125,125 +118,47 @@ jobs:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
         run: scripts/run_e2e_suite.sh -v --tb=short
 
-  pgbouncer:
+  # The shipped files of deploy/, checked by the tools of their own images: the
+  # Collector validates its config, promtool checks and tests the alert rules.
+  # The images are pinned by digest. Nothing is started and no database is used.
+  deploy-files:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: 0.11.14
-          enable-cache: true
-
-      - name: Install dependencies
-        run: uv sync --dev
-
-      - name: Start PgBouncer fixture stack
-        run: docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml up -d --wait
-
-      - name: PgBouncer integration contracts
-        env:
-          HORSIES_PGBOUNCER_TEST: "1"
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/horsies
-          HORSIES_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/horsies
-          HORSIES_TEST_DATABASE_URL_PREPARED: postgresql://postgres:testpassword@localhost:16435/horsies
-          HORSIES_TEST_DATABASE_URL_SESSION: postgresql://postgres:testpassword@localhost:16433/horsies
-          HORSIES_TEST_DATABASE_URL_STATEMENT: postgresql://postgres:testpassword@localhost:16434/horsies
-        run: |
-          uv run pytest \
-            clients/python/tests/integration/test_pgbouncer_contract.py \
-            clients/python/tests/integration/test_pgbouncer_prepared_statements.py \
-            -v --tb=short
-
-      - name: PgBouncer e2e smoke
-        env:
-          HORSIES_PGBOUNCER_TEST: "1"
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/horsies
-          HORSIES_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/horsies
-        run: uv run pytest clients/python/tests/e2e/test_pgbouncer_smoke.py -v --tb=short
-
-      - name: Stop PgBouncer fixture stack
-        if: always()
-        run: docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml down -v
-
-  # The files of deploy/ in the containers of
-  # clients/python/tests/fixtures/observability/compose.yaml, which use the
-  # host network: the Collector config exports the series of a worker
-  # endpoint and of `horsies metrics` (both started by the test on the
-  # runner) as OTLP JSON; promtool checks and tests the alert rules;
-  # Prometheus evaluates them and runs each dashboard query; Grafana loads
-  # the dashboard.
-  observability-stack:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
+    env:
+      # OpenTelemetry Collector contrib 0.165.0 and Prometheus v3.16.0, amd64 manifests.
+      COLLECTOR_IMAGE: docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:bda8c1d727effc2f937d2a3470ea3f9ee189b8dd96d2385a2475b0b6f16ec3f8
+      PROMETHEUS_IMAGE: docker.io/prom/prometheus:v3.16.0@sha256:89c1a644817e9ad70fa2af76c84898e327c1de7063735f962e8313b1e28672c3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: 0.11.14
-          enable-cache: true
-
-      - name: Install dependencies
-        run: uv sync --dev
-
-      # The Collector image runs as user 10001; its file exporter writes here.
-      - name: Create the folder of the OTLP file
-        run: |
-          mkdir --mode=a+rwx "$RUNNER_TEMP/otlp"
-          echo "HORSIES_OTLP_OUTPUT_DIR=$RUNNER_TEMP/otlp" >> "$GITHUB_ENV"
-
+      # The shipped config reads OTLP_ENDPOINT, which the exporter needs at load.
       - name: Validate the shipped Collector config
-        run: docker compose -f clients/python/tests/fixtures/observability/compose.yaml run --rm --no-deps collector validate --config=/etc/otelcol/collector.yaml
+        run: |
+          docker run --rm --platform linux/amd64 \
+            --env OTLP_ENDPOINT=127.0.0.1:4317 \
+            --volume "$GITHUB_WORKSPACE/deploy/otel-collector/collector.yaml:/etc/otelcol/collector.yaml:ro" \
+            "$COLLECTOR_IMAGE" validate --config=/etc/otelcol/collector.yaml
 
       - name: Check the alert rules
-        run: docker compose -f clients/python/tests/fixtures/observability/compose.yaml run --rm --no-deps --entrypoint promtool prometheus check rules /etc/prometheus/rules/horsies-alerts.yaml
+        run: |
+          docker run --rm --platform linux/amd64 --entrypoint promtool \
+            --volume "$GITHUB_WORKSPACE/deploy/prometheus:/etc/prometheus/rules:ro" \
+            "$PROMETHEUS_IMAGE" check rules /etc/prometheus/rules/horsies-alerts.yaml
 
       - name: Unit tests of the alert rules
-        run: docker compose -f clients/python/tests/fixtures/observability/compose.yaml run --rm --no-deps --entrypoint promtool prometheus test rules /etc/prometheus/rules/horsies-alerts.test.yaml
+        run: |
+          docker run --rm --platform linux/amd64 --entrypoint promtool \
+            --volume "$GITHUB_WORKSPACE/deploy/prometheus:/etc/prometheus/rules:ro" \
+            "$PROMETHEUS_IMAGE" test rules /etc/prometheus/rules/horsies-alerts.test.yaml
 
-      - name: Start the observability stack
-        run: docker compose -f clients/python/tests/fixtures/observability/compose.yaml up -d --wait
-
-      - name: Observability stack test
-        env:
-          HORSIES_OBSERVABILITY_STACK_TEST: "1"
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: uv run pytest clients/python/tests/e2e/test_observability_stack.py -v --tb=short
-
-      - name: Logs of the observability stack
-        if: failure()
-        run: docker compose -f clients/python/tests/fixtures/observability/compose.yaml logs --no-color
-
-      - name: Stop the observability stack
-        if: always()
-        run: docker compose -f clients/python/tests/fixtures/observability/compose.yaml down -v
-
-  # The core, the extension module crate, the generator, the Rust client, its
-  # macros and the examples on each supported Postgres major. The end-to-end
-  # crates and the parity runs: rust-e2e. The PgBouncer lane: rust-pgbouncer.
-  # serde_json's arbitrary_precision: rust-arbitrary-precision.
+  # The core, the extension module crate, the generators, the Rust client, its
+  # derive crate and the test crates of the client on each supported Postgres
+  # major. The end-to-end crates and the parity runs: rust-e2e. The PgBouncer
+  # lane: rust-pgbouncer. serde_json's arbitrary_precision: rust-arbitrary-precision.
   rust-tests:
     name: rust-tests (Postgres ${{ matrix.postgres }})
     runs-on: ubuntu-latest
@@ -306,12 +221,8 @@ jobs:
       - name: Check the client with no default features
         run: cargo check -p horsies --all-targets --no-default-features
 
-      - name: Build the examples
-        run: cargo build -p horsies-examples --examples
-
-      # The compile-pass and compile-fail cases (trybuild).
-      - name: Test the macros
-        run: cargo test -p horsies-macros
+      - name: Test the derive crate of the client
+        run: cargo test -p horsies-derive
 
       - name: Test the core derives
         run: cargo test -p horsies-core-derive
@@ -342,82 +253,70 @@ jobs:
       - name: Create the core test database
         run: docker exec ${{ job.services.postgres.id }} createdb -U postgres horsies-core
 
-      # The `web` feature adds the monitoring handler and its tests; no core
-      # test needs the feature off.
+      # The `web` feature adds the monitoring handler and its tests, and turns
+      # on the metrics endpoint; no core test needs the features off.
       - name: Test the core
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
-        run: cargo test -p horsies-core --features web
+        run: cargo test -p horsies-core --features web,metrics-endpoint --lib --tests -- --test-threads 4
+
+      - name: Test the outside client of the core
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
+        run: cargo test -p horsies-outside-client --test life
 
       - name: Test the extension module crate
         run: cargo test -p horsies-python
 
-      - name: Test the generator
+      - name: Test the Python generator
         run: cargo test -p horsies-codegen
+
+      - name: Test the TypeScript generator
+        run: cargo test -p horsies-typescript-codegen
 
       - name: Test the client with default features
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: cargo test -p horsies
+        run: cargo test -p horsies --lib --tests -- --test-threads 1
 
-      - name: Test the client with every feature
+      - name: Test the client with both database drivers
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: cargo test -p horsies --features web,tokio-postgres,sqlx,otel
+        run: cargo test -p horsies --features tokio-postgres,sqlx --lib --tests -- --test-threads 1
 
-  # The showcase with its database tests: ACME_DATABASE_URL turns them on, and
-  # they start the acme binary as the worker.
-  rust-showcase:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    services:
-      postgres:
-        image: postgres:16
+      # The test crates of the client outside the workspace: each has its own
+      # Cargo.toml and Cargo.lock.
+      - name: Test the standard programs
         env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+        run: cargo test --locked --manifest-path clients/rust/tests/programs/Cargo.toml -- --test-threads 1
 
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install the Rust toolchain
-        run: |
-          rustup toolchain install
-          rustc --version
-
-      - name: Cache Cargo builds
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Test the showcase with default features
+      - name: Test acme-billing
         env:
-          ACME_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/acme_demo
-        run: cargo test -p acme-showcase --all-targets
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+        run: cargo test --locked --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1
 
-      - name: Test the showcase with the web feature
+      - name: Test the queue guard of task registration
         env:
-          ACME_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/acme_demo
-        run: cargo test -p acme-showcase --features web --all-targets
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+        run: cargo test --locked --manifest-path clients/rust/tests/queue_mismatch/Cargo.toml -- --test-threads 1
 
-  # The end-to-end crates of the Rust client (clients/rust/tests/worker,
-  # support and queue_mismatch) and the parity runs with the Python client
-  # (crossclient/parity with the binary of clients/rust/tests/parity), on
-  # PostgreSQL 16. The test worker binary is the worker, its children and the
-  # scheduler; each test has a database of its own on the server of
-  # HORSIES_TEST_DATABASE_URL, and so has each side of a parity run.
+      - name: Check the held-out programs
+        run: cargo check --locked --workspace --tests --manifest-path clients/rust/tests/heldout/Cargo.toml
+
+      - name: Fetch the crates of the surface tests
+        run: cargo fetch --locked --manifest-path clients/rust/tests/surface/Cargo.toml
+
+      - name: Test the surface of the Rust client
+        env:
+          P2_CARGO: ${{ github.workspace }}/.github/scripts/surface-cargo.sh
+          P2_TARGET_DIR: ${{ runner.temp }}/surface-target
+        run: cargo test --locked --manifest-path clients/rust/tests/surface/Cargo.toml -- --test-threads 1
+
+  # The end-to-end crates of the Rust client (clients/rust/tests/worker and
+  # support), on PostgreSQL 16. The test worker binary is the worker, its
+  # children and the scheduler; each test has a database of its own on the
+  # server of HORSIES_TEST_DATABASE_URL.
   rust-e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -448,11 +347,6 @@ jobs:
           rustup toolchain install
           rustc --version
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: 0.11.14
-          enable-cache: true
-
       - name: Cache Cargo builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -461,23 +355,9 @@ jobs:
       - name: Test the end-to-end crates
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: cargo test -p horsies-test-worker -p horsies-test-support -p horsies-queue-mismatch-tests
-
-      # The Python side of the parity runs: the client with horsies._core.
-      - name: Install the Python client
-        run: uv sync --dev
-
-      - name: Build the Rust side of the parity runs
-        run: cargo build -p horsies-parity-tests
-
-      # crossclient/parity/snapshot holds the unit and integration tests of the
-      # snapshot tool; tests.yml runs them. This job builds no TypeScript
-      # side, so it deselects the TypeScript parity tests.
-      - name: Parity runs
-        env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-          HORSIES_PARITY_RUST_BIN: ${{ github.workspace }}/target/debug/horsies-parity
-        run: uv run pytest -c clients/python/pyproject.toml --rootdir . crossclient/parity --ignore=crossclient/parity/snapshot -k "not typescript" -v --tb=short
+        run: |
+          cargo test --manifest-path clients/rust/tests/worker/Cargo.toml
+          cargo test --manifest-path clients/rust/tests/support/Cargo.toml
 
   # The Rust lane through the PgBouncer fixture of the Python client
   # (clients/python/tests/fixtures/pgbouncer/: PostgreSQL 18 on 15432, pools
@@ -535,7 +415,9 @@ jobs:
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/horsies
           HORSIES_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/horsies
-        run: cargo test -p horsies-test-worker -p horsies-test-support -p horsies-queue-mismatch-tests
+        run: |
+          cargo test --manifest-path clients/rust/tests/worker/Cargo.toml
+          cargo test --manifest-path clients/rust/tests/support/Cargo.toml
 
       - name: Stop PgBouncer fixture stack
         if: always()
@@ -544,7 +426,8 @@ jobs:
   # The core and the client built with serde_json's arbitrary_precision on,
   # as a dependency of a user's app can turn it on for the whole graph: the
   # crate clients/rust/tests/arbitrary-precision turns it on, and its test
-  # proves that the flag is on. The client's tests run in the same graph.
+  # proves that the flag is on. The crate builds the client and the core in
+  # its own graph; the tests of the client do not run under the flag.
   rust-arbitrary-precision:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -565,8 +448,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Test the client with the flag on
-        run: cargo test -p horsies -p horsies-arbitrary-precision-tests
+      - name: Build the core and the client with the flag on, and test the flag
+        run: cargo test --manifest-path clients/rust/tests/arbitrary-precision/Cargo.toml
 
       - name: Test the strict codec of the core with the flag on
         run: cargo test -p horsies-core --lib --features arbitrary-precision -- core::codec

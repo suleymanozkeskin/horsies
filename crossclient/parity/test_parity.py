@@ -18,7 +18,7 @@ side fails the test with the command that builds it; it never skips.
 Run, from the repository root:
 `uv run --project clients/python pytest -c clients/python/pyproject.toml --rootdir . crossclient/parity -m e2e`
 with a test server (`HORSIES_TEST_DATABASE_URL`), a built `horsies._core`,
-the Rust scenario binary (`cargo build -p horsies-parity-tests`, or
+the Rust scenario binary (`cargo build --manifest-path clients/rust/tests/parity/Cargo.toml`, or
 `HORSIES_PARITY_RUST_BIN`), and for the TypeScript sides Node 26 and Bun 1.4
 on `PATH` (or `HORSIES_PARITY_NODE_BIN`, `HORSIES_PARITY_BUN_BIN`), the
 installed workspace of `clients/typescript`, and a dev build of the addon in

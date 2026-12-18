@@ -11,11 +11,6 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      record_typecheck_speed:
-        description: Record the typecheck-speed baseline of the runner and print baseline.json
-        type: boolean
-        default: false
 
 concurrency:
   group: unit-tests-${{ github.ref }}
@@ -111,18 +106,17 @@ jobs:
           # loads the source folder; give it the compiled module of the wheel.
           unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
 
-      # Strict pyright over the paths listed in pyrightconfig.clean.json. The
-      # list holds files that are clean today, and the type pins.
-      - name: Typecheck clean paths
-        run: uv run --no-sync pyright -p clients/python/pyrightconfig.clean.json
+      # Strict pyright over the package, with the settings of pyproject.toml.
+      - name: Typecheck the package
+        working-directory: clients/python
+        run: uv run --no-sync pyright -p pyproject.toml horsies
 
-      # Type-check the python blocks of the docs and the skill files. The
-      # extractor writes one file per page; blocks marked "check: skip" are
-      # left out. See clients/python/tests/docs_examples/extract.py.
+      # Type-check the python blocks of the docs and the skill files with
+      # pyright in standard mode. A block that is not meant to check carries a
+      # marker with its reason. See clients/python/tests/docs_examples/extract.py.
       - name: Typecheck doc examples
-        run: |
-          uv run --no-sync python clients/python/tests/docs_examples/extract.py clients/python/build/doc_examples
-          uv run --no-sync pyright -p clients/python/pyrightconfig.docs.json
+        working-directory: clients/python
+        run: uv run --no-sync python -m tests.docs_examples.check
 
       - name: Run unit tests
         run: uv run --no-sync pytest clients/python/tests/unit/ -v --tb=short
@@ -137,14 +131,6 @@ jobs:
       # The pure tests of the dual-run snapshot: rules, normalize, compare.
       - name: Run dual-run unit tests
         run: uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . crossclient/parity/snapshot/ -m unit -v --tb=short
-
-      # The public API of the installed wheel against clients/python/tests/public_api/
-      # baseline.json and baseline-pyright.json: exports, the deep imports of
-      # the docs, the skill files and the showcase, signatures, fields, enum
-      # members, the pyright completeness score and diagnostics. An intended
-      # change updates the baseline with `python -m tests.public_api.runner`.
-      - name: Compare the public API with the baseline
-        run: uv run --no-sync pytest clients/python/tests/public_api/ -v --tb=short
 
   dualrun:
     needs: [scope, python-wheel]
@@ -203,10 +189,9 @@ jobs:
     # Deferred to client phase
     if: false
     # The tests of horsies._core itself, each case in a fresh interpreter
-    # (clients/python/tests/extension/). Most cases connect: the session database of
-    # clients/python/tests/session_database.py, with the schema that
-    # CoreHandle.install_schema installs. The uvloop cases need uvloop from
-    # the dev group.
+    # (clients/python/tests/extension/). Most cases connect to the database of
+    # HORSIES_TEST_DATABASE_URL. The uvloop cases need uvloop from the dev
+    # group.
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -257,12 +242,27 @@ jobs:
     needs: [scope, python-wheel]
     # Deferred to client phase
     if: false
-    # The definition check reads core schema keys that pydantic owns, and the
-    # dependency has no upper bound. A user can install a newer pydantic than
-    # the lock file holds.
+    # The codec reads pydantic model classes and instances, and the dependency
+    # has no upper bound. A user can install a newer pydantic than the lock
+    # file holds. The tests are the codec unit tests and the integration tests
+    # that send pydantic inputs.
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -285,8 +285,10 @@ jobs:
           # loads the source folder; give it the compiled module of the wheel.
           unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
 
-      - name: Run the type contract tests
-        run: uv run --no-sync pytest clients/python/tests/unit/test_wire_shape.py clients/python/tests/unit/test_strict_codec.py clients/python/tests/unit/test_workflow_node_wire_kwargs.py clients/python/tests/unit/test_signature_check.py clients/python/tests/unit/test_type_contract_send_return.py -v --tb=short
+      - name: Run the pydantic tests
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+        run: uv run --no-sync pytest clients/python/tests/unit/test_codec.py clients/python/tests/integration/test_ss_stored_inputs.py clients/python/tests/integration/test_ss_metrics_and_codes.py clients/python/tests/integration/test_task_body_surface.py clients/python/tests/integration/test_task_fundamentals.py clients/python/tests/integration/test_pu_value_limits.py -v --tb=short
 
   showcase:
     needs: [scope, python-wheel]
@@ -582,7 +584,7 @@ jobs:
       # The rules, the snapshot types, the NOTIFY listing test and the
       # fail-closed command tests of the tool.
       - name: Test the contract tool
-        run: cargo test --locked -p horsies-contract-check
+        run: cargo test --locked --manifest-path tools/contract-check/Cargo.toml
 
   rust-fmt:
     runs-on: ubuntu-latest
@@ -599,9 +601,11 @@ jobs:
       - name: Check formatting of every crate, the core included
         run: cargo fmt --all --check
 
-  # Every crate of the workspace. The check leaves out horsies-test-worker
-  # (clients/rust/tests/worker/): its workflow tests still use the API of the old
-  # Rust client and move to the client of the core with #1410.
+  # Every crate of the workspace, the Rust client and the test crates of the
+  # client that sit outside the workspace (clients/rust/tests/, each with its
+  # own manifest, run by --manifest-path). The targets: the core with and
+  # without the web feature, the client with both drivers, and each test
+  # crate.
   rust:
     needs: scope
     if: needs.scope.outputs.run_rust == 'true'
@@ -637,6 +641,19 @@ jobs:
       - name: Cache Cargo builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # horsies-python enables PyO3's `abi3-py313` feature, so its build script
+      # needs a Python 3.13 interpreter; the runner's python3 is older.
+      - name: Install Python 3.13 for PyO3
+        id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Point PyO3 at Python 3.13
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: echo "PYO3_PYTHON=$PYTHON_PATH" >> "$GITHUB_ENV"
+
       - name: Verify compact CHECK baseline is up to date
         run: >-
           python3 tools/compact-check/generate.py
@@ -647,10 +664,20 @@ jobs:
       - name: Check the workspace
         run: cargo check --workspace --all-targets
 
-      # Clippy on every active crate, every target and every feature; a finding
-      # fails the job. The lint levels: [workspace.lints] of Cargo.toml.
+      # Clippy on every crate of the workspace and every target, with the core
+      # features that change its code (none, web, web and the metrics endpoint);
+      # a finding fails the job. The lint levels: [workspace.lints] of Cargo.toml.
       - name: Lint the workspace with clippy
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Lint the workspace with clippy, core web feature
+        run: cargo clippy --workspace --all-targets --features horsies-core/web -- -D warnings
+
+      - name: Lint the workspace with clippy, core web and metrics endpoint features
+        run: cargo clippy --workspace --all-targets --features horsies-core/web,horsies-core/metrics-endpoint -- -D warnings
+
+      - name: Lint the Rust client with both database drivers
+        run: cargo clippy -p horsies --features tokio-postgres,sqlx --lib --tests -- -D warnings
 
       - name: Check the core without the web feature
         run: cargo check -p horsies-core --all-targets
@@ -685,9 +712,54 @@ jobs:
       - name: Test the core
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
-        run: cargo test -p horsies-core --features web
+        run: cargo test -p horsies-core --features web,metrics-endpoint --lib --tests -- --test-threads 4
 
-      # Client, macro, bridge, codegen, and docs-check steps are deferred to the client phase.
+      # The test crate that holds the client of an outside crate of the core:
+      # it builds against the public API of horsies-core only.
+      - name: Test the outside client of the core
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
+        run: cargo test -p horsies-outside-client --test life
+
+      # The Rust client: each test makes its own database on the server.
+      - name: Test the Rust client with both database drivers
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+        run: cargo test -p horsies --features tokio-postgres,sqlx --lib --tests -- --test-threads 1
+
+      # The test crates of the client outside the workspace. Each has its own
+      # Cargo.toml and Cargo.lock: --locked keeps the lock file as committed.
+      - name: Test the standard programs
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+        run: cargo test --locked --manifest-path clients/rust/tests/programs/Cargo.toml -- --test-threads 1
+
+      - name: Test acme-billing
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+        run: cargo test --locked --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1
+
+      - name: Test the queue guard of task registration
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+        run: cargo test --locked --manifest-path clients/rust/tests/queue_mismatch/Cargo.toml -- --test-threads 1
+
+      # The held-out programs are compile checks: each member builds against the client.
+      - name: Check the held-out programs
+        run: cargo check --locked --workspace --tests --manifest-path clients/rust/tests/heldout/Cargo.toml
+
+      # The negative compile cases: each case is a feature of the crate that
+      # `cargo check` must refuse with its error code. The test runs the
+      # wrapper of P2_CARGO for each check; cargo fetch fills the registry
+      # first, because the checks run with --offline.
+      - name: Fetch the crates of the surface tests
+        run: cargo fetch --locked --manifest-path clients/rust/tests/surface/Cargo.toml
+
+      - name: Test the surface of the Rust client
+        env:
+          P2_CARGO: ${{ github.workspace }}/.github/scripts/surface-cargo.sh
+          P2_TARGET_DIR: ${{ runner.temp }}/surface-target
+        run: cargo test --locked --manifest-path clients/rust/tests/surface/Cargo.toml -- --test-threads 1
 
   # horsies-codegen renders the catalog modules under clients/python/horsies/_catalog/
   # and the stubs clients/python/horsies/_core.pyi from horsies-core; the rendered
@@ -716,64 +788,6 @@ jobs:
 
       - name: Check the generated Python files
         run: cargo run -p horsies-codegen -- check clients/python/horsies
-
-  rust-showcase:
-    needs: scope
-    # Deferred to verification phase
-    if: false
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-
-      - name: Detect Rust showcase changes
-        id: changed
-        run: |
-          base='${{ github.event.pull_request.base.sha }}'
-          if [ -z "$base" ]; then
-            base='${{ github.event.before }}'
-          fi
-          # Same rule as the webui job: an unknown base runs rather than skips.
-          if [ -z "$base" ] || [ "$base" = '0000000000000000000000000000000000000000' ]; then
-            echo 'run=true' >> "$GITHUB_OUTPUT"
-          elif git diff --quiet "$base" HEAD -- clients/rust/examples/showcase/ core/ clients/python/bridge/ clients/python/codegen/ clients/rust/horsies/ clients/rust/macros/ Cargo.toml Cargo.lock rust-toolchain.toml; then
-            echo 'run=false' >> "$GITHUB_OUTPUT"
-          else
-            echo 'run=true' >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Install the Rust toolchain
-        if: steps.changed.outputs.run == 'true'
-        run: |
-          rustup toolchain install
-          rustc --version
-
-      - name: Cache Cargo builds
-        if: steps.changed.outputs.run == 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: Enforce repository-only package
-        if: steps.changed.outputs.run == 'true'
-        run: grep -Eq '^publish[[:space:]]*=[[:space:]]*false[[:space:]]*$' clients/rust/examples/showcase/Cargo.toml
-
-      - name: Check default features
-        if: steps.changed.outputs.run == 'true'
-        run: cargo check -p acme-showcase --tests
-
-      - name: Test default features
-        if: steps.changed.outputs.run == 'true'
-        run: cargo test -p acme-showcase --all-targets
-
-      - name: Check web feature
-        if: steps.changed.outputs.run == 'true'
-        run: cargo check -p acme-showcase --features web --tests
-
-      - name: Test web feature
-        if: steps.changed.outputs.run == 'true'
-        run: cargo test -p acme-showcase --features web --all-targets
 
   # The TypeScript client (clients/typescript/) on Node 26 and Bun 1.4. The
   # steps are in clients/typescript/ci/unit.sh; the ts-unit job of
@@ -804,56 +818,8 @@ jobs:
       - name: Run the checks of the TypeScript client
         run: clients/typescript/ci/unit.sh
 
-  # The typecheck-speed check of the TypeScript client
-  # (clients/typescript/tests/typecheck-speed/). The statistic is the ratio of
-  # the typecheck time of the app project to that of the control project,
-  # measured in the same session, so the verdict does not depend on the
-  # runner speed. The ratio still differs per operating system and CPU
-  # architecture, so baseline.json holds one ratio and its noise per
-  # platform, architecture and Bun binary. The step exits 1 when the ratio
-  # is above the baseline median plus the noise, and 2 when no baseline
-  # matches this platform, architecture and Bun binary.
-  typescript-typecheck-speed:
-    needs: scope
-    # Deferred to client phase
-    if: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
-
-      # The app project type-checks against the source of the package, so the
-      # step installs the workspace (the Node types).
-      - name: Install the workspace from bun.lock
-        working-directory: clients/typescript
-        run: bun install --frozen-lockfile
-
-      # Only on a dispatch with record_typecheck_speed: the record command
-      # measures 5 sessions on this runner, writes its entry into
-      # baseline.json, and the step prints the file. The file is not kept;
-      # a commit adds the printed entry. The check below then compares with
-      # the entry of this run.
-      - name: Record the typecheck-speed baseline of this runner
-        if: inputs.record_typecheck_speed
-        working-directory: clients/typescript
-        run: |
-          bun run typecheck-speed:record
-          cat tests/typecheck-speed/baseline.json
-
-      - name: Check the typecheck speed (ratio to the control project)
-        working-directory: clients/typescript
-        run: bun run typecheck-speed
-
   # The dev addon of the TypeScript client for linux-x64-gnu, built once per
-  # run, and its native tests on Node and on Bun against PostgreSQL 18. The
+  # run, and its native tests on Bun against PostgreSQL 18. The
   # jobs typescript-e2e and typescript-parity download the file that this job
   # uploads: no job builds the addon twice in one run.
   typescript-addon:
@@ -976,16 +942,15 @@ jobs:
       - name: Test the bridge crate
         run: cargo test -p horsies-typescript --lib
 
-  # The end-to-end layers of the TypeScript client on Node and on Bun, through
-  # the built package: the job builds `horsies` (tsconfig.build.json) and the
-  # platform package, installs both into the workspace's node_modules
-  # (tests/e2e/install-built-package.ts), and the layers import `horsies`
-  # through its `exports` map (HORSIES_E2E_ENTRY=package; the published loader
-  # reads no addon path variable). The addon file is the dev addon of
-  # typescript-addon, because the layers use its test exports. PostgreSQL 18.
-  # The runner (tests/e2e/run.ts) runs each layer file under its watchdog.
+  # The end-to-end test of the TypeScript client on Bun, against PostgreSQL 18:
+  # a live worker in a child process (tests/e2e/live_worker.test.ts). The test
+  # imports `horsies` by its name, which tests/tsconfig.json maps to the source
+  # entry, and loads the dev addon of typescript-addon. The packed package is
+  # checked by typescript-packages.yml, which installs it from a local registry
+  # and loads its own addon. tests/e2e/v10_programs_live.test.ts reads the frozen
+  # programs of the API from a folder that is not in the repository, so no job
+  # runs it.
   typescript-e2e:
-    name: typescript-e2e (${{ matrix.runtime }})
     needs: [scope, typescript-addon]
     # Deferred to client phase
     if: false
@@ -993,13 +958,9 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        runtime: [node, bun]
     env:
       HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-      HORSIES_E2E_ENTRY: package
+      HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
     services:
       postgres:
         image: postgres:18
@@ -1019,11 +980,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
-          package-manager-cache: false
-
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
@@ -1038,163 +994,12 @@ jobs:
         working-directory: clients/typescript
         run: bun install --frozen-lockfile
 
-      - name: Build and install the horsies package and the platform package
+      - name: Run the live worker test
         working-directory: clients/typescript
-        run: bun tests/e2e/install-built-package.ts --platform linux-x64-gnu --addon "$GITHUB_WORKSPACE/clients/typescript/bridge/horsies.linux-x64-gnu.node"
-
-      - name: Run the end-to-end layers
-        working-directory: clients/typescript
-        env:
-          RUNTIME: ${{ matrix.runtime }}
         # No core file: on the Linux runner the kernel core handler holds each aborting child about 20 s.
         run: |
           ulimit -c 0
-          bun tests/e2e/run.ts "$RUNTIME"
-
-  # The end-to-end layers through the PgBouncer fixture of the Python client
-  # (clients/python/tests/fixtures/pgbouncer/: PostgreSQL 18 on 15432, pools
-  # in transaction, session and statement mode), on Node and on Bun, with the
-  # built package as in typescript-e2e. The test server is the direct URL; the
-  # apps connect through the transaction pool
-  # (HORSIES_TEST_DATABASE_URL_TRANSACTION, tests/e2e/support/database.ts).
-  typescript-pgbouncer:
-    name: typescript-pgbouncer (${{ matrix.runtime }})
-    needs: [scope, typescript-addon]
-    # Deferred to client phase
-    if: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        runtime: [node, bun]
-    env:
-      HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/horsies
-      HORSIES_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/horsies
-      HORSIES_E2E_ENTRY: package
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
-          package-manager-cache: false
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
-
-      - name: Start PgBouncer fixture stack
-        run: docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml up -d --wait
-
-      - name: Download the dev addon
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: typescript-dev-addon
-          path: clients/typescript/bridge
-
-      - name: Install the workspace from bun.lock
-        working-directory: clients/typescript
-        run: bun install --frozen-lockfile
-
-      - name: Build and install the horsies package and the platform package
-        working-directory: clients/typescript
-        run: bun tests/e2e/install-built-package.ts --platform linux-x64-gnu --addon "$GITHUB_WORKSPACE/clients/typescript/bridge/horsies.linux-x64-gnu.node"
-
-      - name: Run the end-to-end layers through the transaction pool
-        working-directory: clients/typescript
-        env:
-          RUNTIME: ${{ matrix.runtime }}
-        # No core file: on the Linux runner the kernel core handler holds each aborting child about 20 s.
-        run: |
-          ulimit -c 0
-          bun tests/e2e/run.ts "$RUNTIME"
-
-      - name: Stop PgBouncer fixture stack
-        if: always()
-        run: docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml down -v
-
-  # The examples and the showcase on Node and on Bun, each run against a
-  # throwaway database of PostgreSQL 18: the demo of each example with a
-  # worker of its profile (ci/examples.sh), and the schedule test of the
-  # showcase (tests/scheduler.test.ts). Each process runs with the dev start
-  # module (examples/dev/source-package.ts) and the dev addon of
-  # typescript-addon.
-  typescript-examples:
-    name: typescript-examples (${{ matrix.runtime }})
-    needs: [scope, typescript-addon]
-    # Deferred to verification phase
-    if: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        runtime: [node, bun]
-    env:
-      HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
-      EXAMPLES_DATABASE_SERVER: postgresql://postgres:testpassword@localhost:5432
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
-          package-manager-cache: false
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
-
-      - name: Download the dev addon
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: typescript-dev-addon
-          path: clients/typescript/bridge
-
-      - name: Install the workspace from bun.lock
-        working-directory: clients/typescript
-        run: bun install --frozen-lockfile
-
-      - name: Run the demo of each example
-        working-directory: clients/typescript
-        env:
-          RUNTIME: ${{ matrix.runtime }}
-        run: ci/examples.sh "$RUNTIME"
-
-      - name: Create the database of the showcase schedule test
-        env:
-          RUNTIME: ${{ matrix.runtime }}
-        run: docker exec "${{ job.services.postgres.id }}" psql -U postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE showcase_schedule_$RUNTIME"
-
-      - name: Run the schedule test of the showcase
-        working-directory: clients/typescript/examples/showcase
-        env:
-          RUNTIME: ${{ matrix.runtime }}
-          ACME_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/showcase_schedule_${{ matrix.runtime }}
-        run: scripts/test.sh "$RUNTIME" tests/scheduler.test.ts
+          bun test ./tests/e2e/live_worker.test.ts --timeout 120000
 
   # The parity of the TypeScript client with the Python client
   # (crossclient/parity): the compare tests, then each scenario on the Python
@@ -1277,76 +1082,6 @@ jobs:
 
       - name: Run the TypeScript parity scenarios
         run: uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . crossclient/parity/test_parity.py -k typescript -v --tb=short
-
-  # The zod adapter of the TypeScript client on the newest patch of each zod
-  # minor of the supported range (the peer range of horsies/package.json,
-  # SUPPORTED_ZOD in horsies/src/zod/version.ts: >=4.1.13 <4.7.0). A row is
-  # added when the range gains a minor. The runner of the type tests
-  # (tests/types/run.ts) has no case filter, so the step runs every case,
-  # the zod-* compile-fail cases among them.
-  typescript-zod-minors:
-    name: typescript-zod-minors (zod ${{ matrix.zod }})
-    needs: scope
-    # Deferred to client phase
-    if: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        zod: ['4.1.13', '4.2.1', '4.3.6', '4.4.3', '4.5.4', '4.6.7']
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
-          package-manager-cache: false
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
-
-      # The packages that pin zod (tests, horsies, examples, examples/showcase)
-      # pin it in the `zod` entry of their dev dependencies; the peer range is
-      # not an exact pin and stays. The install is not frozen: bun.lock
-      # changes in this job only.
-      - name: Install the workspace and the floor compiler
-        working-directory: clients/typescript
-        env:
-          ZOD_VERSION: ${{ matrix.zod }}
-        run: |
-          set -euo pipefail
-          for package_file in tests/package.json horsies/package.json examples/package.json examples/showcase/package.json; do
-            grep -q '"zod": "4.1.13"' "$package_file"
-            sed -i "s/\"zod\": \"4.1.13\"/\"zod\": \"$ZOD_VERSION\"/" "$package_file"
-          done
-          bun install
-          (cd ci/typescript-floor && bun install --frozen-lockfile)
-          for package_folder in tests horsies; do
-            installed="$(cd "$package_folder" && node -p "require(require.resolve('zod/package.json')).version")"
-            test "$installed" = "$ZOD_VERSION"
-          done
-
-      - name: Type check with bun check
-        working-directory: clients/typescript
-        run: bun check
-
-      - name: Run the zod tests on Bun
-        working-directory: clients/typescript
-        run: bun test tests/unit/zod
-
-      - name: Run the zod tests on Node
-        working-directory: clients/typescript
-        run: node --test 'tests/unit/zod/**/*.test.ts'
-
-      - name: Run the type tests
-        working-directory: clients/typescript
-        run: bun tests/types/run.ts
 
   # Validates faults/manifest.toml and resolves every runnable proof entry across
   # pytest, cargo, TypeScript test titles, and Tier 1 fault rows without

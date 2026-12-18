@@ -21,7 +21,10 @@ env:
 
 jobs:
   harness:
-    if: inputs.suite == 'full'
+    # Deferred until crossclient/perf is ported to the v10 Python client: the
+    # harness imports modules of the 0.8 client (horsies.core.models,
+    # horsies.core.app) that no longer exist.
+    if: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
