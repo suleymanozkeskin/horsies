@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 use super::ended_spans::{EndedSpanScope, EndedSpans, HandlerSpanSource};
 use super::handler_host::{
-    boot_and_serve_handlers_on, decode_wire_event, serve_handlers, HandlerChildTimes,
-    UndecodedEvent,
+    boot_and_serve_handlers_on, decode_wire_event, serve_handlers, span_scope_of,
+    HandlerChildTimes, UndecodedEvent,
 };
 use super::handlers::{
     is_logged, Drained, EventHandlerRefused, EventHandlerSet, HandlerChildApp, HandlerError,
@@ -684,4 +684,45 @@ fn an_app_without_handlers_has_no_handler_and_no_hook() {
     let app = HandlerChildApp::without_handlers();
     assert!(app.handlers.is_empty());
     assert!(matches!(app.start_hook, ChildStartHook::NoHook));
+}
+
+/// The worker's setting builds the span scope of the handler child; a scope that
+/// the host built stays as it is.
+#[test]
+fn the_span_scope_of_the_handler_child_follows_the_worker_setting() {
+    use crate::client::config::OtlpEndpointText;
+    use crate::worker_manifest::WorkerEndedSpans;
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let no_spans = span_scope_of(
+        &runtime,
+        HandlerSpanSource::WorkerSetting,
+        &WorkerEndedSpans::NoSpans,
+    )
+    .unwrap();
+    assert!(matches!(no_spans, EndedSpanScope::NoSpans));
+
+    let endpoint = OtlpEndpointText::new("http://127.0.0.1:1/v1/traces".to_owned()).unwrap();
+    let make_spans = span_scope_of(
+        &runtime,
+        HandlerSpanSource::WorkerSetting,
+        &WorkerEndedSpans::MakeSpans { endpoint },
+    )
+    .unwrap();
+    assert!(matches!(make_spans, EndedSpanScope::MakeSpans(_)));
+
+    let host_scope = span_scope_of(
+        &runtime,
+        HandlerSpanSource::Scope(EndedSpanScope::NoSpans),
+        &WorkerEndedSpans::MakeSpans {
+            endpoint: OtlpEndpointText::new("http://127.0.0.1:1/v1/traces".to_owned()).unwrap(),
+        },
+    )
+    .unwrap();
+    assert!(matches!(host_scope, EndedSpanScope::NoSpans));
+    runtime.shutdown_background();
 }

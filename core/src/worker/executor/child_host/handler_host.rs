@@ -187,7 +187,7 @@ pub(super) fn boot_and_serve_handlers_on(
 ///
 /// Errors: [`OtlpTraceError`] when the exporter of the worker's endpoint
 /// cannot be built. The cause repeats, so the boot fails.
-fn span_scope_of(
+pub(super) fn span_scope_of(
     runtime: &tokio::runtime::Runtime,
     source: HandlerSpanSource,
     worker_setting: &WorkerEndedSpans,
