@@ -1450,7 +1450,11 @@ def _worker_state_code(st: object) -> WorkerStateCode:
         return WorkerStateCode.LIVE
     if name.endswith('DrainRequested'):
         return WorkerStateCode.DRAIN_REQUESTED
-    return WorkerStateCode.DECLARED_DEAD
+    if name.endswith('Stopped'):
+        return WorkerStateCode.STOPPED
+    if name.endswith('DeclaredDead'):
+        return WorkerStateCode.DECLARED_DEAD
+    raise HorsiesDefect('wire.worker_state', f'core returned an unknown worker state {name!r}')
 
 
 def decode_health_reply(answered: bool, meta: bytes, values: bytes) -> Any:

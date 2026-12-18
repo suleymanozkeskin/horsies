@@ -353,7 +353,7 @@ pub fn decide_task_body_missing(workers: &WorkerFactsRead) -> HealthCheck {
     let mut lines: Vec<String> = Vec::new();
     for worker in workers.reported() {
         match worker.state {
-            WorkerStateOfRow::DeclaredDead { .. } => {}
+            WorkerStateOfRow::DeclaredDead { .. } | WorkerStateOfRow::Stopped { .. } => {}
             WorkerStateOfRow::Live | WorkerStateOfRow::DrainRequested { .. } => {
                 if worker.snapshot.tasks_without_body_count > 0 {
                     lines.push(format!(

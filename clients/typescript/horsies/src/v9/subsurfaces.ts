@@ -1841,17 +1841,19 @@ function convertWorkerStateCode(
   state:
     | { readonly kind: "live" }
     | { readonly kind: "drain_requested" }
+    | { readonly kind: "stopped" }
     | { readonly kind: "declared_dead" },
 ): WorkerStateCode {
-  if (state.kind === "live") {
-    return "LIVE";
+  switch (state.kind) {
+    case "live":
+      return "LIVE";
+    case "drain_requested":
+      return "DRAIN_REQUESTED";
+    case "stopped":
+      return "STOPPED";
+    case "declared_dead":
+      return "DECLARED_DEAD";
   }
-
-  if (state.kind === "drain_requested") {
-    return "DRAIN_REQUESTED";
-  }
-
-  return "DECLARED_DEAD";
 }
 
 export function createOps(

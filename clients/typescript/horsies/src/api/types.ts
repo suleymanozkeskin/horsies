@@ -1409,7 +1409,7 @@ export interface RunLimitState {
   readonly whenFull: WhenFull;
 }
 export type FeedStart = "NOW" | "OLDEST";
-export type WorkerStateCode = "LIVE" | "DRAIN_REQUESTED" | "DECLARED_DEAD";
+export type WorkerStateCode = "LIVE" | "DRAIN_REQUESTED" | "STOPPED" | "DECLARED_DEAD";
 /** Runtime snapshot of one worker child process. */
 export interface ChildProcessFacts {
   readonly pid: number;

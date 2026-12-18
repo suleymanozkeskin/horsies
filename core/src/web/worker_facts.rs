@@ -43,6 +43,11 @@ pub(crate) enum WorkerLiveness {
         #[serde(serialize_with = "utc")]
         requested_at: DateTime<Utc>,
     },
+    /// It finished a clean drain and wrote its own stop; it holds nothing.
+    Stopped {
+        #[serde(serialize_with = "utc")]
+        stopped_at: DateTime<Utc>,
+    },
     /// The reaper declared it dead; entries of it may still wait for the
     /// reaper.
     Dead {
@@ -58,6 +63,7 @@ impl From<ops::WorkerStateOfRow> for WorkerLiveness {
             ops::WorkerStateOfRow::DrainRequested { requested_at } => {
                 Self::Draining { requested_at }
             }
+            ops::WorkerStateOfRow::Stopped { stopped_at } => Self::Stopped { stopped_at },
             ops::WorkerStateOfRow::DeclaredDead { dead_at } => Self::Dead { dead_at },
         }
     }
@@ -211,8 +217,8 @@ fn snapshot_view(snapshot: &ops::SnapshotFacts) -> SnapshotFacts {
 
 fn is_listed(liveness: WorkerLiveness, dead: DeadWorkers) -> bool {
     match (liveness, dead) {
-        (WorkerLiveness::Dead { .. }, DeadWorkers::Left) => false,
-        (WorkerLiveness::Dead { .. }, DeadWorkers::Included)
+        (WorkerLiveness::Dead { .. } | WorkerLiveness::Stopped { .. }, DeadWorkers::Left) => false,
+        (WorkerLiveness::Dead { .. } | WorkerLiveness::Stopped { .. }, DeadWorkers::Included)
         | (WorkerLiveness::Live | WorkerLiveness::Draining { .. }, _) => true,
     }
 }

@@ -22,7 +22,9 @@
 //!   suspend at once if they linger ([`LiveWakeUps::preempt_lingering_of`]):
 //!   a lingering wake-up never holds the seat that its own step needs. A
 //!   lost doorbell costs at most the linger time.
-//! - The recovery turn, every `check_interval_micros`: the reaper pass of the
+//! - The recovery turn, every `check_interval_micros`, and between two of them
+//!   the death watch (the death declaration and the reap only) at each beat
+//!   interval when that is shorter ([`RecoveryCadence`]): the reaper pass of the
 //!   coordinator, with its expiry, deadline, arrival, grow, idle key and
 //!   change-waiter passes and the relay of the held commands of the horsies
 //!   database. A failed turn is logged; the next turn runs.
@@ -37,7 +39,9 @@
 //!   unhosted), the stop notice router stops, the
 //!   subscriptions are dropped, the end path waits for the ends in flight
 //!   before the end batcher closes and the relays close, the attempt tasks
-//!   end, the beats stop, the spawner stops, the pools close.
+//!   end, the beats stop, the spawner stops, a worker whose stop was clean
+//!   writes its own stop (one statement that matches only while it holds no
+//!   claimed or begun entry), the pools close.
 
 #![deny(
     clippy::too_many_lines,
@@ -57,7 +61,10 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::attempt_confirmations::{dispatch_attempt_confirmation, ConfirmationServing};
-use super::boot::{BootedWorker, HandlerParts, ServingParts, StartedBeats, SPAWNER_STOP_BOUND};
+use super::boot::{
+    BootedWorker, HandlerParts, RecoveryCadence, RecoveryTurn, ServingParts, StartedBeats,
+    SPAWNER_STOP_BOUND,
+};
 use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{child_run_of, ChildRun, QueueNames};
 use super::claimed_ahead::ClaimedAhead;
@@ -92,6 +99,7 @@ use crate::worker::executor::slots::{
 use crate::worker::held_ends::{ClaimGate, HeldEnds};
 use crate::worker::linger_wakes::{route_linger_wakes, LingerWakeEnd, LingerWakeNotices};
 use crate::worker::liveness::LivenessState;
+use crate::worker::own_stop::OwnStopWrite;
 #[cfg(feature = "metrics-endpoint")]
 use crate::worker::probes::ServingFacts;
 use crate::worker::worker::{
@@ -186,13 +194,32 @@ pub(super) async fn serve_until_stopped(
     open_probes(&booted.serving, &booted.beats);
     let services = run_services(&mut booted, &shared, snapshots, stop, fault).await;
     let schema_stop = booted.beats.liveness.schema_stop();
-    let stopped = stop_serving(booted, attempts, services, &wake_ups, &ahead).await;
+    let death = deaths.first();
+    let own_stop = match (&schema_stop, &death) {
+        (None, None) => OwnStopPolicy::WriteWhenHoldingNothing,
+        (Some(_), _) | (_, Some(_)) => OwnStopPolicy::LeaveToTheReaper,
+    };
+    let stopped = stop_serving(booted, attempts, services, &wake_ups, &ahead, own_stop).await;
     endpoint_thread.stop().await;
-    match (schema_stop, deaths.first()) {
+    match (schema_stop, death) {
         (Some(stop), _) => WorkerRunEnd::SchemaStopped { stop, stopped },
         (None, None) => WorkerRunEnd::Stopped(stopped),
         (None, Some(death)) => WorkerRunEnd::ServiceLoopDied { death, stopped },
     }
+}
+
+/// Whether a stopping worker writes its own stop
+/// ([`crate::worker::own_stop::write_own_stop`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnStopPolicy {
+    /// A stop that the token or a drain asked for, also one that came while
+    /// the first children booted: the worker writes its stop once its beats
+    /// ended; the statement matches only while it holds no claimed or begun
+    /// entry.
+    WriteWhenHoldingNothing,
+    /// A stop that a death of a service loop or a schema stop caused: the
+    /// worker writes nothing, and the reaper path stays.
+    LeaveToTheReaper,
 }
 
 /// What the serve loops of a worker share besides its parts.
@@ -257,7 +284,7 @@ async fn run_services(
         ),
         supervision.run(
             ServiceLoop::RecoveryTurns,
-            recovery_loop(&parts.coordinator, parts.recovery_every, &serve_stop)
+            recovery_loop(&parts.coordinator, parts.recovery, &serve_stop)
         ),
         supervision.run(
             ServiceLoop::ClaimRenewal,
@@ -1207,14 +1234,27 @@ async fn wait_for_work(
     TakenWakes { rung, gap }
 }
 
-/// Runs one recovery turn every `every` until `stop` is cancelled.
-async fn recovery_loop(coordinator: &WorkerCoordinator, every: Duration, stop: &CancellationToken) {
+/// Wakes every tick of `cadence` until `stop` is cancelled and runs the
+/// turn that the cadence names for the wake: a full recovery turn, or the
+/// death watch only.
+async fn recovery_loop(
+    coordinator: &WorkerCoordinator,
+    cadence: RecoveryCadence,
+    stop: &CancellationToken,
+) {
+    let mut wake_number: u64 = 0;
     loop {
         tokio::select! {
             () = stop.cancelled() => return,
-            () = tokio::time::sleep(every) => {}
+            () = tokio::time::sleep(cadence.tick) => {}
         }
-        let _report = coordinator.run_recovery_turn(Instant::now(), stop).await;
+        wake_number = wake_number.saturating_add(1);
+        let _report = match cadence.turn_at(wake_number) {
+            RecoveryTurn::Full => coordinator.run_recovery_turn(Instant::now(), stop).await,
+            RecoveryTurn::DeathWatch => {
+                coordinator.run_death_watch_turn(Instant::now(), stop).await
+            }
+        };
     }
 }
 
@@ -1266,6 +1306,7 @@ async fn stop_serving(
     services: ServicesEnd,
     wake_ups: &WakeUpService,
     ahead: &ClaimedAhead,
+    own_stop: OwnStopPolicy,
 ) -> WorkerStopped {
     release_claimed_ahead(&booted.serving.coordinator, ahead).await;
     let BootedWorker {
@@ -1298,6 +1339,10 @@ async fn stop_serving(
     let wake_ups = wake_ups.unhosted();
     beats.stop();
     let spawner = spawner.stop(SPAWNER_STOP_BOUND);
+    let own_stop = match own_stop {
+        OwnStopPolicy::WriteWhenHoldingNothing => coordinator.write_own_stop().await,
+        OwnStopPolicy::LeaveToTheReaper => OwnStopWrite::NotAttempted,
+    };
     drop(coordinator);
     let pools = connection.close().await;
     WorkerStopped {
@@ -1311,6 +1356,7 @@ async fn stop_serving(
         handler_child,
         spawner,
         pools,
+        own_stop,
     }
 }
 
@@ -1351,6 +1397,7 @@ pub(super) async fn stop_worker(booted: BootedWorker) -> WorkerStopped {
         services,
         &WakeUpService::NotServed,
         &ClaimedAhead::default(),
+        OwnStopPolicy::WriteWhenHoldingNothing,
     )
     .await
 }

@@ -4,7 +4,7 @@
 //! execution mode in `horsies_attempt_queue`. A live worker serves a stream
 //! when the queue is in its `horsies_worker_states.queue_ids` and one of its
 //! seat budgets serves that execution mode. A worker is live while
-//! `horsies_workers.dead_at IS NULL` and its latest state snapshot is at most
+//! `horsies_workers.dead_at IS NULL AND stopped_at IS NULL` and its latest state snapshot is at most
 //! [`crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS`] old.
 
 use std::collections::BTreeSet;

@@ -154,6 +154,9 @@ wire_union!(WorkerStateOfRow, "kind", {
     WorkerStateOfRow::DrainRequested { requested_at } => "drain_requested" {
         requested_at: DateTime<Utc> = *requested_at,
     },
+    WorkerStateOfRow::Stopped { stopped_at } => "stopped" {
+        stopped_at: DateTime<Utc> = *stopped_at,
+    },
     WorkerStateOfRow::DeclaredDead { dead_at } => "declared_dead" {
         dead_at: DateTime<Utc> = *dead_at,
     },

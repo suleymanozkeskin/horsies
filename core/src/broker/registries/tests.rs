@@ -3523,3 +3523,88 @@ async fn offline_wait_cycle_check_and_registration_name_the_same_limit_pairs_for
     );
     db.drop().await;
 }
+
+// ---------------------------------------------------------------------------
+// A stopped registrant is not live
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_stopped_registrant_loses_its_rows_to_a_takeover_and_a_stopped_worker_takes_nothing() {
+    let db = TestDatabase::create().await;
+    let mut admin = db.connect().await;
+
+    let mut live_request = empty_request("live");
+    live_request.queues.push(uncapped_queue("old_q", 50));
+    live_request.queues.push(uncapped_queue("new_q", 50));
+    let live = register_worker(&mut admin, &live_request).await.unwrap();
+
+    let mut old_request = empty_request("old-worker");
+    old_request.tasks.push(TaskDeclaration {
+        name: "t.stopped".to_owned(),
+        placement: TaskPlacement::Queued {
+            queue_name: "old_q".to_owned(),
+            execution_mode: ExecutionMode::Isolated,
+            run_limit: None,
+        },
+        options: TaskOptionsSpec::from_encoded(b"old-options".to_vec()),
+        published_value_names: vec![],
+    });
+    let old = register_worker(&mut admin, &old_request).await.unwrap();
+    let task_id = *old.task_names.get("t.stopped").unwrap();
+    let proposal = TaskDeclaration {
+        name: "t.stopped".to_owned(),
+        placement: TaskPlacement::Queued {
+            queue_name: "new_q".to_owned(),
+            execution_mode: ExecutionMode::Isolated,
+            run_limit: None,
+        },
+        options: TaskOptionsSpec::from_encoded(b"new-options".to_vec()),
+        published_value_names: vec![],
+    };
+
+    let while_live = takeover_dead_task_registrations(
+        &mut admin,
+        live.worker_id,
+        std::slice::from_ref(&proposal),
+    )
+    .await
+    .unwrap();
+    assert!(while_live.is_empty(), "a live registrant keeps its rows");
+
+    admin
+        .execute(
+            "UPDATE horsies.horsies_workers SET stopped_at = greatest(horsies.horsies_now(), alive_at) \
+             WHERE worker_id = $1",
+            &[&old.worker_id],
+        )
+        .await
+        .unwrap();
+    let taken = takeover_dead_task_registrations(
+        &mut admin,
+        live.worker_id,
+        std::slice::from_ref(&proposal),
+    )
+    .await
+    .unwrap();
+    assert_eq!(taken, vec![task_id], "a stopped registrant loses its row");
+
+    admin
+        .execute(
+            "UPDATE horsies.horsies_workers SET stopped_at = greatest(horsies.horsies_now(), alive_at) \
+             WHERE worker_id = $1",
+            &[&live.worker_id],
+        )
+        .await
+        .unwrap();
+    let refused = takeover_dead_task_registrations(
+        &mut admin,
+        live.worker_id,
+        std::slice::from_ref(&proposal),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(RegistrationError::WorkerNotLive { worker_id }) if worker_id == live.worker_id),
+        "{refused:?}"
+    );
+    db.drop().await;
+}

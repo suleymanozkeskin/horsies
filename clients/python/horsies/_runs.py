@@ -1455,6 +1455,7 @@ class FeedStart(Enum):
 class WorkerStateCode(Enum):
     LIVE = 'LIVE'
     DRAIN_REQUESTED = 'DRAIN_REQUESTED'
+    STOPPED = 'STOPPED'
     DECLARED_DEAD = 'DECLARED_DEAD'
 
 

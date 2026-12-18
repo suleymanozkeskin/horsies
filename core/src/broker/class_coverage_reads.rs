@@ -45,6 +45,7 @@ pub(crate) static CLASS_COVERAGE_STMT: TypedStatement = TypedStatement::new(
          JOIN horsies.horsies_workers w \
            ON w.worker_id = s.worker_id \
           AND w.dead_at IS NULL \
+          AND w.stopped_at IS NULL \
          WHERE s.snapshot_at >= horsies.horsies_now() - make_interval(secs => $1::double precision) \
          ORDER BY s.snapshot_at DESC \
          LIMIT $2 \

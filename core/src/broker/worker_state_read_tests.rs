@@ -15,6 +15,7 @@
 use crate::broker::core_rows::StatementLog;
 use crate::broker::ops::worker_facts::{
     read_worker_facts, WorkerFacts, WorkerFactsRead, WorkerStateOfRow,
+    STOPPED_WORKER_LISTED_SECONDS,
 };
 use crate::core::task::ExecutionMode;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -298,6 +299,45 @@ async fn the_state_of_a_worker_row_is_live_draining_or_declared_dead() {
         fact_of(&read, dead).state,
         WorkerStateOfRow::DeclaredDead { .. }
     ));
+}
+
+/// A worker that stopped cleanly reads stopped with its stop time, and a
+/// stop older than the listing window is not listed.
+#[tokio::test]
+async fn a_stopped_worker_reads_stopped_until_the_listing_window_passes() {
+    let fixture = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fixture.pool.url()).await;
+    let queue = fixture.ids.queues["default"];
+    let stopped = insert_worker(&client, false, false).await;
+    client
+        .execute(
+            "UPDATE horsies.horsies_workers SET stopped_at = greatest(horsies.horsies_now(), alive_at) \
+             WHERE worker_id = $1",
+            &[&stopped],
+        )
+        .await
+        .expect("stop the worker");
+    insert_snapshot(&client, &Snapshot::of(stopped), &[queue]).await;
+    let read = facts_of(&fixture).await;
+    assert!(matches!(
+        fact_of(&read, stopped).state,
+        WorkerStateOfRow::Stopped { .. }
+    ));
+    client
+        .execute(
+            "UPDATE horsies.horsies_workers \
+             SET alive_at = horsies.horsies_now() - interval '1 hour', \
+                 stopped_at = horsies.horsies_now() - make_interval(secs => $2::double precision) \
+             WHERE worker_id = $1",
+            &[&stopped, &(STOPPED_WORKER_LISTED_SECONDS + 5.0)],
+        )
+        .await
+        .expect("age the stop");
+    let aged = facts_of(&fixture).await;
+    assert!(
+        aged.reported().all(|worker| worker.worker_id != stopped),
+        "a stop past the window is not listed"
+    );
 }
 
 /// A worker that the reaper finished is not listed.

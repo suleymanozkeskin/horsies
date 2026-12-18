@@ -302,7 +302,7 @@ async fn lock_table_findings(
         })
         .filter(|worker| match worker.state {
             WorkerStateOfRow::Live | WorkerStateOfRow::DrainRequested { .. } => true,
-            WorkerStateOfRow::DeclaredDead { .. } => false,
+            WorkerStateOfRow::DeclaredDead { .. } | WorkerStateOfRow::Stopped { .. } => false,
         })
         .collect();
     let deadline = pool.caller_work_deadline();

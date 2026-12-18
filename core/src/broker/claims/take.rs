@@ -56,6 +56,7 @@ pub(super) static LOCK_LIVE_WORKER_FOR_SHARE: TypedStatement = TypedStatement::n
      FROM horsies.horsies_workers \
      WHERE worker_id = $1 \
        AND dead_at IS NULL \
+       AND stopped_at IS NULL \
      FOR SHARE",
     &[ParameterType::Int4],
 );
@@ -980,7 +981,7 @@ impl From<PassParts<ClaimedWakeUp>> for ClaimWakeUpsOutcome {
 /// Claims up to `request.limit` due waiting attempts for `request.worker_id`.
 ///
 /// Enforces:
-/// - the live worker (`horsies_workers ... dead_at IS NULL FOR SHARE`),
+/// - the live worker (`horsies_workers ... dead_at IS NULL AND stopped_at IS NULL FOR SHARE`),
 ///   locked inside the take statement before any queue row
 /// - queue pauses (`horsies_queue_pauses`)
 /// - queue and cluster permit stripes (`horsies_queue_permit_pools` /

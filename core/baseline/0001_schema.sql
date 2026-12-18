@@ -602,19 +602,25 @@ CREATE TABLE horsies_workers (
     schema_version bigint NOT NULL,       -- the schema version (the newest migration version) of the build that
                                           -- registered the worker; an installer refuses a migration whose
                                           -- min_compatible_version is above this value while the worker is live
+    stopped_at timestamptz NULL,          -- written once, by the worker itself at the end of a clean drain, as
+                                          -- greatest(horsies_now, alive_at), in one statement that matches only while the
+                                          -- worker holds no claimed or begun entry; a stopped worker is not live, and the
+                                          -- reaper never declares it dead
     CONSTRAINT horsies_workers_pkey PRIMARY KEY (worker_id),
     CONSTRAINT horsies_workers_beat_count_nonnegative CHECK (beat_count >= 0),
     CONSTRAINT horsies_workers_dead_after_alive CHECK (dead_at IS NULL OR dead_at >= alive_at),
+    CONSTRAINT horsies_workers_stopped_after_alive CHECK (stopped_at IS NULL OR stopped_at >= alive_at),
+    CONSTRAINT horsies_workers_not_stopped_and_dead CHECK (stopped_at IS NULL OR dead_at IS NULL),
     CONSTRAINT horsies_workers_reaped_after_dead CHECK (
         reaped_at IS NULL OR (dead_at IS NOT NULL AND reaped_at >= dead_at)
     ),
     CONSTRAINT horsies_workers_drain_pair CHECK ((drain_requested_at IS NULL) = (drain_command_id IS NULL))
 ) WITH (fillfactor = 50);
--- The reaper reads the live workers. A beat changes no key and no predicate column, so it stays HOT; a stop request
--- changes no indexed column either.
-CREATE INDEX horsies_workers_live ON horsies_workers (worker_id) WHERE dead_at IS NULL;
+-- The reaper reads the live workers: neither dead nor stopped. A beat changes no key and no predicate column, so it
+-- stays HOT; a stop request changes no indexed column either.
+CREATE INDEX horsies_workers_live ON horsies_workers (worker_id) WHERE dead_at IS NULL AND stopped_at IS NULL;
 -- Every reaper pass works on the dead workers that no reaper finished. The beat and the death compare-and-swap state
--- dead_at IS NULL, which does not imply this predicate.
+-- dead_at IS NULL AND stopped_at IS NULL, which does not imply this predicate.
 CREATE INDEX horsies_workers_unreaped ON horsies_workers (worker_id) WHERE dead_at IS NOT NULL AND reaped_at IS NULL;
 
 -- The cap of one capped queue, or of the cluster, in queue permits.

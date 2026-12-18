@@ -79,4 +79,28 @@ impl LiveApp {
         let status = worker.stop()?;
         if status.success() { Ok(()) } else { Err(LiveAppError::WorkerExit { status: status.to_string() }) }
     }
+
+    /// Stops the worker with `SIGTERM` and keeps the producer client and the database, so the test reads what the
+    /// stop left. A worker that does not exit with code 0 is an error. `StoppedApp::close` ends the rest.
+    pub fn stop_worker(self) -> Result<StoppedApp, LiveAppError> {
+        let LiveApp { app, database_url: _, worker, _database } = self;
+        let status = worker.stop()?;
+        match status.success() {
+            true => Ok(StoppedApp { app, _database }),
+            false => Err(LiveAppError::WorkerExit { status: status.to_string() }),
+        }
+    }
+}
+
+/// The producer client and the database of a live app whose worker stopped.
+pub struct StoppedApp {
+    pub app: Client,
+    _database: ScratchDatabase,
+}
+
+impl StoppedApp {
+    /// Closes the producer client, then drops the database.
+    pub async fn close(self) {
+        self.app.close().await;
+    }
 }

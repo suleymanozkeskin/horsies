@@ -22,6 +22,7 @@ pub mod linger_wakes;
 pub mod liveness;
 pub mod memory_fit;
 pub(crate) mod metrics_endpoint;
+pub mod own_stop;
 pub mod probation;
 #[cfg(feature = "metrics-endpoint")]
 pub(crate) mod probes;

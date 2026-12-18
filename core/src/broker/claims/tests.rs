@@ -2115,6 +2115,52 @@ async fn a_dead_worker_claims_nothing_and_the_pass_says_the_worker_is_not_live()
     assert_eq!(states, vec![1, 1], "no entry was claimed");
 }
 
+/// A stopped worker claims nothing, on a queue with no permit pool and on a
+/// queue with one: both claim statements lock the worker row and read
+/// `stopped_at`.
+#[tokio::test]
+async fn a_stopped_worker_claims_nothing_and_the_pass_says_the_worker_is_not_live() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let plain_route = default_isolated_route(&fx, &client).await;
+    let capped_queue = fx.ids.queues["capped"];
+    let capped_route = ClaimRouteInput {
+        route_id: route_id_for(&client, capped_queue, 1).await,
+        queue_id: capped_queue,
+        queue_priority: 30,
+        execution_mode: ExecutionMode::Isolated,
+    };
+    let plain = send_plain(&fx, "plain_task", b"{}").await;
+    let capped = send_plain(&fx, "capped_task", b"{}").await;
+    client
+        .execute(
+            "UPDATE horsies.horsies_workers SET stopped_at = greatest(horsies.horsies_now(), alive_at) \
+             WHERE worker_id = $1",
+            &[&fx.ids.worker_id],
+        )
+        .await
+        .expect("stop the worker");
+
+    for route in [plain_route, capped_route] {
+        let pass = claim_attempts(&fx.core, StatementLog::Off, &claim_request(&fx, route, 4))
+            .await
+            .expect("claim pass of a stopped worker");
+        assert!(!pass.worker_live, "queue {}", route.queue_id);
+        assert!(pass.claimed.is_empty());
+    }
+    let states: Vec<i16> = client
+        .query(
+            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = ANY($1)",
+            &[&vec![plain, capped]],
+        )
+        .await
+        .expect("entries")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(states, vec![1, 1], "no entry was claimed");
+}
+
 /// A dead worker is reported as dead before an exhausted cluster: the pass
 /// that finds no free permit still reads the worker row.
 #[tokio::test]

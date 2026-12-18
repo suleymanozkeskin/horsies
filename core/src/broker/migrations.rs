@@ -501,7 +501,7 @@ static READ_LIVE_WORKERS_BELOW: TypedStatement = TypedStatement::new(
     "read_live_workers_below_minimum",
     "SELECT count(*) OVER () AS total, w.worker_id, w.hostname, w.pid, w.schema_version
      FROM horsies.horsies_workers w
-     WHERE w.dead_at IS NULL AND w.schema_version < $1
+     WHERE w.dead_at IS NULL AND w.stopped_at IS NULL AND w.schema_version < $1
      ORDER BY w.worker_id
      LIMIT $2",
     &[ParameterType::Int8, ParameterType::Int8],

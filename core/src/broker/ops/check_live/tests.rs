@@ -1496,6 +1496,45 @@ async fn waiting_task_runs_of_a_task_that_a_dead_worker_registered_are_task_runs
     );
 }
 
+#[tokio::test]
+async fn waiting_task_runs_of_a_task_that_a_stopped_worker_registered_are_task_runs_without_live_worker(
+) {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let _task_run_id = send_plain_task(&fx).await;
+    let config = config_of(fx.pool.url());
+    let request = declared(&[], &[]);
+    let inputs = LiveCheckInputs {
+        declared: &request,
+        config: &config,
+        workload: WorkerWorkloadKind::WithWorkflows,
+        codec: None,
+        sample: DecodeSample::new(10).expect("a sample"),
+        separate_databases: &[],
+        host: &empty_host(),
+        wake_up_time_limit: WakeUpTimeLimit::NoWorker,
+    };
+    let live = findings_of(&fx, &inputs).await;
+    assert!(!live
+        .iter()
+        .any(|f| matches!(f, LiveFinding::TaskRunsWithoutLiveWorker { .. })));
+    client
+        .execute(
+            "UPDATE horsies.horsies_workers SET stopped_at = alive_at WHERE worker_id = $1",
+            &[&fx.ids.worker_id],
+        )
+        .await
+        .expect("stop the worker");
+    let stopped = findings_of(&fx, &inputs).await;
+    assert!(
+        stopped.iter().any(|f| matches!(
+            f,
+            LiveFinding::TaskRunsWithoutLiveWorker { task_runs: 1, .. }
+        )),
+        "{stopped:?}"
+    );
+}
+
 fn inputs_with<'a>(
     request: &'a RegistrationRequest,
     config: &'a AppConfig,

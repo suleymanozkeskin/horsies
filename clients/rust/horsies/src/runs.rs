@@ -1810,6 +1810,7 @@ pub enum FeedStart {
 pub enum WorkerStateCode {
     Live,
     DrainRequested,
+    Stopped,
     DeclaredDead,
 }
 

@@ -1212,9 +1212,11 @@ pub enum RegistrationError {
     #[error("worker {worker_id} is not registered; it takes no registry row over")]
     WorkerNotRegistered { worker_id: i32 },
 
-    /// A takeover by a worker that the reaper declared dead (`dead_at` set):
-    /// a dead worker takes no registry row over.
-    #[error("worker {worker_id} was declared dead; it takes no registry row over")]
+    /// A takeover by a worker that is not live (`dead_at` or `stopped_at`
+    /// set): it takes no registry row over.
+    #[error(
+        "worker {worker_id} is not live (declared dead or stopped); it takes no registry row over"
+    )]
     WorkerNotLive { worker_id: i32 },
 
     /// The new run hook targets of the registration would make more end hook
@@ -1360,7 +1362,7 @@ pub(crate) async fn register_worker_with_codec(
 }
 
 /// Takes over existing `horsies_task_names` rows whose `registered_by` worker is
-/// dead (`dead_at IS NOT NULL`) and whose kind, queue, options, or execution
+/// not live (`dead_at` or `stopped_at` set) and whose kind, queue, options, or execution
 /// mode differ from `tasks`.
 ///
 /// Ensures required `horsies_task_options` and attempt `horsies_claim_routes`
@@ -1396,7 +1398,7 @@ pub async fn takeover_dead_task_registrations(
 }
 
 /// Takes over the singleton `horsies_cluster_settings` row when its
-/// `registered_by` worker is dead (`dead_at IS NOT NULL`) and any cluster
+/// `registered_by` worker is not live (`dead_at` or `stopped_at` set) and any cluster
 /// setting value differs from `settings`.
 ///
 /// When the compare-and-swap updates the row and `settings.cluster_cap` is set,
@@ -3829,7 +3831,7 @@ async fn register_worker_in_tx(
 /// the takeover's transaction `tx`, after the registry order lock.
 ///
 /// Errors: [`RegistrationError::WorkerNotRegistered`] (no row),
-/// [`RegistrationError::WorkerNotLive`] (`dead_at` set),
+/// [`RegistrationError::WorkerNotLive`] (`dead_at` or `stopped_at` set),
 /// [`RegistrationError::Statement`].
 async fn ensure_worker_is_live(
     tx: &Transaction<'_>,
@@ -3837,7 +3839,7 @@ async fn ensure_worker_is_live(
 ) -> Result<(), RegistrationError> {
     let Some(row) = tx
         .query_opt(
-            "SELECT dead_at IS NULL FROM horsies.horsies_workers WHERE worker_id = $1",
+            "SELECT dead_at IS NULL AND stopped_at IS NULL FROM horsies.horsies_workers WHERE worker_id = $1",
             &[&worker_id],
         )
         .await?
@@ -3867,7 +3869,7 @@ async fn takeover_dead_task_registrations_in_tx(
     for task in tasks {
         let Some(existing) = tx
             .query_opt(
-                "SELECT t.run_limit_id, t.run_limit_scope, (w.dead_at IS NOT NULL) AS registrant_dead \
+                "SELECT t.run_limit_id, t.run_limit_scope, (w.dead_at IS NOT NULL OR w.stopped_at IS NOT NULL) AS registrant_not_live \
                  FROM horsies.horsies_task_names AS t \
                  JOIN horsies.horsies_workers AS w ON w.worker_id = t.registered_by \
                  WHERE t.name = $1",
@@ -3878,8 +3880,8 @@ async fn takeover_dead_task_registrations_in_tx(
             continue;
         };
 
-        let registrant_dead: bool = existing.get(2);
-        if !registrant_dead {
+        let registrant_not_live: bool = existing.get(2);
+        if !registrant_not_live {
             continue;
         }
 
@@ -3936,7 +3938,7 @@ async fn takeover_dead_task_registrations_in_tx(
                  FROM horsies.horsies_workers AS w \
                  WHERE t.name = $1 \
                    AND t.registered_by = w.worker_id \
-                   AND w.dead_at IS NOT NULL \
+                   AND (w.dead_at IS NOT NULL OR w.stopped_at IS NOT NULL) \
                    AND (t.options_id, t.queue_id, t.kind, t.execution_mode) \
                        IS DISTINCT FROM ($2, $4, $5, $6) \
                  RETURNING t.task_name_id",
@@ -3979,7 +3981,7 @@ async fn takeover_dead_cluster_settings_in_tx(
                  batches_at_once = $7 \
              FROM horsies.horsies_workers AS w \
              WHERE cs.registered_by = w.worker_id \
-               AND w.dead_at IS NOT NULL \
+               AND (w.dead_at IS NOT NULL OR w.stopped_at IS NOT NULL) \
                AND ( \
                    cs.stored_value_limit, \
                    cs.cluster_cap, \

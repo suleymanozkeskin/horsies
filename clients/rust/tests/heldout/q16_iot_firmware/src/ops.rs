@@ -82,6 +82,7 @@ fn worker_state_label(state: WorkerStateCode) -> &'static str {
     match state {
         WorkerStateCode::Live => "live",
         WorkerStateCode::DrainRequested => "drain_requested",
+        WorkerStateCode::Stopped => "stopped",
         WorkerStateCode::DeclaredDead => "declared_dead",
     }
 }
@@ -215,11 +216,13 @@ pub async fn watch_fleet_health(app: &Client) -> Result<FleetHealthSnapshot, Fle
 
     let mut live_workers = 0;
     let mut draining_workers = 0;
+    let mut stopped_workers = 0;
     let mut dead_workers = 0;
     for worker in &report.workers {
         match worker_entry_state(worker) {
             WorkerStateCode::Live => live_workers += 1,
             WorkerStateCode::DrainRequested => draining_workers += 1,
+            WorkerStateCode::Stopped => stopped_workers += 1,
             WorkerStateCode::DeclaredDead => dead_workers += 1,
         }
     }
@@ -255,6 +258,7 @@ pub async fn watch_fleet_health(app: &Client) -> Result<FleetHealthSnapshot, Fle
     Ok(FleetHealthSnapshot {
         live_workers,
         draining_workers,
+        stopped_workers,
         dead_workers,
         checks,
         mode_disagreements,

@@ -86,6 +86,7 @@ pub struct HealthCheckSummary {
 pub struct FleetHealthSnapshot {
     pub live_workers: u32,
     pub draining_workers: u32,
+    pub stopped_workers: u32,
     pub dead_workers: u32,
     pub checks: Vec<HealthCheckSummary>,
     pub mode_disagreements: Vec<String>,
