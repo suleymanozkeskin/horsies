@@ -1326,7 +1326,7 @@ isolated_grace_task!(
     "one_ms_grace",
     Duration::from_millis(1)
 );
-// The largest grace of the lead decision of 2026-12-14: `i64::MAX` milliseconds.
+// The largest cancel grace that a definition may name: `i64::MAX` milliseconds.
 isolated_grace_task!(
     LargestGraceTask,
     "largest_grace",
@@ -1487,7 +1487,7 @@ fn the_smallest_cancel_grace_of_an_isolated_task_is_accepted() {
 }
 
 #[test]
-#[ignore = "known bug: Client::create refuses cancel_grace(i64::MAX ms) with ValueOutOfBound (\"the cancel grace is above 64 bits of microseconds\"); the lead decision of 2026-12-14 (config part 2) accepts up to i64::MAX ms"]
+#[ignore = "known bug: Client::create refuses cancel_grace(i64::MAX ms) with ValueOutOfBound (\"the cancel grace is above 64 bits of microseconds\"); the cancel grace has no maximum below i64::MAX ms"]
 fn the_largest_cancel_grace_of_an_isolated_task_is_accepted() {
     Client::create(
         Definitions::new().task::<LargestGraceTask>(),
