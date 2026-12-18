@@ -40,8 +40,11 @@ async def _running_worker(
     db_url: str,
     *,
     extra_env: dict[str, str] | None = None,
+    own_process_group: bool = False,
 ) -> AsyncIterator[subprocess.Popen[str]]:
-    """Launch a real `horsies.core.cli worker <locator>` subprocess and stop it cleanly on exit."""
+    """Launch a real `horsies.core.cli worker <locator>` subprocess and stop it cleanly on exit.
+
+    With `own_process_group` the worker leads a new process group, so a test can send a signal to the whole group."""
     env = dict(os.environ)
     env['DATABASE_URL'] = db_url
     env['HORSIES_APP_LOCATOR'] = locator
@@ -57,6 +60,7 @@ async def _running_worker(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        start_new_session=own_process_group,
     )
     try:
         # Wait briefly and confirm the worker did not crash on boot.

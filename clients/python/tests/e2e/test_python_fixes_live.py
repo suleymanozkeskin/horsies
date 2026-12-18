@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import pathlib
+import signal
 import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -18,7 +20,13 @@ import pytest
 
 import horsies
 from tests.e2e import python_fix_apps as apps
-from tests.e2e.test_six_programs_live_worker import _producer, _running_worker, _send_ready, _wait_for_live_worker
+from tests.e2e.test_six_programs_live_worker import (
+    _producer,
+    _running_worker,
+    _send_ready,
+    _start_ready,
+    _wait_for_live_worker,
+)
 from tests.integration.test_pt_web_shell import _asgi_get
 from tests.ss_support import uuid_of
 
@@ -282,3 +290,92 @@ async def test_a_send_of_a_record_with_a_member_its_type_does_not_name_is_refuse
     assert 'line.note' in refused.reason.detail, refused.reason.detail
     assert isinstance(listed, horsies.Found) and listed.value.items == (), listed
     assert isinstance(ended, horsies.Completed), ended
+
+
+INTERRUPT_TASKS = [
+    pytest.param(apps.interrupt_async, id='shared-async'),
+    pytest.param(apps.interrupt_thread, id='shared-thread'),
+    pytest.param(apps.interrupt_isolated, id='isolated'),
+]
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('task', INTERRUPT_TASKS)
+async def test_a_body_that_raises_keyboard_interrupt_ends_unhandled_exception_naming_the_type_and_the_next_run_completes(
+    db_url: str, task: Any
+) -> None:
+    async with _running_worker(LOCATOR, db_url):
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            sent = await _send_ready(app, task, apps.Echo(text='stop'))
+            assert isinstance(sent, horsies.Sent), sent
+            interrupted = await app.wait(sent.run, max_wait=WAIT)
+            neighbour = await _send_ready(app, apps.order_async, apps.order_of(1))
+            assert isinstance(neighbour, horsies.Sent), neighbour
+            neighbour_end = await app.wait(neighbour.run, max_wait=WAIT)
+    assert isinstance(interrupted, horsies.NotCompleted) and isinstance(interrupted.reason, horsies.SystemFailure), interrupted
+    failure = interrupted.reason
+    assert failure.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
+    assert failure.detail.startswith('KeyboardInterrupt'), failure.detail
+    assert isinstance(neighbour_end, horsies.Completed), neighbour_end
+
+
+async def _wait_for_lines(path: pathlib.Path, count: int, *, within_s: float) -> None:
+    deadline = time.monotonic() + within_s
+    while time.monotonic() < deadline:
+        if path.exists() and len(path.read_text().splitlines()) >= count:
+            return
+        await asyncio.sleep(0.1)
+    raise AssertionError(f'{path} has fewer than {count} lines after {within_s} s')
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_ctrl_c_to_the_process_group_drains_the_running_work_of_every_execution_mode_and_the_worker_exits_zero(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    markers = {task: tmp_path / f'{task.name}.txt' for task in (apps.drain_async, apps.drain_thread, apps.drain_isolated)}
+    async with _running_worker(LOCATOR, db_url, own_process_group=True) as worker:
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            runs = []
+            for task, marker in markers.items():
+                sent = await _send_ready(app, task, apps.MarkerPath(path=str(marker)))
+                assert isinstance(sent, horsies.Sent), sent
+                runs.append(sent.run)
+            for marker in markers.values():
+                await _wait_for_lines(marker, 1, within_s=30)
+            os.killpg(worker.pid, signal.SIGINT)
+            deadline = time.monotonic() + 30
+            while worker.poll() is None and time.monotonic() < deadline:
+                await asyncio.sleep(0.1)
+            exit_code = worker.poll()
+            ends = [await app.wait(run, max_wait=WAIT) for run in runs]
+    assert exit_code == 0, exit_code
+    assert ends == [horsies.Completed('finished')] * 3, ends
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_durable_body_that_raises_keyboard_interrupt_quarantines_its_run_naming_the_type_and_the_worker_goes_on(
+    db_url: str,
+) -> None:
+    async with _running_worker(LOCATOR, db_url):
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            started = await _start_ready(app, apps.interrupt_flow, 'stop')
+            assert isinstance(started, horsies.Started), started
+            quarantine = None
+            deadline = time.monotonic() + 30
+            while quarantine is None and time.monotonic() < deadline:
+                state = await app.state(started.run)
+                if isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.WorkflowRunQuarantined):
+                    quarantine = state.value.state.quarantine
+                await asyncio.sleep(0.2)
+            neighbour = await _start_ready(app, apps.plain_flow, 'next')
+            assert isinstance(neighbour, horsies.Started), neighbour
+            neighbour_end = await app.wait(neighbour.run, max_wait=WAIT)
+    assert quarantine is not None, 'the run did not reach a quarantine'
+    assert 'KeyboardInterrupt' in quarantine.detail, quarantine
+    assert neighbour_end == horsies.Completed('next'), neighbour_end

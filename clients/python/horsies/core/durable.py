@@ -1950,7 +1950,7 @@ def wrap_async_durable_body(
             return encode_durable_end(res, ledger)
         except _HorsiesSuspend:
             return {'kind': 'SUSPENDED'}
-        except Exception as exc:
+        except (Exception, KeyboardInterrupt) as exc:
             return {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': exception_message(exc)}
         finally:
             end_ledger(token)
@@ -1975,7 +1975,7 @@ def wrap_blocking_durable_body(
             return encode_durable_end(res, ledger)
         except _HorsiesSuspend:
             return {'kind': 'SUSPENDED'}
-        except Exception as exc:
+        except (Exception, KeyboardInterrupt) as exc:
             return {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': exception_message(exc)}
         finally:
             end_ledger(token)

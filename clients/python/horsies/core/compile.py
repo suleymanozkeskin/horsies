@@ -450,7 +450,7 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
                     return _stored_input_unreadable_end(decoded_in.error)
                 res = await fn(AsyncAttempt(core_attempt), decoded_in.value)
                 return _encode_task_end(res, ledger, ok_tp)
-            except Exception as exc:
+            except (Exception, KeyboardInterrupt) as exc:
                 return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
             finally:
                 end_ledger(token)
@@ -465,7 +465,7 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
                 return _stored_input_unreadable_end(decoded_in.error)
             res = fn(Attempt(core_attempt), decoded_in.value)
             return _encode_task_end(res, ledger, ok_tp)
-        except Exception as exc:
+        except (Exception, KeyboardInterrupt) as exc:
             return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
         finally:
             end_ledger(token)
@@ -496,7 +496,7 @@ def wrap_database_step_body(
                 tx = AsyncCallerTransaction._for_database_step(AsyncStepConnection(core_tx), core_tx)
                 res = await fn(tx, decoded_in.value)
                 return _encode_task_end(res, ledger, ok_tp)
-            except Exception as exc:
+            except (Exception, KeyboardInterrupt) as exc:
                 return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
             finally:
                 end_ledger(token)
@@ -512,7 +512,7 @@ def wrap_database_step_body(
             tx = CallerTransaction._for_database_step(BlockingStepConnection(core_tx), core_tx)
             res = fn(tx, decoded_in.value)
             return _encode_task_end(res, ledger, ok_tp)
-        except Exception as exc:
+        except (Exception, KeyboardInterrupt) as exc:
             return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
         finally:
             end_ledger(token)

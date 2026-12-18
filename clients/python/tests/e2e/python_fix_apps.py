@@ -11,6 +11,7 @@ import asyncio
 import datetime
 import enum
 import os
+import time
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, ClassVar, Literal, TypedDict, cast
@@ -102,6 +103,21 @@ def ticket_isolated(attempt: horsies.Attempt, ticket: Ticket) -> horsies.TaskRes
     return horsies.Ok(f'seat:{ticket["seat"]}')
 
 
+@horsies.task('fix_interrupt_async', **_options(horsies.Execution.SHARED))
+async def interrupt_async(attempt: horsies.AsyncAttempt, value: Echo) -> horsies.TaskResult[str]:
+    raise KeyboardInterrupt(value.text)
+
+
+@horsies.task('fix_interrupt_thread', **_options(horsies.Execution.SHARED))
+def interrupt_thread(attempt: horsies.Attempt, value: Echo) -> horsies.TaskResult[str]:
+    raise KeyboardInterrupt(value.text)
+
+
+@horsies.task('fix_interrupt_isolated', **_options(horsies.Execution.ISOLATED))
+def interrupt_isolated(attempt: horsies.Attempt, value: Echo) -> horsies.TaskResult[str]:
+    raise KeyboardInterrupt(value.text)
+
+
 @horsies.task('fix_echo', **_options(horsies.Execution.SHARED))
 async def echo(attempt: horsies.AsyncAttempt, value: Echo) -> horsies.TaskResult[str]:
     return horsies.Ok(value.text)
@@ -158,6 +174,61 @@ async def slow_async(attempt: horsies.AsyncAttempt, marker: MarkerPath) -> horsi
     return horsies.Ok('late')
 
 
+DRAIN_SECONDS = 2.5
+
+
+def _started_then_finished(marker: MarkerPath) -> str:
+    with open(marker.path, 'a', encoding='utf-8') as handle:
+        handle.write('started\n')
+    time.sleep(DRAIN_SECONDS)
+    return 'finished'
+
+
+@horsies.task('fix_drain_async', **_options(horsies.Execution.SHARED))
+async def drain_async(attempt: horsies.AsyncAttempt, marker: MarkerPath) -> horsies.TaskResult[str]:
+    with open(marker.path, 'a', encoding='utf-8') as handle:
+        handle.write('started\n')
+    await asyncio.sleep(DRAIN_SECONDS)
+    return horsies.Ok('finished')
+
+
+@horsies.task('fix_drain_thread', **_options(horsies.Execution.SHARED))
+def drain_thread(attempt: horsies.Attempt, marker: MarkerPath) -> horsies.TaskResult[str]:
+    return horsies.Ok(_started_then_finished(marker))
+
+
+@horsies.task('fix_drain_isolated', **_options(horsies.Execution.ISOLATED))
+def drain_isolated(attempt: horsies.Attempt, marker: MarkerPath) -> horsies.TaskResult[str]:
+    return horsies.Ok(_started_then_finished(marker))
+
+
+FLOW_QUEUE = horsies.Queue('fix_flow', priority=2)
+
+
+@horsies.durable_function(
+    'fix_interrupt_flow',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    queue=FLOW_QUEUE,
+    deadline=timedelta(minutes=5),
+    retention=horsies.Retention.days(1),
+)
+async def interrupt_flow(ctx: horsies.AsyncWorkflowContext, text: str) -> horsies.WorkflowResult[str]:
+    raise KeyboardInterrupt(text)
+
+
+@horsies.durable_function(
+    'fix_plain_flow',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    queue=FLOW_QUEUE,
+    deadline=timedelta(minutes=5),
+    retention=horsies.Retention.days(1),
+)
+async def plain_flow(ctx: horsies.AsyncWorkflowContext, text: str) -> horsies.WorkflowResult[str]:
+    return horsies.Ok(text)
+
+
 DEFINITIONS = horsies.Definitions(
     tasks=(
         order_async,
@@ -166,6 +237,12 @@ DEFINITIONS = horsies.Definitions(
         ticket_async,
         ticket_thread,
         ticket_isolated,
+        interrupt_async,
+        interrupt_thread,
+        interrupt_isolated,
+        drain_async,
+        drain_thread,
+        drain_isolated,
         echo,
         slow_async,
         wrong_type_async,
@@ -174,7 +251,8 @@ DEFINITIONS = horsies.Definitions(
         nan_async,
         nan_thread,
         nan_isolated,
-    )
+    ),
+    workflows=(interrupt_flow, plain_flow),
 )
 
 
@@ -185,6 +263,7 @@ def _build() -> horsies.AsyncHorsies:
         shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=2, max_drain_time=5 * SECOND),
         isolated=horsies.IsolatedProcesses(count=1),
         shutdown_wait_limit=10 * SECOND,
+        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=2),
     )
     created = horsies.AsyncHorsies.create(
         DEFINITIONS, database=horsies.Database(url=os.environ['DATABASE_URL']), worker=worker
