@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
 
+import { HorsiesDefect } from "../../horsies/src/defect.ts";
+
 import {
   ChangeToken,
   DeferredCall,
@@ -76,7 +78,7 @@ describe("Duration unit constructors and validation", () => {
     assert.equal(Duration.milliseconds(1.5).microseconds, 1_500);
   });
 
-  it("answers a part below one microsecond with DURATION_NOT_WHOLE_MICROSECONDS, not a RangeError", () => {
+  it("answers a part below one microsecond with DURATION_NOT_WHOLE_MICROSECONDS, not a defect", () => {
     const fine = Duration.milliseconds(0.0005);
 
     assert.throws(
@@ -85,21 +87,21 @@ describe("Duration unit constructors and validation", () => {
         error instanceof DurationNotWholeMicroseconds &&
         error.code === "DURATION_NOT_WHOLE_MICROSECONDS" &&
         error.field === "input" &&
-        !(error instanceof RangeError),
+        !(error instanceof HorsiesDefect),
     );
   });
 
-  it("rejects non-finite values with RangeError", () => {
+  it("a non-finite value is a HorsiesDefect", () => {
     for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
-      assert.throws(() => Duration.milliseconds(bad), RangeError);
-      assert.throws(() => Duration.seconds(bad), RangeError);
-      assert.throws(() => Duration.minutes(bad), RangeError);
-      assert.throws(() => Duration.hours(bad), RangeError);
-      assert.throws(() => Duration.days(bad), RangeError);
+      assert.throws(() => Duration.milliseconds(bad), HorsiesDefect);
+      assert.throws(() => Duration.seconds(bad), HorsiesDefect);
+      assert.throws(() => Duration.minutes(bad), HorsiesDefect);
+      assert.throws(() => Duration.hours(bad), HorsiesDefect);
+      assert.throws(() => Duration.days(bad), HorsiesDefect);
     }
   });
 
-  it("builds a length with a part below one microsecond without a RangeError", () => {
+  it("builds a length with a part below one microsecond without a defect", () => {
     assert.doesNotThrow(() => Duration.microseconds(1.5));
     assert.doesNotThrow(() => Duration.microseconds(-0.25));
     assert.doesNotThrow(() => Duration.milliseconds(-0.0005));
@@ -107,10 +109,10 @@ describe("Duration unit constructors and validation", () => {
     assert.equal(Duration.microseconds(7).microseconds, 7);
   });
 
-  it("rejects values outside safe integer microsecond range with RangeError", () => {
-    assert.throws(() => Duration.microseconds(Number.MAX_SAFE_INTEGER + 1), RangeError);
-    assert.throws(() => Duration.microseconds(-(Number.MAX_SAFE_INTEGER + 1)), RangeError);
-    assert.throws(() => Duration.days(1e12), RangeError);
+  it("a value outside the safe integer microsecond range is a HorsiesDefect", () => {
+    assert.throws(() => Duration.microseconds(Number.MAX_SAFE_INTEGER + 1), HorsiesDefect);
+    assert.throws(() => Duration.microseconds(-(Number.MAX_SAFE_INTEGER + 1)), HorsiesDefect);
+    assert.throws(() => Duration.days(1e12), HorsiesDefect);
   });
 
   it("preserves negative whole-millisecond durations so call/check boundaries can refuse them", () => {

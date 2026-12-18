@@ -1,0 +1,80 @@
+"""The real driver connections that horsies adapts fit the connection types of `app.transaction`.
+
+The typing programs of the spec use a stand-in stub of psycopg, which can hide a mismatch. This test checks the real
+`psycopg.AsyncConnection` and `psycopg.Connection` (the types of the installed driver) against `AsyncDbConnection` and
+`DbConnection` under strict pyright, and shows that a connection whose `execute` takes another type is refused.
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import subprocess
+import sys
+
+_PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
+
+_FITS = '''\
+import psycopg
+
+from horsies import AsyncDbConnection, DbConnection
+
+
+def async_connection(connection: psycopg.AsyncConnection) -> AsyncDbConnection:
+    return connection
+
+
+def blocking_connection(connection: psycopg.Connection) -> DbConnection:
+    return connection
+'''
+
+_DOES_NOT_FIT = '''\
+from collections.abc import Awaitable, Sequence
+
+from horsies import AsyncDbConnection
+
+
+class NumberQuery:
+    def execute(self, query: int, params: Sequence[object], /) -> Awaitable[object]: ...
+
+
+def refused(connection: NumberQuery) -> AsyncDbConnection:
+    return connection
+'''
+
+
+def _pyright(tmp_path: pathlib.Path, name: str, source: str) -> subprocess.CompletedProcess[str]:
+    file = tmp_path / name
+    file.write_text(source, encoding='utf-8')
+    config = tmp_path / 'pyrightconfig.json'
+    config.write_text(
+        json.dumps(
+            {
+                'include': [str(file)],
+                'extraPaths': [str(_PY_CLIENT_DIR)],
+                'pythonVersion': '3.13',
+                'typeCheckingMode': 'strict',
+                'reportMissingModuleSource': 'none',
+            }
+        ),
+        encoding='utf-8',
+    )
+    pyright_bin = pathlib.Path(sys.executable).parent / 'pyright'
+    return subprocess.run(
+        [str(pyright_bin), '-p', str(config), '--pythonpath', sys.executable],
+        cwd=str(_PY_CLIENT_DIR),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_the_real_psycopg_connections_fit_the_connection_types_under_strict_pyright(tmp_path: pathlib.Path) -> None:
+    result = _pyright(tmp_path, 'fits.py', _FITS)
+    assert result.returncode == 0, f'psycopg does not fit:\n{result.stdout}\n{result.stderr}'
+
+
+def test_a_connection_whose_execute_takes_another_query_type_is_refused(tmp_path: pathlib.Path) -> None:
+    result = _pyright(tmp_path, 'refused.py', _DOES_NOT_FIT)
+    assert result.returncode != 0, result.stdout
+    assert 'reportReturnType' in result.stdout or 'reportAssignmentType' in result.stdout, result.stdout

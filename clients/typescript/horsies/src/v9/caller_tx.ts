@@ -65,7 +65,8 @@ import type { DeferredVerb, TaskRunRefInternal, WorkflowRunRefInternal } from ".
 import { makeOutcome } from "../api/outcomes.ts";
 import type { LedgerSlot } from "../api/outcomes.ts";
 import { HorsiesDefect, makeInvalidCall, refusalFromWireMeta } from "./results.ts";
-import { encodeSchemaBytes, SchemaValidationError } from "./schema.ts";
+import { encodeSchemaBytes, schemaOk } from "./schema.ts";
+import type { SchemaResult } from "./schema.ts";
 import type {
   AnyRunRef,
   AnyTaskDefinition,
@@ -103,6 +104,7 @@ import type {
   WorkflowRunId,
   WorkflowRunRef,
 } from "./types.ts";
+import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
 import { DurationNotWholeMicroseconds, durationToMicros } from "./units.ts";
 import { dateToMicros } from "./wire_convert.ts";
 
@@ -419,7 +421,7 @@ function parseBigIntCell(val: unknown): bigint {
     return BigInt(val.trim());
   }
 
-  throw new TypeError(`expected integer value, got ${typeof val}`);
+  throw new HorsiesDefect("caller column", `expected integer value, got ${typeof val}`);
 }
 
 function parseBytesCell(val: unknown): Uint8Array {
@@ -435,7 +437,7 @@ function parseBytesCell(val: unknown): Uint8Array {
     return UTF8_ENCODER.encode(val);
   }
 
-  throw new TypeError(`expected bytea Uint8Array/Buffer, got ${typeof val}`);
+  throw new HorsiesDefect("caller column", `expected bytea Uint8Array/Buffer, got ${typeof val}`);
 }
 
 function parseTimestampMicros(val: unknown): bigint {
@@ -468,7 +470,7 @@ function parseTimestampMicros(val: unknown): bigint {
     }
   }
 
-  throw new TypeError(`expected timestamptz value, got ${typeof val}`);
+  throw new HorsiesDefect("caller column", `expected timestamptz value, got ${typeof val}`);
 }
 
 function parsePgArray(val: unknown): unknown[] {
@@ -521,7 +523,7 @@ function parsePgArray(val: unknown): unknown[] {
     return items;
   }
 
-  throw new TypeError(`expected array value, got ${typeof val}`);
+  throw new HorsiesDefect("caller column", `expected array value, got ${typeof val}`);
 }
 
 function convertJsCellToNative(val: unknown, valueType: string): NativeCallerCell {
@@ -555,7 +557,7 @@ function convertJsCellToNative(val: unknown, valueType: string): NativeCallerCel
     case "TIMESTAMPTZ_ARRAY":
       return { isNull: false, intArray: parsePgArray(val).map(parseTimestampMicros) };
     default:
-      throw new TypeError(`unsupported caller column type ${valueType}`);
+      throw new HorsiesDefect("caller column", `unsupported caller column type ${valueType}`);
   }
 }
 
@@ -940,9 +942,15 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     def: TaskDefinitionInternal<I, O, E>,
     input: I,
     options: SendOptionsOf | undefined,
-  ): SendTaskInCallerReqCallItem {
-    return {
-      input: encodeSchemaBytes(def._signature.input, input),
+  ): SchemaResult<SendTaskInCallerReqCallItem> {
+    const encodedInput = encodeSchemaBytes(def._signature.input, input);
+
+    if (!encodedInput.ok) {
+      return encodedInput;
+    }
+
+    return schemaOk({
+      input: encodedInput.value,
       priority: options?.priority ?? null,
       queue: options?.queue?.name ?? null,
       retention: encodeRetention(this.#retentionOf(options?.retention, def._retention)),
@@ -952,16 +960,22 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       runLimit: encodeRunLimit(def._runLimit, input),
       sentAt: null,
       run: null,
-    };
+    });
   }
 
   #buildStartItem(
     def: AnyWorkflowDefInternal,
     input: unknown,
     options: StartOptionsOf | undefined,
-  ): StartWorkflowInCallerReqCallItem {
-    return {
-      input: encodeSchemaBytes(def._signature.input, input),
+  ): SchemaResult<StartWorkflowInCallerReqCallItem> {
+    const encodedInput = encodeSchemaBytes(def._signature.input, input);
+
+    if (!encodedInput.ok) {
+      return encodedInput;
+    }
+
+    return schemaOk({
+      input: encodedInput.value,
       priority: options?.priority ?? null,
       retention: encodeRetention(this.#retentionOf(options?.retention, def._retention)),
       due: encodeDue(options?.delay),
@@ -970,7 +984,22 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       runLimit: encodeRunLimit(def._runLimit, input),
       startedAt: null,
       run: null,
-    };
+    });
+  }
+
+  /** The refusal of a call that holds a key or a name text that UTF-8 cannot encode, or `undefined` when every text
+   * can be encoded. The call is not written and the transaction can only roll back. */
+  #textNotUtf8<K extends string>(
+    kind: K,
+    call: CallName,
+    subject: string,
+    texts: Readonly<Record<string, string | null | undefined>>,
+  ): { readonly kind: K; readonly reason: Reason } | undefined {
+    const refused = firstTextNotUtf8(texts);
+
+    return refused === undefined
+      ? undefined
+      : this.#notDone(kind, subject, makeInvalidCall("TEXT_NOT_UTF8", call, refused.message, refused.field));
   }
 
   /** A failed call: the transaction can only roll back from now on. */
@@ -1021,23 +1050,31 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     keyed: boolean,
   ): Promise<unknown> {
     const subject = keyed ? "tx.sendKeyed" : "tx.send";
+    const notUtf8 = this.#textNotUtf8("NOT_SENT", "SEND", subject, { key: onceKeyText(options?.key) });
+
+    if (notUtf8 !== undefined) {
+      return notUtf8;
+    }
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
-    let item: SendTaskInCallerReqCallItem;
+    let built: SchemaResult<SendTaskInCallerReqCallItem>;
 
     try {
-      item = this.#buildSendItem(def, input, options);
+      built = this.#buildSendItem(def, input, options);
     } catch (err) {
       if (err instanceof DurationNotWholeMicroseconds) {
         return this.#notDone("NOT_SENT", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SEND", err.message, err.field));
       }
 
-      if (err instanceof SchemaValidationError) {
-        return this.#notDone("NOT_SENT", subject, makeInvalidCall("INPUT_REFUSED", "SEND", err.message, "input"));
-      }
-
       throw err;
     }
+
+    if (!built.ok) {
+      return this.#notDone("NOT_SENT", subject, makeInvalidCall("INPUT_REFUSED", "SEND", built.error.message, "input"));
+    }
+
+    const item = built.value;
 
     const reply = await this.#dispatch(
       encodeSendTaskInCaller({
@@ -1074,23 +1111,31 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     keyed: boolean,
   ): Promise<unknown> {
     const subject = keyed ? "tx.startKeyed" : "tx.start";
+    const notUtf8 = this.#textNotUtf8("NOT_STARTED", "START", subject, { key: onceKeyText(options?.key) });
+
+    if (notUtf8 !== undefined) {
+      return notUtf8;
+    }
+
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
-    let item: StartWorkflowInCallerReqCallItem;
+    let built: SchemaResult<StartWorkflowInCallerReqCallItem>;
 
     try {
-      item = this.#buildStartItem(def, input, options);
+      built = this.#buildStartItem(def, input, options);
     } catch (err) {
       if (err instanceof DurationNotWholeMicroseconds) {
         return this.#notDone("NOT_STARTED", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "START", err.message, err.field));
       }
 
-      if (err instanceof SchemaValidationError) {
-        return this.#notDone("NOT_STARTED", subject, makeInvalidCall("INPUT_REFUSED", "START", err.message, "input"));
-      }
-
       throw err;
     }
+
+    if (!built.ok) {
+      return this.#notDone("NOT_STARTED", subject, makeInvalidCall("INPUT_REFUSED", "START", built.error.message, "input"));
+    }
+
+    const item = built.value;
 
     const reply = await this.#dispatch(
       encodeStartWorkflowInCaller({
@@ -1116,19 +1161,25 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     options: SignalOptions | undefined,
   ): Promise<unknown> {
     const subject = "tx.signal";
+
+    const notUtf8 = this.#textNotUtf8("NOT_SIGNALED", "SIGNAL", subject, {
+      matchKey: options?.matchKey,
+      dedupKey: options?.dedupKey,
+    });
+
+    if (notUtf8 !== undefined) {
+      return notUtf8;
+    }
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const sigDef = signal as SignalDefinitionInternal<N, P, R>;
-    let payloadBytes: Uint8Array;
+    const encodedPayload = encodeSchemaBytes(sigDef._payloadSchema, payload);
 
-    try {
-      payloadBytes = encodeSchemaBytes(sigDef._payloadSchema, payload);
-    } catch (err) {
-      if (err instanceof SchemaValidationError) {
-        return this.#notDone("NOT_SIGNALED", subject, makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL", err.message, "payload"));
-      }
-
-      throw err;
+    if (!encodedPayload.ok) {
+      return this.#notDone("NOT_SIGNALED", subject, makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL", encodedPayload.error.message, "payload"));
     }
+
+    const payloadBytes = encodedPayload.value;
 
     const reply = await this.#dispatch(
       encodeSignalWorkflowInCaller({
@@ -1169,31 +1220,53 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     options: SignalOrStartOptions,
   ): Promise<unknown> {
     const subject = "tx.signalOrStart";
+
+    const notUtf8 = this.#textNotUtf8("NOT_SIGNALED_OR_STARTED", "SIGNAL_OR_START", subject, {
+      key: onceKeyText(options.key),
+      matchKey: options.matchKey,
+      dedupKey: options.dedupKey,
+    });
+
+    if (notUtf8 !== undefined) {
+      return notUtf8;
+    }
+
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const sigDef = signal as SignalDefinitionInternal<N, P, R>;
-    let item: StartWorkflowInCallerReqCallItem;
-    let payloadBytes: Uint8Array;
+    let built: SchemaResult<StartWorkflowInCallerReqCallItem>;
 
     try {
-      item = this.#buildStartItem(def, input, options);
-      payloadBytes = encodeSchemaBytes(sigDef._payloadSchema, payload);
+      built = this.#buildStartItem(def, input, options);
     } catch (err) {
       if (err instanceof DurationNotWholeMicroseconds) {
         return this.#notDone("NOT_SIGNALED_OR_STARTED", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_OR_START", err.message, err.field));
       }
 
-      if (err instanceof SchemaValidationError) {
-        return this.#notDone(
-          "NOT_SIGNALED_OR_STARTED",
-          subject,
-          makeInvalidCall("INPUT_REFUSED", "SIGNAL_OR_START", err.message, "input"),
-        );
-      }
-
       throw err;
     }
+
+    if (!built.ok) {
+      return this.#notDone(
+        "NOT_SIGNALED_OR_STARTED",
+        subject,
+        makeInvalidCall("INPUT_REFUSED", "SIGNAL_OR_START", built.error.message, "input"),
+      );
+    }
+
+    const encodedPayload = encodeSchemaBytes(sigDef._payloadSchema, payload);
+
+    if (!encodedPayload.ok) {
+      return this.#notDone(
+        "NOT_SIGNALED_OR_STARTED",
+        subject,
+        makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL_OR_START", encodedPayload.error.message, "payload"),
+      );
+    }
+
+    const item = built.value;
+    const payloadBytes = encodedPayload.value;
 
     const reply = await this.#dispatch(
       encodeSignalOrStartWorkflowInCaller({
@@ -1234,6 +1307,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
   ): Promise<unknown> {
     const keyed = key !== undefined;
     const subject = keyed ? "tx.rerunKeyed" : "tx.rerun";
+    const notUtf8 = this.#textNotUtf8("NOT_RERUN", "RERUN", subject, { reason: options.reason, key: onceKeyText(key) });
+
+    if (notUtf8 !== undefined) {
+      return notUtf8;
+    }
+
     let encodedKey: SendTaskInCallerReqCallItemKey | null;
 
     try {
@@ -1365,8 +1444,16 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
         throw new HorsiesDefect(subject, `item ${i} has no key: a keyed batch needs a key on every item`);
       }
 
+      const notUtf8 = this.#textNotUtf8("NOT_SENT", "SEND_BATCH", subject, { items: onceKeyText(it.key) });
+
+      if (notUtf8 !== undefined) {
+        return notUtf8;
+      }
+
+      let built: SchemaResult<SendTaskInCallerReqCallItem>;
+
       try {
-        encodedItems.push(this.#buildSendItem(def, it.input, it));
+        built = this.#buildSendItem(def, it.input, it);
       } catch (err) {
         if (err instanceof DurationNotWholeMicroseconds) {
           return this.#notDone(
@@ -1376,16 +1463,18 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
           );
         }
 
-        if (err instanceof SchemaValidationError) {
-          return this.#notDone(
-            "NOT_SENT",
-            subject,
-            makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", `item ${i}: ${err.message}`, "items"),
-          );
-        }
-
         throw err;
       }
+
+      if (!built.ok) {
+        return this.#notDone(
+          "NOT_SENT",
+          subject,
+          makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", `item ${i}: ${built.error.message}`, "items"),
+        );
+      }
+
+      encodedItems.push(built.value);
     }
 
     const reply = await this.#dispatch(
@@ -1434,8 +1523,16 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
         throw new HorsiesDefect(subject, `item ${i} has no key: a keyed batch needs a key on every item`);
       }
 
+      const notUtf8 = this.#textNotUtf8("NOT_STARTED", "START_BATCH", subject, { items: onceKeyText(it.key) });
+
+      if (notUtf8 !== undefined) {
+        return notUtf8;
+      }
+
+      let built: SchemaResult<StartWorkflowInCallerReqCallItem>;
+
       try {
-        encodedItems.push(this.#buildStartItem(def, it.input, it));
+        built = this.#buildStartItem(def, it.input, it);
       } catch (err) {
         if (err instanceof DurationNotWholeMicroseconds) {
           return this.#notDone(
@@ -1445,16 +1542,18 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
           );
         }
 
-        if (err instanceof SchemaValidationError) {
-          return this.#notDone(
-            "NOT_STARTED",
-            subject,
-            makeInvalidCall("INPUT_REFUSED", "START_BATCH", `item ${i}: ${err.message}`, "items"),
-          );
-        }
-
         throw err;
       }
+
+      if (!built.ok) {
+        return this.#notDone(
+          "NOT_STARTED",
+          subject,
+          makeInvalidCall("INPUT_REFUSED", "START_BATCH", `item ${i}: ${built.error.message}`, "items"),
+        );
+      }
+
+      encodedItems.push(built.value);
     }
 
     const reply = await this.#dispatch(

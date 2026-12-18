@@ -11,7 +11,7 @@
 // child sends each defect to the main thread of its child, which applies this rule (in a worker process it aborts);
 // the seat registers that report (`reportDefectsToMainThread`). Another worker thread throws the defect.
 
-import { ClientDefect } from "../../thrown-errors.ts";
+import { HorsiesDefect } from "../../defect.ts";
 import type { CoreDefect } from "../../thrown-errors.ts";
 import { loadAddon } from "../load.ts";
 import type { NativeEnvelope } from "./envelope.ts";
@@ -75,7 +75,7 @@ export function reportDefect(defect: CoreDefect): void {
     default: {
       const unexpected: never = load;
 
-      throw new ClientDefect({ subject: "exhaustive switch", rule: `a load outcome outside its type: ${String(unexpected)}` });
+      throw new HorsiesDefect("exhaustive switch", `a load outcome outside its type: ${String(unexpected)}`);
     }
   }
 }
@@ -92,7 +92,7 @@ function reportFromThread(defect: CoreDefect): void {
     default: {
       const unexpected: never = threadDefectReport;
 
-      throw new ClientDefect({ subject: "exhaustive switch", rule: `a thread report outside its type: ${String(unexpected)}` });
+      throw new HorsiesDefect("exhaustive switch", `a thread report outside its type: ${String(unexpected)}`);
     }
   }
 }
@@ -114,7 +114,7 @@ function applyDefectRule(addon: DefectAddon, defect: CoreDefect): void {
     default: {
       const unexpected: never = answer;
 
-      throw new ClientDefect({ subject: "exhaustive switch", rule: `a defect answer outside its type: ${String(unexpected)}` });
+      throw new HorsiesDefect("exhaustive switch", `a defect answer outside its type: ${String(unexpected)}`);
     }
   }
 }

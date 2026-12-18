@@ -33,7 +33,7 @@ from horsies._outcomes import Err, NotApplied, NotRead, NotSent, NotSignaled, No
 from horsies._reasons import CallName, HorsiesDefect, InvalidCall, InvalidCallCode, ReasonSubject
 from horsies._outcomes import NoStopRequest, StopRequested
 from horsies._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId
-from horsies.core.codec import CodecError, decode_bytes, encode_value
+from horsies.core.codec import decode_bytes, encode_value
 from horsies.core.durable import (
     DurableContextEngine,
     decode_publish_answer,
@@ -195,6 +195,14 @@ def _invalid_input(call: CallName, field_name: str, detail: str) -> Any:
         detail=detail,
     )
 '''
+
+POSTLUDE = '''\
+def _dedup_digest_of_received(received: SignalReceived[Any]) -> uuid.UUID:
+    """The dedup digest of a received signal. The core names one for every signal it delivers; none is a defect."""
+    digest = received._dedup_digest
+    if digest is None:
+        raise HorsiesDefect('ctx.reply', 'core fact missing: the received signal carries no dedup digest')
+    return digest'''
 
 RUNTIME_NAMES: frozenset[str] = frozenset(
     {'NoStopRequest', 'StopRequested', 'CancelScope', 'RunningSteps', 'StopCause', 'TaskRunId', 'TaskRunRef', 'WorkerId'}
@@ -396,10 +404,10 @@ async def start_child(
 def _send(keyed: bool) -> str:
     key = 'key' if keyed else 'None'
     return f"""\
-try:
-    meta, values = self._eng.encode_send(task, input, {key}, deadline, delay, priority, retention, queue)
-except (CodecError, ValueError, TypeError) as err:
-    return NotSent(_invalid_input(CallName.SEND, 'input', str(err)))
+encoded = self._eng.encode_send(task, input, {key}, deadline, delay, priority, retention, queue)
+if isinstance(encoded, InvalidCall):
+    return NotSent(cast('Any', encoded))
+meta, values = encoded
 return await self._eng._call_async(
     meta,
     values,
@@ -423,10 +431,10 @@ async def {name}(
     priority: int | None = None,
     retention: Retention | None = None,
 ) -> Any:
-    try:
-        meta, values = self._eng.encode_start(workflow, input, {key}, deadline, delay, priority, retention)
-    except (CodecError, ValueError, TypeError) as err:
-        return NotStarted(_invalid_input(CallName.START, 'input', str(err)))
+    encoded = self._eng.encode_start(workflow, input, {key}, deadline, delay, priority, retention)
+    if isinstance(encoded, InvalidCall):
+        return NotStarted(encoded)
+    meta, values = encoded
     return await self._eng._call_async(
         meta,
         values,
@@ -450,10 +458,10 @@ async def signal(
     match_key: str | None = None,
     dedup_key: str | None = None,
 ) -> Any:
-    try:
-        meta, values = self._eng.encode_signal(run, payload, match_key, dedup_key)
-    except (CodecError, ValueError, TypeError) as err:
-        return NotSignaled(_invalid_input(CallName.SIGNAL, 'payload', str(err)))
+    encoded = self._eng.encode_signal(run, payload, match_key, dedup_key)
+    if isinstance(encoded, InvalidCall):
+        return NotSignaled(encoded)
+    meta, values = encoded
     return await self._eng._call_async(
         meta,
         values,
@@ -473,10 +481,10 @@ async def signal_or_start(
     match_key: str | None = None,
     dedup_key: str | None = None,
 ) -> Any:
-    try:
-        meta, values = self._eng.encode_signal_or_start(workflow, input, payload, key, match_key, dedup_key)
-    except (CodecError, ValueError, TypeError) as err:
-        return NotSignaledOrStarted(_invalid_input(CallName.SIGNAL_OR_START, 'input', str(err)))
+    encoded = self._eng.encode_signal_or_start(workflow, input, payload, key, match_key, dedup_key)
+    if isinstance(encoded, InvalidCall):
+        return NotSignaledOrStarted(encoded)
+    meta, values = encoded
     return await self._eng._call_async(
         meta,
         values,
@@ -509,15 +517,18 @@ return await self._eng._call_async(
 )
 '''
 BODIES[(_CTX, 'publish')] = '''\
-try:
-    raw = encode_value(value)
-except (CodecError, ValueError, TypeError) as err:
-    raise HorsiesDefect('ctx.publish', f'the value cannot be encoded: {err}') from err
+encoded = encode_value(value)
+if isinstance(encoded, Err):
+    raise HorsiesDefect('ctx.publish', f'the value cannot be encoded: {encoded.error.message}')
+raw = encoded.value
 meta, values = wc.encode_ctx_publish(wc.CtxPublishReq(name=published.name, plain_value=raw))
 await self._eng._call_async(meta, values, decode_publish_answer, call=CallName.PUBLISH)
 '''
 BODIES[(_CTX, 'reply')] = '''\
-raw = encode_value(value)
+encoded = encode_value(value)
+if isinstance(encoded, Err):
+    raise HorsiesDefect('ctx.reply', f'the reply value cannot be encoded: {encoded.error.message}')
+raw = encoded.value
 meta, values = wc.encode_ctx_reply(
     wc.CtxReplyReq(
         received=wc.CtxReplyReqReceived(
@@ -525,7 +536,7 @@ meta, values = wc.encode_ctx_reply(
             payload=received._raw_payload,
             match_key=received.match_key,
             sent_at=received.sent_at,
-            dedup_digest=received._dedup_digest if received._dedup_digest is not None else uuid.UUID(int=0),
+            dedup_digest=_dedup_digest_of_received(received),
         ),
         plain_value=raw,
     )
@@ -596,14 +607,16 @@ if isinstance(begin_ans, Err):
 if isinstance(begin_ans, wc.CtxRecordBeginAnsRecorded):
     out = begin_ans.outcome
     if isinstance(out, wc.CtxRecordBeginAnsRecordedOutcomeSucceeded):
-        return Ok(cast('V', decode_bytes(out.output, ret_tp)))
+        recorded = decode_bytes(out.output, ret_tp)
+        if isinstance(recorded, Err):
+            raise HorsiesDefect('ctx.record', f'the recorded value does not decode into the return type: {recorded.error.message}')
+        return Ok(cast('V', recorded.value))
     if isinstance(out, wc.CtxRecordBeginAnsRecordedOutcomeFailed):
         return Err(_invalid_input(CallName.START, 'compute', out.error_message or out.error_code))
     raise HorsiesDefect('ctx.record', f'unexpected recorded outcome {type(out).__name__}')
 slot = begin_ans.slot
 try:
     val = compute()
-    raw = encode_value(val)
 except Exception as exc:
     f_meta, f_values = wc.encode_ctx_record_finish(
         wc.CtxRecordFinishReq(
@@ -615,6 +628,19 @@ except Exception as exc:
         f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
     )
     raise
+encoded = encode_value(val)
+if isinstance(encoded, Err):
+    f_meta, f_values = wc.encode_ctx_record_finish(
+        wc.CtxRecordFinishReq(
+            slot=slot,
+            computed=wc.CtxRecordFinishReqComputedRaised(error_type='EncodeFailure', message=encoded.error.message),
+        )
+    )
+    await self._eng._call_async(
+        f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
+    )
+    raise HorsiesDefect('ctx.record', f'the computed value cannot be encoded: {encoded.error.message}')
+raw = encoded.value
 f_meta, f_values = wc.encode_ctx_record_finish(
     wc.CtxRecordFinishReq(slot=slot, computed=wc.CtxRecordFinishReqComputedValue(value=raw))
 )

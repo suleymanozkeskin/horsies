@@ -15,6 +15,7 @@ from horsies.core.client_checks.body_read import parse_function_tree
 from horsies.core.client_checks.durable_scan import CLOCK_CALLS
 from horsies.core.client_checks.names import canonical_path, dotted_name, matching_text, names_bound_in
 from horsies.core.client_checks.subject import HostSubject, host_problem, workflow_subject
+from horsies._outcomes import Err
 from horsies.core.codec import encode_value
 from horsies.core.graph import GraphBuildState
 from horsies.core.graph_mistake import GraphBuildMistake
@@ -61,17 +62,17 @@ def check_graph_workflow(
         state = GraphBuildState()
         builder = GraphBuilder(state)
         input_subject = HostSubject('CHECK_INPUT', name=wf.name, version=wf.version, index=idx)
-        try:
-            in_bytes = encode_value(check_in)
-        except Exception as exc:
+        encoded_in = encode_value(check_in)
+        if isinstance(encoded_in, Err):
             problems.append(
                 host_problem(
                     CheckProblemCode.GRAPH_CHECK_INPUT_DOES_NOT_ENCODE,
                     input_subject,
-                    f'{type(exc).__name__}: {exc}',
+                    f'{type(encoded_in.error).__name__}: {encoded_in.error.message}',
                 )
             )
             continue
+        in_bytes = encoded_in.value
         try:
             end_obj = wf._builder(builder, check_in)
             bp_json = state.to_blueprint_json(end_obj)
@@ -139,10 +140,10 @@ def _walk_child_nesting(
         child_graph = graphs_by_key.get((target_name, target_ver))
         if child_graph is None:
             continue
-        try:
-            child_bytes = encode_value(child_input)
-        except Exception:
+        encoded_child = encode_value(child_input)
+        if isinstance(encoded_child, Err):
             continue
+        child_bytes = encoded_child.value
         if target_name == wf_name and target_ver == version and child_bytes == input_bytes:
             # The core answers GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR for this node; the walk reports no second code.
             continue

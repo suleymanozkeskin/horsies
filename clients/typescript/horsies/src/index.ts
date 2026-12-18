@@ -356,6 +356,7 @@ export type {
   NodeEndFailure,
   NodeEndReason,
   NodeOutcome,
+  NodeNotEnded,
   NodeSkipped,
   NotApplied,
   NotAppliedReason,

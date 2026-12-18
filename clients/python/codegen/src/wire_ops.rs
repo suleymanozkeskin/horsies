@@ -90,6 +90,7 @@ fn render_imports() -> String {
          \x20   OperationMeta,\n\
          \x20   WireDecodeError,\n\
          \x20   WireDecoder,\n\
+         \x20   WireEncodeError,\n\
          \x20   WireEncoder,\n\
          \x20   decode_answer_envelope,\n\
          )\n\n",

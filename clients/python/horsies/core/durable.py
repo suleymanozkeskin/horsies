@@ -100,6 +100,9 @@ from horsies._runs import (
     WorkflowRunId,
     WorkflowRunStateCode,
 )
+from horsies.core.codec_failures import DecodeFailure
+from horsies.core.text_refusal import key_refusal, text_refusal
+from horsies.core.outcome_map import value_unreadable
 from horsies.core.codec import (
     SIGNAL_NAME_ATTR,
     cancelled_ordeadline_passed_end,
@@ -182,6 +185,31 @@ def _limit_key_bytes(run_limit: RunLimit | KeyedRunLimit | None, input_val: obje
     if isinstance(run_limit, KeyedRunLimit) and run_limit._scope == 'INPUT_FIELD' and run_limit._key_fn is not None:
         return str(run_limit._key_fn(input_val)).encode('utf-8')
     return None
+
+
+def _encoded_or_invalid(
+    value: object, call: CallName, field: str, code: InvalidCallCode = InvalidCallCode.INPUT_REFUSED
+) -> bytes | InvalidCall:
+    """The wire bytes of `value`, or the `InvalidCall` (with `code`) that names why it cannot cross the wire."""
+    encoded = encode_value(value)
+    if isinstance(encoded, Err):
+        return InvalidCall(code=code, field=field, subject=_subject(call), detail=encoded.error.message)
+    return encoded.value
+
+
+def _encoded_or_defect(value: object, subject: str, what: str) -> bytes:
+    """The wire bytes of `value`. A value that cannot cross the wire where the call has no refusal is a defect."""
+    encoded = encode_value(value)
+    if isinstance(encoded, Err):
+        raise HorsiesDefect(subject, f'{what} cannot be encoded: {encoded.error.message}')
+    return encoded.value
+
+
+def _decoded_or_defect(decoded: Ok[object] | Err[DecodeFailure], subject: str, what: str) -> object:
+    """The decoded value. A stored value that does not decode where the call has no unreadable answer is a defect."""
+    if isinstance(decoded, Err):
+        raise HorsiesDefect(subject, f'{what} does not decode into its declared type: {decoded.error.message}')
+    return decoded.value
 
 
 def _limit_key_digest(text: bytes) -> uuid.UUID:
@@ -294,7 +322,9 @@ def decode_step_outcome_fields(
             wc.CtxRunChildAnsSucceeded,
         ),
     ):
-        return Completed(decode_bytes(ans.output, ok_type, error_map=error_map))
+        return Completed(
+            _decoded_or_defect(decode_bytes(ans.output, ok_type, error_map=error_map), 'ctx.step_outcome', 'the stored output of a step')
+        )
     if isinstance(
         ans,
         (
@@ -352,7 +382,11 @@ def _decode_failed_step_outcome(
         return deadline_passed_end(
             DeadlineCause(deadline_cause), require_ended_at(ended_at, 'ctx.step_outcome', error_code)
         )
-    return decode_error_outcome(error_code, error_message, error_data, error_map, ended_at=ended_at)
+    return _decoded_or_defect(
+        decode_error_outcome(error_code, error_message, error_data, error_map, ended_at=ended_at),
+        'ctx.step_outcome',
+        'the stored error data of a step',
+    )
 
 
 def _decode_wait_step_outcome(
@@ -362,7 +396,11 @@ def _decode_wait_step_outcome(
     error_map: Mapping[str, type],
 ) -> Any:
     if isinstance(outcome, (wc.CtxWaitFirstAnsStepEndedOutcomeSucceeded, wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeSucceeded)):
-        return Completed(decode_bytes(outcome.output, ok_type, error_map=error_map))
+        return Completed(
+            _decoded_or_defect(
+                decode_bytes(outcome.output, ok_type, error_map=error_map), 'ctx.wait_step_outcome', 'the stored output of a step'
+            )
+        )
     if isinstance(outcome, (wc.CtxWaitFirstAnsStepEndedOutcomeFailed, wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeFailed)):
         return _decode_failed_step_outcome(
             outcome.error_code,
@@ -489,7 +527,10 @@ def _decode_change_answer(
         )
         if isinstance(plain, ValueErased):
             return NotRead(plain)
-        return Replied(decode_bytes(plain, cm._value_type))
+        reply = decode_bytes(plain, cm._value_type)
+        if isinstance(reply, Err):
+            return value_unreadable(CallName.WAIT_REPLY, reply.error)
+        return Replied(reply.value)
     fact = answer.fact
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowState)):
         st = decode_wf_state_record(fact.state, CallName.WAIT)
@@ -506,8 +547,10 @@ def _decode_change_answer(
         if isinstance(plain, ValueErased):
             return NotRead(plain)
         val = decode_bytes(plain, cm._value_type)
+        if isinstance(val, Err):
+            return value_unreadable(CallName.WAIT, val.error)
         tok = ChangeToken._from_raw(str(fact.publish_count))
-        return Seen(val, tok, 0)
+        return Seen(val.value, tok, 0)
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished)):
         plain = _unwrap_stored_bytes(
             fact.stored_value,
@@ -519,8 +562,10 @@ def _decode_change_answer(
         if isinstance(plain, ValueErased):
             return NotRead(plain)
         val = decode_bytes(plain, cm._value_type)
+        if isinstance(val, Err):
+            return value_unreadable(CallName.WAIT, val.error)
         tok = ChangeToken._from_raw(str(fact.publish_count))
-        return Seen(val, tok, 0)
+        return Seen(val.value, tok, 0)
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded)):
         return _decode_workflow_ended_fact(fact, cm, value_codec)
     return _decode_task_ended_fact(fact, cm, value_codec)
@@ -543,7 +588,10 @@ def _decode_workflow_ended_fact(fact: Any, cm: Any, value_codec: ValueCodec | No
             plain = _stored_or_erased(fact.stored_result, role=CodecRole.OUTPUT, root=root, value_codec=value_codec)
         if isinstance(plain, ValueErased):
             return NotRead(plain)
-        return Completed(decode_bytes(plain, cm._value_type, error_map=cm._error_map))
+        done = decode_bytes(plain, cm._value_type, error_map=cm._error_map)
+        if isinstance(done, Err):
+            return value_unreadable(CallName.WAIT, done.error)
+        return Completed(done.value)
     if fact.state in ('CANCELLED', 'EXPIRED'):
         return cancelled_ordeadline_passed_end(
             'ctx.wait', ended_at=fact.ended_at, cancel_cause=fact.cancel_cause, deadline_cause=fact.deadline_cause
@@ -555,7 +603,7 @@ def _decode_workflow_ended_fact(fact: Any, cm: Any, value_codec: ValueCodec | No
             return NotRead(unwrapped)
         err_plain = unwrapped
     failure_code, failure_message = _ended_failure_of(fact.failure)
-    return decode_error_outcome(
+    failed = decode_error_outcome(
         failure_code,
         failure_message,
         err_plain,
@@ -563,6 +611,9 @@ def _decode_workflow_ended_fact(fact: Any, cm: Any, value_codec: ValueCodec | No
         ended_at=fact.ended_at,
         return_encoded=cm._return_encoded,
     )
+    if isinstance(failed, Err):
+        return value_unreadable(CallName.WAIT, failed.error)
+    return failed.value
 
 
 def _decode_task_ended_fact(fact: Any, cm: Any, value_codec: ValueCodec | None) -> Any:
@@ -576,7 +627,10 @@ def _decode_task_ended_fact(fact: Any, cm: Any, value_codec: ValueCodec | None) 
             plain = _stored_or_erased(fact.stored_result, role=CodecRole.OUTPUT, root=root, value_codec=value_codec)
         if isinstance(plain, ValueErased):
             return NotRead(plain)
-        return Completed(decode_bytes(plain, cm._value_type, error_map=cm._error_map))
+        done = decode_bytes(plain, cm._value_type, error_map=cm._error_map)
+        if isinstance(done, Err):
+            return value_unreadable(CallName.WAIT, done.error)
+        return Completed(done.value)
     if fact.outcome in ('CANCELLED', 'EXPIRED'):
         return cancelled_ordeadline_passed_end(
             'ctx.wait', ended_at=fact.ended_at, cancel_cause=fact.cancel_cause, deadline_cause=fact.deadline_cause
@@ -590,7 +644,7 @@ def _decode_task_ended_fact(fact: Any, cm: Any, value_codec: ValueCodec | None) 
             return NotRead(unwrapped)
         t_err_plain = unwrapped
     task_failure_code, task_failure_message = _ended_failure_of(fact.failure)
-    return decode_error_outcome(
+    task_failed = decode_error_outcome(
         task_failure_code,
         task_failure_message,
         t_err_plain,
@@ -598,6 +652,9 @@ def _decode_task_ended_fact(fact: Any, cm: Any, value_codec: ValueCodec | None) 
         ended_at=fact.ended_at,
         return_encoded=cm._return_encoded,
     )
+    if isinstance(task_failed, Err):
+        return value_unreadable(CallName.WAIT, task_failed.error)
+    return task_failed.value
 
 
 def encode_wait_first_member(member: WaitMember[Any]) -> wc.CtxWaitFirstReqMembersItem:
@@ -879,7 +936,7 @@ class DurableContextEngine:
     ) -> tuple[bytes, bytes]:
         req = wc.CtxRunStepReq(
             task_name=task.name,
-            plain_input=encode_value(input_val),
+            plain_input=_encoded_or_defect(input_val, 'ctx.run_step', 'the step input'),
             queue_override=None,
             priority_override=priority,
             max_attempts=1 if task._retry._kind == 'NONE' else task._retry._max_attempts,
@@ -905,7 +962,7 @@ class DurableContextEngine:
     ) -> tuple[bytes, bytes]:
         req = wc.CtxStartStepReq(
             task_name=task.name,
-            plain_input=encode_value(input_val),
+            plain_input=_encoded_or_defect(input_val, 'ctx.start_step', 'the step input'),
             queue_override=None,
             priority_override=priority,
             max_attempts=1 if task._retry._kind == 'NONE' else task._retry._max_attempts,
@@ -929,7 +986,7 @@ class DurableContextEngine:
     ) -> tuple[bytes, bytes]:
         req = wc.CtxRunInlineStepReq(
             task_name=task.name,
-            plain_input=encode_value(input_val),
+            plain_input=_encoded_or_defect(input_val, 'ctx.run_inline_step', 'the step input'),
             config=wc.CtxRunInlineStepReqConfig(
                 retry=wc.CtxRunInlineStepReqConfigRetryNoRetry(),
                 attempt_timeout=task._timeout,
@@ -953,7 +1010,7 @@ class DurableContextEngine:
     ) -> tuple[bytes, bytes]:
         req = wc.CtxRunDatabaseStepReq(
             task_name=task.name,
-            plain_input=encode_value(input_val),
+            plain_input=_encoded_or_defect(input_val, 'ctx.run_database_step', 'the step input'),
             config=wc.CtxRunDatabaseStepReqConfig(
                 retry=wc.CtxRunDatabaseStepReqConfigRetryNoRetry(),
                 step_timeout=task._timeout,
@@ -984,7 +1041,7 @@ class DurableContextEngine:
         req = wc.CtxRunChildReq(
             workflow_name=workflow.name,
             version=workflow.version,
-            plain_input=encode_value(input_val),
+            plain_input=_encoded_or_defect(input_val, 'ctx.run_child', 'the step input'),
             priority_override=None,
             when_parent_ends='CANCEL',
             limit_key_text=_limit_key_bytes(workflow._run_limit, input_val),
@@ -1015,7 +1072,7 @@ class DurableContextEngine:
         req = wc.CtxStartChildReq(
             workflow_name=workflow.name,
             version=workflow.version,
-            plain_input=encode_value(input_val),
+            plain_input=_encoded_or_defect(input_val, 'ctx.start_child', 'the step input'),
             priority_override=None,
             when_parent_ends=when_parent_ends.value,
             limit_key_text=_limit_key_bytes(workflow._run_limit, input_val),
@@ -1040,7 +1097,13 @@ class DurableContextEngine:
         priority: int | None,
         retention: Retention | None,
         queue: Queue | None,
-    ) -> tuple[bytes, bytes]:
+    ) -> tuple[bytes, bytes] | InvalidCall:
+        refused_key = key_refusal(CallName.SEND, 'key', key)
+        if refused_key is not None:
+            return refused_key
+        plain_input = _encoded_or_invalid(input_val, CallName.SEND, 'input')
+        if isinstance(plain_input, InvalidCall):
+            return plain_input
         ret = retention if retention is not None else task._retention
         due: wc.CtxSendReqDue
         if delay is None:
@@ -1077,7 +1140,7 @@ class DurableContextEngine:
             priority=priority if priority is not None else task._execution.queue._priority,
             max_attempts=1 if task._retry._kind == 'NONE' else task._retry._max_attempts,
             retention=encode_ctx_retention(ret, wc.CtxSendReqRetentionDays, wc.CtxSendReqRetentionForever),
-            plain_input=encode_value(input_val),
+            plain_input=plain_input,
             due=due,
             deadline=dl,
             once=once_wire,
@@ -1124,7 +1187,13 @@ class DurableContextEngine:
         delay: timedelta | datetime | None,
         priority: int | None,
         retention: Retention | None,
-    ) -> tuple[bytes, bytes]:
+    ) -> tuple[bytes, bytes] | InvalidCall:
+        refused_key = key_refusal(CallName.START, 'key', key)
+        if refused_key is not None:
+            return refused_key
+        plain_input = _encoded_or_invalid(input_val, CallName.START, 'input')
+        if isinstance(plain_input, InvalidCall):
+            return plain_input
         ret = retention if retention is not None else workflow._retention
         due: wc.CtxStartReqDue
         if delay is None:
@@ -1155,7 +1224,7 @@ class DurableContextEngine:
             version=workflow.version,
             priority_override=priority,
             retention=encode_ctx_retention(ret, wc.CtxStartReqRetentionDays, wc.CtxStartReqRetentionForever),
-            plain_input=encode_value(input_val),
+            plain_input=plain_input,
             due=due,
             deadline=dl,
             once=once_wire,
@@ -1202,7 +1271,16 @@ class DurableContextEngine:
         payload: Signal[Any],
         match_key: str | None,
         dedup_key: str | None,
-    ) -> tuple[bytes, bytes]:
+    ) -> tuple[bytes, bytes] | InvalidCall:
+        refused_match_key = text_refusal(CallName.SIGNAL, 'match_key', match_key)
+        if refused_match_key is not None:
+            return refused_match_key
+        refused_dedup_key = text_refusal(CallName.SIGNAL, 'dedup_key', dedup_key)
+        if refused_dedup_key is not None:
+            return refused_dedup_key
+        raw_payload = _encoded_or_invalid(payload, CallName.SIGNAL, 'payload', InvalidCallCode.PAYLOAD_REFUSED)
+        if isinstance(raw_payload, InvalidCall):
+            return raw_payload
         sig_name = getattr(type(payload), SIGNAL_NAME_ATTR, '')
         mk: wc.CtxSignalReqMatchKey = (
             wc.CtxSignalReqMatchKeyNoKey() if match_key is None else wc.CtxSignalReqMatchKeyKey(key=match_key)
@@ -1221,7 +1299,7 @@ class DurableContextEngine:
             ),
             expected_workflow_name=run.workflow_name,
             signal_name=str(sig_name),
-            payload=encode_value(payload),
+            payload=raw_payload,
             match_key=mk,
             dedup=dk,
             request_id=uuid.uuid4(),
@@ -1260,7 +1338,22 @@ class DurableContextEngine:
         key: Once,
         match_key: str | None,
         dedup_key: str | None,
-    ) -> tuple[bytes, bytes]:
+    ) -> tuple[bytes, bytes] | InvalidCall:
+        refused_key = key_refusal(CallName.SIGNAL_OR_START, 'key', key)
+        if refused_key is not None:
+            return refused_key
+        refused_match_key = text_refusal(CallName.SIGNAL_OR_START, 'match_key', match_key)
+        if refused_match_key is not None:
+            return refused_match_key
+        refused_dedup_key = text_refusal(CallName.SIGNAL_OR_START, 'dedup_key', dedup_key)
+        if refused_dedup_key is not None:
+            return refused_dedup_key
+        plain_input = _encoded_or_invalid(input_val, CallName.SIGNAL_OR_START, 'input')
+        if isinstance(plain_input, InvalidCall):
+            return plain_input
+        raw_payload = _encoded_or_invalid(payload, CallName.SIGNAL_OR_START, 'payload', InvalidCallCode.PAYLOAD_REFUSED)
+        if isinstance(raw_payload, InvalidCall):
+            return raw_payload
         sig_name = getattr(type(payload), SIGNAL_NAME_ATTR, '')
         keep: wc.CtxSignalOrStartReqStartOnceKeep = (
             wc.CtxSignalOrStartReqStartOnceKeepForever()
@@ -1291,7 +1384,7 @@ class DurableContextEngine:
                     wc.CtxSignalOrStartReqStartRetentionDays,
                     wc.CtxSignalOrStartReqStartRetentionForever,
                 ),
-                plain_input=encode_value(input_val),
+                plain_input=plain_input,
                 due=wc.CtxSignalOrStartReqStartDueImmediate(),
                 deadline=wc.CtxSignalOrStartReqStartDeadlineOfVersion(),
                 once=wc.CtxSignalOrStartReqStartOnce(key=key._key, keep=keep),
@@ -1300,7 +1393,7 @@ class DurableContextEngine:
                 started_at=None,
             ),
             signal_name=str(sig_name),
-            payload=encode_value(payload),
+            payload=raw_payload,
             match_key=mk,
             dedup=dk,
         )
@@ -1377,7 +1470,10 @@ class DurableContextEngine:
         )
         if isinstance(plain, ValueErased):
             return NotRead(plain)
-        return Published(decode_bytes(plain, published._value_type))
+        stored = decode_bytes(plain, published._value_type)
+        if isinstance(stored, Err):
+            return value_unreadable(CallName.PUBLISHED, stored.error)
+        return Published(stored.value)
 
     def decode_wait_first_answer(self, ans: wc.CtxWaitFirstAns, members: Sequence[WaitMember[Any]]) -> Any:
         """`First(answer)` to `Eighth(answer)` for the member that came first, or `TimeReached`."""
@@ -1398,7 +1494,9 @@ class DurableContextEngine:
             case wc.CtxWaitFirstAnsSignalReceived(member=idx, signal=sig):
                 arr = cast('SignalArrival[Any]', members[idx])
                 answer = SignalReceived(
-                    payload=decode_bytes(sig.payload, arr._signal_cls),
+                    payload=_decoded_or_defect(
+                        decode_bytes(sig.payload, arr._signal_cls), 'ctx.wait', 'the stored payload of a signal'
+                    ),
                     match_key=sig.match_key,
                     sent_at=sig.sent_at,
                     signal_seq=sig.signal_seq,
@@ -1432,7 +1530,9 @@ class DurableContextEngine:
             case wc.CtxWaitAllAnsEarlySignal(member=idx, signal=sig):
                 arr = early[idx]
                 return SignalReceived(
-                    payload=decode_bytes(sig.payload, arr._signal_cls),
+                    payload=_decoded_or_defect(
+                        decode_bytes(sig.payload, arr._signal_cls), 'ctx.wait', 'the stored payload of a signal'
+                    ),
                     match_key=sig.match_key,
                     sent_at=sig.sent_at,
                     signal_seq=sig.signal_seq,
@@ -1558,7 +1658,7 @@ class DurableContextEngine:
                 'ctx.new_segment',
                 f'new_segment names the workflow `{workflow.name}`; a segment continues the workflow `{self._wf_name}` only',
             )
-        carry = encode_value(input_val)
+        carry = _encoded_or_defect(input_val, 'ctx.new_segment', 'the carried input')
         meta, values = wc.encode_ctx_new_segment(
             wc.CtxNewSegmentReq(carry=carry, target_workflow=workflow.name, target_version=workflow.version)
         )
@@ -1808,10 +1908,13 @@ def encode_durable_return_dict(result: object) -> dict[str, object]:
 
     if isinstance(result, Ok):
         val = cast('Ok[object]', result).value
-        return {'kind': 'COMPLETED', 'output': encode_value(val)}
+        return {'kind': 'COMPLETED', 'output': _encoded_or_defect(val, 'durable body', 'the return value')}
     if isinstance(result, Err):
         err_val = cast('Err[object]', result).error
-        code, message, data_bytes = extract_declared_error_payload(err_val)
+        payload = extract_declared_error_payload(err_val)
+        if isinstance(payload, Err):
+            raise HorsiesDefect('durable body', f'the data of the declared error cannot be encoded: {payload.error.message}')
+        code, message, data_bytes = payload.value
         return {'kind': 'FAILED', 'error_code': code, 'error_message': message, 'error_data': data_bytes}
     if isinstance(result, NewSegment):
         return {'kind': 'NEW_SEGMENT', 'carry': result._carry, 'target_version': result._target_version}
@@ -1832,7 +1935,9 @@ def wrap_async_durable_body(
         ctx = AsyncWorkflowContext(DurableContextEngine(core_ctx, wf.name, value_codec=value_codec))
         ledger, token = begin_ledger()
         try:
-            decoded_in = decode_bytes(core_ctx.input_bytes, wf._input_type)
+            decoded_in = _decoded_or_defect(
+                decode_bytes(core_ctx.input_bytes, wf._input_type), f'workflow {wf.name}', 'the stored input'
+            )
             res = await wf._body(ctx, decoded_in)
             return encode_durable_end(res, ledger)
         except _HorsiesSuspend:
@@ -1855,7 +1960,9 @@ def wrap_blocking_durable_body(
         ctx = WorkflowContext(DurableContextEngine(core_ctx, wf.name, value_codec=value_codec))
         ledger, token = begin_ledger()
         try:
-            decoded_in = decode_bytes(core_ctx.input_bytes, wf._input_type)
+            decoded_in = _decoded_or_defect(
+                decode_bytes(core_ctx.input_bytes, wf._input_type), f'workflow {wf.name}', 'the stored input'
+            )
             res = wf._body(ctx, decoded_in)
             return encode_durable_end(res, ledger)
         except _HorsiesSuspend:
