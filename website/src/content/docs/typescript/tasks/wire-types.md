@@ -23,7 +23,7 @@ const profileSchema = h.object({
   visits: h.int(),
   score: h.float(),
   active: h.bool(),
-  joinedAt: h.date(),
+  joinedAt: h.instant(),
   tags: h.array(h.string()),
   nickname: h.optional(h.string()),
   level: h.enumOf(["LOW", "HIGH"]),
@@ -73,7 +73,7 @@ export const app = created.value;
 `producer.ts` sends a valid profile and reads it back. Then it sends values that the input schema refuses.
 
 ```ts title="producer.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Horsies, Instant } from "horsies";
 
 import { definitions, echoProfile, type Profile } from "./tasks.ts";
 
@@ -90,7 +90,7 @@ const profile: Profile = {
   visits: 3,
   score: 0.5,
   active: true,
-  joinedAt: new Date("2026-12-18T10:30:00.123Z"),
+  joinedAt: Instant.fromDate(new Date("2026-12-18T10:30:00.123Z")),
   tags: ["admin", "beta"],
   nickname: undefined,
   level: "HIGH",
@@ -106,7 +106,7 @@ try {
   const end = await app.wait(sent.run, { maxWait: Duration.seconds(30) });
 
   if (end.kind === "COMPLETED") {
-    console.log("round trip:", end.value.userName, end.value.visits, end.value.joinedAt.toISOString(), end.value.tags.join(","));
+    console.log("round trip:", end.value.userName, end.value.visits, end.value.joinedAt.toDate().toISOString(), end.value.tags.join(","));
     console.log("nickname is absent:", end.value.nickname === undefined);
   }
 
@@ -117,7 +117,7 @@ try {
     ["level MID", { ...profile, level: "MID" }],
     ["score NaN", { ...profile, score: Number.NaN }],
     ["userName missing", { ...profile, userName: undefined }],
-    ["joinedAt not a Date", { ...profile, joinedAt: "2026-12-18" }],
+    ["joinedAt a text", { ...profile, joinedAt: "2026-12-18" }],
   ];
 
   for (const [label, input] of refused) {
@@ -150,7 +150,7 @@ visits beyond 2^53: INVALID_CALL INPUT_REFUSED
 level MID: INVALID_CALL INPUT_REFUSED
 score NaN: INVALID_CALL INPUT_REFUSED
 userName missing: INVALID_CALL INPUT_REFUSED
-joinedAt not a Date: INVALID_CALL INPUT_REFUSED
+joinedAt a text: INVALID_CALL INPUT_REFUSED
 ```
 
 ## The Schemas
@@ -158,10 +158,20 @@ joinedAt not a Date: INVALID_CALL INPUT_REFUSED
 | Schema | TypeScript type | Rule |
 |--------|-----------------|------|
 | `h.string()` | `string` | UTF-8 text. |
-| `h.int()` | `number` | A whole number from -2^53 + 1 to 2^53 - 1. A fraction or a larger number is refused. |
+| `h.int()` | `number` | A whole number from -2^53 + 1 to 2^53 - 1. A fraction, a larger number and a stored `7.0` are refused. |
 | `h.float()` | `number` | A finite number. `NaN` and the infinities are refused. |
 | `h.bool()` | `boolean` | `true` or `false`. |
-| `h.date()` | `Date` | An instant. A text or a number is refused. |
+| `h.int64()` | `bigint` | A whole number from -2^63 to 2^63 - 1. Use it for a number above 2^53. |
+| `h.instant()` | `Instant` | An instant in whole microseconds, in the years 1 to 9999. It is stored as `YYYY-MM-DDTHH:MM:SS[.ffffff]Z`. A `Date`, a text or a number is refused. |
+| `h.plainDate()` | `{ year, month, day }` | A calendar date with no zone. |
+| `h.plainTime()` | `{ hour, minute, second, microsecond }` | A time of day with no zone. |
+| `h.plainDateTime()` | `{ date, time }` | A date and a time of day with no zone. |
+| `h.bytes()` | `Uint8Array` | Bytes. They are stored as padded base64 text. |
+| `h.uuid()` | a hyphenated text | A uuid. It is stored in lower case. |
+| `h.decimal()` | `string` | The exact text of a finite decimal number (`1.10`, `1E+3`). The text is stored unchanged. |
+| `h.json()` | `JsonValue` | Any JSON value. A whole number above 2^53 is a `bigint`. |
+| `h.map(value)` | `ReadonlyMap<string, T>` | A map with text keys. The order of the entries is kept. |
+| `h.intEnumOf([...])` | a union of the listed numbers | One of a closed list of whole numbers. |
 | `h.none()` | `null` | No value. Use it for a task with no input or no output. |
 | `h.array(item)` | `readonly T[]` | A list of values of one schema. |
 | `h.optional(value)` | `T \| undefined` | A field that may be `undefined`. Use it inside `h.object`. The key stays in the type: give `undefined` for no value. |

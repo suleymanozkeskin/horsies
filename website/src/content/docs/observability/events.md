@@ -140,7 +140,7 @@ The worker starts one handler child when the app has an `on_notice` handler, or 
 | Step | Behaviour |
 |------|-----------|
 | Start | After the task children start, before the first claim. The worker waits at most 30 seconds for the ready frame, then claims in every case |
-| Boot failure that repeats | The app does not load, a start hook fails or hangs, no ready frame in time, another protocol version: the child stays down until the worker restarts |
+| Boot failure that repeats | For example: the app does not load, a start hook fails or hangs, no ready frame in time, another protocol version. The child stays down until the worker restarts |
 | Boot failure that can clear, or loss after a good start | The child boots again after a backoff of 1 second, doubled after each failure, at most 60 seconds |
 | Stop | After the writes of the worker drain, the worker gets 2 seconds to send the events of its queue. The handlers get 2 seconds together for the events of their queues |
 
@@ -154,7 +154,7 @@ The handler child is not a slot. Its failure never stops the worker and never to
 | A group that does not decode, or a name read that fails | Dropped: causes `undecodable_group` and `name_read_failed` |
 | The event queue of the worker | 8,192 events or 64 MiB of wire form. A full queue drops the event: cause `queue_full`. While the handler child is down, each event drops: cause `child_down` |
 | The queue of a handler | 10,000 events. A full queue drops the event for that handler only |
-| A handler that raises | Counted. The handler takes its next event |
+| A handler that raises | Counted. The handler takes its next event. The failure is logged at the first failure, then once for each 1,000 failures |
 
 - The metric `horsies.telemetry.events.dropped{cause}` counts the drops before the handler child. Its causes are `queue_full`, `child_down`, `forwarder_queue_full`, `undecodable_group` and `name_read_failed`.
 - The metrics `horsies.telemetry.handler.dropped` and `horsies.telemetry.handler.errors` count the drops of full handler queues and the failures of handlers.

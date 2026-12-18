@@ -10,8 +10,7 @@ tags: [internals, serialization, codec, strict JSON, stored values]
 
 The database stores values. It does not store class identity. The reader declares the type, and the declared type drives each decode.
 
-- A definition declares the type of its input and of its result. A client refuses, at definition, a type that cannot cross the wire.
-- Two types with the same fields decode each other, when the reader declares either one.
+- A definition declares the type of its input and of its result. `AsyncHorsies.create` returns `Err(InvalidConfig)` for a type that cannot cross the wire.
 
 ## Stored Value Form
 
@@ -22,9 +21,9 @@ Every user value column is `bytea`. The bytes are:
 | Header | 1 byte | `0x00`: canonical bytes, no custom codec. `0x01`: bytes that a custom value codec produced |
 | Payload | The rest | The canonical form of the value: UTF-8 JSON text, or the bytes that the codec made from it |
 
-The engine never decodes or compares stored value bytes in SQL. An equality check compares digests. A client computes each digest over the canonical plain bytes, before the codec runs. A digest is the first 16 bytes of a SHA-256 over length-prefixed parts. A domain name is the first part, so a digest of one kind never equals a digest of another kind.
+The engine never decodes or compares stored value bytes in SQL. An equality check compares digests. The digest is computed over the canonical plain bytes, before the codec runs. A digest is the first 16 bytes of a SHA-256 over the domain name, the part count and each part. Each of these is preceded by its length as an 8-byte big-endian integer. The domain name differs for each kind of digest.
 
-A header `0x00` value is readable when a custom codec is configured. This allows a rolling change from plain to custom encoding. A header `0x01` value with no custom codec is refused.
+A header `0x00` value is readable when a custom codec is configured. This allows a rolling change from plain to custom encoding. A header `0x01` value is refused when no custom codec is configured.
 
 ## Where Results and Errors Are Stored
 
@@ -270,7 +269,7 @@ A value that user code builds has two more rules:
 
 An error text never names a value of the text, because the text can be task input.
 
-A send whose input breaks a rule of a user value returns `NotSent` with the code `INPUT_REFUSED`. Observed on a live app:
+A send whose input breaks a rule of a user value returns `NotSent` with the code `INPUT_REFUSED`:
 
 | Input of `app.send` | Result |
 |---------------------|--------|

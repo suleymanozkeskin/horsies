@@ -27,8 +27,6 @@ Each guarantee of horsies is a PostgreSQL primitive:
 
 A write that horsies makes to PostgreSQL is fenced. A write that task code makes to another system is not. Use the [fencing token](/horsies/concepts/fencing-token/) for such writes.
 
-PostgreSQL is the substrate that makes these rules invariants. It is not a cost saving over a broker.
-
 ## How does it handle retries?
 
 A task declares a retry policy. A policy lists the error codes that it retries. See [Retry Policy](/horsies/tasks/retry-policy/).
@@ -57,7 +55,7 @@ After an unexplained death of a shared child process, each suspect run retries a
 - A graph: nodes with join rules, built with `GraphBuilder`.
 - A durable function: a function that records each call and replays it after a wake-up.
 
-Both run on one engine, and each can start the other as a child run. See [First Graph](/horsies/quick-start/first-graph/) and [First Durable Function](/horsies/quick-start/first-durable-function/).
+Both run on one engine, and each can start the other as a child run. See [First Graph](/horsies/quick-start/first-graph/), [First Durable Function](/horsies/quick-start/first-durable-function/) and [Child Workflows](/horsies/concepts/workflows/subworkflows/).
 
 ## Does it have a scheduler?
 
@@ -73,7 +71,7 @@ Yes. A queue can have a cap. The cap counts claimed and running attempts of the 
 
 ## How does it compare with Redis-backed or RabbitMQ-backed queues?
 
-Horsies spends database work on each run to keep fenced ownership, durable state, typed results, retries, deadlines and workflows. A broker-backed queue does less work for each message. Compare the two on your own workload when plain message throughput is the main need.
+Horsies spends database round trips on each run to keep fenced ownership, durable state, typed results, retries, deadlines and workflows. A send takes up to 11 round trips and the end of an attempt takes up to 5. This page states no throughput comparison. Measure both systems on your own workload.
 
 The statements that horsies runs and the rows that it writes are in [Database Schema](/horsies/internals/database-schema/). The cost drivers are in [Performance](/horsies/internals/performance/).
 

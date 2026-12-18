@@ -17,7 +17,9 @@ Two kinds of process serve metrics. Prometheus or an OpenTelemetry Collector scr
 
 ## Where a Worker Binds
 
-The metrics endpoint of a worker binds `localhost`. It takes the first address of `localhost` that binds (`::1`, then `127.0.0.1`). It is not reachable from another host, from another pod, or from a container with its own network namespace.
+The metrics endpoint of a Python worker binds the host name `localhost`. The Python client has no setting and no `horsies worker` flag for another host. The endpoint takes the first address that `localhost` resolves to and that binds, in the order of the resolver of the host. It is not reachable from another host, from another pod, or from a container with its own network namespace.
+
+Condition and result: on a macOS host where `localhost` resolves to `::1` first, the endpoint listened on `[::1]:<port>` only, and a request to `http://127.0.0.1:<port>/livez` was refused. A request to `http://localhost:<port>/livez` answered 200. Write the target as `localhost:<port>`, not as `127.0.0.1:<port>`.
 
 | Deployment | How to reach the endpoint |
 |------------|---------------------------|
@@ -46,7 +48,7 @@ scrape_configs:
 
 - Scrape one web process per database. Two web processes give two copies of each fleet series. See [Fleet Collector](/horsies/observability/fleet-collector/).
 - The fleet route needs the access that the guard of your site gives. Give the scraper the token, or scrape from inside the network that the guard trusts.
-- `deploy/prometheus/README.md` and `deploy/otel-collector/README.md` hold the scrape jobs for the files of the repository.
+- `deploy/prometheus/README.md` and `deploy/otel-collector/README.md` hold the scrape jobs for the files of the repository. Their worker targets use the `--metrics-listen HOST:PORT` flag of the Rust client worker. The Python worker has no such flag: its target is `localhost:<port>`.
 
 ## Alert Rules
 

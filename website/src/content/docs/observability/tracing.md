@@ -8,7 +8,7 @@ tags: [observability, tracing, opentelemetry, spans]
 
 # Tracing
 
-`Telemetry(otlp_trace_endpoint=...)` turns on the export of spans. The worker makes the span of an attempt that it ended itself, and its handler child exports the span over OTLP/HTTP.
+The worker spans are the spans of the attempts that the worker ended itself. A client that traces turns on their export with a setting for the OTLP endpoint. In the Python client, `Telemetry(otlp_trace_endpoint=...)` starts the handler child, but the Python client of this release exports no span: see [Status in This Release](#status-in-this-release).
 
 ## Why and When
 
@@ -52,10 +52,12 @@ An attempt that its child reported has the span of the child. The worker sends n
 
 - The exporter sends OTLP over HTTP with binary protobuf, to the URL in `otlp_trace_endpoint`. Give the full URL, for example `http://localhost:4318/v1/traces`.
 - A batch processor exports the spans in the background. The handler child makes each span on the task that reads the frames of the worker.
-- A frame for a span waits in a queue of 1,024 frames. A frame that does not fit is dropped and counted. A handler child that is down for good drops the frame too.
+- A frame for a span waits in a queue of 1,024 frames. A frame that does not fit is dropped. A handler child that is down for good drops the frame too. No metric reports the number of dropped frames.
 
 ## Status in This Release
 
-The Python client of this release does not export these spans. The handler child that it starts has no span scope, and it makes no span. Reproduction: a worker with `otlp_trace_endpoint` set to a local OTLP receiver, and a task with `execution=Execution.ISOLATED` and `timeout=timedelta(seconds=2)` whose body sleeps 30 seconds. The task ends `FAILED` with `TASK_TIMEOUT`, and the receiver gets no request.
+The Python client of this release does not export these spans. The worker starts the handler child when `otlp_trace_endpoint` is set, and it sends the span frames to it. The handler child of the Python client has no span scope, so it reads no frame and makes no span.
+
+Reproduction: a worker with `Telemetry(otlp_trace_endpoint="http://127.0.0.1:4318/v1/traces")` and `IsolatedProcesses(count=1)`, and a local HTTP receiver on port 4318. The task has `execution=Execution.ISOLATED` and `timeout=timedelta(seconds=2)`, and its body sleeps 30 seconds. `app.wait` returns `NotCompleted` with the code `TASK_TIMEOUT` after 2 seconds, `horsies_worker_memory_rss_bytes{process="handler_child"}` shows the handler child, and the receiver gets no request.
 
 The Python client sends tasks with no trace carrier. A span would be a root span.

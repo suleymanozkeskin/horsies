@@ -58,6 +58,7 @@ import {
   Duration,
   err,
   h,
+  Instant,
   implement,
   ok,
   Retention,
@@ -74,7 +75,7 @@ export interface CheckoutInput {
 export interface Receipt {
   readonly receiptId: string;
   readonly totalCents: number;
-  readonly startedAt: Date;
+  readonly startedAt: Instant;
   readonly approvedBy: string;
 }
 
@@ -96,7 +97,7 @@ export const checkout = defineDurableFunction({
   name: "checkout",
   version: 1,
   input: h.object({ orderId: h.string(), sku: h.string() }),
-  output: h.object({ receiptId: h.string(), totalCents: h.int(), startedAt: h.date(), approvedBy: h.string() }),
+  output: h.object({ receiptId: h.string(), totalCents: h.int(), startedAt: h.instant(), approvedBy: h.string() }),
   errors: CHECKOUT_ERRORS,
   execution: "SHARED_ASYNC",
   deadline: Duration.hours(1),
@@ -127,7 +128,7 @@ export const checkoutBody = implement(checkout, async (ctx, input): Promise<Chec
 
   await ctx.sleep(Duration.seconds(1));
   await ctx.publish(STAGE, "done");
-  return ok({ receiptId, totalCents: priced.value, startedAt, approvedBy: approval.value.payload.by });
+  return ok({ receiptId, totalCents: priced.value, startedAt: Instant.fromDate(startedAt), approvedBy: approval.value.payload.by });
 });
 ```
 
@@ -292,7 +293,7 @@ A **patch** is a named change inside a version. `await ctx.patchApplies(PATCH)` 
 `workflow_v2.ts` declares the second version of `checkout` with a patch:
 
 ```ts title="workflow_v2.ts"
-import { defineDurableFunction, Duration, err, h, implement, ok, Patch, Retention, type WorkflowResult } from "horsies";
+import { defineDurableFunction, Duration, err, h, implement, Instant, ok, Patch, Retention, type WorkflowResult } from "horsies";
 
 import { checkStock, priceItem } from "./tasks.ts";
 import {
@@ -314,7 +315,7 @@ export const checkoutV2 = defineDurableFunction({
   name: "checkout",
   version: 2,
   input: h.object({ orderId: h.string(), sku: h.string() }),
-  output: h.object({ receiptId: h.string(), totalCents: h.int(), startedAt: h.date(), approvedBy: h.string() }),
+  output: h.object({ receiptId: h.string(), totalCents: h.int(), startedAt: h.instant(), approvedBy: h.string() }),
   errors: [OutOfStock, NotApproved, PricingTimedOut],
   execution: "SHARED_ASYNC",
   deadline: Duration.hours(1),
@@ -347,7 +348,7 @@ export const checkoutV2Body = implement(
     await ctx.sleep(Duration.seconds(1));
     // Runs that reach this line after the patch was deployed publish the new text. Older runs keep the old one.
     await ctx.publish(STAGE, (await ctx.patchApplies(FINAL_STAGE)) ? "done (version 2)" : "done");
-    return ok({ receiptId, totalCents: priced.value, startedAt, approvedBy: approval.value.payload.by });
+    return ok({ receiptId, totalCents: priced.value, startedAt: Instant.fromDate(startedAt), approvedBy: approval.value.payload.by });
   },
 );
 ```

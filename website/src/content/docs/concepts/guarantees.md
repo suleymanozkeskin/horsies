@@ -1,20 +1,20 @@
 ---
 title: Guarantees
 section: shared
-summary: Each guarantee that horsies 0.9.0 claims for tasks, graphs, durable functions, caller transactions and the outbox, the precondition that it needs, and the proof of it today - the tests that ran, the tests that are named and not run, and what has no proof.
+summary: The guarantees of horsies 0.9.0 that a test proves, each with its precondition and the named test that proves it, and the intended behaviour that no test run proves yet.
 related: [fencing-token, task-lifecycle, ../workers/heartbeats-recovery, ../operations/deployment-topology, ../operations/send-in-your-transaction, ../operations/rerun-in-your-transaction, ../quick-start/first-durable-function, ../configuration/remote-postgres]
 tags: [guarantees, proof, tests, durable functions, replay, signals, caller transaction, outbox, fault harness, preconditions]
 ---
 
 # Guarantees
 
-This page lists each guarantee that horsies claims. Each row gives the precondition of the guarantee and its proof today. The proof is a test that you can run.
+This page states a guarantee only when a test proves it. Each row gives the guarantee, its precondition and the name of the test. The tests are in this repository, and you can run the Python ones.
 
 ## Why and When
 
 Read this page before you depend on a guarantee. Read it again before a change to your replication, failover or worker stop settings.
 
-A guarantee holds only under its precondition. A row that says "Not proven" means that no test proves the claim today. The claim is still the behaviour that the documentation states. It has no proof.
+A guarantee holds only under its precondition. The section [Not Proven](#not-proven) lists the intended behaviour that has no proof that ran. Do not depend on an item of that section as a guarantee.
 
 ## What the Guarantees Cover
 
@@ -22,11 +22,10 @@ horsies has two forms of workflow on one engine: a graph, and a durable function
 
 | Area | What the guarantees say |
 | ---- | ----------------------- |
-| Task execution | One start per attempt. A crash, a timeout, a cancel and a stop end an attempt in a stated way. A later attempt has a greater fencing token |
-| Graphs | A node starts after its parents ended. A crash of the engine at a named point completes or fails the graph with the stored result |
-| Durable functions | A replay returns the recorded answers and sends no step again. A changed call sequence blocks the run. A signal has a buffer, a dedup key and one reply |
-| Caller transaction | A send or a rerun in your transaction commits or rolls back with your writes. On the horsies database, an unkeyed send runs inline in your transaction. A keyed send, a start and a signal are held in `horsies_caller_commands`, and a relay of the worker applies them after your commit |
-| Outbox | When your transaction is on another database, every call is written into `horsies_app_outbox` of that database in your transaction. A relay applies it after the commit. `call_answer` reports `NotCommittedYet`, `NotYetApplied`, `Applied`, `RefusedAtApply`, `OutcomeUnknowable` or `NotCommitted` |
+| Task execution | A crash, a timeout, a cancel and a stop end an attempt in a stated way. A later attempt has a greater fencing token. Caps hold across workers |
+| Graphs | After a crash of the engine at a named point, a graph completes or fails with the stored result. A failure in a child graph fails every parent |
+| Durable functions | A replay gives the recorded answers. A signal has a buffer limit, a dedup key and one reply. Operator commands move a run |
+| Caller transaction | A rerun in your transaction commits or rolls back with your writes. A call after a failed statement writes nothing |
 | Keys | The same key with the same input gives the same run. The same key with another input is a conflict |
 
 ## How to Read the Tables
@@ -37,15 +36,16 @@ Each row has these columns:
 - **Guarantee**: what horsies claims.
 - **Precondition**: what must be true for the claim to hold.
 - **Python proof**: the status, and the Python tests that ran. The [Proof Index](#proof-index) lists them with their result.
-- **Not proven today**: what has no proof that ran.
+- **Not covered by the proof**: intended behaviour near the guarantee that the listed tests do not check. Do not depend on it.
 
 Words for the status:
 
 | Status | Meaning |
 | ------ | ------- |
-| Proven | Every listed test exists by name in this tree, ran, and passed. The column "Not proven today" is empty |
-| Partly proven | Some listed tests ran and passed. The column "Not proven today" lists the rest |
-| Not proven | No listed test ran and passed |
+| Proven | Every listed test exists by name in this tree, ran, and passed. The column "Not covered by the proof" is empty |
+| Partly proven | Every listed test ran and passed. The column "Not covered by the proof" lists intended behaviour that no test checks |
+
+A claim with no test that ran and passed is not in a table. It is in [Not Proven](#not-proven).
 
 The status states the Python client only. Tests of the core, of the Rust client and of the TypeScript client are named under [Named, Not Run](#named-not-run). They give no status.
 
@@ -60,7 +60,7 @@ The status states the Python client only. Tests of the core, of the Rust client 
 
 ## What Ran for This Page
 
-- The Python tests in the [Proof Index](#proof-index) ran on 2026-12-18 from `clients/python` in the 0.9.0 tree, one test at a time, against PostgreSQL 18.2 on macOS arm64 with Python 3.13.5. A test that met a connection limit of the shared server ran again alone.
+- The Python tests in the [Proof Index](#proof-index) ran on 2026-12-18 from `clients/python` in the 0.9.0 tree, one test at a time, against PostgreSQL 18.2 on macOS arm64 with Python 3.13.5.
 - The core tests, the Rust tests, the TypeScript tests and the fault harness did not run for this page. They are named, with no result.
 
 To run one Python proof:
@@ -75,59 +75,62 @@ The tests create and drop databases with the prefix `HORSIES_TEST_DATABASE_PREFI
 
 ## Task Execution
 
-| Id | Guarantee | Precondition | Python proof | Not proven today |
+| Id | Guarantee | Precondition | Python proof | Not covered by the proof |
 | -- | --------- | ------------ | ------------ | ---------------- |
-| `attempt-lost-with-worker` | A running task whose worker is killed ends `NotCompleted` with the system failure `ATTEMPT_LOST_WITH_WORKER` once its claim lease has run out. When the retry policy of the task retries a lost attempt, the task completes on another worker, and the attempt rows name the first worker first and the other worker last. | Another worker (or the same worker, started again) runs after the kill. No lost commit. | Partly proven. 3 tests, all passed ([index](#proof-attempt-lost-with-worker)) | A network cut, a paused database and an out-of-memory kill of a child. |
+| `attempt-lost-with-worker` | A running task whose worker is killed ends `NotCompleted` with the system failure `ATTEMPT_LOST_WITH_WORKER`, when a worker runs after the kill. When the retry policy of the task retries a lost attempt, the task completes on another worker, and the attempt rows name the first worker first and the other worker last. | Another worker (or the same worker, started again) runs after the kill. No lost commit. | Partly proven. 3 tests, all passed ([index](#proof-attempt-lost-with-worker)) | The time between the kill and the end (set by the claim lease). A network cut, a paused database and an out-of-memory kill of a child. |
 | `claim-ahead-runs-once` | A task that a worker claimed ahead and did not start runs once, on a live worker, after the first worker is killed. A second worker that starts while the first holds a claim ahead does not run the body again. With short leases and two workers that claim ahead, each body runs once. | No lost commit. | Partly proven. 3 tests, all passed ([index](#proof-claim-ahead-runs-once)) | A lost reply of a start. |
 | `child-crash-one-attempt` | A crash of a child process in the middle of a body gives one attempt and one start. A run of tasks that each kill their own child fails each task as a crash, and the worker keeps serving. | None. | Partly proven. 2 tests, all passed ([index](#proof-child-crash-one-attempt)) | The bound of a task that crashes at each attempt, end to end. |
 | `timeout-and-containment` | A timeout in one child leaves the healthy sibling children running. A task that times out fails without a retry, and the worker then runs the next task. The kill at the timeout reaches the subprocesses that the task started. A thread task past its timeout ends when its body returns, its neighbour is not lost, and the next task runs on a new child. | None. | Partly proven. 4 tests, all passed ([index](#proof-timeout-and-containment)) | The culprit of a blocked event loop of a shared child (see "Known Gaps"). |
-| `parent-death` | A child process exits at once when its worker parent is killed while the task runs. | None. | Partly proven. 1 test, all passed ([index](#proof-parent-death)) | A parent that is paused instead of killed. |
-| `drain-on-stop` | After `SIGTERM` to every process of the worker, a running task finishes. A task that still runs at the drain deadline fails as a crash, and the worker records it at once. A task that holds the GIL past the claim lease is not failed as stale. | None. | Proven. 3 tests, all passed ([index](#proof-drain-on-stop)) | None |
+| `parent-death` | A child process exits within 3 s when its worker parent is killed while the task runs. | None. | Partly proven. 1 test, all passed ([index](#proof-parent-death)) | A parent that is paused instead of killed. |
+| `drain-on-stop` | After `SIGTERM` to every process of the worker, a running task finishes. A task that still runs at the drain deadline ends with the system failure `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` or `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, and the worker records it within 8 s of the stop (drain limit 2 s in the test). A task that holds the GIL past the claim lease is not failed as stale. | None. | Proven. 3 tests, all passed ([index](#proof-drain-on-stop)) | None |
 | `cancel-running` | A cancel that a running body refuses leaves the body running. A cancel that stops it ends the run `Cancelled`. A cancel of a thread run that waits for a seat ends it `Cancelled`, and its body never starts. The body reads the cause `TIMEOUT_PASSED` after a timeout, and a later cancel does not change that cause. | None. | Partly proven. 3 tests, all passed ([index](#proof-cancel-running)) | A lost cancel notice. |
-| `fencing-token` | Two reads in one attempt give the same token. A later attempt of the same operation gives a strictly greater token. Each execution seat gives the token of attempt 1 for the first attempt of its run. See [Fencing Token](/horsies/concepts/fencing-token/). | You compare the tokens of one operation key only. | Partly proven. 2 tests, all passed ([index](#proof-fencing-token)) | The token across a rerun on a live worker. A store that refuses a stale write after a real pause. |
+| `fencing-token` | A later attempt of a task run that is not a rerun gives a strictly greater token (the token of attempt n is n), and the run id stays the same. Each execution seat gives the token of attempt 1 for the first attempt of its run. See [Fencing Token](/horsies/concepts/fencing-token/). | You compare the tokens of one operation key only. | Partly proven. 3 tests, all passed ([index](#proof-fencing-token)) | Two reads in one attempt give the same token (see [Not Proven](#not-proven)). The token across a rerun. A store that refuses a stale write after a real pause. |
 | `queue-and-cluster-caps` | A cluster cap holds the number of running tasks across two workers. A queue cap holds the number of running tasks of that queue across two workers. | None. | Partly proven. 2 tests, all passed ([index](#proof-queue-and-cluster-caps)) | Queue priority has no proof of its ordering wording. |
-| `database-outage-worker-stays` | A worker whose database does not answer keeps running, logs that it tries again, and stops at `SIGTERM`. | None. | Partly proven. 1 test, all passed ([index](#proof-database-outage-worker-stays)) | A result that the body returned during an outage: it is stored once, or the task ends as an attempt lost with its worker. |
-| `pooler-support` | A worker behind a transaction pooler with a direct session URL runs a task and a graph to their results. | A pool URL and a session URL that is not pooled. | Not proven. See the [index](#proof-pooler-support) | The test did not run: it is skipped unless `HORSIES_TEST_DATABASE_URL_TRANSACTION` names a transaction pooler. Several pooler processes behind one address. |
+| `database-outage-worker-stays` | A worker whose database does not answer keeps running for 6 s, and logs that it tries again with the connection error. | None. | Partly proven. 1 test, all passed ([index](#proof-database-outage-worker-stays)) | The stop at `SIGTERM` during the outage: the test sends the signal but does not assert the exit. A result that the body returned during an outage: it is stored once, or the task ends as an attempt lost with its worker. |
 
 ## Graphs
 
-| Id | Guarantee | Precondition | Python proof | Not proven today |
+| Id | Guarantee | Precondition | Python proof | Not covered by the proof |
 | -- | --------- | ------------ | ------------ | ---------------- |
-| `graph-fanout-live` | A graph that fans out over three files, one of them corrupt, completes on a live worker with 2 good files, 1 corrupt file and 0 unfinished files. | None. | Not proven. See the [index](#proof-graph-fanout-live) | The test fails today at import: the program that it loads imports `NodeNotEnded`, which `horsies` does not export yet. No Python test of a graph with a fan-out on a live worker passed in this run. |
-| `graph-crash-recovery` | After a crash at a named point of the engine (after the last task ended, after a task failed), the graph still completes or fails with the stored result and error, and no task runs twice. A graph whose worker died while a child graph was open completes, with the child and the parent, after recovery. | No lost commit. | Partly proven. 4 tests, all passed ([index](#proof-graph-crash-recovery)) | A long database outage. A real process kill at each point (these tests inject the crash point in the engine). |
-| `child-graph-failure` | A failure in a nested child graph fails every parent, and each step names its own child run. | None. | Proven. 2 tests, all passed ([index](#proof-child-graph-failure)) | None |
+| `graph-fanout-live` | A graph that fans out over three files, one of them corrupt, completes on a live worker with 2 good files, 1 corrupt file and 0 unfinished files. | None. | Proven. 1 test, passed ([index](#proof-graph-fanout-live)) | None |
+| `graph-crash-recovery` | After a crash at a named point of the engine (after the last task ended, after a task failed), the graph still completes or fails with the stored result and error, and no task runs twice. A graph whose worker died while a child graph was open completes, with the child and the parent, after recovery. | No lost commit. | Partly proven. 3 tests, all passed ([index](#proof-graph-crash-recovery)) | A long database outage. A real process kill at each point (these tests inject the crash point in the engine). |
+| `graph-cancel-paused` | A paused graph can be cancelled. The task that still waited is skipped, and the finished task keeps its result. | None. | Proven. 1 test, passed ([index](#proof-graph-cancel-paused)) | None |
+| `child-graph-failure` | A failure in a nested child graph fails every parent, and each step names its own child run. | None. | Proven. 1 test, passed ([index](#proof-child-graph-failure)) | None |
+| `child-graph-cycle-refused` | Two graphs that name each other as children are refused when the app is created, as unbounded child graph nesting. | None. | Proven. 1 test, passed ([index](#proof-child-graph-cycle-refused)) | None |
 | `keyed-start-once` | A second keyed start with the same input gives the same run. Another input under the same key is a key conflict. Concurrent starts under one key give one run. | The key is inside its keep window. | Partly proven. 2 tests, all passed ([index](#proof-keyed-start-once)) | A lost start reply (the repair is the same call again). |
 
 ## Durable Functions
 
-| Id | Guarantee | Precondition | Python proof | Not proven today |
+| Id | Guarantee | Precondition | Python proof | Not covered by the proof |
 | -- | --------- | ------------ | ------------ | ---------------- |
-| `durable-order-live` | The programs `durable_order` and `operator_repair` run on live workers. The invoice lifecycle of the program `acme-billing` (an approval signal with a reply, a charge notice) runs on a live worker. On the test runtime, `durable_order` runs a keyed start, a reserve step, a payment signal with a reply, a sleep of 1 hour on the virtual clock, and a ship step. | None. | Partly proven. See the [index](#proof-durable-order-live) | The invoice lifecycle test fails today at import: the program imports `NodeNotEnded`, which `horsies` does not export yet. A durable function across a real worker kill in the middle of a turn. The same programs in the Rust and TypeScript clients are listed under "Named, Not Run". |
+| `durable-order-live` | On a live worker, the program `durable_order` runs a keyed start, takes a payment signal and sends its reply. The program `operator_repair` takes a run that the worker quarantined to completion with the result 42 after the operator unblocks it on a fixed worker. On the test runtime, `durable_order` runs a keyed start, a reserve step, a payment signal with a reply, a sleep of 1 hour on the virtual clock, and a ship step. | None. | Partly proven. 2 tests, all passed ([index](#proof-durable-order-live)) | A durable function across a real worker kill in the middle of a turn. The same programs in the Rust and TypeScript clients are listed under "Named, Not Run". |
+| `invoice-lifecycle-live` | On a live worker, the program `acme-billing` takes an approval signal, gives its reply, and then waits in its sleep of two days. A cancel ends the run. | None. | Partly proven. 1 test, passed ([index](#proof-invoice-lifecycle-live)) | The charge notice that the program sends after the approval: the test does not read it. |
 | `replay-is-deterministic` | `ctx.now`, `ctx.new_id`, `ctx.record` and `ctx.patch_applies` give the same answers on replay. `app.ops.replay_test` replays an open run with zero divergences. A refused `new_segment` (a step is open) gives the same refusal when the wake-up after the wait replays it. | The function makes the same calls with the same inputs. | Partly proven. 2 tests, all passed ([index](#proof-replay-is-deterministic)) | A side effect of a helper that never reaches a recorded call repeats on each replay: no test. |
 | `parallel-steps` | An inline step, a fan-out with `start_step` and `wait_all`, and the stop of an extra pending step give the result `Completed(32)` for the input 4. | None. | Partly proven. 1 test, all passed ([index](#proof-parallel-steps)) | Replay of a fan-out after a worker kill. |
 | `signals` | A signal with a `dedup_key` and another payload returns `NotSignaled(SignalDedupKeyConflict)`, and the first reply reaches `wait_reply`. A signal over its `buffer_limit` while unconsumed returns `NotSignaled(SignalBufferFull)`. A second reply to one signal is a defect that quarantines the run. | None. | Partly proven. 3 tests, all passed ([index](#proof-signals)) | A signal that arrives at the moment of a suspend, on a live worker. |
-| `segments` | `ctx.segment_steps_left()` tracks the remaining budget. `ctx.new_segment` rolls the run into a fresh segment and keeps its result. | None. | Partly proven. 1 test, all passed ([index](#proof-segments)) | A run that fills a segment (`SEGMENT_FULL`) and an operator command on it: core test only. |
+| `segments` | `ctx.segment_steps_left()` is at least 1 in each segment that the test runs. `ctx.new_segment` rolls the run into a fresh segment, and the run ends with the result of the last segment. | None. | Partly proven. 1 test, all passed ([index](#proof-segments)) | A run that fills a segment (`SEGMENT_FULL`) and an operator command on it: core test only. |
 | `end-request-and-operator-commands` | `app.request_end` delivers the request to `EndRequest.arrival()`, and `end_run_cancelled()` ends the run `Cancelled`. `pause` and `resume` move a run to paused and back. A run that crashed its turn up to the limit is quarantined, and the operator commands `fail` and `cancel` end a quarantined run. | The crash limit of the worker policy bounds the turns. | Partly proven. 2 tests, all passed ([index](#proof-end-request-and-operator-commands)) | Quarantine by a real process crash. `move_to_version`. |
 | `run-limit-wait-cycle-refused` | Two durable functions with a run limit that run each other are refused when the app is created, with `RUN_LIMIT_WAIT_CYCLE` for each limit. | None. | Proven. 1 test, all passed ([index](#proof-run-limit-wait-cycle-refused)) | None |
 | `database-step-atomic` | A database step runs its SQL and `tx.send` in one transaction inside a durable function on a live worker. A `tx.send_batch` in a database step completes every batch run. A `tx.send` commits or rolls back with the caller SQL. | The horsies tables are in the database of the step. | Partly proven. 3 tests, all passed ([index](#proof-database-step-atomic)) | `tx.signal` and `tx.start` in a database step (skipped tests, see "Known Gaps"). |
 
 ## Caller Transaction and Outbox
 
-| Id | Guarantee | Precondition | Python proof | Not proven today |
+| Id | Guarantee | Precondition | Python proof | Not covered by the proof |
 | -- | --------- | ------------ | ------------ | ---------------- |
-| `send-and-rerun-in-caller-transaction` | A committed rerun in a caller transaction is a new task that names its source. A rolled back rerun writes nothing. A send or a rerun after a failed statement is refused as an aborted transaction and writes nothing. A second send under one key with another input is a key conflict that names the first run and writes nothing. A blocking `transaction(...)` commits with the caller SQL and rolls back on abort. | The horsies tables are in the database of the transaction. The commit of the caller is not lost. | Partly proven. 4 tests, all passed ([index](#proof-send-and-rerun-in-caller-transaction)) | A connection lost before the commit, on a real database failure. A caller transaction on another database than the horsies database: the outbox (see below). |
+| `send-and-rerun-in-caller-transaction` | A committed rerun in a caller transaction is a new task that names its source, and it is not visible before the commit. A rolled back rerun writes nothing. A send or a rerun after a failed statement is refused as an aborted transaction (`TRANSACTION_ALREADY_ABORTED`) and writes nothing. A blocking `transaction(...)` commits a send with the caller SQL and rolls it back on abort. | The horsies tables are in the database of the transaction. The commit of the caller is not lost. | Partly proven. 3 tests, all passed ([index](#proof-send-and-rerun-in-caller-transaction)) | A connection lost before the commit, on a real database failure. A caller transaction on another database than the horsies database: the outbox (see [Not Proven](#not-proven)). |
 
 ## Schedules
 
-| Id | Guarantee | Precondition | Python proof | Not proven today |
+| Id | Guarantee | Precondition | Python proof | Not covered by the proof |
 | -- | --------- | ------------ | ------------ | ---------------- |
 | `schedule-fires-survive-restart` | A scheduler that starts again keeps the fires that it made and fires on with later times. A paused schedule makes no run while a running schedule of the same scheduler does. | One scheduler row set. The database clock does not step back. | Partly proven. 2 tests, all passed ([index](#proof-schedule-fires-survive-restart)) | Two schedulers under a kill or a network fault. A lost fire reply. A clock step. |
 
 ## Admission and Keys
 
-| Id | Guarantee | Precondition | Python proof | Not proven today |
+| Id | Guarantee | Precondition | Python proof | Not covered by the proof |
 | -- | --------- | ------------ | ------------ | ---------------- |
 | `key-replay-window` | A key replays inside its keep window after the run ended. A keep of zero frees the key at the end. | The key is inside its keep window. | Partly proven. 1 test, all passed ([index](#proof-key-replay-window)) | A key after retention removed the run. |
+| `key-conflict-writes-nothing` | A second keyed send with another input is a key conflict that names the first run. The conflict is the same answer each time, and it writes no run. The same input again gives the first run. | The key is inside its keep window. | Proven. 1 test, passed ([index](#proof-key-conflict-writes-nothing)) | None |
 | `schema-admission` | A send to an installed database that is in another state (an edited checksum, the family of another client, a newer schema, no family row) is refused with its deploy code and writes nothing. A later migration that stays compatible with the build admits the database. | None. | Partly proven. 2 tests, all passed ([index](#proof-schema-admission)) | A process of an earlier build that starts after a migration, under load. |
 
 ## Proof Index
@@ -194,6 +197,7 @@ Each entry lists the Python tests of one row with the result of the run that thi
 
 - `tests/e2e/test_live_worker_runtime_behaviours.py::test_live_worker_fencing_token_monotonic_and_task_timeout`: passed
 - `tests/e2e/test_cluster_live.py::test_each_execution_seat_gives_the_fencing_token_of_the_first_attempt_of_its_run`: passed
+- `tests/integration/test_ss2_bounds_tokens_and_payloads.py::test_the_fencing_token_of_each_attempt_grows_with_the_attempt_number_and_the_run_id_stays_the_same` (3 parameters: `isolated_def`, `isolated_async`, `thread`): passed
 
 ### Proof: queue-and-cluster-caps
 
@@ -208,17 +212,11 @@ Each entry lists the Python tests of one row with the result of the run that thi
 
 - `tests/e2e/test_second_set_live.py::test_a_worker_whose_database_does_not_answer_keeps_running_logs_that_it_tries_again_and_stops_at_sigterm`: passed
 
-### Proof: pooler-support
-
-<a id="proof-pooler-support"></a>
-
-- `tests/e2e/test_second_set_live.py::test_a_worker_behind_a_transaction_pooler_with_a_direct_session_url_runs_a_task_and_a_graph_to_their_results`: not run
-
 ### Proof: graph-fanout-live
 
 <a id="proof-graph-fanout-live"></a>
 
-- `tests/e2e/test_six_programs_live_worker.py::test_live_worker_graph_fanout`: failed
+- `tests/e2e/test_six_programs_live_worker.py::test_live_worker_graph_fanout`: passed
 
 ### Proof: graph-crash-recovery
 
@@ -227,6 +225,11 @@ Each entry lists the Python tests of one row with the result of the run that thi
 - `tests/integration/test_flow_recovery_and_commands.py::test_a_crash_after_the_last_task_ended_still_completes_the_graph_with_its_result_and_runs_no_task_twice`: passed
 - `tests/integration/test_flow_recovery_and_commands.py::test_a_crash_after_a_task_failed_still_fails_the_graph_with_the_stored_error_and_skips_the_rest`: passed
 - `tests/integration/test_flow_recovery_and_commands.py::test_a_lost_worker_while_a_child_is_open_lets_the_child_and_the_parent_complete_after_the_recovery`: passed
+
+### Proof: graph-cancel-paused
+
+<a id="proof-graph-cancel-paused"></a>
+
 - `tests/integration/test_flow_recovery_and_commands.py::test_a_paused_graph_can_be_cancelled_and_the_task_that_was_still_waiting_is_skipped`: passed
 
 ### Proof: child-graph-failure
@@ -234,6 +237,11 @@ Each entry lists the Python tests of one row with the result of the run that thi
 <a id="proof-child-graph-failure"></a>
 
 - `tests/integration/test_flow_child_workflows.py::test_a_failure_in_a_nested_child_fails_every_parent_and_each_step_names_its_own_child_run`: passed
+
+### Proof: child-graph-cycle-refused
+
+<a id="proof-child-graph-cycle-refused"></a>
+
 - `tests/integration/test_flow_start_and_keys.py::test_two_graphs_that_name_each_other_as_children_are_refused_at_create_as_unbounded_nesting`: passed
 
 ### Proof: keyed-start-once
@@ -248,8 +256,13 @@ Each entry lists the Python tests of one row with the result of the run that thi
 <a id="proof-durable-order-live"></a>
 
 - `tests/e2e/test_six_programs_live_worker.py::test_live_worker_durable_order_and_operator_repair`: passed
-- `tests/e2e/test_six_programs_live_worker.py::test_live_worker_acme_billing_invoice_lifecycle`: failed
 - `tests/integration/test_v10_programs_test_runtime.py::test_program_3_durable_order_on_test_runtime`: passed
+
+### Proof: invoice-lifecycle-live
+
+<a id="proof-invoice-lifecycle-live"></a>
+
+- `tests/e2e/test_six_programs_live_worker.py::test_live_worker_acme_billing_invoice_lifecycle`: passed
 
 ### Proof: replay-is-deterministic
 
@@ -305,7 +318,6 @@ Each entry lists the Python tests of one row with the result of the run that thi
 
 - `tests/integration/test_caller_transaction_behaviours.py::test_a_committed_rerun_is_a_new_task_that_names_its_source_and_a_rolled_back_rerun_writes_nothing`: passed
 - `tests/integration/test_caller_transaction_behaviours.py::test_a_send_and_a_rerun_after_a_failed_statement_are_refused_as_an_aborted_transaction_and_write_nothing`: passed
-- `tests/integration/test_caller_transaction_behaviours.py::test_a_second_send_under_one_key_with_another_input_is_a_key_conflict_that_names_the_first_run_and_writes_nothing`: passed
 - `tests/integration/test_client_behaviours_integration.py::test_blocking_caller_transaction_commit_and_rollback`: passed
 
 ### Proof: schedule-fires-survive-restart
@@ -314,6 +326,12 @@ Each entry lists the Python tests of one row with the result of the run that thi
 
 - `tests/e2e/test_flow_live.py::test_a_scheduler_that_starts_again_keeps_the_fires_it_made_and_fires_on_with_later_times`: passed
 - `tests/e2e/test_flow_live.py::test_a_paused_schedule_makes_no_run_while_a_running_schedule_of_the_same_scheduler_does`: passed
+
+### Proof: key-conflict-writes-nothing
+
+<a id="proof-key-conflict-writes-nothing"></a>
+
+- `tests/integration/test_caller_transaction_behaviours.py::test_a_second_send_under_one_key_with_another_input_is_a_key_conflict_that_names_the_first_run_and_writes_nothing`: passed
 
 ### Proof: key-replay-window
 
@@ -373,19 +391,25 @@ These tests exist by name in this tree. They did not run for this page, so they 
 | Caller transaction | `CallerTransaction: COMMIT (send, start, sendBatch, sendBatchKeyed, startBatch, signal, rerun, rerunKeyed + DeferredCall.parse) and ROLLBACK (zero rows + CALL_NOT_COMMITTED)` | `clients/typescript/tests/integration/caller_tx_and_subsurfaces.test.ts` |
 | Live worker | `durable_order: the live worker takes the order to the payment wait, takes the signal and replies (ported waitFirst form)` | `clients/typescript/tests/e2e/v10_programs_live.test.ts` |
 
-## No Proof Listed Today
+## Not Proven
 
-A claim in this list has no Python test that ran. Core, Rust or TypeScript tests may exist: see [Named, Not Run](#named-not-run).
+Each item is the intended behaviour. No test that ran for this page checks it. A named test (core, Rust or TypeScript) exists for some items. It did not run.
 
-- **Outbox relay.** A call in a transaction on another database is written into `horsies_app_outbox` of that database, and a relay applies it after the commit. No Python test runs a relay or reads `call_answer` on such a database. The Python tests cover the setting of the relay wake modes (`test_compile_app_database_relay_wake_modes`, not run for this page) and the refusal of an app database that the app does not declare.
-- **Journal mismatch.** A changed call sequence blocks the run at the first changed position. No run fails, and no step runs twice. No Python test changes the sequence of a recorded run.
-- **Versions and `move_to_version`.** A start of a version that no worker registers is refused. A run keeps its version. No Python test moves a run to another version.
-- **Patches across a deploy.** `ctx.patch_applies` has a Python test for a new run only. The replay of a run that was recorded before the patch has a core test.
+- **Two reads in one attempt give the same fencing token.** No test reads the token twice in one attempt.
+- **Transaction pooler.** A worker behind a transaction pooler with a direct session URL runs a task and a graph. The test `test_a_worker_behind_a_transaction_pooler_with_a_direct_session_url_runs_a_task_and_a_graph_to_their_results` in `clients/python/tests/e2e/test_second_set_live.py` is skipped unless `HORSIES_TEST_DATABASE_URL_TRANSACTION` names a transaction pooler.
+- **Outbox relay.** A call in a transaction on another database is written into `horsies_app_outbox` of that database, and a relay applies it after the commit. `call_answer` reports `NotCommittedYet`, `NotYetApplied`, `Applied`, `RefusedAtApply`, `OutcomeUnknowable` or `NotCommitted`. No Python test runs a relay or reads `call_answer` on such a database. Core tests exist: see [Named, Not Run](#named-not-run), rows "Outbox".
+- **Unkeyed send in your transaction.** On the horsies database, an unkeyed send runs inline in your transaction. Core test `same_db_inline_unkeyed_send_and_batch_commit_and_rollback_cleanly`: not run.
+- **Keyed send, start and signal in your transaction.** They are held in `horsies_caller_commands`, and a relay of the worker applies them after your commit. The Python tests of the held answers are expected failures or skipped: see [Known Gaps](#known-gaps).
+- **A replay sends no step again.** Core test `a_replayed_queued_step_writes_no_second_task_run`: not run. No Python test counts the task runs of a replayed run.
+- **Journal mismatch.** A changed call sequence blocks the run at the first changed position. No run fails, and no step runs twice. Core test `replay_cursor_classifies_all_divergences_and_bounds`: not run. No Python test changes the sequence of a recorded run.
+- **Versions and `move_to_version`.** A start of a version that no worker registers is refused. A run keeps its version. Core test `a_start_of_an_unregistered_version_is_refused_and_writes_no_run`: not run. No Python test moves a run to another version.
+- **Patches across a deploy.** The replay of a run that was recorded before a patch answers `false` for the patch. Core test `a_patch_added_after_a_runs_history_answers_false_on_its_replay`: not run. The Python test covers a new run only.
 - **A worker kill during a turn of a durable function.** The turn is retried, and a run that crashes its turns up to the limit is quarantined. The Python test of the quarantine makes the function raise on the test runtime. No Python test kills a worker process during a turn.
-- **A signal at the moment of a suspend.** The signal is not lost and not used twice. No Python test races a signal against a suspend.
-- **A loss of the database during an end write.** The effect on the result that a body returned during an outage has no test that ran for this page.
+- **A signal at the moment of a suspend.** The signal is not lost and not used twice. No test races a signal against a suspend.
+- **A loss of the database during an end write.** The effect on the result that a body returned during an outage has no test.
 - **Replication and failover.** A failover loses no commit under synchronous replication. Under asynchronous replication a failover can lose the last commits. See [Deployment Topology](/horsies/operations/deployment-topology/). No test ran.
 - **Configuration refused at create.** Each invalid value that the specification lists is an `InvalidConfig` at create. The suite pins the values that create accepts or raises on, as expected failures: see [Known Gaps](#known-gaps).
+- **The fencing token across a rerun.** The token of a rerun is greater than every attempt before it. Core tests `a_rerun_of_a_chain_outranks_every_attempt_of_every_earlier_run` and `the_token_of_a_rerun_attempt_outranks_every_attempt_before_it_in_the_chain`: not run. The Python test that reruns a rerun is an expected failure.
 
 ## Known Gaps
 
@@ -416,23 +440,23 @@ The directory `faults/` holds a Docker harness. It injects a kill, a pause, a ne
 The harness did not run for this page. Its manifest describes the guarantees of the 0.8 line. In this tree:
 
 - 53 of the 76 `pytest` entries name a test file that does not exist.
-- 34 of the 153 `cargo` entries name a test function that no file of `core/` or `clients/rust/` defines.
+- 36 of the 153 `cargo` entries (34 distinct test functions) name a test function that no file of `core/` or `clients/rust/` defines.
 - The guarantee ids use 0.8 names, for example `crash-at-most-once` and `task-end-survives-outage`.
 
 A verdict of a fault row is a proof only for the code that the row ran against. Do not read a row of the manifest as a proof of a 0.9.0 row on this page. The rows of this page name the tests that exist and ran.
 
 ## Stated Limits
 
-- **A repeated effect after a lost attempt.** A body that ran when its worker was lost can run again, on another worker, when its retry policy retries a lost attempt. A write of the body to another system happens again. Use the [fencing token and the operation key](/horsies/concepts/fencing-token/).
-- **A side effect outside a recorded call.** A durable function runs again from its first line on each turn. A helper that has a side effect and does not go through a recorded call repeats on each replay. Put the effect in a step.
-- **A step that an outside system saw.** A step that loses its claim stops at its next recorded call. An effect between the last record and the stop can repeat once. The operation key of the step lets the outside system drop the repeat.
-- **A send with an unknown outcome.** `MaybeSent` means that the send may have committed. A keyed send is repaired by the same call again. An unkeyed send is repaired by `app.repeat(maybe)`. See [Getting Started](/horsies/quick-start/getting-started/).
-- **What joins your transaction.** A plain send commits alone. A send or a rerun in your transaction joins it when the horsies tables are in the database of that transaction, or when the app declares the database of the transaction as an app database: the call is then written into the outbox of that database. A keyed send, a start and a signal take effect after your commit, when the relay applied them.
+- **A repeated effect after a lost attempt.** A body that ran when its worker was lost can run again, on another worker, when its retry policy retries a lost attempt. A write of the body to another system happens again. Use the [fencing token and the operation key](/horsies/concepts/fencing-token/). Proof: `attempt-lost-with-worker`.
+- **A side effect outside a recorded call.** A durable function runs again from its first line on each turn. A helper that has a side effect and does not go through a recorded call repeats on each replay. Put the effect in a step. No test runs this case.
+- **A step that an outside system saw.** A step that loses its claim stops at its next recorded call. An effect between the last record and the stop can repeat once. The operation key of the step lets the outside system drop the repeat. No test runs this case.
+- **A send with an unknown outcome.** `MaybeSent` means that the send may have committed. A keyed send is repaired by the same call again. An unkeyed send is repaired by `app.repeat(maybe)`. See [Getting Started](/horsies/quick-start/getting-started/). No test of this page runs a lost reply.
+- **What joins your transaction.** A plain send commits alone. A send or a rerun in your transaction joins it when the horsies tables are in the database of that transaction, or when the app declares the database of the transaction as an app database: the call is then written into the outbox of that database. A keyed send, a start and a signal take effect after your commit, when the relay applied them. Proof of the first two cases: `send-and-rerun-in-caller-transaction`. The other cases are in [Not Proven](#not-proven).
 - **A guarantee that reads a record.** It holds only while the record exists. A key replays only inside its keep window.
 
 ## Things to Avoid
 
-**Don't treat "Not proven" as "false".** It means that no test that ran proves the claim.
+**Don't treat an item of "Not Proven" as false.** It means that no test that ran proves the claim. Do not depend on it either.
 
 **Don't depend on a guarantee without its precondition.** Check the precondition column. For replication, read [Deployment Topology](/horsies/operations/deployment-topology/).
 

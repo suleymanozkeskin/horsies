@@ -172,7 +172,7 @@ sent tr_AQEBoomLujVwAJySBpDMJO7hmq4M-A
 completed with 7
 ```
 
-The worker writes these lines to stderr. The first line is a record of the core. The second is the record of the task body, from the task child. The ids and the times differ in each run:
+The worker writes its records to stderr. The start of the worker writes other records before these two lines. The first line is a record of the core. The second is the record of the task body, from the task child. The ids and the times differ in each run:
 
 ```text
 {"ts": "2026-12-18 15:25:56,765", "level": "INFO", "logger": "horsies.worker", "message": "worker child processes ready: 1/1", "process": 54475, "workflow_run_id": null, "step_seq": null, "wake_up_generation": null, "task_run_id": null, "attempt": null, "trace_id": null, "span_id": null}

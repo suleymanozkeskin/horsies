@@ -15,11 +15,13 @@ Each attempt of a task run has two facts that task code passes to other systems:
 
 ## Why and When
 
-An attempt can run on after horsies started a later attempt of its task run:
+An attempt can still write after horsies started a later attempt of its task run:
 
-- A worker process that is paused (for example by `SIGSTOP`) keeps its connection and its liveness lock. Its children run on.
-- Recovery can then retry the task on another worker. A second attempt starts while the first attempt still runs.
-- A claim that a worker lost does not stop a body at once. See [Heartbeats and Recovery](/horsies/workers/heartbeats-recovery/).
+- The reaper ends a running attempt of a dead worker with `ATTEMPT_LOST_WITH_WORKER`. The retry policy can then start a later attempt.
+- A child process of a frozen worker ends itself when its lease passes, with exit code 83. Until then it can run code.
+- A request that the first attempt sent to another system can arrive after the later attempt started.
+
+See [Heartbeats and Recovery](/horsies/workers/heartbeats-recovery/).
 
 horsies refuses each late write of the first attempt to its own tables. horsies cannot refuse the writes of that attempt to your database, your payment provider or your cache. Use the fencing token for the stale write. Use the operation key for the repeated write.
 
@@ -42,7 +44,7 @@ The tokens of two operation chains have no order. Compare a token only with a to
 - The key is the id of the first task run of the operation chain, as text.
 - A task run that is not a rerun is its own chain. Every retry of it has the same key.
 - A rerun (`app.rerun`) joins the chain of its source. It has the key of the source, and a greater token than every attempt before it.
-- Every other new task run has its own key, also a run that a workflow resume starts again.
+- Every other new task run has its own key: a send, a graph node and a durable step that is not a rerun.
 - A read of a run gives the same key as `operation_key` of the run record.
 
 The key is an equality key. The key says that two attempts belong to one operation. It does not say which attempt is the later one: use the token for that.
@@ -57,7 +59,7 @@ The key is an equality key. The key says that two attempts belong to one operati
 | Rust | `attempt.fencing_token()` is a `u64` and `attempt.operation_key()` is a `&str` |
 | TypeScript | `attempt.fencingToken` is a `number` and `attempt.operationKey` is a `string` |
 
-The core refuses a read outside a run. The test runtime of each client gives an attempt to a body that a test runs.
+The core refuses a read outside a run. The Python test runtime gives an attempt to a body that a test runs.
 
 ### Fence the Writes
 
@@ -278,24 +280,25 @@ How the example works:
 - **An atomic store.** The store must do the compare and the write in one atomic step: one statement, or one transaction that locks the fence.
 - **One attempt, many writes.** Two writes in one attempt have the same token. The token does not make a repeated write of one attempt safe. Use the operation key as the idempotency key of those writes.
 - **Not exactly-once.** The token refuses the writes of an earlier attempt after a later attempt took the fence. It does not make a body run once.
-- **Not across chains.** A new task run that is not a rerun has its own key and a token that restarts at 1. A task that a workflow resume starts again is such a run. The token does not order it against the run that it replaces.
+- **Not across chains.** A new task run that is not a rerun has its own key and a token that restarts at 1. The token does not order it against another run.
 - **Work that the body starts.** A thread or a process that a body starts has no attempt unless the body passes the attempt on. Read the token and the key in the body and pass them on.
 
 ## Proof
 
-Python tests that run on a live worker (real Postgres, real worker processes):
+Python tests that ran for this page (real Postgres; the first two with real worker processes):
 
 - `test_live_worker_fencing_token_monotonic_and_task_timeout` in `clients/python/tests/e2e/test_live_worker_runtime_behaviours.py`: the token of attempt 2 is greater than the token of attempt 1.
-- `test_each_execution_seat_gives_the_fencing_token_of_the_first_attempt_of_its_run` in `clients/python/tests/e2e/test_cluster_live.py`: each execution seat gives the token of attempt 1 of its run.
+- `test_each_execution_seat_gives_the_fencing_token_of_the_first_attempt_of_its_run` in `clients/python/tests/e2e/test_cluster_live.py`: each execution seat gives the token 1 for the first attempt of its run.
+- `test_the_fencing_token_of_each_attempt_grows_with_the_attempt_number_and_the_run_id_stays_the_same` in `clients/python/tests/integration/test_ss2_bounds_tokens_and_payloads.py` (test runtime, 3 execution modes): the token of attempt n is n for a run that is not a rerun, and the run id is the same on each attempt.
 
-Core tests of the rule (names in `core/src/core/task/fencing.rs`):
+Core tests of the rule (names in `core/src/core/task/fencing.rs`). They exist and did not run for this page:
 
 - `a_later_attempt_of_one_task_has_a_greater_value`
 - `a_rerun_of_a_chain_outranks_every_attempt_of_every_earlier_run`
 - `the_token_of_the_greatest_epoch_and_attempt_fits_a_u64`
 - `the_operation_key_is_the_chain_root_across_retries_and_reruns_and_differs_per_chain`
 
-The Python live-worker tests cover the token across retries. No Python test that ran covers the token across a rerun. The Python test that reruns a rerun is a strict expected failure today: the test runtime raises a defect at the second rerun (`test_a_rerun_of_a_rerun_names_the_failed_rerun_as_its_origin_and_keeps_the_first_origin_as_its_root` in `clients/python/tests/integration/test_task_rerun_and_blocking_sends.py`). The rule for reruns rests on the core tests above.
+No Python test covers the token across a rerun. The Python test that reruns a rerun is a strict expected failure: the test runtime raises a defect at the second rerun (`test_a_rerun_of_a_rerun_names_the_failed_rerun_as_its_origin_and_keeps_the_first_origin_as_its_root` in `clients/python/tests/integration/test_task_rerun_and_blocking_sends.py`). The rules for reruns, for the key and for the range of the token rest on the core tests above. The statement "two reads in one attempt give the same token" has no test.
 
 See [Guarantees](/horsies/concepts/guarantees/) for the status of each proof.
 

@@ -10,7 +10,7 @@ tags: [observability, logging, python logging, correlation]
 
 The core writes its log records as `tracing` events. The Python client hands each event to Python `logging`. Python `logging` is the only place where you configure these records: handlers, formats and levels.
 
-`Telemetry(logs=LogFormat.JSON)` does not change them. The Python worker does not read that field. See [Log Setup](/horsies/observability/log-setup/) for a JSON format of your own.
+`Telemetry(logs=LogFormat.JSON)` has no effect in this release. The Python client checks the value and stores it, and no code of the worker reads it. See [Log Setup](/horsies/observability/log-setup/) for a JSON format of your own.
 
 ## The Path of a Record
 
@@ -23,6 +23,8 @@ The core writes its log records as `tracing` events. The Python client hands eac
 | Level source | `getEffectiveLevel()` of the Python logger. The forwarder reads it at its start, every 5 seconds, and when `refresh_core_log_levels()` of `horsies.core.logging` runs |
 | Channel full | A DEBUG or INFO record is dropped and counted. A WARNING or ERROR record waits up to 100 ms, then goes to stderr with the drop counts |
 | Waiting for the GIL | A core thread never waits for the GIL to log |
+| Size of a record | The message and the text values of its fields together hold at most 16 KiB. A longer text is cut at a character boundary and ends with ` [message cut]` or ` [value cut]` |
+| Fields of a record | At most 32 fields besides the message. The first 32 stay, the others are left out |
 
 ## The Loggers
 
@@ -50,6 +52,7 @@ The core names these fields to find a record again:
 | `trace_id`, `span_id` | The trace of the task row, when the row has one |
 
 - A record sets only the fields that it is about. Read a field that may be absent with `getattr(record, "name", None)`.
+- No log call of the core that the Python worker runs sets `step_seq`, `wake_up_generation` or `span_id` in this release. A record has `workflow_run_id`, `task_run_id`, `attempt` and `trace_id` when its call sets them.
 - A log call of the core names ids, counts and codes.
 - Some records of the worker name the task run `task_id`, not `task_run_id`. Search a log for both names.
 
