@@ -2,6 +2,7 @@
 // `createHorsiesApp`, and `Horsies.create`.
 
 import { childLaunchArguments } from "./child_flag.ts";
+import { scheduleProblems } from "./schedule_checks.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import {
   decodeCallAnswerAnswer,
@@ -401,7 +402,20 @@ function convertNativeProblems(
 // =============================================================================
 
 /** Pure synchronous static check of `Definitions` with no I/O. */
+/** The problems of the code schedules as a non-empty list, or `undefined` when they have none. Pure. */
+export function firstScheduleProblems(definitions: Definitions): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
+  const [first, ...rest] = scheduleProblems(definitions);
+
+  return first === undefined ? undefined : [first, ...rest];
+}
+
 export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidConfig> {
+  const refused = firstScheduleProblems(definitions);
+
+  if (refused !== undefined) {
+    return makeErr(invalidConfig(refused, "CHECK"), undefined, "check");
+  }
+
   const serialized = encodingDurations(() => serializeDefinitions(definitions, { parseProgram: parseWithAcorn }));
 
   if (serialized instanceof DurationNotWholeMicroseconds) {
@@ -3998,6 +4012,12 @@ export const Horsies: HorsiesApi = Object.freeze({
       readonly refuseSendsAndStarts?: boolean | undefined;
     },
   ): Ok<HorsiesApp> | Err<InvalidConfig> {
+    const refusedSchedules = firstScheduleProblems(definitions);
+
+    if (refusedSchedules !== undefined) {
+      return makeErr(invalidConfig(refusedSchedules, "CREATE"), undefined, "Horsies.create");
+    }
+
     const giveUpAfterMicros = config.giveUpAfter === undefined ? null : wholeMicrosOrRefusal(config.giveUpAfter, "giveUpAfter");
 
     if (giveUpAfterMicros instanceof DurationNotWholeMicroseconds) {
