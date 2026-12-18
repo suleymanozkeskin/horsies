@@ -13,7 +13,7 @@ describe("what a read gives for a stored value", () => {
     assert.ok(Object.is(decodeSchemaBytes(h.int(), bytes("-0")), 0));
   });
 
-  test.failing("an optional member that is absent has no own key (it has the key with the value undefined)", () => {
+  test("an optional member that is absent has no own key (it has the key with the value undefined)", () => {
     const value = decodeSchemaBytes(h.object({ a: h.int(), b: h.optional(h.string()) }), bytes('{"a":1}'));
 
     assert.equal(Object.hasOwn(value, "b"), false);

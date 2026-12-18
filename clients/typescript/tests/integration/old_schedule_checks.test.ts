@@ -186,7 +186,7 @@ describe("a schedule declaration that the checks do not refuse as the stub says 
     });
   }
 
-  test.failing("an input that does not fit the task's input is refused, not raised", () => {
+  test("an input that does not fit the task's input is refused, not raised", () => {
     refusedWithoutRaising(definitionsOf(scheduleOf({ input: { region: 3 } })));
   });
 
