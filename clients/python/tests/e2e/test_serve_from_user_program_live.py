@@ -174,13 +174,17 @@ async def test_a_worker_started_with_dash_c_is_refused_when_serve_starts(db_url:
         '    created = horsies.AsyncHorsies.create(serve_tasks.DEFINITIONS, database=serve_tasks.database(), '
         'worker=serve_tasks.build_worker())\n'
         '    async with created.value as app:\n'
-        '        await app.serve()\n'
-        'asyncio.run(main())\n'
+        '        return await app.serve()\n'
+        'result = asyncio.run(main())\n'
+        'print(repr(result))\n'
+        'print("field=" + (result.error.field if isinstance(result, horsies.Err) else ""))\n'
+        'raise SystemExit(0 if isinstance(result, horsies.Ok) else 1)\n'
     )
     async with _program_worker(['-c', program], db_url, tmp_path) as worker:
         code = await helpers_wait_for_exit(worker)
-    err = (tmp_path / 'err.log').read_text(encoding='utf-8')
-    assert code != 0 and 'COMMAND_TEXT' in err and 'cannot be run again by a child' in err, (code, err)
+    out = (tmp_path / 'out.log').read_text(encoding='utf-8')
+    assert code == 1, (code, out)
+    assert "WORKER_ENTRY_NOT_RERUNNABLE" in out and "field=sys.orig_argv" in out and 'COMMAND_TEXT' in out, out
 
 
 async def helpers_wait_for_exit(proc: subprocess.Popen[str]) -> int:

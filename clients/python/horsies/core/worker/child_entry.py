@@ -15,7 +15,8 @@ import sys
 from dataclasses import dataclass
 from typing import Any, NoReturn
 
-from horsies._reasons import HorsiesDefect
+from horsies._codes import ServeInvalid
+from horsies._reasons import CallName, InvalidCall, InvalidCallCode, ReasonSubject
 from horsies.core.worker.rerun_entry import (
     ModuleEntry,
     NotRerunnableEntry,
@@ -70,31 +71,37 @@ def _serve_as_child_blocking(app: Any, start: ChildStart) -> NoReturn:
     os._exit(code)
 
 
-async def enter_serve_async(app: Any, *, has_worker: bool) -> None:
+async def enter_serve_async(app: Any, *, has_worker: bool) -> InvalidCall[ServeInvalid] | None:
     """Called first by `AsyncHorsies.serve`. In a child it serves as the child and never returns. In the worker it
-    refuses an entry that no child can run again."""
+    returns the refusal for an entry that no child can run again, or `None`. Nothing is started by a refusal."""
     start = current_child_start()
     if start is not None:
         await asyncio.to_thread(_serve_as_child_blocking, app, start)
-    _refuse_unrerunnable_entry(has_worker=has_worker)
+    return _refusal_of_unrerunnable_entry(has_worker=has_worker)
 
 
-def enter_serve_blocking(app: Any, *, has_worker: bool) -> None:
+def enter_serve_blocking(app: Any, *, has_worker: bool) -> InvalidCall[ServeInvalid] | None:
     """Called first by `Horsies.serve`; as `enter_serve_async`."""
     start = current_child_start()
     if start is not None:
         _serve_as_child_blocking(app, start)
-    _refuse_unrerunnable_entry(has_worker=has_worker)
+    return _refusal_of_unrerunnable_entry(has_worker=has_worker)
 
 
-def _refuse_unrerunnable_entry(*, has_worker: bool) -> None:
+def _refusal_of_unrerunnable_entry(*, has_worker: bool) -> InvalidCall[ServeInvalid] | None:
     if not has_worker or os.environ.get('HORSIES_APP_LOCATOR'):
-        return
+        return None
     entry = read_worker_entry(list(sys.orig_argv), interactive=bool(sys.flags.interactive))
-    if isinstance(entry, NotRerunnableEntry):
-        raise HorsiesDefect(
-            'serve',
-            f'the worker entry cannot be run again by a child ({entry.reason.value}: {entry.detail}); start the '
-            'worker from a script file or with `python -m module`, or with `horsies worker <app>`',
-        )
-
+    match entry:
+        case NotRerunnableEntry(reason=reason, detail=detail):
+            return InvalidCall(
+                code=InvalidCallCode.WORKER_ENTRY_NOT_RERUNNABLE,
+                field='sys.orig_argv',
+                subject=ReasonSubject(call=CallName.SERVE, target=None),
+                detail=(
+                    f'{reason.value}: the entry {detail!r} cannot be run again by a child. Start the worker from a '
+                    'script file or with `python -m module`, or with `horsies worker <app>`.'
+                ),
+            )
+        case ScriptEntry() | ModuleEntry():
+            return None

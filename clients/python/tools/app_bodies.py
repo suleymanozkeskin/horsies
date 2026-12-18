@@ -733,9 +733,12 @@ answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_history_reply(answered, ans_meta, ans_values)'''
 APP_BODIES[(_H, 'serve')] = '''\
 from horsies._app import decode_serve_outcome
+from horsies._outcomes import Err as _Err
 from horsies.core.worker.child_entry import enter_serve_async
 
-await enter_serve_async(self, has_worker=self._worker is not None)
+refused = await enter_serve_async(self, has_worker=self._worker is not None)
+if refused is not None:
+    return _Err(refused)
 stop_signal = _core.CoreStopSignal()
 loop = asyncio.get_running_loop()
 installed: list[int] = []
@@ -1331,9 +1334,12 @@ class _ClientWire:
 BLOCKING_BODIES: dict[tuple[str, str], str] = {}
 BLOCKING_BODIES[('Horsies', 'serve')] = '''\
 from horsies._app import decode_serve_outcome
+from horsies._outcomes import Err as _Err
 from horsies.core.worker.child_entry import enter_serve_blocking
 
-enter_serve_blocking(self, has_worker=self._worker is not None)
+refused = enter_serve_blocking(self, has_worker=self._worker is not None)
+if refused is not None:
+    return _Err(refused)
 stop_signal = _core.CoreStopSignal()
 previous: list[tuple[int, Any]] = []
 

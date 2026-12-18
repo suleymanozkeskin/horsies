@@ -1125,11 +1125,16 @@ class Horsies(NoWaitApp):
 
     def serve(self) -> Ok[WorkerStopped] | Err[InvalidCall[ServeInvalid] | DeployError[ServeDeploy] | TransientError[ServeTransient]]:
         """Registers the definitions and runs the worker (and the scheduler) until a stop signal or a drain. With no
-                `Worker`: `InvalidCall` `WORKER_CONFIG_MISSING`."""
+                `Worker`: `InvalidCall` `WORKER_CONFIG_MISSING`. A worker whose own command line no child can run again (an
+                interactive interpreter, `-c`, a script from standard input, a missing script path): `InvalidCall`
+                `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts."""
         from horsies._app import decode_serve_outcome
+        from horsies._outcomes import Err as _Err
         from horsies.core.worker.child_entry import enter_serve_blocking
 
-        enter_serve_blocking(self, has_worker=self._worker is not None)
+        refused = enter_serve_blocking(self, has_worker=self._worker is not None)
+        if refused is not None:
+            return _Err(refused)
         stop_signal = _core.CoreStopSignal()
         previous: list[tuple[int, Any]] = []
 
