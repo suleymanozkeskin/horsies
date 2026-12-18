@@ -3585,10 +3585,11 @@ async fn durable_step_outcome_deadline_expired_carries_ended_at_and_deadline_cau
 }
 
 /// A recorded refusal of a send or a start by a run limit answers the
-/// capacity that the limit has when the answer is encoded, not a capacity of
-/// its definition: the answer after a change of the capacity names the new one.
+/// maximum that was in force when the refusal was recorded: the answer after a
+/// change of the maximum names the recorded one, so a replay gives the same
+/// answer.
 #[tokio::test]
-async fn a_recorded_run_limit_refusal_answers_the_current_capacity_of_its_limit() {
+async fn a_recorded_run_limit_refusal_answers_the_maximum_that_it_recorded() {
     use crate::host::ContextAnswer;
     use crate::operations::wire::context::{prepare_answer, PreparedAnswer};
     use crate::workflow_engine::durable::recorded_calls::{
@@ -3624,6 +3625,7 @@ async fn a_recorded_run_limit_refusal_answers_the_current_capacity_of_its_limit(
                     run_limit_id: limit_id,
                     limit_name: "refuse_one".to_owned(),
                     limit_key_digest: Uuid::nil(),
+                    max_open: 1,
                 };
                 let max_open_of = |prepared: PreparedAnswer| match prepared {
                     PreparedAnswer::Encoded(answer) => {
@@ -3654,7 +3656,7 @@ async fn a_recorded_run_limit_refusal_answers_the_current_capacity_of_its_limit(
                     &[&limit_id],
                 )
                 .await
-                .expect("change the capacity");
+                .expect("change the maximum");
                 let later =
                     prepare_answer(ctx, ContextAnswer::Sent(RecordedSend::Refused(refusal())))
                         .await?;
@@ -3673,8 +3675,8 @@ async fn a_recorded_run_limit_refusal_answers_the_current_capacity_of_its_limit(
     ));
     assert_eq!(
         *heard.lock().unwrap(),
-        vec![(1, 1, 7)],
-        "the capacity of the definition is 1; the answer after the change names 7"
+        vec![(1, 1, 1)],
+        "the maximum recorded with the refusal is 1; the answer after the change names 1"
     );
 }
 

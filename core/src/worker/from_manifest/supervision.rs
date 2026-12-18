@@ -222,6 +222,38 @@ impl ServiceDeaths {
     }
 }
 
+/// Runs `work`, one unit of work that a service loop starts (a recovery
+/// turn, a relay pass of the held commands), on a task of its own on the
+/// current runtime, and waits for its end.
+///
+/// The service loops of a serving worker are polled inside the one future of
+/// the worker's serve, under the frames of every caller from the entry point
+/// down to the join of the loops. A unit of work on its own task is polled
+/// from the bottom of a runtime thread's stack instead, so its stack need
+/// does not add to theirs. In a debug build the serve frames take about
+/// 1 MiB of the 2 MiB stack of a runtime thread, and the relay of a held
+/// `signal_or_start` takes about 0.9 MiB more: nested, they overflow it.
+///
+/// A panic of `work` is resumed here, so the supervision of the loop sees
+/// it as the panic of its loop. Never cancelled: the loop waits for the end
+/// of its unit before it returns.
+pub(super) async fn on_own_task<F>(work: F) -> F::Output
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    match tokio::spawn(work).await {
+        Ok(output) => output,
+        Err(ended) => match ended.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            Err(cancelled) => unreachable!(
+                "the task of a unit of work of a service loop is never aborted, and the loop \
+                 waits for its end, yet it ended as {cancelled}"
+            ),
+        },
+    }
+}
+
 /// What a supervised loop reads: where deaths go, the serve stop that tells
 /// a stop from a death, and the planted fault.
 #[derive(Clone, Copy)]

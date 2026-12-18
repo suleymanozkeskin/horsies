@@ -644,7 +644,8 @@ fn caller_start_request(
         call: StartWorkflowRequest {
             workflow: WorkflowTarget {
                 name: RegisteredName::new(workflow_name.to_owned()).expect("valid workflow name"),
-                version: None,
+                version: crate::operations::wire::scalars::Int::new(1).expect("valid version"),
+                form: crate::broker::registries::WorkflowForm::Graph,
             },
             trace: None,
             item: WorkflowItem {

@@ -218,10 +218,12 @@ impl WireCallerOperation for StartWorkflowInCaller {
     fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             let on = database_of(context, &request.database)?;
+            let definition = request.call.workflow.definition();
             let prepared =
                 build::workflow_start(request.call, context, contract_of::<Self>()).await?;
             Ok(StartWorkflowInCaller::new(
                 prepared,
+                definition,
                 on.database,
                 on.record_name,
             ))
@@ -251,10 +253,12 @@ impl WireCallerOperation for StartWorkflowBatchInCaller {
     fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             let on = database_of(context, &request.database)?;
+            let definition = request.call.workflow.definition();
             let prepared =
                 build::workflow_start_batch(request.call, context, contract_of::<Self>()).await?;
             Ok(StartWorkflowBatchInCaller::new(
                 prepared,
+                definition,
                 on.database,
                 on.record_name,
             ))
@@ -353,13 +357,14 @@ impl WireCallerOperation for SignalOrStartWorkflowInCaller {
     fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             let on = database_of(context, &request.database)?;
+            let definition = request.call.workflow.definition();
             let call = build::signal_or_start(request.call, context, contract_of::<Self>()).await?;
             let held = match on.database {
                 CallerDatabase::Horsies => {
-                    SignalOrStartWorkflowInCaller::on_horsies(call, on.record_name)
+                    SignalOrStartWorkflowInCaller::on_horsies(call, definition, on.record_name)
                 }
                 CallerDatabase::App(outbox) => {
-                    SignalOrStartWorkflowInCaller::on_outbox(call, outbox)
+                    SignalOrStartWorkflowInCaller::on_outbox(call, definition, outbox)
                 }
             };
             held.map_err(BuildFailure::Refused)

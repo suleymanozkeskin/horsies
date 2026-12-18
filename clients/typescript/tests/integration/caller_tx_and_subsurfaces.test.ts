@@ -219,8 +219,21 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         const defText = startDef.call.toText();
         const parsedDef = assertOk(DeferredCall.parse(defText));
         assert.equal(parsedDef.toText(), defText);
-        // SAFETY: a parsed call names no verb in its type; this one is the held start.
-        assert.equal((await rt.app.callAnswer(parsedDef as never) as { kind: string }).kind, "STARTED");
+        // The parsed call has the verb that the text records; its answer carries the recorded definition.
+        assert.equal(parsedDef.kind, "START");
+
+        // SAFETY: the test narrows the parsed union by its kind, checked above; the answer is the one of a start.
+        const parsedAnswer = (await rt.app.callAnswer(parsedDef as never)) as unknown as {
+          readonly kind: string;
+          readonly run: { readonly workflowName: string; readonly workflowVersion: number; readonly form: string };
+        };
+
+        assert.equal(parsedAnswer.kind, "STARTED");
+
+        assert.deepEqual(
+          [parsedAnswer.run.workflowName, parsedAnswer.run.workflowVersion, parsedAnswer.run.form],
+          [startDef.run.workflowName, startDef.run.workflowVersion, startDef.run.form],
+        );
 
         const startAns = assertKind(await rt.app.callAnswer(startDef.call), "STARTED");
         assert.deepEqual(assertOk(await rt.app.wait(startAns.run, { maxWait: Duration.seconds(5) })), {

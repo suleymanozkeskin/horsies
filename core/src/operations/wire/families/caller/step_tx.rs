@@ -29,7 +29,7 @@ use crate::client::IdClock;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::enqueue::{PrepareSendConfig, TaskSendBatch};
 use crate::core::history::rerun::caller::OwnTransaction;
-use crate::core::history::rerun::{RerunKey, TaskRerunRequest, WorkflowRerunRequest};
+use crate::core::history::rerun::{CallerCommit, RerunKey, TaskRerunRequest, WorkflowRerunRequest};
 use crate::core::value_codec::ValueCodec;
 use crate::db::{Transaction, WorkDeadline};
 use crate::operations::caller::database::CallerDatabase;
@@ -150,20 +150,25 @@ fn contract_of<O: CallerOperation>() -> CallContract {
     }
 }
 
+/// The answer of a call in the step's transaction, or its refusal. The core
+/// commits the step's transaction, so no caller's commit is watched
+/// ([`CallerCommit::committed_by_the_core`]).
 fn settle_step<O: CallerOperation>(
     target: SubjectTarget,
-    result: Result<O::Answer, Failure>,
+    result: Result<CallerCommit<O::Answer>, Failure>,
 ) -> Result<O::Answer, Refusal> {
-    result.map_err(|failure| {
-        refusal_of_failure(
-            failure,
-            RefusalSubject {
-                call: O::CALL,
-                target,
-            },
-            O::REFUSALS,
-        )
-    })
+    result
+        .map(CallerCommit::committed_by_the_core)
+        .map_err(|failure| {
+            refusal_of_failure(
+                failure,
+                RefusalSubject {
+                    call: O::CALL,
+                    target,
+                },
+                O::REFUSALS,
+            )
+        })
 }
 
 fn send_config(codec: &dyn ValueCodec, stored_value_limit: usize) -> PrepareSendConfig<'_> {
@@ -485,6 +490,7 @@ pub(crate) async fn run_start(
         .map_err(|f| build_err::<StartWorkflowInCaller>(f.into()))?;
     let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
     let contract = contract_of::<StartWorkflowInCaller>();
+    let definition = request.call.workflow.definition();
     let class = retention_class_id_in(
         tx,
         log,
@@ -517,7 +523,7 @@ pub(crate) async fn run_start(
             )
         })
         .map_err(build_err::<StartWorkflowInCaller>)?;
-    let op = StartWorkflowInCaller::new(prepared, CallerDatabase::Horsies, record_name);
+    let op = StartWorkflowInCaller::new(prepared, definition, CallerDatabase::Horsies, record_name);
     let target = op.target();
     let mut own = OwnTransaction::new(tx, deadline);
     settle_step::<StartWorkflowInCaller>(target, op.apply_on_caller(&mut own).await)
@@ -534,6 +540,7 @@ pub(crate) async fn run_start_batch(
         .map_err(|f| build_err::<StartWorkflowBatchInCaller>(f.into()))?;
     let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
     let contract = contract_of::<StartWorkflowBatchInCaller>();
+    let definition = request.call.workflow.definition();
     let retentions: Vec<_> = request
         .call
         .items
@@ -573,7 +580,8 @@ pub(crate) async fn run_start_batch(
                 )
             })
             .map_err(build_err::<StartWorkflowBatchInCaller>)?;
-    let op = StartWorkflowBatchInCaller::new(prepared, CallerDatabase::Horsies, record_name);
+    let op =
+        StartWorkflowBatchInCaller::new(prepared, definition, CallerDatabase::Horsies, record_name);
     let target = op.target();
     let mut own = OwnTransaction::new(tx, deadline);
     settle_step::<StartWorkflowBatchInCaller>(target, op.apply_on_caller(&mut own).await)
@@ -649,6 +657,7 @@ pub(crate) async fn run_signal_or_start(
         .map_err(|f| build_err::<SignalOrStartWorkflowInCaller>(f.into()))?;
     let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
     let contract = contract_of::<SignalOrStartWorkflowInCaller>();
+    let definition = request.call.workflow.definition();
     let class = retention_class_id_in(
         tx,
         log,
@@ -689,7 +698,7 @@ pub(crate) async fn run_signal_or_start(
         match_key,
         dedup,
     };
-    let op = SignalOrStartWorkflowInCaller::on_horsies(call, record_name)?;
+    let op = SignalOrStartWorkflowInCaller::on_horsies(call, definition, record_name)?;
     let target = op.target();
     let mut own = OwnTransaction::new(tx, deadline);
     settle_step::<SignalOrStartWorkflowInCaller>(target, op.apply_with_codec(codec, &mut own).await)
@@ -761,7 +770,7 @@ pub(crate) async fn run_task_rerun(
         .map_err(|f| build_err::<RerunTaskRunInCaller>(f.into()))?;
     rerun.once = request.call.key.map(|key| key.0);
     rerun.trace = request.call.trace.as_ref().map(task_trace);
-    let prepared = RerunTaskRun::prepare(rerun)?;
+    let prepared = RerunTaskRun::prepare(rerun, source.task_name.clone())?;
     let op = RerunTaskRunInCaller::new(prepared, CallerDatabase::Horsies, record_name);
     let target = op.target();
     let mut own = OwnTransaction::new(tx, deadline);

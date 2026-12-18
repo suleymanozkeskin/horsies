@@ -27,14 +27,19 @@ pub mod values;
 pub mod workflow_start;
 
 // The answers and statement contract of the calls in a caller's transaction.
-pub use crate::broker::outbox::{CallerBatchOutcome, CallerSendOutcome, DeferredCallRecord};
+pub use crate::broker::outbox::{
+    CallerBatchOutcome, CallerSendOutcome, DeferredCallRecord, DeferredCallStorage,
+    DeferredRunEntry, DeferredVerb, RunDefinition,
+};
 pub use crate::core::history::rerun::{
-    BoundedRows, CallerColumn, CallerRerunOutcome, CallerResult, CallerRow, CallerStatement,
-    CallerTransaction, CallerType, CallerWorkflowRerunOutcome, RowBound, RowShape, SqlStateCode,
-    SqlStateOf, StatementValue,
+    BoundedRows, CallerColumn, CallerCommit, CallerRerunOutcome, CallerResult, CallerRow,
+    CallerStatement, CallerTransaction, CallerType, CallerWorkflowRerunOutcome, RowBound, RowShape,
+    SqlStateCode, SqlStateOf, StatementValue,
 };
 
+use crate::broker::owed_notices::WatchStart;
 use crate::client::{AnyAnswer, Connected, CrashOr, FaultSeam};
+use crate::core::history::rerun::caller::OwedAtCommit;
 use crate::operations::caller::failure::lift_horsies_database_fault;
 use crate::operations::dispatch::{lost_caller_reply_kind, settle, Applied};
 use crate::operations::{sealed, CallName, OperationFuture};
@@ -60,12 +65,14 @@ pub trait CallerOperation: sealed::Sealed + Send + Sized + 'static {
 
     /// Runs the call: its autocommit steps on the client's own pool, then its
     /// statements on `caller`. It never commits and never rolls back
-    /// `caller`.
+    /// `caller`. The answer comes with what `caller` owes at its commit:
+    /// the notices that its statements owe in `horsies_notice_outbox`, which
+    /// [`dispatch_caller`] watches the commit of.
     fn apply<'a, T: CallerTransaction>(
         self,
         on: &'a Connected,
         caller: &'a mut T,
-    ) -> OperationFuture<'a, Self::Answer>;
+    ) -> OperationFuture<'a, CallerCommit<Self::Answer>>;
 }
 
 /// Runs `op` on `caller` with the shared steps of
@@ -73,6 +80,11 @@ pub trait CallerOperation: sealed::Sealed + Send + Sized + 'static {
 /// (answered as `CallerTransactionFailed` with a lost connection: the
 /// caller's connection is gone), the subject and the check of the allowed
 /// refusals. A defect panics with a [`HorsiesDefect`] payload.
+///
+/// An answered call whose statements owe notices in `caller` starts the
+/// watch of the caller's commit ([`watch_caller_commit`]): the commit pokes a
+/// drain, so the doorbells of what the call wrote or held ring a few round
+/// trips after the commit, not at the next write of any process.
 pub(crate) async fn dispatch_caller<'a, O: CallerOperation, T: CallerTransaction>(
     on: &'a Connected,
     op: O,
@@ -85,25 +97,27 @@ pub(crate) async fn dispatch_caller<'a, O: CallerOperation, T: CallerTransaction
     };
     let applied = match faults {
         FaultSeam::Production => match op.apply(on, caller).await {
-            Ok(answer) => Applied::Answered(answer),
+            Ok(commit) => Applied::Answered(watch_caller_commit(on, commit)),
             Err(failure) => Applied::Failed(lift_horsies_database_fault(failure)),
         },
         FaultSeam::TestRuntime(hooks) => {
             let erased = Box::pin(async move { op.apply(on, caller).await.map(AnyAnswer::new) });
             match hooks.guard_crash(erased).await {
-                Ok(CrashOr::Completed(erased)) => match erased.downcast::<O::Answer>() {
-                    Ok(answer) => match hooks.crash_after_commit(O::CALL) {
-                        Some(point) => Applied::Crashed(point),
-                        None => Applied::Answered(answer),
-                    },
-                    Err(_) => HorsiesDefect {
-                        subject: DefectSubject::Component(CoreComponent::Dispatch),
-                        cause: DefectCause::ContractBroken {
-                            what: ContractDefect::FaultSeamChangedAnswer,
+                Ok(CrashOr::Completed(erased)) => {
+                    match erased.downcast::<CallerCommit<O::Answer>>() {
+                        Ok(commit) => match hooks.crash_after_commit(O::CALL) {
+                            Some(point) => Applied::Crashed(point),
+                            None => Applied::Answered(watch_caller_commit(on, commit)),
                         },
+                        Err(_) => HorsiesDefect {
+                            subject: DefectSubject::Component(CoreComponent::Dispatch),
+                            cause: DefectCause::ContractBroken {
+                                what: ContractDefect::FaultSeamChangedAnswer,
+                            },
+                        }
+                        .raise(),
                     }
-                    .raise(),
-                },
+                }
                 Ok(CrashOr::Crashed(point)) => Applied::Crashed(point),
                 Err(failure) => Applied::Failed(lift_horsies_database_fault(failure)),
             }
@@ -119,4 +133,31 @@ pub(crate) async fn dispatch_caller<'a, O: CallerOperation, T: CallerTransaction
         None,
     )
     .await
+}
+
+/// Starts the watch of what the caller's transaction of `commit` owes at its
+/// commit on the pump of `on`, and gives the answer out. Never waits, and
+/// opens no pool. When no watch starts (the client is closed, or it watches
+/// [`MAX_WATCHED_COMMITS`] transactions, or the runtime refused the watch
+/// task), the notices go out with the next drain of any process: the claim
+/// turn of a worker drains at least every claim poll.
+///
+/// [`MAX_WATCHED_COMMITS`]: crate::broker::owed_notices::MAX_WATCHED_COMMITS
+fn watch_caller_commit<A>(on: &Connected, commit: CallerCommit<A>) -> A {
+    let (answer, owed) = commit.into_parts();
+    let started = match owed {
+        OwedAtCommit::Nothing => WatchStart::NothingOwed,
+        OwedAtCommit::Notices(transaction) => on.watch_caller_commit(transaction),
+    };
+    match started {
+        WatchStart::Watching | WatchStart::NothingOwed => {}
+        WatchStart::HandleIdle | WatchStart::ListFull | WatchStart::RuntimeRefused => {
+            tracing::debug!(
+                watch = ?started,
+                "the commit of the caller's transaction is not watched; its notices go out with \
+                 the next drain of any process"
+            );
+        }
+    }
+    answer
 }

@@ -1,0 +1,813 @@
+"""Calls in a caller transaction: the answers that hold a call, `DeferredCall.parse`, and `app.call_answer`.
+
+A call in a caller transaction gives one of three answers: the call written in the transaction (an unkeyed send, send
+batch or rerun on the horsies database: `...OnCommit`), the call held on the horsies database, or the call queued in
+the outbox of an app database (both: `...Held`). A held call names its verb and the definition of its runs; each
+verb has its own deferred call and its own answer. The verb of the answer is checked against the verb of the call, and
+a run ref is made from the definition that the call names (a typed call checks that the definition is its own).
+"""
+# pyright: reportPrivateUsage=false
+
+from __future__ import annotations
+
+import re
+import typing
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import Enum
+from typing import TYPE_CHECKING, Any, Literal, assert_never
+
+import horsies._core as _core
+from horsies._catalog import wire_ops as wo
+from horsies._outcomes import (
+    BatchSent,
+    BatchSentOnCommit,
+    BatchStarted,
+    CallNotCommitted,
+    CallNotCommittedYet,
+    CallNotYetApplied,
+    DeferredCall,
+    DeferredRerun,
+    DeferredRerunKeyed,
+    DeferredSend,
+    DeferredSendBatch,
+    DeferredSendBatchKeyed,
+    DeferredSendKeyed,
+    DeferredSignal,
+    DeferredSignalOrStart,
+    DeferredStart,
+    DeferredStartBatch,
+    DeferredStartBatchKeyed,
+    DeferredStartKeyed,
+    Err,
+    KeyConflict,
+    Ok,
+    Rerun,
+    RerunHeld,
+    RerunOnCommit,
+    Sent,
+    SendBatchHeld,
+    SendHeld,
+    SentOnCommit,
+    SignalHeld,
+    SignalOrStartHeld,
+    Signaled,
+    SignaledOpenRun,
+    StartBatchHeld,
+    StartHeld,
+    Started,
+    StartedWithSignal,
+)
+from horsies._reasons import (
+    CallName,
+    DeployError,
+    HorsiesDefect,
+    InvalidCall,
+    OutcomeUnknowable,
+    TransientError,
+)
+from horsies._runs import (
+    AnyWorkflowRunRef,
+    DurableRunRef,
+    GraphRunRef,
+    TaskRunId,
+    TaskRunRef,
+    WorkflowRunId,
+)
+from horsies.core.codec import extract_signal_reply_type
+from horsies.core.lost_calls import _parse_error
+from horsies.core.outcome_map import WriteVerb, caller_refusal, failed_write, maybe_written, not_read, not_written
+from horsies.core.refusals import KeyConflictWire, WireRefusal, decode_refusal
+from horsies.core.wire_sends import (
+    _build_signal_obj,
+    _signal_delivery_from_wire,
+    _signal_from_wire_ans,
+)
+
+if TYPE_CHECKING:
+    from horsies._codes import ParseDeferredInvalid
+    from horsies._definitions import Signal, Task, WorkflowDefinition
+
+
+class HeldVerb(Enum):
+    """The verb of a held call, as the core names it. One deferred call type and one answer type for each."""
+
+    TASK_SEND = 'TASK_SEND'
+    TASK_SEND_KEYED = 'TASK_SEND_KEYED'
+    TASK_SEND_BATCH = 'TASK_SEND_BATCH'
+    TASK_SEND_BATCH_KEYED = 'TASK_SEND_BATCH_KEYED'
+    TASK_RERUN = 'TASK_RERUN'
+    TASK_RERUN_KEYED = 'TASK_RERUN_KEYED'
+    WORKFLOW_START = 'WORKFLOW_START'
+    WORKFLOW_START_KEYED = 'WORKFLOW_START_KEYED'
+    WORKFLOW_START_BATCH = 'WORKFLOW_START_BATCH'
+    WORKFLOW_START_BATCH_KEYED = 'WORKFLOW_START_BATCH_KEYED'
+    WORKFLOW_RERUN = 'WORKFLOW_RERUN'
+    WORKFLOW_RERUN_KEYED = 'WORKFLOW_RERUN_KEYED'
+    SIGNAL = 'SIGNAL'
+    SIGNAL_OR_START = 'SIGNAL_OR_START'
+
+
+_KEYED_VERBS: frozenset[HeldVerb] = frozenset(
+    {
+        HeldVerb.TASK_SEND_KEYED,
+        HeldVerb.TASK_SEND_BATCH_KEYED,
+        HeldVerb.TASK_RERUN_KEYED,
+        HeldVerb.WORKFLOW_START_KEYED,
+        HeldVerb.WORKFLOW_START_BATCH_KEYED,
+        HeldVerb.WORKFLOW_RERUN_KEYED,
+    }
+)
+"""The keyed verbs: their apply may name the run of an earlier call with the same key (a replay)."""
+
+_CONFLICT_VERBS: frozenset[HeldVerb] = frozenset(
+    {
+        HeldVerb.TASK_SEND_KEYED,
+        HeldVerb.TASK_RERUN_KEYED,
+        HeldVerb.WORKFLOW_START_KEYED,
+        HeldVerb.WORKFLOW_RERUN_KEYED,
+        HeldVerb.SIGNAL_OR_START,
+    }
+)
+
+_RUNLESS_VERBS: frozenset[HeldVerb] = frozenset({HeldVerb.SIGNAL})
+"""The verbs whose outcome names no run of its own: a held signal names the run that it signals."""
+
+_WRITE_VERB: dict[HeldVerb, WriteVerb] = {
+    HeldVerb.TASK_SEND: WriteVerb.SEND,
+    HeldVerb.TASK_SEND_KEYED: WriteVerb.SEND,
+    HeldVerb.TASK_SEND_BATCH: WriteVerb.SEND_BATCH,
+    HeldVerb.TASK_SEND_BATCH_KEYED: WriteVerb.SEND_BATCH,
+    HeldVerb.TASK_RERUN: WriteVerb.RERUN,
+    HeldVerb.TASK_RERUN_KEYED: WriteVerb.RERUN,
+    HeldVerb.WORKFLOW_START: WriteVerb.START,
+    HeldVerb.WORKFLOW_START_KEYED: WriteVerb.START,
+    HeldVerb.WORKFLOW_START_BATCH: WriteVerb.START_BATCH,
+    HeldVerb.WORKFLOW_START_BATCH_KEYED: WriteVerb.START_BATCH,
+    HeldVerb.WORKFLOW_RERUN: WriteVerb.RERUN,
+    HeldVerb.WORKFLOW_RERUN_KEYED: WriteVerb.RERUN,
+    HeldVerb.SIGNAL: WriteVerb.SIGNAL,
+    HeldVerb.SIGNAL_OR_START: WriteVerb.SIGNAL_OR_START,
+}
+
+_DEFERRED_CLASS: dict[HeldVerb, type[DeferredCall]] = {
+    HeldVerb.TASK_SEND: DeferredSend,
+    HeldVerb.TASK_SEND_KEYED: DeferredSendKeyed,
+    HeldVerb.TASK_SEND_BATCH: DeferredSendBatch,
+    HeldVerb.TASK_SEND_BATCH_KEYED: DeferredSendBatchKeyed,
+    HeldVerb.TASK_RERUN: DeferredRerun,
+    HeldVerb.TASK_RERUN_KEYED: DeferredRerunKeyed,
+    HeldVerb.WORKFLOW_START: DeferredStart,
+    HeldVerb.WORKFLOW_START_KEYED: DeferredStartKeyed,
+    HeldVerb.WORKFLOW_START_BATCH: DeferredStartBatch,
+    HeldVerb.WORKFLOW_START_BATCH_KEYED: DeferredStartBatchKeyed,
+    HeldVerb.WORKFLOW_RERUN: DeferredRerun,
+    HeldVerb.WORKFLOW_RERUN_KEYED: DeferredRerunKeyed,
+    HeldVerb.SIGNAL: DeferredSignal,
+    HeldVerb.SIGNAL_OR_START: DeferredSignalOrStart,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class TaskRunsOf:
+    """The runs of the held call are runs of this task."""
+
+    task_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowRunsOf:
+    """The runs of the held call are runs of this version of this workflow, of this form."""
+
+    workflow_name: str
+    version: int
+    form: Literal['GRAPH', 'DURABLE_FUNCTION']
+
+
+@dataclass(frozen=True, slots=True)
+class SignalTargetRunsOf:
+    """The held call is a signal: it makes no run and records no definition of the run that it signals."""
+
+
+type RunsOf = TaskRunsOf | WorkflowRunsOf | SignalTargetRunsOf
+
+
+@dataclass(frozen=True, slots=True)
+class HeldCallFacts:
+    """What the `call` member of a held answer says: the text to store, the verb and the definition of the runs."""
+
+    text: str
+    verb: HeldVerb
+    runs_of: RunsOf
+
+
+def _wire_suffix(member: object, marker: str, subject: str) -> str:
+    """The part of the class name of a generated wire member after `marker`: the name of its variant."""
+    name = type(member).__name__
+    _, found, suffix = name.rpartition(marker)
+    if not found or not suffix:
+        raise HorsiesDefect(subject, f'the wire class {name} has no {marker} variant name')
+    return suffix
+
+
+def _verb_of_wire(verb: object, subject: str) -> HeldVerb:
+    suffix = _wire_suffix(verb, 'Verb', subject)
+    name = re.sub(r'(?<!^)(?=[A-Z])', '_', suffix).upper()
+    try:
+        return HeldVerb(name)
+    except ValueError:
+        raise HorsiesDefect(subject, f'the core named the held verb {name}, which this client does not know') from None
+
+
+def _runs_of_wire(definition: Any, subject: str) -> RunsOf:
+    match _wire_suffix(definition, 'Definition', subject):
+        case 'Task':
+            return TaskRunsOf(definition.task_name)
+        case 'Workflow':
+            form: Literal['GRAPH', 'DURABLE_FUNCTION'] = (
+                'GRAPH' if type(definition.form).__name__.endswith('Graph') else 'DURABLE_FUNCTION'
+            )
+            return WorkflowRunsOf(definition.workflow_name, definition.version, form)
+        case 'SignalTarget':
+            return SignalTargetRunsOf()
+        case other:
+            raise HorsiesDefect(subject, f'the core named the definition {other}, which this client does not know')
+
+
+def held_facts(call: Any, subject: str) -> HeldCallFacts:
+    """The facts of the `call` member of a held answer (`text`, `verb`, `definition`)."""
+    return HeldCallFacts(call.text, _verb_of_wire(call.verb, subject), _runs_of_wire(call.definition, subject))
+
+
+def _expect_verb(facts: HeldCallFacts, expected: HeldVerb, subject: str) -> None:
+    if facts.verb is not expected:
+        raise HorsiesDefect(subject, f'the call is a {expected.value}, and the core held it as {facts.verb.value}')
+
+
+def _expect_task(facts: HeldCallFacts, task_name: str, subject: str) -> None:
+    match facts.runs_of:
+        case TaskRunsOf(task_name=name) if name == task_name:
+            return
+        case _:
+            raise HorsiesDefect(subject, f'the call is of task {task_name!r}, and the core held runs of {facts.runs_of}')
+
+
+def _expect_workflow(facts: HeldCallFacts, workflow: WorkflowDefinition, subject: str) -> None:
+    from horsies._definitions import Graph
+
+    form = 'GRAPH' if isinstance(workflow, Graph) else 'DURABLE_FUNCTION'
+    match facts.runs_of:
+        case WorkflowRunsOf(workflow_name=name, version=version, form=held_form) if (
+            name == workflow.name and version == workflow.version and held_form == form
+        ):
+            return
+        case _:
+            raise HorsiesDefect(
+                subject,
+                f'the call is of workflow {workflow.name!r} version {workflow.version} ({form}), '
+                f'and the core held runs of {facts.runs_of}',
+            )
+
+
+def _expect_signal_target(facts: HeldCallFacts, subject: str) -> None:
+    match facts.runs_of:
+        case SignalTargetRunsOf():
+            return
+        case _:
+            raise HorsiesDefect(subject, f'the call is a signal, and the core held runs of {facts.runs_of}')
+
+
+def _no_ref(run: uuid.UUID) -> Any:
+    raise HorsiesDefect('call_answer', f'a held signal makes no run ref (asked for {run})')
+
+
+@dataclass(frozen=True, slots=True)
+class HeldApply:
+    """How the apply of one held call is read: `applied` for the outcome that the apply made, `refused` for the
+    refusal that the apply stored. `make_ref` makes the ref of a run of the call; `pre_assigned` are the runs that the
+    held call named before it was applied (empty for a call read back from a text); `reply_type` is the reply type of
+    the signal of a signal or signal-or-start."""
+
+    verb: HeldVerb
+    make_ref: Callable[[uuid.UUID], Any]
+    pre_assigned: tuple[uuid.UUID, ...]
+    reply_type: object
+
+    def _unexpected(self, outcome: object) -> HorsiesDefect:
+        return HorsiesDefect(
+            'call_answer', f'the core gave {type(outcome).__name__}, which no apply of {self.verb.value} makes'
+        )
+
+    def applied(self, outcome: object) -> Any:
+        """The answer of the verb for the outcome that the apply made. An outcome of another verb is a defect."""
+        keyed = self.verb in _KEYED_VERBS
+        match self.verb:
+            case HeldVerb.TASK_SEND | HeldVerb.TASK_SEND_KEYED:
+                return self._applied_send(outcome, keyed)
+            case HeldVerb.TASK_SEND_BATCH | HeldVerb.TASK_SEND_BATCH_KEYED:
+                return self._applied_send_batch(outcome)
+            case HeldVerb.TASK_RERUN | HeldVerb.TASK_RERUN_KEYED:
+                return self._applied_task_rerun(outcome, keyed)
+            case HeldVerb.WORKFLOW_START | HeldVerb.WORKFLOW_START_KEYED:
+                return self._applied_start(outcome, keyed)
+            case HeldVerb.WORKFLOW_START_BATCH | HeldVerb.WORKFLOW_START_BATCH_KEYED:
+                return self._applied_start_batch(outcome)
+            case HeldVerb.WORKFLOW_RERUN | HeldVerb.WORKFLOW_RERUN_KEYED:
+                return self._applied_workflow_rerun(outcome, keyed)
+            case HeldVerb.SIGNAL:
+                return self._applied_signal(outcome)
+            case HeldVerb.SIGNAL_OR_START:
+                return self._applied_signal_or_start(outcome)
+            case _:
+                assert_never(self.verb)
+
+    def _applied_send(self, outcome: object, keyed: bool) -> Any:
+        match outcome:
+            case wo.CallAnswerAnsAppliedOutcomeTaskSent(run=run):
+                return Sent(self.make_ref(run), False)
+            case wo.CallAnswerAnsAppliedOutcomeTaskKeyReplayed(run=run) if keyed:
+                return Sent(self.make_ref(run), True)
+            case _:
+                raise self._unexpected(outcome)
+
+    def _applied_send_batch(self, outcome: object) -> Any:
+        match outcome:
+            case wo.CallAnswerAnsAppliedOutcomeTaskBatchApplied(items=items):
+                return BatchSent(tuple(Sent(self.make_ref(item.run), item.replayed) for item in items))
+            case _:
+                raise self._unexpected(outcome)
+
+    def _applied_task_rerun(self, outcome: object, keyed: bool) -> Any:
+        match outcome:
+            case wo.CallAnswerAnsAppliedOutcomeTaskRerunApplied(run=run):
+                return Rerun(self.make_ref(run), False)
+            case wo.CallAnswerAnsAppliedOutcomeTaskKeyReplayed(run=run) if keyed:
+                return Rerun(self.make_ref(run), True)
+            case _:
+                raise self._unexpected(outcome)
+
+    def _applied_start(self, outcome: object, keyed: bool) -> Any:
+        match outcome:
+            case wo.CallAnswerAnsAppliedOutcomeWorkflowStarted(run=run):
+                return Started(self.make_ref(run), False)
+            case wo.CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed(run=run) if keyed:
+                return Started(self.make_ref(run), True)
+            case _:
+                raise self._unexpected(outcome)
+
+    def _applied_start_batch(self, outcome: object) -> Any:
+        match outcome:
+            case wo.CallAnswerAnsAppliedOutcomeWorkflowBatchApplied(items=items):
+                return BatchStarted(tuple(Started(self.make_ref(item.run), item.replayed) for item in items))
+            case _:
+                raise self._unexpected(outcome)
+
+    def _applied_workflow_rerun(self, outcome: object, keyed: bool) -> Any:
+        match outcome:
+            case wo.CallAnswerAnsAppliedOutcomeWorkflowRerunApplied(run=run):
+                return Rerun(self.make_ref(run), False)
+            case wo.CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed(run=run) if keyed:
+                return Rerun(self.make_ref(run), True)
+            case _:
+                raise self._unexpected(outcome)
+
+    def _applied_signal(self, outcome: object) -> Any:
+        match outcome:
+            case wo.CallAnswerAnsAppliedOutcomeSignalSent(receiver=receiver, answer=answer):
+                run_id = WorkflowRunId._from_uuid(receiver.run)
+                return Signaled(_signal_from_wire_ans(answer, run_id, self.reply_type))
+            case _:
+                raise self._unexpected(outcome)
+
+    def _applied_signal_or_start(self, outcome: object) -> Any:
+        match outcome:
+            case wo.CallAnswerAnsAppliedOutcomeRunStartedWithSignal() as started:
+                run_id = WorkflowRunId._from_uuid(started.run.run)
+                signal = _build_signal_obj(
+                    run_id,
+                    _signal_delivery_from_wire(started.delivery),
+                    started.buffered,
+                    started.signal_seq,
+                    self.reply_type,
+                    started.sent.receiver.retention_class_id,
+                    started.sent.dedup_digest,
+                )
+                return StartedWithSignal(self.make_ref(started.run.run), signal)
+            case wo.CallAnswerAnsAppliedOutcomeSignaledOpenRun(run=run, answer=answer):
+                run_id = WorkflowRunId._from_uuid(run.run)
+                return SignaledOpenRun(self.make_ref(run.run), _signal_from_wire_ans(answer, run_id, self.reply_type))
+            case _:
+                raise self._unexpected(outcome)
+
+    def refused(self, refusal: WireRefusal) -> Any:
+        """The answer of the verb for the refusal that the apply stored: its `Not...`, a `KeyConflict`, or the
+        `Maybe...` of a record that retention swept."""
+        write_verb = _WRITE_VERB[self.verb]
+        match refusal:
+            case OutcomeUnknowable() as unknowable:
+                return self._maybe(write_verb, unknowable)
+            case KeyConflictWire() as conflict:
+                if self.verb not in _CONFLICT_VERBS:
+                    raise HorsiesDefect('call_answer', f'the apply of {self.verb.value} answered a key conflict')
+                return KeyConflict(self.make_ref(conflict.existing._uuid))
+            case _:
+                return failed_write(refusal, write_verb)
+
+    def _maybe(self, write_verb: WriteVerb, unknowable: OutcomeUnknowable) -> Any:
+        if self.verb in _RUNLESS_VERBS:
+            return maybe_written(write_verb, unknowable, runs=(), text='', decoder=None)
+        ids = tuple(run._uuid for run in unknowable.run_ids) or self.pre_assigned
+        if not ids:
+            raise HorsiesDefect('call_answer', f'a Maybe answer of {self.verb.value} names no run')
+        return maybe_written(write_verb, unknowable, runs=tuple(self.make_ref(run) for run in ids), text='', decoder=None)
+
+
+def deferred_call_of(verb: HeldVerb, text: str, apply: HeldApply) -> Any:
+    """The deferred call type of `verb`."""
+    return _DEFERRED_CLASS[verb](text, apply)
+
+
+# --- DeferredCall.parse
+
+
+def _task_ref_made(run: uuid.UUID, task_name: str, definition: object) -> TaskRunRef[Any, Any, Any]:
+    return TaskRunRef[Any, Any, Any](TaskRunId._from_uuid(run), task_name, definition)
+
+
+def _workflow_ref_made(
+    run: uuid.UUID, name: str, version: int, form: Literal['GRAPH', 'DURABLE_FUNCTION'], definition: object
+) -> DurableRunRef[Any, Any, Any] | GraphRunRef[Any, Any]:
+    run_id = WorkflowRunId._from_uuid(run)
+    if form == 'GRAPH':
+        return GraphRunRef[Any, Any](run_id, name, version, definition)
+    return DurableRunRef[Any, Any, Any](run_id, name, version, definition)
+
+
+def _encoded_ref_maker(
+    facts: _core.DeferredTaskFacts | _core.DeferredWorkflowFacts | _core.DeferredSignalFacts,
+) -> Callable[[uuid.UUID], Any]:
+    match facts['kind']:
+        case 'TASK':
+            task_name = facts['task_name']
+            return lambda run: _task_ref_made(run, task_name, None)
+        case 'WORKFLOW':
+            name, version, form = facts['workflow_name'], facts['version'], facts['form']
+            return lambda run: _workflow_ref_made(run, name, version, form, None)
+        case 'SIGNAL_TARGET':
+            return _no_ref
+        case _:
+            assert_never(facts['kind'])
+
+
+def parse_deferred_call_text(text: str) -> Ok[Any] | Err[InvalidCall[ParseDeferredInvalid]]:
+    """`DeferredCall.parse`: the deferred call of the verb that the text names, with refs that carry the definition
+    that the text records. A text that is no held call text is the `InvalidCall`."""
+    try:
+        facts = _core.parse_deferred_call(text)
+    except ValueError as err:
+        return Err(_parse_error(err, CallName.PARSE))
+    try:
+        verb = HeldVerb(facts['verb'])
+    except ValueError:
+        raise HorsiesDefect('DeferredCall.parse', f'the core named the held verb {facts["verb"]}') from None
+    apply = HeldApply(verb, _encoded_ref_maker(facts), (), typing.Never)
+    return Ok(deferred_call_of(verb, text, apply))
+
+
+# --- Calls in a caller transaction
+
+
+def _single_run(runs: tuple[uuid.UUID, ...], verb: HeldVerb) -> uuid.UUID:
+    if len(runs) != 1:
+        raise HorsiesDefect(verb.value, f'the core held the call with {len(runs)} pre-assigned runs, not one')
+    return runs[0]
+
+
+def _many_runs(runs: tuple[uuid.UUID, ...], verb: HeldVerb) -> tuple[uuid.UUID, ...]:
+    if not runs:
+        raise HorsiesDefect(verb.value, 'the core held a batch with no pre-assigned run')
+    return runs
+
+
+def _task_apply(task: Task[Any, Any, Any], verb: HeldVerb, runs: tuple[uuid.UUID, ...]) -> HeldApply:
+    return HeldApply(verb, lambda run: task.ref(TaskRunId._from_uuid(run)), runs, typing.Never)
+
+
+def _workflow_apply(workflow: WorkflowDefinition, verb: HeldVerb, runs: tuple[uuid.UUID, ...], reply_type: object) -> HeldApply:
+    return HeldApply(verb, lambda run: workflow.ref(WorkflowRunId._from_uuid(run)), runs, reply_type)
+
+
+def _held_task_call(call: Any, task_name: str, expected: HeldVerb, subject: str) -> HeldCallFacts:
+    facts = held_facts(call, subject)
+    _expect_verb(facts, expected, subject)
+    _expect_task(facts, task_name, subject)
+    return facts
+
+
+def _held_workflow_call(call: Any, workflow: WorkflowDefinition, expected: HeldVerb, subject: str) -> HeldCallFacts:
+    facts = held_facts(call, subject)
+    _expect_verb(facts, expected, subject)
+    _expect_workflow(facts, workflow, subject)
+    return facts
+
+
+def _impossible(subject: str, answer: object) -> HorsiesDefect:
+    return HorsiesDefect(subject, f'the core gave {type(answer).__name__}, which is no answer of this call')
+
+
+def _held_send(task: Task[Any, Any, Any], verb: HeldVerb, call: Any, runs: tuple[uuid.UUID, ...]) -> Any:
+    facts = _held_task_call(call, task.name, verb, 'send')
+    run = _single_run(runs, verb)
+    return SendHeld(task.ref(TaskRunId._from_uuid(run)), deferred_call_of(verb, facts.text, _task_apply(task, verb, runs)))
+
+
+def decode_send_in_caller_reply(
+    answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any], *, keyed: bool
+) -> Any:
+    """`tx.send`, `tx.send_keyed`: `SentOnCommit` for an unkeyed send on the horsies database, `SendHeld` otherwise."""
+    if not answered:
+        return not_written(WriteVerb.SEND, caller_refusal(decode_refusal(meta), 'send'))
+    verb = HeldVerb.TASK_SEND_KEYED if keyed else HeldVerb.TASK_SEND
+    ans = wo.decode_send_task_in_caller_answer(meta, values)
+    match ans:
+        case wo.SendTaskInCallerAnsQueued(call=call, runs=runs):
+            return _held_send(task, verb, call, runs)
+        case wo.SendTaskInCallerAnsHorsies(outcome=wo.SendTaskInCallerAnsHorsiesOutcomeDeferred(call=call, runs=runs)):
+            return _held_send(task, verb, call, runs)
+        case wo.SendTaskInCallerAnsHorsies(
+            outcome=wo.SendTaskInCallerAnsHorsiesOutcomeWritten(
+                outcome=wo.SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent(run=run)
+            )
+        ) if not keyed:
+            return SentOnCommit(task.ref(TaskRunId._from_uuid(run)))
+        case _:
+            raise _impossible('send', ans)
+
+
+def _held_send_batch(task: Task[Any, Any, Any], verb: HeldVerb, call: Any, runs: tuple[uuid.UUID, ...]) -> Any:
+    facts = _held_task_call(call, task.name, verb, 'send_batch')
+    refs = tuple(task.ref(TaskRunId._from_uuid(run)) for run in _many_runs(runs, verb))
+    return SendBatchHeld(refs, deferred_call_of(verb, facts.text, _task_apply(task, verb, runs)))
+
+
+def decode_send_batch_in_caller_reply(
+    answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any], *, keyed: bool
+) -> Any:
+    """`tx.send_batch`, `tx.send_batch_keyed`: `BatchSentOnCommit` for an unkeyed batch on the horsies database,
+    `SendBatchHeld` otherwise."""
+    if not answered:
+        return not_written(WriteVerb.SEND_BATCH, caller_refusal(decode_refusal(meta), 'send_batch'))
+    verb = HeldVerb.TASK_SEND_BATCH_KEYED if keyed else HeldVerb.TASK_SEND_BATCH
+    ans = wo.decode_send_task_batch_in_caller_answer(meta, values)
+    match ans:
+        case wo.SendTaskBatchInCallerAnsQueued(call=call, runs=runs):
+            return _held_send_batch(task, verb, call, runs)
+        case wo.SendTaskBatchInCallerAnsHorsies(
+            outcome=wo.SendTaskBatchInCallerAnsHorsiesOutcomeDeferred(call=call, runs=runs)
+        ):
+            return _held_send_batch(task, verb, call, runs)
+        case wo.SendTaskBatchInCallerAnsHorsies(
+            outcome=wo.SendTaskBatchInCallerAnsHorsiesOutcomeWritten(answer=answer)
+        ) if not keyed:
+            return BatchSentOnCommit(tuple(task.ref(TaskRunId._from_uuid(item.run)) for item in answer.items))
+        case _:
+            raise _impossible('send_batch', ans)
+
+
+def _held_start(workflow: WorkflowDefinition, verb: HeldVerb, call: Any, runs: tuple[uuid.UUID, ...]) -> Any:
+    facts = _held_workflow_call(call, workflow, verb, 'start')
+    run = _single_run(runs, verb)
+    held = deferred_call_of(verb, facts.text, _workflow_apply(workflow, verb, runs, typing.Never))
+    return StartHeld(workflow.ref(WorkflowRunId._from_uuid(run)), held)
+
+
+def decode_start_in_caller_reply(
+    answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition, *, keyed: bool
+) -> Any:
+    """`tx.start`, `tx.start_keyed`: `StartHeld`."""
+    if not answered:
+        return not_written(WriteVerb.START, caller_refusal(decode_refusal(meta), 'start'))
+    verb = HeldVerb.WORKFLOW_START_KEYED if keyed else HeldVerb.WORKFLOW_START
+    ans = wo.decode_start_workflow_in_caller_answer(meta, values)
+    match ans:
+        case wo.StartWorkflowInCallerAnsSameDatabase(call=call, runs=runs):
+            return _held_start(workflow, verb, call, runs)
+        case wo.StartWorkflowInCallerAnsAppOutbox(call=call, runs=runs):
+            return _held_start(workflow, verb, call, runs)
+        case _:
+            raise _impossible('start', ans)
+
+
+def _held_start_batch(workflow: WorkflowDefinition, verb: HeldVerb, call: Any, runs: tuple[uuid.UUID, ...]) -> Any:
+    facts = _held_workflow_call(call, workflow, verb, 'start_batch')
+    refs = tuple(workflow.ref(WorkflowRunId._from_uuid(run)) for run in _many_runs(runs, verb))
+    return StartBatchHeld(refs, deferred_call_of(verb, facts.text, _workflow_apply(workflow, verb, runs, typing.Never)))
+
+
+def decode_start_batch_in_caller_reply(
+    answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition, *, keyed: bool
+) -> Any:
+    """`tx.start_batch`, `tx.start_batch_keyed`: `StartBatchHeld`."""
+    if not answered:
+        return not_written(WriteVerb.START_BATCH, caller_refusal(decode_refusal(meta), 'start_batch'))
+    verb = HeldVerb.WORKFLOW_START_BATCH_KEYED if keyed else HeldVerb.WORKFLOW_START_BATCH
+    ans = wo.decode_start_workflow_batch_in_caller_answer(meta, values)
+    match ans:
+        case wo.StartWorkflowBatchInCallerAnsSameDatabase(call=call, runs=runs):
+            return _held_start_batch(workflow, verb, call, runs)
+        case wo.StartWorkflowBatchInCallerAnsAppOutbox(call=call, runs=runs):
+            return _held_start_batch(workflow, verb, call, runs)
+        case _:
+            raise _impossible('start_batch', ans)
+
+
+def _held_signal(call: Any, payload: Signal[Any]) -> Any:
+    facts = held_facts(call, 'signal')
+    _expect_verb(facts, HeldVerb.SIGNAL, 'signal')
+    _expect_signal_target(facts, 'signal')
+    apply = HeldApply(HeldVerb.SIGNAL, _no_ref, (), extract_signal_reply_type(type(payload)))
+    return SignalHeld(deferred_call_of(HeldVerb.SIGNAL, facts.text, apply))
+
+
+def decode_signal_in_caller_reply(
+    answered: bool, meta: bytes, values: bytes, run: AnyWorkflowRunRef, payload: Signal[Any]
+) -> Any:
+    """`tx.signal`: `SignalHeld`."""
+    if not answered:
+        return not_written(WriteVerb.SIGNAL, caller_refusal(decode_refusal(meta), 'signal'))
+    ans = wo.decode_signal_workflow_in_caller_answer(meta, values)
+    match ans:
+        case wo.SignalWorkflowInCallerAnsHeld(call=call):
+            return _held_signal(call, payload)
+        case wo.SignalWorkflowInCallerAnsOutboxed(call=call):
+            return _held_signal(call, payload)
+        case _:
+            raise _impossible('signal', ans)
+
+
+def _held_signal_or_start(
+    workflow: WorkflowDefinition, payload: Signal[Any], call: Any, runs: tuple[uuid.UUID, ...]
+) -> Any:
+    verb = HeldVerb.SIGNAL_OR_START
+    facts = _held_workflow_call(call, workflow, verb, 'signal_or_start')
+    run = _single_run(runs, verb)
+    apply = _workflow_apply(workflow, verb, runs, extract_signal_reply_type(type(payload)))
+    return SignalOrStartHeld(workflow.ref(WorkflowRunId._from_uuid(run)), deferred_call_of(verb, facts.text, apply))
+
+
+def decode_signal_or_start_in_caller_reply(
+    answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition, payload: Signal[Any]
+) -> Any:
+    """`tx.signal_or_start`: `SignalOrStartHeld`."""
+    if not answered:
+        return not_written(WriteVerb.SIGNAL_OR_START, caller_refusal(decode_refusal(meta), 'signal_or_start'))
+    ans = wo.decode_signal_or_start_workflow_in_caller_answer(meta, values)
+    match ans:
+        case wo.SignalOrStartWorkflowInCallerAnsSameDatabase(call=call, runs=runs):
+            return _held_signal_or_start(workflow, payload, call, runs)
+        case wo.SignalOrStartWorkflowInCallerAnsAppOutbox(call=call, runs=runs):
+            return _held_signal_or_start(workflow, payload, call, runs)
+        case _:
+            raise _impossible('signal_or_start', ans)
+
+
+def decode_rerun_in_caller_reply(
+    answered: bool,
+    meta: bytes,
+    values: bytes,
+    source: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef,
+    *,
+    keyed: bool,
+) -> Any:
+    """`tx.rerun`, `tx.rerun_keyed`: `RerunOnCommit` for an unkeyed rerun on the horsies database, `RerunHeld`
+    otherwise."""
+    if not answered:
+        return not_written(WriteVerb.RERUN, caller_refusal(decode_refusal(meta), 'rerun'))
+    if isinstance(source, TaskRunRef):
+        return _decode_task_rerun_in_caller(meta, values, source, keyed)
+    return _decode_workflow_rerun_in_caller(meta, values, source, keyed)
+
+
+def _rerun_task_ref_maker(source: TaskRunRef[Any, Any, Any], facts: HeldCallFacts) -> Callable[[uuid.UUID], Any]:
+    """The refs of the runs of a task rerun: of the task that the core recorded. A source made from an id has no name,
+    so it takes the recorded one; a source with a name must be a run of the recorded task."""
+    match facts.runs_of:
+        case TaskRunsOf(task_name=name) if source.task_name in ('', name):
+            definition = source._definition
+            return lambda made: _task_ref_made(made, name, definition)
+        case _:
+            raise HorsiesDefect(
+                'rerun', f'the source is a run of task {source.task_name!r}, and the core held runs of {facts.runs_of}'
+            )
+
+
+def _rerun_workflow_ref_maker(source: AnyWorkflowRunRef, facts: HeldCallFacts) -> Callable[[uuid.UUID], Any]:
+    """The refs of the runs of a workflow rerun: of the workflow version and form that the core recorded. A source made
+    from an id has no name, so it takes the recorded facts; a source with a name must be a run of the recorded
+    workflow."""
+    source_form = 'GRAPH' if isinstance(source, GraphRunRef) else 'DURABLE_FUNCTION'
+    match facts.runs_of:
+        case WorkflowRunsOf(workflow_name=name, version=version, form=form) if (
+            source.workflow_name == ''
+            or (source.workflow_name, source.workflow_version, source_form) == (name, version, form)
+        ):
+            definition = source._definition
+            return lambda made: _workflow_ref_made(made, name, version, form, definition)
+        case _:
+            raise HorsiesDefect(
+                'rerun',
+                f'the source is a run of {source.workflow_name!r} version {source.workflow_version} ({source_form}), '
+                f'and the core held runs of {facts.runs_of}',
+            )
+
+
+def _held_task_rerun(
+    source: TaskRunRef[Any, Any, Any], verb: HeldVerb, call: Any, runs: tuple[uuid.UUID, ...]
+) -> Any:
+    facts = held_facts(call, 'rerun')
+    _expect_verb(facts, verb, 'rerun')
+    make_ref = _rerun_task_ref_maker(source, facts)
+    run = _single_run(runs, verb)
+    return RerunHeld(make_ref(run), deferred_call_of(verb, facts.text, HeldApply(verb, make_ref, runs, typing.Never)))
+
+
+def _written_task_rerun(source: TaskRunRef[Any, Any, Any], call: Any, run: uuid.UUID) -> Any:
+    facts = held_facts(call, 'rerun')
+    _expect_verb(facts, HeldVerb.TASK_RERUN, 'rerun')
+    return RerunOnCommit(_rerun_task_ref_maker(source, facts)(run))
+
+
+def _decode_task_rerun_in_caller(meta: bytes, values: bytes, source: TaskRunRef[Any, Any, Any], keyed: bool) -> Any:
+    verb = HeldVerb.TASK_RERUN_KEYED if keyed else HeldVerb.TASK_RERUN
+    ans = wo.decode_rerun_task_run_in_caller_answer(meta, values)
+    match ans:
+        case wo.RerunTaskRunInCallerAnsQueued(call=call, runs=runs):
+            return _held_task_rerun(source, verb, call, runs)
+        case wo.RerunTaskRunInCallerAnsHorsies(
+            outcome=wo.RerunTaskRunInCallerAnsHorsiesOutcomeDeferred(call=call, runs=runs)
+        ):
+            return _held_task_rerun(source, verb, call, runs)
+        case wo.RerunTaskRunInCallerAnsHorsies(
+            outcome=wo.RerunTaskRunInCallerAnsHorsiesOutcomeWritten(
+                outcome=wo.RerunTaskRunInCallerAnsHorsiesOutcomeWrittenOutcomeSent(run=run), call=call
+            )
+        ) if not keyed:
+            return _written_task_rerun(source, call, run)
+        case _:
+            raise _impossible('rerun', ans)
+
+
+def _held_workflow_rerun(source: AnyWorkflowRunRef, verb: HeldVerb, call: Any, runs: tuple[uuid.UUID, ...]) -> Any:
+    facts = held_facts(call, 'rerun')
+    _expect_verb(facts, verb, 'rerun')
+    make_ref = _rerun_workflow_ref_maker(source, facts)
+    run = _single_run(runs, verb)
+    return RerunHeld(make_ref(run), deferred_call_of(verb, facts.text, HeldApply(verb, make_ref, runs, typing.Never)))
+
+
+def _written_workflow_rerun(source: AnyWorkflowRunRef, call: Any, run: uuid.UUID) -> Any:
+    facts = held_facts(call, 'rerun')
+    _expect_verb(facts, HeldVerb.WORKFLOW_RERUN, 'rerun')
+    return RerunOnCommit(_rerun_workflow_ref_maker(source, facts)(run))
+
+
+def _decode_workflow_rerun_in_caller(meta: bytes, values: bytes, source: AnyWorkflowRunRef, keyed: bool) -> Any:
+    verb = HeldVerb.WORKFLOW_RERUN_KEYED if keyed else HeldVerb.WORKFLOW_RERUN
+    ans = wo.decode_rerun_workflow_run_in_caller_answer(meta, values)
+    match ans:
+        case wo.RerunWorkflowRunInCallerAnsHeld(call=call, runs=runs):
+            return _held_workflow_rerun(source, verb, call, runs)
+        case wo.RerunWorkflowRunInCallerAnsDeferred(call=call, runs=runs):
+            return _held_workflow_rerun(source, verb, call, runs)
+        case wo.RerunWorkflowRunInCallerAnsWritten(run=run, call=call) if not keyed:
+            return _written_workflow_rerun(source, call, run)
+        case _:
+            raise _impossible('rerun', ans)
+
+
+# --- call_answer
+
+
+def decode_call_answer_reply(answered: bool, meta: bytes, values: bytes, call: DeferredCall) -> Any:
+    """`app.call_answer`: a pending answer, the answer of the verb of `call`, or `NotRead` when the call itself was
+    refused (transient, deployment or an invalid text). A refusal that the apply stored is read by the verb."""
+    if not answered:
+        refusal = decode_refusal(meta)
+        match refusal:
+            case TransientError() | DeployError() | InvalidCall():
+                return not_read(refusal, CallName.CALL_ANSWER)
+            case _:
+                return call._decoder.refused(refusal)
+    ans = wo.decode_call_answer_answer(meta, values)
+    match ans:
+        case wo.CallAnswerAnsNotCommittedYet():
+            return CallNotCommittedYet()
+        case wo.CallAnswerAnsNotYetApplied():
+            return CallNotYetApplied()
+        case wo.CallAnswerAnsNotCommitted():
+            return CallNotCommitted()
+        case wo.CallAnswerAnsApplied(outcome=outcome):
+            return call._decoder.applied(outcome)
+        case _:
+            assert_never(ans)

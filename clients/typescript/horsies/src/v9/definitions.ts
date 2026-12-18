@@ -10,6 +10,7 @@ import { isReservedKind } from "../api/reserved_kinds.ts";
 import { makeOutcome } from "../api/outcomes.ts";
 import { makeTaskRunRef, makeWorkflowRunRef } from "./ids.ts";
 import { err, HorsiesDefect, lostCallText, makeInvalidCall, ok, parseLostCallTextForm, PROCESS_LOSS_CODES } from "./results.ts";
+import type { LostRunsFacts } from "./results.ts";
 import { Duration as DurationValue, durationToMicros, MICROS_PER_SECOND } from "./units.ts";
 import { brand } from "./types.ts";
 import type {
@@ -19,6 +20,8 @@ import type {
   AnyWorkflowDefinition,
   ScheduleDeclaration,
   AnySignal,
+  EncodedError,
+  EncodedValue,
   BuiltInCode,
   RetryableBuiltInCode,
   Cap as CapType,
@@ -678,14 +681,76 @@ function isLostCallSubtag(subtag: string): subtag is LostCallSubtag {
   return Object.hasOwn(LOST_CALL_OUTCOMES, subtag);
 }
 
+/** The definition that a typed parse reads a lost call as: a task or a workflow, which makes the refs of the runs. */
+interface LostCallDefinition {
+  readonly kind: string;
+  readonly name: string;
+  readonly version?: number | undefined;
+  ref(id: TaskRunId | WorkflowRunId): unknown;
+}
+
+function runsOfAnotherDefinition(definition: LostCallDefinition, found: string): Err<InvalidCall<ParseLostInvalid>> {
+  return err(
+    // SAFETY: TEXT_OF_ANOTHER_KIND is a code of every parse of a stored text.
+    makeInvalidCall(
+      "TEXT_OF_ANOTHER_KIND",
+      "PARSE",
+      `expected a lost call of ${definition.kind} ${definition.name}, the text is of ${found}`,
+      "text",
+    ) as InvalidCall<ParseLostInvalid & InvalidCallCode>,
+  );
+}
+
+/** The refs of the runs that a lost call text names: of `definition` when a typed parse names one, else of what the
+ * text says (the name of the task, or the name, version and form of the workflow). */
+function lostRefsOf(named: LostRunsFacts, definition: LostCallDefinition | undefined): readonly unknown[] | Err<InvalidCall<ParseLostInvalid>> {
+  switch (named.kind) {
+    case "TASK": {
+      if (definition === undefined) {
+        return named.runs.map((id) => makeTaskRunRef<EncodedValue, EncodedValue, EncodedError>(id, undefined, true, named.taskName));
+      }
+
+      if (definition.kind !== "TASK") {
+        return runsOfAnotherDefinition(definition, `task ${named.taskName}`);
+      }
+
+      if (definition.name !== named.taskName) {
+        return runsOfAnotherDefinition(definition, `task ${named.taskName}`);
+      }
+
+      return named.runs.map((id) => definition.ref(id));
+    }
+
+    case "WORKFLOW": {
+      const found = `workflow ${named.workflowName} version ${named.workflowVersion} (${named.form})`;
+
+      if (definition === undefined) {
+        const names = { workflowName: named.workflowName, workflowVersion: named.workflowVersion };
+
+        return named.runs.map((id) => makeWorkflowRunRef<EncodedValue, EncodedValue, EncodedError>(id, undefined, true, named.form, names));
+      }
+
+      if (definition.kind !== named.form || definition.name !== named.workflowName || definition.version !== named.workflowVersion) {
+        return runsOfAnotherDefinition(definition, found);
+      }
+
+      return named.runs.map((id) => definition.ref(id));
+    }
+
+    case "SIGNAL_TARGET":
+      return [];
+  }
+}
+
 /**
  * Reads the text of a lost write as the `MAYBE_...` outcome of its operation (`expectedSubtag`, when given, is the
- * operation that the caller expects). The text form holds no run id that the client can read, so a read of `run` or
- * `runs` of the outcome is a defect (the bridge does not parse the ids yet).
+ * operation that the caller expects; `definition`, when given, is the task or workflow that the runs must be runs of).
+ * The runs are the refs of the runs that the call made, with the definition that the core reads from the text.
  */
 export function parseLostWrite(
   text: string,
   expectedSubtag?: LostCallSubtag,
+  definition?: LostCallDefinition,
 ): Ok<{ readonly kind: string; readonly reason: LostReply<"ONLY_AS_REPEAT">; toText(): string }> | Err<InvalidCall<ParseLostInvalid>> {
   const parsed = parseLostCallTextForm(text, expectedSubtag);
 
@@ -693,22 +758,31 @@ export function parseLostWrite(
     return parsed;
   }
 
-  const { subtag, reason } = parsed.value;
+  const { subtag, reason, named } = parsed.value;
 
   if (!isLostCallSubtag(subtag)) {
     throw new HorsiesDefect("parseLostCall", `the core named the lost call operation ${subtag}, which this client does not know`);
   }
 
   const lostCall = LOST_CALL_OUTCOMES[subtag];
+  const refs = lostRefsOf(named, definition);
+
+  if (!Array.isArray(refs)) {
+    // SAFETY: a non-array is the refusal of `lostRefsOf`.
+    return refs as Err<InvalidCall<ParseLostInvalid>>;
+  }
+
   const outcome = makeOutcome(lostCall.kind, { reason, toText: (): string => lostCallText(reason) }, undefined, "parseLost");
 
-  if (lostCall.runField !== "none") {
-    Object.defineProperty(outcome, lostCall.runField, {
-      enumerable: false,
-      get(): never {
-        throw new HorsiesDefect(`${lostCall.kind}.${lostCall.runField}`, "a parsed lost call has no run id: the text form of this build holds none that the client can read");
-      },
-    });
+  switch (lostCall.runField) {
+    case "run":
+      Object.defineProperty(outcome, "run", { enumerable: true, value: refs[0] });
+      break;
+    case "runs":
+      Object.defineProperty(outcome, "runs", { enumerable: true, value: Object.freeze([...refs]) });
+      break;
+    case "none":
+      break;
   }
 
   return ok(outcome);
@@ -759,7 +833,7 @@ function defineTaskImpl<I, O, X extends AnyErrorDefinition>(declaration: {
     },
     parseLostSend(text: string) {
       // SAFETY: the parsed outcome is the lost send of this task; its run is a ref of this task.
-      return parseLostWrite(text, "TASK_SEND") as ReturnType<TaskDefinition<I, O, ErrorOf<X>>["parseLostSend"]>;
+      return parseLostWrite(text, "TASK_SEND", def) as ReturnType<TaskDefinition<I, O, ErrorOf<X>>["parseLostSend"]>;
     },
   };
 
@@ -827,7 +901,7 @@ export const defineDurableFunction: defineDurableFunctionApi = function defineDu
     },
     parseLostStart(text: string) {
       // SAFETY: the parsed outcome is the lost start of this workflow.
-      return parseLostWrite(text, "WORKFLOW_START") as unknown as ReturnType<DurableFunctionDefinition<I, O, ErrorOf<X>>["parseLostStart"]>;
+      return parseLostWrite(text, "WORKFLOW_START", def) as unknown as ReturnType<DurableFunctionDefinition<I, O, ErrorOf<X>>["parseLostStart"]>;
     },
   };
 
@@ -864,7 +938,7 @@ export const defineGraph: defineGraphApi = function defineGraph<I, O>(
     },
     parseLostStart(text: string) {
       // SAFETY: the parsed outcome is the lost start of this graph.
-      return parseLostWrite(text, "WORKFLOW_START") as unknown as ReturnType<GraphDefinition<I, O>["parseLostStart"]>;
+      return parseLostWrite(text, "WORKFLOW_START", def) as unknown as ReturnType<GraphDefinition<I, O>["parseLostStart"]>;
     },
   };
 

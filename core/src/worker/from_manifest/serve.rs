@@ -74,7 +74,8 @@ use super::registry_refresh::run_registry_refresh;
 use super::services::{run_relays, AppOutboxRelaysEnd, RouterEnd, StopNoticeRouter};
 use super::snapshots::SnapshotLoop;
 use super::supervision::{
-    LoopFault, ServiceDeaths, ServiceLoop, ServiceLoopCause, ServiceLoopDeath, Supervision,
+    on_own_task, LoopFault, ServiceDeaths, ServiceLoop, ServiceLoopCause, ServiceLoopDeath,
+    Supervision,
 };
 use super::wake_ups::{dispatch_wake_up, WakeUpDispatch, WakeUpService, WakeUpServiceParts};
 use super::worker_telemetry::WorkerTelemetryParts;
@@ -464,7 +465,10 @@ async fn watch_notice_pump(coordinator: &WorkerCoordinator, supervision: &Superv
 
 /// Claims wake-ups and attempts until `stop` is cancelled. After a wait
 /// that took a gap of a reconnect of the listener, it first reconciles the
-/// wake-ups that the worker claimed ([`reconcile_claimed_wake_ups`]).
+/// wake-ups that the worker claimed ([`reconcile_claimed_wake_ups`]). Each
+/// turn pokes the notice pump of the worker: a drain sends every committed
+/// owed notice of any process, so a notice that no other drain sent waits
+/// at most one claim poll.
 async fn claim_loop(serving: &Serving<'_>, wakes: &mut ClaimWakes, stop: &CancellationToken) {
     let mut rung = RungBudgets::default();
     while !stop.is_cancelled() {
@@ -472,6 +476,7 @@ async fn claim_loop(serving: &Serving<'_>, wakes: &mut ClaimWakes, stop: &Cancel
             .telemetry
             .endpoint
             .claim_turn_within(CLAIM_POLL_INTERVAL.saturating_add(CLAIM_STEP_ALLOWANCE));
+        serving.coordinator.poke_owed_notices();
         match claim_once(serving, &std::mem::take(&mut rung), stop).await {
             ClaimStep::ClaimAgain => {}
             ClaimStep::WaitForWork => {
@@ -1251,9 +1256,11 @@ async fn wait_for_work(
 
 /// Wakes every tick of `cadence` until `stop` is cancelled and runs the
 /// turn that the cadence names for the wake: a full recovery turn, or the
-/// death watch only.
+/// death watch only. Each turn runs on a task of its own ([`on_own_task`]):
+/// the relay step of a full turn applies held commands, the deepest work of
+/// a worker.
 async fn recovery_loop(
-    coordinator: &WorkerCoordinator,
+    coordinator: &Arc<WorkerCoordinator>,
     cadence: RecoveryCadence,
     stop: &CancellationToken,
 ) {
@@ -1264,12 +1271,24 @@ async fn recovery_loop(
             () = tokio::time::sleep(cadence.tick) => {}
         }
         wake_number = wake_number.saturating_add(1);
-        let _report = match cadence.turn_at(wake_number) {
-            RecoveryTurn::Full => coordinator.run_recovery_turn(Instant::now(), stop).await,
-            RecoveryTurn::DeathWatch => {
-                coordinator.run_death_watch_turn(Instant::now(), stop).await
+        let turn = cadence.turn_at(wake_number);
+        let turn_coordinator = Arc::clone(coordinator);
+        let turn_stop = stop.clone();
+        let _report = on_own_task(async move {
+            match turn {
+                RecoveryTurn::Full => {
+                    turn_coordinator
+                        .run_recovery_turn(Instant::now(), &turn_stop)
+                        .await
+                }
+                RecoveryTurn::DeathWatch => {
+                    turn_coordinator
+                        .run_death_watch_turn(Instant::now(), &turn_stop)
+                        .await
+                }
             }
-        };
+        })
+        .await;
     }
 }
 

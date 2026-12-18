@@ -1406,6 +1406,7 @@ mod tests {
 
         let tok = OutcomeUnknownWorkflowStart {
             start: prep.clone(),
+            form: crate::broker::registries::WorkflowForm::Graph,
         };
         let tok_text = tok.to_text().unwrap();
         assert!(tok_text.starts_with("ou_"));
@@ -1490,6 +1491,7 @@ mod tests {
 
         let batch_tok = OutcomeUnknownWorkflowStartBatch {
             batch: past_batch.clone(),
+            form: crate::broker::registries::WorkflowForm::Graph,
         };
         let batch_text = batch_tok.to_text().unwrap();
         assert_eq!(

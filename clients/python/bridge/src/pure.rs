@@ -11,10 +11,13 @@
 )]
 
 use chrono::{DateTime, Utc};
+use horsies_core::operations::caller::{DeferredCallRecord, RunDefinition};
 use horsies_core::client::{
     check_call_guards, CallForm, ConnectInputs, GuardFacts, HostLoopOnThread, PoolProfile,
 };
-use horsies_core::definitions::{fire_times_between, parse_schedule_pattern, FireTimesError};
+use horsies_core::definitions::{
+    fire_times_between, parse_schedule_pattern, FireTimesError, WorkflowForm,
+};
 use horsies_core::host::parse_graph_blueprint_data as core_parse_graph_blueprint_data;
 use horsies_core::ops_cli::{
     reset_installation, InstallationId, InstallationReset, ResetAfterFailure,
@@ -22,7 +25,7 @@ use horsies_core::ops_cli::{
 };
 use horsies_core::refusal::{CoreComponent, DefectSubject, HorsiesDefect};
 use horsies_core::text_forms::{
-    runs_of_text, subtag_of_text, ChangeTokenText, DeferredCallText, FeedPositionText,
+    runs_of_text, subtag_of_text, ChangeTokenText, FeedPositionText,
     FeedPositionWithin, LostCallRuns, LostCallSubtag, PageCursorText, QuarantineIdText,
     TaskRunIdText, TextFormError, WorkerIdText, WorkflowRunIdText,
 };
@@ -156,11 +159,47 @@ pub fn parse_page_cursor(text: &str) -> PyResult<String> {
         .map_err(|e| text_form_err(&e))
 }
 
+/// The facts of a held call text: its verb and what its runs are.
+///
+/// The answer is a dict with the key `verb` (the name of the verb, for
+/// example `"TASK_SEND_KEYED"`) and the definition of the runs, as
+/// `lost_call_runs` gives it (`kind`, and `task_name` or `workflow_name`,
+/// `version` and `form`), without the runs.
 #[pyfunction]
-pub fn parse_deferred_call(text: &str) -> PyResult<String> {
-    DeferredCallText::parse(text)
-        .and_then(|parsed| parsed.to_text())
-        .map_err(|e| text_form_err(&e))
+pub fn parse_deferred_call<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
+    let record = DeferredCallRecord::parse(text).map_err(|e| text_form_err(&e))?;
+    let answer = PyDict::new(py);
+    answer.set_item("verb", record.verb.name())?;
+    set_definition(&answer, &record.definition)?;
+    Ok(answer)
+}
+
+/// Sets `kind` and the fields of the definition `definition` on `answer`.
+fn set_definition(answer: &Bound<'_, PyDict>, definition: &RunDefinition) -> PyResult<()> {
+    match definition {
+        RunDefinition::Task { task_name } => {
+            answer.set_item("kind", "TASK")?;
+            answer.set_item("task_name", task_name)?;
+        }
+        RunDefinition::Workflow {
+            workflow_name,
+            version,
+            form,
+        } => {
+            answer.set_item("kind", "WORKFLOW")?;
+            answer.set_item("workflow_name", workflow_name)?;
+            answer.set_item("version", version)?;
+            answer.set_item(
+                "form",
+                match form {
+                    WorkflowForm::Graph => "GRAPH",
+                    WorkflowForm::DurableFunction => "DURABLE_FUNCTION",
+                },
+            )?;
+        }
+        RunDefinition::SignalTarget => answer.set_item("kind", "SIGNAL_TARGET")?,
+    }
+    Ok(())
 }
 
 #[pyfunction]
@@ -178,16 +217,34 @@ pub fn lost_call_subtag(text: &str) -> PyResult<&'static str> {
     })
 }
 
-/// The runs that the lost call text names: `"TASK"` or `"WORKFLOW"`, and the
-/// run ids in call order.
+/// The runs that the lost call text names, and what they are runs of.
+///
+/// The answer is a dict with the key `kind`:
+/// - `"TASK"`: `runs` (run ids in call order) and `task_name`;
+/// - `"WORKFLOW"`: `runs`, `workflow_name`, `version` and `form`
+///   (`"GRAPH"` or `"DURABLE_FUNCTION"`);
+/// - `"SIGNAL_TARGET"`: `runs` (the run that the signal named); the call
+///   holds no definition of that run.
 #[pyfunction]
-pub fn lost_call_runs(text: &str) -> PyResult<(&'static str, Vec<Uuid>)> {
-    match runs_of_text(text).map_err(|e| text_form_err(&e))? {
-        LostCallRuns::Task(runs) => Ok(("TASK", runs.iter().map(|run| run.uuid()).collect())),
-        LostCallRuns::Workflow(runs) => {
-            Ok(("WORKFLOW", runs.iter().map(|run| run.uuid()).collect()))
+pub fn lost_call_runs<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
+    let found = runs_of_text(text).map_err(|e| text_form_err(&e))?;
+    let answer = PyDict::new(py);
+    match found {
+        LostCallRuns::Task { runs, task_name } => {
+            answer.set_item("runs", runs.iter().map(|run| run.uuid()).collect::<Vec<_>>())?;
+            set_definition(&answer, &RunDefinition::Task { task_name })?;
+        }
+        LostCallRuns::Workflow { runs, definition } => {
+            if matches!(definition, RunDefinition::Task { .. }) {
+                return Err(PyValueError::new_err(
+                    "TEXT_FORM_MALFORMED|a lost workflow call names a task definition",
+                ));
+            }
+            answer.set_item("runs", runs.iter().map(|run| run.uuid()).collect::<Vec<_>>())?;
+            set_definition(&answer, &definition)?;
         }
     }
+    Ok(answer)
 }
 
 #[pyfunction]

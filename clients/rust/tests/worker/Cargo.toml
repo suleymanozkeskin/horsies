@@ -20,6 +20,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"
 uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]
+# The caller's transaction of the live tests is a tokio-postgres transaction.
+horsies = { path = "../../horsies", features = ["tokio-postgres"] }
 serial_test = "3"
 
 [lints]

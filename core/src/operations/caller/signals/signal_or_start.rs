@@ -21,10 +21,11 @@ use crate::broker::outbox::{
     encode_held_values, encode_signal_or_start_payload, hold_starts_in_caller, run_entries_of,
     write_outbox_row_in_caller, AppOutbox, DeferredCallRecord, DeferredCallStorage, DeferredVerb,
     HeldPayloadTooLarge, HeldSignalCallError, HeldWrite, HeldWriteError, PayloadBound,
+    RunDefinition,
 };
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::rerun::CallerTransaction;
+use crate::core::history::rerun::{CallerCommit, CallerTransaction};
 use crate::core::value_codec::ValueCodec;
 use crate::operations::caller::runner::{CallerRun, CallerTxError};
 use crate::operations::caller::signals::held::{read_clock_and_limit, SignalCallerError};
@@ -94,6 +95,7 @@ impl SignalOrStartHeldError {
 #[derive(Debug, Clone)]
 pub struct SignalOrStartWorkflowInCaller {
     prepared: PreparedSignalOrStart,
+    definition: RunDefinition,
     storage: Storage,
 }
 
@@ -102,7 +104,7 @@ impl SignalOrStartWorkflowInCaller {
         self,
         codec: &dyn crate::core::value_codec::ValueCodec,
         caller: &mut T,
-    ) -> Result<HeldCallAnswer, crate::refusal::Failure> {
+    ) -> Result<CallerCommit<HeldCallAnswer>, crate::refusal::Failure> {
         let site = transaction_site(CallName::SignalOrStart);
         let mut run = CallerRun::new(caller);
         match &self.storage {
@@ -111,14 +113,23 @@ impl SignalOrStartWorkflowInCaller {
                     &mut run,
                     Some(codec),
                     &self.prepared,
+                    &self.definition,
                     app_database.clone(),
                 )
                 .await
             }
             Storage::Outbox(outbox) => {
-                hold_signal_or_start_in_outbox(&mut run, Some(codec), &self.prepared, outbox).await
+                hold_signal_or_start_in_outbox(
+                    &mut run,
+                    Some(codec),
+                    &self.prepared,
+                    &self.definition,
+                    outbox,
+                )
+                .await
             }
         }
+        .map(HeldCallAnswer::with_owed_notices)
         .map_err(|error| error.into_failure(&site))
     }
     /// The call of `request`, held on the horsies database of the caller's
@@ -127,10 +138,12 @@ impl SignalOrStartWorkflowInCaller {
     /// Errors: the [`Refusal`] of a request that its bounds refuse.
     pub(crate) fn on_horsies(
         request: SignalOrStartRequest,
+        definition: RunDefinition,
         app_database: AppDatabaseName,
     ) -> Result<Self, Refusal> {
         Ok(Self {
-            prepared: SignalOrStartWorkflow::prepare(request)?.into_prepared(),
+            prepared: SignalOrStartWorkflow::prepared_of(request)?,
+            definition,
             storage: Storage::Horsies { app_database },
         })
     }
@@ -141,10 +154,12 @@ impl SignalOrStartWorkflowInCaller {
     /// Errors: the [`Refusal`] of a request that its bounds refuse.
     pub(crate) fn on_outbox(
         request: SignalOrStartRequest,
+        definition: RunDefinition,
         outbox: AppOutbox,
     ) -> Result<Self, Refusal> {
         Ok(Self {
-            prepared: SignalOrStartWorkflow::prepare(request)?.into_prepared(),
+            prepared: SignalOrStartWorkflow::prepared_of(request)?,
+            definition,
             storage: Storage::Outbox(outbox),
         })
     }
@@ -161,6 +176,7 @@ pub(crate) async fn hold_signal_or_start_on_horsies<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     codec: Option<&dyn ValueCodec>,
     prepared: &PreparedSignalOrStart,
+    definition: &RunDefinition,
     app_database: AppDatabaseName,
 ) -> Result<HeldCallAnswer, SignalOrStartHeldError> {
     let start = &prepared.start;
@@ -173,6 +189,7 @@ pub(crate) async fn hold_signal_or_start_on_horsies<T: CallerTransaction>(
         command_id,
         verb: DeferredVerb::SignalOrStart,
         payload: &payload,
+        definition: definition.clone(),
     };
     let items = std::slice::from_ref(start);
     let caller_transaction = hold_starts_in_caller(run, &held, items).await?;
@@ -183,6 +200,7 @@ pub(crate) async fn hold_signal_or_start_on_horsies<T: CallerTransaction>(
             verb: DeferredVerb::SignalOrStart,
             command_id,
             run_entries: run_entries_of(items),
+            definition: definition.clone(),
         },
         caller_transaction_xid: caller_transaction.as_i64(),
     })
@@ -198,6 +216,7 @@ pub(crate) async fn hold_signal_or_start_in_outbox<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     codec: Option<&dyn ValueCodec>,
     prepared: &PreparedSignalOrStart,
+    definition: &RunDefinition,
     outbox: &AppOutbox,
 ) -> Result<HeldCallAnswer, SignalOrStartHeldError> {
     let start = &prepared.start;
@@ -213,6 +232,7 @@ pub(crate) async fn hold_signal_or_start_in_outbox<T: CallerTransaction>(
         command_id,
         verb: DeferredVerb::SignalOrStart,
         payload: &payload,
+        definition: definition.clone(),
     };
     let call = write_outbox_row_in_caller(
         run,
@@ -251,7 +271,7 @@ impl CallerOperation for SignalOrStartWorkflowInCaller {
         self,
         on: &'a Connected,
         caller: &'a mut T,
-    ) -> OperationFuture<'a, HeldCallAnswer> {
+    ) -> OperationFuture<'a, CallerCommit<HeldCallAnswer>> {
         Box::pin(self.apply_with_codec(on.codec().as_ref(), caller))
     }
 }

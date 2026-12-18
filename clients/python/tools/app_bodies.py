@@ -138,6 +138,16 @@ from horsies.core.wire_reads import (
     decode_workflow_run_of_id_reply,
     build_workflow_run_of_id_call,
 )
+from horsies.core.held_calls import (
+    decode_call_answer_reply,
+    decode_rerun_in_caller_reply,
+    decode_send_batch_in_caller_reply,
+    decode_send_in_caller_reply,
+    decode_signal_in_caller_reply,
+    decode_signal_or_start_in_caller_reply,
+    decode_start_batch_in_caller_reply,
+    decode_start_in_caller_reply,
+)
 from horsies.core.text_refusal import text_refusal
 from horsies.core.wire_sends import (
     build_rerun_call,
@@ -155,22 +165,14 @@ from horsies.core.wire_sends import (
     build_start_batch_in_caller_call,
     build_start_in_caller_call,
     build_start_workflow_call,
-    decode_call_answer_reply,
-    decode_rerun_in_caller_reply,
     decode_rerun_reply,
     decode_repeat_reply,
     decode_run_for_key_reply,
-    decode_send_batch_in_caller_reply,
     decode_send_batch_reply,
-    decode_send_in_caller_reply,
     decode_send_task_reply,
-    decode_signal_in_caller_reply,
-    decode_signal_or_start_in_caller_reply,
     decode_signal_or_start_reply,
     decode_signal_reply,
-    decode_start_batch_in_caller_reply,
     decode_start_batch_reply,
-    decode_start_in_caller_reply,
     decode_start_workflow_reply,
 )
 
@@ -349,7 +351,7 @@ return await self._tx_run(
 )"""
 
 
-def _tx_start_impl(name: str, key_param: str, key_value: str) -> str:
+def _tx_start_impl(name: str, key_param: str, key_value: str, keyed: str) -> str:
     return f'''\
 async def {name}(
     self,
@@ -365,18 +367,18 @@ async def {name}(
         CallName.START,
         build_start_in_caller_call(self._database, workflow, input, key={key_value}, {START_ARGS}),
         NotStarted,
-        _decoder(decode_start_in_caller_reply, workflow),
+        _decoder(decode_start_in_caller_reply, workflow, keyed={keyed}),
     )'''
 
 
-def _tx_start_batch_impl(name: str, item_type: str) -> str:
+def _tx_start_batch_impl(name: str, item_type: str, keyed: str) -> str:
     return f'''\
 async def {name}(self, workflow: WorkflowDefinition, items: Sequence[{item_type}[Any]]) -> Any:
     return await self._tx_run(
         CallName.START_BATCH,
         build_start_batch_in_caller_call(self._database, workflow, items),
         NotStarted,
-        _decoder(decode_start_batch_in_caller_reply, workflow),
+        _decoder(decode_start_batch_in_caller_reply, workflow, keyed={keyed}),
     )'''
 
 
@@ -767,10 +769,10 @@ for _cls in ('AsyncCallerTransaction',):
     APP_BODIES[(_cls, 'send_keyed')] = _tx_send('key', 'True')
     APP_BODIES[(_cls, 'send_batch')] = _tx_send_batch('False')
     APP_BODIES[(_cls, 'send_batch_keyed')] = _tx_send_batch('True')
-    APP_BODIES[(_cls, 'start')] = _tx_start_impl('start', '', 'None')
-    APP_BODIES[(_cls, 'start_keyed')] = _tx_start_impl('start_keyed', 'key: Once, ', 'key')
-    APP_BODIES[(_cls, 'start_batch')] = _tx_start_batch_impl('start_batch', 'StartItem')
-    APP_BODIES[(_cls, 'start_batch_keyed')] = _tx_start_batch_impl('start_batch_keyed', 'KeyedStartItem')
+    APP_BODIES[(_cls, 'start')] = _tx_start_impl('start', '', 'None', 'False')
+    APP_BODIES[(_cls, 'start_keyed')] = _tx_start_impl('start_keyed', 'key: Once, ', 'key', 'True')
+    APP_BODIES[(_cls, 'start_batch')] = _tx_start_batch_impl('start_batch', 'StartItem', 'False')
+    APP_BODIES[(_cls, 'start_batch_keyed')] = _tx_start_batch_impl('start_batch_keyed', 'KeyedStartItem', 'True')
     APP_BODIES[(_cls, 'signal')] = TX_SIGNAL_IMPL
     APP_BODIES[(_cls, 'signal_or_start')] = TX_SIGNAL_OR_START_IMPL
     APP_BODIES[(_cls, 'rerun')] = _tx_rerun_impl('rerun', '', 'None', 'False').replace(', *, reason: str, )', ', *, reason: str)')

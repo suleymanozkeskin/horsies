@@ -139,7 +139,7 @@ fn start_call() -> WireCall {
     call(
         "start_workflow",
         &json!({
-            "workflow": {"name": LEAF_FLOW, "version": 1},
+            "workflow": {"name": LEAF_FLOW, "version": 1, "form": { "kind": "graph" }},
             "item": {
                 "input": {"offset": 0, "length": 2},
                 "retention": {"kind": "days", "days": 14},

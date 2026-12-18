@@ -1515,6 +1515,7 @@ impl<In: Value, T: Value, E: HorsiesError> crate::sealed::StartCallData
         crate::sealed::StartParts {
             name: self.workflow_name,
             version: self.workflow_version,
+            form: horsies_core::definitions::WorkflowForm::DurableFunction,
             encoded_input: &self.encoded_input,
             options: &self.options,
             input: &self.input,
@@ -1531,6 +1532,7 @@ impl<In: Value, T: Value> crate::sealed::StartCallData for GraphCall<In, T> {
         crate::sealed::StartParts {
             name: self.workflow_name,
             version: self.workflow_version,
+            form: horsies_core::definitions::WorkflowForm::Graph,
             encoded_input: &self.encoded_input,
             options: &self.options,
             input: &self.input,

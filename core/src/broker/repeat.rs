@@ -62,8 +62,9 @@ pub const TEXT_FORM_FORMAT_VERSION: u8 = 1;
 
 /// Current binary envelope version for lost-call (`ou_`, `OutcomeUnknown`)
 /// text forms. Older versions (e.g. version 1, which stored `Once` keep in
-/// whole seconds) are refused as malformed.
-pub const OUTCOME_UNKNOWN_FORMAT_VERSION: u8 = 2;
+/// whole seconds, and version 2, which named no workflow form) are refused as
+/// malformed.
+pub const OUTCOME_UNKNOWN_FORMAT_VERSION: u8 = 3;
 
 const CHECKSUM_DOMAIN: &[u8] = b"horsies.text_form.v1\0";
 const CHECKSUM_LEN: usize = 4;
@@ -812,12 +813,15 @@ impl OutcomeUnknownTaskSendBatch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutcomeUnknownWorkflowStart {
     pub start: PreparedWorkflowStart,
+    /// The form of the workflow that the start names.
+    pub form: WorkflowForm,
 }
 
 impl OutcomeUnknownWorkflowStart {
     pub fn to_text(&self) -> Result<String, TextFormError> {
         let mut buf = Vec::with_capacity(self.start.encoded_input.len() + 128);
         buf.push(OUTCOME_SUBTAG_WORKFLOW_START);
+        write_workflow_form(&mut buf, self.form);
         write_prepared_workflow_start(&mut buf, &self.start)?;
         encode_text_form(TextFormKind::OutcomeUnknown, &buf)
     }
@@ -832,9 +836,10 @@ impl OutcomeUnknownWorkflowStart {
                 reason: "unexpected OutcomeUnknown operation tag",
             });
         }
+        let form = read_workflow_form(&mut reader)?;
         let start = read_prepared_workflow_start(&mut reader)?;
         reader.finish()?;
-        Ok(Self { start })
+        Ok(Self { start, form })
     }
 }
 
@@ -842,6 +847,8 @@ impl OutcomeUnknownWorkflowStart {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutcomeUnknownWorkflowStartBatch {
     pub batch: PreparedWorkflowStartBatch,
+    /// The form of the workflow that every item names.
+    pub form: WorkflowForm,
 }
 
 impl OutcomeUnknownWorkflowStartBatch {
@@ -849,6 +856,7 @@ impl OutcomeUnknownWorkflowStartBatch {
         let mut buf =
             Vec::with_capacity(self.batch.total_stored_bytes + self.batch.items.len() * 128);
         buf.push(OUTCOME_SUBTAG_WORKFLOW_START_BATCH);
+        write_workflow_form(&mut buf, self.form);
         let count =
             u32::try_from(self.batch.items.len()).map_err(|_| TextFormError::Malformed {
                 expected: TextFormKind::OutcomeUnknown,
@@ -871,6 +879,7 @@ impl OutcomeUnknownWorkflowStartBatch {
                 reason: "unexpected OutcomeUnknown operation tag",
             });
         }
+        let form = read_workflow_form(&mut reader)?;
         let count = usize::try_from(reader.read_u32()?).map_err(|_| TextFormError::Malformed {
             expected: TextFormKind::OutcomeUnknown,
             reason: "batch count overflow",
@@ -894,7 +903,32 @@ impl OutcomeUnknownWorkflowStartBatch {
                 items,
                 total_stored_bytes,
             },
+            form,
         })
+    }
+}
+
+/// Writes the form of a workflow as one byte: 1 graph, 2 durable function.
+pub(crate) fn write_workflow_form(buf: &mut Vec<u8>, form: WorkflowForm) {
+    buf.push(match form {
+        WorkflowForm::Graph => 1,
+        WorkflowForm::DurableFunction => 2,
+    });
+}
+
+/// Reads the form of a workflow.
+///
+/// Errors: [`TextFormError::Malformed`] for a byte that names no form.
+pub(crate) fn read_workflow_form(
+    reader: &mut BinaryReader<'_>,
+) -> Result<WorkflowForm, TextFormError> {
+    match reader.read_u8()? {
+        1 => Ok(WorkflowForm::Graph),
+        2 => Ok(WorkflowForm::DurableFunction),
+        _ => Err(TextFormError::Malformed {
+            expected: TextFormKind::OutcomeUnknown,
+            reason: "invalid workflow form tag",
+        }),
     }
 }
 

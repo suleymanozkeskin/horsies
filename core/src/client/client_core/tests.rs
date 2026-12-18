@@ -22,7 +22,8 @@ use crate::client::{
     HostLoopOnThread, LogFormat, MetricsPort, OtlpEndpoint, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::app_databases::AppDatabasesManifest;
-use crate::core::history::rerun::{CallerResult, CallerStatement, SqlStateOf};
+use crate::core::history::rerun::caller::OwedAtCommit;
+use crate::core::history::rerun::{CallerCommit, CallerResult, CallerStatement, SqlStateOf};
 use crate::core::PostgresConfig;
 use crate::host::{with_host_callback_mark, AppCode, AppCodeParts, WorkflowCode};
 use crate::operations::{sealed, CallCopy, CallOrigin, LostReplyRepair, OperationFuture};
@@ -216,8 +217,8 @@ macro_rules! probe_caller_operation {
                 self,
                 _on: &'a Connected,
                 _caller: &'a mut T,
-            ) -> OperationFuture<'a, ()> {
-                Box::pin(async move { Ok(()) })
+            ) -> OperationFuture<'a, CallerCommit<()>> {
+                Box::pin(async move { Ok(CallerCommit::new((), OwedAtCommit::Nothing)) })
             }
         }
     };

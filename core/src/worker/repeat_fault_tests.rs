@@ -128,6 +128,7 @@ async fn a_start_whose_commit_reply_is_lost_answers_outcome_unknown_and_its_repe
     lost_replies(&proxy, 1);
     let text = OutcomeUnknownWorkflowStart {
         start: prepared.clone(),
+        form: crate::broker::registries::WorkflowForm::Graph,
     }
     .to_text()
     .expect("the repeat text");

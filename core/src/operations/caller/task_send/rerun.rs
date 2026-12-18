@@ -21,13 +21,13 @@ use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::enqueue::PrepareSendConfig;
 use crate::core::history::rerun::{
-    prepare_task_rerun_on_pool, to_rerun_command_payload, CallerRerunOutcome, CallerTransaction,
-    PrepareTaskRerunOutcome,
+    prepare_task_rerun_on_pool, to_rerun_command_payload, CallerCommit, CallerRerunOutcome,
+    CallerTransaction, PrepareTaskRerunOutcome,
 };
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::task_send::refusals::RERUN_TASK_IN_CALLER_REFUSALS;
-use crate::operations::caller::task_send::send::{caller_site, prelude_site};
+use crate::operations::caller::task_send::send::{caller_site, prelude_site, queued};
 use crate::operations::sends::task_send::convert::rerun_refusal_failure;
 use crate::operations::sends::task_send::RerunTaskRun;
 use crate::operations::{sealed, CallCopy, CallName, CallerOperation, OperationFuture};
@@ -72,7 +72,7 @@ impl RerunTaskRunInCaller {
         log: crate::broker::core_rows::StatementLog,
         codec: &dyn crate::core::value_codec::ValueCodec,
         caller: &mut T,
-    ) -> Result<CallerRerunAnswer, crate::refusal::Failure> {
+    ) -> Result<CallerCommit<CallerRerunAnswer>, crate::refusal::Failure> {
         let prelude = prelude_site(CallName::Rerun);
         let site = caller_site(CallName::Rerun);
         let config = PrepareSendConfig::default().with_codec(codec);
@@ -105,12 +105,13 @@ impl RerunTaskRunInCaller {
                 )
                 .await
                 .map_err(|error| error.failure(&site))?;
-                Ok(CallerRerunAnswer::Horsies(rerun_outcome(outcome, lineage)))
+                Ok(outcome
+                    .map(|outcome| CallerRerunAnswer::Horsies(rerun_outcome(outcome, lineage))))
             }
             CallerDatabase::App(outbox) => {
                 outbox_rerun(&mut run, outbox, prepared.command_id, &payload)
                     .await
-                    .map(|call| CallerRerunAnswer::Queued { lineage, call })
+                    .map(|call| queued(CallerRerunAnswer::Queued { lineage, call }))
                     .map_err(|error| error.failure(&site))
             }
         }
@@ -139,7 +140,7 @@ impl CallerOperation for RerunTaskRunInCaller {
         self,
         on: &'a Connected,
         caller: &'a mut T,
-    ) -> OperationFuture<'a, CallerRerunAnswer> {
+    ) -> OperationFuture<'a, CallerCommit<CallerRerunAnswer>> {
         Box::pin(async move {
             let prelude = prelude_site(CallName::Rerun);
             let pools = on.open_pools().map_err(|error| error.failure(&prelude))?;

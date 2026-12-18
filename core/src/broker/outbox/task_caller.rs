@@ -30,7 +30,7 @@ use crate::broker::outbox::{
     encode_task_send_batch_command_payload, encode_task_send_command_payload,
     held_caller_command_statement, AppOutbox, CallerBatchOutcome, CallerCommandKind,
     CallerSendOutcome, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
-    Keying, OutboxError, TaskRerunCommandPayload,
+    Keying, OutboxError, RunDefinition, TaskRerunCommandPayload,
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::BATCH_ITEM_MAXIMUM;
@@ -39,8 +39,8 @@ use crate::core::history::enqueue::resolve::{
 };
 use crate::core::history::enqueue::{PreparedTaskSend, PreparedTaskSendBatch, SendValidationError};
 use crate::core::history::identity::uuid7::is_client_uuid7;
-use crate::core::history::rerun::caller::CallerTransactionId;
-use crate::core::history::rerun::CallerTransaction;
+use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit};
+use crate::core::history::rerun::{CallerCommit, CallerTransaction};
 use crate::operations::caller::call_error::CallerCallError;
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::values::{read, read_opt};
@@ -51,6 +51,17 @@ fn run_entries(items: &[PreparedTaskSend]) -> Vec<DeferredRunEntry> {
         .iter()
         .map(|item| DeferredRunEntry::in_class(item.task_run_id, item.retention_class_id))
         .collect()
+}
+
+/// The definition of the runs of a task call: the task of its first item.
+/// Every item of a send, a batch or a rerun is a run of one task.
+fn task_definition(items: &[PreparedTaskSend]) -> RunDefinition {
+    let Some(first) = items.first() else {
+        panic!("a task call holds no item: the callers check the batch size first")
+    };
+    RunDefinition::Task {
+        task_name: first.task_name.clone(),
+    }
 }
 
 /// A record of a call written on the horsies database.
@@ -68,6 +79,7 @@ fn same_database_record(
         verb: DeferredVerb::of(kind, keying),
         command_id,
         run_entries: run_entries(items),
+        definition: task_definition(items),
     }
 }
 
@@ -136,13 +148,15 @@ async fn insert_into_outbox<T: CallerTransaction>(
 /// A single task send on the caller's transaction on the horsies database.
 ///
 /// Unkeyed: written inline. Keyed: held. The route priorities of the send
-/// were written in autocommit before the caller's transaction.
+/// were written in autocommit before the caller's transaction. The outcome
+/// comes with what the caller's transaction owes at its commit: the
+/// doorbells of an inline send, or the relay notice of a held one.
 pub(crate) async fn send_in_caller<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     app_database: AppDatabaseName,
     item: &PreparedTaskSend,
     mode: SendMode,
-) -> Result<CallerSendOutcome, CallerCallError> {
+) -> Result<CallerCommit<CallerSendOutcome>, CallerCallError> {
     let items = std::slice::from_ref(item);
     if item.once.is_none() {
         let applied = apply_send_in_caller(run, items, None, mode).await?;
@@ -158,41 +172,55 @@ pub(crate) async fn send_in_caller<T: CallerTransaction>(
         mode,
     )
     .await?;
-    Ok(CallerSendOutcome::Deferred {
-        call: same_database_record(
-            app_database,
-            DeferredCallStorage::SameDbHeld,
-            CallerCommandKind::TaskSend,
-            item.task_run_id,
-            items,
-        ),
-        caller_transaction_xid: xid.as_i64(),
-    })
+    Ok(held_outcome(
+        CallerSendOutcome::Deferred {
+            call: same_database_record(
+                app_database,
+                DeferredCallStorage::SameDbHeld,
+                CallerCommandKind::TaskSend,
+                item.task_run_id,
+                items,
+            ),
+            caller_transaction_xid: xid.as_i64(),
+        },
+        xid,
+    ))
 }
 
-/// The outcome of a send that was written inline.
+/// The outcome of a held call, whose transaction `xid` owes the relay
+/// notice of the held command.
+fn held_outcome<A>(outcome: A, xid: CallerTransactionId) -> CallerCommit<A> {
+    CallerCommit::new(outcome, OwedAtCommit::Notices(xid))
+}
+
+/// The outcome of a send that was written inline, with the doorbells that its
+/// caller's transaction owes.
 fn written_send(
-    applied: crate::broker::enqueue_task::AppliedSendBatch,
+    applied: CallerCommit<crate::broker::enqueue_task::AppliedSendBatch>,
     app_database: AppDatabaseName,
     kind: CallerCommandKind,
     item: &PreparedTaskSend,
-) -> Result<CallerSendOutcome, CallerCallError> {
+) -> Result<CallerCommit<CallerSendOutcome>, CallerCallError> {
+    let (applied, owed) = applied.into_parts();
     let outcome = applied.answer.items.into_iter().next().ok_or_else(|| {
         CallerCallError::from(OutboxError::MalformedPayload {
             reason: "an inline send gave no outcome",
         })
     })?;
-    Ok(CallerSendOutcome::Written {
-        outcome,
-        call: same_database_record(
-            app_database,
-            DeferredCallStorage::SameDbInline,
-            kind,
-            item.task_run_id,
-            std::slice::from_ref(item),
-        ),
-        notice_routes: applied.notice_routes,
-    })
+    Ok(CallerCommit::new(
+        CallerSendOutcome::Written {
+            outcome,
+            call: same_database_record(
+                app_database,
+                DeferredCallStorage::SameDbInline,
+                kind,
+                item.task_run_id,
+                std::slice::from_ref(item),
+            ),
+            notice_routes: applied.notice_routes,
+        },
+        owed,
+    ))
 }
 
 /// A task send batch on the caller's transaction on the horsies database.
@@ -205,7 +233,7 @@ pub(crate) async fn send_batch_in_caller<T: CallerTransaction>(
     batch: &PreparedTaskSendBatch,
     explicit_command_id: Option<Uuid>,
     mode: SendMode,
-) -> Result<CallerBatchOutcome, CallerCallError> {
+) -> Result<CallerCommit<CallerBatchOutcome>, CallerCallError> {
     check_batch_size(&batch.items)?;
     let command_id = explicit_command_id.unwrap_or(batch.items[0].task_run_id);
     if !is_client_uuid7(command_id) {
@@ -213,7 +241,7 @@ pub(crate) async fn send_batch_in_caller<T: CallerTransaction>(
     }
     if batch.items.iter().all(|item| item.once.is_none()) {
         let applied = apply_send_in_caller(run, &batch.items, None, mode).await?;
-        return Ok(CallerBatchOutcome::Written {
+        return Ok(applied.map(|applied| CallerBatchOutcome::Written {
             answer: applied.answer,
             call: same_database_record(
                 app_database,
@@ -223,7 +251,7 @@ pub(crate) async fn send_batch_in_caller<T: CallerTransaction>(
                 &batch.items,
             ),
             notice_routes: applied.notice_routes,
-        });
+        }));
     }
     let payload = encode_task_send_batch_command_payload(batch)?;
     let xid = hold_command(
@@ -235,16 +263,19 @@ pub(crate) async fn send_batch_in_caller<T: CallerTransaction>(
         mode,
     )
     .await?;
-    Ok(CallerBatchOutcome::Deferred {
-        call: same_database_record(
-            app_database,
-            DeferredCallStorage::SameDbHeld,
-            CallerCommandKind::TaskSendBatch,
-            command_id,
-            &batch.items,
-        ),
-        caller_transaction_xid: xid.as_i64(),
-    })
+    Ok(held_outcome(
+        CallerBatchOutcome::Deferred {
+            call: same_database_record(
+                app_database,
+                DeferredCallStorage::SameDbHeld,
+                CallerCommandKind::TaskSendBatch,
+                command_id,
+                &batch.items,
+            ),
+            caller_transaction_xid: xid.as_i64(),
+        },
+        xid,
+    ))
 }
 
 /// The refusal of an empty batch or a batch above the item maximum.
@@ -271,7 +302,7 @@ pub(crate) async fn rerun_in_caller<T: CallerTransaction>(
     command_id: Uuid,
     rerun: &TaskRerunCommandPayload,
     mode: SendMode,
-) -> Result<CallerSendOutcome, CallerCallError> {
+) -> Result<CallerCommit<CallerSendOutcome>, CallerCallError> {
     if !is_client_uuid7(command_id) {
         return Err(OutboxError::InvalidCommandId { command_id }.into());
     }
@@ -299,16 +330,19 @@ pub(crate) async fn rerun_in_caller<T: CallerTransaction>(
         mode,
     )
     .await?;
-    Ok(CallerSendOutcome::Deferred {
-        call: same_database_record(
-            app_database,
-            DeferredCallStorage::SameDbHeld,
-            CallerCommandKind::TaskRerun,
-            command_id,
-            items,
-        ),
-        caller_transaction_xid: xid.as_i64(),
-    })
+    Ok(held_outcome(
+        CallerSendOutcome::Deferred {
+            call: same_database_record(
+                app_database,
+                DeferredCallStorage::SameDbHeld,
+                CallerCommandKind::TaskRerun,
+                command_id,
+                items,
+            ),
+            caller_transaction_xid: xid.as_i64(),
+        },
+        xid,
+    ))
 }
 
 /// A record of a call deferred into the outbox of the separate app database.

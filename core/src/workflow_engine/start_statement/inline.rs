@@ -35,8 +35,9 @@ use super::{
     RESOLVE_PERIOD_RANGES,
 };
 use crate::broker::registries::WorkflowRunDeadline;
+use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit};
 use crate::core::history::rerun::{
-    CallerColumn, CallerStatement, CallerTransaction, CallerType, RowBound, RowShape,
+    CallerColumn, CallerCommit, CallerStatement, CallerTransaction, CallerType, RowBound, RowShape,
     StatementValue,
 };
 use crate::operations::caller::runner::{CallerRun, CallerTxError};
@@ -97,7 +98,7 @@ fn one_row_bound() -> RowShape {
 
 /// Writes the unkeyed run `item` in the caller's transaction, started by
 /// `lineage`, and gives its answer and the routes that owe a notice at the
-/// caller's commit.
+/// caller's commit, with what the caller's transaction owes then.
 ///
 /// `item` must be unkeyed and must name its version: a keyed call is held, and
 /// a start with no version reads every version of its workflow, which the
@@ -110,7 +111,7 @@ pub(crate) async fn apply_start_inline_in_caller<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     item: &PreparedWorkflowStart,
     lineage: StartLineage,
-) -> Result<AppliedStartBatch, InlineStartError> {
+) -> Result<CallerCommit<AppliedStartBatch>, InlineStartError> {
     assert!(
         item.once.is_none() && item.version.is_some(),
         "the start of workflow run {} reached the inline form of a caller's transaction with a \
@@ -136,17 +137,20 @@ pub(crate) async fn apply_start_inline_in_caller<T: CallerTransaction>(
         .filter(|row| row.state == 1)
         .map(|row| resolved[row.item_index].route_id)
         .collect();
-    write_rows(run, items, &resolved, &rows, lineage, &routes).await?;
+    let owed = write_rows(run, items, &resolved, &rows, lineage, &routes).await?;
     let mut started = started_of(&resolved, &rows, items);
-    Ok(AppliedStartBatch {
-        answer: StartWorkflowBatchAnswer {
-            items: (0..items.len())
-                .filter_map(|index| started.remove(&index))
-                .collect(),
+    Ok(CallerCommit::new(
+        AppliedStartBatch {
+            answer: StartWorkflowBatchAnswer {
+                items: (0..items.len())
+                    .filter_map(|index| started.remove(&index))
+                    .collect(),
+            },
+            notice_routes: routes,
+            state7_drained: 0,
         },
-        notice_routes: routes,
-        state7_drained: 0,
-    })
+        owed,
+    ))
 }
 
 async fn read_clock<T: CallerTransaction>(
@@ -299,7 +303,8 @@ fn inline_rows(resolved: &[ResolvedWorkflowItem], db_now: DateTime<Utc>) -> Vec<
 }
 
 /// Writes the run, its feed event and its wake-up entry, then owes the
-/// notices of `routes`.
+/// notices of `routes`, and gives what the caller's transaction owes at its
+/// commit: nothing for no route, else its notices under its id.
 async fn write_rows<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     items: &[PreparedWorkflowStart],
@@ -307,14 +312,18 @@ async fn write_rows<T: CallerTransaction>(
     rows: &[PreparedInsertRow],
     lineage: StartLineage,
     routes: &[i32],
-) -> Result<(), InlineStartError> {
+) -> Result<OwedAtCommit, InlineStartError> {
     let statements =
         insert_statements(items, resolved, rows, lineage).map_err(CallerTxError::from)?;
     run.execute(&statements.runs).await?;
     run.execute(&statements.wake_ups).await?;
-    if !routes.is_empty() {
-        let owe = owe_notices_statement(routes).map_err(CallerTxError::from)?;
-        run.one(&owe).await?;
+    if routes.is_empty() {
+        return Ok(OwedAtCommit::Nothing);
     }
-    Ok(())
+    let owe = owe_notices_statement(routes).map_err(CallerTxError::from)?;
+    let row = run.one(&owe).await?;
+    let transaction: i64 = read(&row, &owe, "caller_transaction")?;
+    Ok(OwedAtCommit::Notices(CallerTransactionId::from_i64(
+        transaction,
+    )))
 }

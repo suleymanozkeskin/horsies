@@ -23,9 +23,11 @@ use crate::broker::core_rows::{
 };
 use crate::broker::history_reads::read_task_run_detail;
 use crate::broker::ops::database_time::read_database_time;
+use crate::broker::outbox::WorkflowDefinition;
 use crate::broker::registries::{RetentionFamily, RetentionKind, RunLimitScope};
 use crate::broker::workflow_reads::{
-    locate_workflow_run, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
+    locate_workflow_run, read_workflow_run, WorkflowAbsenceReason, WorkflowReadOutcome,
+    WorkflowRunLocation,
 };
 use crate::catalog::DeployCode;
 use crate::check::CheckedClient;
@@ -261,6 +263,7 @@ pub(crate) fn max_attempts_of_options(options: &[u8]) -> Result<i16, Failure> {
 /// and the run limit that it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TaskRerunSource {
+    pub task_name: String,
     pub retention_class_id: i16,
     pub run_limit: Option<DeclaredRunLimit>,
 }
@@ -331,6 +334,7 @@ pub(crate) async fn task_rerun_source(
         }
     };
     Ok(TaskRerunSource {
+        task_name: run.task_name,
         retention_class_id: run.retention_class_id,
         run_limit,
     })
@@ -479,6 +483,48 @@ pub(crate) async fn workflow_location(
         WorkflowReadOutcome::Found(location) => Ok(location),
         WorkflowReadOutcome::Absent(reason) => {
             let detail = format!("no workflow run {} is found", run.uuid());
+            let kind = match reason {
+                WorkflowAbsenceReason::RunNotFound => RefusalKind::RunNotFound,
+                WorkflowAbsenceReason::RunDroppedByRetention => RefusalKind::RunDroppedByRetention,
+                WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
+                    RefusalKind::RunNotFoundMayStillCommit
+                }
+            };
+            Err(Failure::refused(kind, &detail))
+        }
+    }
+}
+
+/// The workflow, version and form of the workflow run at `location`: what a
+/// rerun of it is a run of.
+///
+/// Errors: `RunNotFound`, `RunDroppedByRetention` or
+/// `RunNotFoundMayStillCommit` for a run that the read does not find; the
+/// failure of the read.
+pub(crate) async fn workflow_definition(
+    on: &Connected,
+    call: CallName,
+    location: &WorkflowRunLocation,
+) -> Result<WorkflowDefinition, Failure> {
+    let site = build_site(call);
+    let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+    let found = read_workflow_run(
+        pools.main(),
+        on.statement_log(),
+        location.workflow_run_id,
+        Some(location.retention_class_id),
+        None,
+    )
+    .await
+    .map_err(|error| error.failure(&site))?;
+    match found {
+        WorkflowReadOutcome::Found(detail) => Ok(WorkflowDefinition {
+            workflow_name: detail.run.workflow_name,
+            version: detail.run.version,
+            form: detail.run.form,
+        }),
+        WorkflowReadOutcome::Absent(reason) => {
+            let detail = format!("no workflow run {} is found", location.workflow_run_id);
             let kind = match reason {
                 WorkflowAbsenceReason::RunNotFound => RefusalKind::RunNotFound,
                 WorkflowAbsenceReason::RunDroppedByRetention => RefusalKind::RunDroppedByRetention,

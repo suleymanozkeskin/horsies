@@ -40,10 +40,11 @@ use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
     encode_workflow_rerun_payload, hold_starts_in_caller, write_outbox_row_in_caller,
     CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredVerb, HeldWrite,
-    HeldWriteError, Keying, WorkflowRerunCommand,
+    HeldWriteError, Keying, RunDefinition, WorkflowRerunCommand,
 };
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::rerun::CallerTransaction;
+use crate::core::history::rerun::caller::OwedAtCommit;
+use crate::core::history::rerun::{CallerCommit, CallerTransaction};
 use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, ParameterType, TypedStatement};
 use crate::operations::caller::database::CallerDatabase;
@@ -122,7 +123,7 @@ pub(crate) async fn prepare_workflow_rerun_in_caller(
     codec: Option<&dyn ValueCodec>,
     request: &WorkflowRerunRequest,
     database: &CallerDatabase,
-) -> Result<WorkflowRerunCommand, WorkflowRerunError> {
+) -> Result<(WorkflowRerunCommand, RunDefinition), WorkflowRerunError> {
     validate_rerun(request)?;
     let source = read_rerun_source(horsies_pool, log, request.source).await?;
     let source = eligible_source(source).map_err(WorkflowRerunError::Refused)?;
@@ -133,19 +134,22 @@ pub(crate) async fn prepare_workflow_rerun_in_caller(
         rerun_root_workflow_run_id: rerun_root_of(&source),
         start,
     };
+    let definition = source.definition();
     match (database, &request.key) {
         (CallerDatabase::Horsies, RerunKey::Unkeyed) => {
             ensure_route_priority(horsies_pool, log, &command).await?;
         }
         (CallerDatabase::Horsies, RerunKey::Keyed(_)) | (CallerDatabase::App(_), _) => {}
     }
-    Ok(command)
+    Ok((command, definition))
 }
 
 /// Writes the rerun `command` in the caller's open transaction `run`: inline
 /// when unkeyed on the horsies database, held (kind 8) when keyed there, an
 /// outbox row on a separate app database. `app_database` names the call for
-/// `call_answer`.
+/// `call_answer`. The outcome comes with what the caller's transaction owes
+/// at its commit: the doorbell of an inline run, the relay notice of a held
+/// one, nothing for an outbox row.
 ///
 /// Errors: [`CallerRerunWriteError`]; after one, the caller's transaction holds
 /// no write of this call, or the caller rolls back an aborted transaction.
@@ -155,20 +159,24 @@ pub(crate) async fn write_workflow_rerun_in_caller<T: CallerTransaction>(
     database: &CallerDatabase,
     key: &RerunKey,
     command: &WorkflowRerunCommand,
-) -> Result<CallerWorkflowRerunOutcome, CallerRerunWriteError> {
+    definition: &RunDefinition,
+) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, CallerRerunWriteError> {
     match (database, key) {
         (CallerDatabase::Horsies, RerunKey::Unkeyed) => {
-            Ok(write_inline_rerun(run, app_database, command).await?)
+            Ok(write_inline_rerun(run, app_database, command, definition).await?)
         }
         (CallerDatabase::Horsies, RerunKey::Keyed(_)) => {
-            Ok(hold_rerun(run, app_database, command).await?)
+            Ok(hold_rerun(run, app_database, command, definition).await?)
         }
         (CallerDatabase::App(outbox), RerunKey::Unkeyed | RerunKey::Keyed(_)) => {
             let payload = encode_workflow_rerun_payload(command).map_err(HeldWriteError::from)?;
-            let held = held_write_of(command, &payload);
+            let held = held_write_of(command, definition, &payload);
             let call =
                 write_outbox_row_in_caller(run, outbox, &held, command.run_entries()).await?;
-            Ok(CallerWorkflowRerunOutcome::Deferred { call })
+            Ok(CallerCommit::new(
+                CallerWorkflowRerunOutcome::Deferred { call },
+                OwedAtCommit::Nothing,
+            ))
         }
     }
 }
@@ -181,11 +189,16 @@ fn verb_of(command: &WorkflowRerunCommand) -> DeferredVerb {
     )
 }
 
-fn held_write_of<'a>(command: &WorkflowRerunCommand, payload: &'a [u8]) -> HeldWrite<'a> {
+fn held_write_of<'a>(
+    command: &WorkflowRerunCommand,
+    definition: &RunDefinition,
+    payload: &'a [u8],
+) -> HeldWrite<'a> {
     HeldWrite {
         command_id: command.start.workflow_run_id,
         verb: verb_of(command),
         payload,
+        definition: definition.clone(),
     }
 }
 
@@ -194,21 +207,26 @@ async fn hold_rerun<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     app_database: AppDatabaseName,
     command: &WorkflowRerunCommand,
-) -> Result<CallerWorkflowRerunOutcome, HeldWriteError> {
+    definition: &RunDefinition,
+) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, HeldWriteError> {
     let payload = encode_workflow_rerun_payload(command)?;
-    let held = held_write_of(command, &payload);
+    let held = held_write_of(command, definition, &payload);
     let items = std::slice::from_ref(&command.start);
     let caller_transaction = hold_starts_in_caller(run, &held, items).await?;
-    Ok(CallerWorkflowRerunOutcome::Held {
-        call: DeferredCallRecord {
-            app_database,
-            storage: DeferredCallStorage::SameDbHeld,
-            verb: verb_of(command),
-            command_id: held.command_id,
-            run_entries: command.run_entries(),
+    Ok(CallerCommit::new(
+        CallerWorkflowRerunOutcome::Held {
+            call: DeferredCallRecord {
+                app_database,
+                storage: DeferredCallStorage::SameDbHeld,
+                verb: verb_of(command),
+                command_id: held.command_id,
+                run_entries: command.run_entries(),
+                definition: definition.clone(),
+            },
+            caller_transaction_xid: caller_transaction.as_i64(),
         },
-        caller_transaction_xid: caller_transaction.as_i64(),
-    })
+        OwedAtCommit::Notices(caller_transaction),
+    ))
 }
 
 /// Writes the new run inline in the caller's transaction, with the rerun
@@ -217,12 +235,15 @@ async fn write_inline_rerun<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     app_database: AppDatabaseName,
     command: &WorkflowRerunCommand,
-) -> Result<CallerWorkflowRerunOutcome, InlineStartError> {
+    definition: &RunDefinition,
+) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, InlineStartError> {
     let lineage = StartLineage::RerunOf {
         rerun_of_workflow_run_id: command.source.workflow_run_id,
         rerun_root_workflow_run_id: command.rerun_root_workflow_run_id,
     };
-    let applied = apply_start_inline_in_caller(run, &command.start, lineage).await?;
+    let (applied, owed) = apply_start_inline_in_caller(run, &command.start, lineage)
+        .await?
+        .into_parts();
     let new_run = command.start.workflow_run_id;
     let (due_at, limit) = match applied.answer.items.first() {
         Some(StartWorkflowItemOutcome::Started { due_at, limit, .. }) => (*due_at, *limit),
@@ -230,20 +251,24 @@ async fn write_inline_rerun<T: CallerTransaction>(
             panic!("the inline unkeyed rerun {new_run} answered {other:?}, not a started run")
         }
     };
-    Ok(CallerWorkflowRerunOutcome::Written {
-        workflow_run_id: new_run,
-        rerun_root_workflow_run_id: command.rerun_root_workflow_run_id,
-        due_at,
-        limit,
-        call: DeferredCallRecord {
-            app_database,
-            storage: DeferredCallStorage::SameDbInline,
-            verb: verb_of(command),
-            command_id: new_run,
-            run_entries: command.run_entries(),
+    Ok(CallerCommit::new(
+        CallerWorkflowRerunOutcome::Written {
+            workflow_run_id: new_run,
+            rerun_root_workflow_run_id: command.rerun_root_workflow_run_id,
+            due_at,
+            limit,
+            call: DeferredCallRecord {
+                app_database,
+                storage: DeferredCallStorage::SameDbInline,
+                verb: verb_of(command),
+                command_id: new_run,
+                run_entries: command.run_entries(),
+                definition: definition.clone(),
+            },
+            notice_routes: applied.notice_routes,
         },
-        notice_routes: applied.notice_routes,
-    })
+        owed,
+    ))
 }
 
 /// Writes the route priority pair of the new run's version in an autocommit

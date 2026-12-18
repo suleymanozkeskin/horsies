@@ -6,26 +6,19 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, assert_never, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from horsies._catalog import wire_ops as wo
 from horsies._outcomes import (
     BatchSent,
-    BatchSentOnCommit,
     BatchStarted,
-    CallNotCommitted,
-    CallNotCommittedYet,
-    CallNotYetApplied,
-    DeferredCall,
     Err,
     Found,
     NoRunForKey,
     NotPublishedYet,
     Published,
     Rerun,
-    RerunOnCommit,
     Sent,
-    SentOnCommit,
     Signaled,
     SignaledOpenRun,
     Started,
@@ -60,10 +53,8 @@ from horsies.core.outcome_map import (
     RefsOf,
     RunIds,
     WriteVerb,
-    caller_refusal,
     failed_write,
     not_read,
-    not_written,
 )
 from horsies.core.refusals import WireRefusal, decode_refusal
 from horsies.core.telemetry import trace_of
@@ -194,6 +185,13 @@ def _encoded(
     if isinstance(encoded, Err):
         return _input_invalid(call, field, encoded.error.message, code)
     return encoded.value
+
+
+def _form_of[G, D](workflow: WorkflowDefinition, graph_form: type[G], durable_form: type[D]) -> G | D:
+    """The form of the workflow on a request: the core needs it to name the definition of the runs it makes."""
+    from horsies._definitions import Graph
+
+    return graph_form() if isinstance(workflow, Graph) else durable_form()
 
 
 def _task_refs(task: Task[Any, Any, Any]) -> RefsOf:
@@ -406,7 +404,7 @@ def build_start_workflow_call(
         return rl
     ret = retention if retention is not None else retention_of(workflow)
     req = wo.StartWorkflowReq(
-        workflow=wo.StartWorkflowReqWorkflow(name=workflow.name, version=workflow.version),
+        workflow=wo.StartWorkflowReqWorkflow(name=workflow.name, version=workflow.version, form=_form_of(workflow, wo.StartWorkflowReqWorkflowFormGraph, wo.StartWorkflowReqWorkflowFormDurableFunction)),
         trace=trace_of(wo.StartWorkflowReqTrace),
         item=wo.StartWorkflowReqItem(
             input=plain_input,
@@ -473,7 +471,7 @@ def build_start_batch_call(workflow: WorkflowDefinition, items: Sequence[StartIt
             )
         )
     req = wo.StartWorkflowBatchReq(
-        workflow=wo.StartWorkflowBatchReqWorkflow(name=workflow.name, version=workflow.version),
+        workflow=wo.StartWorkflowBatchReqWorkflow(name=workflow.name, version=workflow.version, form=_form_of(workflow, wo.StartWorkflowBatchReqWorkflowFormGraph, wo.StartWorkflowBatchReqWorkflowFormDurableFunction)),
         trace=trace_of(wo.StartWorkflowBatchReqTrace),
         items=wire_items,
     )
@@ -599,7 +597,7 @@ def build_signal_or_start_call(
     if isinstance(rl, InvalidCall):
         return rl
     req = wo.SignalOrStartWorkflowReq(
-        workflow=wo.SignalOrStartWorkflowReqWorkflow(name=workflow.name, version=workflow.version),
+        workflow=wo.SignalOrStartWorkflowReqWorkflow(name=workflow.name, version=workflow.version, form=_form_of(workflow, wo.SignalOrStartWorkflowReqWorkflowFormGraph, wo.SignalOrStartWorkflowReqWorkflowFormDurableFunction)),
         trace=trace_of(wo.SignalOrStartWorkflowReqTrace),
         item=wo.SignalOrStartWorkflowReqItem(
             input=plain_input,
@@ -777,13 +775,7 @@ def decode_run_for_key_reply(
     return Found(_keyed_run(definition.ref(WorkflowRunId._from_uuid(wf_ans.run)), wf_ans.end))
 
 
-# --- Caller transactions and DeferredCall / call_answer
-
-
-def _held(call: str) -> HorsiesDefect:
-    return _core_fact_missing(
-        call, 'the answer of a held call carries no pre-assigned run id yet (the core does not give one)'
-    )
+# --- Caller transactions: the requests (the answers are read in `held_calls.py`)
 
 
 def _encode_db[H, A](database: str | None, horsies_cls: type[H], app_cls: type[A]) -> H | A:
@@ -845,19 +837,6 @@ def build_send_in_caller_call(
     return wo.encode_send_task_in_caller(req)
 
 
-def decode_send_in_caller_reply(
-    answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any], *, keyed: bool
-) -> Any:
-    if not answered:
-        return not_written(WriteVerb.SEND, caller_refusal(decode_refusal(meta), 'send'))
-    ans = wo.decode_send_task_in_caller_answer(meta, values)
-    if isinstance(ans, wo.SendTaskInCallerAnsHorsies):
-        out = ans.outcome
-        if isinstance(out, wo.SendTaskInCallerAnsHorsiesOutcomeWritten) and not keyed:
-            return SentOnCommit(task.ref(TaskRunId._from_uuid(out.outcome.run)))
-    raise _held('send')
-
-
 def build_send_batch_in_caller_call(
     database: str | None, task: Task[Any, Any, Any], items: Sequence[SendItem[Any] | KeyedSendItem[Any]]
 ) -> tuple[bytes, bytes] | InvalidCall:
@@ -907,19 +886,6 @@ def build_send_batch_in_caller_call(
     return wo.encode_send_task_batch_in_caller(req)
 
 
-def decode_send_batch_in_caller_reply(
-    answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any], *, keyed: bool
-) -> Any:
-    if not answered:
-        return not_written(WriteVerb.SEND_BATCH, caller_refusal(decode_refusal(meta), 'send_batch'))
-    ans = wo.decode_send_task_batch_in_caller_answer(meta, values)
-    if isinstance(ans, wo.SendTaskBatchInCallerAnsHorsies):
-        out = ans.outcome
-        if isinstance(out, wo.SendTaskBatchInCallerAnsHorsiesOutcomeWritten) and not keyed:
-            return BatchSentOnCommit(tuple(task.ref(TaskRunId._from_uuid(it.run)) for it in out.answer.items))
-    raise _held('send_batch')
-
-
 def build_start_in_caller_call(
     database: str | None,
     workflow: WorkflowDefinition,
@@ -955,7 +921,7 @@ def build_start_in_caller_call(
     req = wo.StartWorkflowInCallerReq(
         database=_encode_db(database, wo.StartWorkflowInCallerReqDatabaseHorsies, wo.StartWorkflowInCallerReqDatabaseApp),
         call=wo.StartWorkflowInCallerReqCall(
-            workflow=wo.StartWorkflowInCallerReqCallWorkflow(name=workflow.name, version=workflow.version),
+            workflow=wo.StartWorkflowInCallerReqCallWorkflow(name=workflow.name, version=workflow.version, form=_form_of(workflow, wo.StartWorkflowInCallerReqCallWorkflowFormGraph, wo.StartWorkflowInCallerReqCallWorkflowFormDurableFunction)),
             trace=trace_of(wo.StartWorkflowInCallerReqCallTrace),
             item=wo.StartWorkflowInCallerReqCallItem(
                 input=plain_input,
@@ -969,15 +935,6 @@ def build_start_in_caller_call(
         ),
     )
     return wo.encode_start_workflow_in_caller(req)
-
-
-def decode_start_in_caller_reply(
-    answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition
-) -> Any:
-    if not answered:
-        return not_written(WriteVerb.START, caller_refusal(decode_refusal(meta), 'start'))
-    _ = wo.decode_start_workflow_in_caller_answer(meta, values)
-    raise _held('start')
 
 
 def build_start_batch_in_caller_call(
@@ -1020,21 +977,12 @@ def build_start_batch_in_caller_call(
     req = wo.StartWorkflowBatchInCallerReq(
         database=_encode_db(database, wo.StartWorkflowBatchInCallerReqDatabaseHorsies, wo.StartWorkflowBatchInCallerReqDatabaseApp),
         call=wo.StartWorkflowBatchInCallerReqCall(
-            workflow=wo.StartWorkflowBatchInCallerReqCallWorkflow(name=workflow.name, version=workflow.version),
+            workflow=wo.StartWorkflowBatchInCallerReqCallWorkflow(name=workflow.name, version=workflow.version, form=_form_of(workflow, wo.StartWorkflowBatchInCallerReqCallWorkflowFormGraph, wo.StartWorkflowBatchInCallerReqCallWorkflowFormDurableFunction)),
             trace=trace_of(wo.StartWorkflowBatchInCallerReqCallTrace),
             items=wire_items,
         ),
     )
     return wo.encode_start_workflow_batch_in_caller(req)
-
-
-def decode_start_batch_in_caller_reply(
-    answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition
-) -> Any:
-    if not answered:
-        return not_written(WriteVerb.START_BATCH, caller_refusal(decode_refusal(meta), 'start_batch'))
-    _ = wo.decode_start_workflow_batch_in_caller_answer(meta, values)
-    raise _held('start_batch')
 
 
 def build_signal_in_caller_call(
@@ -1068,15 +1016,6 @@ def build_signal_in_caller_call(
         ),
     )
     return wo.encode_signal_workflow_in_caller(req)
-
-
-def decode_signal_in_caller_reply(
-    answered: bool, meta: bytes, values: bytes, run: AnyWorkflowRunRef, payload: Signal[Any]
-) -> Any:
-    if not answered:
-        return not_written(WriteVerb.SIGNAL, caller_refusal(decode_refusal(meta), 'signal'))
-    _ = wo.decode_signal_workflow_in_caller_answer(meta, values)
-    raise _held('signal')
 
 
 def build_signal_or_start_in_caller_call(
@@ -1121,7 +1060,7 @@ def build_signal_or_start_in_caller_call(
     req = wo.SignalOrStartWorkflowInCallerReq(
         database=_encode_db(database, wo.SignalOrStartWorkflowInCallerReqDatabaseHorsies, wo.SignalOrStartWorkflowInCallerReqDatabaseApp),
         call=wo.SignalOrStartWorkflowInCallerReqCall(
-            workflow=wo.SignalOrStartWorkflowInCallerReqCallWorkflow(name=workflow.name, version=workflow.version),
+            workflow=wo.SignalOrStartWorkflowInCallerReqCallWorkflow(name=workflow.name, version=workflow.version, form=_form_of(workflow, wo.SignalOrStartWorkflowInCallerReqCallWorkflowFormGraph, wo.SignalOrStartWorkflowInCallerReqCallWorkflowFormDurableFunction)),
             trace=trace_of(wo.SignalOrStartWorkflowInCallerReqCallTrace),
             item=wo.SignalOrStartWorkflowInCallerReqCallItem(
                 input=plain_input,
@@ -1138,15 +1077,6 @@ def build_signal_or_start_in_caller_call(
         ),
     )
     return wo.encode_signal_or_start_workflow_in_caller(req)
-
-
-def decode_signal_or_start_in_caller_reply(
-    answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition, payload: Signal[Any]
-) -> Any:
-    if not answered:
-        return not_written(WriteVerb.SIGNAL_OR_START, caller_refusal(decode_refusal(meta), 'signal_or_start'))
-    _ = wo.decode_signal_or_start_workflow_in_caller_answer(meta, values)
-    raise _held('signal_or_start')
 
 
 def build_rerun_in_caller_call(
@@ -1180,43 +1110,6 @@ def build_rerun_in_caller_call(
         ),
     )
     return wo.encode_rerun_workflow_run_in_caller(wf_req)
-
-
-def decode_rerun_in_caller_reply(
-    answered: bool, meta: bytes, values: bytes, source: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef, *, keyed: bool
-) -> Any:
-    if not answered:
-        return not_written(WriteVerb.RERUN, caller_refusal(decode_refusal(meta), 'rerun'))
-    if isinstance(source, TaskRunRef):
-        ans = wo.decode_rerun_task_run_in_caller_answer(meta, values)
-        if isinstance(ans, wo.RerunTaskRunInCallerAnsHorsies) and not keyed:
-            out = ans.outcome
-            if isinstance(out, wo.RerunTaskRunInCallerAnsHorsiesOutcomeWritten):
-                return RerunOnCommit(_ref_for_rerun_task(source, out.outcome.run))
-        raise _held('rerun')
-    wf_ans = wo.decode_rerun_workflow_run_in_caller_answer(meta, values)
-    if isinstance(wf_ans, wo.RerunWorkflowRunInCallerAnsWritten) and not keyed:
-        return RerunOnCommit(_ref_for_rerun_wf(source, wf_ans.run))
-    raise _held('rerun')
-
-
-def decode_call_answer_reply(answered: bool, meta: bytes, values: bytes, call: DeferredCall) -> Any:
-    if not answered:
-        return not_read(decode_refusal(meta), CallName.CALL_ANSWER)
-    ans = wo.decode_call_answer_answer(meta, values)
-    match ans:
-        case wo.CallAnswerAnsNotCommittedYet():
-            return CallNotCommittedYet()
-        case wo.CallAnswerAnsNotYetApplied():
-            return CallNotYetApplied()
-        case wo.CallAnswerAnsNotCommitted():
-            return CallNotCommitted()
-        case wo.CallAnswerAnsApplied(outcome=out):
-            if call._decoder is None:
-                raise _core_fact_missing('call_answer', 'the held call was read back without its answer type')
-            return call._decoder(out, True)
-        case _:
-            assert_never(ans)
 
 
 # --- Repeat decoders

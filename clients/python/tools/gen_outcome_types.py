@@ -295,6 +295,9 @@ def render_module(stub: Path, header: str, runtime_imports: str) -> str:
                 body.append(ast.unparse(node))
             case _:
                 fail(f'unknown top-level node {type(node).__name__} at line {node.lineno}')
+    if stub.name == '_outcomes.pyi':
+        # the held call keeps how its apply is read (`DeferredCall._decoder`), a type of the core package
+        type_checking.append('from horsies.core.held_calls import HeldApply')
     out.append('if TYPE_CHECKING:\n' + '\n'.join('    ' + line for line in '\n'.join(type_checking).splitlines()))
     out.append('\n\n'.join(body))
     return '\n\n'.join(out) + '\n'

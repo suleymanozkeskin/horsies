@@ -1,8 +1,8 @@
 // Branded IDs, refs, tokens, cursors, and DeferredCall wired directly to
 // horsies-core text-form parsers and formatters via the native bridge.
 
-import type { ParsedLostCall } from "./results.ts";
-import { getAddon, unwrapSync } from "./bridge.ts";
+import type { LostRunsFacts, ParsedLostCall } from "./results.ts";
+import { getAddon, unwrapSync, type DeferredVerbName } from "./bridge.ts";
 import {
   err,
   HorsiesDefect,
@@ -70,12 +70,134 @@ export type WorkflowRunRefInternal<I, O, E> = WorkflowRunRefType<I, O, E> & {
 /** The kind of a held call: one per held verb (`SEND`, `SEND_KEYED`, ...). */
 export type DeferredVerb = DeferredCallType["kind"];
 
-export interface DeferredCallInternal<A> {
+/** What the runs of a held call are runs of, as the core records it in the call. */
+export type HeldRunsOf =
+  | { readonly kind: "TASK"; readonly taskName: string }
+  | {
+      readonly kind: "WORKFLOW";
+      readonly workflowName: string;
+      readonly workflowVersion: number;
+      readonly form: "GRAPH" | "DURABLE_FUNCTION";
+    }
+  | { readonly kind: "SIGNAL_TARGET" };
+
+/** The definition of the runs of a held call in a wire answer of a caller transaction. */
+export type WireHeldDefinition =
+  | { readonly kind: "task"; readonly taskName: string }
+  | {
+      readonly kind: "workflow";
+      readonly workflowName: string;
+      readonly version: number;
+      readonly form: { readonly kind: "graph" | "durable_function" };
+    }
+  | { readonly kind: "signal_target" };
+
+/** The `call` member of a held answer: its text, its verb and the definition of its runs. */
+export interface WireHeldCall {
+  readonly text: string;
+  readonly verb: { readonly kind: string };
+  readonly definition: WireHeldDefinition;
+}
+
+export interface DeferredCallInternal {
   readonly kind: DeferredVerb;
   readonly _text: string;
-  /** Turns the applied outcome of the core into the v10 outcome of the held verb (`app.callAnswer`). */
-  readonly _decodeOutcome?: ((outcome: unknown) => A) | undefined;
+  /** What the runs of the call are runs of: the refs of the answer of `app.callAnswer` carry it. */
+  readonly _runsOf: HeldRunsOf;
+  /** The definition of the target of a call that this client made (a task, a workflow); absent for a parsed call. */
+  readonly _targetDef?: unknown;
+  /** The definition of the signal of a call that this client made; absent for a parsed call. */
+  readonly _signalDef?: unknown;
   toText(): string;
+}
+
+/** The held verbs by the name that the core gives them. */
+const DEFERRED_VERB_OF_CORE_NAME: Readonly<Record<DeferredVerbName, DeferredVerb>> = Object.freeze({
+  TASK_SEND: "SEND",
+  TASK_SEND_KEYED: "SEND_KEYED",
+  TASK_SEND_BATCH: "SEND_BATCH",
+  TASK_SEND_BATCH_KEYED: "SEND_BATCH_KEYED",
+  TASK_RERUN: "RERUN",
+  TASK_RERUN_KEYED: "RERUN_KEYED",
+  WORKFLOW_START: "START",
+  WORKFLOW_START_KEYED: "START_KEYED",
+  WORKFLOW_START_BATCH: "START_BATCH",
+  WORKFLOW_START_BATCH_KEYED: "START_BATCH_KEYED",
+  WORKFLOW_RERUN: "RERUN",
+  WORKFLOW_RERUN_KEYED: "RERUN_KEYED",
+  SIGNAL: "SIGNAL",
+  SIGNAL_OR_START: "SIGNAL_OR_START",
+});
+
+function deferredVerbOfCoreName(name: string, subject: string): DeferredVerb {
+  // SAFETY: the table is read by a name that the core gave, so the name may be one that it has no entry for.
+  const verb = (DEFERRED_VERB_OF_CORE_NAME as Readonly<Record<string, DeferredVerb | undefined>>)[name];
+
+  if (verb === undefined) {
+    throw new HorsiesDefect(subject, `the core named the held verb ${name}, which this client does not know`);
+  }
+
+  return verb;
+}
+
+function heldRunsOfWire(definition: WireHeldDefinition): HeldRunsOf {
+  switch (definition.kind) {
+    case "task":
+      return { kind: "TASK", taskName: definition.taskName };
+    case "workflow":
+      return {
+        kind: "WORKFLOW",
+        workflowName: definition.workflowName,
+        workflowVersion: definition.version,
+        form: definition.form.kind === "graph" ? "GRAPH" : "DURABLE_FUNCTION",
+      };
+    case "signal_target":
+      return { kind: "SIGNAL_TARGET" };
+  }
+}
+
+function sameRunsOf(a: HeldRunsOf, b: HeldRunsOf): boolean {
+  switch (a.kind) {
+    case "TASK":
+      return b.kind === "TASK" && a.taskName === b.taskName;
+    case "WORKFLOW":
+      return (
+        b.kind === "WORKFLOW" &&
+        a.workflowName === b.workflowName &&
+        a.workflowVersion === b.workflowVersion &&
+        a.form === b.form
+      );
+    case "SIGNAL_TARGET":
+      return b.kind === "SIGNAL_TARGET";
+  }
+}
+
+/**
+ * The deferred call of a held answer of this client: the verb and the definition that the core records in the call are
+ * checked against the verb and the definition of the call that was made. A different verb or definition is a defect.
+ */
+export function makeHeldDeferredCall(
+  call: WireHeldCall,
+  expected: { readonly verb: DeferredVerb; readonly runsOf: HeldRunsOf },
+  subject: string,
+  targetDef?: unknown,
+  signalDef?: unknown,
+): DeferredCallInternal {
+  const verb = deferredVerbOfCoreName(call.verb.kind.toUpperCase(), subject);
+  const runsOf = heldRunsOfWire(call.definition);
+
+  if (verb !== expected.verb) {
+    throw new HorsiesDefect(subject, `the call is a ${expected.verb}, and the core held it as ${verb}`);
+  }
+
+  if (!sameRunsOf(runsOf, expected.runsOf)) {
+    throw new HorsiesDefect(
+      subject,
+      `the call is of ${JSON.stringify(expected.runsOf)}, and the core held runs of ${JSON.stringify(runsOf)}`,
+    );
+  }
+
+  return makeDeferredCall(call.text, verb, runsOf, targetDef, signalDef);
 }
 
 /** Build a branded `TaskRunId` from its canonical UUID or text form. */
@@ -301,8 +423,9 @@ export function makeTaskRunRef<I, O, E>(
   id: TaskRunIdType,
   definition?: unknown,
   isUntyped?: boolean,
+  taskName?: string,
 ): TaskRunRefType<I, O, E> {
-  const defName = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ definition as { readonly name?: string } | undefined)?.name ?? "";
+  const defName = taskName ?? (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ definition as { readonly name?: string } | undefined)?.name ?? "";
 
   const ref: TaskRunRefInternal<I, O, E> = {
     id,
@@ -328,6 +451,7 @@ export function makeWorkflowRunRef<I, O, E>(
   definition?: unknown,
   isUntyped?: boolean,
   form?: "DURABLE_FUNCTION" | "GRAPH",
+  named?: { readonly workflowName: string; readonly workflowVersion: number },
 ): WorkflowRunRefType<I, O, E> {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const defObj = definition as { readonly name?: string; readonly version?: number; readonly kind?: string } | undefined;
@@ -335,8 +459,8 @@ export function makeWorkflowRunRef<I, O, E>(
   const ref = {
     form: form ?? formOf(defObj),
     id,
-    workflowName: defObj?.name ?? "",
-    workflowVersion: defObj?.version ?? 0,
+    workflowName: named?.workflowName ?? defObj?.name ?? "",
+    workflowVersion: named?.workflowVersion ?? defObj?.version ?? 0,
     _definition: definition,
     _isUntyped: isUntyped,
   };
@@ -345,38 +469,26 @@ export function makeWorkflowRunRef<I, O, E>(
   return Object.freeze(ref) as unknown as WorkflowRunRefType<I, O, E>;
 }
 
-/**
- * A deferred call of one held verb. `kind` absent: the text form of a parsed call carries no verb, so reading `kind`
- * is a defect until the core text form names it.
- */
-export function makeDeferredCall<A>(
+/** A deferred call of one held verb whose runs are runs of `runsOf`. */
+export function makeDeferredCall(
   text: string,
-  kind: DeferredVerb | undefined,
-  decodeOutcome?: (outcome: unknown) => A,
-): DeferredCallInternal<A> {
-  const call = {
+  kind: DeferredVerb,
+  runsOf: HeldRunsOf,
+  targetDef?: unknown,
+  signalDef?: unknown,
+): DeferredCallInternal {
+  const call: DeferredCallInternal = {
+    kind,
     _text: text,
-    _decodeOutcome: decodeOutcome,
+    _runsOf: runsOf,
+    _targetDef: targetDef,
+    _signalDef: signalDef,
     toText(): string {
       return text;
     },
   };
 
-  // `kind` is a getter that is not listed when the object is read as data (`JSON.stringify`, a spread) while it is
-  // unknown: listing a getter that throws would make every dump of the call a defect.
-  Object.defineProperty(call, "kind", {
-    enumerable: kind !== undefined,
-    get(): DeferredVerb {
-      if (kind === undefined) {
-        throw new HorsiesDefect("DeferredCall.kind", "the text form of a parsed deferred call names no verb");
-      }
-
-      return kind;
-    },
-  });
-
-  // SAFETY: the object has the fields of `DeferredCallInternal`; `kind` is a getter.
-  return Object.freeze(call) as unknown as DeferredCallInternal<A>;
+  return Object.freeze(call);
 }
 
 function invalidTextCall<C extends string>(
@@ -502,16 +614,108 @@ export const DeferredCall: DeferredCallApi = Object.freeze({
   parse(text: string): Ok<DeferredCallType> | Err<InvalidCall<ParseDeferredInvalid>> {
     const res = unwrapSync("parseDeferredCall", () => getAddon().parseDeferredCall(text));
 
-    if (!res.ok || typeof res.value !== "string") {
+    if (!res.ok) {
       return invalidTextCall(res.code, res.detail);
     }
 
-    // SAFETY: a parsed call is one of the per-verb deferred calls; its verb is read when it is needed.
-    return ok(makeDeferredCall<unknown>(res.value, undefined) as unknown as DeferredCallType);
+    if (typeof res.verb !== "string") {
+      throw new HorsiesDefect("parseDeferredCall", "the core read a held call text and named no verb");
+    }
+
+    const verb = deferredVerbOfCoreName(res.verb, "DeferredCall.parse");
+    const runsOf = heldRunsOfFacts(res, "parseDeferredCall");
+
+    // SAFETY: a parsed call is one of the per-verb deferred calls, of the verb that the core read from the text.
+    return ok(makeDeferredCall(text, verb, runsOf) as unknown as DeferredCallType);
   },
 });
 
-/** Reads the text form of a lost call and checks its operation (`expectedSubtag`, when given). The text form holds no run id that the client can read, so the reason carries the text only. */
+/** What the runs of a call are runs of, from the facts of the core (`form` says which of the other fields are set). */
+function heldRunsOfFacts(
+  facts: {
+    readonly form?: string | null;
+    readonly taskName?: string | null;
+    readonly workflowName?: string | null;
+    readonly workflowVersion?: number | null;
+    readonly workflowForm?: string | null;
+  },
+  subject: string,
+): HeldRunsOf {
+  switch (facts.form) {
+    case "TASK": {
+      if (typeof facts.taskName !== "string") {
+        throw new HorsiesDefect(subject, "the core named task runs and no task name");
+      }
+
+      return { kind: "TASK", taskName: facts.taskName };
+    }
+
+    case "WORKFLOW": {
+      if (
+        typeof facts.workflowName !== "string" ||
+        typeof facts.workflowVersion !== "number" ||
+        (facts.workflowForm !== "GRAPH" && facts.workflowForm !== "DURABLE_FUNCTION")
+      ) {
+        throw new HorsiesDefect(subject, "the core named workflow runs and no workflow name, version and form");
+      }
+
+      return {
+        kind: "WORKFLOW",
+        workflowName: facts.workflowName,
+        workflowVersion: facts.workflowVersion,
+        form: facts.workflowForm,
+      };
+    }
+
+    case "SIGNAL_TARGET":
+      return { kind: "SIGNAL_TARGET" };
+    default:
+      throw new HorsiesDefect(subject, `the core named runs of the form ${String(facts.form)}`);
+  }
+}
+
+/** The facts that the core reads from a lost call text: the runs and what they are runs of. */
+function lostRunsOf(text: string): Ok<LostRunsFacts> | Err<InvalidCall<ParseLostInvalid>> {
+  const found = unwrapSync("lostCallRuns", () => getAddon().lostCallRuns(text));
+
+  if (!found.ok) {
+    return invalidTextCall<ParseLostInvalid>(found.code, found.detail);
+  }
+
+  const runs = found.runs ?? [];
+
+  switch (found.form) {
+    case "TASK": {
+      if (typeof found.taskName !== "string") {
+        throw new HorsiesDefect("lostCallRuns", "the core named task runs and no task name");
+      }
+
+      return ok({ kind: "TASK", runs: runs.map(makeTaskRunIdFromWire), taskName: found.taskName });
+    }
+
+    case "WORKFLOW": {
+      if (typeof found.workflowName !== "string" || typeof found.workflowVersion !== "number" || found.workflowForm == null) {
+        throw new HorsiesDefect("lostCallRuns", "the core named workflow runs and no workflow name, version and form");
+      }
+
+      return ok({
+        kind: "WORKFLOW",
+        runs: runs.map(makeWorkflowRunIdFromWire),
+        workflowName: found.workflowName,
+        workflowVersion: found.workflowVersion,
+        form: found.workflowForm,
+      });
+    }
+
+    case "SIGNAL_TARGET":
+      return ok({ kind: "SIGNAL_TARGET", runs: runs.map(makeWorkflowRunIdFromWire) });
+
+    default:
+      throw new HorsiesDefect("lostCallRuns", `the core named the runs of a lost call with the form ${String(found.form)}`);
+  }
+}
+
+/** Reads the text form of a lost call, checks its operation (`expectedSubtag`, when given) and reads what its runs are runs of. */
 function parseLostCallText(
   text: string,
   expectedSubtag?: string,
@@ -534,9 +738,16 @@ function parseLostCallText(
     );
   }
 
+  const named = lostRunsOf(text);
+
+  if (named.kind !== "OK") {
+    return named;
+  }
+
   return ok({
     subtag: res.value,
     reason: makeLostReply({ call: "PARSE" }, "parsed lost call", { keyed: false, text }),
+    named: named.value,
   });
 }
 

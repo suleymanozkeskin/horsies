@@ -742,7 +742,6 @@ async def test_caller_transaction_send_start_and_rerun(db_url: str) -> None:
             assert row is not None and row[0] == 1
 
 
-@pytest.mark.skip(reason='a held start carries no pre-assigned run id yet (`StartHeld.run` is a defect that names it); the v9 database-step test also checked `tx.start` in a database step')
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_start_in_a_caller_transaction_is_held_then_applied_after_commit_and_never_after_rollback(db_url: str) -> None:
@@ -843,11 +842,113 @@ async def test_database_step_caller_tx_and_context_named_wire(db_url: str) -> No
         assert isinstance(parent_end, horsies.Completed) and 'rev=dbstep' in parent_end.value
 
 
-@pytest.mark.skip(reason='a held signal carries no pre-assigned answer yet (`tx.signal` in a database step raises the defect that names it)')
-def test_database_step_tx_signal_is_delivered_after_the_commit() -> None:
-    """The v9 database-step test sent `tx.signal` to a waiting durable function and asserted its delivery."""
+@dataclass(frozen=True)
+class _DbSignalIn:
+    parent: str
+    key: str
+    commit: bool
 
 
-@pytest.mark.skip(reason='the core gives no verb of a held call yet: `DeferredCall.parse` of a stored text of a held call (the text does not name the verb)')
-def test_a_stored_held_call_text_parses_back_to_the_same_call() -> None:
-    """The v9 test checked `DeferredCall.parse(call.to_text())` of a held start and signal; v10 keeps the check once the core names the verb."""
+@horsies.database_step_task(
+    'db_step_signal_ops',
+    timeout=timedelta(seconds=10),
+    retry=horsies.Retry.none(),
+)
+async def _db_step_signal_ops(
+    tx: horsies.AsyncCallerTransaction, data: _DbSignalIn
+) -> horsies.TaskResult[str, _PermErr]:
+    parent = horsies.WorkflowRunId.parse(data.parent)
+    assert isinstance(parent, horsies.Ok), parent
+    held = await tx.signal(_parent_flow.ref(parent.value), _ApproveSignal(reviewer='dbstep-signal'), match_key=data.key)
+    assert isinstance(held, horsies.SignalHeld), f'tx.signal failed: {held}'
+    if not data.commit:
+        return horsies.Err(_PermErr(code=409))
+    return horsies.Ok('signaled')
+
+
+@horsies.durable_function(
+    'db_step_signal_flow',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    queue=Q_WF,
+    deadline=timedelta(hours=1),
+    retention=horsies.Retention.days(7),
+)
+async def _db_step_signal_flow(
+    ctx: horsies.AsyncWorkflowContext, data: _DbSignalIn
+) -> horsies.WorkflowResult[str | None]:
+    res = await ctx.run_database_step(_db_step_signal_ops, data)
+    match res:
+        case horsies.Completed(value):
+            return horsies.Ok(value)
+        case _PermErr():
+            return horsies.Ok(None)
+        case horsies.NotCompleted() as failure:
+            return failure
+
+
+_SIGNAL_DEFS = horsies.Definitions(
+    tasks=(_db_step_add, _double_task, _db_step_signal_ops),
+    workflows=(_child_flow, _parent_flow, _db_step_signal_flow),
+)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_database_step_tx_signal_is_delivered_after_the_commit_and_never_after_a_rollback(db_url: str) -> None:
+    """`tx.signal` in a database step is held in the step transaction: the waiting run gets it when the step commits and
+    never gets it when the step rolls back."""
+    async with await _open_rt(db_url, _SIGNAL_DEFS) as rt:
+        delivered = await rt.app.start(_parent_flow, 7)
+        withheld = await rt.app.start(_parent_flow, 8)
+        assert isinstance(delivered, horsies.Started) and isinstance(withheld, horsies.Started)
+        await _idle(rt)
+
+        committed = await rt.app.start(
+            _db_step_signal_flow, _DbSignalIn(parent=delivered.run.id.to_text(), key='k-7', commit=True)
+        )
+        rolled_back = await rt.app.start(
+            _db_step_signal_flow, _DbSignalIn(parent=withheld.run.id.to_text(), key='k-8', commit=False)
+        )
+        assert isinstance(committed, horsies.Started) and isinstance(rolled_back, horsies.Started)
+        await _idle(rt)
+        step_ok = await rt.app.wait(committed.run, max_wait=timedelta(seconds=5))
+        assert isinstance(step_ok, horsies.Completed) and step_ok.value == 'signaled', step_ok
+        step_err = await rt.app.wait(rolled_back.run, max_wait=timedelta(seconds=5))
+        assert isinstance(step_err, horsies.Completed) and step_err.value is None, step_err
+
+        assert isinstance(await rt.clock.advance(timedelta(minutes=10)), horsies.Ok)
+        await _idle(rt)
+        first = await rt.app.wait(delivered.run, max_wait=timedelta(seconds=5))
+        assert isinstance(first, horsies.Completed) and 'rev=dbstep-signal' in first.value, first
+        state = await rt.app.state(withheld.run)
+        assert isinstance(state, horsies.Found) and not isinstance(state.value.state, horsies.RunEnded), state
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_stored_held_call_text_parses_back_to_the_call_of_its_verb_and_gives_the_same_answer(db_url: str) -> None:
+    """`DeferredCall.parse(call.to_text())` of a held start and a held keyed send gives the deferred call of the same verb;
+    `call_answer` of the parsed call reads the same answer, with refs that carry the recorded definition."""
+    async with await _open_rt(db_url) as rt:
+        async with await psycopg.AsyncConnection.connect(db_url) as conn:
+            async with conn.transaction():
+                tx = rt.app.transaction(conn)
+                started = await tx.start(_child_flow, 4)
+                sent = await tx.send_keyed(_double_task, 5, key=horsies.Once('parse-key', keep=timedelta(days=1)))
+                assert isinstance(started, horsies.StartHeld) and isinstance(sent, horsies.SendHeld)
+        parsed_start = horsies.DeferredCall.parse(started.call.to_text())
+        parsed_send = horsies.DeferredCall.parse(sent.call.to_text())
+        assert isinstance(parsed_start, horsies.Ok) and isinstance(parsed_send, horsies.Ok)
+        assert isinstance(parsed_start.value, horsies.DeferredStart)
+        assert isinstance(parsed_send.value, horsies.DeferredSendKeyed)
+        assert parsed_start.value == started.call and parsed_send.value == sent.call
+        await _idle(rt)
+        start_answer = await rt.app.call_answer(parsed_start.value)
+        assert isinstance(start_answer, horsies.Started), start_answer
+        assert isinstance(start_answer.run, horsies.DurableRunRef)
+        assert (start_answer.run.workflow_name, start_answer.run.workflow_version) == ('child_flow', 1)
+        assert start_answer.run.id == started.run.id
+        send_answer = await rt.app.call_answer(parsed_send.value)
+        assert isinstance(send_answer, horsies.Sent), send_answer
+        assert send_answer.run.task_name == 'double_task' and send_answer.run.id == sent.run.id

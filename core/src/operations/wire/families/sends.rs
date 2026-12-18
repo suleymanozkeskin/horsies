@@ -166,8 +166,9 @@ impl WireOperation for StartWorkflow {
         context: &'a BuildContext<'a>,
     ) -> BuildFuture<'a, Self> {
         Box::pin(async move {
+            let form = request.workflow.form;
             let prepared = build::workflow_start(request, context, contract_of::<Self>()).await?;
-            StartWorkflow::of_prepared(prepared).map_err(BuildFailure::Refused)
+            StartWorkflow::of_prepared(prepared, form).map_err(BuildFailure::Refused)
         })
     }
 }
@@ -187,9 +188,10 @@ impl WireOperation for StartWorkflowBatch {
         context: &'a BuildContext<'a>,
     ) -> BuildFuture<'a, Self> {
         Box::pin(async move {
+            let form = request.workflow.form;
             let prepared =
                 build::workflow_start_batch(request, context, contract_of::<Self>()).await?;
-            StartWorkflowBatch::of_prepared(prepared).map_err(BuildFailure::Refused)
+            StartWorkflowBatch::of_prepared(prepared, form).map_err(BuildFailure::Refused)
         })
     }
 }
@@ -210,7 +212,9 @@ impl WireOperation for RerunWorkflowRun {
     ) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             let rerun = build::workflow_rerun(request, context, contract_of::<Self>()).await?;
-            RerunWorkflowRun::new(rerun).map_err(BuildFailure::Refused)
+            let definition =
+                build::workflow_rerun_definition(&rerun, context, contract_of::<Self>()).await?;
+            RerunWorkflowRun::new(rerun, definition).map_err(BuildFailure::Refused)
         })
     }
 }
@@ -251,8 +255,9 @@ impl WireOperation for SignalOrStartWorkflow {
         context: &'a BuildContext<'a>,
     ) -> BuildFuture<'a, Self> {
         Box::pin(async move {
+            let form = request.workflow.form;
             let call = build::signal_or_start(request, context, contract_of::<Self>()).await?;
-            SignalOrStartWorkflow::prepare(call).map_err(BuildFailure::Refused)
+            SignalOrStartWorkflow::prepare(call, form).map_err(BuildFailure::Refused)
         })
     }
 }

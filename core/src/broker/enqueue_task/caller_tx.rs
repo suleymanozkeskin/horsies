@@ -36,8 +36,10 @@ use crate::core::history::enqueue::resolve::{
     stored_limit_of, PeriodRequests, RegisteredTaskMeta, ResolvedItem,
 };
 use crate::core::history::enqueue::{PreparedTaskSend, SendValidationError};
+use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit};
 use crate::core::history::rerun::{
-    CallerColumn, CallerStatement, CallerTransaction, CallerType, RowShape, StatementValue,
+    CallerColumn, CallerCommit, CallerStatement, CallerTransaction, CallerType, RowShape,
+    StatementValue,
 };
 use crate::db::{ParameterType, TypedStatement};
 use crate::operations::caller::call_error::CallerCallError;
@@ -83,7 +85,10 @@ static ROUTE_COLUMNS: &[CallerColumn] = &[
     column("execution_mode", CallerType::Int2),
     column("route_id", CallerType::Int4),
 ];
-static OWED_COLUMNS: &[CallerColumn] = &[column("owed", CallerType::Int8)];
+static OWED_COLUMNS: &[CallerColumn] = &[
+    column("owed", CallerType::Int8),
+    column("caller_transaction", CallerType::Int8),
+];
 
 /// Inserts the task runs and their feed event of an inline send. The columns
 /// that an array cannot hold as `NULL` come as a value array and a presence
@@ -221,7 +226,8 @@ static CALLER_INSERT_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
 static CALLER_OWE_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
     "enqueue_caller_owe_route_notices",
     "SELECT count(horsies.horsies_owe_notice('horsies_route_' || r.route_id, 'send'))::bigint \
-            AS owed \
+            AS owed, \
+            pg_current_xact_id()::text::bigint AS caller_transaction \
      FROM ( \
          SELECT DISTINCT route_id \
          FROM unnest($1::integer[]) AS u(route_id) \
@@ -604,13 +610,16 @@ async fn insert_rows<T: CallerTransaction>(
     Ok(())
 }
 
-/// Owes the notice of each route that a claimable entry was written to.
+/// Owes the notice of each route that a claimable entry was written to, in
+/// the caller's transaction, and gives what that transaction owes at its
+/// commit: nothing for no route, else its notices under its id (the
+/// transaction wrote the entries, so it has one).
 async fn owe_notices<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     routes: &[i32],
-) -> Result<(), CallerCallError> {
+) -> Result<OwedAtCommit, CallerCallError> {
     if routes.is_empty() {
-        return Ok(());
+        return Ok(OwedAtCommit::Nothing);
     }
     let statement = CallerStatement::with_shape(
         &CALLER_OWE_ROUTE_NOTICES,
@@ -618,8 +627,11 @@ async fn owe_notices<T: CallerTransaction>(
         OWED_COLUMNS,
         RowShape::One,
     )?;
-    let _row = run.one(&statement).await?;
-    Ok(())
+    let row = run.one(&statement).await?;
+    let transaction: i64 = read(&row, &statement, "caller_transaction")?;
+    Ok(OwedAtCommit::Notices(CallerTransactionId::from_i64(
+        transaction,
+    )))
 }
 
 /// The outcome of each item and the routes that need a notice.
@@ -675,6 +687,9 @@ fn check_inline_items(items: &[PreparedTaskSend]) -> Result<(), SendTaskError> {
 /// failure the caller's transaction may hold part of the writes; the
 /// caller rolls it back.
 ///
+/// The written batch comes with what the caller's transaction owes at its
+/// commit: the doorbells of the routes that it wrote claimable entries to.
+///
 /// Errors: [`OutboxError::Send`] for a domain or boundary refusal of an item,
 /// [`OutboxError::CallerStatement`] for a statement that the caller's driver
 /// failed.
@@ -683,7 +698,7 @@ pub(crate) async fn apply_send_in_caller<T: CallerTransaction>(
     items: &[PreparedTaskSend],
     lineage: Option<RerunLineage>,
     mode: SendMode,
-) -> Result<AppliedSendBatch, CallerCallError> {
+) -> Result<CallerCommit<AppliedSendBatch>, CallerCallError> {
     check_inline_items(items)?;
     if items.iter().any(|item| item.once.is_some()) {
         return Err(OutboxError::MalformedPayload {
@@ -710,11 +725,14 @@ pub(crate) async fn apply_send_in_caller<T: CallerTransaction>(
     )
     .await?;
     let (outcomes, notice_routes) = outcomes_of(items, &resolved);
-    owe_notices(run, &notice_routes).await?;
-    Ok(AppliedSendBatch {
-        answer: SendTaskBatchAnswer { items: outcomes },
-        all_replayed: false,
-        notice_routes,
-        state7_drained: 0,
-    })
+    let owed = owe_notices(run, &notice_routes).await?;
+    Ok(CallerCommit::new(
+        AppliedSendBatch {
+            answer: SendTaskBatchAnswer { items: outcomes },
+            all_replayed: false,
+            notice_routes,
+            state7_drained: 0,
+        },
+        owed,
+    ))
 }

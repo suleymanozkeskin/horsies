@@ -57,6 +57,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::installation::{
     read_installation_on, InstallationId, InstallationQueryFailure, RecordedInstallation,
 };
+use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
     read_prepared_task_send, write_len_prefixed, write_prepared_task_send, BinaryReader,
     DeferredCallText, TextFormError, TextFormKind,
@@ -112,10 +113,13 @@ pub(crate) use held_signal_calls::{
     encode_signal_payload, HeldPayloadTooLarge, PayloadBound,
 };
 pub(crate) use held_signal_calls::{
-    decode_held_signal_payload, outbox_signal_in_tx, outbox_signal_or_start_in_tx,
-    signal_in_caller_tx, signal_or_start_in_caller_tx, HeldMatchKey, HeldSignalCommand,
-    HeldSignalKind, HeldSignalValues,
+    decode_held_signal_payload, outbox_signal_in_tx, signal_in_caller_tx, HeldMatchKey,
+    HeldSignalCommand, HeldSignalKind, HeldSignalValues,
 };
+#[cfg(test)]
+pub(crate) use held_signal_calls::{outbox_signal_or_start_in_tx, signal_or_start_in_caller_tx};
+#[cfg(test)]
+pub(crate) use held_workflow_calls::test_definition_of;
 pub(crate) use held_workflow_calls::{
     batch_keying, decode_held_workflow_payload, encode_start_batch_payload, encode_start_payload,
     encode_workflow_applied_answer, hold_starts_in_caller, run_entries_of,
@@ -149,7 +153,14 @@ pub const SWEEP_MARK_CALLER_COMMANDS: i16 = 1;
 
 const COMMAND_PAYLOAD_VERSION: u8 = 1;
 const ANSWER_DETAIL_VERSION: u8 = 1;
-const DEFERRED_CALL_VERSION: u8 = 3;
+const DEFERRED_CALL_VERSION: u8 = 4;
+
+/// The tag of a [`RunDefinition::Task`] in the text form.
+const DEFINITION_TAG_TASK: u8 = 1;
+/// The tag of a [`RunDefinition::Workflow`] in the text form.
+const DEFINITION_TAG_WORKFLOW: u8 = 2;
+/// The tag of a [`RunDefinition::SignalTarget`] in the text form.
+const DEFINITION_TAG_SIGNAL_TARGET: u8 = 3;
 
 /// The tag of a [`DeferredRunEntry::InClass`] in the text form.
 const RUN_ENTRY_TAG_IN_CLASS: u8 = 1;
@@ -572,6 +583,27 @@ impl DeferredVerb {
         }
     }
 
+    /// The name of the verb on the wire to the clients: upper snake case, one
+    /// name for each variant. Pure.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::TaskSend => "TASK_SEND",
+            Self::TaskSendKeyed => "TASK_SEND_KEYED",
+            Self::TaskSendBatch => "TASK_SEND_BATCH",
+            Self::TaskSendBatchKeyed => "TASK_SEND_BATCH_KEYED",
+            Self::TaskRerun => "TASK_RERUN",
+            Self::TaskRerunKeyed => "TASK_RERUN_KEYED",
+            Self::WorkflowStart => "WORKFLOW_START",
+            Self::WorkflowStartKeyed => "WORKFLOW_START_KEYED",
+            Self::WorkflowStartBatch => "WORKFLOW_START_BATCH",
+            Self::WorkflowStartBatchKeyed => "WORKFLOW_START_BATCH_KEYED",
+            Self::WorkflowRerun => "WORKFLOW_RERUN",
+            Self::WorkflowRerunKeyed => "WORKFLOW_RERUN_KEYED",
+            Self::Signal => "SIGNAL",
+            Self::SignalOrStart => "SIGNAL_OR_START",
+        }
+    }
+
     /// The byte of the verb in the text form of a deferred call.
     const fn to_byte(self) -> u8 {
         match self {
@@ -915,15 +947,116 @@ impl DeferredRunEntry {
     }
 }
 
+/// One version of one workflow, in one form: what a workflow run is a run of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowDefinition {
+    pub workflow_name: String,
+    pub version: i16,
+    pub form: WorkflowForm,
+}
+
+impl WorkflowDefinition {
+    /// The definition of the runs of a call that this workflow takes. Pure.
+    pub fn run_definition(&self) -> RunDefinition {
+        RunDefinition::Workflow {
+            workflow_name: self.workflow_name.clone(),
+            version: self.version,
+            form: self.form,
+        }
+    }
+}
+
+/// What every run of one deferred call is. A call names one definition: a send
+/// or a batch names one task or one workflow, a rerun names the definition of
+/// its source, a signal names a target that the caller gave.
+///
+/// The client states the definition on its request from its typed definition.
+/// The core stores it as given and does not read the registry when it holds a
+/// call, so a held call never depends on the horsies database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunDefinition {
+    /// The runs of the task `task_name`.
+    Task { task_name: String },
+    /// The runs of one version of one workflow.
+    Workflow {
+        workflow_name: String,
+        version: i16,
+        form: WorkflowForm,
+    },
+    /// A run that the caller named in a signal. The call creates no run and
+    /// the caller's request holds no definition of the target.
+    SignalTarget,
+}
+
+impl RunDefinition {
+    fn write_text(&self, buf: &mut Vec<u8>) -> Result<(), TextFormError> {
+        match self {
+            Self::Task { task_name } => {
+                buf.push(DEFINITION_TAG_TASK);
+                write_len_prefixed(buf, task_name.as_bytes())
+            }
+            Self::Workflow {
+                workflow_name,
+                version,
+                form,
+            } => {
+                buf.push(DEFINITION_TAG_WORKFLOW);
+                write_len_prefixed(buf, workflow_name.as_bytes())?;
+                buf.extend_from_slice(&version.to_be_bytes());
+                buf.push(
+                    u8::try_from(form.as_i16()).map_err(|_| TextFormError::Malformed {
+                        expected: TextFormKind::DeferredCall,
+                        reason: "workflow form code does not fit one byte",
+                    })?,
+                );
+                Ok(())
+            }
+            Self::SignalTarget => {
+                buf.push(DEFINITION_TAG_SIGNAL_TARGET);
+                Ok(())
+            }
+        }
+    }
+
+    fn read_text(reader: &mut BinaryReader<'_>) -> Result<Self, TextFormError> {
+        let malformed = |reason: &'static str| TextFormError::Malformed {
+            expected: TextFormKind::DeferredCall,
+            reason,
+        };
+        match reader.read_u8()? {
+            DEFINITION_TAG_TASK => Ok(Self::Task {
+                task_name: reader.read_string()?,
+            }),
+            DEFINITION_TAG_WORKFLOW => {
+                let workflow_name = reader.read_string()?;
+                let version = reader.read_i16()?;
+                let form = WorkflowForm::from_i16(i16::from(reader.read_u8()?))
+                    .map_err(|_| malformed("unknown deferred call workflow form"))?;
+                Ok(Self::Workflow {
+                    workflow_name,
+                    version,
+                    form,
+                })
+            }
+            DEFINITION_TAG_SIGNAL_TARGET => Ok(Self::SignalTarget),
+            _ => Err(malformed("unknown deferred call definition tag")),
+        }
+    }
+}
+
 /// Portable, payload-free reference to one caller-transaction call, encoded in
 /// the `dc_...` [`DeferredCallText`] opaque text form (`<= 32 KiB`).
 ///
-/// Text form, version 3, after the `dc_` frame: one version byte (`3`), one
+/// Text form, version 4, after the `dc_` frame: one version byte (`4`), one
 /// storage byte, the verb (one byte, [`DeferredVerb`]), the app database name
 /// (`u32` length and bytes), the command id (16 bytes), the entry count
 /// (`u16`, `1..=1,000`), then each entry as a tag byte and its members: tag
 /// `1` (in a class) holds the run id (16 bytes) and the retention class
-/// (`i16`); tag `2` (not yet found) holds the call id (16 bytes) and no class.
+/// (`i16`); tag `2` (not yet found) holds the call id (16 bytes) and no class;
+/// then the definition of the runs ([`RunDefinition`]): a tag byte, tag `1`
+/// (task) holds the task name (`u32` length and bytes), tag `2` (workflow)
+/// holds the workflow name, the version (`i16`) and the form (one byte), tag
+/// `3` (signal target) holds nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeferredCallRecord {
     pub app_database: AppDatabaseName,
@@ -932,6 +1065,8 @@ pub struct DeferredCallRecord {
     pub command_id: Uuid,
     /// The runs that the call names (`1..=1,000`).
     pub run_entries: Vec<DeferredRunEntry>,
+    /// What every run of the call is.
+    pub definition: RunDefinition,
 }
 
 impl DeferredCallRecord {
@@ -974,6 +1109,7 @@ impl DeferredCallRecord {
                 }
             }
         }
+        self.definition.write_text(&mut buf)?;
         DeferredCallText(buf).to_text()
     }
 
@@ -1049,6 +1185,7 @@ impl DeferredCallRecord {
                 }
             });
         }
+        let definition = RunDefinition::read_text(&mut reader)?;
         reader.finish()?;
         Ok(Self {
             app_database,
@@ -1056,6 +1193,7 @@ impl DeferredCallRecord {
             verb,
             command_id,
             run_entries,
+            definition,
         })
     }
 
@@ -2929,6 +3067,9 @@ mod tests {
             verb: DeferredVerb::of(CallerCommandKind::TaskSendBatch, Keying::Unkeyed),
             command_id: cmd_id,
             run_entries: entries,
+            definition: RunDefinition::Task {
+                task_name: "billing_task".to_owned(),
+            },
         };
         let text = record.to_text().expect("encode 1000-item deferred call");
         assert!(text.starts_with("dc_"), "expected dc_ prefix: {text}");
@@ -2959,7 +3100,22 @@ mod tests {
             verb: DeferredVerb::of(CallerCommandKind::Signal, Keying::Unkeyed),
             command_id: Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001),
             run_entries: entries,
+            definition: RunDefinition::SignalTarget,
         }
+    }
+
+    #[test]
+    fn each_verb_has_its_own_upper_snake_case_name() {
+        let mut names: Vec<&str> = DeferredVerb::ALL.iter().map(|verb| verb.name()).collect();
+        for name in &names {
+            assert!(
+                name.chars().all(|c| c.is_ascii_uppercase() || c == '_'),
+                "{name}"
+            );
+        }
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), DeferredVerb::ALL.len());
     }
 
     #[test]
@@ -3051,15 +3207,78 @@ mod tests {
         expected.extend_from_slice(&7_i16.to_be_bytes());
         expected.push(2);
         expected.extend_from_slice(not_found.as_bytes());
-        assert_eq!(DEFERRED_CALL_VERSION, 3);
+        expected.push(DEFINITION_TAG_SIGNAL_TARGET);
+        assert_eq!(DEFERRED_CALL_VERSION, 4);
         assert_eq!(
             record.to_text().expect("encode"),
             DeferredCallText(expected).to_text().expect("frame"),
-            "version 3: tag 1 holds a run id and a class, tag 2 holds a call id"
+            "version 4: tag 1 holds a run id and a class, tag 2 holds a call id, then the definition"
         );
         let parsed = DeferredCallRecord::parse(&record.to_text().expect("encode"))
             .expect("the text form parses");
         assert_eq!(parsed, record);
+    }
+
+    #[test]
+    fn the_definition_of_each_kind_round_trips_through_the_text_form() {
+        let definitions = [
+            RunDefinition::Task {
+                task_name: "billing.charge".to_owned(),
+            },
+            RunDefinition::Workflow {
+                workflow_name: "orders.fulfil".to_owned(),
+                version: 7,
+                form: WorkflowForm::Graph,
+            },
+            RunDefinition::Workflow {
+                workflow_name: "orders.fulfil".to_owned(),
+                version: 8,
+                form: WorkflowForm::DurableFunction,
+            },
+            RunDefinition::SignalTarget,
+        ];
+        for definition in definitions {
+            let mut record = record_with_entries(vec![DeferredRunEntry::in_class(
+                Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0002),
+                7,
+            )]);
+            record.definition = definition.clone();
+            let parsed = DeferredCallRecord::parse(&record.to_text().expect("encode"))
+                .expect("the text form parses");
+            assert_eq!(parsed.definition, definition);
+        }
+    }
+
+    #[test]
+    fn a_text_form_with_an_unknown_definition_tag_or_workflow_form_is_refused() {
+        let mut record = record_with_entries(vec![DeferredRunEntry::in_class(
+            Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0002),
+            7,
+        )]);
+        record.definition = RunDefinition::Workflow {
+            workflow_name: "w".to_owned(),
+            version: 1,
+            form: WorkflowForm::Graph,
+        };
+        let bytes = DeferredCallText::parse(&record.to_text().expect("encode"))
+            .expect("framed")
+            .0;
+        let reframed = |edit: &dyn Fn(&mut Vec<u8>)| {
+            let mut edited = bytes.clone();
+            edit(&mut edited);
+            DeferredCallRecord::parse(&DeferredCallText(edited).to_text().expect("frame"))
+        };
+        let form_at = bytes.len() - 1;
+        let tag_at = bytes.len() - (1 + 4 + 1 + 2 + 1);
+        assert_eq!(bytes[tag_at], DEFINITION_TAG_WORKFLOW);
+        assert!(matches!(
+            reframed(&|edited| edited[tag_at] = 9),
+            Err(TextFormError::Malformed { .. })
+        ));
+        assert!(matches!(
+            reframed(&|edited| edited[form_at] = 9),
+            Err(TextFormError::Malformed { .. })
+        ));
     }
 
     #[test]
@@ -3080,10 +3299,10 @@ mod tests {
             Err(TextFormError::Malformed { .. })
         ));
         assert!(matches!(
-            reframed(&|edited| edited[0] = 4),
-            Err(TextFormError::NewerFormat { version: 4, .. })
+            reframed(&|edited| edited[0] = 5),
+            Err(TextFormError::NewerFormat { version: 5, .. })
         ));
-        let tag_at = bytes.len() - 17;
+        let tag_at = bytes.len() - 18;
         assert_eq!(bytes[tag_at], 2);
         assert!(matches!(
             reframed(&|edited| edited[tag_at] = 9),
@@ -3699,6 +3918,9 @@ mod tests {
             verb: DeferredVerb::of(CallerCommandKind::TaskSend, Keying::Unkeyed),
             command_id: inline_id,
             run_entries: vec![DeferredRunEntry::in_class(inline_id, fx.period_14d_class)],
+            definition: RunDefinition::Task {
+                task_name: "billing_task".to_owned(),
+            },
         };
         let held_call = DeferredCallRecord {
             app_database: db_name.clone(),
@@ -3706,6 +3928,9 @@ mod tests {
             verb: DeferredVerb::of(CallerCommandKind::TaskSend, Keying::Unkeyed),
             command_id: held_id,
             run_entries: vec![DeferredRunEntry::in_class(held_id, fx.period_14d_class)],
+            definition: RunDefinition::Task {
+                task_name: "billing_task".to_owned(),
+            },
         };
 
         // Raise horsies_sweep_marks (record_kind = 1) past both IDs while the

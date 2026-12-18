@@ -245,74 +245,33 @@ context_union! {
     }
 }
 
-/// What the encoding of a recorded run refusal knows of its run limit: the
-/// capacity that the call read when the answer is encoded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RunLimitCapacity {
-    /// The refusal names no run limit: the answer has no capacity to read.
-    NoLimitNamed,
-    /// The current `max_open` of the limit that the refusal names.
-    MaxOpen(i32),
-}
-
-impl RunLimitCapacity {
-    /// The capacity to read for `refusal`: the id of its run limit, when it
-    /// names one. Pure.
-    pub(crate) const fn limit_to_read(refusal: &RecordedRunRefusal) -> Option<i32> {
-        match refusal {
-            RecordedRunRefusal::RunLimitFull { run_limit_id, .. } => Some(*run_limit_id),
-            RecordedRunRefusal::KeyConflict { .. } | RecordedRunRefusal::InputRefused { .. } => {
-                None
-            }
-        }
-    }
-}
-
 impl RunRefusalWire {
-    /// Encodes a recorded refusal. A `RunLimitFull` with no capacity read
-    /// raises the defect `RefusalFactsNotRead`.
-    pub(crate) fn of(refusal: RecordedRunRefusal, capacity: RunLimitCapacity) -> Self {
-        match (refusal, capacity) {
-            (
-                RecordedRunRefusal::RunLimitFull {
-                    run_limit_id,
-                    limit_name,
-                    limit_key_digest,
-                },
-                RunLimitCapacity::MaxOpen(max_open),
-            ) => Self::RunLimitFull {
+    /// Encodes a recorded refusal. The `limit_name` and the `max_open` of a
+    /// `RunLimitFull` are the name and the maximum in force when the refusal
+    /// was recorded, so a replay gives the same answer.
+    pub(crate) fn of(refusal: RecordedRunRefusal) -> Self {
+        match refusal {
+            RecordedRunRefusal::RunLimitFull {
+                run_limit_id,
+                limit_name,
+                limit_key_digest,
+                max_open,
+            } => Self::RunLimitFull {
                 run_limit_id: Int32(run_limit_id),
                 limit_name: Text(limit_name),
                 max_open: Int32(max_open),
                 limit_key_digest,
             },
-            (RecordedRunRefusal::RunLimitFull { .. }, RunLimitCapacity::NoLimitNamed) => {
-                crate::refusal::HorsiesDefect {
-                    subject: crate::refusal::DefectSubject::Component(
-                        crate::refusal::CoreComponent::Conversion,
-                    ),
-                    cause: crate::refusal::DefectCause::ContractBroken {
-                        what: crate::refusal::ContractDefect::RefusalFactsNotRead,
-                    },
-                }
-                .raise()
-            }
-            (
-                RecordedRunRefusal::KeyConflict {
-                    key_digest,
-                    existing_run_id,
-                    existing,
-                },
-                RunLimitCapacity::NoLimitNamed | RunLimitCapacity::MaxOpen(_),
-            ) => Self::KeyConflict {
+            RecordedRunRefusal::KeyConflict {
+                key_digest,
+                existing_run_id,
+                existing,
+            } => Self::KeyConflict {
                 key_digest,
                 existing_run_id,
                 existing: existing.into(),
             },
-            (
-                RecordedRunRefusal::InputRefused { cause },
-                RunLimitCapacity::NoLimitNamed | RunLimitCapacity::MaxOpen(_),
-            ) => Self::InputRefused { cause: Text(cause) },
+            RecordedRunRefusal::InputRefused { cause } => Self::InputRefused { cause: Text(cause) },
         }
     }
 }
@@ -327,7 +286,7 @@ context_union! {
 }
 
 impl RecordedSendWire {
-    pub(crate) fn of(send: RecordedSend, capacity: RunLimitCapacity) -> Self {
+    pub(crate) fn of(send: RecordedSend) -> Self {
         match send {
             RecordedSend::Sent { task_run_id, limit } => Self::Sent {
                 task_run_id,
@@ -338,7 +297,7 @@ impl RecordedSendWire {
                 run: run.into(),
             },
             RecordedSend::Refused(refusal) => Self::Refused {
-                refusal: RunRefusalWire::of(refusal, capacity),
+                refusal: RunRefusalWire::of(refusal),
             },
         }
     }
@@ -354,7 +313,7 @@ context_union! {
 }
 
 impl RecordedStartWire {
-    pub(crate) fn of(start: RecordedStart, capacity: RunLimitCapacity) -> Self {
+    pub(crate) fn of(start: RecordedStart) -> Self {
         match start {
             RecordedStart::Started {
                 workflow_run_id,
@@ -371,7 +330,7 @@ impl RecordedStartWire {
                 run: run.into(),
             },
             RecordedStart::Refused(refusal) => Self::Refused {
-                refusal: RunRefusalWire::of(refusal, capacity),
+                refusal: RunRefusalWire::of(refusal),
             },
         }
     }
@@ -531,7 +490,7 @@ context_union! {
 }
 
 impl SignalOrStartRefusalWire {
-    pub(crate) fn of(refusal: RecordedSignalOrStartRefusal, capacity: RunLimitCapacity) -> Self {
+    pub(crate) fn of(refusal: RecordedSignalOrStartRefusal) -> Self {
         match refusal {
             RecordedSignalOrStartRefusal::KeyRunEnding { workflow_run_id } => {
                 Self::KeyRunEnding { workflow_run_id }
@@ -547,7 +506,7 @@ impl SignalOrStartRefusalWire {
                 refusal: refusal.into(),
             },
             RecordedSignalOrStartRefusal::Start(refusal) => Self::Start {
-                refusal: RunRefusalWire::of(refusal, capacity),
+                refusal: RunRefusalWire::of(refusal),
             },
         }
     }
@@ -579,7 +538,6 @@ impl RecordedSignalOrStartWire {
     pub(crate) fn from_with_retention(
         answer: RecordedSignalOrStart,
         retention: RetentionWire,
-        capacity: RunLimitCapacity,
     ) -> Self {
         match answer {
             RecordedSignalOrStart::StartedWithSignal {
@@ -619,7 +577,7 @@ impl RecordedSignalOrStartWire {
                 },
             },
             RecordedSignalOrStart::Refused(refusal) => Self::Refused {
-                refusal: SignalOrStartRefusalWire::of(refusal, capacity),
+                refusal: SignalOrStartRefusalWire::of(refusal),
             },
         }
     }

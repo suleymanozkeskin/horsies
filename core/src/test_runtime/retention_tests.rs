@@ -58,7 +58,7 @@ async fn keyed_start(
         "key": key,
         "keep": { "kind": "window", "keep": keep_days * 86_400 * 1_000_000 },
     });
-    let args = json!({ "workflow": { "name": flow, "version": 1 }, "item": item });
+    let args = json!({ "workflow": { "name": flow, "version": 1, "form": { "kind": "graph" } }, "item": item });
     let (answer, _) = answered(app_call(runtime, "start_workflow", args, input).await);
     let item = &answer["answer"]["item"];
     let run = run_of(item);
@@ -222,7 +222,7 @@ async fn sealed_segments_immutable_and_retained_with_run() {
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_on(&database).await;
     let args = json!({
-        "workflow": { "name": SEGMENT_FLOW, "version": 1 },
+        "workflow": { "name": SEGMENT_FLOW, "version": 1, "form": { "kind": "durable_function" } },
         "item": workflow_item(whole(b"1")),
     });
     let (answer, _) = answered(app_call(&runtime, "start_workflow", args, b"1").await);

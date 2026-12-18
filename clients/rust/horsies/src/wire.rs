@@ -689,7 +689,8 @@ pub(crate) fn workflow_target_and_item<S: StartCall>(
     let retention = retention_wire(name_of_call, retention)?;
     let target = WorkflowTarget {
         name: registered_name(name_of_call, "workflow", parts.name)?,
-        version: Some(version),
+        version,
+        form: parts.form,
     };
     let deadline =
         WorkflowDeadlineWire(workflow_start_deadline_of(name_of_call, options.deadline)?);
@@ -1143,9 +1144,10 @@ mod tests {
         let request =
             start_workflow_request(&specs(), &order_call(), None, CallName::Start).expect("built");
         assert_eq!(request.workflow.name.as_str(), "order");
+        assert_eq!(request.workflow.version.get(), 2);
         assert_eq!(
-            request.workflow.version.map(|version| version.get()),
-            Some(2)
+            request.workflow.form,
+            horsies_core::definitions::WorkflowForm::DurableFunction
         );
         assert!(matches!(
             request.item.deadline.0,

@@ -44,7 +44,7 @@ async fn harness() -> GraphTestHarness {
 }
 
 fn workflow(name: &str) -> Value {
-    json!({ "name": name, "version": 1 })
+    json!({ "name": name, "version": 1, "form": { "kind": "graph" } })
 }
 
 fn start_args(name: &str, item: Value) -> Value {

@@ -15,7 +15,7 @@ use chrono::Utc;
 use super::*;
 use crate::broker::enqueue_task::SendLimitDisposition;
 use crate::broker::outbox::{
-    CallerCommandKind, DeferredCallStorage, DeferredRunEntry, DeferredVerb, Keying,
+    CallerCommandKind, DeferredCallStorage, DeferredRunEntry, DeferredVerb, Keying, RunDefinition,
 };
 use crate::catalog::RunEndKind;
 use crate::core::config::app_databases::AppDatabaseName;
@@ -54,6 +54,9 @@ fn call_of(first_run: Uuid, storage: DeferredCallStorage) -> DeferredCallRecord 
             DeferredRunEntry::in_class(first_run, 1),
             DeferredRunEntry::in_class(Uuid::from_u128(99), 1),
         ],
+        definition: RunDefinition::Task {
+            task_name: "billing_task".to_owned(),
+        },
     }
 }
 

@@ -376,7 +376,7 @@ fn schedule_args(name: &str) -> Value {
 }
 
 fn workflow_ref(name: &str) -> Value {
-    json!({"name": name, "version": 1})
+    json!({"name": name, "version": 1, "form": { "kind": "graph" }})
 }
 
 fn signal_of(payload: &Value) -> Value {

@@ -26,7 +26,10 @@ use crate::client::{
     AnyAnswer, AttemptHandle, Connected, ConnectedScope, CrashOr, FaultSeam, HeldFence,
     LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks,
 };
-use crate::core::history::rerun::{CallerResult, CallerStatement, CallerTransaction, SqlStateOf};
+use crate::core::history::rerun::caller::OwedAtCommit;
+use crate::core::history::rerun::{
+    CallerCommit, CallerResult, CallerStatement, CallerTransaction, SqlStateOf,
+};
 use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::NoValueCodec;
 use crate::refusal::{
@@ -411,10 +414,10 @@ impl CallerOperation for ScriptedCallerOp {
         self,
         _on: &'a Connected,
         _caller: &'a mut T,
-    ) -> OperationFuture<'a, u32> {
+    ) -> OperationFuture<'a, CallerCommit<u32>> {
         Box::pin(async move {
             match self.script {
-                Script::Answers(answer) => Ok(answer),
+                Script::Answers(answer) => Ok(CallerCommit::new(answer, OwedAtCommit::Nothing)),
                 Script::Refuses(kind) => Err(Failure::Refused {
                     kind,
                     detail: RefusalDetail::new("scripted"),

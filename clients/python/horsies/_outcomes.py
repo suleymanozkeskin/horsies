@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from ._errors import Error
     from ._reasons import ApplyRefused, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, CallerTransactionFailed, CancelRefusedTaskRunning, Cancelled, CommandNotAllowedInState, CommandOnOwnRun, DeadlinePassed, DeployError, EndJoinNotMet, FeedGap, FeedPositionAheadOfReader, FeedReaderNotRegistered, FireTimeTakenByAnotherRun, GraphNotBuiltYet, IdRangeClosed, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding, LostReplyCallAgain, LostReplyOnlyAsRepeat, MaybeReason, NodeSkipped, NotQuarantined, OutcomeUnknowable, QuarantineNotCurrent, Reason, RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunAlreadyEnded, RunDroppedByRetention, RunEndReason, RunLimitFull, RunNotFound, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ScheduleOwnedByCode, ScheduleWasRemoved, SignalBufferFull, SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding, StepNotInGraph, StepNotRecordedYet, SystemFailure, TaskRunIsStepOfWorkflowRun, TokenOfAnotherRun, TransientError, ValueErased, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, WaitTargetRunsInsideWakeUp, WorkerAlreadyDeclaredDead, WorkerNotFound
     from ._runs import AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, AttemptFacts, DurableRunRef, EncodedError, EncodedTaskRunRef, EncodedValue, EncodedWorkflowRunRef, GraphRunRef, EndHooksStarted, EventAtPosition, FeedEvent, FeedPosition, Fire, HealthReport, KeyedRun, OutputChunk, Page, QueueState, RegisteredWorkflow, RunEndKind, RunLimitState, RunPage, ScheduleState, SignalSent, StepFacts, StopCause, TaskRunId, TaskRunStateCode, WorkflowRunEvent, WorkflowRunId, WorkflowRunState, WorkflowRunStateCode, ChangeToken, ReplyNotComingCause
+    from horsies.core.held_calls import HeldApply
 
 @final
 class Ok[T]:
@@ -359,9 +360,9 @@ class DeferredCall:
 
     __slots__ = ('_text', '_decoder')
     _text: str
-    _decoder: Callable[[object, bool], Any] | None
+    _decoder: HeldApply
 
-    def __init__(self, text: str, decoder: Callable[[object, bool], Any] | None = None) -> None:
+    def __init__(self, text: str, decoder: HeldApply) -> None:
         self._text = text
         self._decoder = decoder
 
@@ -370,7 +371,7 @@ class DeferredCall:
 
     @staticmethod
     def parse(text: str) -> Ok[AnyDeferredCall] | Err[InvalidCall[ParseDeferredInvalid]]:
-        from horsies.core.lost_calls import parse_deferred_call_text
+        from horsies.core.held_calls import parse_deferred_call_text
 
         return parse_deferred_call_text(text)
 

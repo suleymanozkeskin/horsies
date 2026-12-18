@@ -89,9 +89,9 @@ class DeferredCall:
 
     __slots__ = ('_text', '_decoder')
     _text: str
-    _decoder: Callable[[object, bool], Any] | None
+    _decoder: HeldApply
 
-    def __init__(self, text: str, decoder: Callable[[object, bool], Any] | None = None) -> None:
+    def __init__(self, text: str, decoder: HeldApply) -> None:
         self._text = text
         self._decoder = decoder
 
@@ -100,7 +100,7 @@ class DeferredCall:
 
     @staticmethod
     def parse(text: str) -> Ok[AnyDeferredCall] | Err[InvalidCall[ParseDeferredInvalid]]:
-        from horsies.core.lost_calls import parse_deferred_call_text
+        from horsies.core.held_calls import parse_deferred_call_text
 
         return parse_deferred_call_text(text)
 

@@ -26,7 +26,8 @@ use crate::broker::outbox::task_caller::{
 use crate::broker::outbox::{CallerBatchOutcome, CallerSendOutcome, DeferredCallRecord};
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::rerun::CallerTransaction;
+use crate::core::history::rerun::caller::OwedAtCommit;
+use crate::core::history::rerun::{CallerCommit, CallerTransaction};
 use crate::db::{Transaction, WorkDeadline};
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::runner::CallerRun;
@@ -56,6 +57,13 @@ pub(crate) fn caller_site(call: CallName) -> CallSite {
         access: StatementAccess::CallerTransaction,
         lost_reply: LostReplyRepair::ReadOnly,
     }
+}
+
+/// The answer of a call queued in the outbox of a separate app database: the
+/// caller's transaction owes no notice in `horsies_notice_outbox` (the relay
+/// of that database wakes by its own notice or poll).
+pub(crate) fn queued<A>(answer: A) -> CallerCommit<A> {
+    CallerCommit::new(answer, OwedAtCommit::Nothing)
 }
 
 /// What a task send in the caller's transaction answers.
@@ -107,7 +115,7 @@ impl SendTaskInCaller {
         tx: &mut Transaction<'_>,
         log: StatementLog,
         deadline: WorkDeadline,
-    ) -> Result<CallerSendAnswer, crate::refusal::Failure> {
+    ) -> Result<CallerCommit<CallerSendAnswer>, crate::refusal::Failure> {
         let site = caller_site(CallName::Send);
         let item = self.send.prepared();
         if item.once.is_none() {
@@ -119,7 +127,7 @@ impl SendTaskInCaller {
         let mut run = CallerRun::new(&mut own);
         send_in_caller(&mut run, self.app_database, item, SendMode::Fresh)
             .await
-            .map(CallerSendAnswer::Horsies)
+            .map(|commit| commit.map(CallerSendAnswer::Horsies))
             .map_err(|error| error.failure(&site))
     }
 }
@@ -142,7 +150,7 @@ impl CallerOperation for SendTaskInCaller {
         self,
         on: &'a Connected,
         caller: &'a mut T,
-    ) -> OperationFuture<'a, CallerSendAnswer> {
+    ) -> OperationFuture<'a, CallerCommit<CallerSendAnswer>> {
         Box::pin(async move {
             let prelude = prelude_site(CallName::Send);
             let site = caller_site(CallName::Send);
@@ -162,12 +170,12 @@ impl CallerOperation for SendTaskInCaller {
                     }
                     send_in_caller(&mut run, self.app_database.clone(), item, SendMode::Fresh)
                         .await
-                        .map(CallerSendAnswer::Horsies)
+                        .map(|commit| commit.map(CallerSendAnswer::Horsies))
                         .map_err(|error| error.failure(&site))
                 }
                 CallerDatabase::App(outbox) => outbox_send(&mut run, outbox, item)
                     .await
-                    .map(|call| CallerSendAnswer::Queued { call })
+                    .map(|call| queued(CallerSendAnswer::Queued { call }))
                     .map_err(|error| error.failure(&site)),
             }
         })
@@ -203,7 +211,7 @@ impl SendTaskBatchInCaller {
         tx: &mut Transaction<'_>,
         log: StatementLog,
         deadline: WorkDeadline,
-    ) -> Result<CallerBatchAnswer, crate::refusal::Failure> {
+    ) -> Result<CallerCommit<CallerBatchAnswer>, crate::refusal::Failure> {
         let site = caller_site(CallName::SendBatch);
         let batch = self.batch.prepared();
         if batch.items.iter().all(|item| item.once.is_none()) {
@@ -215,7 +223,7 @@ impl SendTaskBatchInCaller {
         let mut run = CallerRun::new(&mut own);
         send_batch_in_caller(&mut run, self.app_database, batch, None, SendMode::Fresh)
             .await
-            .map(CallerBatchAnswer::Horsies)
+            .map(|commit| commit.map(CallerBatchAnswer::Horsies))
             .map_err(|error| error.failure(&site))
     }
 }
@@ -237,7 +245,7 @@ impl CallerOperation for SendTaskBatchInCaller {
         self,
         on: &'a Connected,
         caller: &'a mut T,
-    ) -> OperationFuture<'a, CallerBatchAnswer> {
+    ) -> OperationFuture<'a, CallerCommit<CallerBatchAnswer>> {
         Box::pin(async move {
             let prelude = prelude_site(CallName::SendBatch);
             let site = caller_site(CallName::SendBatch);
@@ -263,12 +271,12 @@ impl CallerOperation for SendTaskBatchInCaller {
                         SendMode::Fresh,
                     )
                     .await
-                    .map(CallerBatchAnswer::Horsies)
+                    .map(|commit| commit.map(CallerBatchAnswer::Horsies))
                     .map_err(|error| error.failure(&site))
                 }
                 CallerDatabase::App(outbox) => outbox_send_batch(&mut run, outbox, batch, None)
                     .await
-                    .map(|call| CallerBatchAnswer::Queued { call })
+                    .map(|call| queued(CallerBatchAnswer::Queued { call }))
                     .map_err(|error| error.failure(&site)),
             }
         })

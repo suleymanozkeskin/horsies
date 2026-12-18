@@ -18,7 +18,8 @@
 use crate::broker::outbox::{AppOutbox, DeferredCallRecord};
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::rerun::CallerTransaction;
+use crate::core::history::rerun::caller::OwedAtCommit;
+use crate::core::history::rerun::{CallerCommit, CallerTransaction};
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::signals::held::{
     hold_signal_in_outbox, hold_signal_on_horsies, HeldSignal,
@@ -79,7 +80,7 @@ impl SignalWorkflowInCaller {
         self,
         codec: &dyn crate::core::value_codec::ValueCodec,
         caller: &mut T,
-    ) -> Result<SignalInCallerAnswer, crate::refusal::Failure> {
+    ) -> Result<CallerCommit<SignalInCallerAnswer>, crate::refusal::Failure> {
         let site = CallSite {
             call: CallName::Signal,
             access: StatementAccess::CallerTransaction,
@@ -90,12 +91,20 @@ impl SignalWorkflowInCaller {
             Storage::Horsies { app_database } => {
                 hold_signal_on_horsies(&mut run, Some(codec), &self.prepared, app_database.clone())
                     .await
-                    .map(SignalInCallerAnswer::Held)
+                    .map(|held| {
+                        let owed = OwedAtCommit::Notices(held.caller_transaction);
+                        CallerCommit::new(SignalInCallerAnswer::Held(held), owed)
+                    })
             }
             Storage::Outbox(outbox) => {
                 hold_signal_in_outbox(&mut run, Some(codec), &self.prepared, outbox)
                     .await
-                    .map(|call| SignalInCallerAnswer::Outboxed { call })
+                    .map(|call| {
+                        CallerCommit::new(
+                            SignalInCallerAnswer::Outboxed { call },
+                            OwedAtCommit::Nothing,
+                        )
+                    })
             }
         }
         .map_err(|error| error.failure(&site))
@@ -162,7 +171,7 @@ impl CallerOperation for SignalWorkflowInCaller {
         self,
         on: &'a Connected,
         caller: &'a mut T,
-    ) -> OperationFuture<'a, SignalInCallerAnswer> {
+    ) -> OperationFuture<'a, CallerCommit<SignalInCallerAnswer>> {
         Box::pin(self.apply_with_codec(on.codec().as_ref(), caller))
     }
 }

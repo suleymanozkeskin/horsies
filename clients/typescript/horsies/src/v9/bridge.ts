@@ -26,6 +26,49 @@ export interface NativeTextOutcome {
   readonly detail?: string | null;
 }
 
+/** The runs that a lost call text names and what they are runs of; `form` says which of the other fields are set. */
+export interface NativeLostCallRunsOutcome {
+  readonly ok: boolean;
+  readonly form?: "TASK" | "WORKFLOW" | "SIGNAL_TARGET" | null;
+  readonly runs?: readonly string[] | null;
+  readonly taskName?: string | null;
+  readonly workflowName?: string | null;
+  readonly workflowVersion?: number | null;
+  readonly workflowForm?: "GRAPH" | "DURABLE_FUNCTION" | null;
+  readonly code?: string | null;
+  readonly detail?: string | null;
+}
+
+/** The facts of a held call text: its verb and what its runs are; `form` says which of the other fields are set. */
+export interface NativeDeferredCallOutcome {
+  readonly ok: boolean;
+  readonly verb?: DeferredVerbName | null;
+  readonly form?: "TASK" | "WORKFLOW" | "SIGNAL_TARGET" | null;
+  readonly taskName?: string | null;
+  readonly workflowName?: string | null;
+  readonly workflowVersion?: number | null;
+  readonly workflowForm?: "GRAPH" | "DURABLE_FUNCTION" | null;
+  readonly code?: string | null;
+  readonly detail?: string | null;
+}
+
+/** The name of a held verb on the wire from the core. */
+export type DeferredVerbName =
+  | "TASK_SEND"
+  | "TASK_SEND_KEYED"
+  | "TASK_SEND_BATCH"
+  | "TASK_SEND_BATCH_KEYED"
+  | "TASK_RERUN"
+  | "TASK_RERUN_KEYED"
+  | "WORKFLOW_START"
+  | "WORKFLOW_START_KEYED"
+  | "WORKFLOW_START_BATCH"
+  | "WORKFLOW_START_BATCH_KEYED"
+  | "WORKFLOW_RERUN"
+  | "WORKFLOW_RERUN_KEYED"
+  | "SIGNAL"
+  | "SIGNAL_OR_START";
+
 export interface NativeQuarantineId {
   readonly ok: boolean;
   readonly eventSeq?: bigint | null;
@@ -365,6 +408,7 @@ export interface NativeCoreTestRuntime {
   runWire(meta: Uint8Array, values: Uint8Array): Promise<NativeEnvelope<NativeWireReply>>;
   crashAt(point: string): NativeEnvelope<undefined>;
   loseNextReply(call: string): NativeEnvelope<undefined>;
+  loseReplyUntilGiveUp(call: string): NativeEnvelope<undefined>;
   withBody(
     taskName: string,
     body: (callId: bigint, arg: NativeTaskInvocation) => void,
@@ -478,8 +522,9 @@ export interface BridgeAddon {
   ): NativeEnvelope<NativeTextOutcome>;
   parseChangeToken(text: string): NativeEnvelope<NativeTextOutcome>;
   parsePageCursor(text: string): NativeEnvelope<NativeTextOutcome>;
-  parseDeferredCall(text: string): NativeEnvelope<NativeTextOutcome>;
+  parseDeferredCall(text: string): NativeEnvelope<NativeDeferredCallOutcome>;
   lostCallSubtag(text: string): NativeEnvelope<NativeTextOutcome>;
+  lostCallRuns(text: string): NativeEnvelope<NativeLostCallRunsOutcome>;
   scheduleFireTimes(
     patternJson: string,
     timeZone: string,

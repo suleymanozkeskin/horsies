@@ -164,15 +164,18 @@ describe("send and sendKeyed", () => {
 });
 
 describe("lost reply and repeat", () => {
-  test("loseReplyUntilGiveUp is a defect that names the missing core part (the core has no such operation yet)", async () => {
-    await withApp("loseuntil", async (_app, rt) => {
-      assert.throws(
-        () => rt.loseReplyUntilGiveUp("SEND"),
-        (error: unknown) =>
-          error instanceof Error &&
-          error.name === "HorsiesDefect" &&
-          error.message.includes("the core has no operation"),
-      );
+  test("loseReplyUntilGiveUp: the app sees MAYBE_SENT with the run of the lost send", async () => {
+    await withApp("loseuntil", async (app, rt) => {
+      rt.loseReplyUntilGiveUp("SEND");
+
+      const lost = await app.send(echo, { text: "a" });
+
+      assert.equal(lost.kind, "MAYBE_SENT");
+
+      if (lost.kind === "MAYBE_SENT") {
+        assert.equal(lost.reason.retry, "ONLY_AS_REPEAT");
+        assert.match(lost.run.id.toText(), /^tr_/);
+      }
     });
   });
 

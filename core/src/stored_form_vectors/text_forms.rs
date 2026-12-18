@@ -6,7 +6,7 @@
 use crate::broker::outbox::{
     decode_caller_command_payload, encode_task_rerun_command_payload, CallerCommandKind,
     DecodedCallerCommand, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
-    Keying, TaskRerunCommandPayload,
+    Keying, RunDefinition, TaskRerunCommandPayload,
 };
 use crate::broker::repeat::{
     decode_text_form, encode_text_form, FeedPositionText, FeedPositionWithin, TextFormError,
@@ -95,6 +95,9 @@ fn task_list_cursor_and_deferred_call_rerun_forms_round_trip() {
         verb: DeferredVerb::of(CallerCommandKind::TaskRerun, Keying::Unkeyed),
         command_id: run_id,
         run_entries: vec![DeferredRunEntry::in_class(run_id, 3)],
+        definition: RunDefinition::Task {
+            task_name: "billing_task".to_owned(),
+        },
     };
     let dc_text = dc.to_text().unwrap();
     assert!(dc_text.starts_with("dc_"));
@@ -173,4 +176,13 @@ fn a_feed_position_with_a_bad_payload_is_refused() {
             "{payload:?}"
         );
     }
+}
+
+/// The lost-call text names the form of a workflow, so its envelope is of
+/// version 3: a text of version 2 does not name one and is refused.
+#[test]
+fn the_lost_call_text_envelope_is_of_version_three() {
+    use crate::broker::repeat::OUTCOME_UNKNOWN_FORMAT_VERSION;
+    assert_eq!(OUTCOME_UNKNOWN_FORMAT_VERSION, 3);
+    assert_eq!(TextFormKind::OutcomeUnknown.format_version(), 3);
 }

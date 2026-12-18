@@ -191,6 +191,31 @@ impl CoreTestRuntime {
     }
 
     #[napi(ts_return_type = "NativeEnvelope<undefined>")]
+    pub fn lose_reply_until_give_up(&self, call: String) -> Envelope<()> {
+        sync_call("CoreTestRuntime.lose_reply_until_give_up", || {
+            let Some(parsed) = CallName::ALL
+                .iter()
+                .copied()
+                .find(|c| c.wire_value() == call)
+            else {
+                return Envelope::Thrown(NativeThrown::ClientDefect {
+                    subject: "CoreTestRuntime.lose_reply_until_give_up".to_owned(),
+                    rule: format!("unknown CallName {call:?}"),
+                });
+            };
+            let guard = self
+                .slot
+                .try_read()
+                .unwrap_or_else(|_| runtime_closed_defect());
+            let Some(rt) = guard.as_ref() else {
+                runtime_closed_defect()
+            };
+            rt.lose_reply_until_give_up(parsed);
+            Envelope::Value(())
+        })
+    }
+
+    #[napi(ts_return_type = "NativeEnvelope<undefined>")]
     pub fn with_body(
         &self,
         task_name: String,

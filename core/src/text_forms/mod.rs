@@ -29,11 +29,14 @@ pub use crate::broker::repeat::{
     TEXT_FORM_FORMAT_VERSION,
 };
 
+use crate::broker::outbox::RunDefinition;
+use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
     decode_text_form, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
     OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch,
 };
 use crate::refusal::{TaskRunId, WorkflowRunId};
+use crate::workflow_engine::start::PreparedWorkflowStart;
 use signal::OutcomeUnknownSignal;
 use signal_or_start::OutcomeUnknownSignalOrStart;
 use task_rerun::OutcomeUnknownTaskRerun;
@@ -115,82 +118,139 @@ pub fn subtag_of_text(text: &str) -> Result<LostCallSubtag, TextFormError> {
 }
 
 /// The runs that a lost call names: the runs that its first copy created or
-/// the run that it signaled. Closed: a lost call names task runs or workflow
-/// runs, never both.
+/// the run that it signaled, and what those runs are runs of. Closed: a lost
+/// call names task runs or workflow runs, never both.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LostCallRuns {
-    /// The task runs of a send, a batch or a rerun, in call order.
-    Task(Vec<TaskRunId>),
+    /// The task runs of a send, a batch or a rerun, in call order, and the
+    /// name of their task.
+    Task {
+        runs: Vec<TaskRunId>,
+        task_name: String,
+    },
     /// The workflow runs of a start, a batch, a rerun or a signal or start
-    /// (its start's run), or the run that a signal named, in call order.
-    Workflow(Vec<WorkflowRunId>),
+    /// (its start's run), or the run that a signal named, in call order. The
+    /// definition is `RunDefinition::Workflow` for every call but a signal,
+    /// whose runs have `RunDefinition::SignalTarget`.
+    Workflow {
+        runs: Vec<WorkflowRunId>,
+        definition: RunDefinition,
+    },
+}
+
+fn task_runs(ids: Vec<uuid::Uuid>, task_name: String) -> LostCallRuns {
+    LostCallRuns::Task {
+        runs: ids.into_iter().map(TaskRunId::new).collect(),
+        task_name,
+    }
+}
+
+fn workflow_runs(ids: Vec<uuid::Uuid>, definition: RunDefinition) -> LostCallRuns {
+    LostCallRuns::Workflow {
+        runs: ids.into_iter().map(WorkflowRunId::new).collect(),
+        definition,
+    }
+}
+
+/// The definition of the runs of a lost workflow start: its name, its version
+/// and its form.
+///
+/// Errors: [`TextFormError::Malformed`] for a start that names no version (a
+/// client always names one).
+fn start_definition(
+    start: &PreparedWorkflowStart,
+    form: WorkflowForm,
+) -> Result<RunDefinition, TextFormError> {
+    match start.version {
+        Some(version) => Ok(RunDefinition::Workflow {
+            workflow_name: start.workflow_name.clone(),
+            version,
+            form,
+        }),
+        None => Err(TextFormError::Malformed {
+            expected: TextFormKind::OutcomeUnknown,
+            reason: "a lost workflow start text names no workflow version",
+        }),
+    }
 }
 
 /// The runs that the lost call text `text` names. Pure: reads the text only.
 ///
 /// Errors: [`TextFormError`] for a text that is not a well-formed
-/// `OutcomeUnknown` text form of one of the eight subtags, or a rerun text
-/// that holds no new run id.
+/// `OutcomeUnknown` text form of one of the eight subtags, a rerun text that
+/// holds no new run id, or a workflow start text that names no version.
 pub fn runs_of_text(text: &str) -> Result<LostCallRuns, TextFormError> {
-    let workflow = |ids: Vec<uuid::Uuid>| {
-        Ok(LostCallRuns::Workflow(
-            ids.into_iter().map(WorkflowRunId::new).collect(),
-        ))
-    };
-    let task = |ids: Vec<uuid::Uuid>| {
-        Ok(LostCallRuns::Task(
-            ids.into_iter().map(TaskRunId::new).collect(),
-        ))
-    };
     match subtag_of_text(text)? {
         LostCallSubtag::TaskSend => {
-            task(vec![OutcomeUnknownTaskSend::parse(text)?.send.task_run_id])
+            let send = OutcomeUnknownTaskSend::parse(text)?.send;
+            Ok(task_runs(vec![send.task_run_id], send.task_name))
         }
-        LostCallSubtag::TaskSendBatch => task(
-            OutcomeUnknownTaskSendBatch::parse(text)?
-                .batch
-                .items
-                .iter()
-                .map(|item| item.task_run_id)
-                .collect(),
-        ),
-        LostCallSubtag::WorkflowStart => workflow(vec![
-            OutcomeUnknownWorkflowStart::parse(text)?
-                .start
-                .workflow_run_id,
-        ]),
-        LostCallSubtag::WorkflowStartBatch => workflow(
-            OutcomeUnknownWorkflowStartBatch::parse(text)?
-                .batch
-                .items
-                .iter()
-                .map(|item| item.workflow_run_id)
-                .collect(),
-        ),
-        LostCallSubtag::Signal => workflow(vec![
-            OutcomeUnknownSignal::parse(text)?
-                .signal
-                .target()
-                .workflow_run_id,
-        ]),
-        LostCallSubtag::SignalOrStart => workflow(vec![
-            OutcomeUnknownSignalOrStart::parse(text)?
-                .start
-                .workflow_run_id,
-        ]),
+        LostCallSubtag::TaskSendBatch => {
+            let items = OutcomeUnknownTaskSendBatch::parse(text)?.batch.items;
+            let task_name = items.first().map(|item| item.task_name.clone());
+            let ids = items.iter().map(|item| item.task_run_id).collect();
+            match task_name {
+                Some(name) => Ok(task_runs(ids, name)),
+                None => Err(malformed("a lost task batch text holds no item")),
+            }
+        }
+        LostCallSubtag::WorkflowStart => {
+            let lost = OutcomeUnknownWorkflowStart::parse(text)?;
+            let definition = start_definition(&lost.start, lost.form)?;
+            Ok(workflow_runs(vec![lost.start.workflow_run_id], definition))
+        }
+        LostCallSubtag::WorkflowStartBatch => workflow_batch_runs(text),
+        LostCallSubtag::Signal => {
+            let target = OutcomeUnknownSignal::parse(text)?.signal.target();
+            Ok(workflow_runs(
+                vec![target.workflow_run_id],
+                RunDefinition::SignalTarget,
+            ))
+        }
+        LostCallSubtag::SignalOrStart => {
+            let lost = OutcomeUnknownSignalOrStart::parse(text)?;
+            let definition = start_definition(&lost.start, lost.form)?;
+            Ok(workflow_runs(vec![lost.start.workflow_run_id], definition))
+        }
         LostCallSubtag::TaskRerun => {
-            let request = OutcomeUnknownTaskRerun::parse(text)?.request;
+            let lost = OutcomeUnknownTaskRerun::parse(text)?;
+            let request = lost.request;
             match request.new_task_run_id.or(request.command_id) {
-                Some(run) => task(vec![run]),
-                None => Err(TextFormError::Malformed {
-                    expected: TextFormKind::OutcomeUnknown,
-                    reason: "a lost task rerun text holds no new run id",
-                }),
+                Some(run) => Ok(task_runs(vec![run], lost.task_name)),
+                None => Err(malformed("a lost task rerun text holds no new run id")),
             }
         }
         LostCallSubtag::WorkflowRerun => {
-            workflow(vec![LostWorkflowRerun::parse(text)?.request.command_id])
+            let lost = LostWorkflowRerun::parse(text)?;
+            Ok(workflow_runs(
+                vec![lost.request.command_id],
+                lost.definition.run_definition(),
+            ))
         }
+    }
+}
+
+fn workflow_batch_runs(text: &str) -> Result<LostCallRuns, TextFormError> {
+    let lost = OutcomeUnknownWorkflowStartBatch::parse(text)?;
+    let first = lost
+        .batch
+        .items
+        .first()
+        .ok_or_else(|| malformed("a lost workflow batch text holds no item"))?;
+    let definition = start_definition(first, lost.form)?;
+    let ids = lost
+        .batch
+        .items
+        .iter()
+        .map(|item| item.workflow_run_id)
+        .collect();
+    Ok(workflow_runs(ids, definition))
+}
+
+fn malformed(reason: &'static str) -> TextFormError {
+    TextFormError::Malformed {
+        expected: TextFormKind::OutcomeUnknown,
+        reason,
     }
 }
 

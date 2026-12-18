@@ -15,6 +15,8 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::outbox::RunDefinition;
+use crate::broker::registries::WorkflowForm;
 use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, DEDUP_KEY_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM, MAX_ATTEMPTS_MAX,
     MAX_ATTEMPTS_MIN, OPERATOR_REASON_MAXIMUM, QUEUE_NAME_MAX_BYTES, TEXT_FORM_MAX_DEFERRED_CALL,
@@ -128,18 +130,33 @@ wire_request!(SendTaskBatchRequest {
     items: Items<TaskItem, BATCH_ITEM_MAXIMUM> => CallField::Items,
 });
 
-/// The workflow of a start: v9 `workflow`, its name and its version (none:
-/// the newest registered version).
+/// The workflow of a start: v9 `workflow`, its name, its version and its form
+/// (a durable function or a graph). The client states all three from its typed
+/// definition; the core stores them in the call that it holds and does not read
+/// the registry to find them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowTarget {
     pub name: RegisteredName,
-    pub version: Option<WorkflowVersion>,
+    pub version: WorkflowVersion,
+    pub form: WorkflowForm,
 }
 
 wire_request!(WorkflowTarget {
     name: RegisteredName => CallField::Workflow,
-    version: Option<WorkflowVersion> => CallField::Version,
+    version: WorkflowVersion => CallField::Version,
+    form: WorkflowForm => CallField::Workflow,
 });
+
+impl WorkflowTarget {
+    /// The definition that the runs of a call to this workflow have. Pure.
+    pub(crate) fn definition(&self) -> RunDefinition {
+        RunDefinition::Workflow {
+            workflow_name: self.name.as_str().to_owned(),
+            version: super::build::narrow(self.version.0),
+            form: self.form,
+        }
+    }
+}
 
 /// One workflow run to start: the v9 `input`, `key`, `deadline`, `delay`,
 /// `priority` (none: the version's wake-up priority) and `retention` (the

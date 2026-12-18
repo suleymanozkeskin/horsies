@@ -4,13 +4,16 @@
 
 use super::*;
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
+use crate::broker::outbox::RunDefinition;
 use crate::broker::outbox::{
     decode_held_signal_payload, ensure_app_outbox_schema, HeldSignalCommand, HeldSignalKind,
     APP_OUTBOX_TABLE,
 };
+use crate::broker::owed_notices::COMMIT_WATCH_SPAN;
 use crate::broker::registries::WorkflowForm;
 use crate::catalog::{DeployCode, TransientCode};
 use crate::client::{Connected, FaultSeam};
+use crate::core::defaults::RELAY_NOTICE_CHANNEL;
 use crate::core::history::rerun::caller::OwnTransaction;
 use crate::core::history::rerun::{
     CallerResult, CallerStatement, CallerTransaction, SqlStateCode, SqlStateOf,
@@ -38,6 +41,15 @@ async fn fixture() -> GraphTestHarness {
         .with_workflow(durable.with_signal("ask", 4))
         .observing_all_definitions();
     GraphTestHarness::new(cfg).await
+}
+
+/// The definition that the tests of this file declare: their durable function.
+fn definition() -> RunDefinition {
+    RunDefinition::Workflow {
+        workflow_name: "dur.sig".to_owned(),
+        version: 1,
+        form: WorkflowForm::DurableFunction,
+    }
 }
 
 fn request(h: &GraphTestHarness, key: &str, class: Option<i16>) -> SignalOrStartRequest {
@@ -77,8 +89,12 @@ async fn payload_of(h: &GraphTestHarness, command_id: Uuid) -> Option<Vec<u8>> {
 async fn a_signal_or_start_is_held_through_a_driver_adapter_and_survives_only_its_commit() {
     let h = fixture().await;
     let on = Connected::for_test_url(h.db.url(), 4).await;
-    let op = SignalOrStartWorkflowInCaller::on_horsies(request(&h, "k-1", None), app_name())
-        .expect("op");
+    let op = SignalOrStartWorkflowInCaller::on_horsies(
+        request(&h, "k-1", None),
+        definition(),
+        app_name(),
+    )
+    .expect("op");
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
     let answer = dispatch_caller(&on, op, &mut caller, &FaultSeam::Production)
         .await
@@ -98,8 +114,12 @@ async fn a_signal_or_start_is_held_through_a_driver_adapter_and_survives_only_it
         "rolled back by the caller"
     );
 
-    let again = SignalOrStartWorkflowInCaller::on_horsies(request(&h, "k-2", None), app_name())
-        .expect("op");
+    let again = SignalOrStartWorkflowInCaller::on_horsies(
+        request(&h, "k-2", None),
+        definition(),
+        app_name(),
+    )
+    .expect("op");
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
     let HeldCallAnswer::SameDatabase { call, .. } =
         dispatch_caller(&on, again, &mut caller, &FaultSeam::Production)
@@ -118,13 +138,73 @@ async fn a_signal_or_start_is_held_through_a_driver_adapter_and_survives_only_it
     h.teardown().await;
 }
 
+/// The pause between two reads of the owed relay notices: short against the
+/// span of the watch.
+const OWED_NOTICE_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// The relay notices that committed transactions owe and no drain sent yet.
+async fn owed_relay_notices(h: &GraphTestHarness) -> i64 {
+    h.db.client()
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1",
+            &[&RELAY_NOTICE_CHANNEL],
+        )
+        .await
+        .expect("read the owed relay notices")
+        .get(0)
+}
+
+/// A held call owes the relay notice of its command in the caller's
+/// transaction, which the core does not commit. The dispatch watches that
+/// transaction: its commit drains the notice within the span of the watch,
+/// with no other write in the process to drain it.
+#[tokio::test]
+async fn the_commit_of_a_held_call_sends_its_relay_notice_with_no_other_drain() {
+    let h = fixture().await;
+    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let op = SignalOrStartWorkflowInCaller::on_horsies(
+        request(&h, "k-watch", None),
+        definition(),
+        app_name(),
+    )
+    .expect("op");
+    let mut caller = TestCallerTransaction::begin(h.db.url()).await;
+    let answer = dispatch_caller(&on, op, &mut caller, &FaultSeam::Production)
+        .await
+        .expect("held");
+    assert!(
+        matches!(answer, HeldCallAnswer::SameDatabase { .. }),
+        "a call on the horsies database is held: {answer:?}"
+    );
+    caller.commit().await;
+
+    let committed_at = std::time::Instant::now();
+    loop {
+        let owed = owed_relay_notices(&h).await;
+        if owed == 0 {
+            break;
+        }
+        assert!(
+            committed_at.elapsed() < COMMIT_WATCH_SPAN,
+            "{owed} relay notice(s) still owed {:?} after the commit; the watch of the caller's \
+             commit drains them within {COMMIT_WATCH_SPAN:?}",
+            committed_at.elapsed()
+        );
+        tokio::time::sleep(OWED_NOTICE_POLL).await;
+    }
+    h.teardown().await;
+}
+
 #[tokio::test]
 async fn the_core_own_transaction_writes_the_same_row_as_a_driver_adapter() {
     let h = fixture().await;
     let on = Connected::for_test_url(h.db.url(), 4).await;
     let req = request(&h, "k-3", None);
     let command_id = req.start.workflow_run_id;
-    let make = || SignalOrStartWorkflowInCaller::on_horsies(req.clone(), app_name()).expect("op");
+    let make = || {
+        SignalOrStartWorkflowInCaller::on_horsies(req.clone(), definition(), app_name())
+            .expect("op")
+    };
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
     dispatch_caller(&on, make(), &mut caller, &FaultSeam::Production)
         .await
@@ -183,7 +263,7 @@ async fn a_signal_or_start_is_outboxed_on_the_app_database_and_never_committed_b
         .expect("outbox table");
     let req = request(&h, "k-4", None);
     let command_id = req.start.workflow_run_id;
-    let op = SignalOrStartWorkflowInCaller::on_outbox(req, outbox).expect("op");
+    let op = SignalOrStartWorkflowInCaller::on_outbox(req, definition(), outbox).expect("op");
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
     let HeldCallAnswer::AppOutbox { call } =
         dispatch_caller(&on, op, &mut caller, &FaultSeam::Production)
@@ -265,8 +345,12 @@ async fn a_statement_that_fails_with_a_conflict_answers_caller_transaction_faile
         fail_on: "outbox_held_caller_command_insert",
         state: "40001",
     };
-    let op = SignalOrStartWorkflowInCaller::on_horsies(request(&h, "k-5", None), app_name())
-        .expect("op");
+    let op = SignalOrStartWorkflowInCaller::on_horsies(
+        request(&h, "k-5", None),
+        definition(),
+        app_name(),
+    )
+    .expect("op");
     let refused = dispatch_caller(&on, op, &mut caller, &FaultSeam::Production)
         .await
         .expect_err("the statement failed");
@@ -298,6 +382,7 @@ async fn a_start_in_a_class_that_is_not_a_workflow_class_is_a_deploy_refusal_in_
     let on = Connected::for_test_url(h.db.url(), 4).await;
     let op = SignalOrStartWorkflowInCaller::on_horsies(
         request(&h, "k-6", Some(h.task_class_id)),
+        definition(),
         app_name(),
     )
     .expect("op");

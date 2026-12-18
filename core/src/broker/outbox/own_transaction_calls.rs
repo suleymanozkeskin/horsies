@@ -20,6 +20,7 @@ use crate::broker::outbox::{
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::enqueue::{PreparedTaskSend, PreparedTaskSendBatch};
 use crate::core::history::rerun::caller::OwnTransaction;
+use crate::core::history::rerun::CallerCommit;
 use crate::db::{Transaction, WorkDeadline};
 use crate::operations::caller::call_error::CallerCallError;
 use crate::operations::caller::runner::CallerRun;
@@ -35,6 +36,13 @@ fn outbox_error_of(error: CallerCallError) -> OutboxError {
     }
 }
 
+/// The outcome of a call whose transaction the test commits: the test drains
+/// the notices that it owes itself, so what it owes is dropped here.
+fn left_to_the_test<A>(commit: CallerCommit<A>) -> A {
+    let (outcome, _owed_drained_by_the_test) = commit.into_parts();
+    outcome
+}
+
 /// One task send in the open transaction `tx` on the horsies database.
 pub(crate) async fn send_in_caller_tx(
     tx: &mut Transaction<'_>,
@@ -48,6 +56,7 @@ pub(crate) async fn send_in_caller_tx(
     let mut run = CallerRun::new(&mut own);
     send_in_caller(&mut run, app_database, item, mode)
         .await
+        .map(left_to_the_test)
         .map_err(outbox_error_of)
 }
 
@@ -65,6 +74,7 @@ pub(crate) async fn send_batch_in_caller_tx(
     let mut run = CallerRun::new(&mut own);
     send_batch_in_caller(&mut run, app_database, batch, explicit_command_id, mode)
         .await
+        .map(left_to_the_test)
         .map_err(outbox_error_of)
 }
 

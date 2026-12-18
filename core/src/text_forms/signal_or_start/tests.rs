@@ -53,7 +53,11 @@ fn signal_for(start: &PreparedWorkflowStart) -> PreparedSignal {
 fn a_lost_signal_or_start_text_round_trips() {
     let start = start();
     let signal = signal_for(&start);
-    let form = OutcomeUnknownSignalOrStart { start, signal };
+    let form = OutcomeUnknownSignalOrStart {
+        start,
+        signal,
+        form: crate::broker::registries::WorkflowForm::Graph,
+    };
     let text = form.to_text().expect("text");
     assert_eq!(
         OutcomeUnknownSignalOrStart::parse(&text).expect("parse"),
@@ -66,7 +70,11 @@ fn a_lost_signal_or_start_text_of_a_start_with_no_deadline_round_trips() {
     let mut start = start();
     start.deadline = WorkflowStartDeadline::NoDeadline;
     let signal = signal_for(&start);
-    let form = OutcomeUnknownSignalOrStart { start, signal };
+    let form = OutcomeUnknownSignalOrStart {
+        start,
+        signal,
+        form: crate::broker::registries::WorkflowForm::Graph,
+    };
     let text = form.to_text().expect("text");
     let parsed = OutcomeUnknownSignalOrStart::parse(&text).expect("parse");
     assert_eq!(parsed.start.deadline, WorkflowStartDeadline::NoDeadline);

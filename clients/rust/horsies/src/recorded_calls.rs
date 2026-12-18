@@ -1726,6 +1726,7 @@ mod tests {
                     run_limit_id: 1,
                     limit_name: "echo_limit".to_owned(),
                     limit_key_digest: Uuid::nil(),
+                    max_open: 1,
                 },
             );
         });
