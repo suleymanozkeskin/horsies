@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any
 
 import pytest
 
@@ -51,7 +50,7 @@ async def _retry_on_loss(attempt: horsies.AsyncAttempt, value: Num) -> horsies.T
     return horsies.Ok(value.n)
 
 
-def _graph(name: str, deadline: timedelta = timedelta(hours=3)) -> Any:
+def _graph(name: str, deadline: timedelta = timedelta(hours=3)) -> horsies.GraphDecorator[Num]:
     return horsies.graph(
         name,
         version=1,
@@ -132,7 +131,7 @@ DEFINITIONS = horsies.Definitions(
 )
 
 
-def _is_failed_end(end: Any) -> bool:
+def _is_failed_end(end: horsies.GraphWaitOutcome[int]) -> bool:
     return isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.EndJoinNotMet)
 
 
@@ -254,13 +253,13 @@ async def test_a_required_task_that_ran_when_its_worker_died_fails_the_graph(db_
 
 
 async def _cancel_from_the_body_then_lose_the_worker(
-    db_url: str, graph: Any, task: Any
-) -> tuple[Any, Any, Any]:
+    db_url: str, graph: horsies.Graph[Num, int], task: horsies.Task[Num, int, FlowError]
+) -> tuple[horsies.WorkflowRunState, horsies.StepState[int, FlowError], horsies.Applied]:
     """The body of `task` cancels its own graph (running steps finish) and returns; the worker dies before the end commits."""
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         run = await start_graph(runtime, graph, Num(n=1))
-        applied: list[Any] = []
+        applied: list[object] = []
 
         async def stand_in(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, FlowError]:
             applied.append(
@@ -275,8 +274,10 @@ async def _cancel_from_the_body_then_lose_the_worker(
         await run_idle(runtime)
         state = await run_state_of(runtime, run)
         node = await node_of(runtime, run, 'only', task)
-    assert len(applied) == 1 and isinstance(applied[0], horsies.Applied), applied
-    return state, node, applied[0]
+    assert len(applied) == 1, applied
+    command = applied[0]
+    assert isinstance(command, horsies.Applied), applied
+    return state, node, command
 
 
 @pytest.mark.integration

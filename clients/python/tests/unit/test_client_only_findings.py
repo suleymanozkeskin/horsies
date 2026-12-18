@@ -17,6 +17,7 @@ from horsies.core.client_checks import (
     BodyParsed,
     BodyScanBoundReached,
     BodySourceNotAvailable,
+    HostProblem,
     HostSubject,
     body_unreadable_problems,
     python_language_problems,
@@ -109,8 +110,8 @@ async def _discarding_task(attempt: horsies.AsyncAttempt, x: int) -> horsies.Tas
     return horsies.Ok(x)
 
 
-def _codes(findings: list[Any]) -> set[str]:
-    return {item.code if hasattr(item, 'code') else item['code'] for item in findings}
+def _codes(findings: list[HostProblem]) -> set[str]:
+    return {item['code'] for item in findings}
 
 
 _WORKFLOW = HostSubject('WORKFLOW_VERSION', name='w', version=1)
@@ -151,6 +152,7 @@ def test_check_lists_a_discarded_outcome_as_a_finding() -> None:
 
 
 def test_a_body_with_no_source_is_a_finding_and_not_a_scan_of_nothing() -> None:
+    # SAFETY: the globals mapping of `exec` holds names of any type; Python types it as a mapping from str to any value
     namespace: dict[str, Any] = {}
     exec('async def made_at_run_time(ctx, x):\n    return None\n', namespace)  # noqa: S102
     function = namespace['made_at_run_time']
@@ -159,7 +161,7 @@ def test_a_body_with_no_source_is_a_finding_and_not_a_scan_of_nothing() -> None:
     assert _codes(found) == {'BODY_SOURCE_NOT_AVAILABLE'} and found[0]['subject'] == {'kind': 'WORKFLOW_VERSION', 'name': 'w', 'version': 1}
 
 
-async def _readable_body(ctx: object, x: int) -> int:
+async def _readable_body(ctx: horsies.AsyncWorkflowContext, x: int) -> int:
     return x
 
 
@@ -181,7 +183,8 @@ def test_a_body_deeper_than_the_depth_bound_is_a_bound_finding(monkeypatch: pyte
     assert isinstance(result, BodyScanBoundReached) and result.bound == 'BODY_SCAN_DEPTH_MAXIMUM'
 
 
-def _graph_with_check_input(check_input: object) -> horsies.Graph[Any, Any]:
+# SAFETY: the test passes a check input that is not an `_In` to pin how the check refuses it
+def _graph_with_check_input(check_input: object) -> horsies.Graph[_In, int]:
     @horsies.graph(
         'cof_graph',
         version=1,
@@ -189,12 +192,14 @@ def _graph_with_check_input(check_input: object) -> horsies.Graph[Any, Any]:
         queue=_Q,
         deadline=timedelta(hours=1),
         retention=horsies.Retention.days(1),
+        # SAFETY: the check input is deliberately not an `_In`, which the decorator's type refuses
         check_inputs=(check_input,),  # type: ignore[arg-type]
     )
     def _builder(g: horsies.GraphBuilder, data: _In) -> horsies.GraphEnd[int]:
         node = g.task('a', _open_error_task, data.value)
         return g.end(output=node, completes_when=horsies.AllOf(node))
 
+    # SAFETY: the decorator returns a graph typed by the check input (`object` here); the test reads it as the graph of `_In` to reach the check
     return _builder  # type: ignore[return-value]
 
 
@@ -235,7 +240,8 @@ def test_create_does_not_refuse_a_discarded_outcome() -> None:
     assert isinstance(created, horsies.Ok)
 
 
-def _graph_with_a_builder_that_has_no_source() -> horsies.Graph[Any, Any]:
+def _graph_with_a_builder_that_has_no_source() -> horsies.Graph[_In, int]:
+    # SAFETY: the globals mapping of `exec` holds names of any type; Python types it as a mapping from str to any value
     namespace: dict[str, Any] = {'task': _open_error_task, 'AllOf': horsies.AllOf}
     exec(  # noqa: S102
         'def made_at_run_time(g, data):\n    node = g.task("a", task, data.value)\n    return g.end(output=node, completes_when=AllOf(node))\n',
@@ -276,6 +282,7 @@ def test_horsies_check_prints_the_findings_of_a_passed_check(
 ) -> None:
     definitions = horsies.Definitions(tasks=(_open_error_task,), workflows=(_graph_with_a_builder_that_has_no_source(),))
     module = types.ModuleType('_horsies_findings_print')
+    # kein-slop: ignore[no-literal-getattr] -- a `types.ModuleType` does not declare `APP`; `setattr` is how the test gives the fake module its attribute
     setattr(module, 'APP', definitions)
     monkeypatch.setitem(sys.modules, '_horsies_findings_print', module)
     assert cli_mod.main(['check', '_horsies_findings_print:APP']) == cli_mod.EXIT_FINDINGS

@@ -33,13 +33,13 @@ def _row(
     return wo.ReadStepsAnsItemsItem(
         workflow_run_id=uuid.uuid4(),
         step_seq=3,
-        kind=kind,  # pyright: ignore[reportArgumentType]
-        state=state,  # pyright: ignore[reportArgumentType]
+        kind=kind,  # pyright: ignore[reportArgumentType]  # SAFETY: every caller passes a member of the wire kind set
+        state=state,  # pyright: ignore[reportArgumentType]  # SAFETY: every caller passes a member of the wire state set
         task_run_id=task_run_id,
         child_workflow_run_id=child_workflow_run_id,
         target_workflow_run_id=target_workflow_run_id,
         recorded_at=_NOW,
-        end=end,  # pyright: ignore[reportArgumentType]
+        end=end,  # pyright: ignore[reportArgumentType]  # SAFETY: every caller passes None or a member of the wire end set
     )
 
 

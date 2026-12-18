@@ -6,6 +6,7 @@ import pytest
 
 from horsies._reasons import HorsiesDefect
 from horsies._runs import ChangeToken
+# SAFETY: the test pins the private `_change_token_number`; no public name reads the number of a change token
 from horsies.core.durable import _change_token_number  # pyright: ignore[reportPrivateUsage]
 from horsies.core.settings import APP_LOCATOR_VARIABLE, app_locator_from_environment, publish_app_locator
 
@@ -30,10 +31,12 @@ def test_publish_app_locator_is_read_back(monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_change_token_number_reads_the_decimal_text() -> None:
     """A token that the core made carries its number as decimal text."""
+    # SAFETY: the test pins the private `_change_token_number` and builds the token with the private `_from_raw`, which keeps the raw text
     assert _change_token_number(ChangeToken._from_raw('42')) == 42  # pyright: ignore[reportPrivateUsage]
 
 
 def test_change_token_without_a_number_is_a_defect() -> None:
     """A token text that is no number is not turned into 0: it raises a `HorsiesDefect` naming the text."""
     with pytest.raises(HorsiesDefect, match="'not-a-number'"):
+        # SAFETY: the test pins the private `_change_token_number` and builds the token with the private `_from_raw`, which keeps the raw text
         _change_token_number(ChangeToken._from_raw('not-a-number'))  # pyright: ignore[reportPrivateUsage]

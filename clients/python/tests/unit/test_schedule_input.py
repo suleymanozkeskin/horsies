@@ -28,10 +28,12 @@ async def _task(attempt: horsies.AsyncAttempt, number: int) -> horsies.TaskResul
     return horsies.Ok(number)
 
 
+# SAFETY: the cases pass inputs of every type, including ones that do not fit the target; the schedule must refuse them
 def _definitions(schedule_input: object) -> horsies.Definitions:
     schedule = horsies.Schedule(
         'si_nightly',
         target=_task,
+        # SAFETY: the input is deliberately not the input type of the target: the test pins how create and check refuse it
         input=cast('Any', schedule_input),
         pattern=horsies.SchedulePattern.daily(hour=3, minute=0),
         timezone=ZoneInfo('UTC'),
@@ -40,13 +42,17 @@ def _definitions(schedule_input: object) -> horsies.Definitions:
     return horsies.Definitions(tasks=(_task,), schedules=(schedule,))
 
 
+# SAFETY: the error of `create` or `check` is a union of refusals; the helper asserts that it is `InvalidConfig`
 def _codes(error: object) -> list[str]:
     assert isinstance(error, horsies.InvalidConfig), error
     return [problem.code.value for problem in error.problems]
 
 
+# SAFETY: a compiled code schedule is a bridge dict: a JSON object with values of different types
 def _code_schedules(definitions: horsies.Definitions) -> list[dict[str, Any]]:
+    # SAFETY: `compile_check_inputs` returns a bridge dict whose `definitions` entry is the dict of the app definitions
     app_definitions = cast('dict[str, Any]', compile_check_inputs(definitions)['definitions'])
+    # SAFETY: the `code_schedules` entry of the app definitions is the list of compiled schedule dicts
     return cast('list[dict[str, Any]]', app_definitions['code_schedules'])
 
 

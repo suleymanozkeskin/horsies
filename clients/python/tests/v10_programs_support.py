@@ -13,7 +13,16 @@ import importlib
 import os
 import pathlib
 import sys
-from typing import Any
+from dataclasses import dataclass
+from enum import Enum
+from typing import Protocol
+
+class ReportFormatValue(Protocol):
+    """A report format of a frozen program: an enum member that has a text `value`."""
+
+    @property
+    def value(self) -> str: ...
+
 
 V10_PROGRAMS_PY = pathlib.Path(
     '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v10/programs/python'
@@ -56,9 +65,10 @@ class FakeReportStore:
         self,
         *,
         report_id: str,
-        report_format: Any,
+        report_format: ReportFormatValue,
         idempotency_key: str,
-    ) -> Any:
+    ) -> object:
+        # SAFETY: the frozen program package is on sys.path only after ensure_v10_program_paths ran; it has no stubs, and the fake client is called only by that program.
         from keyed_send.clients import ReportBuildOutcome  # type: ignore[import-not-found]
 
         self.calls.append((report_id, str(report_format), idempotency_key))
@@ -81,7 +91,8 @@ class FakeInventoryClient:
         sku: str,
         quantity: int,
         idempotency_key: str,
-    ) -> Any:
+    ) -> object:
+        # SAFETY: the frozen program package is on sys.path only after ensure_v10_program_paths ran; it has no stubs, and the fake client is called only by that program.
         from durable_order.clients import ReserveStockOutcome  # type: ignore[import-not-found]
 
         self.reserved.append((order_id, sku, quantity, idempotency_key))
@@ -112,7 +123,8 @@ class FakeShippingClient:
         reservation_id: str,
         address: str,
         idempotency_key: str,
-    ) -> Any:
+    ) -> object:
+        # SAFETY: the frozen program package is on sys.path only after ensure_v10_program_paths ran; it has no stubs, and the fake client is called only by that program.
         from durable_order.clients import ShipOrderOutcome  # type: ignore[import-not-found]
 
         self.shipments.append((order_id, reservation_id, address, idempotency_key))
@@ -144,7 +156,8 @@ class FakeFileProcessor:
         self.corrupt_names = corrupt_names
         self.seen: list[str] = []
 
-    async def process(self, *, file_name: str) -> Any:
+    async def process(self, *, file_name: str) -> object:
+        # SAFETY: the frozen program package is on sys.path only after ensure_v10_program_paths ran; it has no stubs, and the fake client is called only by that program.
         from graph_fanout.clients import FileCheckOutcome  # type: ignore[import-not-found]
 
         self.seen.append(file_name)
@@ -158,7 +171,8 @@ class FakeStripeClient:
         self.charges: list[tuple[str, int, str]] = []
         self.refunds: list[tuple[str, str, str]] = []
 
-    async def charge(self, *, customer_id: str, amount_cents: int, idempotency_key: str) -> Any:
+    async def charge(self, *, customer_id: str, amount_cents: int, idempotency_key: str) -> object:
+        # SAFETY: the frozen program package is on sys.path only after ensure_v10_program_paths ran; it has no stubs, and the fake client is called only by that program.
         from billing.clients import StripeChargeOutcome  # type: ignore[import-not-found]
 
         self.charges.append((customer_id, amount_cents, idempotency_key))
@@ -169,13 +183,14 @@ class FakeStripeClient:
             timed_out=False,
         )
 
-    async def refund(self, *, charge_id: str, reason: str, idempotency_key: str) -> Any:
+    async def refund(self, *, charge_id: str, reason: str, idempotency_key: str) -> object:
+        # SAFETY: the frozen program package is on sys.path only after ensure_v10_program_paths ran; it has no stubs, and the fake client is called only by that program.
         from billing.clients import StripeRefundOutcome  # type: ignore[import-not-found]
 
         self.refunds.append((charge_id, reason, idempotency_key))
         return StripeRefundOutcome(id=f're_{charge_id}', rejected=False, reason='')
 
-    async def list_overdue(self, *, lookback_hours: int) -> list[Any]:
+    async def list_overdue(self, *, lookback_hours: int) -> list[object]:
         _ = lookback_hours
         return []
 
@@ -190,9 +205,9 @@ class FakeBillingMailer:
 
 class FakeBillingMetrics:
     def __init__(self) -> None:
-        self.recorded: list[tuple[str, str, Any]] = []
+        self.recorded: list[tuple[str, str, Enum]] = []
 
-    async def record_invoice_end(self, *, invoice_id: str, tenant_id: str, end: Any) -> None:
+    async def record_invoice_end(self, *, invoice_id: str, tenant_id: str, end: Enum) -> None:
         self.recorded.append((invoice_id, tenant_id, end))
 
 
@@ -200,7 +215,8 @@ class FakeLedgerClient:
     def __init__(self) -> None:
         self.summaries: list[tuple[str, int, int, int, int]] = []
 
-    async def compare_account(self, tenant_id: str, account_id: str) -> Any:
+    async def compare_account(self, tenant_id: str, account_id: str) -> object:
+        # SAFETY: the frozen program package is on sys.path only after ensure_v10_program_paths ran; it has no stubs, and the fake client is called only by that program.
         from billing.clients import LedgerCompareOutcome  # type: ignore[import-not-found]
 
         _ = (tenant_id, account_id)
@@ -220,7 +236,23 @@ class FakeLedgerClient:
         self.summaries.append((tenant_id, checked, failed, total_discrepancy_cents, fencing_token))
 
 
-def install_all_fake_clients(*, database_url: str | None = None) -> dict[str, Any]:
+@dataclass(frozen=True)
+class InstalledFakeClients:
+    """The client object that each frozen program module holds after the install (a fake or a client set earlier)."""
+
+    quick_start_mailer: object
+    keyed_send_report_store: object
+    durable_order_inventory: object
+    durable_order_shipping: object
+    durable_order_payment: object
+    graph_fanout_file_processor: object
+    billing_stripe: object
+    billing_mailer: object
+    billing_metrics: object
+    billing_ledger: object
+
+
+def install_all_fake_clients(*, database_url: str | None = None) -> InstalledFakeClients:
     """Attach fake outside clients to every frozen v10 program `clients` module before task imports."""
     ensure_v10_program_paths(database_url=database_url)
 
@@ -254,15 +286,15 @@ def install_all_fake_clients(*, database_url: str | None = None) -> dict[str, An
     if not hasattr(ab_clients, 'ledger_client'):
         ab_clients.ledger_client = FakeLedgerClient()
 
-    return {
-        'quick_start.mailer': qs_clients.mailer,
-        'keyed_send.report_store': ks_clients.report_store,
-        'durable_order.inventory': do_clients.inventory_client,
-        'durable_order.shipping': do_clients.shipping_client,
-        'durable_order.payment': do_clients.payment_client,
-        'graph_fanout.file_processor': gf_clients.file_processor,
-        'billing.stripe': ab_clients.stripe_client,
-        'billing.mailer': ab_clients.mailer,
-        'billing.metrics': ab_clients.metrics,
-        'billing.ledger': ab_clients.ledger_client,
-    }
+    return InstalledFakeClients(
+        quick_start_mailer=qs_clients.mailer,
+        keyed_send_report_store=ks_clients.report_store,
+        durable_order_inventory=do_clients.inventory_client,
+        durable_order_shipping=do_clients.shipping_client,
+        durable_order_payment=do_clients.payment_client,
+        graph_fanout_file_processor=gf_clients.file_processor,
+        billing_stripe=ab_clients.stripe_client,
+        billing_mailer=ab_clients.mailer,
+        billing_metrics=ab_clients.metrics,
+        billing_ledger=ab_clients.ledger_client,
+    )

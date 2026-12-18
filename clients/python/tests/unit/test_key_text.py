@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from collections.abc import Callable
 from types import SimpleNamespace
 from datetime import timedelta
 from typing import Any
@@ -52,6 +53,7 @@ def _once(text: str) -> horsies.Once:
     return horsies.Once(text, keep=timedelta(minutes=1))
 
 
+# SAFETY: the builders answer a call tuple or an `InvalidCall`; the helper checks that the answer is the refusal
 def _refusal(built: object, field: str) -> None:
     assert isinstance(built, horsies.InvalidCall), built
     assert built.code is horsies.InvalidCallCode.TEXT_NOT_UTF8
@@ -105,7 +107,7 @@ def test_a_key_that_utf8_can_encode_is_not_refused() -> None:
 # --- the families that go through the app, the caller transaction and the durable context ----------------------------
 
 
-def _unreachable_app() -> Any:
+def _unreachable_app() -> horsies.Horsies:
     created = horsies.Horsies.create(
         horsies.Definitions(tasks=(_task,), workflows=(_flow,)),
         database=horsies.Database(url='postgresql://postgres@127.0.0.1:1/never_answers'),
@@ -115,7 +117,8 @@ def _unreachable_app() -> Any:
     return created.value
 
 
-def _a_task_run_ref() -> Any:
+def _a_task_run_ref() -> horsies.AnyTaskRunRef:
+    # SAFETY: `_from_uuid` is the private constructor of a run id; a test has no public way to make a run id of a run that never existed
     return _task.ref(horsies.TaskRunId._from_uuid(uuid.uuid4()))  # pyright: ignore[reportPrivateUsage]
 
 
@@ -166,7 +169,9 @@ def test_the_durable_context_refuses_a_key_that_utf8_cannot_encode() -> None:
     class Ping:
         number: int = 0
 
+    # SAFETY: the run is `None` on purpose: the text refusal answers before `encode_signal` reads the run
     _refusal(engine.encode_signal(None, Ping(), _BAD, None), 'match_key')  # type: ignore[arg-type]
+    # SAFETY: the run is `None` on purpose: the text refusal answers before `encode_signal` reads the run
     _refusal(engine.encode_signal(None, Ping(), None, _BAD), 'dedup_key')  # type: ignore[arg-type]
     _refusal(engine.encode_signal_or_start(_flow, 1, Ping(), _once(_BAD), None, None), 'key')
 
@@ -174,10 +179,11 @@ def test_the_durable_context_refuses_a_key_that_utf8_cannot_encode() -> None:
 # --- a name or a reason text on the app sub-surfaces -------------------------------------------------------------------
 
 
-def _name_calls(app: Any) -> list[tuple[str, Any, type, str]]:
+def _name_calls(app: horsies.Horsies) -> list[tuple[str, Callable[[], object], type, str]]:
     """Each call that takes a name (and a reason): the call, the outcome class of its refusal and the refused field."""
     from datetime import datetime, timezone
 
+    # SAFETY: `_from_parts` is the private constructor of a feed position; a test has no public way to make one from fixed parts
     position = horsies.FeedPosition._from_parts('EVENT', 1, 9)  # pyright: ignore[reportPrivateUsage]
     return [
         ('schedules.remove', lambda: app.schedules.remove(_BAD, reason='r'), horsies.NotApplied, 'name'),

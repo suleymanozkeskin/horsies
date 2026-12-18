@@ -11,6 +11,7 @@ from horsies._class_markers import (
     signal_buffer_limit_of,
     signal_name_of,
 )
+# SAFETY: the test pins the behaviour of the private unwrap helper of the caller transaction; no public name exposes it
 from horsies.core.caller_tx import DatabaseStepFailed, _unwrap_step_outcome  # pyright: ignore[reportPrivateUsage]
 
 

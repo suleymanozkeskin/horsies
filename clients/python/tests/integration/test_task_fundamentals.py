@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
 
 import pydantic
 import pytest
@@ -64,14 +63,15 @@ class Nested:
     index: dict[str, list[int]]
 
 
-def _task(name: str, **kwargs: Any) -> Any:
+def _task(name: str, *, retry: horsies.Retry, queue: horsies.Queue = horsies.Queue.DEFAULT) -> horsies.TaskDecorator:
     return horsies.task(
         name,
         execution=horsies.Execution.SHARED,
         timeout=timedelta(seconds=10),
         cancel_grace=timedelta(seconds=1),
         retention=horsies.Retention.days(7),
-        **kwargs,
+        retry=retry,
+        queue=queue,
     )
 
 
@@ -120,19 +120,19 @@ async def _raises(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResu
 @_task('fund_wrong_type', retry=horsies.Retry.none())
 async def _wrong_type(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value)  # type: ignore[arg-type]
+    return horsies.Ok(value)  # type: ignore[arg-type]  # SAFETY: the test returns a str from an int task on purpose: the result check must refuse it
 
 
 @_task('fund_unencodable', retry=horsies.Retry.none())
 async def _unencodable(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult[str]:
     _ = attempt
-    return horsies.Ok(object())  # type: ignore[arg-type]
+    return horsies.Ok(object())  # type: ignore[arg-type]  # SAFETY: the test returns a value that no codec can encode on purpose
 
 
 @_task('fund_returns_none', retry=horsies.Retry.none())
 async def _returns_none(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult[str]:
     _ = attempt
-    return None  # type: ignore[return-value]
+    return None  # type: ignore[return-value]  # SAFETY: the test returns no result on purpose: the result check must refuse it
 
 
 @_task(
@@ -264,20 +264,22 @@ async def _idle(rt: horsies.TestRuntime) -> None:
     assert isinstance(res, horsies.Ok), f'run_until_idle failed: {res}'
 
 
-async def _send_and_run(rt: horsies.TestRuntime, task: Any, value: object, **kwargs: Any) -> Any:
-    sent = await rt.app.send(task, value, **kwargs)
+async def _send_and_run[In, T, E](
+    rt: horsies.TestRuntime, task: horsies.Task[In, T, E], value: In, *, deadline: horsies.Deadline | None = None
+) -> horsies.TaskWaitOutcome[T, E]:
+    sent = await rt.app.send(task, value, deadline=deadline)
     assert isinstance(sent, horsies.Sent), sent
     await _idle(rt)
     return await rt.app.wait(sent.run, max_wait=timedelta(seconds=5))
 
 
-async def _attempts(rt: horsies.TestRuntime, run: Any) -> tuple[horsies.AttemptOpen | horsies.AttemptEnded, ...]:
+async def _attempts(rt: horsies.TestRuntime, run: horsies.AnyTaskRunRef) -> tuple[horsies.AttemptOpen | horsies.AttemptEnded, ...]:
     found = await rt.app.attempts(run)
     assert isinstance(found, horsies.Found), found
     return found.value
 
 
-async def _task_state(rt: horsies.TestRuntime, run: Any) -> horsies.TaskRunState:
+async def _task_state(rt: horsies.TestRuntime, run: horsies.AnyTaskRunRef) -> horsies.TaskRunState:
     found = await rt.app.state(run)
     assert isinstance(found, horsies.Found), found
     return found.value
@@ -345,7 +347,8 @@ async def test_an_explicit_error_result_keeps_its_code_and_its_fields(db_url: st
     async with await _open(db_url) as rt:
         out = await _send_and_run(rt, _data_error, 'disk full')
     assert out == DataErr(detail_text='disk full', extra={'a': 1})
-    assert getattr(out, '__horsies_error_code__') == 'DATA_ERR'
+    assert isinstance(out, DataErr), out
+    assert out.__horsies_error_code__ == 'DATA_ERR'
 
 
 @pytest.mark.integration

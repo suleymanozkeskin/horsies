@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
 
 import horsies
-from horsies import AsyncAttempt, AsyncWorkflowContext, Ok, TaskResult
+from horsies import AsyncAttempt, AsyncWorkflowContext, Ok, TaskResult, WorkflowResult
 from horsies.core.client_checks import HostSubject, scan_discarded_outcomes
 
 
@@ -40,7 +39,7 @@ async def _discards_a_plain_value(attempt: AsyncAttempt, x: int) -> TaskResult[i
     return Ok(x)
 
 
-async def _discards_a_context_call(ctx: AsyncWorkflowContext, x: int) -> Any:
+async def _discards_a_context_call(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
     _ = await ctx.run_step(_target, x)
     return Ok(x)
 

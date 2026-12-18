@@ -8,7 +8,7 @@ that the scan cannot resolve (`ctx.run_step(picked[n], ...)`) lists every task (
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any, cast
 
@@ -18,7 +18,7 @@ from horsies.core.compile import compile_check_inputs
 _QUEUE = horsies.Queue('ue_q', priority=1)
 
 
-def _task_named(name: str) -> Any:
+def _task_named(name: str) -> horsies.AnyTask:
     @horsies.task(
         name,
         execution=horsies.Execution.SHARED,
@@ -40,7 +40,9 @@ _TASK_TWO = _task_named('ue_task_two')
 _PICKED = (_TASK_ONE, _TASK_TWO)
 
 
-def _durable(name: str, body: Callable[..., Any]) -> Any:
+def _durable(
+    name: str, body: Callable[[horsies.AsyncWorkflowContext, int], Awaitable[horsies.WorkflowResult[int]]]
+) -> horsies.AnyWorkflow:
     return horsies.durable_function(
         name,
         version=1,
@@ -75,7 +77,7 @@ async def _picked_child(ctx: horsies.AsyncWorkflowContext, number: int) -> horsi
     return horsies.Ok(number)
 
 
-def _opaque(ctx: object, number: int) -> None:
+def _opaque(ctx: horsies.AsyncWorkflowContext, number: int) -> None:
     _ = (ctx, number)
 
 
@@ -87,9 +89,11 @@ async def _passes_context_to_unreadable_code(ctx: horsies.AsyncWorkflowContext, 
     return horsies.Ok(number)
 
 
-def _step_edges(workflow: Any, *others: Any) -> list[tuple[str, str]]:
+def _step_edges(workflow: horsies.AnyWorkflow, *others: horsies.AnyWorkflow) -> list[tuple[str, str]]:
     definitions = horsies.Definitions(tasks=(_TASK_ONE, _TASK_TWO), workflows=(workflow, *others))
+    # SAFETY: `compile_check_inputs` returns a bridge dict whose `definitions` entry is the dict of the app definitions
     app_definitions = cast('dict[str, Any]', compile_check_inputs(definitions)['definitions'])
+    # SAFETY: the `workflow_versions` entry of the app definitions is the list of workflow version dicts
     versions = cast('list[dict[str, Any]]', app_definitions['workflow_versions'])
     own = next(v for v in versions if v['workflow_name'] == workflow.name)
     return sorted((str(t['kind']), str(t['name'])) for t in own['step_definitions'])

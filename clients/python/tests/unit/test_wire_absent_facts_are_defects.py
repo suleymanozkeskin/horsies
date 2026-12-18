@@ -8,19 +8,24 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from typing import Any
+from typing import Literal
 
 import pytest
 
 import horsies
 from horsies._catalog import wire_common as wc
 from horsies._catalog import wire_ops as wo
+# SAFETY: the test pins the private decoder `_dedup_digest_of_received`; no public name reaches it
 from horsies._context_calls import _dedup_digest_of_received  # pyright: ignore[reportPrivateUsage]
 from horsies.core.refusals import decode_refusal_from_record
 from horsies.core.wire_reads import (
+    # SAFETY: the test pins the private decoder `_decode_step_outcome_wire`; no public name reaches it
     _decode_step_outcome_wire,  # pyright: ignore[reportPrivateUsage]
+    # SAFETY: the test pins the private decoder `_decode_task_wait_end`; no public name reaches it
     _decode_task_wait_end,  # pyright: ignore[reportPrivateUsage]
+    # SAFETY: the test pins the private decoder `_decode_workflow_wait_end`; no public name reaches it
     _decode_workflow_wait_end,  # pyright: ignore[reportPrivateUsage]
+    # SAFETY: the test pins the private decoder `_origin_from_wire`; no public name reaches it
     _origin_from_wire,  # pyright: ignore[reportPrivateUsage]
 )
 
@@ -28,11 +33,13 @@ _NOW = datetime(2026, 12, 17, tzinfo=timezone.utc)
 _RUN = uuid.UUID('00000000-0000-0000-0000-0000000000aa')
 
 
-def _task_end(outcome: str, cause: Any) -> wo.WaitTaskRunAnsEndedEnd:
+def _task_end(
+    outcome: Literal['COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED'], cause: wo.WaitTaskRunAnsEndedEndCause
+) -> wo.WaitTaskRunAnsEndedEnd:
     return wo.WaitTaskRunAnsEndedEnd(
         task_run_id=_RUN,
         origin='SEND',
-        outcome=outcome,  # pyright: ignore[reportArgumentType]
+        outcome=outcome,
         ended_by='WORKER',
         ended_at=_NOW,
         cause=cause,

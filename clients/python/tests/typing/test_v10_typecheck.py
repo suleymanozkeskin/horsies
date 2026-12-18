@@ -8,6 +8,8 @@ import pathlib
 import re
 import subprocess
 import sys
+from collections.abc import Callable
+from typing import NotRequired, TypedDict
 
 import pytest
 
@@ -141,7 +143,14 @@ async def probe(attempt: AsyncAttempt, input: In) -> TaskResult[Out]:
 """
 
 
-def _pyright_errors_of_probe(tmp_path: pathlib.Path, source: str) -> list[dict[str, object]]:
+class _PyrightDiagnostic(TypedDict):
+    """The fields of one `generalDiagnostics` entry of `pyright --outputjson` that these tests read."""
+
+    severity: str
+    rule: NotRequired[str]
+
+
+def _pyright_errors_of_probe(tmp_path: pathlib.Path, source: str) -> list[_PyrightDiagnostic]:
     pyright_bin = pathlib.Path(sys.executable).parent / 'pyright'
     probe = tmp_path / 'returned_maybe_probe.py'
     probe.write_text(source, encoding='utf-8')
@@ -152,7 +161,7 @@ def _pyright_errors_of_probe(tmp_path: pathlib.Path, source: str) -> list[dict[s
         text=True,
         check=False,
     )
-    diagnostics: list[dict[str, object]] = json.loads(result.stdout)['generalDiagnostics']
+    diagnostics: list[_PyrightDiagnostic] = json.loads(result.stdout)['generalDiagnostics']
     return [item for item in diagnostics if item['severity'] == 'error']
 
 
@@ -191,7 +200,9 @@ def test_async_and_blocking_method_signature_parity(async_cls: type[object], blo
     assert async_names == blocking_names, f'member mismatch: {async_names ^ blocking_names}'
 
     for name in sorted(async_names):
+        # kein-slop: ignore[no-dynamic-getattr] -- `name` iterates `dir()` of the class: the test compares every public member of the two classes
         a_attr = getattr(async_cls, name)
+        # kein-slop: ignore[no-dynamic-getattr] -- `name` iterates `dir()` of the class: the test compares every public member of the two classes
         b_attr = getattr(blocking_cls, name)
         if callable(a_attr) and callable(b_attr):
             a_params = [(p.name, p.kind) for p in inspect.signature(a_attr).parameters.values()]
@@ -216,9 +227,9 @@ def test_async_and_blocking_method_signature_parity(async_cls: type[object], blo
         pytest.param(horsies.graph, ('version', 'execution', 'deadline', 'retention', 'check_inputs'), id='graph'),
     ],
 )
-def test_keyword_only_options_enforced_in_signatures(target: object, kw_only_names: tuple[str, ...]) -> None:
+def test_keyword_only_options_enforced_in_signatures(target: Callable[..., object], kw_only_names: tuple[str, ...]) -> None:
     """Public option parameters are strictly keyword-only at runtime."""
-    sig = inspect.signature(target)  # type: ignore[arg-type]
+    sig = inspect.signature(target)
     for opt in kw_only_names:
         assert opt in sig.parameters, f'missing parameter {opt!r} on {target!r}'
         assert sig.parameters[opt].kind is inspect.Parameter.KEYWORD_ONLY, (

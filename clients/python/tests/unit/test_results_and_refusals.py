@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Any
 
 import pytest
 
@@ -97,6 +97,7 @@ from horsies import (
 )
 from horsies._catalog import catalog as cat
 from horsies.core.events_conv import convert_state_change_cause, decode_origin_dict
+# SAFETY: the test pins the private set `_NO_PAYLOAD_CLASSES` of payload-free refusal classes against the catalog
 from horsies.core.refusals import _NO_PAYLOAD_CLASSES, KeyConflictWire, ScheduleNameTakenWire, decode_refusal  # pyright: ignore[reportPrivateUsage]
 
 _UID = uuid.UUID('0195b77c-8a7a-7d00-9f1a-000000000123')
@@ -338,6 +339,7 @@ def test_decode_refusal_every_no_payload_class(cls_name: str, expected_cls: type
         ),
     ],
 )
+# SAFETY: the record is a parsed wire refusal: a JSON object with str, int and null values
 def test_decode_refusal_every_payload_class(rec: dict[str, object], expected_cls: type[object]) -> None:
     """Every payload-bearing wire refusal class decodes cleanly to its typed v9 `Refusal` subclass."""
     decoded = decode_refusal(json.dumps(rec).encode('utf-8'))
@@ -367,10 +369,14 @@ def test_decode_refusal_corrupt_wire_raises_horsies_defect(bad_meta: bytes) -> N
         pytest.param(WorkflowRunId, WorkflowRunId(_UID), id='workflow_run_id'),
         pytest.param(QuarantineId, QuarantineId(7, _UID), id='quarantine_id'),
         pytest.param(WorkerId, WorkerId(42), id='worker_id'),
+        # SAFETY: `parse` answers `Ok` for the text that the core just formatted, so `.value` exists; the extension stub types `_core` loosely
         pytest.param(FeedPosition, FeedPosition.parse(horsies._core.format_feed_position('EVENT', 1, 9)).value, id='feed_position'),  # type: ignore[union-attr]
     ],
 )
-def test_typed_ids_and_tokens_round_trip(cls: Any, obj: Any) -> None:
+def test_typed_ids_and_tokens_round_trip(
+    cls: type[TaskRunId] | type[WorkflowRunId] | type[QuarantineId] | type[WorkerId] | type[FeedPosition],
+    obj: TaskRunId | WorkflowRunId | QuarantineId | WorkerId | FeedPosition,
+) -> None:
     """Typed v9 IDs and positions round-trip cleanly through `to_text()` and `parse()`."""
     text = obj.to_text()
     parsed = cls.parse(text)
@@ -391,7 +397,10 @@ def test_typed_ids_and_tokens_round_trip(cls: Any, obj: Any) -> None:
         pytest.param(DeferredCall, 'dc_invalid', id='deferred_call_malformed'),
     ],
 )
-def test_typed_ids_and_tokens_reject_malformed_text(cls: Any, bad_text: str) -> None:
+def test_typed_ids_and_tokens_reject_malformed_text(
+    cls: type[TaskRunId] | type[WorkflowRunId] | type[QuarantineId] | type[WorkerId] | type[FeedPosition] | type[ChangeToken] | type[PageCursor] | type[DeferredCall],
+    bad_text: str,
+) -> None:
     """Every typed ID / token / cursor returns `InvalidCall` on malformed text."""
     res = cls.parse(bad_text)
     assert isinstance(res, Err)
@@ -409,7 +418,7 @@ def test_typed_ids_and_tokens_reject_malformed_text(cls: Any, bad_text: str) -> 
         pytest.param(lambda _now: RunFilter.live_task_runs(), id='live_task_runs'),
     ],
 )
-def test_run_filter_all_six_constructors(factory: Any) -> None:
+def test_run_filter_all_six_constructors(factory: Callable[[datetime], RunFilter]) -> None:
     """All six `RunFilter` factory methods build distinct filter values."""
     f = factory(datetime(2026, 6, 1, tzinfo=timezone.utc))
     assert isinstance(f, RunFilter)
@@ -425,6 +434,7 @@ def test_run_filter_all_six_constructors(factory: Any) -> None:
         pytest.param({'kind': 'END_HOOK_OF', 'run_id': str(_UID), 'step': None}, EndHookOf, id='origin_end_hook'),
     ],
 )
+# SAFETY: the value is a parsed wire origin: a JSON object with str, int and null values
 def test_events_conv_decode_origin_variants(raw: dict[str, object], expected_cls: type[object]) -> None:
     """All five wire `Origin` dict variants decode into their typed v9 dataclasses."""
     decoded = decode_origin_dict(raw)

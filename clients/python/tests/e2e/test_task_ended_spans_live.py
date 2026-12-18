@@ -103,7 +103,7 @@ def spans_of(body: bytes) -> list[SpanFacts]:
                             facts.attributes[key] = value
                         case 15:
                             facts.status_code = next((c for n, _, c in _fields(content) if n == 3), 0)
-                        case _:
+                        case _:  # kein-slop: ignore[no-silent-wildcard-case] -- the protobuf span has fields that the test does not read: they are skipped
                             pass
                 spans.append(facts)
     return spans

@@ -7,7 +7,7 @@ import asyncio
 import threading
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any
+from typing import Never
 
 import psycopg
 import pydantic
@@ -57,11 +57,11 @@ async def _child(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResul
     retention=horsies.Retention.days(7),
 )
 async def _async_parent(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[BodyFacts]:
-    members = [name for name in WAIT_NAMES if hasattr(attempt.app, name)]
+    members = [name for name in WAIT_NAMES if hasattr(attempt.app, name)]  # kein-slop: ignore[no-dynamic-getattr] -- the test pins by name which wait members the body's app lacks
     on_thread: list[str] = []
 
     def _probe() -> None:
-        on_thread.extend(name for name in WAIT_NAMES if hasattr(attempt.app, name))
+        on_thread.extend(name for name in WAIT_NAMES if hasattr(attempt.app, name))  # kein-slop: ignore[no-dynamic-getattr] -- the test pins by name which wait members the body's app lacks
 
     thread = threading.Thread(target=_probe)
     thread.start()
@@ -86,11 +86,11 @@ async def _async_parent(attempt: horsies.AsyncAttempt, value: int) -> horsies.Ta
     retention=horsies.Retention.days(7),
 )
 def _thread_parent(attempt: horsies.Attempt, value: int) -> horsies.TaskResult[BodyFacts]:
-    members = [name for name in WAIT_NAMES if hasattr(attempt.app, name)]
+    members = [name for name in WAIT_NAMES if hasattr(attempt.app, name)]  # kein-slop: ignore[no-dynamic-getattr] -- the test pins by name which wait members the body's app lacks
     on_thread: list[str] = []
 
     def _probe() -> None:
-        on_thread.extend(name for name in WAIT_NAMES if hasattr(attempt.app, name))
+        on_thread.extend(name for name in WAIT_NAMES if hasattr(attempt.app, name))  # kein-slop: ignore[no-dynamic-getattr] -- the test pins by name which wait members the body's app lacks
 
     thread = threading.Thread(target=_probe)
     thread.start()
@@ -146,7 +146,9 @@ async def _idle(rt: horsies.TestRuntime) -> None:
     assert isinstance(res, horsies.Ok), f'run_until_idle failed: {res}'
 
 
-async def _run_body_with_sends(task: Any, db_url: str) -> tuple[BodyFacts, object]:
+async def _run_body_with_sends(
+    task: horsies.Task[int, BodyFacts, Never], db_url: str
+) -> tuple[BodyFacts, horsies.TaskWaitOutcome[int, Never]]:
     async with await _open(db_url) as rt:
         sent = await rt.app.send(task, 21)
         assert isinstance(sent, horsies.Sent), sent
@@ -186,7 +188,9 @@ async def _overwrite_stored_input(db_url: str, stored_text: str) -> None:
         )
 
 
-async def _fail_with_stored_input(task: Any, valid_value: object, stored_text: str, db_url: str) -> object:
+async def _fail_with_stored_input[In, T, E](
+    task: horsies.Task[In, T, E], valid_value: In, stored_text: str, db_url: str
+) -> horsies.TaskWaitOutcome[T, E]:
     async with await _open(db_url) as rt:
         sent = await rt.app.send(task, valid_value)
         assert isinstance(sent, horsies.Sent), sent

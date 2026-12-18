@@ -35,9 +35,9 @@ async def _idle(rt: horsies.TestRuntime) -> None:
 async def test_program_1_quick_start_on_test_runtime(db_url: str) -> None:
     """Program 1 (`quick_start`): send `send_welcome_email` and read `message_id` on `TestRuntime`."""
     install_all_fake_clients(database_url=db_url)
-    from quick_start.app import DEFINITIONS  # type: ignore[import-not-found]
-    from quick_start.domain import WelcomeEmailInput  # type: ignore[import-not-found]
-    from quick_start.tasks import send_welcome_email  # type: ignore[import-not-found]
+    from quick_start.app import DEFINITIONS  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from quick_start.domain import WelcomeEmailInput  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from quick_start.tasks import send_welcome_email  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
 
     created = await horsies.TestRuntime.create(DEFINITIONS, url=db_url)
     assert isinstance(created, horsies.Ok), created
@@ -55,9 +55,9 @@ async def test_program_1_quick_start_on_test_runtime(db_url: str) -> None:
 async def test_program_2_keyed_send_lost_reply_is_repaired_by_the_same_call(db_url: str) -> None:
     """Program 2 (`keyed_send`): a reply of a keyed send that is lost once is repaired inside the call, then a replay."""
     install_all_fake_clients(database_url=db_url)
-    from keyed_send.app import DEFINITIONS  # type: ignore[import-not-found]
-    from keyed_send.domain import ReportFormat, ReportInput  # type: ignore[import-not-found]
-    from keyed_send.tasks import generate_report  # type: ignore[import-not-found]
+    from keyed_send.app import DEFINITIONS  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from keyed_send.domain import ReportFormat, ReportInput  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from keyed_send.tasks import generate_report  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
 
     created = await horsies.TestRuntime.create(DEFINITIONS, url=db_url)
     assert isinstance(created, horsies.Ok), created
@@ -87,10 +87,10 @@ async def test_program_2_keyed_send_lost_reply_is_repaired_by_the_same_call(db_u
 async def test_program_3_durable_order_on_test_runtime(db_url: str) -> None:
     """Program 3 (`durable_order`): keyed start, reserve, payment signal with a reply, 1 h virtual sleep, ship."""
     install_all_fake_clients(database_url=db_url)
-    from durable_order.app import DEFINITIONS  # type: ignore[import-not-found]
-    from durable_order.domain import OrderInput  # type: ignore[import-not-found]
-    from durable_order.shared import PaymentConfirmed  # type: ignore[import-not-found]
-    from durable_order.workflow import process_order  # type: ignore[import-not-found]
+    from durable_order.app import DEFINITIONS  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from durable_order.domain import OrderInput  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from durable_order.shared import PaymentConfirmed  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from durable_order.workflow import process_order  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
 
     created = await horsies.TestRuntime.create(DEFINITIONS, url=db_url)
     assert isinstance(created, horsies.Ok), created
@@ -133,9 +133,9 @@ async def test_program_3_durable_order_on_test_runtime(db_url: str) -> None:
 async def test_program_4_graph_fanout_on_test_runtime(db_url: str) -> None:
     """Program 4 (`graph_fanout`): fan-out over good and corrupt files, then the fan-in summary."""
     install_all_fake_clients(database_url=db_url)
-    from graph_fanout.app import DEFINITIONS  # type: ignore[import-not-found]
-    from graph_fanout.domain import BatchInput  # type: ignore[import-not-found]
-    from graph_fanout.workflow import process_batch  # type: ignore[import-not-found]
+    from graph_fanout.app import DEFINITIONS  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from graph_fanout.domain import BatchInput  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from graph_fanout.workflow import process_batch  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
 
     created = await horsies.TestRuntime.create(DEFINITIONS, url=db_url)
     assert isinstance(created, horsies.Ok), created
@@ -157,7 +157,7 @@ async def test_program_4_graph_fanout_on_test_runtime(db_url: str) -> None:
 async def test_program_5_operator_repair_on_test_runtime(db_url: str) -> None:
     """Program 5 (`operator_repair`): a durable run is quarantined, `repair_workflow` unblocks it, and it completes."""
     install_all_fake_clients(database_url=db_url)
-    from operator_repair.main import repair_workflow  # type: ignore[import-not-found]
+    from operator_repair.main import repair_workflow  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
 
     should_crash = {'boom': True}
 
@@ -193,10 +193,10 @@ async def test_program_5_operator_repair_on_test_runtime(db_url: str) -> None:
 async def test_program_6_acme_billing_on_test_runtime(db_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Program 6 (`acme_billing`): the real tests of `test_invoice_lifecycle.py` and the `nightly_reconcile` graph."""
     install_all_fake_clients(database_url=db_url)
-    import test_invoice_lifecycle as acme_tests  # type: ignore[import-not-found]
-    from billing.app import DEFINITIONS  # type: ignore[import-not-found]
-    from billing.shared import ReconcileInput  # type: ignore[import-not-found]
-    from billing.workflows.nightly_reconcile import nightly_reconcile  # type: ignore[import-not-found]
+    import test_invoice_lifecycle as acme_tests  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from billing.app import DEFINITIONS  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from billing.shared import ReconcileInput  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from billing.workflows.nightly_reconcile import nightly_reconcile  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
 
     names = [name for name in dir(acme_tests) if name.startswith('test_')]
     databases = [create_temp_database() for _ in names]
@@ -204,7 +204,7 @@ async def test_program_6_acme_billing_on_test_runtime(db_url: str, monkeypatch: 
     try:
         for name, (_admin, _db_name, url) in zip(names, databases, strict=True):
             monkeypatch.setenv('HORSIES_TEST_DATABASE_URL', url)
-            await getattr(acme_tests, name)()
+            await getattr(acme_tests, name)()  # kein-slop: ignore[no-dynamic-getattr] -- the test names come from dir() of the frozen module: each one runs by name
         created = await horsies.TestRuntime.create(DEFINITIONS, url=url3)
         assert isinstance(created, horsies.Ok), created
         async with created.value as rt:

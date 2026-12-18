@@ -8,8 +8,8 @@ import pathlib
 import subprocess
 import sys
 import tomllib
+from collections.abc import Callable
 from datetime import timedelta
-from typing import Any
 
 import pytest
 
@@ -21,6 +21,7 @@ from horsies._catalog import events as cat_events
 from horsies._catalog import producer_metrics as cat_pm
 from horsies._catalog import wire_ops as wo
 from horsies.core import refusals as refusal_mod
+# SAFETY: the test pins the behaviour of this private helper of the conftest: no public name exposes it
 from tests.conftest import _admin_url_and_prefix  # pyright: ignore[reportPrivateUsage]
 
 _PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
@@ -87,6 +88,7 @@ def test_v10_public_surface_exact_match() -> None:
     assert expected - actual == set(), f'missing names: {sorted(expected - actual)}'
     assert actual - expected == set(), f'extra names: {sorted(actual - expected)}'
     for name in sorted(expected):
+        # kein-slop: ignore[no-dynamic-getattr] -- the names come from the v10 stubs: the test checks that each one exists on the module
         assert hasattr(horsies, name), f'horsies missing runtime attribute {name}'
 
 
@@ -113,7 +115,9 @@ def test_catalog_enum_has_no_aliases_and_prints_code_value(enum_cls: type[enum.E
     for member in enum_cls:
         assert isinstance(member.value, str) and member.value
         assert member.value in repr(member)
+    # kein-slop: ignore[no-dynamic-getattr] -- the catalog enum name is looked up on the public module: some catalog enums have no public twin
     if hasattr(horsies, enum_cls.__name__):
+        # kein-slop: ignore[no-dynamic-getattr] -- the catalog enum name is looked up on the public module
         pub_cls = getattr(horsies, enum_cls.__name__)
         if enum_cls.__name__ == 'StateChangeCause':
             # Known core/v9 name mismatch tracked for core follow-up:
@@ -154,54 +158,57 @@ def test_wire_operations_catalog_refusals_valid() -> None:
         for code in spec.refusals:
             seen.add(cat.RefusalCode(code))
     assert seen.issubset(known_codes)
+    # SAFETY: the test pins that the private set of payload-free refusal classes is populated
     assert len(refusal_mod._NO_PAYLOAD_CLASSES) > 0  # pyright: ignore[reportPrivateUsage]
 
 
 @pytest.mark.parametrize(
-    ('kind', 'checker'),
+    'checker',
     [
-        pytest.param('database', lambda: horsies.Database(url='postgresql://user:pass@127.0.0.1:55433/db'), id='database_defaults'),
-        pytest.param('cluster', horsies.Cluster, id='cluster_defaults'),
-        pytest.param('workflow_policy', lambda: horsies.WorkflowPolicy(wake_up_crash_limit=cat_defaults.DEFAULT_WAKE_UP_CRASH_LIMIT), id='workflow_policy_defaults'),
+        pytest.param(lambda: horsies.Database(url='postgresql://user:pass@127.0.0.1:55433/db'), id='database_defaults'),
+        pytest.param(horsies.Cluster, id='cluster_defaults'),
+        pytest.param(lambda: horsies.WorkflowPolicy(wake_up_crash_limit=cat_defaults.DEFAULT_WAKE_UP_CRASH_LIMIT), id='workflow_policy_defaults'),
         pytest.param(
-            'worker',
             lambda: horsies.Worker(
                 'w1',
                 shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=4, max_drain_time=timedelta(seconds=5)),
             ),
             id='worker_defaults',
         ),
-        pytest.param('scheduler', horsies.Scheduler, id='scheduler_defaults'),
+        pytest.param(horsies.Scheduler, id='scheduler_defaults'),
     ],
 )
-def test_config_defaults_pinned_to_catalog(kind: str, checker: Any) -> None:
+def test_config_defaults_pinned_to_catalog(
+    checker: Callable[[], horsies.Database | horsies.Cluster | horsies.WorkflowPolicy | horsies.Worker | horsies.Scheduler],
+) -> None:
     """Every v9 config dataclass takes its defaults from generated `_catalog/defaults.py`."""
     obj = checker()
-    if kind == 'database':
-        assert obj._pool_size == cat_defaults.DATABASE_POOL_SIZE
-        assert obj._acquire_timeout == cat_defaults.DATABASE_ACQUIRE_TIMEOUT
-        assert obj._recycle_after == cat_defaults.DATABASE_RECYCLE_AFTER
-        assert obj._tcp_user_timeout == cat_defaults.DATABASE_TCP_USER_TIMEOUT
-    elif kind == 'cluster':
-        assert obj._stored_value_limit_bytes == cat_defaults.CLUSTER_STORED_VALUE_LIMIT_BYTES
-        assert obj._repeat_records == cat_defaults.CLUSTER_REPEAT_RECORDS
-        assert obj._worker_snapshots == cat_defaults.CLUSTER_WORKER_SNAPSHOTS
-        assert obj._incident_records == cat_defaults.CLUSTER_INCIDENT_RECORDS
-        assert obj._batches_at_once == cat_defaults.CLUSTER_BATCHES_AT_ONCE
-        assert obj._lock_entries_for_other_apps == cat_defaults.CLUSTER_LOCK_ENTRIES_FOR_OTHER_APPS
-    elif kind == 'workflow_policy':
-        assert obj._wake_up_crash_limit == cat_defaults.DEFAULT_WAKE_UP_CRASH_LIMIT
-        assert obj._wake_up_time_limit == cat_defaults.WORKFLOW_POLICY_WAKE_UP_TIME_LIMIT
-        assert obj._wake_up_time_slice == cat_defaults.WORKFLOW_POLICY_WAKE_UP_TIME_SLICE
-        assert obj._linger == cat_defaults.WORKFLOW_POLICY_LINGER
-    elif kind == 'worker':
-        assert obj._claim_lease == cat_defaults.WORKER_CLAIM_LEASE
-        assert obj._beat_interval == cat_defaults.WORKER_BEAT_INTERVAL
-        assert obj._self_stop_after == cat_defaults.WORKER_SELF_STOP_AFTER
-        assert obj._liveness_margin == cat_defaults.WORKER_LIVENESS_MARGIN
-        assert obj._shutdown_wait_limit == cat_defaults.WORKER_SHUTDOWN_WAIT_LIMIT
-    elif kind == 'scheduler':
-        assert obj._check_interval == cat_defaults.SCHEDULER_CHECK_INTERVAL
+    match obj:
+        case horsies.Database():
+            assert obj._pool_size == cat_defaults.DATABASE_POOL_SIZE
+            assert obj._acquire_timeout == cat_defaults.DATABASE_ACQUIRE_TIMEOUT
+            assert obj._recycle_after == cat_defaults.DATABASE_RECYCLE_AFTER
+            assert obj._tcp_user_timeout == cat_defaults.DATABASE_TCP_USER_TIMEOUT
+        case horsies.Cluster():
+            assert obj._stored_value_limit_bytes == cat_defaults.CLUSTER_STORED_VALUE_LIMIT_BYTES
+            assert obj._repeat_records == cat_defaults.CLUSTER_REPEAT_RECORDS
+            assert obj._worker_snapshots == cat_defaults.CLUSTER_WORKER_SNAPSHOTS
+            assert obj._incident_records == cat_defaults.CLUSTER_INCIDENT_RECORDS
+            assert obj._batches_at_once == cat_defaults.CLUSTER_BATCHES_AT_ONCE
+            assert obj._lock_entries_for_other_apps == cat_defaults.CLUSTER_LOCK_ENTRIES_FOR_OTHER_APPS
+        case horsies.WorkflowPolicy():
+            assert obj._wake_up_crash_limit == cat_defaults.DEFAULT_WAKE_UP_CRASH_LIMIT
+            assert obj._wake_up_time_limit == cat_defaults.WORKFLOW_POLICY_WAKE_UP_TIME_LIMIT
+            assert obj._wake_up_time_slice == cat_defaults.WORKFLOW_POLICY_WAKE_UP_TIME_SLICE
+            assert obj._linger == cat_defaults.WORKFLOW_POLICY_LINGER
+        case horsies.Worker():
+            assert obj._claim_lease == cat_defaults.WORKER_CLAIM_LEASE
+            assert obj._beat_interval == cat_defaults.WORKER_BEAT_INTERVAL
+            assert obj._self_stop_after == cat_defaults.WORKER_SELF_STOP_AFTER
+            assert obj._liveness_margin == cat_defaults.WORKER_LIVENESS_MARGIN
+            assert obj._shutdown_wait_limit == cat_defaults.WORKER_SHUTDOWN_WAIT_LIMIT
+        case horsies.Scheduler():
+            assert obj._check_interval == cat_defaults.SCHEDULER_CHECK_INTERVAL
 
 
 def test_core_public_constants_and_process_loss_codes() -> None:
@@ -219,6 +226,7 @@ def test_core_public_constants_and_process_loss_codes() -> None:
     assert horsies.StateChangeCause.REFUSED_BY_RUN_LIMIT.value == 'REFUSED_BY_RUN_LIMIT'
 
     retry = horsies.Retry.fixed(max_attempts=3, delay=timedelta(seconds=2), on=horsies.PROCESS_LOSS_CODES)
+    # SAFETY: `_max_attempts` is the stored form of the `max_attempts` argument; no public reader exists
     assert retry._max_attempts == 3  # pyright: ignore[reportPrivateUsage]
 
 
@@ -310,6 +318,8 @@ def test_signal_refusal_alias_names_resolve() -> None:
     run is answered by `RunAlreadyEnded`."""
     import horsies._outcomes as outcomes_module
 
+    # SAFETY: `_SignalTarget` is a private `type` alias; `__value__` is its aliased union, `__args__` the union members
     members = outcomes_module._SignalTarget.__value__  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]
+    # SAFETY: `members` is the union read above, so `__args__` exists
     assert 'RunAlreadyEnded' in repr(members.__args__)  # pyright: ignore[reportUnknownMemberType]
     assert horsies.RunAlreadyEnded.__name__ == 'RunAlreadyEnded'

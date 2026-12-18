@@ -10,11 +10,12 @@ import sys
 import types
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from collections.abc import Callable
 
 import pytest
 
 import horsies
+import horsies._core as _core
 from horsies import (
     AsyncAttempt,
     AsyncHorsies,
@@ -66,6 +67,10 @@ from horsies.core.worker import child_main, load_app_object, preload_main
 from horsies.core.worker.arguments import BadArguments, ProcessArguments, parse_process_arguments
 
 
+# SAFETY: an ASGI message is a dict with str keys and values of different types (str, bytes, bool, int, list), as the ASGI spec defines it
+_AsgiMessage = dict[str, object]
+
+
 def _sample_defs() -> Definitions:
     q = Queue('cli_q', priority=1)
 
@@ -107,6 +112,7 @@ def _sample_invalid_defs() -> Definitions:
 def _install_fake_mod(monkeypatch: pytest.MonkeyPatch, name: str, **attrs: object) -> None:
     mod = types.ModuleType(name)
     for k, v in attrs.items():
+        # kein-slop: ignore[no-dynamic-getattr] -- the attribute names are the keyword names of the caller: the fake module takes any names
         setattr(mod, k, v)
     monkeypatch.setitem(sys.modules, name, mod)
 
@@ -173,7 +179,7 @@ def test_cli_check_definitions_valid_invalid_and_live_rejected(monkeypatch: pyte
     ],
 )
 def test_cli_check_live_exit_codes(
-    monkeypatch: pytest.MonkeyPatch, live_outcome: Any, expected_rc: int
+    monkeypatch: pytest.MonkeyPatch, live_outcome: horsies.LiveCheckOutcome, expected_rc: int
 ) -> None:
     """`horsies check --live` maps every live-check outcome to its documented exit code."""
     created = Horsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
@@ -201,7 +207,7 @@ def test_cli_check_live_exit_codes(
     ],
 )
 def test_cli_worker_exit_codes(
-    monkeypatch: pytest.MonkeyPatch, serve_outcome: Any, expected_rc: int
+    monkeypatch: pytest.MonkeyPatch, serve_outcome: horsies.Ok[horsies.WorkerStopped] | horsies.Err[horsies.InvalidCall[horsies.ServeInvalid] | horsies.DeployError[horsies.ServeDeploy] | horsies.TransientError[horsies.ServeTransient]], expected_rc: int
 ) -> None:
     """`horsies worker` maps `WorkerStopped`, `TransientError`, `InvalidCall`, import error, and wrong type."""
     created = Horsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
@@ -226,12 +232,14 @@ def test_cli_worker_exit_codes(
     ],
 )
 def test_cli_installation_reset_outcomes(
+    # SAFETY: the core reply is a `dict[str, object]` in the extension stub (`_core.pyi`); the test supplies replies of that shape
     monkeypatch: pytest.MonkeyPatch, core_reply: dict[str, object], expected_rc: int
 ) -> None:
     """`horsies installation reset` maps every core reply kind and invalid UUID to its exact exit code."""
     created = AsyncHorsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
     assert isinstance(created, Ok)
     _install_fake_mod(monkeypatch, '_horsies_cli_reset_mod', APP=created.value, BAD=42)
+    # SAFETY: the test pins the private `reset_installation_blocking`; no public name reaches it of the core module
     monkeypatch.setattr(cli_mod._core, 'reset_installation_blocking', lambda _cfg, _u, _loop: core_reply)  # pyright: ignore[reportPrivateUsage]
     uid = str(uuid.uuid4())
     assert cli_mod.main(['installation', 'reset', '_horsies_cli_reset_mod:APP', '--current', uid]) == expected_rc
@@ -255,14 +263,18 @@ def test_cli_installation_reset_outcomes(
 )
 def test_web_asgi_strip_root_path(path: str, root_path: str, expected: str) -> None:
     """`_strip_root_path` normalizes mounted and unmounted ASGI paths."""
+    # SAFETY: the test pins the private `_strip_root_path`; no public name reaches it
     assert web_mod._strip_root_path(path, root_path) == expected  # pyright: ignore[reportPrivateUsage]
 
 
 def test_web_asgi_extract_header_case_insensitive_and_missing() -> None:
     """`_extract_header` matches header keys case-insensitively and returns `None` when absent."""
     headers = [(b'Host', b'example.test'), (b'X-Horsies-Intent', b'pause-queue'), (b'Content-Type', b'application/json')]
+    # SAFETY: the test pins the private `_extract_header`; no public name reaches it
     assert web_mod._extract_header(headers, web_mod._INTENT_HEADER_LOWER) == 'pause-queue'  # pyright: ignore[reportPrivateUsage]
+    # SAFETY: the test pins the private `_extract_header`; no public name reaches it
     assert web_mod._extract_header(headers, web_mod._CONTENT_TYPE_LOWER) == 'application/json'  # pyright: ignore[reportPrivateUsage]
+    # SAFETY: the test pins the private `_extract_header`; no public name reaches it
     assert web_mod._extract_header(headers, b'x-missing') is None  # pyright: ignore[reportPrivateUsage]
 
 
@@ -283,7 +295,9 @@ def test_web_asgi_build_grant_matrix(
 ) -> None:
     """`AsgiWebUi._build_grant` maps route access need and `allow_commands` to exact `AccessGrant` values."""
     ui = object.__new__(web_mod.AsgiWebUi)
+    # SAFETY: the test pins the private `_allow_commands`; no public name reaches it of the web shell, set to select the grant matrix row
     ui._allow_commands = allow_commands  # pyright: ignore[reportPrivateUsage]
+    # SAFETY: the test pins the private `_build_grant`; no public name reaches it
     grant = ui._build_grant(need)  # pyright: ignore[reportPrivateUsage]
     assert grant.view == exp_view
     assert grant.act == exp_act
@@ -296,26 +310,28 @@ async def test_web_asgi_lifespan_unsupported_scope_and_413_body_limit() -> None:
     class _FakeHandler:
         max_request_body_bytes = 8
 
-        def route_access(self, method: str, path: str) -> Any:
+        def route_access(self, method: str, path: str) -> types.SimpleNamespace:
             _ = (method, path)
             return types.SimpleNamespace(need='VIEW')
 
-        async def handle_async(self, req: Any) -> Any:
+        async def handle_async(self, req: _core.WebRequest) -> types.SimpleNamespace:
             assert req is not None
             return types.SimpleNamespace(status=200, headers=[('content-type', 'text/plain')], body=b'ok-handled')
 
     ui = object.__new__(web_mod.AsgiWebUi)
+    # SAFETY: `_FakeHandler` has the `route_access` and `handle_async` members that the web shell calls on its core handler
     ui._handler = _FakeHandler()  # type: ignore[assignment]
+    # SAFETY: the test pins the private `_allow_commands`; no public name reaches it of the web shell, set to select the grant matrix row
     ui._allow_commands = False  # pyright: ignore[reportPrivateUsage]
 
     # 1. Lifespan handshake.
     life_in = iter([{'type': 'lifespan.startup'}, {'type': 'lifespan.shutdown'}])
-    life_out: list[dict[str, object]] = []
+    life_out: list[_AsgiMessage] = []
 
-    async def _recv_life() -> dict[str, object]:
+    async def _recv_life() -> _AsgiMessage:
         return next(life_in)
 
-    async def _send_life(msg: Any) -> None:
+    async def _send_life(msg: _AsgiMessage) -> None:
         life_out.append(dict(msg))
 
     await ui({'type': 'lifespan'}, _recv_life, _send_life)
@@ -327,12 +343,12 @@ async def test_web_asgi_lifespan_unsupported_scope_and_413_body_limit() -> None:
 
     # 3. Oversized body returns 413 before reaching core handler.
     body_msgs = iter([{'type': 'http.request', 'body': b'0123456789', 'more_body': False}])
-    http_out: list[dict[str, object]] = []
+    http_out: list[_AsgiMessage] = []
 
-    async def _recv_big() -> dict[str, object]:
+    async def _recv_big() -> _AsgiMessage:
         return next(body_msgs)
 
-    async def _send_http(msg: Any) -> None:
+    async def _send_http(msg: _AsgiMessage) -> None:
         http_out.append(dict(msg))
 
     await ui({'type': 'http', 'method': 'POST', 'path': '/api/x', 'headers': ()}, _recv_big, _send_http)
@@ -343,12 +359,12 @@ async def test_web_asgi_lifespan_unsupported_scope_and_413_body_limit() -> None:
         {'type': 'http.request', 'body': b'ab', 'more_body': True},
         {'type': 'http.request', 'body': b'cd', 'more_body': False},
     ])
-    ok_out: list[dict[str, object]] = []
+    ok_out: list[_AsgiMessage] = []
 
-    async def _recv_ok() -> dict[str, object]:
+    async def _recv_ok() -> _AsgiMessage:
         return next(chunk_msgs)
 
-    async def _send_ok(msg: Any) -> None:
+    async def _send_ok(msg: _AsgiMessage) -> None:
         ok_out.append(dict(msg))
 
     await ui({'type': 'http', 'method': 'POST', 'path': '/api/x', 'query_string': b'a=1', 'headers': ()}, _recv_ok, _send_ok)
@@ -390,8 +406,10 @@ def test_logging_configure_levels_and_refresh(level_arg: int | str, expected_lev
         pytest.param(object(), 'INVALID_CALL', id='label_unknown_fallback'),
     ],
 )
+# SAFETY: the parameter list holds outcomes of every class plus one foreign `object()`, to pin the fallback label
 def test_telemetry_result_label_mapping(outcome: object, expected_label: str) -> None:
     """`_result_label` maps every outcome class to the exact metric catalog label."""
+    # SAFETY: the test pins the private `_result_label`; no public name reaches it
     assert tel_mod._result_label(outcome) == expected_label  # pyright: ignore[reportPrivateUsage]
 
 
@@ -422,10 +440,12 @@ def test_telemetry_producer_metrics_records_counters_and_histograms(monkeypatch:
             return _FakeHist(name)
 
     fake_otel_metrics = types.ModuleType('opentelemetry.metrics')
+    # SAFETY: `fake_otel_metrics` is a `types.ModuleType` stand-in; the test gives it the `get_meter` member of the OTel metrics module
     fake_otel_metrics.get_meter = lambda _name: _FakeMeter()  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, 'opentelemetry.metrics', fake_otel_metrics)
 
     pm = tel_mod.ProducerMetrics()
+    # SAFETY: the test pins the private `_enabled`; no public name reaches it flag of the producer metrics
     assert pm._enabled is True  # pyright: ignore[reportPrivateUsage]
     t0 = pm.start_timer()
     pm.record_task_send('charge', 'payments', Sent(run=TaskRunRef(TaskRunId(uuid.uuid4()), task_name='charge'), already_sent=False), t0)
@@ -525,10 +545,12 @@ def test_child_main_signal_handlers_and_extract_app_parts() -> None:
 
     created = AsyncHorsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
     assert isinstance(created, Ok)
+    # SAFETY: the test pins the private `_extract_app_parts`; no public name reaches it
     defs, worker, codec, handlers = child_main._extract_app_parts(created.value)  # pyright: ignore[reportPrivateUsage]
     assert defs is not None and worker is None and codec is None and handlers == []
 
     with pytest.raises(HorsiesDefect, match='AsyncHorsies or Horsies'):
+        # SAFETY: the test pins the private `_extract_app_parts`; no public name reaches it
         child_main._extract_app_parts(object())  # pyright: ignore[reportPrivateUsage]
 
 
@@ -539,6 +561,7 @@ def test_preload_main_scm_rights_recv_spawn_request() -> None:
     try:
         fd_arr = array.array('i', [pipe_r.fileno()])
         s_parent.sendmsg([b'\x53'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fd_arr)])
+        # SAFETY: the test pins the private `_recv_spawn_request`; no public name reaches it
         got_fd = preload_main._recv_spawn_request(s_child, 0x53)  # pyright: ignore[reportPrivateUsage]
         assert isinstance(got_fd, preload_main.SpawnRequest) and got_fd.child_fd >= 0
         import os
@@ -547,11 +570,13 @@ def test_preload_main_scm_rights_recv_spawn_request() -> None:
 
         # Wrong marker byte answers `BadParentFrame`.
         s_parent.sendmsg([b'\x99'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fd_arr)])
+        # SAFETY: the test pins the private `_recv_spawn_request`; no public name reaches it
         bad = preload_main._recv_spawn_request(s_child, 0x53)  # pyright: ignore[reportPrivateUsage]
         assert isinstance(bad, preload_main.BadParentFrame) and 'unexpected spawn request byte' in bad.cause
 
         # Closed peer answers `ParentClosed` (EOF).
         s_parent.close()
+        # SAFETY: the test pins the private `_recv_spawn_request`; no public name reaches it
         assert isinstance(preload_main._recv_spawn_request(s_child, 0x53), preload_main.ParentClosed)  # pyright: ignore[reportPrivateUsage]
     finally:
         s_parent.close()
@@ -573,6 +598,7 @@ def test_preload_main_scm_rights_recv_spawn_request() -> None:
 )
 def test_caller_tx_translate_dollar_to_psycopg(sql: str, expected: str) -> None:
     """`_translate_dollar_to_psycopg` converts `$N` placeholders and escapes literal `%`."""
+    # SAFETY: the test pins the private `_translate_dollar_to_psycopg`; no public name reaches it
     assert tx_mod._translate_dollar_to_psycopg(sql) == expected  # pyright: ignore[reportPrivateUsage]
 
 
@@ -580,8 +606,10 @@ def test_caller_tx_normalize_rows_converts_aware_datetimes_to_utc() -> None:
     """`_normalize_rows` converts aware datetimes to UTC, preserves naive datetimes, and handles nested lists."""
     plus2 = datetime(2026, 6, 15, 14, 0, tzinfo=timezone(timedelta(hours=2)))
     naive = datetime(2026, 6, 15, 12, 0)
+    # SAFETY: the test pins the private `_normalize_rows`; no public name reaches it
     rows = tx_mod._normalize_rows([[plus2, naive, [plus2], 42, 'ok']])  # pyright: ignore[reportPrivateUsage]
     assert rows[0][0] == datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc)
+    # SAFETY: the row cell was asserted equal to an aware `datetime` on the line above, so `tzinfo` exists
     assert rows[0][0].tzinfo is timezone.utc  # type: ignore[union-attr]
     assert rows[0][1] == naive
     assert rows[0][2] == [datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc)]
@@ -598,8 +626,9 @@ def test_caller_tx_normalize_rows_converts_aware_datetimes_to_utc() -> None:
         pytest.param(lambda: ValueError('plain'), None, False, id='plain_value_error'),
     ],
 )
-def test_caller_tx_extract_sqlstate(exc_factory: Any, exp_state: str | None, exp_lost: bool) -> None:
+def test_caller_tx_extract_sqlstate(exc_factory: Callable[[], BaseException], exp_state: str | None, exp_lost: bool) -> None:
     """`_extract_sqlstate` reads `sqlstate`, `pgcode`, `.orig`, and connection-loss class hints."""
+    # SAFETY: the test pins the private `_extract_sqlstate`; no public name reaches it
     assert tx_mod._extract_sqlstate(exc_factory()) == (exp_state, exp_lost)  # pyright: ignore[reportPrivateUsage]
 
 
@@ -614,8 +643,10 @@ def test_caller_tx_extract_sqlstate(exc_factory: Any, exp_state: str | None, exp
         pytest.param(None, 0, id='none_zero'),
     ],
 )
+# SAFETY: the parameter list holds an int, command-tag strings and None: the helper reads a driver status of any of these types
 def test_caller_tx_extract_affected_from_status(status: object, expected: int) -> None:
     """`_extract_affected_from_status` extracts affected row counts from ints and command status tags."""
+    # SAFETY: the test pins the private `_extract_affected_from_status`; no public name reaches it
     assert tx_mod._extract_affected_from_status(status) == expected  # pyright: ignore[reportPrivateUsage]
 
 
@@ -630,17 +661,19 @@ async def test_caller_tx_generic_async_and_blocking_runners() -> None:
             return [[1, 'a']]
 
     class _FakeSyncConn:
-        def execute(self, sql: str, *params: object) -> Any:
+        def execute(self, sql: str, *params: object) -> _FakeCursor:
             if 'FAIL' in sql:
                 err = RuntimeError('boom')
+                # SAFETY: a driver error carries `sqlstate`; the test sets it on a plain `RuntimeError` to imitate one
                 err.sqlstate = '23505'  # type: ignore[attr-defined]
                 raise err
             return _FakeCursor()
 
     class _FakeAsyncConn:
-        async def execute(self, sql: str, *params: object) -> Any:
+        async def execute(self, sql: str, *params: object) -> _FakeCursor:
             if 'FAIL' in sql:
                 err = RuntimeError('boom')
+                # SAFETY: a driver error carries `sqlstate`; the test sets it on a plain `RuntimeError` to imitate one
                 err.sqlstate = '40001'  # type: ignore[attr-defined]
                 raise err
             return _FakeCursor()

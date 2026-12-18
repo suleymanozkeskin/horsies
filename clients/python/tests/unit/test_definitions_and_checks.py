@@ -7,7 +7,7 @@ import random
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal, TypedDict
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -53,15 +53,39 @@ from horsies import (
 )
 
 _Q = Queue('work', priority=2, cap=Cap.at_most(10))
-_SHARED: dict[str, Any] = {'execution': Execution.SHARED, 'queue': _Q, 'cancel_grace': timedelta(seconds=2)}
-_THREADS: dict[str, Any] = {'execution': Execution.SHARED, 'queue': _Q}
-_ISOLATED: dict[str, Any] = {
-    'execution': Execution.ISOLATED,
-    'queue': _Q,
-    'cancel_grace': timedelta(seconds=3),
-    'on_stop_request': OnStopRequest.KILL_AFTER_GRACE,
-}
-_WF_SHARED: dict[str, Any] = {'execution': Execution.SHARED, 'queue': _Q}
+
+
+class _SharedKeywords(TypedDict):
+    execution: Execution
+    queue: Queue
+    cancel_grace: timedelta
+
+
+class _WorkKeywords(TypedDict):
+    execution: Execution
+    queue: Queue
+
+
+class _IsolatedKeywords(TypedDict):
+    execution: Execution
+    queue: Queue
+    cancel_grace: timedelta
+    on_stop_request: OnStopRequest
+
+
+class _StopKeywords(TypedDict, total=False):
+    on_stop_request: OnStopRequest
+
+
+_SHARED = _SharedKeywords(execution=Execution.SHARED, queue=_Q, cancel_grace=timedelta(seconds=2))
+_THREADS = _WorkKeywords(execution=Execution.SHARED, queue=_Q)
+_ISOLATED = _IsolatedKeywords(
+    execution=Execution.ISOLATED,
+    queue=_Q,
+    cancel_grace=timedelta(seconds=3),
+    on_stop_request=OnStopRequest.KILL_AFTER_GRACE,
+)
+_WF_SHARED = _WorkKeywords(execution=Execution.SHARED, queue=_Q)
 _RET_7D = Retention.days(7)
 
 
@@ -172,7 +196,7 @@ def test_execution_word_and_body_form_give_the_exact_kind_and_queue(
     word: Execution, is_async: bool, expected_kind: ExecutionKind
 ) -> None:
     """The word (`SHARED`, `ISOLATED`) and the body form (`async def`, `def`) record the exact `ExecutionKind` and the queue."""
-    extra: dict[str, Any] = {'on_stop_request': OnStopRequest.KILL_AFTER_GRACE} if word is Execution.ISOLATED else {}
+    extra = _StopKeywords(on_stop_request=OnStopRequest.KILL_AFTER_GRACE) if word is Execution.ISOLATED else _StopKeywords()
 
     if is_async:
 
@@ -239,8 +263,11 @@ def test_invalid_queue_names_rejected_by_check(bad_name: str) -> None:
         pytest.param(RunLimit('cap', initial_max_open=2, when_full=WhenFull.REFUSE, place_reuse_delay=timedelta(seconds=3)).per_creating_run(), '_scope', 'CREATING_RUN', id='run_limit_per_creating_run'),
     ],
 )
-def test_definition_value_objects_preserve_fields(value_obj: Any, attr: str, expected: Any) -> None:
+def test_definition_value_objects_preserve_fields(
+    value_obj: horsies.Once | Deadline | Retry | Retention | horsies.KeyedRunLimit, attr: str, expected: timedelta | str | int | None
+) -> None:
     """`Once`, `Deadline`, `Retry`, `Retention`, and `RunLimit` preserve exact durations and flags."""
+    # kein-slop: ignore[no-dynamic-getattr] -- the parameter list names the private field of each value object that the test pins
     assert getattr(value_obj, attr) == expected
 
 
@@ -461,31 +488,35 @@ def test_check_flags_run_limit_scope_and_end_hook_target_key() -> None:
         pytest.param('swallow_suspend', CheckProblemCode.DURABLE_BODY_SWALLOWS_SUSPEND, id='durable_swallows_suspend'),
     ],
 )
-def test_check_durable_body_static_ast_rules(kind: str, expected_code: CheckProblemCode) -> None:
+def test_check_durable_body_static_ast_rules(
+    kind: Literal['clock', 'random', 'env', 'swallow_suspend'], expected_code: CheckProblemCode
+) -> None:
     """Durable AST checker flags clock reads, randomness, env reads, and bare `except BaseException`."""
-    if kind == 'clock':
-        @horsies.durable_function('d_clock', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
-        async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
-            _ = (ctx, time.time())
-            return Ok(x)
-    elif kind == 'random':
-        @horsies.durable_function('d_rand', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
-        async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
-            _ = (ctx, random.random())
-            return Ok(x)
-    elif kind == 'env':
-        @horsies.durable_function('d_env', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
-        async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
-            _ = (ctx, os.environ.get('FOO'))
-            return Ok(x)
-    else:
-        @horsies.durable_function('d_swallow', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
-        async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
-            try:
-                _ = ctx
+    match kind:
+        case 'clock':
+            @horsies.durable_function('d_clock', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+            async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
+                _ = (ctx, time.time())
                 return Ok(x)
-            except BaseException:
-                return Ok(0)
+        case 'random':
+            @horsies.durable_function('d_rand', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+            async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
+                _ = (ctx, random.random())
+                return Ok(x)
+        case 'env':
+            @horsies.durable_function('d_env', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+            async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
+                # kein-slop: ignore[no-inline-environment-read] -- this body is the input of the durable body check: it is scanned, never run
+                _ = (ctx, os.environ.get('FOO'))
+                return Ok(x)
+        case 'swallow_suspend':
+            @horsies.durable_function('d_swallow', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+            async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
+                try:
+                    _ = ctx
+                    return Ok(x)
+                except BaseException:
+                    return Ok(0)
 
     res = horsies.check(Definitions(workflows=(wf,)))
     assert isinstance(res, Err), res
@@ -562,6 +593,7 @@ def test_check_core_answers_a_database_step_as_end_hook_target_and_as_schedule_t
         **_WF_SHARED,
         deadline=timedelta(minutes=5),
         retention=_RET_7D,
+        # SAFETY: the types refuse a database step as an end hook target; the test passes it to pin that the core check answers `END_HOOK_TARGET_NOT_QUEUED_TASK`
         end_hooks=(EndHook.task(db_target),),  # pyright: ignore[reportArgumentType]
     )
     async def wf_db_hook(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
@@ -570,6 +602,7 @@ def test_check_core_answers_a_database_step_as_end_hook_target_and_as_schedule_t
 
     sched = Schedule(
         'db_nightly',
+        # SAFETY: the types refuse a database step as a schedule target; the test passes it to pin that the core check answers `SCHEDULE_TARGET_NOT_QUEUED_TASK`
         target=db_target,  # pyright: ignore[reportArgumentType]
         input=1,
         pattern=SchedulePattern.daily(hour=3, minute=0),

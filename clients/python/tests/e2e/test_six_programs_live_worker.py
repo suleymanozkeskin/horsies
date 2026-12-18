@@ -10,9 +10,9 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from datetime import timedelta
-from typing import Any
+from typing import Any, overload
 
 import psutil
 import pytest
@@ -33,6 +33,8 @@ from tests.v10_programs_support import install_all_fake_clients
 
 _PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
+type _AsgiMessage = Mapping[str, object]  # kein-slop: ignore[no-unsafe-dict-values] -- the message type of horsies.AsgiApp, which the ASGI 3.0 standard fixes
+
 
 @contextlib.asynccontextmanager
 async def _running_worker(
@@ -50,7 +52,8 @@ async def _running_worker(
     if extra_env:
         env.update(extra_env)
 
-    proc = subprocess.Popen(
+    proc = await asyncio.to_thread(
+        subprocess.Popen,
         [sys.executable, '-m', 'horsies.core.cli', 'worker', locator],
         cwd=str(_PY_ROOT),
         env=env,
@@ -109,7 +112,9 @@ def _producer(defs: horsies.Definitions, db_url: str) -> horsies.AsyncHorsies:
     return res.value
 
 
-def _id_range_not_open(res: Any) -> bool:
+def _id_range_not_open[R](
+    res: horsies.SendOutcome[R] | horsies.KeyedSendOutcome[R] | horsies.StartOutcome[R] | horsies.KeyedStartOutcome[R],
+) -> bool:
     """True when `res` is a refused write whose reason is the transient `ID_RANGE_NOT_OPEN`."""
     if not isinstance(res, (horsies.NotSent, horsies.NotStarted)):
         return False
@@ -117,7 +122,9 @@ def _id_range_not_open(res: Any) -> bool:
     return isinstance(reason, horsies.TransientError) and reason.code is horsies.TransientCode.ID_RANGE_NOT_OPEN
 
 
-async def _send_ready(app: horsies.AsyncHorsies, task: Any, inp: Any, **kwargs: Any) -> Any:
+async def _send_ready[In, T, E](
+    app: horsies.AsyncHorsies, task: horsies.Task[In, T, E], inp: In, **kwargs: Any
+) -> horsies.SendOutcome[horsies.TaskRunRef[In, T, E]]:
     """Retry transient `ID_RANGE_NOT_OPEN` briefly while a fresh worker opens today's partition range."""
     deadline = time.monotonic() + 10.0
     while True:
@@ -128,7 +135,9 @@ async def _send_ready(app: horsies.AsyncHorsies, task: Any, inp: Any, **kwargs: 
         return res
 
 
-async def _send_ready_keyed(app: horsies.AsyncHorsies, task: Any, inp: Any, *, key: horsies.Once) -> Any:
+async def _send_ready_keyed[In, T, E](
+    app: horsies.AsyncHorsies, task: horsies.Task[In, T, E], inp: In, *, key: horsies.Once
+) -> horsies.KeyedSendOutcome[horsies.TaskRunRef[In, T, E]]:
     """Like `_send_ready`, for a keyed send."""
     deadline = time.monotonic() + 10.0
     while True:
@@ -139,7 +148,25 @@ async def _send_ready_keyed(app: horsies.AsyncHorsies, task: Any, inp: Any, *, k
         return res
 
 
-async def _start_ready_keyed(app: horsies.AsyncHorsies, wf: Any, inp: Any, *, key: horsies.Once) -> Any:
+@overload
+async def _start_ready_keyed[In, T, E](
+    app: horsies.AsyncHorsies, wf: horsies.DurableFunction[In, T, E], inp: In, *, key: horsies.Once
+) -> horsies.KeyedStartOutcome[horsies.DurableRunRef[In, T, E]]: ...
+
+
+@overload
+async def _start_ready_keyed[In, T](
+    app: horsies.AsyncHorsies, wf: horsies.Graph[In, T], inp: In, *, key: horsies.Once
+) -> horsies.KeyedStartOutcome[horsies.GraphRunRef[In, T]]: ...
+
+
+async def _start_ready_keyed[In](
+    app: horsies.AsyncHorsies,
+    wf: horsies.DurableFunction[In, Any, Any] | horsies.Graph[In, Any],
+    inp: In,
+    *,
+    key: horsies.Once,
+) -> horsies.KeyedStartOutcome[horsies.AnyWorkflowRunRef]:
     """Like `_start_ready`, for a keyed start."""
     deadline = time.monotonic() + 10.0
     while True:
@@ -150,7 +177,24 @@ async def _start_ready_keyed(app: horsies.AsyncHorsies, wf: Any, inp: Any, *, ke
         return res
 
 
-async def _start_ready(app: horsies.AsyncHorsies, wf: Any, inp: Any, **kwargs: Any) -> Any:
+@overload
+async def _start_ready[In, T, E](
+    app: horsies.AsyncHorsies, wf: horsies.DurableFunction[In, T, E], inp: In, **kwargs: Any
+) -> horsies.StartOutcome[horsies.DurableRunRef[In, T, E]]: ...
+
+
+@overload
+async def _start_ready[In, T](
+    app: horsies.AsyncHorsies, wf: horsies.Graph[In, T], inp: In, **kwargs: Any
+) -> horsies.StartOutcome[horsies.GraphRunRef[In, T]]: ...
+
+
+async def _start_ready[In](
+    app: horsies.AsyncHorsies,
+    wf: horsies.DurableFunction[In, Any, Any] | horsies.Graph[In, Any],
+    inp: In,
+    **kwargs: Any,
+) -> horsies.StartOutcome[horsies.AnyWorkflowRunRef]:
     """Retry transient `ID_RANGE_NOT_OPEN` briefly while a fresh worker opens today's partition range."""
     deadline = time.monotonic() + 10.0
     while True:
@@ -166,9 +210,9 @@ async def _start_ready(app: horsies.AsyncHorsies, wf: Any, inp: Any, **kwargs: A
 async def test_live_worker_quick_start_and_keyed_send(db_url: str) -> None:
     """Programs 1 & 2 (`quick_start` and `keyed_send`) execute end-to-end on real live workers."""
     install_all_fake_clients(database_url=db_url)
-    from quick_start.app import DEFINITIONS as QS_DEFS  # type: ignore[import-not-found]
-    from quick_start.domain import WelcomeEmailInput  # type: ignore[import-not-found]
-    from quick_start.tasks import send_welcome_email  # type: ignore[import-not-found]
+    from quick_start.app import DEFINITIONS as QS_DEFS  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from quick_start.domain import WelcomeEmailInput  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from quick_start.tasks import send_welcome_email  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
 
     async with _running_worker('tests.e2e.worker_apps:quick_start_app', db_url):
         async with _producer(QS_DEFS, db_url) as app:
@@ -183,9 +227,9 @@ async def test_live_worker_quick_start_and_keyed_send(db_url: str) -> None:
             assert isinstance(out, horsies.Completed), out
             assert 'grace@example.test' in out.value
 
-    from keyed_send.app import DEFINITIONS as KS_DEFS  # type: ignore[import-not-found]
-    from keyed_send.domain import ReportFormat, ReportInput  # type: ignore[import-not-found]
-    from keyed_send.tasks import generate_report  # type: ignore[import-not-found]
+    from keyed_send.app import DEFINITIONS as KS_DEFS  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from keyed_send.domain import ReportFormat, ReportInput  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from keyed_send.tasks import generate_report  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
     from tests.conftest import create_temp_database, drop_temp_database
 
     admin2, name2, url2 = create_temp_database()
@@ -216,10 +260,10 @@ async def test_live_worker_durable_order_and_operator_repair(
 ) -> None:
     """Programs 3 & 5 (`durable_order` and `operator_repair`) run on real live workers."""
     install_all_fake_clients(database_url=db_url)
-    from durable_order.app import DEFINITIONS as DO_DEFS  # type: ignore[import-not-found]
-    from durable_order.domain import OrderInput  # type: ignore[import-not-found]
-    from durable_order.shared import PaymentConfirmed  # type: ignore[import-not-found]
-    from durable_order.workflow import process_order  # type: ignore[import-not-found]
+    from durable_order.app import DEFINITIONS as DO_DEFS  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from durable_order.domain import OrderInput  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from durable_order.shared import PaymentConfirmed  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from durable_order.workflow import process_order  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
 
     # Program 3: live worker runs reserve_stock, receives PaymentConfirmed signal, and sends PaymentAck reply.
     async with _running_worker('tests.e2e.worker_apps:durable_order_app', db_url):
@@ -260,8 +304,8 @@ async def test_live_worker_durable_order_and_operator_repair(
             assert isinstance(canceled, horsies.Applied), canceled
 
     # Program 5: quarantine on live worker v1 (buggy), deploy worker v2 (fixed), run operator_repair.main.repair_workflow.
-    from operator_repair.domain import RepairAction  # type: ignore[import-not-found]
-    from operator_repair.main import repair_workflow  # type: ignore[import-not-found]
+    from operator_repair.domain import RepairAction  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from operator_repair.main import repair_workflow  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
     from tests.conftest import create_temp_database, drop_temp_database
 
     _ = tmp_path
@@ -312,9 +356,9 @@ async def test_live_worker_durable_order_and_operator_repair(
 async def test_live_worker_graph_fanout(db_url: str) -> None:
     """Program 4 (`graph_fanout`): the batch graph runs on a live worker."""
     install_all_fake_clients(database_url=db_url)
-    from graph_fanout.app import DEFINITIONS as GF_DEFS  # type: ignore[import-not-found]
-    from graph_fanout.domain import BatchInput  # type: ignore[import-not-found]
-    from graph_fanout.workflow import process_batch  # type: ignore[import-not-found]
+    from graph_fanout.app import DEFINITIONS as GF_DEFS  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from graph_fanout.domain import BatchInput  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from graph_fanout.workflow import process_batch  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
 
     async with _running_worker('tests.e2e.worker_apps:graph_fanout_app', db_url):
         async with _producer(GF_DEFS, db_url) as app:
@@ -337,10 +381,10 @@ async def test_live_worker_graph_fanout(db_url: str) -> None:
 async def test_live_worker_acme_billing_invoice_lifecycle(db_url: str) -> None:
     """Program 6 (`acme-billing`): the invoice lifecycle (approval signal and reply, charge notice) runs on a live worker."""
     install_all_fake_clients(database_url=db_url)
-    from billing.app import DEFINITIONS as AB_DEFS  # type: ignore[import-not-found]
-    from billing.shared import InvoiceInput  # type: ignore[import-not-found]
-    from billing.shared import FinanceApproval  # type: ignore[import-not-found]
-    from billing.workflows.invoice_lifecycle import invoice_lifecycle  # type: ignore[import-not-found]
+    from billing.app import DEFINITIONS as AB_DEFS  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from billing.shared import InvoiceInput  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from billing.shared import FinanceApproval  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from billing.workflows.invoice_lifecycle import invoice_lifecycle  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
     from tests.conftest import create_temp_database, drop_temp_database
 
     admin2, name2, url2 = create_temp_database()
@@ -385,9 +429,9 @@ async def test_live_worker_acme_billing_invoice_lifecycle(db_url: str) -> None:
 async def test_live_worker_acme_billing_nightly_reconcile_graph(db_url: str) -> None:
     """Program 6 (`acme-billing`): the `nightly_reconcile` graph runs on a live worker."""
     install_all_fake_clients(database_url=db_url)
-    from billing.app import DEFINITIONS as AB_DEFS  # type: ignore[import-not-found]
-    from billing.shared import ReconcileInput  # type: ignore[import-not-found]
-    from billing.workflows.nightly_reconcile import nightly_reconcile  # type: ignore[import-not-found]
+    from billing.app import DEFINITIONS as AB_DEFS  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from billing.shared import ReconcileInput  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
+    from billing.workflows.nightly_reconcile import nightly_reconcile  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
     from tests.conftest import create_temp_database, drop_temp_database
 
     admin2, name2, url2 = create_temp_database()
@@ -533,7 +577,8 @@ async def test_live_worker_cli_check_and_health(db_url: str) -> None:
             env['DATABASE_URL'] = db_url
             env['PYTHONPATH'] = str(_PY_ROOT)
             env['PYTHONDONTWRITEBYTECODE'] = '1'
-            p_static = subprocess.run(
+            p_static = await asyncio.to_thread(
+                subprocess.run,
                 [sys.executable, '-m', 'horsies.core.cli', 'check', 'tests.e2e.worker_apps:runtime_modes_app'],
                 cwd=str(_PY_ROOT),
                 env=env,
@@ -544,7 +589,8 @@ async def test_live_worker_cli_check_and_health(db_url: str) -> None:
             )
             assert p_static.returncode == 0, f'static check failed: {p_static.stdout} {p_static.stderr}'
 
-            p_live = subprocess.run(
+            p_live = await asyncio.to_thread(
+                subprocess.run,
                 [
                     sys.executable,
                     '-m',
@@ -566,12 +612,12 @@ async def test_live_worker_cli_check_and_health(db_url: str) -> None:
 
             # Probe read-only ASGI web_ui against the live database.
             asgi = app.ops.web_ui(allow_commands=False)
-            sent_messages: list[dict[str, Any]] = []
+            sent_messages: list[_AsgiMessage] = []
 
-            async def _recv() -> dict[str, Any]:
+            async def _recv() -> _AsgiMessage:
                 return {'type': 'http.request', 'body': b'', 'more_body': False}
 
-            async def _send(msg: dict[str, Any]) -> None:
+            async def _send(msg: _AsgiMessage) -> None:
                 sent_messages.append(dict(msg))
 
             await asgi(

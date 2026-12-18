@@ -168,7 +168,9 @@ async def test_proof_3_shared_async_contextvars_and_gil_release() -> None:
         big = {'rows': [f'item-{i}' for i in range(50_000)]}
         raw = _core.encode_user_value(big)
         assert len(raw) > 500_000
-        time.sleep(0.03)
+        ticker_deadline = time.monotonic() + 5.0
+        while ticks < 5 and time.monotonic() < ticker_deadline:
+            await asyncio.sleep(0.002)
     finally:
         stop.set()
         t.join(timeout=5)

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -104,18 +105,19 @@ def test_a_returned_keyed_maybe_is_a_returned_failed_outcome_and_not_unhandled()
 # --- the end of a real task body and of a real durable body
 
 
-def _core_attempt() -> Any:
+def _core_attempt() -> SimpleNamespace:
     """The few facts of a core attempt that `AsyncAttempt` reads when it is made."""
     return SimpleNamespace(
         task_run_id=str(uuid.uuid4()), worker_id=None, origin=None, root_origin=None, retention_class_id=1
     )
 
 
-def _task_that_forgets(outcome_of_body: Any) -> Any:
-    async def body(attempt: object, value: object) -> None:
+def _task_that_forgets(outcome_of_body: Callable[[], object]) -> Callable[..., Awaitable[object]]:
+    async def body(attempt: horsies.AsyncAttempt, value: None) -> None:
         _ = track_failed_outcome(outcome_of_body(), 'SEND')
 
     task = SimpleNamespace(_body=body, _input_type=type(None), _ok_type=type(None))
+    # SAFETY: the namespace has the three members that `wrap_task_body` reads: `_body`, `_input_type` and `_ok_type`
     runner, _is_sync = wrap_task_body(cast('Any', task))
     return runner
 
@@ -159,12 +161,14 @@ def test_a_durable_body_that_forgets_a_certain_failure_ends_with_the_code_unhand
 
 
 def test_the_durable_runner_reports_a_forgotten_maybe_as_the_bridge_kind() -> None:
-    async def body(ctx: object, value: object) -> None:
+    async def body(ctx: horsies.AsyncWorkflowContext, value: None) -> None:
         _ = track_failed_outcome(_maybe_sent(), 'SEND')
 
     workflow = SimpleNamespace(name='w', _body=body, _input_type=type(None))
     core_context = SimpleNamespace(origin={'kind': 'SENT_BY_CALLER'}, root_origin={'kind': 'SENT_BY_CALLER'}, input_bytes=b'null')
+    # SAFETY: the namespace has the three members that `wrap_async_durable_body` reads: `name`, `_body` and `_input_type`
     runner = wrap_async_durable_body(cast('Any', workflow))
+    # SAFETY: the namespace has the three members that the runner reads from a core context: the origins and the input bytes
     end = asyncio.run(runner(cast('Any', core_context)))
     assert end == {'kind': 'UNHANDLED_MAYBE_OUTCOME', 'call': 'SEND', 'outcome': 'MaybeSent'}
 
@@ -176,7 +180,7 @@ _DATABASE = horsies.Database(url='postgresql://postgres@127.0.0.1:55433/uhm_neve
 _QUEUE = horsies.Queue('uhm_main', priority=1)
 
 
-def _task_with_retry(name: str, retry: horsies.Retry) -> Any:
+def _task_with_retry(name: str, retry: horsies.Retry) -> horsies.AnyTask:
     @horsies.task(
         name,
         execution=horsies.Execution.SHARED,

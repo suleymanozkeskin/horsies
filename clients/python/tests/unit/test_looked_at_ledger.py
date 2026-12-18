@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import pickle
+from contextvars import Token
 from datetime import datetime, timezone
 
 import pytest
@@ -19,18 +20,20 @@ from horsies._outcome_support import (
     UnhandledFailedOutcome,
     BodyEndClean,
     FailedOutcomeReturned,
+    LookedAtLedger,
 )
 
 
-def _tracked_not_completed() -> tuple[object, object]:
+def _tracked_not_completed() -> tuple[tuple[LookedAtLedger, Token[LookedAtLedger | None]], horsies.NotCompleted]:
     ledger, token = begin_ledger()
+    # SAFETY: the reason is the class `NotCompleted` itself on purpose: the test needs an outcome of that class, not a real run end reason
     outcome = horsies.NotCompleted(horsies.NotCompleted)  # type: ignore[arg-type]
     _ = track_failed_outcome(outcome, 'WAIT')
     return (ledger, token), outcome
 
 
 def test_isinstance_of_the_exact_class_marks_the_outcome_as_looked_at() -> None:
-    (ledger, token), outcome = _tracked_not_completed()  # type: ignore[misc]
+    (ledger, token), outcome = _tracked_not_completed()
     try:
         assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
         assert isinstance(outcome, horsies.NotCompleted)
@@ -40,7 +43,7 @@ def test_isinstance_of_the_exact_class_marks_the_outcome_as_looked_at() -> None:
 
 
 def test_a_class_pattern_marks_the_outcome_as_looked_at() -> None:
-    (ledger, token), outcome = _tracked_not_completed()  # type: ignore[misc]
+    (ledger, token), outcome = _tracked_not_completed()
     try:
         match outcome:
             case horsies.NotCompleted():
@@ -53,7 +56,7 @@ def test_a_class_pattern_marks_the_outcome_as_looked_at() -> None:
 
 
 def test_a_check_for_another_class_does_not_mark_the_outcome() -> None:
-    (ledger, token), outcome = _tracked_not_completed()  # type: ignore[misc]
+    (ledger, token), outcome = _tracked_not_completed()
     try:
         assert not isinstance(outcome, horsies.NotSent)
         assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
@@ -62,7 +65,7 @@ def test_a_check_for_another_class_does_not_mark_the_outcome() -> None:
 
 
 def test_the_check_without_marking_leaves_the_outcome_open() -> None:
-    (ledger, token), outcome = _tracked_not_completed()  # type: ignore[misc]
+    (ledger, token), outcome = _tracked_not_completed()
     try:
         assert is_instance_of_class_without_marking(outcome, horsies.NotCompleted)
         assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
@@ -71,7 +74,9 @@ def test_the_check_without_marking_leaves_the_outcome_open() -> None:
 
 
 def test_the_outcome_keeps_its_public_class_name_and_equality() -> None:
+    # SAFETY: the reason is the class `NotCompleted` itself on purpose: the test needs an outcome of that class, not a real run end reason
     first = horsies.NotCompleted(horsies.NotCompleted)  # type: ignore[arg-type]
+    # SAFETY: the reason is the class `NotCompleted` itself on purpose: the test needs an outcome of that class, not a real run end reason
     second = horsies.NotCompleted(horsies.NotCompleted)  # type: ignore[arg-type]
     assert type(first).__name__ == 'NotCompleted'
     assert first == second
@@ -81,7 +86,7 @@ class _Declined(horsies.Error, code='LEDGER_DECLINED'):
     reason: str
 
 
-def _tracked_declared_error() -> tuple[tuple[object, object], object]:
+def _tracked_declared_error() -> tuple[tuple[LookedAtLedger, Token[LookedAtLedger | None]], _Declined]:
     ledger, token = begin_ledger()
     error = _Declined(reason='no funds')
     _ = track_if_failed(error, 'RUN_STEP')
@@ -89,7 +94,7 @@ def _tracked_declared_error() -> tuple[tuple[object, object], object]:
 
 
 def test_a_declared_error_that_nobody_looked_at_ends_the_body_as_unhandled() -> None:
-    (ledger, token), _error = _tracked_declared_error()  # type: ignore[misc]
+    (ledger, token), _error = _tracked_declared_error()
     try:
         assert judge_body_end(None, ledger) == UnhandledFailedOutcome(call='RUN_STEP', outcome_type='_Declined')
     finally:
@@ -97,7 +102,7 @@ def test_a_declared_error_that_nobody_looked_at_ends_the_body_as_unhandled() -> 
 
 
 def test_isinstance_of_the_declared_error_class_marks_it_as_looked_at() -> None:
-    (ledger, token), error = _tracked_declared_error()  # type: ignore[misc]
+    (ledger, token), error = _tracked_declared_error()
     try:
         assert isinstance(error, _Declined)
         assert isinstance(judge_body_end(None, ledger), BodyEndClean)
@@ -106,7 +111,7 @@ def test_isinstance_of_the_declared_error_class_marks_it_as_looked_at() -> None:
 
 
 def test_a_class_pattern_of_the_declared_error_marks_it_as_looked_at() -> None:
-    (ledger, token), error = _tracked_declared_error()  # type: ignore[misc]
+    (ledger, token), error = _tracked_declared_error()
     try:
         match error:
             case _Declined(reason=text):
@@ -122,6 +127,7 @@ def test_a_declared_error_keeps_its_class_name_code_and_equality() -> None:
     first = _Declined(reason='x')
     assert type(first).__name__ == '_Declined'
     assert first == _Declined(reason='x')
+    # kein-slop: ignore[no-literal-getattr] -- `__horsies_error_code__` is set by the error decorator and is not declared on the class type
     assert getattr(first, '__horsies_error_code__') == 'LEDGER_DECLINED'
 
 
@@ -151,6 +157,7 @@ def test_an_outcome_of_horsies_equals_an_outcome_of_the_public_class_in_both_dir
     assert user_made == made
     assert hash(made) == hash(user_made)
     assert made != _public_class_instance(horsies.NotCompleted, reason='another')
+    # SAFETY: the reason is the class `NotCompleted` on purpose: the test compares a `NotSent` with a `NotCompleted` of the same reason
     assert made != horsies.NotSent(horsies.NotCompleted)  # type: ignore[arg-type]
 
 
@@ -172,6 +179,7 @@ def test_the_repr_names_the_public_class() -> None:
 def test_the_codec_encodes_a_made_value_as_it_encodes_a_public_class_one() -> None:
     from horsies.core.codec import encode_value
 
+    # SAFETY: the reason 5 is not a run end reason on purpose: the test pins that the codec encodes the reason as given
     made = horsies.NotCompleted(5)  # type: ignore[arg-type]
     user_made = _public_class_instance(horsies.NotCompleted, reason=5)
     assert encode_value(made) == encode_value(user_made) == horsies.Ok(b'{"reason":5}')
@@ -180,7 +188,7 @@ def test_the_codec_encodes_a_made_value_as_it_encodes_a_public_class_one() -> No
 
 
 def test_a_comparison_is_not_a_look() -> None:
-    (ledger, token), outcome = _tracked_not_completed()  # type: ignore[misc]
+    (ledger, token), outcome = _tracked_not_completed()
     try:
         assert outcome == outcome
         assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
@@ -214,6 +222,7 @@ def test_a_look_at_any_time_before_the_body_ends_counts_also_after_the_outcome_w
     try:
         stored: list[object] = []
         for call in ('WAIT_ONE', 'WAIT_TWO'):
+            # SAFETY: the reason is the class `NotCompleted` itself on purpose: the test needs an outcome of that class, not a real run end reason
             stored.append(track_failed_outcome(horsies.NotCompleted(horsies.NotCompleted), call))  # type: ignore[arg-type]
         assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
         for outcome in stored:  # the looks come later, when the list is matched
@@ -230,8 +239,10 @@ def test_a_look_at_any_time_before_the_body_ends_counts_also_after_the_outcome_w
 def test_the_first_outcome_that_nobody_looked_at_is_named_with_its_call_and_class() -> None:
     ledger, token = begin_ledger()
     try:
+        # SAFETY: the reason is the class `NotCompleted` itself on purpose: the test needs an outcome of that class, not a real run end reason
         first = horsies.NotCompleted(horsies.NotCompleted)  # type: ignore[arg-type]
         _ = track_failed_outcome(first, 'WAIT')
+        # SAFETY: the reason is the class `NotCompleted` itself on purpose: the test needs an outcome of that class, not a real run end reason
         _ = track_failed_outcome(horsies.NotCompleted(horsies.NotCompleted), 'RUN_STEP')  # type: ignore[arg-type]
         assert judge_body_end(None, ledger) == UnhandledFailedOutcome(call='WAIT', outcome_type='NotCompleted')
     finally:
@@ -254,10 +265,12 @@ def test_a_returned_failed_outcome_ends_as_returned_with_its_call_class_and_reas
 
 
 def test_the_end_of_a_task_body_names_the_core_end_kinds() -> None:
+    # SAFETY: the test pins the private `_encode_task_end`; no public name reaches the end kinds of a task body
     from horsies.core.compile import _encode_task_end  # pyright: ignore[reportPrivateUsage]
 
     ledger, token = begin_ledger()
     try:
+        # SAFETY: the reason is the class `NotCompleted` itself on purpose: the test needs an outcome of that class, not a real run end reason
         _ = track_failed_outcome(horsies.NotCompleted(horsies.NotCompleted), 'WAIT')  # type: ignore[arg-type]
         assert _encode_task_end(None, ledger, object) == {
             'kind': 'UNHANDLED_FAILED_OUTCOME',
