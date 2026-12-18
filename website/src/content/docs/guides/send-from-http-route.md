@@ -1,269 +1,251 @@
 ---
 title: Send from an HTTP Route
 section: python
-summary: Send a task from a FastAPI route, answer 202 with the task id, map each send error to a status, read the task by its id, and see what resend_on_transient_error changes.
-related: [../tasks/sending-tasks, ../tasks/error-types, ../operations/atomic-enqueue-and-topology, ./async-frameworks]
-tags: [guides, fastapi, send, idempotency, TaskSendError, resend_on_transient_error]
+summary: A FastAPI service that sends a task from a route and answers 202 with the run id, takes an idempotency key from the request, maps a refusal to an HTTP status by what must change before a retry can work, and reads the state of a run by its id.
+related: [async-frameworks, ../quick-start/getting-started, ../tasks/sending-tasks, ../workers/worker-architecture]
+tags: [guides, http, fastapi, send, idempotency, 202]
 ---
 
 # Send from an HTTP Route
 
-A route sends a task and answers at once. The task runs later in a worker. The route answers 202 with the task id. A second route reads the task by that id.
+A route that starts work must not wait for the work. It sends the task, answers `202 Accepted` with the run id, and the caller asks for the result later. A failed send becomes an HTTP status. The route never hides it.
 
-A send returns a result. It does not raise. The route must handle the `Err` side.
+The example is a FastAPI service with three routes:
 
-This page uses the Acme Clothing tasks `authorize_payment` and `send_shipping_sms`. The files are `shop/horsies_app.py`, `shop/tasks/payments.py`, `shop/tasks/notify.py` and the new file `shop/api.py`.
+| Route | Does |
+|-------|------|
+| `POST /welcome/{address}` | Sends a task, answers 202 with the run id. |
+| `POST /charge/{invoice_id}` | Sends a keyed task. The `Idempotency-Key` header is the key. A repeated request gives the same run. |
+| `GET /runs/{run_id}` | Reads the state of a run by its id. |
 
-## Why and When
+## The Service
 
-Read this page when a web route starts work that must not block the request.
+`tasks.py`:
 
-- The route sends the task and does not wait for it.
-- The caller gets the task id and asks for the outcome later.
-- A failed send becomes an HTTP status. The route never hides it.
-
-For the lifespan of the app and for the sync forms in a plain `def` route, see [Async Frameworks](/horsies/guides/async-frameworks/).
-
-## How To
-
-### Send and Answer 202
-
-An `async def` route uses `send_async`. A blocking `send` in an `async def` route returns `Err(TaskSendAsyncContext)` with the code `ASYNC_CONTEXT`. Nothing is written.
-
-Create `shop/api.py`:
-
-<!-- check: skip partial -- imports the task of the layout of the example as a module -->
-```python
-from fastapi import FastAPI
-from fastapi.responses import JSONResponse
-from horsies import (
-    Err,
-    Ok,
-    TaskSendAsyncContext,
-    TaskSendEnqueueFailed,
-    TaskSendError,
-    TaskSendIdempotencyKeyConflict,
-    TaskSendPayloadMismatch,
-    TaskSendPayloadTooLarge,
-    TaskSendSuppressed,
-    TaskSendValidationFailed,
-)
-from pydantic import BaseModel
-
-from shop.tasks.payments import authorize_payment
-
-api = FastAPI()
-
-
-class AuthorizePaymentRequest(BaseModel):
-    amount_cents: int
-
-
-def send_error_response(send_error: TaskSendError) -> JSONResponse:
-    error = {"error": send_error.code.value}
-    match send_error:
-        case TaskSendEnqueueFailed():
-            return JSONResponse(error, status_code=503)
-        case TaskSendIdempotencyKeyConflict(owner_task_id=owner_task_id):
-            return JSONResponse(
-                {**error, "owner_task_id": str(owner_task_id)},
-                status_code=409,
-            )
-        case TaskSendValidationFailed():
-            return JSONResponse(error, status_code=422)
-        case TaskSendPayloadTooLarge():
-            return JSONResponse(error, status_code=413)
-        case TaskSendSuppressed() | TaskSendAsyncContext() | TaskSendPayloadMismatch():
-            return JSONResponse(error, status_code=500)
-
-
-@api.post("/orders/{order_id}/payment", status_code=202)
-async def authorize(order_id: str, body: AuthorizePaymentRequest) -> JSONResponse:
-    match await authorize_payment.send_async(
-        order_id=order_id,
-        amount_cents=body.amount_cents,
-    ):
-        case Ok(handle):
-            return JSONResponse({"task_id": str(handle.task_id)}, status_code=202)
-        case Err(send_error):
-            return send_error_response(send_error)
-```
-
-Run the service in a process that is not the worker:
-
-```bash
-uvicorn shop.api:api
-```
-
-- `send_async` returns `Ok(handle)` or `Err(send_error)`. `handle.task_id` is the id of the stored task.
-- `TaskSendError` is a closed union. The `match` in `send_error_response` is exhaustive. Pyright in strict mode refuses a `match` that leaves a variant out.
-- The response holds the code of the error and no input value.
-
-### What Each Send Error Means for the Queue
-
-The status of a failed send tells the caller what to do. It also says what the queue holds.
-
-| Send error | Status | Queue state | Caller action |
-|------------|--------|-------------|---------------|
-| `TaskSendEnqueueFailed` | 503 | The row may exist or not. The database failed during the send | If `retryable` is true, repeat the request with the same idempotency key. If it is false, a repeat does not clear the cause |
-| `TaskSendIdempotencyKeyConflict` | 409 | Nothing written | Send the same command, or use another key |
-| `TaskSendValidationFailed` | 422 | Nothing written | Change the input |
-| `TaskSendPayloadTooLarge` | 413 | Nothing written | Send a smaller input |
-| `TaskSendSuppressed`, `TaskSendAsyncContext`, `TaskSendPayloadMismatch` | 500 | Nothing written | None. These are defects of the service or its setup |
-
-A 503 does not mean that nothing is queued. The row may exist whatever the value of `retryable`. A send whose commit reply was lost has a stored row. A repeat of the request without a key makes a second task. The next section removes that risk.
-
-### Take the Idempotency Key from the Request
-
-A client that repeats a request after a 503 sends the same `Idempotency-Key` header each time. The route passes the header to the send:
-
-<!-- check: skip partial -- replaces the route of the block above -->
-```python
-from typing import Annotated
-
-from fastapi import Header
-
-
-@api.post("/orders/{order_id}/payment", status_code=202)
-async def authorize(
-    order_id: str,
-    body: AuthorizePaymentRequest,
-    idempotency_key: Annotated[str, Header()],
-) -> JSONResponse:
-    sender = authorize_payment.with_options(idempotency_key=idempotency_key)
-    match await sender.send_async(
-        order_id=order_id,
-        amount_cents=body.amount_cents,
-    ):
-        case Ok(handle):
-            return JSONResponse({"task_id": str(handle.task_id)}, status_code=202)
-        case Err(send_error):
-            return send_error_response(send_error)
-```
-
-- A repeat with the same key and the same command returns `Ok(handle)` of the first task. The route answers 202 with the same task id.
-- A send with the same key and another command is `Err(TaskSendIdempotencyKeyConflict)`. The route answers 409. `owner_task_id` names the task that holds the key.
-- The conflict is not retryable. A repeat of the same call returns the same conflict while the other task holds the key. `resend` refuses it. The caller sends the same command, or uses another key.
-- The reservation of a key ends at its key horizon after its task finishes. A send with the key after that time starts a new task.
-- A key must have 1 to 255 UTF-8 bytes. FastAPI answers 422 when the header is missing. A key outside the size is `Err(TaskSendValidationFailed)`.
-
-### Send Without Reading the Result
-
-Some sends have no result that the route needs. The route logs the failed send and answers as usual. The send of a shipping text is an example.
-
-Create the second route in `shop/api.py`:
-
-<!-- check: skip partial -- adds a route to the file of the blocks above -->
-```python
-import logging
-
-from shop.tasks.notify import send_shipping_sms
-
-logger = logging.getLogger(__name__)
-
-
-class ShippedRequest(BaseModel):
-    tracking_code: str
-
-
-@api.post("/orders/{order_id}/shipped")
-async def mark_shipped(order_id: str, body: ShippedRequest) -> dict[str, str]:
-    # Stand-in: the order row is updated here, in the shop database.
-    match await send_shipping_sms.send_async(
-        order_id=order_id,
-        tracking_code=body.tracking_code,
-    ):
-        case Ok():
-            pass
-        case Err(send_error):
-            logger.warning(
-                "shipping sms not queued: order=%s code=%s",
-                order_id,
-                send_error.code.value,
-            )
-    return {"status": "shipped"}
-```
-
-- The `Ok` arm drops the handle. No code reads the task.
-- The `Err` arm logs the order id and the code. The route still answers 200, because the order is shipped.
-- A logged `ENQUEUE_FAILED` can still have a stored task. The text can be sent. Do not use this form for a send that must happen exactly one time. Use a key for that send.
-
-### Read the Task by Its Id
-
-The status route reads the task from the database. It does not need the handle of the send. Any process of the service can answer it.
-
-<!-- check: skip partial -- adds a route to the file of the blocks above -->
-```python
-from uuid import UUID
-
-from horsies import Failed, ReadTaskNotFound, ReadWaitTimeout, Succeeded
-
-from shop.horsies_app import app
-
-
-@api.get("/payments/{task_id}")
-async def payment_status(task_id: UUID) -> JSONResponse:
-    match await app.get_result_async(task_id, wait_ms=0):
-        case Ok(Succeeded(authorization)):
-            return JSONResponse(
-                {"state": "succeeded", "authorization": authorization.model_dump(mode="json")},
-            )
-        case Ok(Failed(task_error)):
-            return JSONResponse({"state": "failed", "code": f"{task_error.code}"})
-        case Err(ReadWaitTimeout()):
-            return JSONResponse({"state": "pending"})
-        case Err(ReadTaskNotFound()):
-            return JSONResponse({"error": "TASK_NOT_FOUND"}, status_code=404)
-        case Err(read_error):
-            return JSONResponse({"error": read_error.code.value}, status_code=503)
-```
-
-- `wait_ms=0` reads one time and does not wait. A task that has not ended gives `Err(ReadWaitTimeout)`. The route answers `pending`.
-- The three arms of a read are `Ok(Succeeded(value))`, `Ok(Failed(task_error))` and `Err(read_error)`. The last arm names the two read errors that this route answers on its own.
-- `Failed` holds the error that the task returned, or a code that the library recorded, for example `TASK_TIMEOUT`.
-- `ReadTaskNotFound` means that no stored task has this id. A task from a 503 send may not exist.
-- The route needs the task module in the process, so that the result is read with the type `PaymentAuthorization`. The import of `authorize_payment` does that.
-
-### Resend Transient Errors in the Library
-
-`resend_on_transient_error` in `AppConfig` is off by default. Turn it on to let the library send again before the route sees an error:
-
-<!-- check: skip partial -- shows the one changed field of the app config -->
-```python
+```python title="tasks.py"
+from dataclasses import dataclass
 from datetime import timedelta
-config = AppConfig(
-    database_outage_tolerance=OutageTolerance.none(),
-    idempotency_key_horizon=timedelta(days=1),
-    database=PostgresConfig(
-        database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
-    ),
-    resend_on_transient_error=True,
+
+import horsies
+from horsies import AsyncAttempt, Definitions, Execution, Ok, TaskResult
+
+
+@dataclass(frozen=True)
+class WelcomeInput:
+    address: str
+
+
+@dataclass(frozen=True)
+class ChargeInput:
+    invoice_id: str
+    cents: int
+
+
+@horsies.task("send_welcome", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def send_welcome(attempt: AsyncAttempt, input: WelcomeInput) -> TaskResult[str]:
+    return Ok(f"welcome sent to {input.address}")
+
+
+@horsies.task("charge", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def charge(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult[str]:
+    return Ok(f"charged {input.cents} for {input.invoice_id}")
+
+
+DEFINITIONS = Definitions(tasks=(send_welcome, charge))
+```
+
+`app.py` is the app of the worker (`horsies worker app:app`):
+
+```python title="app.py"
+import os
+from datetime import timedelta
+
+from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
+
+from tasks import DEFINITIONS
+
+WORKER = Worker(
+    "web-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=10)),
 )
+
+
+def build_app() -> AsyncHorsies:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+
+app = build_app()
 ```
 
-The setting changes what the route sees:
+`service.py`:
 
-- Only `TaskSendEnqueueFailed` with `retryable=True` is sent again. Every other error returns at once.
-- The library sends at most 3 more times. The waits are 200 ms, 400 ms and 800 ms.
-- Each resend uses the same task id and payload, and the same idempotency key. A first attempt that was stored answers with its task id. The task is not queued two times.
-- The route gets `Ok(handle)` after one of the attempts, or the `TaskSendEnqueueFailed` of the last attempt. The route still maps that error to 503.
-- A send that must resend waits at least 1,400 ms in total, plus the time of each attempt. In `send_async` the wait does not block the event loop. Set the timeout of the HTTP client and of the proxy above this time.
+```python title="service.py"
+import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import timedelta
 
-## Things to Avoid
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import JSONResponse
 
-**Do not call the blocking `send` in an `async def` route.** It returns `Err(TaskSendAsyncContext)` and writes nothing.
+from horsies import (
+    AsyncHorsies,
+    Database,
+    Err,
+    Found,
+    KeyConflict,
+    MaybeSent,
+    NotRead,
+    NotSent,
+    Ok,
+    Once,
+    Reason,
+    RetryCondition,
+    Sent,
+    TaskRunId,
+)
 
-<!-- check: skip elided -- shows a wrong form next to the right one -->
-```python
-# Wrong
-authorize_payment.send(order_id=order_id, amount_cents=amount_cents)
+from tasks import DEFINITIONS, ChargeInput, WelcomeInput, charge, send_welcome
 
-# Correct
-await authorize_payment.send_async(order_id=order_id, amount_cents=amount_cents)
+
+def status_for(reason: Reason) -> int:
+    """The HTTP status that follows what must change before a second try can work."""
+    match reason.retry:
+        case RetryCondition.AFTER_CALL_CHANGE:
+            return 400
+        case RetryCondition.NEVER:
+            return 410
+        case RetryCondition.AFTER_TARGET_STATE_CHANGE:
+            return 409
+        case RetryCondition.ONLY_AS_REPEAT | RetryCondition.RECONCILE_BY_IDS:
+            return 202
+        case _:
+            return 503
+
+
+@asynccontextmanager
+async def lifespan(api: FastAPI) -> AsyncIterator[None]:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+    async with app:
+        api.state.horsies = app
+        yield
+
+
+api = FastAPI(lifespan=lifespan)
+
+
+@api.post("/welcome/{address}", status_code=202)
+async def welcome(address: str) -> dict[str, str]:
+    app: AsyncHorsies = api.state.horsies
+    match await app.send(send_welcome, WelcomeInput(address)):
+        case Sent(run):
+            return {"run_id": run.id.to_text()}
+        case NotSent(reason):
+            raise HTTPException(status_code=status_for(reason), detail=reason.code.value)
+        case MaybeSent() as maybe:
+            return {"run_id": maybe.run.id.to_text(), "status": "not confirmed yet"}
+
+
+@api.post("/charge/{invoice_id}")
+async def charge_once(invoice_id: str, cents: int, idempotency_key: str = Header()) -> JSONResponse:
+    app: AsyncHorsies = api.state.horsies
+    key = Once(f"charge-{idempotency_key}", keep=timedelta(days=1))
+    match await app.send_keyed(charge, ChargeInput(invoice_id, cents), key=key):
+        case Sent(run, already_sent):
+            return JSONResponse({"run_id": run.id.to_text()}, status_code=200 if already_sent else 202)
+        case KeyConflict(other):
+            return JSONResponse({"error": "the key names a run with another input", "run_id": other.id.to_text()}, status_code=409)
+        case NotSent(reason):
+            raise HTTPException(status_code=status_for(reason), detail=reason.code.value)
+        case MaybeSent() as maybe:
+            return JSONResponse({"run_id": maybe.run.id.to_text(), "status": "not confirmed yet"}, status_code=202)
+
+
+@api.get("/runs/{run_id}")
+async def read_run(run_id: str) -> dict[str, str]:
+    app: AsyncHorsies = api.state.horsies
+    match TaskRunId.parse(run_id):
+        case Ok(parsed):
+            run = charge.ref(parsed)
+        case Err(error):
+            raise HTTPException(status_code=400, detail=error.detail)
+    match await app.state(run):
+        case Found(state):
+            return {"state": str(state.state), "task": state.task_name}
+        case NotRead(reason):
+            raise HTTPException(status_code=status_for(reason), detail=reason.code.value)
 ```
 
-**Do not answer 503 and tell the caller that nothing is queued.** Only `TaskSendEnqueueFailed` leaves the queue state open. Use a key to make a repeat safe.
+## What Each Outcome Means for the Route
 
-**Do not repeat a send after a key conflict.** The same call returns the same conflict.
+`app.send` gives one of three outcomes.
 
-**Do not wait for the task in the send route.** A route that waits holds the request for the time of the task. Answer 202 and read in the status route.
+| Outcome | The route answers |
+|---------|-------------------|
+| `Sent(run)` | 202 with `run.id.to_text()`. The run exists. |
+| `NotSent(reason)` | The status that `reason.retry` says (see the table below). Nothing was sent, and nothing will be. |
+| `MaybeSent` | 202 with the run id and a note. The send may have committed. The run id is the id that a repeat uses: `app.repeat(maybe)` for a send with no key, or the same keyed call again. |
+
+`reason.retry` says what must change before a second try can work. The route maps it to a status, so a new reason gets its answer without a change in the route:
+
+| `RetryCondition` | Status | Meaning |
+|------------------|--------|---------|
+| `AFTER_CALL_CHANGE` | 400 | The call is wrong. |
+| `NEVER` | 410 | The target is gone for good. |
+| `AFTER_TARGET_STATE_CHANGE` | 409 | Not now: the target must change first (for example `RUN_LIMIT_FULL`). |
+| `ONLY_AS_REPEAT`, `RECONCILE_BY_IDS` | 202 | The call may have happened. |
+| `LATER`, `SAME_CALL_AGAIN`, `AFTER_DEPLOYMENT_CHANGE`, `AFTER_CALLER_TRANSACTION_RESTART` | 503 | The same call later can work. |
+
+## The Idempotency Key
+
+`app.send_keyed(task, input, key=Once(key_text, keep=timedelta(days=1)))` makes one run for one key. The key is 1 to 255 bytes. While the run is open, and for `keep` after its end, the same key and the same input give the existing run (`Sent` with `already_sent` true). The same key with another input gives `KeyConflict(run)`.
+
+The route answers 202 for a new run, 200 for a repeated request and 409 for a key that names another input.
+
+## Run the Service
+
+With the worker running, `try_service.py` calls the service in process with the FastAPI test client:
+
+```python title="try_service.py"
+from fastapi.testclient import TestClient
+
+from service import api
+
+with TestClient(api) as client:
+    first = client.post("/welcome/ada@example.com")
+    print(first.status_code, sorted(first.json()))
+    paid = client.post("/charge/inv-7", params={"cents": 1200}, headers={"Idempotency-Key": "k-1"})
+    print(paid.status_code)
+    again = client.post("/charge/inv-7", params={"cents": 1200}, headers={"Idempotency-Key": "k-1"})
+    print(again.status_code, again.json() == paid.json())
+    clash = client.post("/charge/inv-7", params={"cents": 9999}, headers={"Idempotency-Key": "k-1"})
+    print(clash.status_code)
+    print(client.get(f"/runs/{paid.json()['run_id']}").json())
+    print(client.get("/runs/not-a-run-id").status_code)
+```
+
+Output:
+
+```text
+202 ['run_id']
+202
+200 True
+409
+{'state': 'ENDED COMPLETED', 'task': 'charge'}
+400
+```
+
+The service needs the `web` extra: `pip install "horsies[web]"` installs FastAPI and uvicorn. Run it with `uvicorn service:api`.
+
+## Next Steps
+
+- [Async Frameworks](/horsies/guides/async-frameworks/)
+- [Sending Tasks](/horsies/tasks/sending-tasks/)

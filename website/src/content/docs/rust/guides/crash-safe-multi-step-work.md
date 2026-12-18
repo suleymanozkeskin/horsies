@@ -35,7 +35,7 @@ What a failure does to this task:
 - A worker crash while the body runs ends the attempt with `WORKER_CRASHED`. When `retry_for` does not name `WORKER_CRASHED`, the task is `FAILED`. This is the default. The steps before the crash have run, and the stored error does not tell which steps ran.
 - When `retry_for` names `WORKER_CRASHED`, the retry runs the body from the first line. Steps 1 and 2 run again.
 
-The rules are on [Stale RUNNING Recovery](/horsies/workers/heartbeats-recovery/#stale-running-recovery) and [Auto-Retry Triggers](/horsies/tasks/retry-policy/#auto-retry-triggers).
+The rules are on [Stale RUNNING Recovery](/horsies/workers/heartbeats-recovery/#the-reaper) and [Auto-Retry Triggers](/horsies/tasks/retry-policy/#what-on-can-name).
 
 ## Define One Task per Step
 
@@ -289,16 +289,16 @@ async fn start_checkout(
 The rules of the table:
 
 - When a node ends, the engine stores its result. A dependent node gets the stored results as its input when the engine enqueues it.
-- A retry runs on the same task row, with the same input. The other nodes do not change. See [Retries and Crash Recovery](/horsies/concepts/workflows/workflow-semantics/#retries-and-crash-recovery).
+- A retry runs on the same task row, with the same input. The other nodes do not change. See [Retries and Crash Recovery](/horsies/workers/heartbeats-recovery/#what-a-lost-run-does-with-a-retry-policy).
 - A `COMPLETED` node does not run again in the same workflow run.
-- A workflow run has no restart. A new start of the workflow runs every node again. See [No workflow restart](/horsies/monitoring/action-semantics/#no-workflow-restart).
+- A workflow run has no restart. A new start of the workflow runs every node again. See [No workflow restart](/horsies/monitoring/action-semantics/#what-each-command-does).
 
 ## See Each Step in the Web UI
 
-Each step is a task with its own name and its own attempts. The Workflows surface of the [web UI](/horsies/monitoring/web-ui-overview/#workflows) shows the run as a graph with one node per step:
+Each step is a task with its own name and its own attempts. The Workflows surface of the [web UI](/horsies/monitoring/web-ui-overview/#pages) shows the run as a graph with one node per step:
 
 - the status of each node, its node time, and its attempt count when the step ran more than once (`3 attempts`);
-- for a selected node: its error, its task, and the attempts of its task. Each attempt shows its outcome, its error code and its phase times, with the retry wait between two attempts. An attempt that a worker crash ended has a `worker lost` interval, and its tooltip says `recorded by recovery`. See [Attempt panel](/horsies/monitoring/web-ui-overview/#attempt-panel);
+- for a selected node: its error, its task, and the attempts of its task. Each attempt shows its outcome, its error code and its phase times, with the retry wait between two attempts. An attempt that a worker crash ended has a `worker lost` interval, and its tooltip says `recorded by recovery`. See [Attempt panel](/horsies/monitoring/web-ui-overview/#pages);
 - the Timeline view: one row per node on one time axis, which shows the order of the steps and the waits between them;
 - failure navigation, which moves through the `FAILED` nodes.
 
@@ -322,7 +322,7 @@ A node runs at least once. Its body can run more than once:
 - The answer is lost. The provider did the effect, but the call timed out. The step returns a code in `retry_for`, and the retry calls the provider again.
 - The workflow starts again. A new start runs every node again.
 
-A cancel does not undo an effect. An operator cancel of a running step (`horsies::monitoring::cancel_task` with `CancelPolicy::IncludeRunning`, or the web UI) makes the step `CANCELLED` at once. The cancel signal of the run fires: `TaskRuntime::cancelled()` completes, and `TaskRuntime::cancel_state()` is `Requested`. An effect that the body did before it stopped stays, and no result is stored for it. See [Cancelling a RUNNING Task](/horsies/monitoring/action-semantics/#cancelling-a-running-task).
+A cancel does not undo an effect. An operator cancel of a running step (`horsies::monitoring::cancel_task` with `CancelPolicy::IncludeRunning`, or the web UI) makes the step `CANCELLED` at once. The cancel signal of the run fires: `TaskRuntime::cancelled()` completes, and `TaskRuntime::cancel_state()` is `Requested`. An effect that the body did before it stopped stays, and no result is stored for it. See [Cancelling a RUNNING Task](/horsies/monitoring/action-semantics/#what-each-command-does).
 
 Rules:
 

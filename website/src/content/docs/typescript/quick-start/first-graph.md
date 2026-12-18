@@ -1,0 +1,205 @@
+---
+title: First Graph
+summary: Define a graph of two tasks and one task that waits for both, run it on a worker, and read its output.
+related: [getting-started, first-durable-function, running-a-worker, ../../concepts/workflows/workflow-semantics]
+tags: [typescript, quick start, graph, workflow, tutorial]
+---
+
+# First Graph
+
+A graph is a workflow whose nodes are known when the run starts. A builder function reads the input and declares the nodes. Each node says what it waits for. This page builds a graph with three nodes. Two nodes double a number. The third node adds the two results.
+
+The page assumes the setup of [Getting Started](/horsies/typescript/quick-start/getting-started/).
+
+## 1. Define the Tasks and the Graph
+
+`workflow.ts`:
+
+```ts title="workflow.ts"
+import {
+  AllOf,
+  defineGraph,
+  defineTask,
+  Definitions,
+  Duration,
+  h,
+  implement,
+  ok,
+  type TaskResult,
+} from "horsies";
+
+export const double = defineTask({
+  name: "double",
+  input: h.object({ number: h.int() }),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(15),
+});
+
+export const doubleBody = implement(double, async (_attempt, input): Promise<TaskResult<number>> => {
+  return ok(input.number * 2);
+});
+
+export const add = defineTask({
+  name: "add",
+  input: h.object({ left: h.int(), right: h.int() }),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(15),
+});
+
+export const addBody = implement(add, async (_attempt, input): Promise<TaskResult<number>> => {
+  return ok(input.left + input.right);
+});
+
+export const sumOfDoubles = defineGraph({
+  name: "sum_of_doubles",
+  version: 1,
+  input: h.object({ first: h.int(), second: h.int() }),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.minutes(5),
+});
+
+export const sumOfDoublesBody = implement(sumOfDoubles, {
+  checkInputs: [{ first: 1, second: 2 }],
+  build(g, input) {
+    const first = g.task("double_first", double, { number: input.first });
+    const second = g.task("double_second", double, { number: input.second });
+    const total = g.task(
+      "add",
+      add,
+      { left: first.value(), right: second.value() },
+      { waitsFor: AllOf([first, second]) },
+    );
+
+    return g.end({ output: total, completesWhen: AllOf([total]) });
+  },
+});
+
+export const definitions = Definitions({
+  tasks: [doubleBody, addBody],
+  workflows: [sumOfDoublesBody],
+});
+```
+
+- `defineGraph` takes six required fields: `name`, `version`, `input`, `output`, `execution` and `deadline`. `deadline: null` is a written choice for no deadline. `version` is from 1 to 32,767.
+- `implement(graph, { checkInputs, build })` gives the graph its builder. `build(g, input)` reads the input and declares the nodes on the graph builder `g`. It returns `g.end(...)`.
+- `g.task(nodeId, task, input)` adds a node that runs a task. The node id is unique in the graph. The type of the input is the input type of the task.
+- A node with no `waitsFor` is ready at once. Both `double` nodes run at the same time.
+- `first.value()` stands for the output of the node `double_first` inside the input of a later node. Its type is `number`, so the compiler holds the wiring to the input of `add`.
+- `waitsFor: AllOf([first, second])` makes the node `add` wait until both nodes completed.
+- `g.end({ output: total, completesWhen: AllOf([total]) })` names the node whose output is the output of the graph, and the rule that ends the run as completed.
+- `checkInputs` are example inputs. `horsies check` runs the builder on each one and validates the graph that it makes.
+
+## 2. Build the App
+
+`app.ts`:
+
+```ts title="app.ts"
+import { Duration, Horsies } from "horsies";
+
+import { definitions } from "./workflow.ts";
+
+const created = Horsies.create(definitions, {
+  database: { url: process.env["DATABASE_URL"] ?? "" },
+  worker: {
+    name: "docs-worker",
+    sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) },
+    workflows: { wakeUpCrashLimit: 3 },
+  },
+});
+
+if (created.kind !== "OK") {
+  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
+}
+
+export { definitions };
+export const app = created.value;
+```
+
+`workflows: { wakeUpCrashLimit: 3 }` sets the number of crashes of the wake-ups of one run (1 to 1,000). A run that reaches the limit is quarantined with the cause `WAKE_UP_CRASH_LIMIT_REACHED`. A worker that serves workflows sets this policy.
+
+Check the graph, then run the worker:
+
+```bash
+horsies check app.ts
+horsies worker app.ts
+```
+
+```text
+horsies check passed (3 definitions, 1 builders run)
+```
+
+## 3. Start the Graph
+
+`producer.ts`:
+
+```ts title="producer.ts"
+import { Duration, Horsies } from "horsies";
+
+import { definitions, sumOfDoubles } from "./workflow.ts";
+
+const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+
+if (created.kind !== "OK") {
+  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
+}
+
+const app = created.value;
+
+try {
+  const started = await app.start(sumOfDoubles, { first: 3, second: 4 });
+
+  switch (started.kind) {
+    case "STARTED": {
+      const result = await app.wait(started.run, { maxWait: Duration.seconds(30) });
+
+      switch (result.kind) {
+        case "COMPLETED":
+          console.log(result.value);
+          break;
+        case "NOT_COMPLETED":
+          throw new Error(`the graph did not complete (${result.reason.code}): ${result.reason.detail}`);
+        case "STILL_OPEN":
+          throw new Error(`the graph is still open: ${result.state}`);
+        case "NOT_READ":
+          throw new Error(`wait refused (${result.reason.code}): ${result.reason.detail}`);
+        default:
+          result satisfies never;
+      }
+
+      break;
+    }
+    case "NOT_STARTED":
+      throw new Error(`start refused (${started.reason.code}): ${started.reason.detail}`);
+    case "MAYBE_STARTED":
+      throw new Error(`start outcome unknown (${started.reason.code}): run ${started.run.id.toText()} may exist`);
+    default:
+      started satisfies never;
+  }
+} finally {
+  await app.close();
+}
+```
+
+```bash
+bun producer.ts
+```
+
+```text
+14
+```
+
+`app.start` takes a graph or a durable function. It returns `STARTED`, `NOT_STARTED` or `MAYBE_STARTED` like `app.send`. `app.wait` returns `COMPLETED` with the value that `g.end({ output })` named.
+
+## What the Graph Does When a Node Fails
+
+A failed or skipped dependency skips the nodes that wait for it. A node that waits for `node.ended()` or takes `node.outcome()` tolerates a failed dependency. Independent branches still run.
+
+`node.outcome()` gives a later node the outcome of a node: a completed value, a declared error, a system failure, a cancel, a deadline, or `NODE_SKIPPED`. `outcomesOf(nodes)` gives the outcomes of a list of nodes in order. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
+
+## Next Steps
+
+- [First Durable Function](/horsies/typescript/quick-start/first-durable-function/): the other form of workflow, written as a function.
+- [Running a Worker](/horsies/typescript/quick-start/running-a-worker/): the child processes of a worker.

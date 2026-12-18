@@ -1,320 +1,256 @@
 ---
 title: Health Reads
 section: python
-summary: The health methods of the Python app - database and worker pings, worker state snapshots, the stale and expired task lists, and the execution class coverage and report - with their signatures and result types.
-related: [worker-health, broker-methods, ../rust/monitoring/health-reads]
-tags: [monitoring, health, liveness, worker, api]
+summary: Read the state of a run, a page of runs, the health report of the cluster and the database time, with the outcome of each read.
+related: [broker-methods, worker-health, web-ui-overview, ../observability/overview]
+tags: [monitoring, health, ops, list_runs, state]
 ---
 
 # Health Reads
 
-The health methods are on the `Horsies` app. Each method returns `DatabaseResult[T]`: `Ok(value)` on success, or `Err(DatabaseOperationError)` with a `retryable` flag on failure. What each read means, and what to do with its result, is on [Worker & Database Health](/horsies/monitoring/worker-health/).
+A read returns an outcome. It does not raise for an expected failure. A read writes nothing.
 
-Each method has a sync variant with the same name without the `_async` suffix. The sync variant runs the read of the core on the calling thread, with the GIL released. On a thread that runs an event loop it returns `Err(DatabaseAsyncContext)` (`ASYNC_CONTEXT`) and does no I/O.
+| Call | Reads |
+|------|-------|
+| `app.state(run)` | The state of one run. |
+| `app.ops.list_runs(filter, page_size=..., after=None)` | A page of runs. |
+| `app.ops.health()` | The workers and the seven health checks of the cluster. |
+| `app.ops.database_time()` | The clock of the database. |
+| `app.queues.state(name)`, `app.limits.state(name)` | See [Queues, Limits and the Feed](/horsies/monitoring/broker-methods/). |
+| `app.schedules.state(name)`, `app.schedules.fires(name, ...)` | See [Schedule Config](/horsies/scheduling/schedule-config/). |
 
-```python
+Each read returns `Found(value)` or `NotRead(reason)`. `reason` has a closed `code`: `InvalidCall` for a wrong argument, `DeployError` for a cause that an operator fixes (a missing schema, a refused login), and `TransientError` for a cause that can clear. A transient cause is safe to repeat, because a read changes nothing.
+
+## The Program
+
+`tasks.py`:
+
+```python title="tasks.py"
+import asyncio
+from dataclasses import dataclass
 from datetime import timedelta
-from pydantic import SecretStr
-from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, is_ok, is_err
 
-app = Horsies(AppConfig(
-    database_outage_tolerance=OutageTolerance.none(),
-    idempotency_key_horizon=timedelta(days=1),
-    database=PostgresConfig(
-        database_url=SecretStr("postgresql://user:pass@localhost:5432/mydb"),
-    ),
-))
+import horsies
+from horsies import AsyncAttempt, Cap, Definitions, Execution, Ok, Queue, RunLimit, TaskResult, WhenFull
+
+REPORTS = Queue("reports", priority=40, cap=Cap.at_most(2))
+EXPORT_LIMIT = RunLimit("exports", initial_max_open=1, when_full=WhenFull.WAIT)
+
+
+@dataclass(frozen=True)
+class Job:
+    name: str
+    seconds: float
+
+
+@horsies.task("build_report", execution=Execution.SHARED, timeout=timedelta(seconds=30), queue=REPORTS)
+async def build_report(attempt: AsyncAttempt, input: Job) -> TaskResult[str]:
+    await asyncio.sleep(input.seconds)
+    return Ok(f"report {input.name}")
+
+
+@horsies.task("export_rows", execution=Execution.SHARED, timeout=timedelta(seconds=30), run_limit=EXPORT_LIMIT)
+async def export_rows(attempt: AsyncAttempt, input: Job) -> TaskResult[str]:
+    await asyncio.sleep(input.seconds)
+    return Ok(f"export {input.name}")
+
+
+DEFINITIONS = Definitions(tasks=(build_report, export_rows))
 ```
 
-## How To
+`app.py`:
 
-### Ping the Database
+```python title="app.py"
+import os
+from datetime import timedelta
 
-```python
-result = await app.ping_database_async()
-if is_ok(result):
-    print(f"Postgres reachable in {result.ok_value.latency_ms:.1f} ms")
-else:
-    print(f"Unreachable: {result.err_value.code}")  # DATABASE_PING_FAILED
-```
+from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
 
-### Ping the Workers
+from tasks import DEFINITIONS
 
-```python
-result = await app.ping_workers_async(wait_ms=2_000)
-if is_ok(result):
-    for pong in result.ok_value:
-        print(f"{pong.worker_id} on {pong.hostname}:{pong.pid} — {pong.round_trip_ms:.1f} ms")
-```
-
-`wait_ms` is at most 60,000 (`WORKER_PING_WAIT_BOUND`, 60 s). A larger value is refused with `INVALID_INPUT` (`DatabaseInvalidInput`) before the ping is sent.
-
-`MinResponsesAtLeast(1)` is a fast liveness gate:
-
-```python
-from horsies import MinResponsesAtLeast
-
-# Returns on the first pong (milliseconds when the fleet is healthy).
-result = await app.ping_workers_async(min_responses=MinResponsesAtLeast(1), wait_ms=2_000)
-healthy = is_ok(result) and len(result.ok_value) >= 1
-```
-
-`PingTargetWorker(worker_id)` pings one worker and returns on its reply:
-
-```python
-from horsies import PingTargetWorker
-
-result = await app.ping_workers_async(target=PingTargetWorker("worker-uuid"), wait_ms=2_000)
-answered = is_ok(result) and len(result.ok_value) == 1
-```
-
-### Read the Worker States
-
-```python
-result = await app.list_worker_states_async()
-if is_ok(result):
-    for snap in result.ok_value:
-        print(f"{snap.worker_id}: {snap.tasks_running} running, {snap.tasks_claimed} claimed")
-```
-
-Match `slot_health` to find the slots that are down:
-
-```python
-from horsies import SlotHealthAllServing, SlotHealthSlotsDown, is_ok
-
-result = await app.list_worker_states_async()
-if is_ok(result):
-    for snap in result.ok_value:
-        match snap.slot_health:
-            case SlotHealthSlotsDown(slots=down):
-                for slot in down:
-                    print(f"{snap.worker_id} slot {slot.slot}: {slot.cause} since {slot.down_since}")
-            case SlotHealthAllServing():
-                pass
-```
-
-Read `execution_class_budgets` to see the execution classes that a worker serves:
-
-```python
-from horsies import ExecutionClassBudgets, is_ok
-
-result = await app.list_worker_states_async()
-if is_ok(result):
-    for snap in result.ok_value:
-        match snap.execution_class_budgets:
-            case ExecutionClassBudgets(budgets=budgets):
-                for budget in budgets:
-                    served = ", ".join(member.value for member in budget.serves)
-                    print(f"{snap.worker_id} {budget.budget.value}: {budget.capacity} in service, serves {served}")
-```
-
-Match `profile` to see the worker profile of each worker:
-
-```python
-from horsies import SnapshotProfileNamed, SnapshotProfileNotRecorded, is_ok
-
-result = await app.list_worker_states_async()
-if is_ok(result):
-    for snap in result.ok_value:
-        match snap.profile:
-            case SnapshotProfileNamed(name=name):
-                print(f"{snap.worker_id} runs the profile {name}")
-            case SnapshotProfileNotRecorded():
-                print(f"{snap.worker_id}: the snapshot holds no profile name")
-```
-
-Read the snapshots of one worker, newest first. A read returns at most 10,000 snapshots (`WORKER_HISTORY_ROW_BOUND`). A `WorkerHistoryLimitNewest(count)` above the bound is refused with `INVALID_INPUT`. `WorkerHistoryLimitAllRetained()` reads every retained snapshot, and is refused with `INVALID_INPUT` when the worker holds more than the bound: no snapshots are returned in part. Read such a worker with `WorkerHistoryLimitNewest(10_000)` or less:
-
-```python
-from horsies import WorkerHistoryLimitNewest
-
-history = await app.get_worker_state_history_async(
-    "worker-uuid", limit=WorkerHistoryLimitNewest(20),
+WORKER = Worker(
+    "monitored-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
 )
-if is_ok(history):
-    for snap in history.ok_value:
-        print(f"{snap.snapshot_at}: cpu={snap.cpu_percent}% mem={snap.memory_usage_mb}MB")
+
+
+def build_app() -> AsyncHorsies:
+    match AsyncHorsies.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+
+app = build_app()
 ```
 
-### List the Stale and Expired Tasks
+The queue `reports` allows at most 2 attempts at once. The run limit `exports` allows 1 open run of `export_rows`, and a run beyond it waits.
 
-A stale task is RUNNING, and its latest runner heartbeat, or its start when it has none, is older than the threshold. An expired task is PENDING past its `good_until`. Both reads return at most `TASK_LIST_ROW_BOUND` (10,000) rows:
+## Read the Cluster
 
-```python
-from horsies import BoundedTaskListComplete, BoundedTaskListTruncated, is_ok
+`monitor.py`:
 
-result = await app.get_stale_tasks_async(threshold_minutes=5)
-if is_ok(result):
-    match result.ok_value:
-        case BoundedTaskListComplete(rows=rows):
+```python title="monitor.py"
+import asyncio
+import os
+from datetime import timedelta
+
+from horsies import (
+    AsyncHorsies,
+    Database,
+    Err,
+    FeedEmpty,
+    FeedStart,
+    FeedWindow,
+    Found,
+    HealthCheckStatus,
+    Ok,
+    ReaderRegistered,
+    RunFilter,
+    Sent,
+)
+
+from app import DEFINITIONS
+from tasks import Job, build_report, export_rows
+
+
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
             pass
-        case BoundedTaskListTruncated(rows=rows, bound=bound):
-            print(f"the first {bound} stale tasks; more match")
-    for row in rows:
-        print(f"{row.task_id} {row.task_name} on {row.worker_hostname}: last beat {row.last_heartbeat_at}")
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
 
-expired = await app.get_expired_tasks_async()
-if is_ok(expired):
-    for row in expired.ok_value.rows:
-        print(f"{row.task_id} {row.task_name}: expired {row.expired_for} ago")
+    async with app:
+        match await app.feed.register("monitor-docs", start=FeedStart.NOW, max_lag=timedelta(hours=1)):
+            case ReaderRegistered(position):
+                reader_position = position
+            case other:
+                raise SystemExit(f"register refused: {other}")
+
+        runs = []
+        for number in range(4):
+            match await app.send(build_report, Job(name=f"r{number}", seconds=3.0)):
+                case Sent(run):
+                    runs.append(run)
+                case other:
+                    raise SystemExit(f"send refused: {other}")
+        match await app.send(export_rows, Job(name="e0", seconds=0.5)):
+            case Sent(run):
+                runs.append(run)
+            case other:
+                raise SystemExit(f"send refused: {other}")
+
+        await asyncio.sleep(1.5)
+
+        match await app.queues.state("reports"):
+            case Found(queue):
+                print(f"queue reports: {queue.state.value}, waiting {queue.waiting}, claimed {queue.claimed}")
+            case other:
+                raise SystemExit(f"queue state not read: {other}")
+
+        match await app.limits.state("exports"):
+            case Found(limit):
+                print(f"limit exports: max_open {limit.max_open}, initial {limit.initial_max_open}, when full {limit.when_full.value}")
+            case other:
+                raise SystemExit(f"limit state not read: {other}")
+
+        match await app.ops.list_runs(RunFilter.task_runs(task=build_report), page_size=50):
+            case Found(page):
+                print(f"open build_report runs: {len(page.items)}")
+            case other:
+                raise SystemExit(f"runs not read: {other}")
+
+        match await app.ops.health():
+            case Found(report):
+                for worker in report.workers:
+                    print(f"worker {worker.state.value}")
+                for check in report.checks:
+                    print(f"check {check.name.value}: {check.status.value}")
+                failing = [c for c in report.checks if c.status is HealthCheckStatus.FAILING]
+                print("failing checks:", len(failing))
+            case other:
+                raise SystemExit(f"health not read: {other}")
+
+        await asyncio.sleep(5)
+        match await app.feed.read("monitor-docs", after=reader_position, max_wait=timedelta(seconds=2)):
+            case FeedWindow(events, _):
+                kinds = sorted({type(item.event).__name__ for item in events})
+                print("feed events:", ", ".join(kinds))
+            case FeedEmpty():
+                print("feed: no event")
+            case other:
+                raise SystemExit(f"feed not read: {other}")
+
+        await app.feed.unregister("monitor-docs")
+
+
+asyncio.run(main())
 ```
 
-The reads do not change the tasks. The reaper recovers stale tasks; no worker claims an expired task.
+Start the worker with `horsies worker app:app`, then run the script.
 
-### Check the Execution Class Coverage
-
-```python
-from horsies import StreamCoverageStateServed, StreamCoverageStateUnserved, StreamCoverageStateNoCapacity, is_ok
-
-result = await app.get_execution_class_coverage_async()
-if is_ok(result):
-    for stream in result.ok_value.streams:
-        match stream.coverage:
-            case StreamCoverageStateUnserved():
-                print(f"{stream.queue}/{stream.execution.value}: no live worker serves it")
-            case StreamCoverageStateNoCapacity(workers=workers):
-                print(f"{stream.queue}/{stream.execution.value}: {workers} worker(s), no child in service")
-            case StreamCoverageStateServed():
-                pass
+```text
+queue reports: CLAIMING, waiting 2, claimed 2
+limit exports: max_open 1, initial 1, when full WAIT
+open build_report runs: 4
+worker LIVE
+check SCHEMA: PASSING
+check FUTURE_ID_RANGES: PASSING
+check FEED_READER_LAG: PASSING
+check TASK_BODY_MISSING: PASSING
+check FEED_SEQUENCER_LAG: PASSING
+check PINNED_RANGES: PASSING
+check ENDING_RUNS: PASSING
+failing checks: 0
+feed events: TaskRunEndedEvent, TaskRunSentEvent
 ```
 
-### Read the Execution Class Report
+The order of the checks is not fixed.
 
-```python
-from horsies import StreamWaitDue, StreamWaitNoneDue, is_ok
+## `app.ops.list_runs`
 
-result = await app.get_execution_class_report_async()
-if is_ok(result):
-    report = result.ok_value
-    for stream in report.streams:
-        match stream.wait:
-            case StreamWaitDue(wait=wait):
-                print(f"{stream.queue}/{stream.execution.value}: oldest waits {wait}")
-            case StreamWaitNoneDue(next_due_at=due):
-                print(f"{stream.queue}/{stream.execution.value}: next due {due}")
-    for worker in report.workers:
-        for budget in worker.budgets:
-            print(f"{worker.worker_id} {budget.budget.value}: {budget.free}/{budget.capacity} free")
-```
+`page_size` is 1 to 1,000. A page has `items`, `next_page` (a `PageCursor` or `None` on the last page), `position` (the feed position of the snapshot) and `scan_limit_reached`. Pass `next_page` as `after=` for the next page. A cursor of one list is refused by another list with `CURSOR_OF_ANOTHER_LIST`.
 
-### Find the Workers That Do Not Answer
+A `RunFilter` names the list. Each constructor is a static method.
 
-A worker that `list_worker_states_async` lists and `ping_workers_async` does not return did not answer:
+| Filter | Lists |
+|--------|-------|
+| `RunFilter.task_runs(task=None, state=None, before=None)` | With no `state`: the open task runs, then the task runs that ended not completed. With `state`: the open task runs in that state (`WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING`). |
+| `RunFilter.not_completed_task_runs(task=None, before=None)` | Task runs that ended not completed (`FAILED`, `CANCELLED`, `DEADLINE_PASSED`), steps excluded. |
+| `RunFilter.live_task_runs(task=None)` | Claimed and running task runs, from a bounded scan of the open entries. |
+| `RunFilter.workflow_runs(workflow=None, state=None, end=None, before=None)` | Workflow runs of a graph or a durable function, by state or by end kind. |
+| `RunFilter.not_completed_workflow_runs(workflow=None, before=None)` | Workflow runs that ended not completed, root runs and end hook runs. |
+| `RunFilter.quarantined(workflow=None, reasons=frozenset(), before=None)` | Workflow runs in quarantine, by reason. |
+| `RunFilter.children_of(run)` | The child runs of a workflow run, in step order. |
+| `RunFilter.steps_of(run)` | The task runs of the steps of a workflow run, in step order. |
+| `RunFilter.reruns_of(run)` | The reruns of a run, newest first. |
 
-```python
-states = await app.list_worker_states_async()
-pongs = await app.ping_workers_async(wait_ms=2_000)
-if is_ok(states) and is_ok(pongs):
-    known = {s.worker_id for s in states.ok_value}
-    responsive = {p.worker_id for p in pongs.ok_value}
-    suspect = known - responsive
-    if suspect:
-        print(f"Non-responsive workers: {suspect}")
-```
+`task` and `workflow` take the definition or its name. `before` is a time that bounds the list.
 
-## API Reference
+## `app.ops.health()`
 
-### `ping_database_async() -> DatabaseResult[DatabasePing]`
+The report has `workers` and `checks`. See [Worker & Database Health](/horsies/monitoring/worker-health/) for the fields of a worker. A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`.
 
-**Returns:** `Ok(DatabasePing)` with `latency_ms: float`; `Err` with code `DATABASE_PING_FAILED` on failure.
+| Check | Fails when |
+|-------|------------|
+| `SCHEMA` | The schema of the database is not the schema of this build. |
+| `FUTURE_ID_RANGES` | A retention class has fewer id ranges ahead than it needs. A run sent into a closed range is refused. |
+| `FEED_READER_LAG` | A registered feed reader is behind and its saved position is at least 80 percent of its `max_lag` old. At the end of `max_lag` its read answers `FeedGap`. |
+| `FEED_SEQUENCER_LAG` | Event groups are pending and the oldest has waited 100 sequencer ticks (10 seconds). |
+| `PINNED_RANGES` | 64 id ranges are pinned. Each pinned range adds work to every statement. |
+| `TASK_BODY_MISSING` | A live worker released tasks because it holds no body for them. |
+| `ENDING_RUNS` | A workflow run has been ending for 10 minutes. |
 
-### `ping_workers_async(*, target: PingTarget = PingTargetEveryWorker(), wait_ms: int = 2_000, min_responses: MinResponses = MinResponsesFullWindow()) -> DatabaseResult[list[WorkerPong]]`
+## `app.state(run)`
 
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `target` | `PingTargetEveryWorker() \| PingTargetWorker(worker_id)` | `PingTargetEveryWorker()` | `PingTargetEveryWorker()` sends the ping to all workers; `PingTargetWorker(worker_id)` pings one worker and returns on its reply |
-| `wait_ms` | `int` | `2_000` | The collection window, in milliseconds; 1 to 60,000 (`WORKER_PING_WAIT_BOUND`) |
-| `min_responses` | `MinResponsesFullWindow() \| MinResponsesAtLeast(count)` | `MinResponsesFullWindow()` | `MinResponsesAtLeast(count)` returns as soon as `count` distinct workers reply; `count` is 1 or more. `MinResponsesFullWindow()` waits the full window |
+`app.state(run)` takes the run that `send` returned (`Sent(run)`) or a run reference of a task or a workflow. A task run gives `TaskRunState` with `state`, `task_name`, `queue`, `origin`, `sent_at`, `due_at`, `deadline`, `idempotency_key`, `operation_key`, `priority`, `limit_place` and `trace_id`. The `state` of an ended run is `RunEnded(end=...)`.
 
-**Returns:** `Ok(list[WorkerPong])`: one entry per distinct worker that replied, possibly empty. Each `WorkerPong` has `worker_id`, `hostname`, `pid`, `round_trip_ms`. `Err` with code `INVALID_INPUT` on a `wait_ms` that is not an `int` or is outside 1 to 60,000, or a `count` below 1; `Err` with code `WORKER_PING_FAILED` on a reply-channel failure.
+## `app.ops.database_time()`
 
-### `list_worker_states_async() -> DatabaseResult[list[WorkerStateSnapshot]]`
-
-**Returns:** `Ok(list[WorkerStateSnapshot])`, the latest snapshot of each worker; `Err` with code `MONITORING_QUERY_FAILED` on failure, also when a stored `slots_down` or `class_capacity` column value does not have the shape that the worker writes. The message names the worker.
-
-### `get_worker_state_async(worker_id: str) -> DatabaseResult[WorkerStateSnapshot | None]`
-
-**Returns:** `Ok(WorkerStateSnapshot)`, `Ok(None)` if the worker is unknown, or `Err(MONITORING_QUERY_FAILED)`.
-
-### `get_worker_state_history_async(worker_id: str, *, limit: WorkerHistoryLimit = WorkerHistoryLimitAllRetained()) -> DatabaseResult[list[WorkerStateSnapshot]]`
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `worker_id` | `str` | — | Worker instance id |
-| `limit` | `WorkerHistoryLimitAllRetained() \| WorkerHistoryLimitNewest(count)` | `WorkerHistoryLimitAllRetained()` | `WorkerHistoryLimitAllRetained()` returns all retained rows; `WorkerHistoryLimitNewest(count)` returns the newest `count` rows. `count` is 1 to 10,000 (`WORKER_HISTORY_ROW_BOUND`). `WorkerHistoryLimitAllRetained()` is refused when the worker holds more than 10,000 retained rows |
-
-**Returns:** `Ok(list[WorkerStateSnapshot])`, newest first; `Err(INVALID_INPUT)` on a `count` that is not in 1 to 10,000, or on `WorkerHistoryLimitAllRetained()` for a worker that holds more than 10,000 retained rows; `Err(MONITORING_QUERY_FAILED)` on a query failure.
-
-### `get_stale_tasks_async(threshold_minutes: int) -> DatabaseResult[BoundedTaskList[StaleTaskRow]]`
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `threshold_minutes` | `int` | Heartbeat age after which a RUNNING task is stale: whole minutes from 0 to 525,600 (one year) |
-
-**Returns:** `Ok(BoundedTaskListComplete(rows))` with every stale task, or `Ok(BoundedTaskListTruncated(rows, bound))` with the first 10,000 when more match. Rows come ordered by the latest heartbeat, rows with none first, then by task id. `Err(INVALID_INPUT)` on a `threshold_minutes` that is not an `int` from 0 to 525,600; nothing is read. `Err(MONITORING_QUERY_FAILED)` on a query failure.
-
-### `get_expired_tasks_async() -> DatabaseResult[BoundedTaskList[ExpiredTaskRow]]`
-
-**Returns:** `Ok(BoundedTaskListComplete(rows))` with every PENDING task past its `good_until`, or `Ok(BoundedTaskListTruncated(rows, bound))` with the first 10,000 when more match. Rows come ordered by `good_until`, oldest first, then by task id. `Err(MONITORING_QUERY_FAILED)` on a query failure.
-
-### `get_execution_class_coverage_async() -> DatabaseResult[ExecutionClassCoverage]`
-
-**Returns:** `Ok(ExecutionClassCoverage)`; `Err(MONITORING_QUERY_FAILED)` for the failures on [Does a live worker serve every pending class?](/horsies/monitoring/worker-health/#does-a-live-worker-serve-every-pending-class).
-
-### `get_execution_class_report_async() -> DatabaseResult[ExecutionClassReport]`
-
-**Returns:** `Ok(ExecutionClassReport)`; `Err(MONITORING_QUERY_FAILED)` for the failures on [How long do pending tasks wait?](/horsies/monitoring/worker-health/#how-long-do-pending-tasks-wait-and-what-capacity-is-free).
-
-### Result Types
-
-| Type | Fields |
-|------|--------|
-| `DatabasePing` | `latency_ms: float` |
-| `WorkerPong` | `worker_id: str`, `hostname: str`, `pid: int`, `round_trip_ms: float` |
-| `StaleTaskRow` | `task_id: UUID`, `task_name: str`, `worker_hostname: str \| None`, `worker_pid: int \| None`, `worker_process_name: str \| None`, `started_at: datetime`, `last_heartbeat_at: datetime \| None` (`None` when the task has no runner heartbeat since its start) |
-| `ExpiredTaskRow` | `task_id: UUID`, `task_name: str`, `queue: str`, `priority: int`, `sent_at: datetime`, `enqueued_at: datetime`, `good_until: datetime`, `expired_for: timedelta` (on the database clock) |
-| `BoundedTaskListComplete` | `rows: tuple[Row, ...]`: every matching row |
-| `BoundedTaskListTruncated` | `rows: tuple[Row, ...]`, `bound: int`: the first `bound` matching rows; more rows match |
-| `ExecutionClassCoverage` | `checked_at: datetime`, `live_workers: int`, `streams: tuple[StreamCoverage, ...]` |
-| `StreamCoverage` | `queue: str`, `execution: Execution`, `coverage: StreamCoverageStateServed \| StreamCoverageStateNoCapacity \| StreamCoverageStateUnserved` |
-| `StreamCoverageStateServed` | `workers: int`, `capacity: int` |
-| `StreamCoverageStateNoCapacity` | `workers: int` |
-| `StreamCoverageStateUnserved` | (no fields) |
-| `ExecutionClassReport` | `checked_at: datetime`, `live_window: timedelta`, `streams: tuple[PendingStream, ...]`, `workers: tuple[WorkerExecutionClassLoad, ...]` |
-| `PendingStream` | `queue: str`, `execution: Execution`, `coverage` (as in `StreamCoverage`), `wait: StreamWaitDue \| StreamWaitNoneDue` |
-| `StreamWaitDue` | `oldest_due_at: datetime`, `wait: timedelta` |
-| `StreamWaitNoneDue` | `next_due_at: datetime` |
-| `WorkerExecutionClassLoad` | `worker_id: str`, `snapshot_at: datetime`, `budgets: tuple[BudgetLoad, ...]` |
-| `BudgetLoad` | `budget: Execution`, `capacity: int`, `serves: tuple[Execution, ...]`, `in_flight: int`, and the property `free: int` |
-
-The state names map to the states on the shared page: `StreamCoverageStateServed` is served, `StreamCoverageStateNoCapacity` is without capacity, `StreamCoverageStateUnserved` is unserved.
-
-### `WorkerStateSnapshot` Types
-
-The meaning of each field is on [Snapshot Fields](/horsies/monitoring/worker-health/#snapshot-fields).
-
-| Field | Type |
-|-------|------|
-| `worker_id` | `str` |
-| `snapshot_at` | `datetime` |
-| `hostname` | `str` |
-| `pid` | `int` |
-| `child_count` | `int` |
-| `claim_limits` | `ClaimLimits(per_queue_per_pass, claimed_per_worker)`: each `TaskLimit(tasks)` or `NoTaskLimit()` |
-| `cluster_wide_cap` | `ClusterCap \| NoClusterCap` |
-| `queues` | `list[str]` |
-| `queue_priorities` | `dict[str, int]` |
-| `queue_max_concurrency` | `dict[str, int]` |
-| `recovery_config` | `dict[str, Any]` |
-| `tasks_running` | `int` |
-| `tasks_claimed` | `int` |
-| `memory_usage_mb` | `float \| None` |
-| `memory_percent` | `float \| None` |
-| `cpu_percent` | `float \| None` |
-| `children_memory_mb` | `float \| None` |
-| `worker_started_at` | `datetime` |
-| `slot_health` | `SlotHealthAllServing()` or `SlotHealthSlotsDown(slots)`, where `slots` holds one `DownSlot` per slot that was down, in slot order |
-| `execution_class_budgets` | `ExecutionClassBudgets(budgets)`, where `budgets` holds one `ExecutionClassBudget(budget, capacity, serves)` per budget, in `Execution` order |
-| `profile` | `SnapshotProfileNamed(name)` or `SnapshotProfileNotRecorded()` |
-
-`DownSlot` fields: `slot` (index), `cause` (`ResourceShortage(errno)`, `ThreadStartRefused()`, `ChildPoolSetupFailed()` or `NotReadyInTime()`), `detail` (`str`), `down_since` (aware `datetime`), `failed_boots` (`int`, at least 1). `ChildPoolSetupFailed()` and `NotReadyInTime()` keep a slot down only after the first start, while another child of the same execution class serves.
+Returns the clock of the database. The scheduler and the leases use this clock. Compare it with the clock of a host to see a skew.

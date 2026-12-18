@@ -1,161 +1,82 @@
 ---
 title: Questions & Answers
 section: shared
-summary: Common questions about design trade-offs, scaling, and failure behavior.
-related: [concepts/architecture, workers/concurrency, workers/heartbeats-recovery, tasks/retry-policy, internals/serialization]
+summary: Short answers about design choices, the database requirement, failure behavior and the two workflow forms.
+related: [concepts/architecture, concepts/guarantees, workers/execution-modes, workers/heartbeats-recovery, tasks/retry-policy, internals/serialization]
 tags: [faq, design]
 ---
 
-## Why horsies?
-
-Horsies is aiming to provide couple of things that traditional python libraries don't. Shortly but not exhaustively:
-
-- Strict typing
-- Errors as values
-- Defensive approach to writing tasks
-
 ## Why errors as values?
 
-While *"It's easier to ask for forgiveness than permission"* approach is helpful for prototyping, it is terrible for production. And sadly this idea has infected many codebases.
+A task returns `TaskResult[T]`: `Ok(value)` or `Err(error)`. A call that reads a run returns an outcome: `Completed`, `NotCompleted`, `StillOpen` or `NotRead`. A call that sends returns `Sent`, `NotSent` or `MaybeSent`.
 
-That approach leads developers to focus on happy path and completely ignore what could go wrong.
+An expected failure is a value that the caller must match. It is not an exception that the caller may forget.
 
-In contrast, a task function in horsies **must** return a `Result` type with either:
-
-- a generic Ok value
-- a mandatory and structured TaskError with a uniform way to propagate errors
-
-Horsies' approach leads the developer to actually think on the error cases on both definition and call site. Same applies for coding agents. Horsies literally will not start if any of your task functions don't return a `Result` type. Which will eventually lead to a better feedback loop for both agents and developers.
-
-See [error handling](../tasks/error-handling) for more.
+See [Getting Started](/horsies/quick-start/getting-started/) for the outcomes of `send` and `wait`.
 
 ## Why PostgreSQL only?
 
-Correctness and performance.
+Each guarantee of horsies is a PostgreSQL primitive:
 
-### Correctness:
+- **Claiming.** A claim statement takes entries with `FOR UPDATE ... SKIP LOCKED`. Each claim takes a new claim generation. A write that carries an old generation is refused.
+- **Ending a run.** One end function writes the run end in one transaction.
+- **Recovery.** All state is rows and timestamps. A reaper repairs the state of a dead worker from the rows.
+- **Workflows.** A graph and a durable function run on the same engine. Both keep their state in rows. See [Database Schema](/horsies/internals/database-schema/).
+- **Dispatch.** A write owes a `NOTIFY` and a drain sends it after the commit. A worker also polls every 5 s, so a lost notice delays a due entry by at most that time. See [Notifications](/horsies/internals/database-schema/#notifications).
+- **Inspection.** All state is plain tables. You can read it with SQL.
 
-Every guarantee horsies makes is a Postgres primitive:
-
-- **Claiming**: one server-side function under `FOR UPDATE SKIP LOCKED`; a claim-generation fence rejects stale attempts, including a worker re-claiming its own requeued task. A stale attempt cannot write to horsies tables. The writes of task code to other systems are not fenced: when the parent process of a worker stalls, its child runs on while the reaper retries the task, and both attempts can write. After an asynchronous failover, a claim that the new primary lacks can start a second run. Use the [fencing token](/horsies/concepts/fencing-token/) for writes to other systems.
-- **Finalization**: row lock → immutable attempt-history append → state transition, one transaction.
-- **Recovery**: all state is rows and timestamps; the reaper reconstructs and repairs after a worker dies mid-flight — nothing in-flight exists only in a broker's memory.
-- **Workflows**: fan-in resolution, completion checks, subworkflow cascades, and orphan self-heal are multi-row transitions under a documented lock order.
-- **Dispatch**: LISTEN/NOTIFY push — no polling loop between enqueue and execution.
-- **Inspection**: task history is plain tables — SQL, `EXPLAIN`, your existing backups. See [Database Schema](../internals/database-schema) for the tables.
-
-A message broker can approximate the first three with visibility timeouts and acks; it cannot express them as invariants. That is the reason for the Postgres requirement, operating one less service is absolutely not a selling point. In fact, we strongly recommend running a dedicated Postgres instance for your worker.
-
-### Postgres is performant:
-
-It scales with your Postgres instance (a PlanetScale Postgres and a Heroku Postgres will not perform the same); even with a cross-machine deployment, app server and managed Postgres in the same region, held server-side per-statement p99 at 2 ms or less for the 20 statements with the highest execution count in one measurement: 24 hours, workers and managed Postgres on separate machines in the same region, entry-tier instance.
-
-Measured numbers: [performance](../internals/performance).
-
-## Is it ergonomic for devs?
-
-Yes, it has strict validations, supports automatic Pydantic, dataclass, datetime serialisation and rehydration on the call site.
+A write that horsies makes to PostgreSQL is fenced. A write that task code makes to another system is not. Use the [fencing token](/horsies/concepts/fencing-token/) for such writes.
 
 ## How does it handle retries?
 
-It has a clear retry policy which can be set by developers.
+A task declares a retry policy. A policy lists the error codes that it retries. See [Retry Policy](/horsies/tasks/retry-policy/).
 
-Every retry policy requires an explicit list of error codes to retry on. This gives you fine grained control. Read [retry policy](../tasks/retry-policy) for details.
+## What happens to an exception in a task?
 
-## How does horsies handle unhandled exceptions?
+A task body that raises is caught. The run ends with the code `UNHANDLED_EXCEPTION`, and the worker keeps running.
 
-They don't crash the worker and they don't disappear. You still get your `TaskError`.
+## What does horsies check before the worker starts?
 
-Any unhandled exception inside a task is caught, wrapped into a `TaskError` with `code=UNHANDLED_EXCEPTION`, and stored as a normal error result. The worker continues processing other tasks.
+`AsyncHorsies.create` returns `Err(InvalidConfig)` with every problem of the definitions and the settings, found with no database access. `horsies check <app>` prints the same problems and exits with 2 when it finds a problem. `horsies check <app> --live` also reads the database.
 
-For finer control, the exception mapper lets you assign specific error codes to specific exception classes  without try/except boilerplate in your task functions. You can set it per-task or globally on the app. The mapper uses exact class matching only; map each class you need explicitly.
-
-## What validation happens before the app starts?
-
-A lot. Horsies runs multi-phase validation at startup and refuses to start if anything is misconfigured.
-
-This includes: missing or invalid return type annotations on tasks, queue names that don't match the app config, duplicate task names, invalid retry policies, malformed error codes, workflow DAG cycles, unresolvable dependencies, and invalid exception mapper entries.
-
-Errors are displayed in a structured format with error codes, source locations, and help text. The goal is to catch as many potential issues as possible before deployment.
-See [check command](../cli#horsies-check)
-
-## Does it have a scheduler?
-
-Yes. Runs a separate process alongside workers with `horsies scheduler` command. It supports intervals with human readable models, not cron expressions. See [scheduler](../scheduling/scheduler-overview)
-
-## Does horsies support worker side orchestration and execution of data pipelines?
-
-Yes, horsies provide DAG workflows. Stack your tasks as nodes in the workflow, decide the policy by filling `TaskNode` details. You can even use workflows within workflows, a node itself can be a workflow.
-E.g. `join: [all, any, quorum]`, `waits_for` ( which nodes must be completed prior to this step in the pipeline )
-See [workflows](../concepts/workflows/workflow-api) and [subworkflows](../concepts/workflows/subworkflows)
-
-## Does it have monitoring?
-
-A web UI ships with horsies. It shows the status of your workers, tasks and workflows. Install the `horsies[web]` extra and run `horsies web`.
-See [web UI overview](../monitoring/web-ui-overview)
-
-## Does horsies provide guidance files for coding agents?
-
-Yes. The horsies package includes one skill folder, `horsies/.agents/skills/horsies/`. A source checkout has it at `clients/python/horsies/.agents/skills/horsies/`. Run `horsies skills install --target .claude/skills` to copy it into the skills directory of your agent tool.
-
-These cover:
-
-- quick routing (`SKILL.md`)
-- tasks (`tasks.md`)
-- workflows (`workflows.md`)
-- configuration and operations (`configs.md`)
-- monitoring and the web UI (`monitoring.md`)
-
-They are best-practice references for agents and developers, and complement the
-public docs plus `llms.txt`.
-
-## How should I describe horsies?
-
-Two common misreads to avoid:
-
-- **Postgres is the enabling substrate, not a cost-saving substitute for Redis.** Ownership, finalization, and workflow transitions are transactional state changes: claims under `FOR UPDATE SKIP LOCKED`, atomic finalize with immutable attempt history, a claim-generation fence against stale attempts, and DAG resolution under a documented lock order. A Redis or RabbitMQ broker cannot express these guarantees. It approximates ownership with visibility timeouts. Operating one less service is not a selling point. The recommended deployment is a dedicated Postgres instance for the broker.
-- **Pre-1.0 is an API-contract statement, not an engine-maturity statement.** Breaking API changes may land in minor releases (see the [changelog](../changelog)). See [Is it production-ready?](#is-it-production-ready) for the test suites and failure-path coverage.
-
-## Does it support queue based concurrency control in the same deployed instance?
-
-Yes. You do not need to waste a separate instance for each queue.
-Deploy workers only when you need more capacity, not when you want to have separate queue limitations.
-
-## Is it production-ready?
-
-Yes — and read the version number as an API-contract statement, not an engine-maturity statement. Pre-1.0 means breaking API changes may still land in minor releases, each documented in the [changelog](../changelog). It does not describe the engine's correctness discipline:
-
-- 6,500+ test functions across unit, integration (real Postgres), e2e (real worker processes), and PgBouncer contract suites.
-- Failure-path-first testing: crash recovery, claim fencing, cancel/completion races, rolling-upgrade behavior, and query-plan pinning (`EXPLAIN ANALYZE` assertions on the hot-path statements).
-- The claim/finalize semantics are cross-validated against an independent Rust reimplementation of the engine.
-- A codebase with ~300 task definitions and recurring schedules, migrated off Celery, runs its full background workload on horsies.
+See [Running a Worker](/horsies/quick-start/running-a-worker/#run-it-from-the-command-line) for the exit codes.
 
 ## What happens to other tasks when one task crashes or hangs?
 
-Nothing, for a task with `Execution.ISOLATED` (the default). Each such task runs in its own child process, and the worker talks to each child over its own socket. A crash, an out-of-memory kill, or a timeout kill ends that child only. The other tasks finish, and the slot gets a new child. See [Failure Isolation](../workers/worker-architecture#failure-isolation).
+It depends on the execution mode of the task.
 
-A task with `Execution.SHARED_ASYNC` or `Execution.SHARED_THREAD` shares its child process with other tasks. A crash of that process ends every task in it. See [Choosing an Execution Mode](../workers/execution-modes).
+- `Execution.ISOLATED`: the run has a child process of its own. A crash, a memory kill or a timeout kill ends that child only.
+- `Execution.SHARED`: the run has a seat in a child process that other runs share. A crash of the child ends every run on its seats.
 
-## How much memory does a worker use?
+After an unexplained death of a shared child process, each suspect run retries alone on an isolated route. See [Execution Modes](/horsies/workers/execution-modes/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
 
-It depends on your app. On Linux, a preload parent imports code once and forks each child, so children share those pages. With 4 children, the whole worker at start measured 159 MiB on a small app and 342 MiB on an app with pandas, against 290 MiB and 445 MiB with `preload=ChildPreload.NO_PRELOAD`. With `preload=ChildPreload.APP`, the pandas app measured 212 MiB. See [Preload Parent](../workers/worker-architecture#preload-parent).
+## What are the two workflow forms?
 
-## Throughput expectations and comparisons
+- A graph: nodes with join rules, built with `GraphBuilder`.
+- A durable function: a function that records each call and replays it after a wake-up.
 
-Compared with Redis/RabbitMQ-backed systems such as Celery, Dramatiq, RQ, Huey, or arq, Horsies chooses transactional execution semantics over raw broker throughput. 
-Those systems should generally win fire-and-forget message benchmarks. Horsies is aimed at workloads where fenced ownership, durable task state, typed results, retries, deadlines, workflow DAGs, worker health, and operational inspection are worth the extra database cost.
-Measured per-statement latencies for this trade: [performance](../internals/performance).
+Both run on one engine, and each can start the other as a child run. See [First Graph](/horsies/quick-start/first-graph/), [First Durable Function](/horsies/quick-start/first-durable-function/) and [Child Workflows](/horsies/concepts/workflows/subworkflows/).
 
-The closest comparison is Procrastinate, because it is also PostgreSQL-backed. 
-Horsies is heavier than a plain Postgres task queue because it adds strict serialization, typed result handling, workflow state, subworkflows, success policies, and monitoring state. Benchmark against Procrastinate if plain Postgres task throughput is the main buying criterion.
+## Does it have a scheduler?
 
+Yes. An app that is created with a `Scheduler` runs it together with its worker. More than one scheduler never fires the same slot twice, because every fire locks the schedule state row first. See [Scheduler Overview](/horsies/scheduling/scheduler-overview/).
 
-With the right deployment shape, it is still performant for typical SaaS background workloads where Horsies' additional features will prove its worth. 
+## Does it have monitoring?
 
-### How to get the most out of it:
-Use these defaults for throughput-sensitive deployments:
+Yes. `horsies.core.web.AsgiWebUi` is an ASGI app that you mount in your own server. See [Web UI Overview](/horsies/monitoring/web-ui-overview/).
 
-- Co-locate workers and PostgreSQL. Game changer.
-- Use direct database connections when the connection budget allows it.
-- Use a transaction pooler when managed PostgreSQL connection limits require multiple workers.
-- Enable prefetch for high-RTT deployments with prefetch_buffer and claim_lease_ms.
+## Does it limit concurrency by queue in one deployment?
+
+Yes. A queue can have a cap. The cap counts claimed and running attempts of the queue across all workers. See [Database Schema](/horsies/internals/database-schema/#horsies_queue_permit_pools).
+
+## How does it compare with Redis-backed or RabbitMQ-backed queues?
+
+Horsies spends database round trips on each run to keep fenced ownership, durable state, typed results, retries, deadlines and workflows. A send takes up to 11 round trips and the end of an attempt takes up to 5. This page states no throughput comparison. Measure both systems on your own workload.
+
+The statements that horsies runs and the rows that it writes are in [Database Schema](/horsies/internals/database-schema/). The cost drivers are in [Performance](/horsies/internals/performance/).
+
+## How do I get the most throughput?
+
+- Run workers close to PostgreSQL. Each claim and each end is a round trip.
+- Use direct database connections when the connection limit allows it. See [Broker Connections](/horsies/configuration/broker-connections/).
+- Set `prefetch_buffer` on the `Worker` for a database with a high round-trip time.

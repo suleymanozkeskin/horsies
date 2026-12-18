@@ -57,7 +57,7 @@ A URL that names a driver fails when `PostgresConfig` is built. It raises `Confi
 
 Change the URL where the deployment keeps it: in the code, in an environment variable or in a secret store. `horsies web --database-url` and `--session-database-url` take the same schemes.
 
-The URL of your own SQLAlchemy engine does not change. An engine that you give to [`rerun_task`](/horsies/operations/rerun-in-your-transaction/) still names its driver, for example `postgresql+psycopg://`. Only the two URLs of `PostgresConfig` change.
+The URL of your own SQLAlchemy engine does not change. An engine that you give to [`rerun_task`](/horsies/operations/send-in-your-transaction/#the-calls) still names its driver, for example `postgresql+psycopg://`. Only the two URLs of `PostgresConfig` change.
 
 ## Connection settings that the core reads
 
@@ -75,7 +75,7 @@ The core does not use libpq. It reads only these settings: the URL and its suppo
 | A libpq environment variable that horsies does not support, for example `PGSERVICE`, `PGTZ` or `PGGSSENCMODE` | Refused | Unset it |
 | `PGPASSFILE`, when neither the URL nor `PGPASSWORD` gives the password | Refused | Unset it. horsies reads only `~/.pgpass` |
 
-The core refuses these settings when it opens its first pool, not when the config is built. A send then returns `TaskSendEnqueueFailed`, and `horsies worker` does not start. Run `horsies check <app> --live` in the environment of each process. It reports a refused setting as `HRS-203` (`broker connectivity check failed`), with the cause in a note. See [Connection URL Format](/horsies/configuration/broker-config/#connection-url-format).
+The core refuses these settings when it opens its first pool, not when the config is built. A send then returns `TaskSendEnqueueFailed`, and `horsies worker` does not start. Run `horsies check <app> --live` in the environment of each process. It reports a refused setting as `HRS-203` (`broker connectivity check failed`), with the cause in a note. See [Connection URL Format](/horsies/configuration/broker-config/#the-url).
 
 ## The native extension
 
@@ -119,6 +119,7 @@ Each task id of the public API is a `uuid.UUID`, not a `str`. Workflow ids stay 
 | The `task_id` of `Horsies.get_result`, `get_raw_result`, `get_task_info` and their async forms, of the broker reads and of `PostgresBroker.enqueue`; `RerunTask.source_task_id`; `horsies.monitoring.get_task_detail` and `cancel_task` | Give a `uuid.UUID`. Parse a stored text with `uuid.UUID(text)` |
 | The `id` of each row of `get_stale_tasks` and `get_expired_tasks` | Read a `uuid.UUID` |
 
+<!-- check: skip elided -- the API of an earlier release, shown on purpose -->
 ```python
 from uuid import UUID
 
@@ -168,7 +169,7 @@ def server_sqlstate(error: BrokerOperationFailed) -> str | None:
             return None
 ```
 
-The fields of each class are in [Calls That Run on the Core](/horsies/tasks/error-types/#calls-that-run-on-the-core). These classes, and the errors of the next section, are defined in the extension `horsies._core`, and its type stubs are generated from the core. Import them from `horsies`.
+The fields of each class are in [Calls That Run on the Core](/horsies/tasks/errors/#reasons-of-calls). These classes, and the errors of the next section, are defined in the extension `horsies._core`, and its type stubs are generated from the core. Import them from `horsies`.
 
 The code enums `BrokerErrorCode`, `TaskSendErrorCode`, `WorkflowStartErrorCode`, `HandleErrorCode`, `OperationalErrorCode`, `ContractCode`, `RetrievalCode`, `OutcomeCode`, `TaskStatus`, `TaskAttemptOutcome`, `WorkflowStatus`, `WorkflowTaskStatus`, `TaskAbsenceReason`, `MonitoringQueryErrorCode` and `TaskActionErrorCode` are also generated, into `horsies._catalog`. `horsies` and `horsies.monitoring` export them with the same names, and their 0.7 module paths still import them. Their members change only as [Removed and changed members](#removed-and-changed-members) states.
 
@@ -180,7 +181,7 @@ The code enums `BrokerErrorCode`, `TaskSendErrorCode`, `WorkflowStartErrorCode`,
 - This covers the sends and their retry methods, `PostgresBroker.enqueue()`, the task, result and health reads, `ensure_schema_initialized()`, `check(live=True)`, the workflow start, the methods of `WorkflowHandle`, `pause_workflow()`, `resume_workflow()`, the reads and `cancel_task()` of `horsies.monitoring`, and the schema probe of `horsies web`.
 - Code that handles only the `Err` of a call does not see them.
 
-See [Process-State Refusals](/horsies/tasks/error-types/#process-state-refusals).
+See [Process-State Refusals](/horsies/tasks/errors/#reasons-of-calls).
 
 ### `ForkedAfterCoreStart`
 
@@ -195,6 +196,7 @@ To fix it, do one of these:
 - Start the child processes that call horsies with the `spawn` or `forkserver` start method.
 - Fork before the first call of the parent that runs on the core.
 
+<!-- check: skip elided -- the API of an earlier release, shown on purpose -->
 ```python
 import multiprocessing
 from typing import assert_never
@@ -241,7 +243,7 @@ To fix it, restart the process. The core does not start again in the same proces
 | `TaskSendPayload.args_json`, `kwargs_json` and `enqueue_sha` | Removed. `TaskSendPayload.input_json` holds the keyword arguments as one JSON object, or `None` for none | Read `input_json` |
 | `PostgresBroker.enqueue()` and `enqueue_async()` with `args_json`, `kwargs_json` and `enqueue_sha` | `input_json` replaces the three. `sent_at` and `send_kind` are required. An `input_json` that is not a JSON object or null, or that repeats a key, gets `INVALID_INPUT` | Give `input_json`, `sent_at` and `send_kind`. Import `SendKind` from `horsies`: `SendKind.FIRST` for the first send of a task id, `SendKind.REPEAT` for a resend |
 | `RerunInputUnavailable.reference_locator` | Removed. `task_id` and `disposition` stay | Remove the read |
-| `LeafTaskInfo` and `WorkflowRunDetail` of `horsies.monitoring` | A required field `trace_id: str \| None`: the trace id of the span that sent the task or started the run, or `None`. See [The Trace Id of a Task](/horsies/observability/tracing/#the-trace-id-of-a-task) | Pass `trace_id` where your code builds one of these models, for example a test fake |
+| `LeafTaskInfo` and `WorkflowRunDetail` of `horsies.monitoring` | A required field `trace_id: str \| None`: the trace id of the span that sent the task or started the run, or `None`. See [The Trace Id of a Task](/horsies/observability/tracing/#the-span) | Pass `trace_id` where your code builds one of these models, for example a test fake |
 | `horsies.core.utils.fingerprint.enqueue_fingerprint` | Removed | Remove the call |
 | `get_stale_tasks(stale_threshold_minutes)` with any value | An `int` from 0 to 525,600, else `INVALID_INPUT`. `get_stale_tasks` and `get_expired_tasks` return at most 10,000 rows | Give a value in the range |
 | `loads_json('')` and `loads_json(None)` in `horsies.core.codec.json_io` read as `null` | `loads_json` refuses an empty text with `EmptyJsonTextError`, and takes no `None`. It refuses an object that repeats a key | Check for `None` before the call |
@@ -276,7 +278,7 @@ To fix it, restart the process. The core does not start again in the same proces
 | `PayloadPolicy.warn_bytes`, `reject_bytes` | At most 18,446,744,073,709,551,615. Both count bytes of the UTF-8 text, not characters | `ValidationError` |
 | `RetryPolicy.max_delay_seconds` | Below 2<sup>64</sup>. A larger value is accepted when the config is built, and each send of the task gets `VALIDATION_FAILED` | `VALIDATION_FAILED` at the send |
 
-See [Refusals](/horsies/configuration/broker-connections/#refusals).
+See [Refusals](/horsies/configuration/broker-config/#what-create-refuses).
 
 ## Web API clients
 
@@ -293,7 +295,7 @@ See [Refusals](/horsies/configuration/broker-connections/#refusals).
 
 ## The worker liveness lock
 
-Each `horsies worker` process holds a session advisory lock on one connection of its own to the session URL (`session_database_url`, else `database_url`). It takes the lock before its first claim, and holds it until its stop ends. The lock has no setting of its own. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock).
+Each `horsies worker` process holds a session advisory lock on one connection of its own to the session URL (`session_database_url`, else `database_url`). It takes the lock before its first claim, and holds it until its stop ends. The lock has no setting of its own. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#the-watchdog).
 
 ### Connections
 
@@ -303,17 +305,17 @@ Each `horsies worker` process holds a session advisory lock on one connection of
 - When `session_database_url` differs from `database_url`, the count also holds a session pool on the session URL, with the size of the pool of the worker process.
 - `horsies check <app> --live`, `HRS-219` and the boot log count the lock as `liveness lock 1`. Run the live check against the new database.
 
-See [Connections](/horsies/workers/worker-profiles/#connections).
+See [Connections](/horsies/configuration/broker-connections/#the-connections-of-horsies).
 
 ### Exit code 79
 
-With `auto_fail_stale_running=True` (the default), a worker that holds a task and whose lock is not held for 60 seconds kills each child that holds a task. Then it exits with code 79, with no drain. Configure the supervisor to restart the worker after code 79. See [Worker Exits With Code 79](/horsies/workers/heartbeats-recovery/#worker-exits-with-code-79).
+With `auto_fail_stale_running=True` (the default), a worker that holds a task and whose lock is not held for 60 seconds kills each child that holds a task. Then it exits with code 79, with no drain. Configure the supervisor to restart the worker after code 79. See [Worker Exits With Code 79](/horsies/workers/heartbeats-recovery/#the-watchdog).
 
 ### Recovery of an ended worker
 
 When a worker process ends, the server releases its lock. The reaper of a live worker recovers the CLAIMED and RUNNING tasks of the ended worker when two of its passes, at least 75 seconds apart, find the lock free. At the default `check_interval_ms` of 30 seconds, this is 1.5 to 2 minutes after the worker ended. 0.7 waited for `running_stale_threshold_ms` (default 300 seconds) after the last runner heartbeat of a RUNNING task, and for `claimed_stale_threshold_ms` for a CLAIMED task.
 
-When the server does not see the session end, for example after a power loss of the worker host, the heartbeat thresholds apply. See [Recovery Time After a Worker Stops](/horsies/workers/heartbeats-recovery/#recovery-time-after-a-worker-stops).
+When the server does not see the session end, for example after a power loss of the worker host, the heartbeat thresholds apply. See [Recovery Time After a Worker Stops](/horsies/workers/heartbeats-recovery/#the-reaper).
 
 ## After the upgrade
 

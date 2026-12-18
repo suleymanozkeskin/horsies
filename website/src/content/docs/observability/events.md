@@ -1,118 +1,169 @@
 ---
 title: Lifecycle Events
-section: shared
-summary: The typed lifecycle events of a worker - the event types and their fields, the contract and its version, best-effort delivery, and the handler child that runs the event handlers, with its drops, stats and start hook.
-related: [overview, metrics, tracing, ../workers/event-handlers, ../rust/monitoring/event-handlers]
-tags: [observability, events, handlers, handler child, telemetry]
+section: python
+summary: The events of the feed - the event types and their fields - and the two ways to read them - the durable feed reader and the best-effort on_notice handler, with the handler child, its bounds and its drops.
+related: [overview, metrics, tracing, ../monitoring/broker-methods, ../workers/event-handlers]
+tags: [observability, events, feed, on_notice, handler child]
 ---
 
-The worker emits one typed event at each lifecycle step of a task and of its children: a claim, the placement on a child, the end of an attempt, its record, a recovery, a child start or replacement. Event handlers that the app registers take these events. They run in the handler child of the worker, a process apart from the worker and from its task children. A handler that raises, panics, blocks or crashes never changes a task outcome and never stops the worker.
+# Lifecycle Events
 
-| Client | Register a handler | API page |
-|--------|--------------------|----------|
-| Python | `@app.on_event(EventType)` on a `def` or an `async def` function; the event types are in `horsies.telemetry` | [Event Handlers (Python)](/horsies/workers/event-handlers/) |
-| Rust | `app.on_event::<E>(name, handler)` for an async handler, `app.on_event_blocking::<E>(name, handler)` for a blocking one; the event types are in `horsies::events` | [Event Handlers (Rust)](/horsies/rust/monitoring/event-handlers/) |
-| TypeScript | `app.onEvent(eventType, { name }, handler)` for a sync or async handler; the event types are exported by `horsies`. All handlers of a handler child share one event loop | [Event Handlers (TypeScript)](/horsies/typescript/monitoring/event-handlers/) |
+The feed is the ordered list of events of the cluster. Each event is a fact that a transaction committed: a run sent, a run ended, an attempt superseded, a wake-up ended, a signal, a quarantine, a command, a child process incident, a refused schedule fire.
+
+Two surfaces give the same events:
+
+| Surface | Delivery | Use |
+|---------|----------|-----|
+| `app.feed` | Durable. A named reader resumes after a crash. See [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/) | Audit, billing, anything that must not miss an event |
+| `app.ops.on_notice(handler)` | Best effort. A handler gets the events that this worker committed. It is not durable | Your own metrics, alerts, logs |
 
 ## Why and When
 
-Use a handler to send what a worker does to another system: your own metrics, an audit stream, an alert on a slot that is down. Delivery is best effort, so a handler is for telemetry. The task tables and the history tables in PostgreSQL stay the record of each task.
+Use `on_notice` to send what a worker does to another system. Delivery is best effort, so a handler is for telemetry. The task tables, the history tables and the feed stay the record of each run.
 
-## The Event Contract
+## How To
 
-The core defines each event type once. The Python client generates its classes from the core, the Rust client re-exports the core types, and the TypeScript client generates its types from the core, so the three clients read the same events.
+`app.ops.on_notice(handler)` registers a `def` function that takes one `FeedEvent`. Register it on the app of the worker, at module level in `app.py`, before the worker serves. The handler takes every event type: match on the ones that it uses.
 
-- The contract has a version. This release has version 16: `core/tests/fixtures/event_contract/v16.txt` in the repository holds its text. Version 16 adds the release reason `AWAITING_CAPABLE_WORKER`. Version 15 adds the replace reason `CLAIM_LOST`. Version 14 adds the slot-down causes `ChildPoolSetupFailed` and `NotReadyInTime`. Version 13 adds the release reason `REGISTERED_ELSEWHERE`. Version 12 adds the stop reason `START_REFUSED`. Version 11 renames the attempt record `RetriesExhausted` to `EndWriteSpanEnded`, adds its field `last_send` and the closed type `SpanEndState`; the Python class `AttemptRecordRetriesExhausted` is now `AttemptRecordEndWriteSpanEnded`. Version 10 adds the attempt end `ClaimLost`. Version 9 renames the field `child_kind` to `child_execution` in `AttemptPlaced`, `ChildStarted`, `ChildReplaced`, `SlotDown` and `SlotRecovered`, and adds the built-in code `UNKNOWN_CUSTOM_CODE`. Version 8 renamed the variants of an error code that the task chose to `Custom` and `CustomOverBound`. A change of an event type, a field or a closed type of a field is a new version.
-- An event holds ids, names, codes, numbers and times. It never holds task input, a task result, a failed reason or an exception text.
-- Each field has a closed type or a bound. A duration is a duration type, a time is a UTC time, and a state that can be missing or not known is a named variant.
-- A handler takes the events of one type, never the union of the types. A later version can add an event type, and that changes no handler of another type.
-- The events of one task arrive in the order that the worker emitted them. No order holds across tasks.
-- The worker builds only the events of the types that its handler child takes: the types of the handlers, and `AttemptEnded` when the spans of the attempts that the worker ended are on.
+`app.py` uses `tasks.py` and `producer.py` of the [Overview](/horsies/observability/overview/):
 
-### Event Types
+`app.py`:
 
-Each event also has `at`: the wall-clock time of the worker at the step.
+<!-- check: skip partial -- uses tasks.py of the Overview -->
+```python title="app.py"
+import os
+from datetime import timedelta
+
+from horsies import (
+    AsyncHorsies,
+    Database,
+    Err,
+    FeedEvent,
+    Ok,
+    SharedAsyncProcesses,
+    TaskRunEndedEvent,
+    TaskRunSentEvent,
+    Worker,
+)
+
+from tasks import DEFINITIONS
+
+WORKER = Worker(
+    "event-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+)
+
+
+def print_notice(event: FeedEvent) -> None:
+    match event:
+        case TaskRunSentEvent(run=run, task_name=task_name):
+            print(f"sent {task_name}: {run.to_text()}", flush=True)
+        case TaskRunEndedEvent(run=run, end=end, cause=cause):
+            print(f"ended {run.to_text()}: {end.value}, cause {cause}", flush=True)
+        case _:
+            print(f"other event: {type(event).__name__}", flush=True)
+
+
+def build_app() -> AsyncHorsies:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+
+app = build_app()
+app.ops.on_notice(print_notice)
+```
+
+Run the worker, then `producer.py`. The worker prints:
+
+```text
+ended tr_AQEBoomNEqBwAK2fGeGRhYy9ZzcIWA: COMPLETED, cause None
+ended tr_AQEBoomNEuJwAJ9Ml9Kb5f4pNat3NQ: COMPLETED, cause None
+ended tr_AQEBoomNEvZwAInjavMdZKakzOVt0g: FAILED, cause UNHANDLED_EXCEPTION
+```
+
+The worker prints no `sent` line here. The process of `producer.py` committed the sends, not the worker. A handler gets the events that the transactions of its own worker committed: the end of a run, and the runs that a graph or a task of this worker sends.
+
+## The Rules of on_notice
+
+- An app with no `Worker`, a call after the worker started to serve, and a 33rd handler are each a `HorsiesDefect`. At most 32 handlers.
+- The handler runs in the handler child, a process apart from the worker and from its task children. A handler that raises is counted in `horsies.telemetry.handler.errors`, and takes its next event. The other handlers get the event too. A handler that blocks delays only its own queue.
+- A handler does not change a task outcome and does not stop the worker.
+- Events of other processes (a producer, another worker) are not here. Read them from the feed.
+
+## The Event Types
+
+An event holds ids, names, codes, numbers and times. It never holds task input, a task result or an error value: a declared error is its code text only.
+
+### Task runs
 
 | Event | When | Fields |
 |-------|------|--------|
-| `TaskClaimed` | The worker claimed a task | `task_id`, `task_name`, `queue`, `execution`, `attempt`, `priority`, `queue_wait` |
-| `ClaimReleased` | A claimed task went back to the queue before it reached a child | `task_id`, `task_name`, `queue`, `reason` |
-| `AttemptPlaced` | A task reached a child | `task_id`, `task_name`, `queue`, `execution`, `attempt`, `child_execution`, `child_pid`, `slot_wait` |
-| `AttemptNotStarted` | The child stopped before it set the task `RUNNING`: no task code ran | `task_id`, `task_name`, `queue`, `attempt`, `reason` |
-| `AttemptEnded` | An attempt ended | `task_id`, `task_name`, `queue`, `execution`, `attempt`, `end`, `run_duration` |
-| `AttemptRecorded` | The worker recorded the end of an attempt | `task_id`, `task_name`, `queue`, `attempt`, `record`, `record_duration` |
-| `TaskRecovered` | A recovery pass of the worker changed a task | `task_id`, `task_name`, `queue`, `action` |
-| `ChildStarted` | A child of a slot sent its ready frame | `child_execution`, `slot`, `child_pid`, `boot_duration` |
-| `ChildReplaced` | A slot replaced its child | `child_execution`, `slot`, `child_pid`, `reason` |
-| `SlotDown` | A slot is down after a boot failure that can clear | `child_execution`, `slot`, `cause` |
-| `SlotRecovered` | A slot that was down serves again | `child_execution`, `slot` |
+| `TaskRunSentEvent` | A task run was sent | `run`, `task_name`, `origin` |
+| `TaskRunEndedEvent` | A task run ended | `run`, `end` (`RunEndKind`), `cause` (`None` when the run completed) |
+| `AttemptSupersededEvent` | An attempt failed and a retry replaced it | `run`, `attempt` (from 1), `code` |
 
-- `attempt` is the retry count of the row plus 1. `task_name` has at most 255 characters, `queue` at most 52. `priority` is 1 to 100.
-- `execution` is the execution class of the task. `child_execution` is the execution class of the child that took it: a shared task can run on an isolated child.
-- `queue_wait` runs from the due time of the row to its claim. `slot_wait` runs from the claim result to the placement. `run_duration` runs from the placement to the end that the worker saw. `record_duration` runs from that end to the end of the outcome write.
+### Workflow runs
 
-### The End of an Attempt
+| Event | When | Fields |
+|-------|------|--------|
+| `WorkflowRunStartedEvent` | A graph or a durable function started | `run`, `workflow_name`, `workflow_version`, `origin` |
+| `WorkflowRunEndedEvent` | A workflow run ended | `run`, `end`, `cause` (`None` when the run completed) |
+| `WorkflowRunStateChangedEvent` | The state of a run changed | `run`, `state`, `cause` (`StateChangeCause`: 25 causes) |
+| `WorkflowRunQuarantinedEvent` | A run was quarantined | `run`, `quarantine_id`, `reason`, `since` |
+| `WakeUpEndedEvent` | One wake-up of a run ended on a worker | `run`, `worker`, `generation`, `began_at`, `ended_at`, `steps_recorded`, `ended_how`, `exit_kind`, `exit_value` |
+| `StepRecordedEvent` | A step was recorded | `run`, `step`, `kind`, `state` |
+| `SignalAcceptedEvent` | A signal reached a run | `run`, `signal`, `delivery` |
+| `SignalConsumedEvent` | A run took a signal | `run`, `signal`, `step` |
+| `SignalNotConsumedAtEndEvent` | A run ended with a signal not taken | `run`, `signal` |
+| `CommandAppliedEvent` | A command that changed no state was applied | `run`, `command`, `reason`, `issued_by` |
+| `EndRequestedEvent` | An end was requested | `run`, `window_ends_at`, `reason` |
+| `EndHookNotStartedEvent` | An end hook started no run | `run`, `step`, `hook`, `code`: `DEPTH_LIMIT_REACHED`, `RUN_LIMIT_FULL` or `TARGET_IS_NOT_A_QUEUED_TASK` |
+| `ChildStepReleasedEvent` | A parent run ended and released a child run | `run`, `step`, `child` |
+| `DuplicateInboxItemDroppedEvent` | A duplicate inbox item was dropped when applied | `run`, `item_kind` |
+| `VersionMovedEvent` | A run moved to another version | `run`, `version` |
+| `VersionMoveRefusedEvent` | A move to another version was refused | `run`, `version`, `detail` |
 
-`AttemptEnded.end` has one variant per way that an attempt ends:
+### Cluster
 
-| Variant | The attempt | Fields |
-|---------|-------------|--------|
-| `ReportedByChild` | The child reported the end in its result frame | `result`: `Completed`, `Failed` with its error code, `WorkerFailure`, `TimedOut` (the child ended a shared run at its deadline), or `Cancelled` with its `end` (an operator cancelled the run, and the run ended); `start` |
-| `DecidedByWorker` | The worker ended it, with no result frame of the child | `reason`: `TIMED_OUT` (the worker killed the child at the deadline), `TASK_BLOCKED_LOOP`, `NEIGHBOUR_BLOCKED_LOOP`, `CHILD_LOST`, `KILLED_AFTER_CANCEL` (the worker killed the child after an operator cancel: the kill after `cancel_grace_ms` of an `ISOLATED` task, the deadline, a blocked loop or the stop of the worker) or `LOST_AFTER_CANCEL` (the child was lost after an operator cancel, with its exit seen) |
-| `NotKnown` | The worker killed the child and did not see its exit; recovery decides the row | `child_pid` |
-| `ClaimLost` | The claim of the run was lost (recovery or another claim took the task), and the worker stopped the run; it wrote nothing for the attempt, and the record is `NotHeld` | `end`: `ReportedByChild` with its `start`, `ChildKilled` or `ChildLost` |
-
-An error code is `BuiltIn` with a built-in code, `Custom` with a code that the task chose, of at most 128 characters, or `CustomOverBound` for a longer code that the task chose. `start` is `Reported` with the time of the `RUNNING` write, or `NotReported`. `DecidedByWorker` also has internal fields for the span of the attempt; they are not part of the stable contract.
-
-The `end` of `Cancelled` tells how the run ended after the cancel:
-
-| `end` | The run |
-|-------|---------|
-| `RETURNED_AFTER_SIGNAL` | The task code got the cancel and ended: within `cancel_grace_ms` for a shared async run, at its return for the other runs |
-| `DROPPED_AFTER_GRACE` | A shared async run was alive `cancel_grace_ms` after the cancel: the child sent the second cancel |
-| `BEFORE_BODY` | The cancel came after the start of the run and before the task code started: the code did not run |
-
-`AttemptRecorded.record` is one of `Completed`, `Failed`, `RetryScheduled` (with `retry_count` and `next_retry_at`), `ClaimReleased`, `NothingOwed`, `NotHeld`, `LeftToRecovery`, `EndWriteSpanEnded` (with `last_send`: `ROW_UNCHANGED` or `COMMIT_UNKNOWN`), `WriteFailed` and `RecordedByCancel`. `EndWriteSpanEnded` (named `RetriesExhausted` before contract version 11): the end-write span of the attempt ended before a send applied (or the one send of an end that the worker did not hold failed); stale recovery decides the task, and `last_send` says whether every send left the row as before (`ROW_UNCHANGED`) or one of them may have committed (`COMMIT_UNKNOWN`). A failed release of a claim that no child took records `LeftToRecovery`: no attempt ran, and the claim lease returns the row. `RecordedByCancel`: the cancel statement wrote the `CANCELLED` attempt of the run, so the worker wrote nothing. An attempt whose end reached the worker before its child got the cancel keeps its `Completed` or `Failed` end, with the record `NotHeld`: the cancel had moved the row first.
-
-The error code of `KILLED_AFTER_CANCEL` and `LOST_AFTER_CANCEL` is `TASK_CANCELLED`, the code of the attempt row. The `run_duration` of a cancelled attempt runs from the placement to the end that the worker saw, so it tells when the task code stopped; the `finished_at` of the attempt row is the time of the cancel.
-
-`ClaimReleased.reason`, `AttemptNotStarted.reason`, `TaskRecovered.action` and `ChildReplaced.reason` take the values of the `reason` label of `horsies.task.claims.released`, the `reason` label of `horsies.task.starts.refused`, the `action` label of `horsies.recovery.tasks` and the `reason` label of `horsies.worker.children.replaced` on the [Metric Reference](/horsies/observability/metric-reference/), in upper case. `SlotDown.cause` is `ResourceShortage` with its errno (`EMFILE`, `ENFILE`, `ENOMEM` or `EAGAIN`), `ThreadStartRefused`, `ChildPoolSetupFailed` or `NotReadyInTime`. The last two take a slot down only after the first start, while another child of the same execution class serves.
+| Event | When | Fields |
+|-------|------|--------|
+| `ChildProcessIncidentEvent` | A shared child process died with no known culprit | `incident_id`, `worker`, `execution_mode`, `exit_kind`, `exit_value`, `suspect_count`, `suspects` (groups of runs, or `DroppedByRetention`) |
+| `ScheduleFireRefusedEvent` | The scheduler refused a fire time | `schedule`, `fire` |
 
 ## The Handler Child
 
-The worker starts one handler child when the app has an event handler, or when the spans of the attempts that the worker ended are on. With neither, it starts no child and builds no event.
+The worker starts one handler child when the app has an `on_notice` handler, or when `Telemetry(otlp_trace_endpoint=...)` is set. With neither, it starts no child and builds no event.
 
 | Step | Behaviour |
 |------|-----------|
-| Start | After the task children start, before the first claim. The worker waits at most 30 seconds for the ready frame of the child, then claims in every case |
-| Boot | The child loads the app, runs the handler child start hooks, then starts one queue of 10,000 events and one thread for each handler |
-| Boot failure that repeats | The app does not load, a start hook fails or runs past its bound, no ready frame within 30 seconds, another protocol version: the child stays down until the worker restarts |
-| Boot failure that can clear | A resource shortage or a refused thread: the child boots again after a backoff of 1 second, doubled after each failure, at most 60 seconds |
-| Loss after a good start | The child boots again after the same backoff |
-| Stop | After the outcome writes of the worker are drained, the worker gets 2 seconds to write the events of its queue, then sends the stop frame. The handlers get 2 seconds together for the events of their queues. The worker kills a child that has not exited 10 seconds after the stop frame |
+| Start | After the task children start, before the first claim. The worker waits at most 30 seconds for the ready frame, then claims in every case |
+| Boot failure that repeats | For example: the app does not load, a start hook fails or hangs, no ready frame in time, another protocol version. The child stays down until the worker restarts |
+| Boot failure that can clear, or loss after a good start | The child boots again after a backoff of 1 second, doubled after each failure, at most 60 seconds |
+| Stop | After the writes of the worker drain, the worker gets 2 seconds to send the events of its queue. The handlers get 2 seconds together for the events of their queues |
 
-The handler child never stops the worker, and it is not a slot: the claim budgets and the pool failure rule do not see it. Each worker snapshot writes its state in `horsies_worker_states.telemetry`: `off`, `starting`, `up` with its pid, or `down` with its cause, the time and what follows. `horsies.fleet.workers.telemetry_down{part="handler_child"}` counts the live workers whose handler child is down.
+The handler child is not a slot. Its failure never stops the worker and never touches a task child.
 
-### Start Hook
-
-A handler child runs its own start hooks, never the start hooks of the task children: Python `@app.on_handler_child_start`, Rust `app.on_handler_child_start(hook)`, TypeScript `app.onHandlerChildStart(hook)`. Each hook runs once in each handler child, a replacement child included, before the handlers start, for at most 10 seconds. A hook that fails or runs longer ends the child and leaves it down until the worker restarts; the worker runs its tasks. Set up what the handlers share there, for example the OpenTelemetry SDK of the child.
-
-### Delivery, Drops and Stats
+## Delivery and Drops
 
 | Where | What happens |
 |-------|--------------|
-| The event queue of the worker | 8,192 events. An offer never waits: a full queue drops the event and counts `queue_full`; while the child is down, each event drops and counts `child_down`. Metric: `horsies.telemetry.events.dropped{cause}` |
-| The writer of the worker | Sends the events in batches of at most 256, or of what arrived within 25 milliseconds after the first one |
-| The queue of a handler | 10,000 events. A full queue drops the event for that handler only. Metric: `horsies.telemetry.handler.dropped{handler}` |
-| A handler that raises, panics or returns an error | Counted, and logged with the handler name: the first failure, then one line per 1,000. The handler takes its next event. Metric: `horsies.telemetry.handler.errors{handler}` |
+| The notice batches of the worker | 1,024 batches wait for the decoder. A batch over it is dropped: cause `forwarder_queue_full` |
+| A group that does not decode, or a name read that fails | Dropped: causes `undecodable_group` and `name_read_failed` |
+| The event queue of the worker | 8,192 events or 64 MiB of wire form. A full queue drops the event: cause `queue_full`. While the handler child is down, each event drops: cause `child_down` |
+| The queue of a handler | 10,000 events. A full queue drops the event for that handler only |
+| A handler that raises | Counted. The handler takes its next event. The failure is logged at the first failure, then once for each 1,000 failures |
 
-- Delivery is at most once. An event that drops is never sent again.
-- The child sends the totals of each handler to the worker every 5 seconds, and once more at its stop. The worker metrics take them, with the resident memory of the child: `horsies.worker.memory.rss{process="handler_child"}`.
-- The `handler` label is the name of the handler: the qualified name of the function in Python, the name given at registration in Rust and TypeScript. An app has at most 32 handlers.
-- A handler that blocks delays only its own queue. A handler that never returns fills its own queue, and its events drop. In the TypeScript client, all handlers share one event loop: a handler that holds the loop with sync work delays every handler.
+- The metric `horsies.telemetry.events.dropped{cause}` counts the drops before the handler child. Its causes are `queue_full`, `child_down`, `forwarder_queue_full`, `undecodable_group` and `name_read_failed`.
+- The metrics `horsies.telemetry.handler.dropped` and `horsies.telemetry.handler.errors` count the drops of full handler queues and the failures of handlers.
+- The worker writes events to the handler child in frames of at most 256 events, or of what arrived within 25 milliseconds after the first one.
+- The handler child sends the totals of its handlers to the worker every 5 seconds.
+- Delivery is at most once. An event that drops is never sent again. The feed holds every event.
 
 ## Things to Avoid
 
-**Don't use a handler as the record of a task.** An event can drop. Read the outcome of a task from the task tables, the history tables or a result read.
+**Don't use `on_notice` as the record of a run.** An event can drop. Read the outcome of a run from a result read, the history, or the feed.
 
 **Don't block in a handler with no timeout.** Its queue fills, and its events drop once 10,000 wait. Give each call to another system a timeout.

@@ -1,211 +1,224 @@
 ---
-title: Broker Monitoring Methods
+title: Queues, Run Limits and the Event Feed
 section: python
-summary: Async methods on PostgresBroker for inspecting task and worker health.
-related: [web-ui-overview, ../workers/heartbeats-recovery]
-tags: [monitoring, broker, api]
+summary: Read and command queues and run limits, and read the sequenced event feed with a registered reader that resumes after a crash.
+related: [health-reads, worker-health, action-semantics, ../observability/events]
+tags: [monitoring, queues, run limits, feed, operator commands]
 ---
 
-`PostgresBroker` exposes async methods for querying task and worker health directly from the database. These are useful for building custom monitoring, alerting, or cleanup scripts.
+# Queues, Run Limits and the Event Feed
 
-All broker methods return `DatabaseResult[T]` — either `Ok(value)` on success or `Err(DatabaseOperationError)` on failure. `DatabaseOperationError` is a union of frozen variants; match on the variant ([Broker Errors](/horsies/tasks/error-types/#broker-errors-databaseresult)). Every variant carries a `retryable` flag: `True` when the core classifies the cause as transient (connection blip), `False` when it does not clear by itself (a refused argument, schema drift, code bug).
+Three parts of the app serve operators and monitors: `app.queues`, `app.limits` and `app.feed`. The program of [Health Reads](/horsies/monitoring/health-reads/) (`tasks.py` and `app.py`) declares the queue `reports` and the run limit `exports` that this page uses.
 
+A command takes a `reason` of up to 1,024 bytes. The name of the target is the key of the command. A command whose reply was lost gives a `Maybe...` outcome with `retry` set to `SAME_CALL_AGAIN`. The same command again is safe.
+
+## Queues
+
+<!-- check: skip elided -- the signature of a declaration, not a program -->
 ```python
-from datetime import timedelta
-from uuid import UUID
-
-from pydantic import SecretStr
-from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, is_ok, is_err
-
-app = Horsies(AppConfig(
-    database_outage_tolerance=OutageTolerance.none(),
-    idempotency_key_horizon=timedelta(days=1),
-    database=PostgresConfig(
-        database_url=SecretStr("postgresql://user:pass@localhost:5432/mydb"),
-    ),
-))
-
-broker = app.get_broker()
-
-# A task id is a uuid.UUID, for example `handle.task_id` of a send.
-task_id = UUID("0198c0de-7a3b-7c1d-8e2f-3a4b5c6d7e8f")
+Queue(name, *, priority, cap=Cap.UNLIMITED)
 ```
 
-Every task id parameter and field of these methods is a `uuid.UUID`.
+`priority` is 1 to 100. 1 is the highest. `cap` is `Cap.UNLIMITED` or `Cap.at_most(n)`: at most `n` attempts and workflow wake-ups of the queue are claimed or running at once. A definition that names no queue uses `Queue.DEFAULT` (`default`, priority 50, no cap).
 
-## Methods
+| Call | Does | Outcomes |
+|------|------|----------|
+| `app.queues.state(name)` | Reads `QueueState(state, waiting, claimed)`. `state` is `CLAIMING` or `PAUSED`. | `Found`, `NotRead` |
+| `app.queues.pause(name, reason=...)` | Stops new claims from the queue. Attempts that run go on. | `Applied`, `AlreadyInTargetState`, `NotApplied`, `MaybeApplied` |
+| `app.queues.resume(name, reason=...)` | Ends the pause. | The same. |
 
-### `get_raw_result_record_async(task_id: UUID, wait_ms: int | None = None) -> DatabaseResult[StoredResult | None]`
+A paused queue still accepts sends. The runs wait.
 
-Fetch the raw stored result envelope for a task by ID, waiting if necessary. This is the broker's infrastructure-level result-fetch surface: it does no typed decoding and imports no user code. Callers that want a typed `ReadResult[T, TaskError]` should use [`app.get_result_async`](#app-level-typed-result-apis) instead — it composes a typed decode on top of this call.
+## Run Limits
 
-Waits on PostgreSQL `LISTEN/NOTIFY`, and reads the row again at least every 5 seconds. With no listener, it reads the row every 0.2 seconds.
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `task_id` | `UUID` | — | Task ID to retrieve result for |
-| `wait_ms` | `int \| None` | `None` | Max wait time in milliseconds, from 0 to `MAX_TASK_TIMEOUT_MS` (4,294,967,295); `None` waits indefinitely. Any other value returns `Err(DatabaseInvalidInput)` (`INVALID_INPUT`) before any read |
-
-In a worker child, where task bodies run, it returns `Err(DatabaseWaitInsideTask)` (`WAIT_INSIDE_TASK`) at once, as its first check, and waits for nothing. See [Waiting for a Result Inside a Task](/horsies/concepts/result-handling/#waiting-for-a-result-inside-a-task).
-
-**Returns:** `DatabaseResult[StoredResult | None]` — `Ok(None)` if no task row exists for that ID; `Err(DatabaseOperationError)` on infrastructure failure. The `StoredResult` carries `task_id`, `task_name`, `status`, and `envelope` (the decoded JSON envelope, or `None` for cancelled tasks, non-terminal timeout snapshots, or terminal rows with no payload).
-
-Sync variant: `get_raw_result_record(task_id, wait_ms)`. It runs on the calling thread, with the GIL released. On a thread that runs an event loop it returns `Err(DatabaseAsyncContext)` (`ASYNC_CONTEXT`) and does no I/O.
-
+<!-- check: skip elided -- the signature of a declaration, not a program -->
 ```python
-# Async — broker-level raw fetch (no typed decode)
-result = await broker.get_raw_result_record_async(task_id, wait_ms=5000)
-if is_ok(result):
-    record = result.ok_value
-    if record is None:
-        print("Task does not exist")
-    elif record.envelope is None:
-        print(f"status={record.status}, no result payload yet")
-    else:
-        print(f"status={record.status}, task_name={record.task_name}")
-        print(f"raw envelope: {record.envelope}")
-elif is_err(result):
-    print(f"Broker error: {result.err_value.code} - {result.err_value.message}")
+RunLimit(name, *, initial_max_open, when_full, place_reuse_delay=None)
 ```
 
-### App-level typed result APIs
+A run limit bounds the open runs that name it. `when_full` is `WhenFull.WAIT` (a run beyond the bound waits for a place) or `WhenFull.REFUSE` (the send is refused with `RUN_LIMIT_FULL`). `.per_key(key, field=...)` and `.per_creating_run()` make a limit that counts per key or per creating run.
 
-For most callers, prefer `app.get_result_async(task_id, wait_ms)` over the raw record. It returns `ReadResult[Any, TaskError]`. The outcome is decoded with the `task_ok_type` of the local task catalog. A read failure is `Err(read_error)`: for example `ReadResultDeserializationError` for a stored value that does not decode, `ReadNoTypeAvailable` for a task that is not registered in this process, or `ReadDatabaseError` for a database failure. See [Read Errors](/horsies/tasks/error-types/#read-errors-readresult).
+| Call | Does | Outcomes |
+|------|------|----------|
+| `app.limits.state(name)` | Reads `RunLimitState(max_open, initial_max_open, when_full)`. | `Found`, `NotRead` |
+| `app.limits.set_max_open(name, max_open=..., reason=...)` | Sets the live bound, 1 to 10,000. `initial_max_open` only seeds the bound at the first registration. | `MaxOpenChanged`, `NotApplied`, `MaybeApplied` |
+| `app.limits.list_runs(name, role=None, key=None, page_size=..., after=None)` | Lists the runs under the limit. `role` is `LimitPlace.HOLDS_PLACE` or `LimitPlace.WAITS_FOR_PLACE`. `key` selects one key of a per-key limit, or a creating run, or `CreatedByNoRun.NO_RUN`. | `Found(Page)`, `NotRead` |
 
-```python
-from horsies import Err, Failed, Ok, Succeeded
+After `set_max_open`, the live bound differs from the declared one. `horsies check --live` reports the finding `RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL`. A deploy that changes the declaration does not move the live bound.
 
-# Async — typed decode at the app layer
-match await app.get_result_async(task_id, wait_ms=5000):
-    case Ok(Succeeded(value)):
-        print(f"Result: {value}")
-    case Ok(Failed(task_error)):
-        print(f"Task error: {task_error.code}")
-    case Err(read_error):
-        print(f"Read error: {read_error.code} - {read_error.message}")
+## Commands from a Script
 
-# Sync
-read = app.get_result(task_id, wait_ms=5000)
-```
+`operate.py`:
 
-### `get_stale_tasks(threshold_minutes: int = 2) -> DatabaseResult[BoundedTaskList[StaleTaskRow]]`
+<!-- check: skip partial -- imports DEFINITIONS from an app.py that another page holds -->
+```python title="operate.py"
+import asyncio
+import os
 
-Find RUNNING tasks whose workers have not sent a heartbeat within the threshold. Indicates a crashed or unresponsive worker. The app has the same read: `app.get_stale_tasks(threshold_minutes)` and `app.get_stale_tasks_async(threshold_minutes)` ([Health Reads](/horsies/monitoring/health-reads/)).
-
-**Returns:** `Ok(BoundedTaskListComplete(rows))`, or `Ok(BoundedTaskListTruncated(rows, bound))` when more than 10,000 rows (`TASK_LIST_ROW_BOUND`) match: the first 10,000 come back. Each row is a `StaleTaskRow` with `task_id` (a `uuid.UUID`), `task_name`, `worker_hostname`, `worker_pid`, `worker_process_name`, `started_at`, `last_heartbeat_at`. `last_heartbeat_at` is the latest runner heartbeat since `started_at`, and `None` when the task has none: the start writes no heartbeat, and a heartbeat of an earlier attempt of a retried task does not count. Rows are ordered by `last_heartbeat_at` (rows with no heartbeat first), then by `task_id`.
-
-**Errors:** `INVALID_INPUT` when `threshold_minutes` is not an `int` from 0 to 525,600 (one year); nothing is read. `MONITORING_QUERY_FAILED` when the read fails.
-
-```python
-result = await broker.get_stale_tasks(threshold_minutes=5)
-if is_ok(result):
-    for task in result.ok_value.rows:
-        print(f"Task {task.task_id} on {task.worker_hostname} — last heartbeat: {task.last_heartbeat_at}")
-```
-
-### Worker health and load
-
-For per-worker load, configuration, and liveness, use the typed [Health Reads](/horsies/monitoring/health-reads/) (`app.list_worker_states_async`, `app.ping_workers_async`, `app.ping_database_async`). It reads the worker-state timeseries — so it includes idle workers — and returns typed `WorkerStateSnapshot` / `WorkerPong` models rather than raw dicts.
-
-### `get_expired_tasks() -> DatabaseResult[BoundedTaskList[ExpiredTaskRow]]`
-
-Find PENDING tasks that exceeded their `good_until` deadline before being picked up. The app has the same read: `app.get_expired_tasks()` and `app.get_expired_tasks_async()`.
-
-**Returns:** `Ok(BoundedTaskListComplete(rows))`, or `Ok(BoundedTaskListTruncated(rows, bound))` when more than 10,000 rows (`TASK_LIST_ROW_BOUND`) match: the first 10,000 come back. Each row is an `ExpiredTaskRow` with `task_id` (a `uuid.UUID`), `task_name`, `queue`, `priority`, `sent_at`, `enqueued_at`, `good_until`, `expired_for` (a `timedelta`, on the database clock). Rows are ordered by `good_until`, oldest first, then by `task_id`.
-
-```python
-result = await broker.get_expired_tasks()
-if is_ok(result):
-    for task in result.ok_value.rows:
-        print(f"Task {task.task_id} ({task.task_name}) expired {task.expired_for} ago")
-```
-
-### `get_task_info(task_id: UUID, include_result: bool = False, include_failed_reason: bool = False) -> DatabaseResult[TaskInfo[dict[str, Json]] | None]`
-
-Fetch metadata for a single task by ID. Returns `Ok(None)` if the task does not exist, `Err(DatabaseOperationError)` on infrastructure failure.
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `task_id` | `UUID` | — | Task ID to query |
-| `include_result` | `bool` | `False` | Ask for the stored result envelope of a terminal task. Without it, `TaskInfo.result` is `ResultSlotNotRequested()` |
-| `include_failed_reason` | `bool` | `False` | Include worker-level `failed_reason` |
-
-**Returns:** `DatabaseResult[TaskInfo[dict[str, Json]] | None]`. `TaskInfo.result` is one of three states:
-
-| `TaskInfo.result` | Meaning |
-|---|---|
-| `ResultSlotNotRequested()` | The read did not pass `include_result=True` |
-| `ResultSlotNotStored()` | The read passed `include_result=True`, and the task stored no result. A live task has none |
-| `ResultSlotStored(envelope)` | The read passed `include_result=True`, and the task stored a result. `envelope` is the stored envelope as a `dict` |
-
-Use `app.get_task_info_async(...)` when you want the local app to decode the envelope: `ResultSlotStored(outcome)` then holds a `TaskOutcome`. An ok value of a task that is not registered in this process stays plain JSON.
-Sync wrapper: `broker.get_task_info(...)`.
-
-```python
-result = await broker.get_task_info_async(
-    task_id,
-    include_result=True,
-    include_failed_reason=True,
+from horsies import (
+    Applied,
+    AlreadyInTargetState,
+    AsyncHorsies,
+    Database,
+    Err,
+    Found,
+    MaxOpenChanged,
+    Ok,
+    WorkerFacts,
 )
-if is_err(result):
-    print(f"Query failed: {result.err_value.message}")
-elif result.ok_value is not None:
-    info = result.ok_value
-    print(f"{info.task_name} {info.retry_count}/{info.max_retries}")
-    if info.next_retry_at:
-        # A scheduled retry, or the wait after an unconfirmed start.
-        print(f"Not claimed before: {info.next_retry_at}")
+
+from app import DEFINITIONS
+
+
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+    async with app:
+        match await app.queues.pause("reports", reason="the report database is in maintenance"):
+            case Applied():
+                print("queue reports paused")
+            case AlreadyInTargetState():
+                print("queue reports was paused already")
+            case other:
+                raise SystemExit(f"pause refused: {other}")
+
+        match await app.queues.state("reports"):
+            case Found(queue):
+                print("state:", queue.state.value)
+            case other:
+                raise SystemExit(f"state not read: {other}")
+
+        match await app.queues.resume("reports", reason="maintenance is over"):
+            case Applied():
+                print("queue reports resumed")
+            case other:
+                raise SystemExit(f"resume refused: {other}")
+
+        match await app.limits.set_max_open("exports", max_open=3, reason="the export database has room"):
+            case MaxOpenChanged():
+                print("exports may hold 3 open runs")
+            case other:
+                raise SystemExit(f"set_max_open refused: {other}")
+
+        match await app.ops.health():
+            case Found(report):
+                live = [worker for worker in report.workers if isinstance(worker, WorkerFacts)]
+                for worker in live:
+                    match await app.ops.drain_worker(worker.id, reason="roll the fleet"):
+                        case Applied():
+                            print(f"drain asked for {worker.id.to_text()[:6]}...")
+                        case other:
+                            raise SystemExit(f"drain refused: {other}")
+            case other:
+                raise SystemExit(f"health not read: {other}")
+
+
+asyncio.run(main())
 ```
 
-### `mark_stale_tasks_as_failed(stale_threshold_ms: int = 300_000, finalizing_stale_threshold_ms: int = 300_000) -> DatabaseResult[int]`
-
-Run the stale RUNNING recovery pass once. The reaper of each worker runs the same pass every `check_interval_ms` when `RecoveryConfig.fail_stale_running` is on. Use this method to run the pass when that setting is off, or between two reaper passes.
-
-The pass recovers each RUNNING task with no runner heartbeat within the threshold, as [Stale RUNNING Recovery](/horsies/workers/heartbeats-recovery/#stale-running-recovery) states. A task with a retry policy that lists `WORKER_CRASHED` in `retry_for`, and with retries left, is scheduled for retry. Each other task goes to FAILED with the `WORKER_CRASHED` error code.
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `stale_threshold_ms` | `int` | `300_000` (5 min) | Milliseconds without a runner heartbeat to consider the task crashed. 0 to 2,147,483,647 |
-| `finalizing_stale_threshold_ms` | `int` | `300_000` (5 min) | Milliseconds a completed child may remain finalizing before recovery. 0 to 2,147,483,647 |
-
-**Returns:** `Ok(int)`: the number of tasks retried or failed. One call reads at most 1,000 stale tasks. When it reads 1,000, it logs a warning on `horsies.broker`, and the next pass recovers the rest: the next call, or the next reaper pass.
-
-**Errors:** `CLEANUP_FAILED`, with nothing written, when the scan, the connection or the client family check fails, or when a threshold is outside 0 to 2,147,483,647 ms (not retryable). A task whose write fails is logged and skipped; the pass goes on with the next task.
-
-```python
-result = await broker.mark_stale_tasks_as_failed(stale_threshold_ms=300_000)
-if is_ok(result):
-    print(f"Retried or failed {result.ok_value} crashed tasks")
+```text
+queue reports paused
+state: PAUSED
+queue reports resumed
+exports may hold 3 open runs
+drain asked for wk_AQQ...
 ```
 
-### `terminate_orphaned_workflow_tasks() -> DatabaseResult[int]`
+The worker that got the drain request stops after its running work ends, and prints `worker stopped (DRAIN_REQUEST)`.
 
-Run one page of the orphan workflow-task pass. The reaper of each worker runs one page every `orphan_task_audit_interval_ms` when `RecoveryConfig.terminate_orphaned_workflow_tasks` is on. Use this method to run a page when that setting is off.
+## The Event Feed
 
-A page scans at most 500 PENDING and CLAIMED workflow tasks, from where the previous page stopped. Each scanned task that no runnable workflow node links moves to history as CANCELLED. The page is one transaction. `audit_orphaned_workflow_tasks()` runs the same page and returns its scan counts.
+The feed is the ordered list of events of the cluster: runs sent and ended, attempts superseded, workflow wake-ups, signals, quarantines, commands, child process incidents and refused schedule fires. See [Lifecycle Events](/horsies/observability/events/) for the events.
 
-**Returns:** `Ok(int)`: the number of tasks cancelled.
+A reader is a name that the feed keeps a place for.
 
-**Errors:** `CLEANUP_FAILED` when the page fails. Nothing is committed; after a lost `COMMIT` reply, the outcome is unknown. When another sweep holds the scan cursor, the page is refused at once: the `cause` is `CoreServerError` with `sqlstate` `'55P03'`, and the error is retryable.
+| Call | Does | Outcomes |
+|------|------|----------|
+| `app.feed.register(name, start=..., max_lag=...)` | Registers a reader. `start` is `FeedStart.NOW`, `FeedStart.OLDEST` or a `FeedPosition` (exclusive, as `after=` of `read`). `max_lag` is at least 1 minute. No maximum. | `ReaderRegistered(position)`, `ReaderAlreadyRegistered`, `NotRegistered`, `MaybeRegistered` |
+| `app.feed.read(name, after=..., max_wait=...)` | Returns at most 1,000 events after `after`, waits up to `max_wait` for one. `after` acknowledges the events up to it. | `FeedWindow(events, last_position)`, `FeedEmpty(position)`, `NotRead` (`FeedGap`, `FeedReaderNotRegistered`, `FeedPositionAheadOfReader`, ...), `MaybeRead` |
+| `app.feed.unregister(name)` | Removes the reader. | `ReaderRemoved`, `ReaderAlreadyAbsent`, `NotRemoved`, `MaybeRemoved` |
+| `app.feed.current_position()` | The position of the end of the feed. | `Found(FeedPosition)` |
 
-```python
-result = await broker.terminate_orphaned_workflow_tasks()
-if is_ok(result):
-    print(f"Cancelled {result.ok_value} orphaned workflow tasks")
+- Each event has its own `position` (`EventAtPosition.position`). A reader that saves the position of the last event that it handled, and crashes, resumes with `after=` that position and gets the next event.
+- The feed keeps the unread events of a reader for `max_lag`. After that, retention may drop them. A read then gives `NotRead(FeedGap)`. `gap.lowest_position` is the oldest position that is still there. The health check `FEED_READER_LAG` fails at 80 percent of `max_lag`.
+- `app.ops.on_notice(handler)` is a best-effort callback for the events of the worker process. It is not durable. Use the feed for durable delivery.
+
+`feed_reader.py`:
+
+<!-- check: skip partial -- imports DEFINITIONS and tasks from files that another page holds -->
+```python title="feed_reader.py"
+import asyncio
+import os
+from datetime import timedelta
+
+from horsies import (
+    AsyncHorsies,
+    Database,
+    Err,
+    FeedEmpty,
+    FeedGap,
+    FeedPosition,
+    FeedStart,
+    FeedWindow,
+    NotRead,
+    Ok,
+    ReaderRegistered,
+    Sent,
+    TaskRunEndedEvent,
+)
+
+from app import DEFINITIONS
+from tasks import Job, build_report
+
+READER = "docs-reader"
+
+
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+    async with app:
+        match await app.feed.register(READER, start=FeedStart.NOW, max_lag=timedelta(hours=1)):
+            case ReaderRegistered(position):
+                after: FeedPosition = position
+            case other:
+                raise SystemExit(f"register refused: {other}")
+
+        match await app.send(build_report, Job(name="feed", seconds=0.2)):
+            case Sent():
+                pass
+            case other:
+                raise SystemExit(f"send refused: {other}")
+
+        ended = 0
+        while ended == 0:
+            match await app.feed.read(READER, after=after, max_wait=timedelta(seconds=5)):
+                case FeedWindow(events, last_position):
+                    for item in events:
+                        if isinstance(item.event, TaskRunEndedEvent):
+                            ended += 1
+                    after = last_position
+                case FeedEmpty(position):
+                    after = position
+                case NotRead(FeedGap() as gap):
+                    after = gap.lowest_position
+                case other:
+                    raise SystemExit(f"feed not read: {other}")
+        print("a task run ended; the reader is at", type(after).__name__)
+
+        await app.feed.unregister(READER)
+
+
+asyncio.run(main())
 ```
 
-### `requeue_stale_claimed(stale_threshold_ms: int = 120_000) -> DatabaseResult[int]`
-
-Requeue tasks stuck in CLAIMED status when the claiming worker has stopped sending heartbeats.
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `stale_threshold_ms` | `int` | `120_000` (2 min) | Milliseconds without heartbeat to consider stale |
-
-**Returns:** `Ok(int)` — number of tasks requeued.
-
-```python
-result = await broker.requeue_stale_claimed(stale_threshold_ms=120_000)
-if is_ok(result):
-    print(f"Requeued {result.ok_value} stale claimed tasks")
+```text
+a task run ended; the reader is at FeedPosition
 ```

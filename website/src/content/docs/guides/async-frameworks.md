@@ -1,101 +1,81 @@
 ---
 title: Async Frameworks
 section: python
-summary: Own the broker in a FastAPI lifespan, and call the async forms from coroutines.
-related: [../configuration/broker-config, ../quick-start/getting-started, ../tasks/sending-tasks]
-tags: [guides, async, fastapi, asgi, broker, event-loop]
+summary: Own the app in the lifespan of an ASGI framework, call the async forms from coroutines, and use the blocking Horsies app only in plain def routes.
+related: [send-from-http-route, ../configuration/broker-config, ../quick-start/getting-started]
+tags: [guides, async, fastapi, asgi, event loop, lifespan]
 ---
 
 # Async Frameworks
 
-An ASGI application runs endpoint code on an event loop. Horsies has a sync form and an async form of each producer call. On such a loop, use the async form.
+An ASGI application runs route code on an event loop. horsies has an async app, `AsyncHorsies`, and a blocking app, `Horsies`. Both take the same arguments and have the same calls. On an event loop, use the async app.
 
-## Why and When
+## Own the App in the Lifespan
 
-Read this page when a web framework (FastAPI, Starlette, or another ASGI framework) sends tasks or starts workflows.
+Build the app in the lifespan and close it at the end. `AsyncHorsies.create` opens no connection, so a configuration error stops the start of the server. `async with app:` closes the connections at shutdown.
 
-The sync forms block their thread. On a thread that runs an event loop, the block would stop every coroutine on that loop. For this reason the sync forms refuse to run there. See [Async Code and Jupyter](/horsies/configuration/broker-connections/#async-code-and-jupyter) for the full table of sync calls and their `ASYNC_CONTEXT` results.
-
-## How To
-
-### Own the Broker in the Lifespan
-
-`app.get_broker()` creates the broker once per process. A configuration error raises at that call, so a call in the lifespan fails the start of the server. The call opens no connection. Connections open on the first database call.
-
-Close the broker at shutdown with `close_async()`. It returns a `DatabaseResult`. Handle the `Err` side.
-
+<!-- check: skip partial -- imports and DEFINITIONS are in the service of Send from an HTTP Route -->
 ```python
-import logging
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-
-from fastapi import FastAPI, HTTPException
-from horsies import Err, Ok
-
-from instance import app as horsies_app
-from tasks import send_welcome_email
-
-logger = logging.getLogger(__name__)
-
-
 @asynccontextmanager
-async def lifespan(_api: FastAPI) -> AsyncIterator[None]:
-    broker = horsies_app.get_broker()
-    try:
+async def lifespan(api: FastAPI) -> AsyncIterator[None]:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+    async with app:
+        api.state.horsies = app
         yield
-    finally:
-        match await broker.close_async():
-            case Ok():
-                pass
-            case Err(close_error):
-                logger.error("broker close failed: %s", close_error.message)
-
-
-api = FastAPI(lifespan=lifespan)
 ```
 
-### Call the Async Forms in Coroutines
+The complete service is on [Send from an HTTP Route](/horsies/guides/send-from-http-route/). One app serves every request of the process. Do not create an app per request.
 
-An `async def` endpoint uses `send_async()`, `start_async()` and `get_async()`.
+## Call the Async Forms in Coroutines
 
-```python
-@api.post("/welcome/{address}")
-async def welcome(address: str) -> dict[str, str]:
-    match await send_welcome_email.send_async(address=address):
-        case Ok(handle):
-            return {"task_id": str(handle.task_id)}
-        case Err(send_error):
-            raise HTTPException(status_code=503, detail=send_error.code.value)
+In an `async def` route, `await app.send(...)`, `await app.start(...)` and `await app.wait(...)` run on the loop of the server. Each returns its outcome as a value.
+
+## The Blocking App in a Plain `def` Route
+
+FastAPI runs a plain `def` route in a thread pool. A thread of the pool has no event loop, so the blocking `Horsies` app works there. A blocking call on a thread that runs an event loop is a defect. It raises `HorsiesDefect` with the text `a blocking client call was made on a thread that runs an event loop`. The program below uses the `tasks.py` of [Send from an HTTP Route](/horsies/guides/send-from-http-route/).
+
+<!-- check: skip partial -- uses tasks.py of Send from an HTTP Route -->
+```python title="blocking_probe.py"
+import asyncio
+import os
+
+from horsies import Database, Err, Horsies, HorsiesDefect, Ok
+
+from tasks import DEFINITIONS, WelcomeInput, send_welcome
+
+match Horsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    case Ok(app):
+        pass
+    case Err(error):
+        raise SystemExit(f"invalid horsies config: {error.problems}")
+
+with app:
+    outcome = app.send(send_welcome, WelcomeInput("a@example.com"))
+    print("outside a loop:", type(outcome).__name__)
+
+
+async def inside_a_loop() -> None:
+    try:
+        app.send(send_welcome, WelcomeInput("b@example.com"))
+    except HorsiesDefect as defect:
+        print("inside a loop: HorsiesDefect", defect)
+
+
+asyncio.run(inside_a_loop())
 ```
 
-A sync call in this endpoint returns `Err` with `ASYNC_CONTEXT`. Nothing is enqueued. The error keeps the payload, so `resend_async()` can send it.
+Output:
 
-### Use the Sync Forms Only in Plain `def` Endpoints
-
-FastAPI runs a plain `def` endpoint in a thread pool. That thread has no event loop, so the sync form is allowed. A sync send, a sync result read (`TaskHandle.get()`) and a sync workflow start call the core of the process on the endpoint's thread.
-
-```python
-@api.post("/welcome-blocking/{address}")
-def welcome_blocking(address: str) -> dict[str, str]:
-    match send_welcome_email.send(address=address):
-        case Ok(handle):
-            return {"task_id": str(handle.task_id)}
-        case Err(send_error):
-            raise HTTPException(status_code=503, detail=send_error.code.value)
+```text
+outside a loop: Sent
+inside a loop: HorsiesDefect client handle: a blocking client call was made on a thread that runs an event loop
 ```
-
-Every call of both forms runs on the core of the process and uses the one core pool of the broker: the server's event loop and the threads of the thread pool share it. See [Connection Ceiling](/horsies/configuration/broker-connections/#connection-ceiling) and [Event Loops](/horsies/configuration/broker-connections/#event-loops).
 
 ## Things to Avoid
 
-**Don't call sync `close()` in a coroutine.** It returns `ASYNC_CONTEXT` and closes nothing.
-
-<!-- check: skip elided -- shows a wrong form next to the right one -->
-```python
-# Wrong
-broker.close()
-
-# Correct
-await broker.close_async()
-```
-
+- Do not call the blocking app from a coroutine. Use `AsyncHorsies`.
+- Do not create an app per request. Each app opens its own connection pool.

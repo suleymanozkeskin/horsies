@@ -1,127 +1,156 @@
 ---
 title: Web UI Mount
 section: python
-summary: Mount the monitoring app in a FastAPI application with create_monitoring_app, choose or write an authorization policy, and add a stylesheet.
-related: [web-ui-deployment, web-ui-overview, ../cli]
-tags: [monitoring, web, fastapi, authentication, api]
+summary: Mount the monitoring web UI as an ASGI app in a FastAPI or Starlette site, guard it with your own authentication, and check the guard.
+related: [web-ui-overview, web-ui-deployment, action-semantics]
+tags: [web ui, mount, asgi, fastapi, authentication]
 ---
 
 # Web UI Mount
 
-`create_monitoring_app` builds the monitoring app as a FastAPI sub-app. It needs the `horsies[web]` extra. The modes, the authorization rules, the connection footprint and the schema states are on [Web UI Deployment & Authentication](/horsies/monitoring/web-ui-deployment/). The standalone server is the `horsies web` command: see the [CLI Reference](/horsies/cli/#horsies-web).
+`app.ops.web_ui(allow_commands=...)` returns the monitoring web UI as an ASGI 3.0 app. Mount it under a path of any ASGI framework.
 
-## How To
+| `allow_commands` | The app serves |
+|------------------|----------------|
+| `False` | The page and the read routes. A command route answers 403 `NOT_AUTHORIZED`. |
+| `True` | The same, and the command routes of [Action Semantics](/horsies/monitoring/action-semantics/). |
 
-### Install the Extra
+The UI app does **no authentication**. A request that reaches it can read every run, value and worker of the database that the app is connected to. Put your own authentication in front of it: an ASGI middleware, a reverse proxy, or both. Only the page and its assets are public to the UI app itself. The data routes are not.
 
-```bash
-pip install "horsies[web]"
-```
+## A FastAPI Site with a Bearer Token
 
-```bash
-uv add "horsies[web]"
-```
+The ops site below has no worker. It connects to the same database as the workers, and it uses the same `Definitions` as the workers (`tasks.py` of [Health Reads](/horsies/monitoring/health-reads/)).
 
-The extra adds `fastapi` and `uvicorn`. The query package `horsies.monitoring` imports neither and is available without the extra.
+`ops_site.py`:
 
-### Mount the App
+<!-- check: skip partial -- uses tasks.py of Health Reads -->
+```python title="ops_site.py"
+import hmac
+import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
-```python
+from typing import cast
+
 from fastapi import FastAPI
-from horsies.web import AllowAll, create_monitoring_app
+from horsies import AsyncHorsies, Database, Err, Ok
+from starlette.types import ASGIApp, Receive, Scope, Send
 
-from myapp.tasks import app as horsies_app
+from tasks import DEFINITIONS
 
-api = FastAPI()
-api.mount(
-    "/monitoring",
-    create_monitoring_app(horsies_app, authorization_policy=AllowAll()),
-)
+OPS_TOKEN = os.environ["OPS_TOKEN"]
+
+
+def build_ops_app() -> AsyncHorsies:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+
+ops_app = build_ops_app()
+
+
+class RequireToken:
+    """An ASGI guard: a request with no valid bearer token never reaches the web UI."""
+
+    def __init__(self, inner: ASGIApp, *, token: str) -> None:
+        self._inner = inner
+        self._expected = f"Bearer {token}".encode()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._inner(scope, receive, send)
+            return
+        given = dict(scope["headers"]).get(b"authorization", b"")
+        if not hmac.compare_digest(given, self._expected):
+            await send({"type": "http.response.start", "status": 401, "headers": [(b"content-type", b"text/plain")]})
+            await send({"type": "http.response.body", "body": b"unauthorized"})
+            return
+        await self._inner(scope, receive, send)
+
+
+@asynccontextmanager
+async def lifespan(site: FastAPI) -> AsyncIterator[None]:
+    async with ops_app:
+        yield
+
+
+site = FastAPI(lifespan=lifespan)
+web_ui = cast(ASGIApp, ops_app.ops.web_ui(allow_commands=True))
+site.mount("/ops", RequireToken(web_ui, token=OPS_TOKEN))
 ```
 
-Mount it at any path. `AllowAll()` states that the host application's own authentication guards this mount.
+- `RequireToken` is an ASGI middleware. It answers 401 before the request reaches the UI app.
+- `hmac.compare_digest` compares the token in constant time.
+- The `lifespan` opens the app at the start of the site and closes it at the end.
+- `web_ui` returns an `AsgiApp`. Its message type differs from the Starlette type `ASGIApp`, so `cast` states that it is an ASGI app for the type checker.
 
-### Write a Policy
+Run the site with an ASGI server, for example `uvicorn ops_site:site`.
 
-A policy implements the `MonitoringAuthorizationPolicy` protocol:
+## Check the Guard
 
-```python
-from typing import Protocol
+`check_site.py` calls the site through an in-process ASGI transport. No server and no port are needed.
 
-from fastapi import Request
+`check_site.py`:
+
+<!-- check: skip partial -- imports ops_site, the file of the block above that is not checked -->
+```python title="check_site.py"
+import asyncio
+
+import httpx
+
+from ops_site import OPS_TOKEN, ops_app, site
 
 
-class MonitoringAuthorizationPolicy(Protocol):
-    async def can_view(self, request: Request) -> bool: ...
-    async def can_act(self, request: Request) -> bool: ...
+async def main() -> None:
+    async with ops_app:
+        transport = httpx.ASGITransport(app=site)
+        async with httpx.AsyncClient(transport=transport, base_url="http://ops.example") as client:
+            anonymous = await client.get("/ops/api/health")
+            print("no token:", anonymous.status_code)
+
+            headers = {"Authorization": f"Bearer {OPS_TOKEN}"}
+            health = await client.get("/ops/api/health", headers=headers)
+            print("token, read:", health.status_code)
+
+            no_intent = await client.post("/ops/api/queues/reports/pause", headers=headers, json={"reason": "docs"})
+            print("token, command without the intent header:", no_intent.status_code, no_intent.json()["code"])
+
+            action = {**headers, "X-Horsies-Intent": "action"}
+            paused = await client.post("/ops/api/queues/reports/pause", headers=action, json={"reason": "docs"})
+            print("token, command with the intent header:", paused.status_code, paused.json()["outcome"])
+            resumed = await client.post("/ops/api/queues/reports/resume", headers=action, json={"reason": "docs"})
+            print("resume:", resumed.status_code, resumed.json()["outcome"])
+
+
+asyncio.run(main())
 ```
 
-Implement the protocol to delegate to the session, JWT or RBAC layer of the host app:
-
-```python
-from fastapi import Request
-
-from myapp.security import current_user
-
-
-class SessionPolicy:
-    async def can_view(self, request: Request) -> bool:
-        user = await current_user(request)
-        return user is not None
-
-    async def can_act(self, request: Request) -> bool:
-        user = await current_user(request)
-        return user is not None and user.is_operator
+```text
+no token: 401
+token, read: 200
+token, command without the intent header: 403 INTENT_HEADER_MISSING
+token, command with the intent header: 200 APPLIED
+resume: 200 APPLIED
 ```
 
-### Add a Stylesheet
+Run it with the worker of Health Reads running and with `DATABASE_URL` and `OPS_TOKEN` set.
 
-```python
-from horsies.web import MonitoringUIConfig, ViewOnly, create_monitoring_app
+## Paths
 
-from myapp.tasks import app as horsies_app
+The UI app reads the mount path from the `root_path` of the ASGI scope. A site that mounts it at `/ops` serves the page at `/ops/`, the API at `/ops/api/...` and the fleet metrics at `/ops/metrics`.
 
-monitoring = create_monitoring_app(
-    horsies_app,
-    authorization_policy=ViewOnly(),
-    ui=MonitoringUIConfig(custom_css_url="/static/horsies-theme.css"),
-)
-```
+| Path | Method | Access |
+|------|--------|--------|
+| `/` | GET | public, the page |
+| `/api/meta` | GET | reports the version, the schema state, whether commands are on, and whether this viewer can act |
+| `/api/tasks`, `/api/tasks/{id}` | GET | read |
+| `/api/workflows`, `/api/workflows/{id}` | GET | read |
+| `/api/quarantines`, `/api/run-limits`, `/api/run-limits/{name}/runs`, `/api/schedules`, `/api/queues`, `/api/workers`, `/api/health`, `/api/runs` | GET | read |
+| `/api/events` | GET | read, server-sent events: one bounded window per request (at most 1,000 events) with ids, codes and positions only |
+| `/metrics` | GET | read, the [fleet metrics](/horsies/observability/fleet-collector/) of the cluster in the Prometheus text format |
+| `/api/tasks/{id}/cancel`, `/api/workflows/{id}/commands/{command}`, `/api/queues/{name}/{command}`, `/api/schedules/{name}/{command}`, `/api/workers/{id}/drain` | POST | command |
 
-## API Reference
-
-### `create_monitoring_app(app, *, authorization_policy, ui=None, actions=Actions.ENABLED) -> FastAPI`
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `app` | `Horsies` | Yes | The app whose broker the monitoring app uses |
-| `authorization_policy` | `MonitoringAuthorizationPolicy` | Yes | Keyword-only, no default |
-| `ui` | `MonitoringUIConfig \| None` | No | The page customization |
-| `actions` | `Actions` | No | `Actions.DISABLED` refuses every action, whatever the policy answers. Default `Actions.ENABLED` |
-
-**Returns:** `FastAPI`, the sub-app to mount.
-
-The sub-app also serves `GET /metrics`: the fleet metrics of the app's database, for a request that `can_view` allows. The `queue` and `schedule` label values are the queues and the schedules of `app.config`. See [Fleet Collector](/horsies/observability/fleet-collector/).
-
-### Policies
-
-| Constructor | Policy |
-|-------------|--------|
-| `AllowAll()` | `AllowAll` |
-| `ViewOnly()` | `ViewOnly` |
-| `TrustedHeader(header_name: str, *, actions: Actions)` | `TrustedHeader` with that header |
-
-`Actions` (from `horsies.web`) is `Actions.ENABLED` or `Actions.DISABLED`. `GET /api/meta` reports it as `actions`: `"ENABLED"` only when the mount enables the actions and the schema is compatible.
-
-What each policy answers is in [Authorization policies](/horsies/monitoring/web-ui-deployment/#authorization-policies).
-
-### `MonitoringUIConfig`
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `custom_css_url` | `str \| None` | `None` | The URL of one stylesheet. Its link goes last in the served `index.html` |
-| `trace_link` | `TraceLink`: `TraceLinkTemplate \| TraceLinkText` | `TraceLinkText()` | The link of a task's trace id in the task detail. `TraceLinkTemplate(template=...)` takes an `http` or `https` URL with one `{trace_id}`, at most 2,048 bytes of printable ASCII with no space, for example `https://grafana.example.com/explore?traceId={trace_id}`; another template raises `ConfigurationError` (`HRS-221`) that names the rule. With `TraceLinkText()` the task detail shows the trace id as text. A task sent with no trace shows no trace row |
-
-### Static Assets
-
-The SPA is compiled into `horsies._core`: the core embeds the committed build of `webui/` (`core/webui-dist`), so an installed wheel and a build from a clone serve the same page with no extra step. The page and its assets carry no data and are served without a call of the policy.
+A run in these paths is named by its UUID, as the page shows it.

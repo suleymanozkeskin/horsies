@@ -1,90 +1,277 @@
 ---
 title: Serialization
 section: shared
-summary: The wire envelope of task results, how the declared type drives each decode, the strict JSON rules of the core, and the error path.
-related: [../tasks/task-types, ../rust/tasks/defining-tasks, ../concepts/result-handling]
-tags: [internals, serialization, codec, envelope, strict JSON]
+summary: The stored form of every user value, the codec header and the value codec, the strict JSON rules of the core, and where task results and errors are stored.
+related: [database-schema, ../questions-and-answers]
+tags: [internals, serialization, codec, strict JSON, stored values]
 ---
 
 ## Model
 
-Strict serde. The wire carries values plus one envelope marker. It does **not** carry class identity. The receiver's declared type drives every decode.
+The database stores values. It does not store class identity. The reader declares the type, and the declared type drives each decode.
 
-Consequences:
+- A definition declares the type of its input and of its result. `AsyncHorsies.create` returns `Err(InvalidConfig)` for a type that cannot cross the wire.
 
-- A task declares the type of each parameter and of its result. A client refuses, at task definition, a type that cannot cross the wire.
-- Two types with the same fields decode interchangeably when the reader's declared type matches either. The wire stores values, not classes.
+## Stored Value Form
 
-The types that each client accepts, and its codec API, are on the client pages: [Task Types](/horsies/tasks/task-types/) (Python) and [Defining Tasks](/horsies/rust/tasks/defining-tasks/) (Rust: the input and output types are serde types), and [Wire Types](/horsies/typescript/tasks/wire-types/) (TypeScript).
+Every user value column is `bytea`. The bytes are:
 
-A `SignatureValidationError` of the Python client names the refused type and links this page. The allowed types are in [Type Surface at the Boundary](/horsies/tasks/task-types/#type-surface-at-the-boundary), and the refused shapes in [Shapes Refused at Definition](/horsies/tasks/task-types/#shapes-refused-at-definition).
+| Part | Size | Content |
+|------|------|---------|
+| Header | 1 byte | `0x00`: canonical bytes, no custom codec. `0x01`: bytes that a custom value codec produced |
+| Payload | The rest | The canonical form of the value: UTF-8 JSON text, or the bytes that the codec made from it |
 
-## Wire Envelope
+The engine never decodes or compares stored value bytes in SQL. An equality check compares digests. The digest is computed over the canonical plain bytes, before the codec runs. A digest is the first 16 bytes of a SHA-256 over the domain name, the part count and each part. Each of these is preceded by its length as an 8-byte big-endian integer. The domain name differs for each kind of digest.
 
-Every stored task result is one shape:
+A header `0x00` value is readable when a custom codec is configured. This allows a rolling change from plain to custom encoding. A header `0x01` value is refused when no custom codec is configured.
 
-```json
-{
-  "__h_task_result__": true,
-  "ok":  ...payload...,
-  "err": null
-}
+## Where Results and Errors Are Stored
+
+These three files define the tasks, the app of the worker and a producer. The tasks return a value, return a declared error with data, and raise an exception.
+
+`tasks.py`:
+
+```python title="tasks.py"
+from dataclasses import dataclass
+from datetime import timedelta
+
+import horsies
+from horsies import AsyncAttempt, Definitions, Err, Execution, Ok, TaskResult
+
+
+@dataclass(frozen=True)
+class OrderInput:
+    order_id: str
+    quantity: int
+    price: float
+
+
+@dataclass(frozen=True)
+class OrderSummary:
+    order_id: str
+    total: float
+
+
+class CardDeclined(horsies.Error, code="CARD_DECLINED"):
+    decline_code: str
+
+
+@horsies.task("summarize_order", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def summarize_order(attempt: AsyncAttempt, input: OrderInput) -> TaskResult[OrderSummary]:
+    return Ok(OrderSummary(order_id=input.order_id, total=input.quantity * input.price))
+
+
+@horsies.task("charge_card", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def charge_card(attempt: AsyncAttempt, input: str) -> TaskResult[str, CardDeclined]:
+    return Err(CardDeclined(decline_code="05"))
+
+
+@horsies.task("explode", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def explode(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
+    raise ValueError("bad input: " + input)
+
+
+DEFINITIONS = Definitions(tasks=(summarize_order, charge_card, explode))
 ```
 
-- Marker `__h_task_result__: true` distinguishes a Horsies envelope from any other JSON in the row.
-- Exactly one of `ok` / `err` is non-null.
-- The `ok` slot carries a JSON value matching the task's declared output type. A structured value (a model, a dataclass, a struct) is stored as its plain JSON form, with no type tag. The reader reconstructs it from its declared type.
-- The `err` slot, when populated, carries the JSON form of the task error: `error_code` (the field `TaskError.code`), `message`, `data`, and the exception in flattened form (`type`, `module`, `message`, `repr`, `traceback`), never a live exception.
+`app.py`:
 
-A workflow with no output node stores the plain envelope with both slots null:
+```python title="app.py"
+import os
+from datetime import timedelta
 
-```json
-{"__h_task_result__": true, "ok": null, "err": null}
+from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
+
+from tasks import DEFINITIONS
+
+WORKER = Worker(
+    "serialization-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=4, max_drain_time=timedelta(seconds=10)),
+)
+
+
+def build_app() -> AsyncHorsies:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+
+app = build_app()
 ```
 
-The same form is the result of the sub-workflow node of such a child. `NoWorkflowOutput` reads the `ok` null. The values of the nodes are in the node rows (`results()`, `nodes()`, `result_for()`). A result written before schema migration 1009 holds the key `__h_outputless_terminals__` and a map of the terminal nodes in `ok`; it is not an envelope of the strict form, and every reader refuses it.
+`producer.py`:
 
-## Encoding (worker side)
+```python title="producer.py"
+import asyncio
+import os
+from datetime import timedelta
 
-After the task function returns, the worker:
+from horsies import AsyncHorsies, Database, Err, Ok, Sent
 
-1. Validates the ok value against the declared output type, strictly.
-2. Reads the value back with the decode that a reader uses, and refuses a value that a reader cannot read or that loses data.
-3. Emits the envelope.
-4. Flattens a live exception of the error into its flattened form.
+from tasks import DEFINITIONS, OrderInput, charge_card, explode, summarize_order
 
-An ok value that fails surfaces as `WORKER_SERIALIZATION_ERROR`. An error never fails here: see [The Error Path](#the-error-path).
 
-## Decoding (consumer side)
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
 
-The reader holds the declared output type (from the task registry):
+    async with app:
+        match await app.send(summarize_order, OrderInput(order_id="o-1", quantity=3, price=2.5)):
+            case Sent(run):
+                print("summarize_order:", type(await app.wait(run, max_wait=timedelta(seconds=30))).__name__)
+            case other:
+                raise SystemExit(f"not sent: {other}")
+        match await app.send(charge_card, "card-1"):
+            case Sent(run):
+                print("charge_card:", type(await app.wait(run, max_wait=timedelta(seconds=30))).__name__)
+            case other:
+                raise SystemExit(f"not sent: {other}")
+        match await app.send(explode, "x"):
+            case Sent(run):
+                print("explode:", type(await app.wait(run, max_wait=timedelta(seconds=30))).__name__)
+            case other:
+                raise SystemExit(f"not sent: {other}")
 
-1. The envelope check reads the marker and the structural shape.
-2. If `err` is populated, the error decodes first. No output type is required to surface a failed task, also when its task name is unknown locally. The decode refuses a key that the error type does not declare, and an error without `error_code`. The refusal names the cause.
-3. Otherwise the ok slot is read through its JSON text, strictly, against the output type.
 
-A read that cannot decode returns an error with a code. The codes of the Python client are in [Decode Errors](/horsies/tasks/task-types/#decode-errors); the read errors of the Rust client are in [ReadError](/horsies/rust/tasks/retrieving-results/#readerror); the read errors of the TypeScript client are in [ReadError](/horsies/typescript/tasks/retrieving-results/#readerror).
+asyncio.run(main())
+```
 
-## Strict Values
+Run `horsies worker app:app`, then `python producer.py`. The producer prints:
 
-A client checks each value strictly against its declared type. A wrong value is refused, not converted. A stored value is read through its JSON text, also strictly.
+```text
+summarize_order: Completed
+charge_card: CardDeclined
+explode: NotCompleted
+```
 
-A send, a schedule, a workflow definition and a task result decode what they encoded, with the decode that the worker uses. A value that a reader cannot read is refused before it is stored.
+These queries read the stored forms of the three task runs.
+
+```sql
+SELECT n.name, encode(r.input, 'escape') AS input
+FROM horsies.horsies_task_runs r
+JOIN horsies.horsies_task_names n ON n.task_name_id = r.task_name_id
+ORDER BY n.name;
+```
+
+```text
+      name       |                      input                      
+-----------------+-------------------------------------------------
+ charge_card     | \000"card-1"
+ explode         | \000"x"
+ summarize_order | \000{"order_id":"o-1","quantity":3,"price":2.5}
+(3 rows)
+```
+
+```sql
+SELECT n.name, e.outcome,
+       encode(e.result, 'escape') AS result,
+       e.error_message,
+       encode(e.error_data, 'escape') AS error_data,
+       c.code
+FROM horsies.horsies_task_run_ends e
+JOIN horsies.horsies_task_names n ON n.task_name_id = e.task_name_id
+LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id
+ORDER BY n.name;
+```
+
+```text
+      name       | outcome |               result               |      error_message       |        error_data         |        code         
+-----------------+---------+------------------------------------+--------------------------+---------------------------+---------------------
+ charge_card     |       2 |                                    |                          | \000{"decline_code":"05"} | CARD_DECLINED
+ explode         |       2 |                                    | ValueError: bad input: x |                           | UNHANDLED_EXCEPTION
+ summarize_order |       1 | \000{"order_id":"o-1","total":7.5} |                          |                           | 
+(3 rows)
+```
+
+`encode(..., 'escape')` shows the header byte `0x00` as `\000`.
+
+| Fact | Column | Form |
+|------|--------|------|
+| Input of a task run | `horsies_task_runs.input` | Header, then the JSON of the input. A dataclass is a JSON object of its fields |
+| Value of a completed task run | `horsies_task_run_ends.result` | Header, then the JSON of the value |
+| Outcome of a task run | `horsies_task_run_ends.outcome` | `1` completed, `2` failed, `3` cancelled, `4` expired |
+| Error code | `horsies_task_run_ends.error_code_id` | A row of `horsies_error_codes`. The code is 1 to 64 bytes of `A-Z`, `0-9` and `_` |
+| Error message | `horsies_task_run_ends.error_message` | Text. It is NULL for a declared error |
+| Data of a declared error | `horsies_task_run_ends.error_data` | Header, then the JSON of the data of the error |
+| Value of a succeeded workflow step | `horsies_workflow_run_step_outcomes.envelope` | Header, then the JSON of the value |
+| Input and result of a workflow run | `horsies_workflow_runs.input`, `result_or_error` | Header, then JSON |
+| Signal payload | `horsies_workflow_run_signals.payload` | The value codec output of the canonical encoding of the signal value |
+| Published value | `horsies_task_run_published_values.value`, `horsies_workflow_run_published_values` | One stored value for each run and name |
+
+A workflow run reads the same forms. For the graph example of [First Graph](/horsies/quick-start/first-graph/), the input and the result of the run (`state` 7 is completed) read:
+
+```sql
+SELECT state, encode(input, 'escape') AS input, encode(result_or_error, 'escape') AS result_or_error
+FROM horsies.horsies_workflow_runs;
+```
+
+```text
+ state |           input            | result_or_error 
+-------+----------------------------+-----------------
+     7 | \000{"first":3,"second":4} | \00014
+(1 row)
+```
+
+## Value Roles
+
+The codec gets the role of each value. A role fixes the stored bound.
+
+| Role | Stored bound |
+|------|--------------|
+| `INPUT`, `OUTPUT`, `SIGNAL_PAYLOAD`, `PUBLISHED_VALUE`, `STORED_SCHEDULE_INPUT` | 268,435,456 bytes |
+| `ERROR_DATA`, `REPLY` | 269,484,032 bytes (the value bound plus 1,048,576) |
+| `RECORDED_VALUE` | 1,048,576 bytes, and 1,048,575 plain bytes |
+| `OUTPUT_CHUNK` | 65,537 bytes (65,536 and the header) |
+| `KEY_TEXT`, `MATCH_KEY_TEXT` | 1,024 bytes stored, 255 bytes plain |
+
+The cluster setting `stored_value_limit_bytes` can lower these bounds. Its default is 8,388,608 bytes. The minimum is 1,024 bytes. The schema bound stays the ceiling.
+
+An encode above the bound is refused before the write. See [Database Schema](/horsies/internals/database-schema/#stored-values).
+
+## Value Codec
+
+A value codec transforms stored values, for example to encrypt or to compress them. The Python client takes it in `AsyncHorsies.create(..., value_codec=)`. A codec has two methods:
+
+| Method | Arguments | Returns |
+|--------|-----------|---------|
+| `encode` | `data: bytes`, `context: CodecContext` | The encoded bytes |
+| `decode` | `data: bytes`, `context: CodecContext` | The canonical bytes, or `None` when the key of the run tree was destroyed |
+
+- `data` is the canonical bytes without the header.
+- `context.role` is the role of the value. `context.root` is the root of its run tree.
+- A `decode` that returns `None` makes the value read as erased.
+- A codec that raises is reported as the refusal `VALUE_CODEC_REFUSED`. It does not crash the process.
+- Every process of a deployment must configure the same codec.
+
+The root of a value is the first of these that exists: the root workflow run of its tree, the first task run of its rerun chain, the run itself. All values of one tree have one root. When the key of a root is destroyed, all values of the tree are erased together. A schedule input has the schedule as its root. A signal that a caller transaction holds has its call as its root.
 
 ## Strict JSON
 
 The core reads and writes JSON text with these rules:
 
 - `NaN`, `Infinity` and `-Infinity` are refused.
-- A string with a lone UTF-16 surrogate, such as `\ud800`, is refused. A surrogate pair is one valid character and is accepted.
-- A value that user code builds (a task input, a result value, the `data` of a task error) has at most 200 levels of arrays and objects. A stored text has at most 300 levels, so the engine has room for the envelopes that it puts around a value.
-- A value that user code builds holds no key that only the engine writes: a key that starts with `__h_` or `__horsies_`, and the built-in code tag `__builtin_task_code__`.
+- An integer has at most 4,300 digits.
+- A number with a fraction or an exponent is a finite binary64 float. `1e400` is refused.
+- A string with a lone UTF-16 surrogate, such as `\ud800`, is refused. A surrogate pair is one valid character.
+- An object repeats no key. Keys compare after unescaping.
+- A stored text is UTF-8 and not empty. A byte order mark is refused.
+- A stored text has at most 300 levels of arrays and objects.
 
-## The Error Path
+A value that user code builds has two more rules:
 
-An error is the report of a failure, and `retry_for` and outcome routing read its code. So an error always encodes, and its code and message stay.
+- At most 200 levels of arrays and objects, so the engine has room for the levels that it puts around a value.
+- No key that only the engine writes: a key that starts with `__h_` or `__horsies_`, and the key `__builtin_task_code__`.
 
-- A lone surrogate in the code, the message or the exception text is escaped.
-- The `data` of an error must be JSON-native. A value that is not, or that a reader cannot read, is replaced with `{'data_refused': <cause>}`. The cause names a type, never the value.
+An error text never names a value of the text, because the text can be task input.
 
-The Python rules of `TaskError` subclasses and `SubWorkflowFailure` are in [The Error Path](/horsies/tasks/task-types/#the-error-path) of Task Types.
+A send whose input breaks a rule of a user value returns `NotSent` with the code `INPUT_REFUSED`:
+
+| Input of `app.send` | Result |
+|---------------------|--------|
+| A dataclass with `price=float("nan")` | `NotSent`, `INPUT_REFUSED` |
+| A `dict` with the key `__h_marker` | `NotSent`, `INPUT_REFUSED` |

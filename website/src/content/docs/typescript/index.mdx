@@ -8,35 +8,39 @@ tags: [typescript, overview, npm, node, bun]
 
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 
-The `horsies` npm package is the TypeScript client of the horsies core. The Python client, the Rust client and the TypeScript client run on one core, written in Rust, so a TypeScript app has the behaviour and the guarantees that the shared pages state, with these client differences. Every client refuses an unknown task parameter. Inside a nested value that a task reads, Python ignores an unknown key unless the model sets `extra='forbid'`, Rust ignores it unless the type sets `deny_unknown_fields`, and TypeScript refuses it. `SHARED_THREAD` children are not available on Bun. The package loads the core as a prebuilt native addon. This section states the API of the package.
+The `horsies` npm package is the TypeScript client of the horsies core. The Python client, the Rust client and the TypeScript client run on one core, written in Rust, so a TypeScript app has the behaviour and the guarantees that the shared pages state, with these client differences. Every client refuses an unknown task parameter. Inside a nested value that a task reads, Python ignores an unknown key unless the model sets `extra='forbid'`, Rust ignores it unless the type sets `deny_unknown_fields`, and TypeScript refuses it. The TypeScript client runs `SHARED_ASYNC` and `ISOLATED` bodies; a `SHARED_THREAD` body is refused. The package loads the core as a prebuilt native addon. This section states the API of the package.
 
 A database belongs to one client: the core refuses a database that another client installed.
 
+Every call that can fail returns an outcome with a `kind`, for example `SENT`, `NOT_SENT` and `MAYBE_SENT`. A call that fails for an expected cause does not throw.
+
 <CardGrid>
-  <LinkCard title="Installation" href="/horsies/typescript/installation/" description="Runtimes, platforms, the native addon, the TypeScript setting" />
+  <LinkCard title="Installation" href="/horsies/typescript/installation/" description="Runtimes, platforms, the native addon" />
   <LinkCard title="Getting Started" href="/horsies/typescript/quick-start/getting-started/" description="Define a task, run a worker, send the task, read the result" />
-  <LinkCard title="Wire Types" href="/horsies/typescript/tasks/wire-types/" description="The h.* kinds, the zod adapter, the stored form of each kind" />
-  <LinkCard title="Defining Tasks" href="/horsies/typescript/tasks/defining-tasks/" description="defineTask, app.implement, execution classes, retries, TaskRuntime" />
-  <LinkCard title="Task Errors" href="/horsies/typescript/tasks/errors/" description="Declared codes, the two-level code, the exception mapper" />
-  <LinkCard title="Sending Tasks" href="/horsies/typescript/tasks/sending-tasks/" description="app.send, send options, the send errors, resend" />
-  <LinkCard title="Retrieving Results" href="/horsies/typescript/tasks/retrieving-results/" description="handle.get, the outcome, the read errors, task info" />
-  <LinkCard title="Cancellation" href="/horsies/typescript/tasks/cancellation/" description="runtime.signal, cancelState, spawn, the cancel grace" />
-  <LinkCard title="Workflow API" href="/horsies/typescript/concepts/workflows/workflow-api/" description="defineWorkflow, nodes, joins, check cases, app.start, the handle" />
-  <LinkCard title="Subworkflows" href="/horsies/typescript/concepts/workflows/subworkflows/" description="w.subWorkflow, children built from results" />
-  <LinkCard title="App Config" href="/horsies/typescript/configuration/app-config/" description="Horsies.create and its refusals, the database, queues, schedules, profiles" />
-  <LinkCard title="Schedule Config" href="/horsies/typescript/scheduling/schedule-config/" description="taskSchedule, the typed patterns, defaults and bounds, the scheduler command" />
-  <LinkCard title="Worker Setup" href="/horsies/typescript/workers/worker-setup/" description="cli.run, worker profiles, child start hooks, app.provide" />
-  <LinkCard title="Thread Seats" href="/horsies/typescript/workers/thread-seats/" description="SHARED_THREAD tasks, the sharedThread profile, seats, the seat relay and its bounds" />
-  <LinkCard title="Event Handlers" href="/horsies/typescript/monitoring/event-handlers/" description="app.onEvent, app.onHandlerChildStart, the handler child" />
-  <LinkCard title="Tracing Setup" href="/horsies/typescript/observability/tracing-setup/" description="The tracing field, parentage, attempt spans, currentTask(), the flush at exit" />
-  <LinkCard title="Health Reads" href="/horsies/typescript/monitoring/health-reads/" description="pingDatabase, pingWorkers" />
-  <LinkCard title="Monitoring Queries" href="/horsies/typescript/monitoring/monitoring-queries/" description="app.monitoring reads, task cancel, workflow actions" />
-  <LinkCard title="Web UI Mount" href="/horsies/typescript/monitoring/web-ui-mount/" description="createMonitoringHandler, access policies, mounts" />
-  <LinkCard title="Send in Your Transaction" href="/horsies/typescript/operations/send-in-your-transaction/" description="app.sendIn, app.commandResult, appDatabases, the pg and postgres adapters" />
-  <LinkCard title="Rerun" href="/horsies/typescript/operations/rerun/" description="app.rerunTask, app.rerunTaskIn as a command, the pg and postgres adapters" />
+  <LinkCard title="First Graph" href="/horsies/typescript/quick-start/first-graph/" description="Three tasks wired into a graph, started and read" />
+  <LinkCard title="First Durable Function" href="/horsies/typescript/quick-start/first-durable-function/" description="A function that runs a task, waits for a signal, and runs a second task" />
+  <LinkCard title="Running a Worker" href="/horsies/typescript/quick-start/running-a-worker/" description="Child process groups, execution kinds, the horsies worker command, the stop" />
+  <LinkCard title="CLI Reference" href="/horsies/typescript/cli/" description="horsies check, horsies check --live, horsies worker; exit codes" />
+  <LinkCard title="Wire Types" href="/horsies/typescript/tasks/wire-types/" description="The h.* kinds and the stored form of each kind" />
+  <LinkCard title="Defining Tasks" href="/horsies/typescript/tasks/defining-tasks/" description="defineTask, implement, execution kinds, retries" />
+  <LinkCard title="Task Errors" href="/horsies/typescript/tasks/errors/" description="Declared errors and the codes of the core" />
+  <LinkCard title="Sending Tasks" href="/horsies/typescript/tasks/sending-tasks/" description="app.send, send options, the send outcomes" />
+  <LinkCard title="Retrieving Results" href="/horsies/typescript/tasks/retrieving-results/" description="app.wait, the outcomes, the read refusals" />
+  <LinkCard title="Cancellation" href="/horsies/typescript/tasks/cancellation/" description="Cancel a run, the cancel grace" />
+  <LinkCard title="Workflow API" href="/horsies/typescript/concepts/workflows/workflow-api/" description="Graphs and durable functions, nodes, joins, check inputs" />
+  <LinkCard title="Subworkflows" href="/horsies/typescript/concepts/workflows/subworkflows/" description="Child workflow runs" />
+  <LinkCard title="App Config" href="/horsies/typescript/configuration/app-config/" description="Horsies.create, its refusals, the database, the worker" />
+  <LinkCard title="Schedule Config" href="/horsies/typescript/scheduling/schedule-config/" description="Schedules and their patterns" />
+  <LinkCard title="Worker Setup" href="/horsies/typescript/workers/worker-setup/" description="The Worker value, child start hooks" />
+  <LinkCard title="Event Handlers" href="/horsies/typescript/monitoring/event-handlers/" description="Events of the worker process" />
+  <LinkCard title="Tracing Setup" href="/horsies/typescript/observability/tracing-setup/" description="Traces of the worker and the producer" />
+  <LinkCard title="Health Reads" href="/horsies/typescript/monitoring/health-reads/" description="Database and worker health" />
+  <LinkCard title="Monitoring Queries" href="/horsies/typescript/monitoring/monitoring-queries/" description="Reads and operator commands" />
+  <LinkCard title="Web UI Mount" href="/horsies/typescript/monitoring/web-ui-mount/" description="Mount the monitoring web UI" />
+  <LinkCard title="Send in Your Transaction" href="/horsies/typescript/operations/send-in-your-transaction/" description="Caller transactions and the outbox" />
+  <LinkCard title="Rerun" href="/horsies/typescript/operations/rerun/" description="Rerun a run" />
   <LinkCard title="Frameworks" href="/horsies/typescript/guides/frameworks/" description="Sends and reads from an API server" />
-  <LinkCard title="Testing" href="/horsies/typescript/operations/testing/" description="TaskRuntime.forTest, implementation.run" />
-  <LinkCard title="CLI Reference" href="/horsies/typescript/cli/" description="cli.run: worker, check, scheduler, web, metrics, upgrade; the horsies bin" />
+  <LinkCard title="Testing" href="/horsies/typescript/operations/testing/" description="The test runtime" />
 </CardGrid>
 
 ## The Package
@@ -45,11 +49,11 @@ A database belongs to one client: the core refuses a database that another clien
 |------|-------|
 | Package | `horsies` |
 | Module format | ES modules only |
-| Entry points | `horsies`, `horsies/zod`, `horsies/caller/pg`, `horsies/caller/postgres` |
+| Entry point | `horsies` |
+| Command | `horsies` (`check`, `worker`) |
 | Runtimes | Node 26 or later, Bun 1.4 or later |
 | TypeScript | 6.0 or later, for the published types |
 | Native addon | One prebuilt platform package, `@horsies/native-<platform>`, that the package manager selects |
-| Optional peer packages | `zod` (zod schemas and `horsies/zod`), `pg` (`horsies/caller/pg`), `postgres` (`horsies/caller/postgres`), `@opentelemetry/api` (tracing) |
 
 The versions, the platforms and the setup are on [Installation](/horsies/typescript/installation/). The sidebar lists every page of the TypeScript API.
 
@@ -61,7 +65,7 @@ The versions, the platforms and the setup are on [Installation](/horsies/typescr
 | Task states and transitions | [Task Lifecycle](/horsies/concepts/task-lifecycle/) |
 | Library error codes and config error codes | [Errors Reference](/horsies/tasks/errors/) |
 | When a retry starts | [Retry Policy](/horsies/tasks/retry-policy/) |
-| The three execution classes | [Choosing an Execution Mode](/horsies/workers/execution-modes/) |
-| The meaning of each config field | [Broker Config](/horsies/configuration/broker-config/), [Recovery Config](/horsies/configuration/recovery-config/), [Retention Config](/horsies/configuration/retention-config/) |
+| The execution kinds | [Choosing an Execution Mode](/horsies/workers/execution-modes/) |
+| The meaning of each config field | [Broker Config](/horsies/configuration/broker-config/), [Recovery Config](/horsies/workers/heartbeats-recovery/#settings), [Retention Config](/horsies/configuration/retention-config/) |
 | The stored form of each value | [Serialization](/horsies/internals/serialization/) |
 | Workflows | [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/) |

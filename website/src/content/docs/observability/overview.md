@@ -1,79 +1,211 @@
 ---
 title: Observability Overview
-section: shared
-summary: What horsies gives for metrics, traces, logs, dashboards and alerts; what it costs when it is off; the three rules that every part keeps; and how the parts fit.
+section: python
+summary: What horsies gives for metrics, traces, logs, events, dashboards and alerts; the Telemetry setting that turns each part on; and how the parts fit.
 related: [metrics, fleet-collector, tracing, logs, events, dashboards-and-alerts, opentelemetry-collector, deployment, metric-reference]
-tags: [observability, overview, metrics, tracing, logs, prometheus, opentelemetry]
+tags: [observability, overview, metrics, tracing, logs, events, prometheus, opentelemetry]
 ---
 
-horsies gives a worker fleet Prometheus metrics, OpenTelemetry traces, log records that name the task and the trace, and a Grafana dashboard with alert rules. Each part is off until you turn it on, and the Python, Rust and TypeScript clients get each part from the one core.
+# Observability Overview
+
+A worker serves Prometheus metrics. The web UI serves the metrics of the whole fleet. The core writes log records to Python `logging`. A handler of your own gets the events that the worker commits. A Grafana dashboard and Prometheus alert rules ship in `deploy/`.
 
 ## What Ships
 
 | Need | What ships | Turn on |
 |------|------------|---------|
-| Metrics in Prometheus | The metrics endpoint of each worker: `GET /metrics`, `GET /livez`, `GET /readyz`. See [Metrics](/horsies/observability/metrics/) | `--metrics-listen HOST:PORT` on the worker command |
-| The state of the fleet | One fleet collector: queue depth, oldest pending age, live workers, seats, unserved classes, workflows, schedules. See [Fleet Collector](/horsies/observability/fleet-collector/) | `horsies metrics <app> --metrics-listen HOST:PORT`, or `GET /metrics` of the web UI |
+| Metrics of one worker | The metrics endpoint of the worker: `GET /metrics`, `GET /livez`, `GET /readyz`. See [Metrics](/horsies/observability/metrics/) | `Telemetry(metrics_port=...)` |
+| The state of the fleet | Queue depth, oldest waiting age, live workers, seats, unserved classes, workflows, schedules. See [Fleet Collector](/horsies/observability/fleet-collector/) | `GET <mount>/metrics` of the web UI |
 | Metrics in OpenTelemetry | A Collector config that scrapes the endpoints and exports OTLP. See [OpenTelemetry Collector](/horsies/observability/opentelemetry-collector/) | `deploy/otel-collector/collector.yaml` |
-| Traces | One trace from the send of a task to each of its attempts, workflows included. See [Tracing](/horsies/observability/tracing/) | Python: `AppConfig(tracing=OtelTracing())` and the extra `horsies[otel]`. Rust: the feature `otel`. TypeScript: `tracing: { kind: "otelTracing" }` and the peer `@opentelemetry/api` |
-| Producer metrics | `horsies.task.sent` and `horsies.task.send.duration`, through your OpenTelemetry meter | With the traces |
-| Logs | `task_id`, `attempt` and `trace_id` on the records of the worker; the task on the records of a task body; JSON lines. See [Logs](/horsies/observability/logs/) | Python: `AppConfig(log_format=JsonLogs())`. Rust: `horsies::cli::run_with_log_format(app, LogFormat::JsonLogs)`. TypeScript: `logFormat: { kind: "jsonLogs" }` |
-| Hooks for other systems | Typed lifecycle events, run in the handler child of the worker. See [Lifecycle Events](/horsies/observability/events/) | Python: `@app.on_event(EventType)`. Rust: `app.on_event::<E>(name, handler)`. TypeScript: `app.onEvent(eventType, { name }, handler)` |
-| A trace link in the web UI | The trace id of a task in the task detail, as a link | `horsies web --trace-link TEMPLATE` |
-| Dashboards and alerts | A Grafana dashboard and Prometheus alert rules in `deploy/`. See [Dashboards and Alerts](/horsies/observability/dashboards-and-alerts/) | Import the files |
+| Spans of attempts | See [Tracing](/horsies/observability/tracing/) and [Tracing Setup](/horsies/observability/tracing-setup/) | `Telemetry(otlp_trace_endpoint=...)` |
+| Log records | The records of the core arrive in Python `logging`. See [Logs](/horsies/observability/logs/) and [Log Setup](/horsies/observability/log-setup/) | Python `logging` configuration |
+| Events | Feed events of this worker, in a function of your own. See [Events](/horsies/observability/events/) | `app.ops.on_notice(handler)` |
+| Dashboard and alerts | See [Dashboards and Alerts](/horsies/observability/dashboards-and-alerts/) | Files in `deploy/` |
 
-Every metric, with its labels and their values, is on the [Metric Reference](/horsies/observability/metric-reference/). The examples of [Observability Deployment](/horsies/observability/deployment/) run every part on Kubernetes and with docker compose.
+## The Telemetry Setting
+
+`AsyncHorsies.create(..., telemetry=Telemetry(...))` takes the setting. `Telemetry()` with no argument turns the metrics endpoint and the spans off.
+
+| Field | Values | Effect |
+|-------|--------|--------|
+| `metrics_port` | `None` (default), or 1 to 65535 | The worker serves its metrics endpoint on `localhost` and this port. `None`: no endpoint. |
+| `otlp_trace_endpoint` | `None` (default), or a text of 1 to 2,048 bytes | The worker starts a handler child that exports spans over OTLP/HTTP to this URL. See [Tracing Setup](/horsies/observability/tracing-setup/). |
+| `logs` | `LogFormat.TEXT` (default) or `LogFormat.JSON` | The Python worker writes its records through Python `logging`. This field does not change them. See [Logs](/horsies/observability/logs/). |
+
+`Telemetry` has no other field. The setting belongs to the app of the worker. A process that only sends needs none of it.
+
+## The Program
+
+The pages of this section use this program. `tasks.py` holds two tasks. `explode` fails with an unhandled exception.
+
+`tasks.py`:
+
+```python title="tasks.py"
+from dataclasses import dataclass
+from datetime import timedelta
+
+import horsies
+from horsies import AsyncAttempt, Definitions, Execution, Ok, TaskResult
+
+
+@dataclass(frozen=True)
+class Invoice:
+    number: int
+
+
+@horsies.task("charge", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def charge(attempt: AsyncAttempt, input: Invoice) -> TaskResult[int]:
+    return Ok(input.number)
+
+
+@horsies.task("explode", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def explode(attempt: AsyncAttempt, input: Invoice) -> TaskResult[int]:
+    raise RuntimeError(f"invoice {input.number} cannot be charged")
+
+
+DEFINITIONS = Definitions(tasks=(charge, explode))
+```
+
+`app.py` sets `metrics_port=9464`:
+
+```python title="app.py"
+import os
+from datetime import timedelta
+
+from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Telemetry, Worker
+
+from tasks import DEFINITIONS
+
+WORKER = Worker(
+    "obs-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+)
+
+TELEMETRY = Telemetry(metrics_port=9464)
+
+
+def build_app() -> AsyncHorsies:
+    match AsyncHorsies.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+        telemetry=TELEMETRY,
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+
+app = build_app()
+```
+
+`producer.py` sends two `charge` tasks and one `explode` task, and waits for each:
+
+```python title="producer.py"
+import asyncio
+import os
+from datetime import timedelta
+
+from horsies import AsyncHorsies, Completed, Database, Err, NotCompleted, NotRead, NotSent, Ok, Sent, StillOpen
+
+from tasks import DEFINITIONS, Invoice, charge, explode
+
+
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+    async with app:
+        for number in (1, 2):
+            match await app.send(charge, Invoice(number=number)):
+                case Sent(run):
+                    pass
+                case other:
+                    raise SystemExit(f"send did not commit: {other}")
+            match await app.wait(run, max_wait=timedelta(seconds=30)):
+                case Completed(value):
+                    print(f"charge {number}: completed with {value}")
+                case other:
+                    raise SystemExit(f"charge did not complete: {other}")
+
+        match await app.send(explode, Invoice(number=3)):
+            case Sent(run):
+                pass
+            case NotSent(reason):
+                raise SystemExit(f"send refused ({reason.code}): {reason.detail}")
+            case other:
+                raise SystemExit(f"send did not commit: {other}")
+        match await app.wait(run, max_wait=timedelta(seconds=30)):
+            case NotCompleted(reason):
+                print(f"explode: not completed ({reason.code})")
+            case Completed() | StillOpen() | NotRead():
+                raise SystemExit("explode must not complete")
+
+
+asyncio.run(main())
+```
+
+Check the app, start the worker, and run the producer with the same `DATABASE_URL`:
+
+```bash
+horsies check app:app
+horsies worker app:app
+python producer.py
+curl -s http://localhost:9464/metrics
+```
+
+```text
+check passed: 2 definitions, 0 builders
+charge 1: completed with 1
+charge 2: completed with 2
+explode: not completed (UNHANDLED_EXCEPTION)
+```
+
+The scrape then holds, among other series:
+
+```text
+horsies_runs_ended_total{family="task",end="COMPLETED"} 2
+horsies_runs_ended_total{family="task",end="FAILED"} 1
+horsies_task_attempts_total{task="charge",execution="SHARED_ASYNC",outcome="COMPLETED",error_code=""} 2
+horsies_task_attempts_total{task="explode",execution="SHARED_ASYNC",outcome="FAILED",error_code="UNHANDLED_EXCEPTION"} 1
+horsies_worker_seats{execution="SHARED_ASYNC"} 8
+horsies_worker_seats_in_use{execution="SHARED_ASYNC"} 0
+```
 
 ## What It Costs When It Is Off
 
-- A worker with no `--metrics-listen`, no event handler and no worker-ended spans has no telemetry: each lifecycle point of the worker is one branch. It records no metric, starts no thread for an endpoint, starts no handler child and builds no event.
-- A client with tracing off (Python `NoTracing()`, the default; Rust without the feature `otel`; TypeScript `{ kind: "noTracing" }`, the default) imports or compiles no OpenTelemetry code, opens no span and stores no carrier.
-- Telemetry adds no SQL statement per task. The trace carrier and its trace id ride on the statements that insert, claim and start a task.
-- The fleet collector is a process of its own. The web UI reads the fleet state only when a request comes.
+- With `metrics_port=None` the worker serves no endpoint.
+- With `otlp_trace_endpoint=None` and no `on_notice` handler, the worker starts no handler child and builds no event.
 
-## The Three Rules
+## The Rules
 
-Every part keeps three rules:
-
-1. **Telemetry never changes a task outcome and never stops a running worker process.** A port that does not bind leaves the worker running with its endpoint down. A Kubernetes liveness probe on that endpoint then fails, and the kubelet restarts the worker. A handler child that fails stays down or boots again; the worker runs its tasks. A carrier that breaks a bound leaves the send with no carrier. A failure of your OpenTelemetry SDK leaves the call with no span. A fleet query that fails leaves its gauges with no series.
-2. **The worker process never waits for telemetry.** It records a metric with atomic adds; a new series takes a short lock once. A scrape runs on the thread of the endpoint, not on the claim path. An event that does not fit the event queue is dropped and counted.
-3. **No user code runs in the worker process.** Your event handlers, your OpenTelemetry SDK and your start hooks run in the worker children, in the handler child and in the processes that send.
+1. A failure of telemetry never changes a task outcome and never stops the worker. A metrics port that does not bind leaves the worker running with its endpoint down, and the worker binds it again with a backoff. See [Metrics](/horsies/observability/metrics/#when-the-address-does-not-bind).
+2. The worker never waits for telemetry. An event that does not fit the queue of the handler child is dropped and counted.
+3. Your handler code does not run in the worker process. An `on_notice` handler runs in the handler child.
 
 ## How the Parts Fit
 
 ```text
-process that sends (Python or Rust client)
-  send span, workflow start span           -> your OpenTelemetry SDK
-  producer metrics                         -> your OpenTelemetry meter
-  carrier + trace id -----> core send -----> horsies_tasks row (one INSERT)
-
 worker process (the core worker)
-  claim -> placement -> end -> outcome write -> retry      lifecycle points
-    | with --metrics-listen: atomic counters and histograms
+  claim, placement, end, outcome write, recovery        lifecycle points
+    | with metrics_port: atomic counters and histograms
     v
   metric registry <--- read at a scrape --- endpoint thread
-                                           GET /metrics  GET /livez  GET /readyz
-  worker snapshot (30 s default) -> seat, slot and memory gauges;
-                                horsies_worker_states.telemetry
-  run frame with the stored carrier ------> worker child
-  event queue (drop and count) -> events frames ------> handler child
-                                <-- handler stats ----
+                                            GET /metrics  GET /livez  GET /readyz
+  feed events that this worker committed ---------> handler child
+    (with on_notice handlers, or with otlp_trace_endpoint)
+                                                      one queue and one thread per handler
 
-worker child (Python or Rust)
-  attempt span around the task body        -> your OpenTelemetry SDK
-  task context on the log records of the body
-
-handler child (with an event handler, or with worker-ended spans)
-  one queue and one thread per event handler
-  spans of the attempts that the worker ended -> your OpenTelemetry SDK
-
-fleet collector: horsies metrics, or GET /metrics of the web UI
-  PostgreSQL -> queue, worker, workflow and schedule gauges
+web UI (mounted in your site)
+  GET <mount>/metrics: PostgreSQL -> queue, worker, workflow and schedule gauges
 
 Prometheus, or the OpenTelemetry Collector -> OTLP
-  scrapes each worker endpoint and the one fleet collector
+  scrapes each worker endpoint and the web UI route
 ```
 
-- The worker records its metrics where the facts are: at its claim, at the placement of a task on a child, at the end of an attempt, at the outcome write and at each recovery pass.
-- The endpoint serves the metrics of one worker. The fleet collector serves the facts of the database, so one collector serves the whole fleet.
-- The core stores the trace carrier that the client gives it, and hands it to the worker child of each attempt. The core parses no carrier and has no OpenTelemetry dependency.
+- The worker records a metric where the fact happens: at its claim, at the placement of a task on a child, at the end of an attempt, at the outcome write, and at each recovery pass.
+- The endpoint of a worker serves the metrics of that worker. The web UI route serves the facts of the database, so one scrape of it serves the whole fleet.

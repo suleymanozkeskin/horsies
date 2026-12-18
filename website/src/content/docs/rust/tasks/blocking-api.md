@@ -123,7 +123,7 @@ When the operating system refused the threads of the core's process runtime, the
 | `status`, `results`, `nodes`, `cancel`, `pause`, `resume` | `WorkflowHandleError::DatabaseOperationFailed` |
 | `WorkflowHandleView::get`, `result_for` | `WorkflowReadError::DatabaseError` with `DatabaseOperationFailed` |
 
-In a process that was forked without `exec` after the process runtime started, every call panics: see [Process-State Refusals](/horsies/tasks/error-types/#process-state-refusals).
+In a process that was forked without `exec` after the process runtime started, every call panics: see [Process-State Refusals](/horsies/tasks/errors/#reasons-of-calls).
 
 ## Things to Avoid
 

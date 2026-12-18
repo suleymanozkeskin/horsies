@@ -1,64 +1,128 @@
 ---
 title: Operational Indexes
 section: shared
-summary: The indexes that every task history leaf carries, and how to add an index for a query of your own.
-related: [database-schema, performance, ../monitoring/worker-health]
-tags: [internals, indexes, postgres, performance, history]
+summary: Which indexes the fact tables carry, how leaf partitions get them, and how to add an index for a query of your own.
+related: [database-schema, performance, ../operations/autovacuum-tuning]
+tags: [internals, indexes, postgres, performance, partitions]
 ---
 
 # Operational Indexes
 
-Horsies creates two indexes on every task history leaf. An index for a query of your application is yours to create on each leaf that the query reads.
+The 14 fact tables hold the history of runs. Horsies defines their indexes on the table. A new leaf partition gets the same indexes when it is attached. An index for a query of your application is yours to create.
 
-## Shipped History Indexes
+## Partition Layout
 
-Every leaf of `horsies_task_history` has these btree indexes:
+Each fact table is partitioned in two levels:
 
-| Columns | Used by |
-|---------|---------|
-| `(task_id)` | Point reads of one task: result reads, task info, the rerun source read, the duplicate guard of a resend |
-| `(enqueued_at)` | The monitoring task list and its default sort |
+| Level | Relation name | Partitioned by |
+|-------|---------------|----------------|
+| Table | `horsies_<table>` | `LIST (retention_class_id)` |
+| Class partition | `horsies_<table>_c<class id>` | `RANGE` of the id column (a UUIDv7) |
+| Leaf | `horsies_<table>_c<class id>_<YYYYMMDD>` | One leaf for each window of `leaf_days` days |
 
-Partition coverage creates both indexes when it creates a leaf. See [Database Schema](/horsies/internals/database-schema/#horsies_task_history) for the partition layout.
+`<YYYYMMDD>` is the first day of the window. A period class has windows of `max(1, ceil(period_days / 16))` days, aligned to 1970-01-01 UTC. The class table is `horsies_retention_classes`. See [Database Schema](/horsies/internals/database-schema/#horsies_retention_classes).
 
-A point read probes the `(task_id)` index of each leaf that can hold the task. A leaf whose day ends more than 5 s before the UUIDv7 time of the task id cannot hold it, so the read skips that leaf. A task id whose UUIDv7 time is more than 5 s later than its terminal time is recorded in `horsies_task_history_clock_exceptions`, and the read finds it there.
+The default retention of a definition in the Python client is 7 days. That class has one-day leaves.
+
+The partition manager creates each leaf as a plain table, adds its range `CHECK`, and attaches it. The attach gives the leaf the indexes of its class partition.
+
+## Shipped Indexes
+
+Run this query to list the indexes of one fact table and of one of its leaves:
+
+```sql
+SELECT tablename, indexname
+FROM pg_indexes
+WHERE schemaname = 'horsies'
+  AND tablename IN ('horsies_task_runs', 'horsies_task_runs_c1_20261218')
+ORDER BY tablename, indexname;
+```
+
+```text
+           tablename           |                       indexname                        
+-------------------------------+--------------------------------------------------------
+ horsies_task_runs             | horsies_task_runs_fires
+ horsies_task_runs             | horsies_task_runs_pkey
+ horsies_task_runs             | horsies_task_runs_reruns
+ horsies_task_runs_c1_20261218 | horsies_task_runs_c1_20261218_pkey
+ horsies_task_runs_c1_20261218 | horsies_task_runs_c1_20261218_rerun_of_task_run_id_idx
+ horsies_task_runs_c1_20261218 | horsies_task_runs_c1_20261218_schedule_name_id_id_idx
+(6 rows)
+```
+
+A leaf index has the name `<leaf>_<columns>_idx`.
+
+The shipped indexes of every table, with their columns and predicates, are in [Database Schema](/horsies/internals/database-schema/#task-run-facts). Horsies owns them.
 
 ## Add an Index for Your Own Query
 
-Add an index only for a query that your application runs. Each retention class and each UTC day is a separate leaf (`horsies_task_history_<class key>_YYYY_MM_DD`). An index on one leaf does not cover another leaf.
-
-This query filters by task name and sorts by enqueue time:
+Add an index only for a query that your application runs. This query reads task runs of one task name in id order:
 
 ```sql
-SELECT task_id, status, enqueued_at
-FROM horsies_task_history
-WHERE task_name = $1
-ORDER BY enqueued_at DESC
+SELECT id, task_name_id
+FROM horsies.horsies_task_runs
+WHERE task_name_id = 1
+ORDER BY id DESC
 LIMIT 20;
 ```
 
-A matching leaf index:
+An index on a class partition covers each leaf of the class and each leaf that is attached later.
+
+PostgreSQL builds an index on a partitioned table in one transaction, so the build blocks writes to every leaf for its duration. To build with no write block, build the index on each leaf with `CONCURRENTLY`, then attach the leaf indexes:
 
 ```sql
-CREATE INDEX CONCURRENTLY horsies_task_history_standard_30d_2026_08_13_name_enqueued_idx
-ON horsies_task_history_standard_30d_2026_08_13 (task_name, enqueued_at DESC);
+CREATE INDEX horsies_task_runs_c1_task_name_idx
+ON ONLY horsies.horsies_task_runs_c1 (task_name_id, id);
+
+CREATE INDEX CONCURRENTLY horsies_task_runs_c1_20261218_task_name_idx
+ON horsies.horsies_task_runs_c1_20261218 (task_name_id, id);
+-- the same statement for each other leaf of the class
+
+ALTER INDEX horsies.horsies_task_runs_c1_task_name_idx
+ATTACH PARTITION horsies.horsies_task_runs_c1_20261218_task_name_idx;
+-- the same statement for each other leaf index
+
+SELECT indexrelid::regclass AS index, indisvalid
+FROM pg_index
+WHERE indexrelid = 'horsies.horsies_task_runs_c1_task_name_idx'::regclass;
 ```
 
-- Create the index on each leaf that the query can read.
-- Create it on each new leaf when the query is permanent: partition coverage creates new leaves with the two shipped indexes only.
-- Keep the index name within PostgreSQL's 63-byte identifier limit.
+The query shows `indisvalid = f` after the `ONLY` statement and after each attach, except the last. It shows `t` after the last attach of a class with three leaves:
+
+```text
+                   index                    | indisvalid 
+--------------------------------------------+------------
+ horsies.horsies_task_runs_c1_task_name_idx | t
+(1 row)
+```
+
+After the build, attach a new plain leaf to the class partition. The leaf gets the index at the attach. This output lists the indexes of such a leaf:
+
+```text
+                       indexname                        
+--------------------------------------------------------
+ horsies_task_runs_c1_20261221_pkey
+ horsies_task_runs_c1_20261221_rerun_of_task_run_id_idx
+ horsies_task_runs_c1_20261221_schedule_name_id_id_idx
+ horsies_task_runs_c1_20261221_task_name_id_id_idx
+(4 rows)
+```
+
+- Create the index on the class partition with `ONLY`. This creates an invalid index and takes no long lock.
+- Create the index on each existing leaf with `CREATE INDEX CONCURRENTLY`.
+- Attach each leaf index with `ALTER INDEX ... ATTACH PARTITION`. The index of the class partition becomes valid when the last leaf index is attached.
+- A leaf that is attached later gets the index at its attach.
+- Keep each index name within the PostgreSQL limit of 63 bytes.
 
 ## Write Cost
 
-Each history row is inserted once, by the move of a finished task. Each extra index adds one index entry to that move, and build and storage cost to every leaf that has it.
+Each fact row is inserted once. Rows of `horsies_workflow_runs`, `horsies_workflow_run_steps` and `horsies_workflow_run_signals` are also updated: an extra index on a column that an update changes makes that update a non-HOT update. Each extra index adds one index entry to each insert, and build and storage cost to each leaf. The live tables are not partitioned and are not in this page.
 
 Start from the query shape. Confirm the plan with `EXPLAIN (ANALYZE, BUFFERS)`.
 
-## Concurrent Builds
+## Invalid Indexes
 
-Use `CREATE INDEX CONCURRENTLY` on a leaf that receives writes. A plain build blocks writes to that leaf.
-
-`CONCURRENTLY` cannot run in a transaction block. A failed build can leave an invalid index. Find invalid indexes with:
+`CREATE INDEX CONCURRENTLY` cannot run in a transaction block. A failed build leaves an invalid index. Find invalid indexes with:
 
 ```sql
 SELECT indexrelid::regclass
@@ -70,4 +134,4 @@ Drop the invalid index with `DROP INDEX CONCURRENTLY`, then build it again.
 
 ## Ownership
 
-Horsies owns the two shipped indexes of each leaf. Your application owns every other index. Retention drops whole leaves, and a leaf drop drops every index on it.
+Horsies owns the indexes that its table definitions declare. Your application owns every other index. Retention drops whole leaves, and a leaf drop drops each index on it.

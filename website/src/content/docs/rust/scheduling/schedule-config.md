@@ -97,7 +97,7 @@ The `scheduler` command, its options and its exit codes are on [CLI Reference](/
 - A config text of any serde format gives the `input` member as its value: TOML (`toml::from_str`, `horsies web CONFIG`) and JSON (serde_json). The read writes the value with the same strict writer, so the input text is compact and keeps no spelling of the file. `null` is no input. The read refuses what `.input` refuses: a non-finite float (TOML `nan`, `inf`), a value deeper than 300 levels, a repeated key.
 - In a config file, an integer of `input` must fit `i64` or `u64`. TOML holds no wider integer, and serde_json's untyped read gives a wider one as a float. Set an input with a wider integer in code with `.input(&value)`, which keeps every digit.
 - A time of day is in the schedule's `timezone`.
-- The meaning of `catch_up_missed` and `max_catch_up_runs` is on [Scheduler Overview](/horsies/scheduling/scheduler-overview/#catch-up-logic).
+- The meaning of `catch_up_missed` and `max_catch_up_runs` is on [Scheduler Overview](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up).
 
 ## SchedulePattern
 
@@ -226,7 +226,7 @@ The check runs without a database. A worker skips it: a worker never sends a sch
 | `ManifestRefused { cause }` | The core refused the scheduler manifest: a value outside its bound, a pattern that breaks its rules, or a repeated schedule name. Nothing started |
 | `StartRefused { schedule, reason }` | The start refused `schedule` before any state write: a time zone that the core does not know or a send that the rules refuse (before the connect), or a pattern with no slot after the database time |
 | `StartFailed { message, retryable }` | The connect, the schema install, the client family check or the schedule state start failed with an error that does not clear, or with an error that can clear after `database_retry_max_attempts` tries. A state write whose outcome is unknown may have committed; the next start reads the rows again |
-| `RuntimeStartFailed(RuntimeStartFailed)` | The operating system refused the threads of the core's process runtime, which listens for the stop signals. Nothing started; a later run tries the start again. In a fork, `run_scheduler` panics: see [Process-State Refusals](/horsies/tasks/error-types/#process-state-refusals) |
+| `RuntimeStartFailed(RuntimeStartFailed)` | The operating system refused the threads of the core's process runtime, which listens for the stop signals. Nothing started; a later run tries the start again. In a fork, `run_scheduler` panics: see [Process-State Refusals](/horsies/tasks/errors/#reasons-of-calls) |
 
 Several schedulers can run against one database: each fire locks the state row of its schedule, so a second scheduler writes nothing for a slot that the first one fired.
 

@@ -118,7 +118,7 @@ A definition implements `define` or `build_with`. A definition with neither is r
 - A node is added after the nodes it references, so a spec has no cycle.
 - A reference that another builder returned is refused: `HRS-006` in a node, `HRS-011` as the output, `HRS-012` in the success policy.
 - A node with no given node id gets `<workflow name slug>:<index>`.
-- `build` checks in two gates. The first gate checks the name, the node count (at most 10,000), the node ids and the references, and stops the build at a refusal. The second gate reports its refusals together: the context sources, the joins, the priorities, the success policy, and the input of each node read with its task's input type. One refusal keeps its code; several are one `HorsiesError` with a note each. The codes are on the [Errors Reference](/horsies/tasks/errors/#workflow-validation-hrs-001-hrs-099).
+- `build` checks in two gates. The first gate checks the name, the node count (at most 10,000), the node ids and the references, and stops the build at a refusal. The second gate reports its refusals together: the context sources, the joins, the priorities, the success policy, and the input of each node read with its task's input type. One refusal keeps its code; several are one `HorsiesError` with a note each. The codes are on the [Errors Reference](/horsies/tasks/errors/#configuration-problems).
 
 `WorkflowSpec` is immutable:
 
@@ -265,7 +265,7 @@ async fn start_report(rt: TaskRuntime, region: String) -> Result<Uuid, TaskError
 | `ReleaseLineNotYetAdvanced` | The database does not admit this build's release line yet. Nothing was written. `resend_start` succeeds after the advance settles |
 | `ReleaseLineMigrationFailed` | `horsies upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. Nothing was written. Not retryable: `resend_start` refuses it. Fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `to_line`. |
 
-`WorkflowFunction::resend_start(&error)` starts again with the error's `workflow_id`. It takes an `EnqueueFailed`, an `AsyncContext` or a `ReleaseLineNotYetAdvanced` error. It refuses with `ValidationFailed` an error with another code and an error of another workflow name. For a template, call `start_with_id(parameters, workflow_id)` with the error's id. The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#workflow-start-error-codes).
+`WorkflowFunction::resend_start(&error)` starts again with the error's `workflow_id`. It takes an `EnqueueFailed`, an `AsyncContext` or a `ReleaseLineNotYetAdvanced` error. It refuses with `ValidationFailed` an error with another code and an error of another workflow name. For a template, call `start_with_id(parameters, workflow_id)` with the error's id. The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#reasons-of-calls).
 
 ## WorkflowHandle
 
@@ -337,7 +337,7 @@ A workflow with no output node declares `type Output = NoWorkflowOutput`. Its ha
 | `ResumeRecoveryFailed` | `resume`: the resume committed and the recovery pass after it failed. The workflow is RUNNING. Not retryable |
 | `AsyncContext` | Each blocking form (`handle.blocking()`) on a thread that runs a tokio runtime. Nothing ran. Not retryable |
 
-The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#workflow-handle-error-codes).
+The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#reasons-of-calls).
 
 ## Success Policy and on_error
 
@@ -364,7 +364,7 @@ fn checkout_config(
 - The build refuses a policy with no case and a case with no required node (`HRS-012`).
 - `OnError::Fail` (the default): a failed node fails the workflow after the DAG resolves. `OnError::Pause`: a failed node pauses the workflow; `handle.resume()` continues it.
 
-The rules are on [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/#success-cases-partial-success-policy).
+The rules are on [Workflow Semantics](/horsies/concepts/workflows/graphs/#the-end-of-the-run).
 
 ## Statuses
 
@@ -372,7 +372,7 @@ The rules are on [Workflow Semantics](/horsies/concepts/workflows/workflow-seman
 |------------------|----------------------|
 | `Pending`, `Running`, `Completed`, `Failed`, `Paused`, `Cancelled`, `Expired` | `Pending`, `Ready`, `Enqueued`, `Running`, `Completed`, `Failed`, `Skipped` |
 
-Both have `is_terminal()`. The transitions are on [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/#workflow-status-lifecycle).
+Both have `is_terminal()`. The transitions are on [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/#run-states).
 
 ## Check Cases of a Dynamic Builder
 

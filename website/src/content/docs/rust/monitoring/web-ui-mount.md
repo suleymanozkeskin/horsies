@@ -49,7 +49,7 @@ fn monitoring_routes(app: &Horsies) -> Result<Router, Box<dyn std::error::Error>
 | `actions` | `Actions::Enabled` or `Actions::Disabled` | `Enabled` |
 
 - With `Actions::Disabled`, every action route answers 403 and the policy's `can_act` is not called.
-- `custom_css_url` names one stylesheet that the page loads after its own. See [Custom CSS](/horsies/monitoring/web-ui-deployment/#custom-css).
+- `custom_css_url` names one stylesheet that the page loads after its own. See [Custom CSS](/horsies/monitoring/web-ui-deployment/#what-the-ui-exposes).
 
 ## Access Policy
 
@@ -84,7 +84,7 @@ impl MonitoringAuthorizationPolicy for AdminHeader {
 - The mount asks only the verdicts that the route needs, in this order: `can_view` for every read route, the event stream and `/api/meta`; then, when it allowed, `can_act` for an action route while actions are enabled, and for `/api/meta`, which reports it. The page and its assets ask nothing.
 - An action route also needs the header `X-Horsies-Intent: action` (`INTENT_HEADER`, `INTENT_VALUE`). It guards against cross-site requests; it is not authentication.
 
-The answers to a refused request are on [Authorization Policies](/horsies/monitoring/web-ui-deployment/#authorization-policies).
+The answers to a refused request are on [Authorization Policies](/horsies/monitoring/web-ui-deployment/#the-intent-header).
 
 ## Things to Avoid
 

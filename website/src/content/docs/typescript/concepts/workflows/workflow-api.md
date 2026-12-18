@@ -1,710 +1,393 @@
 ---
 title: Workflow API
-summary: Define a workflow with defineWorkflow, build its nodes with the builder w, list it in Horsies.create, start it with app.start, and read and control it through WorkflowHandle.
-related: [subworkflows, ../../tasks/defining-tasks, ../../tasks/retrieving-results, ../../../concepts/workflows/workflow-semantics]
-tags: [typescript, workflow, defineWorkflow, WorkflowBuilder, WorkflowHandle, WorkflowStartError]
+summary: A graph is a workflow whose nodes a builder function declares. Nodes wait for joins, pass values and outcomes to later nodes, and the run ends by one rule.
+related: [durable-functions, signals, subworkflows, ../../tasks/retrieving-results, ../../../concepts/workflows/workflow-semantics]
+tags: [typescript, workflow, graph, defineGraph, GraphBuilder, joins, nodes, fan-out]
 ---
 
 # Workflow API
 
-A workflow is a DAG of task nodes and sub-workflow nodes. `defineWorkflow` gives the contract of a workflow: its name, its definition key, its parameters, its declared output type and its build function. The build function makes the nodes as data. The client checks each build with the rules and the `HRS-xxx` codes of the Python and Rust clients before anything is written. The statuses, the joins, the failure propagation, pause and resume are on [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
+A graph is one of the two forms of a workflow. The other form is a [durable function](/horsies/typescript/concepts/workflows/durable-functions/). A graph is a set of nodes. Each node runs a task, runs a child workflow, waits for a signal or waits for a time. A node says what it waits for. The graph ends by one rule.
 
-## Define and Start a Workflow
+A builder function declares the nodes. horsies calls the builder with the input of the run, so the number of nodes can depend on the input: a fan-out over a list is a loop in the builder. The builder only declares. It runs no task and reads no outside state.
 
-```ts
-import { defineTask, defineWorkflow, h, Horsies, OutageTolerance, WorkflowId } from "horsies";
+The statuses, the joins and the failure rules are shared with the other clients. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
 
-const Order = h.object({
-  orderId: h.uuid(),
-  lines: h.array(h.object({ sku: h.string(), quantity: h.int() })),
-});
-const ValidatedOrder = h.object({ orderId: h.uuid(), total: h.decimal() });
-const Receipt = h.object({ receiptId: h.string() });
+## An Example
 
-export const validateOrder = defineTask({
-  name: "validate_order",
-  input: { order: Order },
-  output: ValidatedOrder,
-  errorCodes: ["EMPTY_ORDER"],
-});
+`tasks.ts` defines the tasks of three graphs. `graphs.ts` defines the graphs.
 
-export const reserveStock = defineTask({
-  name: "reserve_stock",
-  input: { order: h.taskOutcome(validateOrder), warehouse: h.string() },
-  output: h.null(),
-  errorCodes: ["UPSTREAM_FAILED"],
-});
+- `process_batch` processes a list of files, summarizes the outcomes of every file, and ends with the summary.
+- `release` waits for a signal, sleeps, and publishes.
+- `gate` runs three checks and deploys when two of them passed.
 
-export const chargePayment = defineTask({
-  name: "charge_payment",
-  input: { order: h.taskOutcome(validateOrder) },
-  output: Receipt,
-  errorCodes: ["PAYMENT_DECLINED", "UPSTREAM_FAILED"],
+`tasks.ts`:
+
+```ts title="tasks.ts"
+import { defineError, defineTask, Duration, err, h, implement, ok, Retention, type TaskResult } from "horsies";
+
+export const FileCorrupt = defineError("FILE_CORRUPT", h.object({ fileName: h.string() }));
+export type FileCorrupt = h.infer<typeof FileCorrupt>;
+
+export const processFile = defineTask({
+  name: "process_file",
+  input: h.object({ fileName: h.string() }),
+  output: h.object({ byteCount: h.int() }),
+  errors: [FileCorrupt],
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(15),
+  retention: Retention.days(1),
 });
 
-export const sendReceipt = defineTask({
-  name: "send_receipt",
-  input: { receipt: h.taskOutcome(chargePayment) },
-  output: h.null(),
-  errorCodes: ["UPSTREAM_FAILED"],
-});
-
-export const fulfilOrder = defineWorkflow(
-  {
-    name: "fulfil_order",
-    definitionKey: "shop.fulfil_order.v1",
-    parameters: { order: Order },
-    outputType: Receipt,
-    checkCases: [
-      { order: { orderId: "0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b", lines: [{ sku: "tea", quantity: 1 }] } },
-    ],
-  },
-  (w, { order }) => {
-    const validated = w.task(validateOrder, { order }, { nodeId: "validate" });
-    const reserved = w.task(reserveStock, { order: validated, warehouse: "eu-1" }, { nodeId: "reserve" });
-    const charged = w.task(chargePayment, { order: validated }, { nodeId: "charge", waitsFor: [reserved] });
-
-    w.task(sendReceipt, { receipt: charged }, { nodeId: "notify" });
-
-    return { output: charged };
-  },
-);
-```
-
-- A parameter declared `h.taskOutcome(contract)` takes an upstream node whose output and codes fit those of the contract. The task's body gets the upstream outcome, a `TaskOutcome` typed by the contract. Every other parameter takes a value.
-- The node `charge` waits for `validate`, the source of its parameter, and for `reserve`, which `waitsFor` names.
-- The build returns `{ output }`: the node whose result is the workflow's result. Its output type is the declared `output`.
-- Each task of a node needs an implementation in the worker's entry. See [Defining Tasks](/horsies/typescript/tasks/defining-tasks/).
-
-List the tasks and the workflows in `Horsies.create`, then start the workflow:
-
-```ts
-const created = Horsies.create({
-  database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
-  databaseOutageTolerance: OutageTolerance.none(),
-  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
-  tasks: [validateOrder, reserveStock, chargePayment, sendReceipt],
-  workflows: [fulfilOrder],
-});
-
-if (!created.ok) {
-  for (const refusal of created.error.refusals) {
-    console.error(`${refusal.code} at ${refusal.path}: ${refusal.message}`);
-  }
-
-  process.exit(1);
-}
-
-const app = created.value;
-
-export async function fulfil(): Promise<void> {
-  const started = await app.start(fulfilOrder, {
-    order: { orderId: crypto.randomUUID(), lines: [{ sku: "tea", quantity: 2 }] },
-  });
-
-  if (!started.ok) {
-    console.error(`${started.error.kind}: ${started.error.message}`);
-
-    return;
-  }
-
-  const read = await started.value.get({ waitMs: 60_000 });
-
-  if (!read.ok) {
-    console.error(`the read failed: ${read.error.kind}`);
-
-    return;
-  }
-
-  const outcome = read.value;
-
-  switch (outcome.kind) {
-    case "succeeded":
-      console.log(`receipt ${outcome.value.receiptId}`);
-      break;
-    case "failed":
-      console.log(`the workflow ended with ${outcome.error.code} (${outcome.error.kind})`);
-      break;
-  }
-}
-```
-
-A node whose run is a child workflow is on [Subworkflows](/horsies/typescript/concepts/workflows/subworkflows/).
-
-## defineWorkflow
-
-`defineWorkflow(definition, build)` returns a `WorkflowContract<P, R>`. It does no I/O and throws for no rule: `Horsies.create` and `app.start` report what a definition breaks. A sender can import the contract without the worker's code.
-
-| Field | Type | Required | Rule |
-|-------|------|----------|------|
-| `name` | `string` | Yes | The workflow name. Each start stores it. Not empty (`HRS-001`) |
-| `definitionKey` | `string` | Yes | The stable identity. A sub-workflow node finds its child by it. Not empty (`HRS-016`), unique in the app (`HRS-017`) |
-| `parameters` | `ParameterSchemas` | Yes | One schema per parameter of the build, with the rules of a task input: `h.*` wire types or zod schemas. `{}` for none. See [Wire Types](/horsies/typescript/tasks/wire-types/) |
-| `outputType` | `OutputSchema` | No | The type of the workflow's result. The output node of every build has this type (`HRS-025`), and every read of the workflow's result decodes with it. Left out: the workflow has no output node. See [A Workflow With No Output](#a-workflow-with-no-output) |
-| `onError` | `"fail" \| "pause"` | No | Left out: `"fail"`, a failed node fails the workflow after the DAG resolves. `"pause"` pauses the workflow at a failed node; `handle.resume()` continues it |
-| `checkCases` | `readonly CheckCase<P>[]` | When `parameters` has a key | One parameters value per case. A workflow with parameters and no case is a type error and `HRS-027`. A case that is not parameters of the workflow is `HRS-028`. A workflow with `parameters: {}` takes none. A parameter declared `h.taskOutcome` takes the outcome that its upstream node would give |
-
-The build function is `(w: WorkflowBuilder, parameters: BodyInput<P>) => R`:
-
-- `parameters` holds every parameter, a default filled. It is the value that the parameters give after an encode and a read back, as a child build gets it from the stored text.
-- The build is sync. An `async` build is a type error. A build that returns a thenable at run time is refused.
-- The build does no I/O and reads no clock and no random source. The client can run it more than once: `Horsies.create` runs it once for a workflow with no parameters, `check` runs it once for each check case, each start runs it once, and the engine runs it for each sub-workflow node whose child it is.
-- `R` is the object that the build returns: `{ output, successPolicy? }`, or `{ successPolicy? }` for a workflow with no `outputType`. Its type gives the typed node ids of `handle.resultFor`.
-
-## The Builder
-
-| Method | Returns |
-|--------|---------|
-| `w.task(contract, input, options)` | `NodeRef<O, E, Id>`: a node that runs the task of `contract`. `O` is the task's output type, `E` its codes, `Id` the node id |
-| `w.subWorkflow(workflow, parameters, options)` | `NodeRef<O, string, Id>`: a node that runs the workflow of `workflow` as a child. `O` is the child's declared `outputType`, or `NoWorkflowOutput` for a child with no `outputType`. See [Subworkflows](/horsies/typescript/concepts/workflows/subworkflows/) |
-
-`input` has one member per parameter of the task. A plain parameter takes a value of its type; an optional or a defaulted one may be left out. A parameter declared `h.taskOutcome(contract)` takes a node of the same build whose output and codes fit those of the contract; a value for it is a type error. A node can name only the nodes that the build made before it, so a build has no cycle.
-
-### Node Options
-
-| Option | Type | Node | Rule |
-|--------|------|------|------|
-| `nodeId` | `string` | Both | Required. Matches `[A-Za-z0-9_\-:.]+`, at most 128 characters (`HRS-003`), unique in the build (`HRS-004`). The key of the node in the stored workflow and in `resultFor` |
-| `waitsFor` | `readonly AnyNode[]` | Both | Nodes of this build that the node waits for, in addition to the sources of its parameters |
-| `join` | `Join` | Both | When the node runs. Left out: `{ kind: "all" }` |
-| `allowFailedDependencies` | `boolean` | Both | `true`: the node runs when a dependency failed, and its parameter gets the failure. Left out: the node is `SKIPPED` |
-| `queue` | `string` | Task | A queue that the app admits (`HRS-014`). Left out: the task's queue |
-| `priority` | `number` | Task | An integer from 1 to 100 (`HRS-034`). Left out: the priority of the queue |
-| `goodUntil` | `Temporal.Instant` | Task | The node's task expires if no worker starts it before this instant. Years 1 to 9999 (`HRS-033`) |
-| `workflowContextFrom` | `readonly AnyNode[]` | Task | Only for a task defined with `workflowContext: true`; on another task it is a type error and `HRS-010`. Each node is a dependency of this node: a source of a parameter or a node of `waitsFor` (`HRS-009`). The workflow context of the task holds the results of these nodes |
-
-### What the Checks Refuse
-
-The types refuse each rule below in typed code. The run-time checks refuse the same rules in code that the types do not cover, with the code of the Python and Rust clients:
-
-| Rule | Code |
-|------|------|
-| The build made no node | `HRS-002` |
-| The build made more than 10,000 nodes | `HRS-038` |
-| A node names a node of another build | `HRS-006` |
-| The build returns an output node of another build | `HRS-011` |
-| The output node's type is not the declared `outputType`, an output node with no `outputType`, or none with an `outputType` | `HRS-025` |
-| A member that is not a parameter, or an input that is not a plain object | `HRS-019` |
-| A required parameter has no value and no node | `HRS-020` |
-| A node for a plain parameter, a value for an `h.taskOutcome` parameter, or a source of another output type | `HRS-024` |
-| A value that does not encode and read back as its parameter's type | `HRS-031` |
-| `workflowContextFrom` on a task that takes no workflow context | `HRS-010` |
-| A `workflowContextFrom` node that is not a dependency of the node | `HRS-009` |
-| A task that the app does not list | `HRS-302` |
-| A sub-workflow nesting that reaches the depth limit | `HRS-036` |
-| A sub-workflow that includes itself with the same parameters | `HRS-037` |
-| The nesting walk of one root built `MAX_CHECK_SUBWORKFLOW_BUILDS` child workflows (`MAX_WORKFLOW_NODES` times `MAX_SUBWORKFLOW_DEPTH`, 320,000) and stopped | `HRS-039` |
-
-The codes are on the [Errors Reference](/horsies/tasks/errors/#workflow-validation-hrs-001-hrs-099).
-
-### The Check of the Workflows
-
-The `check` command, the worker start and the scheduler start check each workflow of the `workflows` list. The check reads no database:
-
-1. A workflow with `parameters: {}` is built once. A workflow with parameters is built once for each check case.
-2. Each build gets the checks of the table above.
-3. The check walks into the sub-workflow nodes of each build. A node with static parameters builds its child with them, and the walk goes on in the child. A node whose parameters come from an upstream node is not walked: its child gets its parameters at run time.
-4. The walk reports a nesting only when it fails for certain, that is, when no node on the path waits for a dependency.
-5. The walk of one root builds at most `MAX_CHECK_SUBWORKFLOW_BUILDS` child workflows. This is `MAX_WORKFLOW_NODES` times `MAX_SUBWORKFLOW_DEPTH`: 10,000 times 32 is 320,000. Past it, the check reports one `HRS-039` for that root and stops the walk of that root. The other roots go on.
-
-| Refused | Code |
-|---------|------|
-| A check case that is not parameters of the workflow | `HRS-028` |
-| A build that throws, or returns a thenable | `HRS-029` |
-| Sub-workflow parameters that do not decode as the child's parameters | `HRS-031` |
-| A nesting past the depth limit (32) | `HRS-036` |
-| A sub-workflow that includes itself with the same parameters | `HRS-037` |
-| The walk of one root built `MAX_CHECK_SUBWORKFLOW_BUILDS` child workflows (`MAX_WORKFLOW_NODES` times `MAX_SUBWORKFLOW_DEPTH`, 320,000) and stopped | `HRS-039` |
-
-Each refusal names its path: `workflow checkout checkCases[1]`, or `workflow checkout > ship > pack` for a node of the walk. The check reports every refusal of the workflows phase, then stops. See [CLI Reference](/horsies/typescript/cli/#check).
-
-## Read the Workflow Context
-
-A task defined with `workflowContext: true` has `runtime.workflowContext`. A task without it has no such member: a read fails typecheck.
-
-<!-- ts-check: alone -->
-```ts
-import { defineTask, defineWorkflow, h, type Horsies } from "horsies";
-
-const charge = defineTask({ name: "charge", input: { amountCents: h.int() }, output: h.int() });
-
-const audit = defineTask({ name: "audit", input: {}, output: h.boolean(), workflowContext: true });
-
-export const checkout = defineWorkflow(
-  { name: "checkout", definitionKey: "shop.checkout.v1", parameters: {}, outputType: h.boolean() },
-  (w) => {
-    const charged = w.task(charge, { amountCents: 4_200 }, { nodeId: "charge" });
-
-    return { output: w.task(audit, {}, { nodeId: "audit", waitsFor: [charged], workflowContextFrom: [charged] }) };
+export const processFileBody = implement(
+  processFile,
+  async (_attempt, input): Promise<TaskResult<{ readonly byteCount: number }, FileCorrupt>> => {
+    if (input.fileName.startsWith("bad")) return err(FileCorrupt({ fileName: input.fileName }));
+    return ok({ byteCount: input.fileName.length * 10 });
   },
 );
 
-export function implementAudit(app: Horsies) {
-  return app.implement(audit, (_input, { ok, workflowContext }) => {
-    switch (workflowContext.kind) {
-      case "context": {
-        const charged = workflowContext.context.resultFor("charge", charge);
+export const summarize = defineTask({
+  name: "summarize",
+  input: h.object({ outcomes: h.array(h.nodeOutcome(processFile)) }),
+  output: h.object({ good: h.int(), corrupt: h.int(), unfinished: h.int(), totalBytes: h.int() }),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(15),
+  retention: Retention.days(1),
+});
 
-        return ok(charged.ok && charged.value.kind === "succeeded");
-      }
+export interface Summary {
+  readonly good: number;
+  readonly corrupt: number;
+  readonly unfinished: number;
+  readonly totalBytes: number;
+}
 
-      case "noContext":
-        return ok(false);
+export const summarizeBody = implement(summarize, async (_attempt, input): Promise<TaskResult<Summary>> => {
+  let good = 0;
+  let corrupt = 0;
+  let unfinished = 0;
+  let totalBytes = 0;
+  for (const outcome of input.outcomes) {
+    switch (outcome.kind) {
+      case "COMPLETED":
+        good += 1;
+        totalBytes += outcome.value.byteCount;
+        break;
+      case "FILE_CORRUPT":
+        corrupt += 1;
+        break;
+      case "NOT_COMPLETED":
+      case "NODE_NOT_ENDED":
+        unfinished += 1;
+        break;
+      default:
+        return outcome satisfies never;
     }
-  });
+  }
+  return ok({ good, corrupt, unfinished, totalBytes });
+});
+
+export const publishRelease = defineTask({
+  name: "publish_release",
+  input: h.object({ version: h.string(), approval: h.object({ by: h.string() }) }),
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(15),
+  retention: Retention.days(1),
+});
+
+export const publishReleaseBody = implement(publishRelease, async (_attempt, input): Promise<TaskResult<string>> => {
+  return ok(`${input.version} published, approved by ${input.approval.by}`);
+});
+
+export const CheckFailed = defineError("CHECK_FAILED", h.object({ name: h.string() }));
+export type CheckFailed = h.infer<typeof CheckFailed>;
+
+export const runCheck = defineTask({
+  name: "run_check",
+  input: h.object({ name: h.string(), failing: h.array(h.string()) }),
+  output: h.string(),
+  errors: [CheckFailed],
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(15),
+  retention: Retention.days(1),
+});
+
+export const runCheckBody = implement(runCheck, async (_attempt, input): Promise<TaskResult<string, CheckFailed>> => {
+  if (input.failing.includes(input.name)) return err(CheckFailed({ name: input.name }));
+  return ok(`${input.name} passed`);
+});
+
+export const deploy = defineTask({
+  name: "deploy",
+  input: h.object({ version: h.string() }),
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(15),
+  retention: Retention.days(1),
+});
+
+export const deployBody = implement(deploy, async (_attempt, input): Promise<TaskResult<string>> => ok(`deployed ${input.version}`));
+```
+
+`graphs.ts`:
+
+```ts title="graphs.ts"
+import { AllOf, defineGraph, defineSignal, Duration, h, implement, outcomesOf, QuorumOf, Retention } from "horsies";
+
+import { deploy, processFile, publishRelease, runCheck, summarize } from "./tasks.ts";
+
+// Fan-out at run time, fan-in after every file node has ended with any outcome.
+export const processBatch = defineGraph({
+  name: "process_batch",
+  version: 1,
+  input: h.object({ fileNames: h.array(h.string()) }),
+  output: h.object({ good: h.int(), corrupt: h.int(), unfinished: h.int(), totalBytes: h.int() }),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.hours(1),
+  retention: Retention.days(1),
+});
+
+export const processBatchBody = implement(processBatch, {
+  checkInputs: [{ fileNames: ["a.csv", "b.csv"] }, { fileNames: [] }],
+  build(g, input) {
+    const files = input.fileNames.map((fileName, index) => g.task(`file_${index}`, processFile, { fileName }));
+    const allEnded = files.length > 0 ? AllOf(files.map((node) => node.ended())) : undefined;
+    const summary = g.task("summarize", summarize, { outcomes: outcomesOf(files) }, { waitsFor: allEnded });
+    return g.end({ output: summary, completesWhen: AllOf([summary]) });
+  },
+});
+
+export const releaseApproved = defineSignal({
+  name: "release_approved",
+  payload: h.object({ by: h.string() }),
+  bufferLimit: 3,
+});
+
+// A signal wait node and a sleep node gate the publish node.
+export const release = defineGraph({
+  name: "release",
+  version: 1,
+  input: h.object({ version: h.string() }),
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.hours(1),
+  retention: Retention.days(1),
+  signals: [releaseApproved],
+});
+
+export const releaseBody = implement(release, {
+  checkInputs: [{ version: "1.0.0" }],
+  build(g, input) {
+    const approval = g.signalWait("approval", releaseApproved, { until: Duration.minutes(10) });
+    const coolOff = g.sleep("cool_off", Duration.seconds(1), { waitsFor: AllOf([approval]) });
+    const published = g.task(
+      "publish",
+      publishRelease,
+      { version: input.version, approval: approval.value() },
+      { waitsFor: AllOf([approval, coolOff]) },
+    );
+    return g.end({ output: published, completesWhen: AllOf([published]) });
+  },
+});
+
+// Three checks, and the deploy waits for two of them. A check that fails does not end the run by itself.
+export const gate = defineGraph({
+  name: "gate",
+  version: 1,
+  input: h.object({ failing: h.array(h.string()) }),
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.minutes(10),
+  retention: Retention.days(1),
+});
+
+export const gateBody = implement(gate, {
+  checkInputs: [{ failing: [] }, { failing: ["lint", "unit"] }],
+  build(g, input) {
+    const checks = ["unit", "lint", "e2e"].map((name) => g.task(name, runCheck, { name, failing: input.failing }));
+    const deployed = g.task("deploy", deploy, { version: "2.0.0" }, { waitsFor: QuorumOf(2, checks) });
+    return g.end({ output: deployed, completesWhen: AllOf([deployed]) });
+  },
+});
+```
+
+`app.ts`:
+
+```ts title="app.ts"
+import { Definitions, Duration, Horsies } from "horsies";
+
+import { deployBody, processFileBody, publishReleaseBody, runCheckBody, summarizeBody } from "./tasks.ts";
+import { gateBody, processBatchBody, releaseBody } from "./graphs.ts";
+
+export const definitions = Definitions({
+  tasks: [processFileBody, summarizeBody, publishReleaseBody, runCheckBody, deployBody],
+  workflows: [processBatchBody, releaseBody, gateBody],
+});
+
+const created = Horsies.create(definitions, {
+  database: { url: process.env["DATABASE_URL"] ?? "" },
+  worker: {
+    name: "docs-worker",
+    sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) },
+    workflows: { wakeUpCrashLimit: 3 },
+  },
+});
+if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
+
+export const app = created.value;
+```
+
+`producer.ts`:
+
+```ts title="producer.ts"
+import { Duration, Horsies } from "horsies";
+
+import { definitions } from "./app.ts";
+import { gate, processBatch, release, releaseApproved } from "./graphs.ts";
+
+const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
+const app = created.value;
+const WAIT = { maxWait: Duration.seconds(30) };
+
+try {
+  const batch = await app.start(processBatch, { fileNames: ["a.csv", "bad.csv", "c.csv"] });
+  if (batch.kind !== "STARTED") throw new Error(`start refused: ${batch.kind}`);
+  const summary = await app.wait(batch.run, WAIT);
+  if (summary.kind !== "COMPLETED") throw new Error(`batch: ${summary.kind}`);
+  console.log("batch:", JSON.stringify(summary.value));
+
+  const started = await app.start(release, { version: "1.0.0" });
+  if (started.kind !== "STARTED") throw new Error(`start refused: ${started.kind}`);
+  const signaled = await app.signal(started.run, releaseApproved, { by: "ada" });
+  if (signaled.kind !== "SIGNALED") throw new Error(`signal: ${signaled.kind}`);
+  const published = await app.wait(started.run, WAIT);
+  if (published.kind !== "COMPLETED") throw new Error(`release: ${published.kind}`);
+  console.log("release:", published.value);
+
+  for (const failing of [[], ["lint"], ["lint", "unit"]]) {
+    const run = await app.start(gate, { failing });
+    if (run.kind !== "STARTED") throw new Error(`start refused: ${run.kind}`);
+    const ended = await app.wait(run.run, WAIT);
+    switch (ended.kind) {
+      case "COMPLETED":
+        console.log(`failing [${failing.join(", ")}]:`, ended.value);
+        break;
+      case "NOT_COMPLETED":
+        console.log(`failing [${failing.join(", ")}]:`, ended.reason.code);
+        break;
+      default:
+        throw new Error(`gate: ${ended.kind}`);
+    }
+    if (failing.length === 2) {
+      const steps = await app.steps(run.run, { pageSize: 10 });
+      if (steps.kind !== "FOUND") throw new Error(`steps: ${steps.kind}`);
+      for (const step of steps.value.items) console.log(`  ${step.node}: ${step.text}`);
+    }
+  }
+} finally {
+  await app.close();
 }
 ```
 
-| `runtime.workflowContext` | When |
-|---------------------------|------|
-| `{ kind: "context", context }` | The run is a workflow node that names `workflowContextFrom` |
-| `{ kind: "noContext" }` | A direct send, or a node with no `workflowContextFrom` |
+```bash
+horsies check app.ts
+horsies worker app.ts
+bun producer.ts
+```
 
-| Member of `WorkflowContext` | Type | Gives |
-|-----------------------------|------|-------|
-| `workflowId` | `WorkflowId` | The workflow of the node |
-| `nodeIndex` | `number` | The index of the node in its workflow |
-| `taskName` | `string` | The task name of the node |
-| `resultFor(nodeId, contract)` | `Result<TaskOutcome<O, E>, ContextReadError>` | The outcome of a task node, read with the output type and the codes of `contract` |
-| `hasResult(nodeId)` | `boolean` | Whether the context holds a result for the node |
-| `summaryFor(nodeId)` | `Result<SubWorkflowSummary, ContextReadError>` | The summary of a sub-workflow node |
-| `outputFor(nodeId, workflow)` | `Result<Recorded<O>, ContextReadError>` | The output of a sub-workflow node, read with the output type of `workflow`: `{ kind: "recorded", value }` or `{ kind: "notRecorded" }` |
-| `hasSummary(nodeId)` | `boolean` | Whether the context holds a summary for the node |
+```text
+horsies check passed (8 definitions, 5 builders run)
+batch: {"good":2,"corrupt":1,"unfinished":0,"totalBytes":100}
+release: 1.0.0 published, approved by ada
+failing []: deployed 2.0.0
+failing [lint]: deployed 2.0.0
+failing [lint, unit]: END_JOIN_NOT_MET
+  unit: ENDED FAILED FAILED
+  lint: ENDED FAILED FAILED
+  e2e: ENDED SUCCEEDED COMPLETED
+  deploy: SKIPPED
+```
 
-| `ContextReadError` `kind` | Fields | Means |
-|---------------------------|--------|-------|
-| `"nodeNotInContext"` | `nodeId` | The node is not in `workflowContextFrom`, or it did not end |
-| `"unreadable"` | `nodeId`, `cause` | The stored value does not read with the types of the contract |
-| `"unknownCustomCode"` | `nodeId`, `storedCode` | The stored error has a custom code that the contract does not list |
+## The Declaration
 
-- The context holds the nodes of `workflowContextFrom` only. A node that did not end has no entry: `hasResult` and `hasSummary` give `false`.
-- A `SHARED_THREAD` body gets the same reads (`ThreadWorkflowTaskRuntime`).
-- A test gives a body its context with the `workflowContext` option of `TaskRuntime.forTest`. See [Testing](/horsies/typescript/operations/testing/#taskruntimefortest).
+`defineGraph({ name, version, input, output, execution, deadline, ... })` has six required fields. `implement(graph, { checkInputs, build })` gives the body.
+
+| Field | Meaning |
+|-------|---------|
+| `name`, `version` | The stored name and the version (1 to 32,767). |
+| `input`, `output` | The schemas of the input and the output of the run. |
+| `execution` | `"SHARED_ASYNC"`, `"SHARED_THREAD"` or `"ISOLATED"`: the kind of seat that runs the wake-ups of the run, and the builder with them. The tasks of the nodes have their own `execution`. |
+| `deadline` | A `Duration`, or `null` as a written choice for no deadline. A run that is open at its deadline ends `DEADLINE_PASSED`. |
+| `signals` | The signals that the graph receives. A graph takes only signals with no reply. |
+| `queue`, `retention`, `published`, `endHooks`, `runLimit`, `waitsOn` | As for a durable function. |
+
+The body has two parts:
+
+- `checkInputs` has 1 to 100 example inputs. `horsies check` runs the builder on each one and validates the graph that it makes. Include the edge cases: an empty list, one item, the failing item.
+- `build(g, input)` takes a `GraphBuilder` and the input. It returns `g.end(...)`.
+
+## Nodes
+
+A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 255 bytes. Every builder method returns a node object.
+
+| Method | Node |
+|--------|------|
+| `g.task(id, task, input, { waitsFor, deadline, publishAs, endHooks })` | Runs a task. With no `waitsFor` the node is ready at once. |
+| `g.child(id, workflow, input, { waitsFor, deadline, endHooks })` | Runs a durable function or a graph as a child run. See [Subworkflows](/horsies/typescript/concepts/workflows/subworkflows/). |
+| `g.signalWait(id, signal, { until, matchKey, waitsFor })` | Waits for a signal. If `until` passes first, the node fails with `SIGNAL_WAIT_TIMED_OUT`. |
+| `g.sleep(id, until, { waitsFor })` | Waits for a length of time from the moment it is ready, or for a `Date`. |
+| `g.join(id, join)` | Holds a join as a node, so that several later nodes can wait for it. |
 
 ## Joins
 
-```ts
-const quoteShipping = defineTask({
-  name: "quote_shipping",
-  input: { carrier: h.string() },
-  output: h.int(),
-});
-
-const pickCarrier = defineTask({
-  name: "pick_carrier",
-  input: { dhlQuote: h.taskOutcome(quoteShipping).optional() },
-  output: h.string(),
-});
-
-export const shipping = defineWorkflow(
-  { name: "shipping", definitionKey: "shop.shipping.v1", parameters: {}, outputType: h.string() },
-  (w) => {
-    const dhl = w.task(quoteShipping, { carrier: "dhl" }, { nodeId: "quote-dhl" });
-    const ups = w.task(quoteShipping, { carrier: "ups" }, { nodeId: "quote-ups" });
-    const fedex = w.task(quoteShipping, { carrier: "fedex" }, { nodeId: "quote-fedex" });
-
-    const picked = w.task(
-      pickCarrier,
-      { dhlQuote: dhl },
-      { nodeId: "pick", waitsFor: [ups, fedex], join: { kind: "quorum", minSuccess: 2 } },
-    );
-
-    return { output: picked, successPolicy: { cases: [{ required: [picked] }], optional: [dhl, ups, fedex] } };
-  },
-);
-```
-
-The node `pick` has three dependencies: `quote-dhl`, the source of its parameter, and the two nodes of `waitsFor`. It runs when two of them succeeded.
+A join is a rule over nodes. It is the value of `waitsFor` and of `completesWhen`.
 
-| `Join` | The node runs |
-|--------|---------------|
-| `{ kind: "all" }` | When every dependency ended |
-| `{ kind: "any" }` | When one dependency succeeded |
-| `{ kind: "quorum", minSuccess }` | When `minSuccess` dependencies succeeded. `minSuccess` is an integer from 1 to the number of dependencies (`HRS-013`) |
-
-Under an `any` or a `quorum` join, an `h.taskOutcome` parameter fed by a node must be declared `.optional()`: its source may not have ended. A required one is a type error, and `HRS-013` at run time. An optional parameter is absent when its source did not end. The join rules are on [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/#join-modes).
+| Join | Holds when |
+|------|------------|
+| `AllOf([a, b])` | Every member holds. |
+| `AnyOf([a, b])` | At least one member holds. |
+| `QuorumOf(n, [a, b, c])` | At least `n` members hold. An `n` above the number of members is refused with `QUORUM_ABOVE_DEPENDENCY_COUNT`. |
 
-## Output and Success Policy
-
-The build returns a `BuildReturn`:
-
-| Member | Type | Rule |
-|--------|------|------|
-| `output` | `AnyNode` | Required when the workflow has an `outputType`; left out otherwise. A node of this build whose output type is the declared `outputType` |
-| `successPolicy` | `SuccessPolicy` | Optional. When the workflow succeeds |
-
-| `SuccessPolicy` member | Type | Does |
-|------------------------|------|------|
-| `cases` | `readonly SuccessCase[]` | The workflow succeeds when every node of `required` of one case completed. A policy with no case, and a case with no required node, are `HRS-012` |
-| `optional` | `readonly AnyNode[]` | Records the nodes that may fail. It has no effect at run time |
+A member is a node, or `node.ended()`. A node as a member holds when the node **completed**. `node.ended()` holds when the node ended with any outcome: completed, a declared error, a failure, a cancel or a skip. Use `ended()` for a node that must run after a failure, such as the summary of mixed outcomes in `process_batch`.
 
-`SuccessCase` is `{ required: readonly AnyNode[] }`. The nodes of `output` and of the success policy are the typed set of `handle.resultFor`. The rules are on [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/#success-cases-partial-success-policy).
+A join that can no longer hold **skips** the nodes that wait for it. A skipped node never runs and has the outcome `NOT_COMPLETED` with `NODE_SKIPPED`. In `gate`, the node `deploy` waits for two of three checks. When two checks fail, the join cannot hold, and `deploy` is skipped.
 
-## A Workflow With No Output
+## Values and Outcomes
 
-Leave out `outputType` for a workflow that has no result of its own. The build returns no `output`, and the core keeps no output node.
+The input of a node can hold the result of an earlier node. The builder writes that result as a stand-in.
 
-```ts
-const refreshRegion = defineTask({ name: "refresh_region", input: { region: h.string() }, output: h.int() });
-
-export const refreshAll = defineWorkflow(
-  { name: "refresh_all", definitionKey: "reports.refresh_all.v1", parameters: {} },
-  (w) => {
-    for (const region of ["eu", "us"]) {
-      w.task(refreshRegion, { region }, { nodeId: `refresh-${region}` });
-    }
-
-    return {};
-  },
-);
-
-export async function refreshed(): Promise<void> {
-  const started = await app.start(refreshAll, {});
-
-  if (!started.ok) {
-    return;
-  }
-
-  const result = await started.value.get({ waitMs: 60_000 });
-
-  if (result.ok && result.value.kind === "succeeded") {
-    const nodes = await started.value.results();
-
-    if (nodes.ok) {
-      for (const [nodeId, node] of nodes.value) {
-        console.log(nodeId, node.kind);
-      }
-    }
-  }
-}
-```
-
-- `get` of a COMPLETED workflow gives `NoWorkflowOutput` (`{ kind: "noWorkflowOutput" }`) as the success value, or the stored error as a failed outcome. The values of the nodes come from `results()`, `nodes()` and `resultFor`.
-- A node result that does not read is `{ kind: "unreadable", cause }` in `results()`. The other entries stay readable.
-- A sub-workflow node of such a child, `resultFor` of that node and an `h.taskOutcome(workflow)` parameter give `NoWorkflowOutput`.
-
-## List the Workflows
-
-`Horsies.create({ ..., tasks, workflows })` checks each workflow of `workflows`, in list order, and returns every refusal in `ValidationReport.refusals` of the `Err` of `Horsies.create`:
+- `node.value()` stands for the output of a node. It has the output type of the task, so the type checker holds the wiring: `{ version, approval: approval.value() }`. The node must have completed. A later node that reads `value()` and still runs is a node whose join needs the source to complete.
+- `node.outcome()` stands for the outcome of a node: `COMPLETED` with a value, the declared error as itself, `NOT_COMPLETED`, or `NODE_NOT_ENDED`.
+- `valuesOf(nodes)` and `outcomesOf(nodes)` stand for the values or the outcomes of a list of nodes, in order. `outcomesOf` is the way to fan in a list whose members can fail. The task that takes it declares the field with `h.array(h.nodeOutcome(task))`, as `summarize` does.
 
-| Check | Code |
-|-------|------|
-| An empty name | `HRS-001` |
-| An empty definition key | `HRS-016` |
-| A definition key that an earlier workflow of the list has, or a workflow listed twice | `HRS-017` |
-| A name or a definition key that the core cannot store, or an `onError` that is not `"fail"` or `"pause"` | `HRS-033` |
-| A parameter or the declared `outputType` that breaks a rule of a task input or a task output | `HRS-105` |
-| A workflow with parameters and no check case | `HRS-027` |
-| A workflow with no parameters: its build throws or returns a thenable | `HRS-029` |
-| A workflow with no parameters: its build breaks a rule of [What the Checks Refuse](#what-the-checks-refuse) | The rule's code |
+A stand-in is passed as a whole value of a field of the input of a node. A stand-in that the builder reads, such as `approval.value().by`, is refused with `NODE_VALUE_USED_OUTSIDE_INPUT`. A node that reads the value or the outcome of another node must wait for it: the source is a member of its `waitsFor`, or of a join that holds only if the source ended. A binding to a node that is not a dependency is refused with `NODE_INPUT_NOT_A_DEPENDENCY`.
 
-`Horsies.create` does not build a workflow with parameters: `check` builds it once for each check case, and a start builds it with the parameters of the start.
+horsies holds each input to the declared input type of the task when the node starts.
 
-List every workflow that a process starts or reads, and every child workflow, in `Horsies.create` of the app's entry. Every process of the app runs the same entry, the worker's children included, so each process has the list. See [App Config](/horsies/typescript/configuration/app-config/).
+## The End of the Run
 
-## Start a Workflow
+`g.end({ output, completesWhen })` names two things: the node whose output is the output of the run, and the join that says the run is complete.
 
-| Method | Returns |
-|--------|---------|
-| `app.start(workflow, parameters, options?)` | `Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>>` |
-| `app.resendStart(error)` | `Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>>`: the start again of an `ENQUEUE_FAILED` or `RELEASE_LINE_NOT_YET_ADVANCED` error |
-| `app.workflowHandle(workflow, workflowId)` | `WorkflowHandleById<R>`: the handle of a stored workflow id. No I/O |
-
-`parameters` takes the plain parameters of the workflow; an optional or a defaulted one may be left out. A workflow with a required `h.taskOutcome` parameter cannot start with `app.start` (type error): only a sub-workflow node runs it. `StartOptions` has one member: `workflowId`, a `WorkflowId` (`WorkflowId.parse(text)`). Left out, the start gives the workflow a new UUID.
+- When `completesWhen` holds, the run ends `COMPLETED` with the output of `output`.
+- When every node ended and `completesWhen` does not hold, the run ends `NOT_COMPLETED` with `END_JOIN_NOT_MET`. The reason lists up to 100 of the needed nodes that did not complete, and the total count.
+- Every sink node (a node that no other node waits for) must be in `completesWhen`. A graph that leaves a sink out is refused with `SINK_NODE_NOT_IN_END_JOIN`. Use `node.ended()` for a sink whose failure the run tolerates.
 
-A start runs these steps in order:
+A graph has no declared errors. Its wait answers `COMPLETED` with the value, or `NOT_COMPLETED` with a failure, a cancel, a deadline or `END_JOIN_NOT_MET`.
 
-1. The workflow is in the app's `workflows` list. Else `VALIDATION_FAILED`.
-2. The workflow id is a UUID in the lower-case 8-4-4-4-12 form. Else `VALIDATION_FAILED` with `HRS-032`.
-3. The parameters encode and read back with their types. Else `VALIDATION_FAILED`.
-4. The build runs once with the parameters, and its nodes pass the checks of [What the Checks Refuse](#what-the-checks-refuse). Else `VALIDATION_FAILED`; the message names each finding.
-5. The core writes the workflow. A failure here is `ENQUEUE_FAILED`.
+## What a Failing Node Does
 
-A refusal of steps 1 to 4 writes nothing.
+A node that ends with a declared error, a failure, a cancel or a deadline does not end the run by itself. It ends. The nodes that wait for it through a join that needs it to complete are skipped. The nodes that wait for `node.ended()` run. The end rule decides the result of the run.
 
-- A start with an id that already exists starts nothing. The core compares the start command of the start with the stored one ([Start a Workflow Once per Entity](/horsies/guides/start-workflow-once/)):
-  - The same workflow name and the same start command: the handle of that workflow.
-  - The same workflow name and another start command: `WORKFLOW_COMMAND_CONFLICT`.
-  - The id holds a sub-workflow: `WORKFLOW_COMMAND_CONFLICT`.
-  - Another workflow name: `WORKFLOW_ID_CONFLICT`.
-- With `resendOnTransientError: true` in the app config, the core runs a retryable start failure again with the same workflow id and sent instant.
-
-### Start from a Task
+## Reading a Run
 
-A task body can start a workflow through the app. In a worker child, the start goes through the child's own database connections. The body does not wait for the workflow: `handle.get` in a process that runs task bodies is `waitInsideTask`.
+`app.steps(run, { pageSize })` lists the nodes of a graph run with their states: `ENDED`, `SKIPPED`, an open state, or `RELEASED`. The `gate` example prints it for the run with two failing checks. `app.step(run, "node_id", task)` reads one node by its id, typed by its definition. A read before the first wake-up built the graph gives `NOT_READ` with `GRAPH_NOT_BUILT_YET`.
 
-<!-- ts-check: alone -->
-```ts
-import { defineTask, defineWorkflow, h, Horsies, OutageTolerance, WorkflowId } from "horsies";
-
-const buildReport = defineTask({ name: "build_report", input: { region: h.string() }, output: h.string() });
-
-const regionReport = defineWorkflow(
-  {
-    name: "region_report",
-    definitionKey: "reports.region_report.v1",
-    parameters: { region: h.string() },
-    outputType: h.string(),
-    checkCases: [{ region: "eu" }],
-  },
-  (w, { region }) => ({ output: w.task(buildReport, { region }, { nodeId: "build" }) }),
-);
-
-const startReport = defineTask({
-  name: "start_report",
-  input: { region: h.string(), reportId: h.uuid() },
-  output: h.uuid(),
-  errorCodes: ["REPORT_START_REFUSED", "REPORT_START_FAILED"],
-});
-
-const created = Horsies.create({
-  database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
-  databaseOutageTolerance: OutageTolerance.none(),
-  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
-  tasks: [buildReport, startReport],
-  workflows: [regionReport],
-});
-
-if (!created.ok) {
-  process.exit(1);
-}
-
-const app = created.value;
-
-app.implement(buildReport, ({ region }, { ok }) => ok(`report of ${region}`));
-
-app.implement(startReport, async ({ region, reportId }, { ok, err }) => {
-  const workflowId = WorkflowId.parse(reportId);
-
-  if (!workflowId.ok) {
-    return err({ code: "REPORT_START_REFUSED", message: "the report id is not a workflow id" });
-  }
-
-  const started = await app.start(regionReport, { region }, { workflowId: workflowId.value });
-
-  if (!started.ok) {
-    const code = started.error.retryable ? "REPORT_START_FAILED" : "REPORT_START_REFUSED";
-
-    return err({ code, message: started.error.message });
-  }
-
-  return ok(started.value.workflowId);
-});
-```
-
-The workflow id comes from the task's input, so the workflow starts once: after a retry of the task, the start finds the workflow and starts nothing. The retry builds the workflow again, so the build must give the same nodes on each attempt. A build that gives other nodes is another start command, and the start is `WORKFLOW_COMMAND_CONFLICT`.
-
-### WorkflowStartError
-
-`WorkflowStartError<R>` is a union told apart by `kind`, named after its `code`. Every member has `kind`, `code`, `retryable`, `message` and `workflowId`: the id of the start, the caller's or the new one. Every member but `SEAT_RELAY_FULL` has `workflowName`.
-
-| `kind` | `code` | `retryable` | Other members | When |
-|--------|--------|-------------|---------------|------|
-| `validationFailed` | `VALIDATION_FAILED` | `false` | `cause` | Steps 1 to 4 of a start; spec data that the core refuses; `resendStart` of an error that no start of this process gave. Nothing was written |
-| `idConflict` | `WORKFLOW_ID_CONFLICT` | `false` | `existingWorkflowName` | The id belongs to another workflow name. Nothing was written |
-| `commandConflict` | `WORKFLOW_COMMAND_CONFLICT` | `false` | - | The id holds a workflow of the same name that another start command started, or a sub-workflow. Nothing was written |
-| `enqueueFailed` | `ENQUEUE_FAILED` | The classification of the cause | `cause` | The connect, the schema install or the start failed. When the commit reply was lost, the workflow may exist |
-| `releaseLineNewer` | `RELEASE_LINE_NEWER` | `false` | `stored`, `ownLine` (`number`, 1 to 65535) | The database is at a release line above the line of this build (`ownLine`); `stored` is the stored line as text. Nothing was written. A build of the database's line starts it |
-| `releaseLineSuperseded` | `RELEASE_LINE_SUPERSEDED` | `false` | `ownLine`, `toLine` (`number`, 1 to 65535) | An advance away from the line of this build (`ownLine`) is migrating; `toLine` is the target line. Nothing was written. Run a build of the target line |
-| `releaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `true` | `stored`, `ownLine` (`number`, 1 to 65535) | The database does not admit the release line of this build yet. Nothing was written. `resendStart` succeeds after the advance settles |
-| `releaseLineMigrationFailed` | `RELEASE_LINE_MIGRATION_FAILED` | `false` | `fromLine`, `toLine`, `ownLine` (`number`, 1 to 65535), `version` (`bigint`), `sqlstate`, `failure`, `failedAt` | `horsies upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. Nothing was written. `resendStart` refuses it. Fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `toLine`. |
-| `seatRelayFull` | `SEAT_RELAY_FULL` | `true` | `cause` | A `SHARED_THREAD` body only: the seat relay holds its bound of waiting calls. Nothing was written |
-
-`app.resendStart(error)` takes only an `ENQUEUE_FAILED` or a `RELEASE_LINE_NOT_YET_ADVANCED` error (`RetryableStartError<R>`); another code is a type error. It sends the same spec again, with the same workflow id and the same sent instant. A workflow that the failed attempt wrote comes back as the handle of that workflow. The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#workflow-start-error-codes).
-
-```ts
-export async function startWithRetry(): Promise<void> {
-  const started = await app.start(fulfilOrder, {
-    order: { orderId: crypto.randomUUID(), lines: [{ sku: "tea", quantity: 1 }] },
-  });
-
-  if (started.ok) {
-    console.log(`started ${started.value.workflowId}`);
-
-    return;
-  }
-
-  switch (started.error.kind) {
-    case "enqueueFailed":
-      if (started.error.retryable) {
-        const again = await app.resendStart(started.error);
-
-        console.log(again.ok ? `started ${again.value.workflowId}` : `not started: ${again.error.code}`);
-      }
-
-      break;
-    case "releaseLineNotYetAdvanced":
-    case "releaseLineMigrationFailed":
-    case "validationFailed":
-    case "idConflict":
-    case "commandConflict":
-    case "releaseLineNewer":
-    case "releaseLineSuperseded":
-    case "seatRelayFull":
-      console.error(started.error.message);
-      break;
-  }
-}
-```
-
-## WorkflowHandle
-
-`app.start` and `app.resendStart` give a `WorkflowHandle<R>`. A handle does no I/O until a call.
-
-| Member | Returns |
-|--------|---------|
-| `workflowId` | `WorkflowId` |
-| `get(options?)` | `Promise<Result<TaskOutcome<O, string>, WorkflowReadError>>`: waits while the workflow runs, up to `waitMs` |
-| `resultFor(id)` | `Promise<Result<TaskOutcome<NodeOutput, NodeCode>, WorkflowReadError>>`: the outcome of one node, read with the types of its node. Not a wait |
-| `status()` | `Promise<Result<WorkflowStatus, WorkflowHandleError>>` |
-| `results()` | `Promise<Result<ReadonlyMap<string, NodeResult>, WorkflowHandleError>>`: the stored result of each node that has one, by node id. A node stored without a node id is left out |
-| `nodes()` | `Promise<Result<readonly WorkflowNodeInfo[], WorkflowHandleError>>`: every node in index order |
-| `pause()` | `Promise<Result<boolean, WorkflowHandleError>>`: `true` when an ACTIVE workflow paused |
-| `resume()` | `Promise<Result<boolean, WorkflowHandleError>>`: `true` when a PAUSED workflow resumed. The children that the resume owes build from the app's listed workflows |
-| `cancel()` | `Promise<Result<void, WorkflowHandleError>>`: cancels the workflow and its descendants |
-
-`get`:
-
-- `waitMs` is a whole number of milliseconds from 0 to 4,294,967,295. Left out, the wait has no bound. Another value is `invalidInput`, before any statement.
-- reads the result with the workflow's declared `outputType` and open custom codes (`string`), because a workflow holds the codes of many tasks;
-- for a workflow with no `outputType`, gives `NoWorkflowOutput` on success (see [A Workflow With No Output](#a-workflow-with-no-output));
-- returns `failed` with the stored error of a FAILED, CANCELLED or EXPIRED workflow, or with the library code of its status (`RUN_FAILED`, `RUN_CANCELLED`, `RUN_EXPIRED`) when it stored none;
-- returns `failed` with `RUN_PAUSED` for a PAUSED workflow, which a resume can continue;
-- in a process that runs task bodies, is `waitInsideTask` before any statement.
-
-`resultFor(id)` takes the id of a node of the returned object: the output node and the nodes of the success policy. Another id is a type error. The result has the output type and the codes of that node's contract.
-
-```ts
-export async function readNodes(): Promise<void> {
-  const started = await app.start(fulfilOrder, {
-    order: { orderId: crypto.randomUUID(), lines: [{ sku: "tea", quantity: 1 }] },
-  });
-
-  if (!started.ok) {
-    return;
-  }
-
-  const charged = await started.value.resultFor("charge");
-
-  if (charged.ok && charged.value.kind === "failed" && charged.value.error.kind === "custom") {
-    console.log(`charge failed with ${charged.value.error.code}`);
-  }
-
-  const nodes = await started.value.nodes();
-
-  if (nodes.ok) {
-    for (const node of nodes.value) {
-      console.log(node.index, node.name, node.status);
-    }
-  }
-}
-```
-
-`charged.value.error.code` has the type `"PAYMENT_DECLINED" | "UPSTREAM_FAILED"` when `error.kind` is `custom`: the codes of `chargePayment`.
-
-### A Handle from a Stored Id
-
-`app.workflowHandle(workflow, workflowId)` gives a `WorkflowHandleById<R>`. It has every member of `WorkflowHandle` except the typed `resultFor`: a handle by id has no build, so `resultFor` takes what the node runs.
-
-| Call | Reads the node |
-|------|----------------|
-| `resultFor(id, contract)` | A task node, with the output type and the codes of the task contract |
-| `resultFor(id, workflow)` | A sub-workflow node, with the declared `outputType` of the child workflow and open custom codes. The app lists the child, else `noTypeAvailable` |
-
-```ts
-export async function readStored(text: string): Promise<void> {
-  const workflowId = WorkflowId.parse(text);
-
-  if (!workflowId.ok) {
-    return;
-  }
-
-  const handle = app.workflowHandle(fulfilOrder, workflowId.value);
-  const charged = await handle.resultFor("charge", chargePayment);
-
-  if (charged.ok && charged.value.kind === "succeeded") {
-    console.log(charged.value.value.receiptId);
-  }
-}
-```
-
-### NodeResult and WorkflowNodeInfo
-
-`NodeResult` is the stored result of one node read with no type:
-
-| `kind` | Members |
-|--------|---------|
-| `outcome` | `outcome`: `TaskOutcome<JsonValue, string>` |
-| `unreadable` | `cause`: why the stored result does not read |
-
-`WorkflowNodeInfo`:
-
-| Member | Type |
-|--------|------|
-| `nodeId` | `Recorded<string>` |
-| `index` | `number` |
-| `name` | `string`: the task name, or the child's workflow name |
-| `status` | `WorkflowNodeStatus` |
-| `result` | `Recorded<NodeResult>` |
-| `startedAt`, `completedAt` | `Recorded<Temporal.Instant>` |
-| `subWorkflowId` | `Recorded<string>`: the child of a sub-workflow node |
-| `subWorkflowSummary` | `Recorded<SubWorkflowSummary>`: the summary of the ended child |
-
-`Recorded<T>` is `{ kind: "recorded", value: T }` or `{ kind: "notRecorded" }`.
-
-### WorkflowReadError
-
-`get` and `resultFor` return a `WorkflowReadError`, told apart by `kind`. A read error is not the workflow's outcome.
-
-| `kind` | `code` | Members | When |
-|--------|--------|---------|------|
-| `waitTimeout` | `WAIT_TIMEOUT` | - | The workflow had not ended when the wait ended. A later read may find it ended |
-| `workflowNotFound` | `RUN_NOT_FOUND` | - | No workflow has the id |
-| `resultNotReady` | `RESULT_NOT_READY` | - | `resultFor`: the node stores no result yet, or the workflow has no node of this id |
-| `resultDeserializationError` | `RESULT_DESERIALIZATION_ERROR` | `cause` | The stored value does not read with the handle's types. `cause` holds no value |
-| `unknownCustomCode` | `UNKNOWN_CUSTOM_CODE` | `storedCode` | The stored error has a custom code that the node's contract does not list |
-| `waitInsideTask` | `WAIT_INSIDE_TASK` | - | A wait in a process that runs task bodies. Nothing was read |
-| `noTypeAvailable` | `NO_TYPE_AVAILABLE` | `workflowName` | The app does not list the workflow, so its output has no type to read with. Nothing was read |
-| `databaseError` | `DATABASE_ERROR` | `databaseCode`, `retryable`, `message` | The database or the connection failed; `databaseCode` is a `WorkflowHandleErrorCode` |
-| `invalidInput` | `INVALID_INPUT` | `maxMs` | A `waitMs` that is not a whole number of milliseconds from 0 to `maxMs`. Nothing was read |
-| `seatRelayFull` | `SEAT_RELAY_FULL` | `retryable: true`, `message` | A `SHARED_THREAD` body only: the seat relay holds its bound of waiting calls. Nothing was read |
-
-### HandleCoreError
-
-`status`, `results`, `nodes`, `pause`, `resume` and `cancel` return a `HandleCoreError` or a `SeatRelayFull`, told apart by `kind` and named after `code`. Every `HandleCoreError` member has `kind`, `code`, `retryable`, `message` and `workflowId`.
-
-| `kind` | `code` | `retryable` | When |
-|--------|--------|-------------|------|
-| `notFound` | `WORKFLOW_NOT_FOUND` | `false` | No workflow has the id |
-| `databaseOperationFailed` | `DATABASE_OPERATION_FAILED` | The classification of the cause | The connect, a statement or the commit failed. `cause` holds the cause |
-| `storedDataInvalid` | `STORED_DATA_INVALID` | `false` | A stored value does not parse. Nothing changed |
-| `resumeRecoveryFailed` | `RESUME_RECOVERY_FAILED` | `false` | `resume`: the resume committed and the recovery pass after it failed. The workflow is RUNNING |
-
-The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#workflow-handle-error-codes).
-
-## Statuses
-
-| `WorkflowStatus` | `WorkflowNodeStatus` |
-|------------------|----------------------|
-| `PENDING`, `RUNNING`, `COMPLETED`, `FAILED`, `PAUSED`, `CANCELLED`, `EXPIRED` (`WORKFLOW_STATUSES`) | `PENDING`, `READY`, `ENQUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, `SKIPPED` (`WorkflowNodeStatus`) |
-
-The transitions are on [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/#workflow-status-lifecycle).
-
-## Things to Avoid
-
-**Do not wait for a workflow in a task body.** `handle.get()` in a worker child is `waitInsideTask`. Start the workflow and return its id, or make the waiting work a node of the workflow.
-
-**Do not give a build I/O, a clock or a random source.** The client and the engine run a build more than once, and a start again after a retry must give the same nodes.
-
-<!-- ts-check: skip elided -- a Wrong / Correct pair of builds -->
-```ts
-// Wrong: each run of the build gives another node id.
-(w) => ({ output: w.task(pickCarrier, {}, { nodeId: `pick-${Date.now()}` }) });
-
-// Correct: the node ids come from the parameters.
-(w, { region }) => ({ output: w.task(pickCarrier, {}, { nodeId: `pick-${region}` }) });
-```
-
-**Do not use a node of another build.** A node reference belongs to the build that made it: a node of another build is `HRS-006`.
-
-**Do not leave a workflow out of `Horsies.create`.** A start of a workflow that the app does not list is `VALIDATION_FAILED`, and a read of it is `noTypeAvailable`.
+## Next Steps
+
+- [Subworkflows](/horsies/typescript/concepts/workflows/subworkflows/)
+- [Signals](/horsies/typescript/concepts/workflows/signals/)
+- [Durable Functions](/horsies/typescript/concepts/workflows/durable-functions/)
+- [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/)

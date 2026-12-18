@@ -7,7 +7,7 @@ tags: [rust, rerun, rerun_task, rerun_task_in, RerunCommand, RerunEnqueuePolicy,
 
 # Rerun in Your Transaction
 
-A rerun reads a terminal source task and, for an eligible source with a retained input, writes one new task with a new id and the lineage `RERUN`. Every outcome but `Enqueued` writes nothing. Which tasks can be rerun, and what each outcome means, is on [Task rerun](/horsies/monitoring/action-semantics/#task-rerun).
+A rerun reads a terminal source task and, for an eligible source with a retained input, writes one new task with a new id and the lineage `RERUN`. Every outcome but `Enqueued` writes nothing. Which tasks can be rerun, and what each outcome means, is on [Task rerun](/horsies/monitoring/action-semantics/#what-each-command-does).
 
 | Call | Transaction |
 |------|-------------|
@@ -226,7 +226,7 @@ With the feature `otel`, both calls hand the core the trace carrier that the glo
 |----------|------|---------|
 | `source_task_id` | `Uuid` | The terminal task to rerun |
 | `good_until` | `Option<DateTime<Utc>>` | The latest start time of the new task; `None` for no limit |
-| `idempotency_key` | `Option<String>` | The idempotency key of the rerun. The key rules are on [Atomic Enqueue and Topology](/horsies/operations/atomic-enqueue-and-topology/#make-the-send-repeatable-with-an-idempotency-key) |
+| `idempotency_key` | `Option<String>` | The idempotency key of the rerun. The key rules are on [Atomic Enqueue and Topology](/horsies/tasks/sending-tasks/#keys) |
 
 ## RerunEnqueuePolicy
 

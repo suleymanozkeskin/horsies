@@ -1,197 +1,258 @@
 ---
-title: Thread Seats
-summary: Run SHARED_THREAD tasks of a TypeScript app in shared thread children on Node - the sharedThread profile field, one worker_threads isolate per seat, providers per seat, the seat relay and its bounds, the heap cap of a seat and the memory bound of the child.
-related: [worker-setup, ../tasks/defining-tasks, ../tasks/cancellation, ../cli, ../../workers/shared-thread-tasks, ../../workers/execution-modes, ../../workers/concurrency]
-tags: [typescript, worker, SHARED_THREAD, sharedThread, seats, worker_threads, isolate, SEAT_RELAY_FULL, memory, exit code 81]
+title: Execution Modes
+summary: Choose the execution mode of a task or workflow (SHARED_ASYNC, ISOLATED), see how a worker places a mode, what a crash or a timeout does in each mode, and why the TypeScript client refuses SHARED_THREAD.
+related: [worker-setup, ../tasks/defining-tasks, ../configuration/app-config, ../../workers/execution-modes, ../../workers/heartbeats-recovery]
+tags: [typescript, execution, SHARED_ASYNC, SHARED_THREAD, ISOLATED, seats, child process]
 ---
 
-# Thread Seats
+# Execution Modes
 
-A shared thread child runs `SHARED_THREAD` tasks. It is one process with one `worker_threads` isolate per seat, and each seat runs one task at a time. The main thread of the child runs no task body. The behaviour of the class (the deadline, the kill, the routing) is on [Shared Thread Tasks](/horsies/workers/shared-thread-tasks/). This page holds the API of the TypeScript client.
+A task and a workflow declare `execution:` with one word. The word sets which child process group of a worker runs the work. See [Choosing an Execution Mode](/horsies/workers/execution-modes/) for the model. The model is the same in every client.
 
-## Define the Children
+## The Modes
 
-Set `sharedThread` on a worker profile:
+| `execution` | A seat is | Child process group | Runs in this client |
+|-------------|-----------|---------------------|---------------------|
+| `"SHARED_ASYNC"` | One async body on the event loop of a shared child process. | `sharedAsync` | Yes |
+| `"SHARED_THREAD"` | One worker thread of a shared child process. | `sharedThread` | No |
+| `"ISOLATED"` | One child process for one run. | `isolated` | Yes |
 
-```ts
-import type { WorkerProfileInput } from "horsies";
+- A shared child serves `seatsPerProcess` runs at the same time. The runs share the memory of the process.
+- An isolated child serves one run at a time. A new run reuses the child until `recycleAfterCount` or `recycleAboveMemoryBytes` retires it.
+- Every TypeScript body is `async`. A graph or a durable function declares `execution` too. Its wake-ups take seats of that mode, like a task attempt.
+- `SHARED_ASYNC` takes `cancelGrace` (the default is 5 seconds). `ISOLATED` takes `cancelGrace` and `onStopRequest` (`"KILL_AFTER_GRACE"` or `"LEAVE_TO_BODY"`).
 
-export const workerProfiles: Readonly<Record<string, WorkerProfileInput>> = {
-  default: {
-    isolated: { kind: "isolatedChildren", count: 2 },
-    sharedThread: {
-      kind: "sharedThreadChildren",
-      count: 2,
-      seats: 4,
-      recycle: { afterPerSeat: { kind: "taskLimit", tasks: 200 }, above: { kind: "memoryLimit", mb: 2048 } },
-      taskSendPool: { kind: "connections", connections: 4 },
-    },
-  },
-};
-```
+`SUPPORTED_EXECUTION_KINDS` lists the kinds that this client runs: `ISOLATED` and `SHARED_ASYNC`.
 
-This profile runs `ISOLATED` tasks in 2 isolated children, and `SHARED_THREAD` tasks on 2 × 4 = 8 seats.
+## `SHARED_THREAD` Is Refused
 
-| Type | Fields |
-|------|--------|
-| `SharedThreadChildren` | `kind: "sharedThreadChildren"`, `count`, `seats`, `recycle?: SharedRecycleInput`, `pool?: SharedPoolInput`, `taskSendPool?: PoolSize` |
-| `NoSharedThreadChildren` | `kind: "noSharedThreadChildren"` |
+The type `ExecutionKind` has `"SHARED_THREAD"`. The TypeScript client does not run it. `horsies check` and `Horsies.create` refuse a definition that declares it.
 
-| Field | Bounds | Default |
-|-------|--------|---------|
-| `count` | 1 to 1,024 | Required |
-| `seats` | 1 to 256 | Required |
-| `recycle.afterPerSeat` | `TaskLimit` | 100 tasks per seat |
-| `recycle.above` | `MemoryLimit`, `mb` 1 to 16,777,216 | No limit |
-| `taskSendPool` | `PoolSize`, 1 to 1,000 connections | 2 connections |
-
-- A profile that leaves out `sharedThread` has no shared thread children. A worker with none runs `SHARED_THREAD` tasks in isolated children. See [What Runs Where](/horsies/workers/shared-thread-tasks/#what-runs-where).
-- A field outside its bound is refused at `Horsies.create` with `HRS-218` and the path of the field.
-- `SharedRecycleInput`, `SharedPoolInput` and `PoolSize` are the types of [Worker Setup](/horsies/typescript/workers/worker-setup/#recycling).
-
-## Node Only
-
-Shared thread children run on Node 26. Node caps the JavaScript heap of each `worker_threads` isolate (`resourceLimits`), so a seat at its cap ends alone. Bun ignores `resourceLimits`.
-
-A worker started with `bun` refuses a profile with `SHARED_THREAD` children at its start. The refusal is `sharedThreadUnavailable`. The worker writes the cause on stderr, exits with code 1, and starts nothing:
-
-```text
-workerProfiles["default"].sharedThread: SHARED_THREAD children run on Node only: ...
-```
-
-To run the profile on Bun, run its tasks in isolated or shared async children.
-
-## Write a Thread Task
-
-Declare the task with `execution: "SHARED_THREAD"` and a `timeoutMs`. The body can be sync or async. It gets a `ThreadTaskRuntime`: the members of `TaskRuntime` without `spawn`.
+`thread.ts`:
 
 <!-- ts-check: alone -->
-```ts
-import { gzipSync } from "node:zlib";
 
-import { cli, defineTask, h, Horsies, OutageTolerance } from "horsies";
+```ts title="thread.ts"
+import { check, defineDurableFunction, defineTask, Definitions, Duration, h, implement, ok, SUPPORTED_EXECUTION_KINDS } from "horsies";
 
-const compressReport = defineTask({
-  name: "compress_report",
+console.log("supported:", SUPPORTED_EXECUTION_KINDS.join(", "));
+
+const onThread = defineTask({
+  name: "on_thread",
+  input: h.none(),
+  output: h.none(),
   execution: "SHARED_THREAD",
-  timeoutMs: 30_000,
-  input: { sections: h.array(h.string()) },
-  output: h.string(),
+  timeout: Duration.seconds(10),
+});
+const threadFlow = defineDurableFunction({
+  name: "thread_flow",
+  version: 1,
+  input: h.none(),
+  output: h.none(),
+  execution: "SHARED_THREAD",
+  deadline: Duration.minutes(5),
 });
 
-const created = Horsies.create({
-  database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
-  databaseOutageTolerance: OutageTolerance.none(),
-  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
-  workerProfiles: {
-    default: { sharedThread: { kind: "sharedThreadChildren", count: 2, seats: 4 } },
-  },
-  tasks: [compressReport],
-});
-
-if (!created.ok) {
-  process.exit(1);
-}
-
-const app = created.value;
-
-app.implement(compressReport, ({ sections }, { ok, cancelState }) => {
-  const parts: Buffer[] = [];
-
-  for (const section of sections) {
-    const state = cancelState();
-
-    switch (state.kind) {
-      case "requested":
-        return ok("");
-      case "notRequested":
-        parts.push(gzipSync(section));
-        break;
+const refused = [
+  check(Definitions({ tasks: [implement(onThread, async () => ok(null))] })),
+  check(Definitions({ workflows: [implement(threadFlow, async () => ok(null))] })),
+];
+for (const result of refused) {
+  if (result.kind === "ERR") {
+    for (const problem of result.error.problems) {
+      console.log(`${problem.code} (${problem.subject.text}): ${problem.detail}`);
     }
   }
+}
+```
 
-  return ok(Buffer.concat(parts).toString("base64"));
+```text
+supported: ISOLATED, SHARED_ASYNC
+EXECUTION_MODE_BODY_KIND_MISMATCH (task on_thread): a shared thread definition needs a blocking body
+EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT (workflow thread_flow version 1): the TYPESCRIPT client does not run SharedThread wake-ups
+EXECUTION_MODE_BODY_KIND_MISMATCH (workflow thread_flow version 1): a shared thread definition needs a blocking body
+```
+
+A body that blocks the event loop with a synchronous call holds the whole child process. Run such work as `"ISOLATED"`.
+
+## Choose by the Work
+
+| The work | Mode |
+|----------|------|
+| Waits on the network or a database | `"SHARED_ASYNC"` |
+| CPU work | `"ISOLATED"` |
+| Work that needs a process of its own: a native library with global state, a memory spike, code that may crash the process | `"ISOLATED"` |
+
+## How a Worker Places a Mode That It Has No Group For
+
+A worker gives a run more isolation than it asked for, never less.
+
+- A worker with a group for the mode of a run claims the run into the seats of that group.
+- A worker with no `sharedAsync` group but with an `isolated` group claims shared runs into its isolated seats. Each such run is the only run in its child process at that time.
+- A run of an isolated task is never claimed into a shared seat.
+- `Horsies.create` refuses a worker that has no group for a mode that a definition needs and no isolated group: `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`.
+
+`placement.ts` creates the app of the program below with two workers:
+
+<!-- ts-check: alone -->
+
+```ts title="placement.ts"
+import { Duration, Horsies, type Worker } from "horsies";
+import { definitions } from "./tasks.ts";
+
+const database = { url: "postgresql://postgres@127.0.0.1:55433/hdocs_ts_d_modes" };
+const sharedOnly: Worker = {
+  name: "shared-only",
+  sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(5) },
+};
+const isolatedOnly: Worker = { name: "isolated-only", isolated: { count: 2 } };
+
+for (const worker of [sharedOnly, isolatedOnly]) {
+  const created = Horsies.create(definitions, { database, worker });
+  if (created.kind === "OK") {
+    console.log(`${worker.name}: accepted`);
+    await created.value.close();
+  } else {
+    for (const problem of created.error.problems) {
+      console.log(`${worker.name}: ${problem.code} (${problem.subject.text})`);
+    }
+  }
+}
+```
+
+```text
+shared-only: WORKER_HAS_NO_SEAT_FOR_TASK_MODE (worker profile shared-only)
+isolated-only: accepted
+```
+
+## What a Crash or a Timeout Does in Each Mode
+
+The program runs five runs one after the other against one worker with one shared async child and one isolated child.
+
+`tasks.ts`:
+
+```ts title="tasks.ts"
+import { defineTask, Definitions, Duration, h, implement, ok, Retention, type TaskResult } from "horsies";
+
+const pause = h.object({ seconds: h.float() });
+
+function declare(name: string, execution: "SHARED_ASYNC" | "SHARED_THREAD" | "ISOLATED", timeout: Duration) {
+  return defineTask({ name, input: pause, output: h.string(), execution, timeout, retention: Retention.days(1) });
+}
+
+export const fetchPage = declare("fetch_page", "SHARED_ASYNC", Duration.seconds(10));
+export const fetchThenDie = declare("fetch_then_die", "SHARED_ASYNC", Duration.seconds(10));
+export const slowFetch = declare("slow_fetch", "SHARED_ASYNC", Duration.seconds(2));
+export const render = declare("render", "ISOLATED", Duration.seconds(10));
+
+export const definitions = Definitions({
+  tasks: [
+    implement(fetchPage, async (_attempt, input): Promise<TaskResult<string>> => {
+      await new Promise((resolve) => setTimeout(resolve, input.seconds * 1000));
+      return ok("fetched");
+    }),
+    implement(fetchThenDie, async (_attempt, input): Promise<TaskResult<string>> => {
+      await new Promise((resolve) => setTimeout(resolve, input.seconds * 1000));
+      process.exit(9);
+    }),
+    implement(slowFetch, async (_attempt, input): Promise<TaskResult<string>> => {
+      await new Promise((resolve) => setTimeout(resolve, input.seconds * 1000));
+      return ok("fetched late");
+    }),
+    implement(render, async (): Promise<TaskResult<string>> => {
+      process.exit(9);
+    }),
+  ],
 });
-
-process.exitCode = await cli.run(app);
 ```
 
-- A sync body holds its isolate until it returns. It reads `cancelState()` between its steps. The read needs no turn of the event loop: the main thread writes the cause into a shared cell of the seat.
-- An async body passes `runtime.signal` to the calls that it awaits. The signal fires at the deadline and at an operator cancel. See [Cancellation](/horsies/typescript/tasks/cancellation/).
-- A `SHARED_THREAD` contract takes no `cancelGraceMs`. A contract with one, or with no `timeoutMs`, fails typecheck.
+`app.ts`:
 
-## What Runs in a Seat
+```ts title="app.ts"
+import { Duration, Horsies } from "horsies";
+import { definitions } from "./tasks.ts";
 
-Each seat isolate runs the app's entry file from its first line, as each child does. Then `cli.run(app)` serves the seat.
+const created = Horsies.create(definitions, {
+  database: { url: process.env["DATABASE_URL"] ?? "" },
+  worker: {
+    name: "modes-worker",
+    sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(5) },
+    isolated: { count: 1 },
+  },
+});
+if (created.kind !== "OK") {
+  throw new Error(JSON.stringify(created.error.problems));
+}
 
-| Item | Where it runs |
-|------|---------------|
-| The task bodies | In the seat isolates, one run per seat at a time |
-| `app.provide` factories | In each seat isolate, in registration order, before the seat takes a run. Each seat has its own value. A replacement isolate runs them again |
-| `app.onChildStart` hooks | On the main thread of the child, once per child |
-| The addon | On the main thread of the child only. A seat isolate never loads it |
-
-- The boot of the seat isolates is one start hook of the child: it runs for at most 10 s. A provider that throws or rejects, or a boot past its bound, ends the child with exit code 173, and the worker stops with `CHILD_HOOK_FAILED`.
-- A provider value belongs to one seat. A pool that a provider opens is opened once per seat: size it for one run at a time.
-- Each isolate has its own globals. An OpenTelemetry SDK that the entry file sets before `cli.run`, or that a provider sets, reaches each seat. See [Tracing Setup](/horsies/typescript/observability/tracing-setup/#shared-thread-seats).
-- A throw outside every run, or `process.exit` in a seat, ends that isolate. Its run ends `WORKER_CRASHED`, and a new isolate takes the seat. The retry policy of the task decides the retry.
-- The main thread does not watch the event loop of a seat. A blocked seat names no culprit.
-- The result of a task goes from the seat to the core in this order:
-  1. The seat asks the main thread for the core's latch and waits for the answer. When the deadline or a stop came first, the seat drops the value and encodes nothing.
-  2. The seat walks the value in slices and sends the text as `ArrayBuffer` pieces of at most 1 MiB, in the transfer list of the post. The buffers move: nothing is copied, and no string of the result crosses.
-  3. At most 2 pieces of one run are in transit. The seat waits for an acknowledgement before it sends the next piece.
-  4. The main thread appends one piece to the core for each turn of its loop. It passes the piece as bytes and decodes nothing; the addon takes a piece that ends inside a multi-byte character, a seat never cuts one, and the core checks the UTF-8 of the whole text when the run ends. That copy does not count toward the block limit of the main thread. A result whose value text is above `MAX_RESULT_VALUE_BYTES` ends the run with `WORKER_SERIALIZATION_ERROR`, written by the core.
-  5. The seat sends its result message after the last acknowledgement.
-- The seat posts the work of its end path at most twice per second. A long unit of the result kind then keeps the run alive in the worker.
-- The deadline stops at the latch. After the latch, an operator cancel or a lost claim stops the walk at its next slice, and the pieces that were sent are dropped.
-- A result so large that one slice or one call of a `conversion` or `checked` kind holds the seat for a long time blocks that seat only. The main thread does not watch the loop of a seat.
-
-## The Seat Relay
-
-A seat isolate has no addon. Its sends, its reads, its workflow calls, its monitoring and health reads, its cancels and its reruns go to the main thread of the child as messages. The main thread runs each call on its own core, and sends the answer back. The calls keep their types and their error unions.
-
-The relay of each seat has two bounds:
-
-| Bound | Value | When it is full |
-|-------|-------|-----------------|
-| Calls that wait for the database at once | `taskSendPool` of the profile: 2 connections by default | The next call waits in the isolate, in order |
-| Calls that wait in the isolate | 10,000 (the core's `MAX_RUN_WORK`) | The next call fails at once with `SEAT_RELAY_FULL` |
-
-- The sends of every seat of the child share the `taskSendPool` of the child. A seat can hold at most that many calls at the database at once.
-- `SEAT_RELAY_FULL` is `retryable: true`. Nothing was sent, so nothing was read or written. Call again.
-- Each relayed call has the member `seatRelayFull` in its error union: a send (`TaskSendError`), a read (`ReadError`), a workflow start and handle call, a monitoring or health read, a ping, a cancel and a rerun. See [Sending Tasks](/horsies/typescript/tasks/sending-tasks/#tasksenderror).
-- The prepare of a send needs no database. It goes at once and takes no place of the first bound. At most 10,000 prepares wait for their answer.
-
-## Memory
-
-### The Heap Cap of a Seat
-
-The JavaScript heap of each seat isolate has the heap limit of the main isolate of its child. The worker profile has no member for it.
-
-- `--max-old-space-size` on the worker command sets the limit. Each child gets the flag of the worker, so each seat gets the same limit. Without the flag, the limit is the default of V8.
-- A seat at its cap ends alone with `ERR_WORKER_OUT_OF_MEMORY`. Its run ends `WORKER_CRASHED`, the child lives, and a new isolate takes the seat.
-- The cap does not cover `ArrayBuffer` and `Buffer` memory. That memory of every seat counts toward the whole child.
-
-```bash
-node --max-old-space-size=512 main.ts worker --profile default
+export { definitions };
+export const app = created.value;
 ```
 
-### The Memory Bound of the Child
+`producer.ts`:
 
-`recycle.above` bounds the resident memory of the whole child, the seat isolates included:
+```ts title="producer.ts"
+import { Duration, Horsies, type TaskDefinition } from "horsies";
+import { definitions, fetchPage, fetchThenDie, render, slowFetch } from "./tasks.ts";
 
-1. After a task, the worker reads the resident memory of the child. At or above the bound, the worker replaces the child: it takes no new task, its running tasks end, and a new child starts.
-2. While the child holds runs, its main thread reads the resident memory of the child every 100 ms. At or above the bound, the child writes one log line with the bound and the measured value, and ends with exit code 81.
-3. The worker replaces a child that ended with code 81 as a memory recycle. Each run that the child held is lost with it: the run ends `WORKER_CRASHED`, and the retry policy of its task decides the retry.
+const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+if (created.kind !== "OK") {
+  throw new Error(JSON.stringify(created.error.problems));
+}
+const app = created.value;
 
-With no `recycle.above`, the child reads its memory at no time. The worker start fails when `recycle.above` is at or below the measured child baseline. See [Memory Recycling](/horsies/workers/concurrency/#memory-recycling).
+async function runOne(task: TaskDefinition<{ seconds: number }, string, never>, seconds: number): Promise<void> {
+  const sent = await app.send(task, { seconds });
+  if (sent.kind !== "SENT") {
+    throw new Error(`send did not commit: ${sent.kind}`);
+  }
+  const result = await app.wait(sent.run, { maxWait: Duration.seconds(60) });
+  switch (result.kind) {
+    case "COMPLETED":
+      console.log(`${task.name}: completed ${result.value}`);
+      break;
+    case "NOT_COMPLETED":
+      console.log(`${task.name}: ${result.reason.code}`);
+      break;
+    case "STILL_OPEN":
+    case "NOT_READ":
+      throw new Error(`wait gave no end: ${result.kind}`);
+    default:
+      result satisfies never;
+  }
+}
 
-## Things to Avoid
+try {
+  await runOne(render, 0);
+  await runOne(fetchThenDie, 0.1);
+  await runOne(fetchPage, 0.1);
+  await runOne(fetchThenDie, 0.1);
+  await runOne(slowFetch, 5);
+} finally {
+  await app.close();
+}
+```
 
-**Do not start the profile on Bun.** The worker refuses it with `sharedThreadUnavailable`.
+With the worker running (`horsies worker app.ts`), `bun producer.ts` prints:
 
-**Do not keep large buffers in a seat.** The heap cap of a seat does not cover `Buffer` memory. The buffers of all seats grow the whole child, until `recycle.above` ends it with every run in it.
+```text
+render: ATTEMPT_CRASHED_ITS_CHILD_PROCESS
+fetch_then_die: ATTEMPT_CRASHED_ITS_CHILD_PROCESS
+fetch_page: completed fetched
+fetch_then_die: ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED
+slow_fetch: TASK_TIMEOUT
+```
 
-**Do not size a provider pool for the whole child.** Each seat runs the provider, so the child opens one pool per seat.
+| Event | Code of the run | Why |
+|-------|-----------------|-----|
+| An isolated child dies while it runs a task | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | One run was in the child: the child is the culprit. |
+| A shared child that has run nothing yet dies with one run in it | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | A fresh child with one run: the run is the culprit. |
+| A shared child that already ran work dies with one run in it | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. A retry of the run runs in a fresh child process. |
+| A shared child dies with two or more runs in it | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` for every run | The culprit is unknown. Each run is a suspect. A retry of a suspect waits for an isolated seat and runs alone. |
+| An async body is still running at its timeout | `TASK_TIMEOUT` | The worker cancels the body after `timeout`. |
 
-**Do not run a sync loop without a read of `cancelState()`.** A sync body holds its isolate. It stops at its deadline only where it reads the cancel state.
+A retry of a lost run needs the code in the `on` list of its `Retry`. See [Retry Policy](/horsies/tasks/retry-policy/).
+
+## Next Steps
+
+- [Worker Setup](/horsies/typescript/workers/worker-setup/)
+- [Defining Tasks](/horsies/typescript/tasks/defining-tasks/)

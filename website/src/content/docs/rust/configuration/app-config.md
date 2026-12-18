@@ -31,7 +31,7 @@ fn build_app() -> Result<Horsies, ValidationReport> {
 | `Horsies::with_schema_mode(config, SchemaMode::AssumeInitialized)` | `AssumeInitialized` | Runs no schema DDL and uses no listener |
 | `Horsies::with_core_connection(config, connection)` | the mode of `connection` | Uses an `Arc<CoreConnection>` that another app or the caller shares. The connection settings are those of `connection` |
 
-See [Database Config](/horsies/configuration/broker-config/#schema-initialization) for the install.
+See [Database Config](/horsies/configuration/broker-config/#schema-installation) for the install.
 
 ### Install at Startup
 
@@ -75,7 +75,7 @@ async fn install_at_startup(app: &Horsies) -> Result<SchemaInstall, String> {
 - A success is kept for the app's handle: a later call runs nothing and gives the same answer. A failure is not kept: the next call, or the next send, runs the step again.
 - In a worker child the call runs on the child's producer handle, as a send does.
 - `app.ping_database()` is a probe: it connects the app's handle and runs one `SELECT 1`, with no schema statement.
-- `ReleaseLineNewer`, `ReleaseLineSuperseded` and `ReleaseLineNotYetAdvanced` are the same on every call: a send, a workflow start, a send or a rerun in your transaction, and the install. `ReleaseLineMigrationFailed` is given by a send, a workflow start and the install; a send or a rerun in your transaction gives `ReleaseLineNotYetAdvanced` while a failed migration is recorded. The table is on [Error Types](/horsies/tasks/error-types/).
+- `ReleaseLineNewer`, `ReleaseLineSuperseded` and `ReleaseLineNotYetAdvanced` are the same on every call: a send, a workflow start, a send or a rerun in your transaction, and the install. `ReleaseLineMigrationFailed` is given by a send, a workflow start and the install; a send or a rerun in your transaction gives `ReleaseLineNotYetAdvanced` while a failed migration is recorded. The table is on [Error Types](/horsies/tasks/errors/).
 
 ## AppConfig
 
@@ -93,7 +93,7 @@ async fn install_at_startup(app: &Horsies) -> Result<SchemaInstall, String> {
 | `claim_lease_ms` | `Option<u32>` | [Concurrency](/horsies/workers/concurrency/) |
 | `max_claim_renew_age_ms` | `u32` | [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) |
 | `payload` | `PayloadPolicy` | [Sending Tasks](/horsies/rust/tasks/sending-tasks/#payload-size) |
-| `recovery` | `RecoveryConfig` | [Recovery Config](/horsies/configuration/recovery-config/) |
+| `recovery` | `RecoveryConfig` | [Recovery Config](/horsies/workers/heartbeats-recovery/#settings) |
 | `retention` | `RetentionConfig` | [Retention Config](/horsies/configuration/retention-config/) |
 | `resilience` | `WorkerResilienceConfig` | [Worker Architecture](/horsies/workers/worker-architecture/) |
 | `worker_profiles` | `BTreeMap<String, WorkerProfile>` | [Concurrency](/horsies/workers/concurrency/) |
@@ -275,4 +275,4 @@ A suppressed send returns `TaskSendError::Suppressed` and writes nothing.
 
 ## Refusals
 
-A refusal of the config, of a registration or of `provide` is a `HorsiesError`: an `HorsiesErrorCode` (`HRS-xxx`) and its `HorsiesErrorCategory` where the refusal has one, the message, notes and help text. A `ValidationReport` collects the refusals of one phase. Both clients print the same codes; the codes are in the [Errors Reference](/horsies/tasks/errors/#config-error-codes-horsieserror).
+A refusal of the config, of a registration or of `provide` is a `HorsiesError`: an `HorsiesErrorCode` (`HRS-xxx`) and its `HorsiesErrorCategory` where the refusal has one, the message, notes and help text. A `ValidationReport` collects the refusals of one phase. Both clients print the same codes; the codes are in the [Errors Reference](/horsies/tasks/errors/#configuration-problems).

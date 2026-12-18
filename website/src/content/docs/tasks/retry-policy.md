@@ -1,117 +1,257 @@
 ---
 title: Retry Policy
-section: shared
-summary: When a failed task retries, how the retry delay is computed, the limits of a policy, and how a retry differs from a rerun.
-related: [defining-tasks, ../rust/tasks/defining-tasks, ../concepts/task-lifecycle, ../concepts/fencing-token, ../monitoring/action-semantics]
-tags: [tasks, retry, backoff]
+section: python
+summary: Choose which failures start a new attempt of a task run, how long the delay is, and how to make a retried body safe.
+related: [defining-tasks, error-handling, ../concepts/fencing-token, retrieving-results]
+tags: [tasks, retry, attempts, process loss, idempotency]
 ---
 
-A retry policy makes a failed task run again on the same task row. The policy is part of the task options: a send stores it with the task row, and the worker reads it from the row.
+# Retry Policy
 
-The API is on the client pages: [Configure Retries](/horsies/tasks/defining-tasks/#configure-retries) (Python) and [Retry Policy](/horsies/rust/tasks/defining-tasks/#retry-policy) (Rust), and [Retry Policy](/horsies/typescript/tasks/defining-tasks/#retry-policy) (TypeScript).
+A retry policy says which failures of an attempt start a new attempt of the same run. The default of every task is `Retry.none()`: the first failed attempt ends the run. A policy is part of the definition: `@horsies.task(..., retry=...)`.
 
-## Policy Fields
+## A Complete Example
 
-| Field | Meaning | Rule |
-|-------|---------|------|
-| `max_retries` | The number of retries. The first run is not a retry | 1 to 20 |
-| `intervals_seconds` | The delays, in seconds | Each value is 1 to 86,400 |
-| `backoff_strategy` | `fixed` or `exponential` | `fixed`: one interval for each retry. `exponential`: exactly one interval, the base |
-| `jitter` | Adds a random part to each delay | |
-| `max_delay_seconds` | A cap on each delay, or no cap | Greater than 0 when set |
-| `retry_for` | The error codes that start a retry | At least one code |
+`tasks.py`:
 
-A client refuses a policy that breaks a rule when the policy is built.
+```python title="tasks.py"
+from datetime import timedelta
 
-## Retry Delay
+import horsies
+from horsies import (
+    PROCESS_LOSS_CODES,
+    AsyncAttempt,
+    BuiltInCode,
+    Definitions,
+    Err,
+    Execution,
+    Ok,
+    Retry,
+    TaskResult,
+)
 
-The delay before retry `n` (`n` is 1 for the first retry) is computed in four steps:
 
-1. Backoff. `fixed` takes interval `n`. `exponential` takes `base * 2^(n-1)`.
-2. Floor. A delay under 1 second becomes 1 second.
-3. Jitter. When `jitter` is on, a random part of 0% to 25% of the delay is added. The delay only increases: a 60-second delay becomes 60 to 75 seconds. Jitter spreads out the retries of many tasks that failed at the same time.
-4. Cap. When `max_delay_seconds` is set, a longer delay becomes `max_delay_seconds`. The cap applies last, after the jitter.
+class Unavailable(horsies.Error, code="UNAVAILABLE"):
+    attempt_number: int
 
-Without a cap, exponential backoff has no upper bound: a base of 30 seconds with 10 retries waits 15,360 seconds (about 4.3 hours) before the last retry.
 
-| Policy | Delays without jitter |
-|--------|-----------------------|
-| `fixed`, intervals 60, 300, 900 | 60 s, 300 s, 900 s |
-| `exponential`, base 30, 5 retries | 30 s, 60 s, 120 s, 240 s, 480 s |
-| `exponential`, base 30, 10 retries, cap 600 | 30 s, 60 s, 120 s, 240 s, 480 s, then 600 s for retries 6 to 10 |
+@horsies.task(
+    "flaky",
+    execution=Execution.SHARED,
+    timeout=timedelta(seconds=15),
+    retry=Retry.fixed(max_attempts=3, delay=timedelta(seconds=1), on=(Unavailable,)),
+)
+async def flaky(attempt: AsyncAttempt, input: str) -> TaskResult[str, Unavailable]:
+    if attempt.number < 3:
+        return Err(Unavailable(attempt_number=attempt.number))
+    return Ok(f"{input} on attempt {attempt.number}")
 
-## When a Retry Starts
 
-The computed delay is the earliest time a retry can start, not the exact time. When the delay ends, the retry joins its queue in the same order as a task sent at that moment: tasks that became ready earlier are claimed first.
+@horsies.task(
+    "hopeless",
+    execution=Execution.SHARED,
+    timeout=timedelta(seconds=15),
+    retry=Retry.exponential(
+        max_attempts=3,
+        base=timedelta(seconds=1),
+        max_delay=timedelta(seconds=4),
+        jitter_pct=10,
+        on=(Unavailable, *PROCESS_LOSS_CODES),
+    ),
+)
+async def hopeless(attempt: AsyncAttempt, input: str) -> TaskResult[str, Unavailable]:
+    return Err(Unavailable(attempt_number=attempt.number))
 
-A retry cannot start at or after the task's `good_until` deadline: the retry is refused, the failed attempt is final, and its retry disposition is `PAST_DEADLINE`. See [Task Expiry](/horsies/concepts/task-lifecycle/#task-expiry).
 
-## Auto-Retry Triggers
+@horsies.task(
+    "crashy",
+    execution=Execution.SHARED,
+    timeout=timedelta(seconds=15),
+    retry=Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(BuiltInCode.UNHANDLED_EXCEPTION,)),
+)
+async def crashy(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
+    if attempt.number < 2:
+        raise RuntimeError("first attempt fails")
+    return Ok(f"{input} on attempt {attempt.number}")
 
-A failure starts a retry only when its error code is in `retry_for` and retries remain. A failure with another code is terminal.
 
-`retry_for` accepts:
+@horsies.task("no_retry", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def no_retry(attempt: AsyncAttempt, input: str) -> TaskResult[str, Unavailable]:
+    return Err(Unavailable(attempt_number=attempt.number))
 
-- Codes that the task declares, for example `RATE_LIMITED` and `SERVICE_UNAVAILABLE`. In Python, these are members of the `Enum` class of `error_codes=`. In Rust, these are the codes of the task's code type.
-- Built-in codes, for example `UNHANDLED_EXCEPTION`, `WORKER_CRASHED` and `TASK_TIMEOUT`. The built-in codes are on the [Errors Reference](/horsies/tasks/errors/).
 
-A client refuses any other entry when the task is defined: the Python client at registration, with `TASK_INVALID_OPTIONS`, and the Rust client at compile time. A misspelled code never registers. The stored policy holds the text of each code.
+DEFINITIONS = Definitions(tasks=(flaky, hopeless, crashy, no_retry))
+```
 
-`WORKFLOW_STOPPED` is reserved and is not a task code, so no task declares it and `retry_for` cannot name it.
+`app.py` is the app of the worker, as in [Defining Tasks](/horsies/tasks/defining-tasks/):
 
-## After a Worker Crash
+```python title="app.py"
+import os
+from datetime import timedelta
 
-A crash is the end of an attempt without its result: a process kill, an out-of-memory kill, a kill at the drain deadline, an owner judged gone, a beat that is too old, a lost task end, or a body stopped after its claim was lost. The attempt ends with `WORKER_CRASHED`. The retry policy of the task decides the rest.
+from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
 
-| `WORKER_CRASHED` in `retry_for` | Result of a crash |
-|---|---|
-| No (or the task has no retry policy) | The attempt that crashes is not retried: the task ends `FAILED` with `WORKER_CRASHED`. The body may have run in part in that attempt; the error does not tell which part. |
-| Yes | A crash starts a new attempt, up to `max_retries + 1` attempts (at most 21). The body can run more than once. Each external effect needs its own idempotency. |
+from tasks import DEFINITIONS
 
-This rule covers a crash only. A task that retries another code (for example `TASK_TIMEOUT`) can have run its body more than once before it crashes; the retries of that code follow the policy.
+WORKER = Worker(
+    "docs-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+)
 
-- A claimed task whose body did not start goes back to `PENDING`. This is not a crash.
-- "At most once" holds when no commit of a claim or of an attempt start is lost. An asynchronous failover can lose such a commit (see [Deployment Topology](/horsies/operations/deployment-topology/)).
-- `horsies check` prints this rule for each task: `ends FAILED on a crash; a crash is never retried`, or `retried after a crash, at most N attempts`. It adds no refusal and no warning. See [horsies check](/horsies/cli/#horsies-check).
 
-## How Retries Work
+def build_app() -> AsyncHorsies:
+    match AsyncHorsies.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
 
-1. A task attempt fails with a code in `retry_for`.
-2. The worker checks `retry_count < max_retries`.
-3. If retries remain, the task status goes back to `PENDING`.
-4. `next_retry_at` is set from the retry policy.
-5. The task cannot be claimed until `next_retry_at` passes.
-6. The worker sends a delayed notification to start the claim.
 
-Each attempt writes an immutable attempt row to `horsies_task_attempts`. A failed attempt that retries has `will_retry=True` and `outcome='FAILED'`. The final attempt (success or terminal failure) has `will_retry=False`. During retries, `horsies_tasks.error_code` stays `NULL`: it is set only when the task reaches its final terminal state.
+app = build_app()
+```
 
-A task info read returns the attempts. See [Retrieving Results](/horsies/tasks/retrieving-results/#task-metadata-and-attempt-history) (Python) and [Task Info](/horsies/rust/tasks/retrieving-results/#task-info) (Rust).
+`producer.py`:
 
-## Retry Count Tracking
+```python title="producer.py"
+import asyncio
+import os
+from datetime import timedelta
 
-The task row holds the retry counters:
+from horsies import (
+    AnyTaskRunRef,
+    AsyncHorsies,
+    Completed,
+    Database,
+    Err,
+    Found,
+    NotCompleted,
+    Ok,
+    Sent,
+    SystemFailure,
+)
 
-| Field | Description |
-|-------|-------------|
-| `retry_count` | The number of retries so far |
-| `max_retries` | The number of retries the policy allows |
-| `next_retry_at` | When the task can be claimed again. Also set, with `retry_count` unchanged, when a start that was not confirmed returns the row to the queue with no attempt charged: the row then waits 1 s to 1.25 s |
+from tasks import DEFINITIONS, Unavailable, crashy, flaky, hopeless, no_retry
 
-Each retry runs the body with a greater [fencing token](/horsies/concepts/fencing-token/): the token of an attempt is the task id and a value that rises with each attempt.
 
-## Retry vs Rerun
+async def attempts_of(app: AsyncHorsies, run: AnyTaskRunRef) -> int:
+    match await app.attempts(run):
+        case Found(attempts):
+            return len(attempts)
+        case other:
+            raise SystemExit(f"attempts: {other}")
 
-A retry policy controls the **automatic retry of the same request**: the task row stays live, `retry_count` increases, and each attempt is recorded against one task id.
 
-**A rerun is a different operation.** A task that has reached a terminal status has left the live table for the immutable history archive. There is no row to reset, and a terminal task cannot be retried in place. To run that work again is a **new request**: a rerun creates a new task with a new id and records the lineage back to the source.
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
 
-| | Retry | Rerun |
-|---|---|---|
-| Applies to | A live task that failed an attempt | A terminal task record |
-| Task id | Unchanged | New, with recorded lineage |
-| Started by | `retry_for` matches the error code | An explicit call |
-| Attempt history | Added to the same task | Belongs to the new task |
-| Requires | A retry policy with retries remaining | A retained enqueue input |
-| Fencing token | Same task id, a greater value | New task id, the value starts again at 1 |
+    wait = timedelta(seconds=60)
+    async with app:
+        match await app.send(flaky, "job"):
+            case Sent(run):
+                match await app.wait(run, max_wait=wait):
+                    case Completed(value):
+                        print("flaky:", value, "| attempts:", await attempts_of(app, run))
+                    case other:
+                        raise SystemExit(f"flaky: {other}")
+            case other:
+                raise SystemExit(f"send refused: {other}")
 
-Whether a task can be rerun is decided at enqueue by `retain_rerun_input_default` (with a per-task override), not at rerun time. See [Action Semantics](/horsies/monitoring/action-semantics/#task-rerun).
+        match await app.send(hopeless, "job"):
+            case Sent(run):
+                match await app.wait(run, max_wait=wait):
+                    case Unavailable(attempt_number=number):
+                        print("hopeless: UNAVAILABLE from attempt", number, "| attempts:", await attempts_of(app, run))
+                    case other:
+                        raise SystemExit(f"hopeless: {other}")
+            case other:
+                raise SystemExit(f"send refused: {other}")
+
+        match await app.send(crashy, "job"):
+            case Sent(run):
+                match await app.wait(run, max_wait=wait):
+                    case Completed(value):
+                        print("crashy:", value, "| attempts:", await attempts_of(app, run))
+                    case NotCompleted(SystemFailure(code=code)):
+                        raise SystemExit(f"crashy failed: {code}")
+                    case other:
+                        raise SystemExit(f"crashy: {other}")
+            case other:
+                raise SystemExit(f"send refused: {other}")
+
+        match await app.send(no_retry, "job"):
+            case Sent(run):
+                match await app.wait(run, max_wait=wait):
+                    case Unavailable():
+                        print("no_retry: ended on the first error | attempts:", await attempts_of(app, run))
+                    case other:
+                        raise SystemExit(f"no_retry: {other}")
+            case other:
+                raise SystemExit(f"send refused: {other}")
+
+
+asyncio.run(main())
+```
+
+```bash
+horsies check app:app
+horsies worker app:app
+python producer.py
+```
+
+```text
+check passed: 4 definitions, 0 builders
+flaky: job on attempt 3 | attempts: 3
+hopeless: UNAVAILABLE from attempt 3 | attempts: 3
+crashy: job on attempt 2 | attempts: 2
+no_retry: ended on the first error | attempts: 1
+```
+
+## The Policy
+
+| Policy | Delay before attempt n |
+|--------|------------------------|
+| `Retry.none()` | No retry. This is the default. |
+| `Retry.fixed(max_attempts=, delay=, on=, jitter_pct=0)` | `delay` each time. |
+| `Retry.exponential(max_attempts=, base=, max_delay=, jitter_pct=, on=)` | `min(base * 2^(n-2), max_delay)`. |
+
+- `max_attempts` counts every attempt, the first one too. It is from 2 to 32,767.
+- A delay is at least 1 second. `jitter_pct` (0 to 100) moves each delay by up to that percentage in both directions.
+- `on` is the closed list of failures that start a new attempt. A failure that is not in the list ends the run. `on` has no default: a policy always says what it retries.
+- A declared error in `on` must be declared by the task in its result type. Otherwise `AsyncHorsies.create` and `horsies check` refuse the definitions with `RETRY_CODE_NOT_DECLARED_BY_TASK`.
+
+## What `on` Can Name
+
+| Entry | Matches |
+|-------|---------|
+| a class that extends `horsies.Error` | The declared error that the body returns with `Err(...)`. The task must declare the class in its result type. |
+| `BuiltInCode.UNHANDLED_EXCEPTION`, `BuiltInCode.TASK_TIMEOUT`, ... | An attempt that ends with that horsies code. |
+| `*PROCESS_LOSS_CODES` | An attempt that was lost with its process: the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`. The attempt itself did not cause these. |
+
+`UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: a body that left a `Maybe...` outcome unlooked-at may have written, and a retry could write twice. A policy that lists it is refused with `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`.
+
+## A Retried Body Must Be Safe to Run Again
+
+A retry runs the body again, after a failure that may have happened in the middle of a side effect. Two facts make the repeat safe:
+
+- `attempt.operation_key` is the same in every attempt of the run. Pass it to an outside system as its equality key, so that the system does one effect per run.
+- `attempt.fencing_token` grows with every attempt. A store that refuses a write with a lower token stops an old attempt from overwriting the work of a newer one. See [Fencing Token](/horsies/concepts/fencing-token/).
+
+A task with process-loss codes in `on` is only correct when its outside effects use these two facts.
+
+## Reading the Attempts
+
+`app.attempts(run)` gives `Found(tuple of AttemptFacts)` in attempt order. A run that ended after a retry has one entry per attempt. A retried run keeps one run id.
+
+## Next Steps
+
+- [Error Handling](/horsies/tasks/error-handling/)
+- [Fencing Token](/horsies/concepts/fencing-token/)
+- [Heartbeats and Recovery](/horsies/workers/heartbeats-recovery/)

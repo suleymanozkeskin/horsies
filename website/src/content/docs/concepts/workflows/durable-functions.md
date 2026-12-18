@@ -1,0 +1,364 @@
+---
+title: Durable Functions
+section: python
+summary: A workflow that you write as an async function. The body runs tasks, waits for signals and time, and branches with ordinary code. The run survives crashes and deployments because every call is recorded and replayed.
+related: [signals, graphs, subworkflows, workflow-semantics, ../../quick-start/first-durable-function]
+tags: [durable function, workflow, replay, steps, signals, versions]
+---
+
+# Durable Functions
+
+A durable function is one of the two forms of a workflow. The other form is a [graph](/horsies/concepts/workflows/graphs/). Both forms run on the same engine: they have the same run states, the same commands, the same deadlines, the same signals and the same child runs.
+
+A durable function is an `async def` or `def` function. The body runs steps (tasks), waits for signals and time, and decides with `if` and `match`. The run can wait for days. While it waits it holds no worker seat and no process.
+
+## An Example
+
+The program has three files and a second producer step. `workflow.py` defines a checkout. The function prices an item and checks the stock at the same time, waits for an approval signal, sleeps, and returns a receipt.
+
+`workflow.py`:
+
+```python title="workflow.py"
+from dataclasses import dataclass
+from datetime import timedelta
+
+import horsies
+from horsies import (
+    AsyncAttempt,
+    AsyncWorkflowContext,
+    Completed,
+    Definitions,
+    Err,
+    Execution,
+    First,
+    NotCompleted,
+    Ok,
+    PublishedValue,
+    Signal,
+    SignalReceived,
+    TaskResult,
+    TimeReached,
+    WorkflowResult,
+)
+
+
+@dataclass(frozen=True)
+class CheckoutInput:
+    order_id: str
+    sku: str
+
+
+@dataclass(frozen=True)
+class Receipt:
+    receipt_id: str
+    total_cents: int
+    started_at: str
+    approved_by: str
+
+
+class OutOfStock(horsies.Error, code="OUT_OF_STOCK"):
+    sku: str
+
+
+class NotApproved(horsies.Error, code="NOT_APPROVED"):
+    order_id: str
+
+
+class PricingTimedOut(horsies.Error, code="PRICING_TIMED_OUT"):
+    order_id: str
+
+
+type CheckoutError = OutOfStock | NotApproved | PricingTimedOut
+
+STAGE = PublishedValue("stage", str)
+
+
+@horsies.signal("approved", buffer_limit=5)
+@dataclass(frozen=True)
+class Approved(Signal):
+    by: str
+
+
+@horsies.task("price_item", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def price_item(attempt: AsyncAttempt, input: str) -> TaskResult[int]:
+    return Ok(len(input) * 100)
+
+
+@horsies.task("check_stock", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def check_stock(attempt: AsyncAttempt, input: str) -> TaskResult[bool]:
+    return Ok(not input.startswith("x"))
+
+
+@horsies.durable_function(
+    "checkout",
+    version=1,
+    execution=Execution.SHARED,
+    deadline=timedelta(hours=1),
+    signals=(Approved,),
+    published=(STAGE,),
+)
+async def checkout(ctx: AsyncWorkflowContext, input: CheckoutInput) -> WorkflowResult[Receipt, CheckoutError]:
+    started_at = await ctx.now()
+    receipt_id = await ctx.new_id()
+    await ctx.publish(STAGE, "pricing")
+
+    price = await ctx.start_step(price_item, input.sku)
+    stock = await ctx.start_step(check_stock, input.sku)
+    match await ctx.wait_all(price, stock, until=timedelta(minutes=1)):
+        case (Completed(total_cents), Completed(in_stock)):
+            pass
+        case (NotCompleted() as failure, _) | (_, NotCompleted() as failure):
+            return failure
+        case TimeReached():
+            return Err(PricingTimedOut(order_id=input.order_id))
+    if not in_stock:
+        return Err(OutOfStock(sku=input.sku))
+
+    await ctx.publish(STAGE, "waiting for approval")
+    match await ctx.wait_first(Approved.arrival(match_key=input.order_id), until=timedelta(minutes=10)):
+        case First(SignalReceived(payload=Approved(by=approver))):
+            pass
+        case TimeReached():
+            return Err(NotApproved(order_id=input.order_id))
+
+    await ctx.sleep(timedelta(seconds=1))
+    await ctx.publish(STAGE, "done")
+    return Ok(Receipt(str(receipt_id), total_cents, started_at.isoformat(), approver))
+
+
+DEFINITIONS = Definitions(tasks=(price_item, check_stock), workflows=(checkout,))
+```
+
+`app.py` is the app of the worker, as in [First Durable Function](/horsies/quick-start/first-durable-function/):
+
+```python title="app.py"
+import os
+from datetime import timedelta
+
+from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
+
+from workflow import DEFINITIONS
+
+WORKER = Worker(
+    "docs-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+    workflows=WorkflowPolicy(wake_up_crash_limit=3),
+)
+
+
+def build_app() -> AsyncHorsies:
+    match AsyncHorsies.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+
+app = build_app()
+```
+
+`producer.py` starts two runs. The first is approved. The second asks for an item that is out of stock.
+
+```python title="producer.py"
+import asyncio
+import os
+from datetime import timedelta
+
+from horsies import (
+    AsyncHorsies,
+    ChangeToken,
+    Completed,
+    Database,
+    Err,
+    NoNewValueYet,
+    NotCompleted,
+    NotRead,
+    NotSignaled,
+    Ok,
+    Seen,
+    Signaled,
+    Started,
+)
+
+from workflow import STAGE, Approved, CheckoutInput, OutOfStock, checkout, DEFINITIONS
+
+
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+    async with app:
+        match await app.start(checkout, CheckoutInput(order_id="o-1", sku="widget")):
+            case Started(run):
+                pass
+            case other:
+                raise SystemExit(f"start refused: {other}")
+
+        # Wait until the run publishes that it waits for the approval.
+        token: ChangeToken | None = None
+        while True:
+            match await app.wait_published(run, STAGE, after=token, max_wait=timedelta(seconds=10)):
+                case Seen("waiting for approval"):
+                    break
+                case Seen(_, new_token):
+                    token = new_token
+                case NoNewValueYet() | NotRead():
+                    raise SystemExit("the run did not reach the approval")
+
+        match await app.signal(run, Approved(by="ada"), match_key="o-1"):
+            case Signaled():
+                pass
+            case NotSignaled(reason):
+                raise SystemExit(f"signal refused ({reason.code}): {reason.detail}")
+            case other:
+                raise SystemExit(f"signal outcome unknown: {other}")
+
+        match await app.wait(run, max_wait=timedelta(seconds=30)):
+            case Completed(receipt):
+                print("receipt total:", receipt.total_cents, "approved by:", receipt.approved_by)
+            case other:
+                raise SystemExit(f"checkout: {other}")
+
+        match await app.start(checkout, CheckoutInput(order_id="o-2", sku="xylophone")):
+            case Started(second):
+                pass
+            case other:
+                raise SystemExit(f"start refused: {other}")
+        match await app.wait(second, max_wait=timedelta(seconds=30)):
+            case OutOfStock(sku=sku):
+                print("declared error OUT_OF_STOCK for", sku)
+            case NotCompleted(reason):
+                raise SystemExit(f"failed: {reason.code}")
+            case other:
+                raise SystemExit(f"checkout: {other}")
+
+
+asyncio.run(main())
+```
+
+```bash
+horsies check app:app
+horsies worker app:app
+python producer.py
+```
+
+```text
+check passed: 3 definitions, 0 builders
+receipt total: 600 approved by: ada
+declared error OUT_OF_STOCK for xylophone
+```
+
+## How a Run Executes
+
+A run of a durable function is a record of calls. The worker runs the body in a **wake-up**:
+
+1. The wake-up starts the body from its first line, with the recorded input.
+2. A call on the context that the record already holds is not run again. It returns the recorded answer. This is the **replay**.
+3. The first call that the record does not hold runs for real, and its answer is recorded.
+4. A call that has to wait (a step that has not ended, a signal that has not come, a sleep) suspends the body. The wake-up ends, and the run holds no seat.
+5. When the wait is over (a step ended, a signal arrived, the time passed), a new wake-up replays the record up to the wait and goes on.
+
+A stop or a crash of a worker ends its wake-up. The next wake-up replays the record, so a run goes on from where it was. The run holds no state in the process: a run that waits for a signal goes on after every worker stopped, and a signal that is sent while no worker runs is stored until a worker starts. A run that crashes its wake-ups `wake_up_crash_limit` times (`WorkflowPolicy`) is quarantined with `WAKE_UP_CRASH_LIMIT_REACHED`, so that a bug does not loop for ever.
+
+A step that the record holds is not run again. A step that was started before a crash, and has not ended, is claimed by a worker as any task run: the retry policy of the task applies.
+
+## The Rules of the Body
+
+Replay needs a body that makes the same calls in the same order, given the same recorded answers. The body therefore:
+
+- reads no clock, no randomness, no file, no network and no database directly. It reads time with `await ctx.now()`, makes an id with `await ctx.new_id()`, and puts every other effect in a task. `await ctx.record(compute)` runs a pure function once and records its value.
+- does not catch the suspend. A body that catches the exception of a suspend and goes on is quarantined with `DURABLE_SUSPEND_SWALLOWED`.
+- makes the calls of a replay in the same order. A replay that meets another kind of call, another name or another order quarantines the run with `JOURNAL_MISMATCH`. A replay that meets another input for a recorded step quarantines it with `STEP_INPUT_CHANGED`.
+
+`horsies check` scans the body for direct reads of a clock, randomness, files and the network. See [Versions and Patches](#versions-and-patches) for a code change that keeps open runs valid.
+
+## The Calls of the Context
+
+| Call | What it does |
+|------|--------------|
+| `run_step(task, input)` | Sends a task run as a step and waits for its end. The answer is `Completed(value)`, a declared error of the task as itself, or a `NotCompleted`. |
+| `start_step(task, input)` | Sends a step with no wait. It gives a `Pending`. Pass it to `wait_first`, `wait_all` or `stop_steps`. |
+| `run_inline_step(task, input)` | Runs a short task in the seat of the wake-up, with no queue. It takes no deadline and no priority. |
+| `run_database_step(task, input)` | Runs a `@horsies.database_step_task` inside the transaction of the wake-up, once. |
+| `run_child(workflow, input)` / `start_child(...)` | Starts a durable function or a graph as a child run. See [Child Workflows](/horsies/concepts/workflows/subworkflows/). |
+| `send`, `send_keyed`, `start`, `start_keyed`, `signal`, `signal_or_start` | The writes of an app, recorded. The body does not wait for the run that it made. |
+| `state(run)`, `published(run, value)` | Reads, recorded. |
+| `publish(value, v)` | Writes a published value of this run. A failed write gives no outcome: horsies records it and the run goes on. |
+| `reply(received, value)` | Answers a received signal that has a reply type. A second reply to one signal is a defect. |
+| `wait_first(m1, ..., until=)` | Waits for the first of 1 to 8 members (a signal, a `Pending`, a `ChangeOf` member), or for `until`. The answer names the member: `First(x)`, `Second(x)`, ..., or `TimeReached`. |
+| `wait_all(m1, ..., until=, on_signal=)` | Waits for 1 to 8 members. `wait_all_list(list)` takes 1 to 10,000. A signal in `on_signal` ends the wait early. |
+| `stop_steps(*pending)` | Asks 1 to 1,000 open steps or children to stop. A step that ended keeps its outcome. |
+| `sleep(until)` | Suspends for a `timedelta` or until a `datetime`. A sleep longer than the deadline of the run is refused with `SLEEP_LONGER_THAN_DEADLINE`. |
+| `now()`, `new_id()`, `record(f)` | Recorded values. |
+| `patch_applies(patch)` | Recorded: true in runs that started after the patch was declared. |
+| `new_segment(workflow, input)` | Goes on in a fresh record with the same run id. See below. |
+| `cancel`, `pause`, `resume`, `unblock`, `fail`, `request_end`, `move_to_version` | The commands of an app, recorded. A body cannot command its own run (`CommandOnOwnRun`). |
+| `segment_steps_left()`, `origin()`, `root_origin()` | Facts of the run. |
+
+## Steps and Their Failure
+
+A step that ends with a declared error of its task comes back as that error: `case OutOfStock(sku=sku)`. The author decides what the error means for the run: return an error of the function, compensate, or go on.
+
+A step that fails, is cancelled or misses its deadline comes back as `NotCompleted(...)`. A body that returns that `NotCompleted` ends the run as failed, with the step as the cause (`FAILED_OUTCOME_RETURNED`). A body that never looks at a failed step ends the run with `UNHANDLED_FAILED_OUTCOME`. `ignore(outcome)` is the written discard.
+
+## Segments
+
+A run record holds up to `max_steps_per_segment` calls (1 to 10,000, default 1,000). A body that loops without end, such as a polling loop or a subscription, must end its segment before the record is full. `ctx.new_segment(workflow, input)` returns a `NewSegment` value: the run goes on from line 1 of the function with the new input, a fresh record and the same run id. It needs every step of the old segment to be ended (`NEW_SEGMENT_WITH_OPEN_STEPS`). A full record quarantines the run with `SEGMENT_FULL`.
+
+## Versions and Patches
+
+A durable function has a `version` from 1 to 32,767. Several versions of one name can be registered in one `Definitions`. `app.start(definition, input)` starts the version of the definition object that the call names. A run that is open stays on its version, so the `Definitions` of a worker must hold every version that has open runs.
+
+A **patch** is a named change inside a version. `await ctx.patch_applies(PATCH)` is true in runs that started after the patch was declared and false in older runs, so one body serves both. `app.move_to_version(run, version=2, reason=...)` makes the next wake-up of an open run replay on another version.
+
+`workflow_v2.py` declares a second version with a patch. It is checked with the type checker:
+
+```python title="workflow_v2.py"
+from datetime import timedelta
+
+import horsies
+from horsies import AsyncWorkflowContext, Err, Execution, Patch, WorkflowResult
+
+from workflow import STAGE, Approved, CheckoutError, CheckoutInput, NotApproved, Receipt
+
+FASTER_PRICING = Patch("faster-pricing")
+
+
+@horsies.durable_function(
+    "checkout",
+    version=2,
+    execution=Execution.SHARED,
+    deadline=timedelta(hours=1),
+    signals=(Approved,),
+    published=(STAGE,),
+    patches=(FASTER_PRICING,),
+)
+async def checkout_v2(ctx: AsyncWorkflowContext, input: CheckoutInput) -> WorkflowResult[Receipt, CheckoutError]:
+    if await ctx.patch_applies(FASTER_PRICING):
+        await ctx.publish(STAGE, "priced with the new rule")
+    return Err(NotApproved(order_id=input.order_id))
+```
+
+## Limits
+
+| Limit | Value |
+|-------|-------|
+| Nesting depth of child runs | 32 (`CHILD_DEPTH_LIMIT_REACHED`) |
+| Members of one `wait_first` or `wait_all` | 1 to 8 |
+| Members of `wait_all_list` | 1 to 10,000 |
+| Calls in one segment | `max_steps_per_segment`, 1 to 10,000, default 1,000 |
+| `end_hooks` of a definition | 0 to 8 |
+| `deadline` | A `timedelta`, or `None` as a written choice for no deadline. A definition with a `WhenFull.WAIT` run limit needs a finite deadline. |
+
+## Next Steps
+
+- [Signals](/horsies/concepts/workflows/signals/)
+- [Child Workflows](/horsies/concepts/workflows/subworkflows/)
+- [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/)

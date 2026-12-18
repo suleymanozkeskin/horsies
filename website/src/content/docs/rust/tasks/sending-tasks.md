@@ -115,7 +115,7 @@ fn receipt_options(order_id: u64) -> Result<TaskSendOptions, IdempotencyKeyInval
 | `Forever` | Forever |
 | `Period(RetentionDays)` | For a period of whole days that this deployment registers: the 30-day default, a period of `queue_retention`, or one of `retention_periods`. Build it with `RetentionDays::parse_period(chrono::Duration::days(n))`. Another period is refused with the allowed periods |
 
-The meaning of the key horizon and of retention is on [The Key Horizon](/horsies/tasks/sending-tasks/#the-key-horizon) and [Retention Config](/horsies/configuration/retention-config/).
+The meaning of the key horizon and of retention is on [The Key Horizon](/horsies/tasks/sending-tasks/#keys) and [Retention Config](/horsies/configuration/retention-config/).
 
 ## TaskSendError
 
@@ -140,9 +140,9 @@ The meaning of the key horizon and of retention is on [The Key Horizon](/horsies
 - `AsyncContext` is the error of a blocking send on a thread that runs a runtime. The async sends do not return it. See [Blocking API](/horsies/rust/tasks/blocking-api/#on-a-runtime-thread).
 - `PayloadMismatch`: the task id exists with another command or idempotency key; nothing was written.
 - `IdempotencyKeyConflict`: another task (`owner_task_id`) holds the key with another command; nothing was written. A repeat of the same send does not complete it: send the same command as the owner task, or use another key. A send with the key after the reservation ends starts a new task.
-- A send in a process that was forked without `exec` after the core's process runtime started panics, as every call that runs on the core: see [Process-State Refusals](/horsies/tasks/error-types/#process-state-refusals).
+- A send in a process that was forked without `exec` after the core's process runtime started panics, as every call that runs on the core: see [Process-State Refusals](/horsies/tasks/errors/#reasons-of-calls).
 
-The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#send-error-codes).
+The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#reasons-of-calls).
 
 ### Resend a Failed Send
 
@@ -174,7 +174,7 @@ async fn send_with_one_resend(
 
 ### Resend on Transient Errors
 
-With `AppConfig.resend_on_transient_error`, a send that fails with a retryable `EnqueueFailed` is sent again with the same task id and payload, as a repeat. The number of resends, the waits and the answer of a repeat are on [Atomic Enqueue and Topology](/horsies/operations/atomic-enqueue-and-topology/#resend-transient-failures).
+With `AppConfig.resend_on_transient_error`, a send that fails with a retryable `EnqueueFailed` is sent again with the same task id and payload, as a repeat. The number of resends, the waits and the answer of a repeat are on [Atomic Enqueue and Topology](/horsies/tasks/sending-tasks/#when-the-reply-is-lost).
 
 ## Payload Size
 

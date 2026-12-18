@@ -12,6 +12,7 @@
     "glass:report": "bun scripts/check-glass-contrast.mjs --report",
     "links:check": "bun scripts/check-links.mjs",
     "metrics:reference": "bun scripts/metric-reference.mjs",
+    "errors:check": "../clients/python/.venv/bin/python scripts/errors_reference.py --check",
     "test": "bun test ./scripts"
   },
   "dependencies": {

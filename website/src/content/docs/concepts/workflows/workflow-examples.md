@@ -1,659 +1,431 @@
 ---
 title: Workflow Examples
 section: python
-summary: Python examples of the workflow rules - status helpers, failed and skipped dependencies, resume, joins, sentinels, retries, success policies, result keys, WorkflowContext, WorkflowMetadata, and node result reads.
-related: [workflow-semantics, workflow-api, typed-node-builder, subworkflows]
-tags: [workflows, examples, TaskNode, WorkflowContext, SuccessPolicy, NodeKey, TaskOutcome, ReadResult]
+summary: Three patterns of durable functions with complete code, a compensating saga, an approval that escalates, and a polling loop that rolls into new segments.
+related: [durable-functions, signals, graphs, subworkflows]
+tags: [examples, saga, compensation, escalation, polling, new_segment]
 ---
 
 # Workflow Examples
 
-Each section shows the Python form of a rule on [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/). The signatures are in [Workflow API](/horsies/concepts/workflows/workflow-api/).
+Each pattern is a durable function. The graph patterns (fan-out and fan-in, quorum, tolerant joins) are in [Graphs](/horsies/concepts/workflows/graphs/), and the composition of both forms is in [Child Workflows](/horsies/concepts/workflows/subworkflows/).
 
-## Status Enums
+## The Program
 
-Each status has `is_terminal`. The frozenset constants hold the terminal statuses:
+`patterns.py` has three durable functions and the tasks that they run.
 
-```python
-from horsies import (
-    WorkflowStatus,
-    WorkflowNodeStatus,
-    WORKFLOW_TERMINAL_STATES,
-    WORKFLOW_NODE_TERMINAL_STATES,
-)
+- `order_saga` reserves stock, charges a card and ships. A declined card releases the stock before the run ends with the declared error. This is a **saga**: every step that has an effect has a compensating step, and the body runs the compensation in code.
+- `expense_approval` notifies the manager and waits for a decision for two seconds, then notifies the director and waits again. The wait of a real approval is hours or days. The run holds no seat while it waits.
+- `poll_job` checks a job, sleeps, and checks again. After two rounds it starts a **new segment**, so that the record of the run never grows without end.
 
-WorkflowStatus.COMPLETED.is_terminal  # True
-WorkflowStatus.PAUSED.is_terminal     # False
-
-WorkflowNodeStatus.SKIPPED.is_terminal  # True
-WorkflowNodeStatus.ENQUEUED.is_terminal # False
-
-# Frozensets for use in queries or filters
-WORKFLOW_TERMINAL_STATES       # frozenset({COMPLETED, FAILED, CANCELLED, EXPIRED})
-WORKFLOW_NODE_TERMINAL_STATES  # frozenset({COMPLETED, FAILED, SKIPPED})
-```
-
-## Upstream Failure and args_from
-
-`process` receives the `TaskOutcome` of `produce`: `Succeeded(value)` or `Failed(task_error)`. With the defaults, the node is SKIPPED when `produce` fails. With `allow_failed_dependencies=True`, it runs and receives `Failed(task_error)`. See [Upstream Failure and args_from](/horsies/concepts/workflows/workflow-semantics/#upstream-failure-and-args_from).
-
-```python
+```python title="patterns.py"
+from dataclasses import dataclass
 from datetime import timedelta
-from pydantic import SecretStr
+
+import horsies
 from horsies import (
-    Horsies,
-    AppConfig, OutageTolerance,
-    PostgresConfig,
-    TaskNode,
+    AsyncAttempt,
+    AsyncWorkflowContext,
+    Completed,
+    Definitions,
     Err,
-    Failed,
+    Execution,
+    First,
+    NewSegmentWithOpenSteps,
+    NotCompleted,
     Ok,
-    Result,
-    Succeeded,
-    TaskError,
-    TaskOutcome,
+    PublishedValue,
+    Signal,
+    SignalReceived,
+    TaskResult,
+    TimeReached,
+    WorkflowResult,
 )
 
-config = AppConfig(
-    database_outage_tolerance=OutageTolerance.none(),
-    idempotency_key_horizon=timedelta(days=1),
-    database=PostgresConfig(
-        database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
-    ),
+STAGE = PublishedValue("stage", str)
+
+
+# --- Saga: reserve, charge, ship. A declined card releases the reservation.
+
+
+@dataclass(frozen=True)
+class OrderInput:
+    order_id: str
+    cents: int
+
+
+@dataclass(frozen=True)
+class ReservationInput:
+    order_id: str
+
+
+@dataclass(frozen=True)
+class ChargeInput:
+    order_id: str
+    cents: int
+
+
+@dataclass(frozen=True)
+class ShipInput:
+    order_id: str
+    reservation_id: str
+
+
+@dataclass(frozen=True)
+class ReleaseInput:
+    reservation_id: str
+
+
+class CardDeclined(horsies.Error, code="CARD_DECLINED"):
+    order_id: str
+
+
+@horsies.task("reserve_stock", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def reserve_stock(attempt: AsyncAttempt, input: ReservationInput) -> TaskResult[str]:
+    return Ok(f"res-{input.order_id}")
+
+
+@horsies.task("charge_card", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def charge_card(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult[str, CardDeclined]:
+    if input.cents > 10_000:
+        return Err(CardDeclined(order_id=input.order_id))
+    return Ok(f"pay-{input.order_id}")
+
+
+@horsies.task("ship_order", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def ship_order(attempt: AsyncAttempt, input: ShipInput) -> TaskResult[str]:
+    return Ok(f"shipped {input.order_id} from {input.reservation_id}")
+
+
+@horsies.task("release_stock", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def release_stock(attempt: AsyncAttempt, input: ReleaseInput) -> TaskResult[str]:
+    return Ok(f"released {input.reservation_id}")
+
+
+@horsies.durable_function(
+    "order_saga",
+    version=1,
+    execution=Execution.SHARED,
+    deadline=timedelta(hours=1),
+    published=(STAGE,),
 )
-app = Horsies(config)
+async def order_saga(ctx: AsyncWorkflowContext, input: OrderInput) -> WorkflowResult[str, CardDeclined]:
+    match await ctx.run_step(reserve_stock, ReservationInput(order_id=input.order_id)):
+        case Completed(reservation_id):
+            pass
+        case NotCompleted() as failure:
+            return failure
 
-@app.task("produce")
-def produce() -> Result[int, TaskError]:
-    return Ok(1)
+    match await ctx.run_step(charge_card, ChargeInput(order_id=input.order_id, cents=input.cents)):
+        case Completed():
+            pass
+        case CardDeclined() as declined:
+            match await ctx.run_step(release_stock, ReleaseInput(reservation_id=reservation_id)):
+                case Completed():
+                    await ctx.publish(STAGE, "compensated")
+                    return Err(declined)
+                case NotCompleted() as failure:
+                    return failure
+        case NotCompleted() as failure:
+            return failure
 
-@app.task("process")
-def process(*, data: TaskOutcome[int, TaskError]) -> Result[str, TaskError]:
-    match data:
-        case Failed():
-            return Err(TaskError(
-                code="UPSTREAM_FAILED",
-                message="Upstream task failed",
-            ))
-        case Succeeded(value):
-            return Ok(str(value))
+    match await ctx.run_step(ship_order, ShipInput(order_id=input.order_id, reservation_id=reservation_id)):
+        case Completed(text):
+            return Ok(text)
+        case NotCompleted() as failure:
+            return failure
 
-node_a: TaskNode[int] = TaskNode(function=produce)
 
-# Default (join="all", allow_failed_dependencies=False): downstream is SKIPPED when upstream fails
-node_b_skip: TaskNode[str] = TaskNode(
-    function=process,
-    waits_for=[node_a],
-    args_from={"data": node_a},
+# --- Escalation: ask the manager, then the director, then give up.
+
+
+@dataclass(frozen=True)
+class ExpenseInput:
+    request_id: str
+
+
+@dataclass(frozen=True)
+class NotifyInput:
+    request_id: str
+    recipient: str
+
+
+class Rejected(horsies.Error, code="REJECTED"):
+    by: str
+
+
+@horsies.signal("decision", buffer_limit=3)
+@dataclass(frozen=True)
+class Decision(Signal):
+    approved: bool
+    by: str
+
+
+@horsies.task("notify", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def notify(attempt: AsyncAttempt, input: NotifyInput) -> TaskResult[str]:
+    return Ok(f"{input.recipient} notified of {input.request_id}")
+
+
+APPROVERS = (("manager", timedelta(seconds=2)), ("director", timedelta(seconds=2)))
+
+
+@horsies.durable_function(
+    "expense_approval",
+    version=1,
+    execution=Execution.SHARED,
+    deadline=timedelta(days=3),
+    signals=(Decision,),
+    published=(STAGE,),
 )
-
-# With allow_failed_dependencies: downstream runs and receives Failed(task_error)
-node_b_recover: TaskNode[str] = TaskNode(
-    function=process,
-    waits_for=[node_a],
-    args_from={"data": node_a},
-    allow_failed_dependencies=True,
-)
-```
-
-## Resume
-
-<!-- check: skip partial -- uses a name before the page defines it -->
-```python
-from horsies import Err, Ok
-
-match await spec.start_async():
-    case Err(start_error):
-        raise RuntimeError(start_error.message)
-    case Ok(handle):
-        pass
-
-# ... workflow pauses due to task failure ...
-
-# Resume the workflow
-resumed = await handle.resume_async()  # Ok(bool) or Err(WorkflowHandleError): match on it
-```
-
-See [Resume](/horsies/concepts/workflows/workflow-semantics/#resume) for what a resume does and how it can fail.
-
-## Join Modes
-
-See [Join Modes](/horsies/concepts/workflows/workflow-semantics/#join-modes).
-
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-# Task runs when any dependency succeeds
-aggregator = TaskNode(
-    function=aggregate,
-    waits_for=[branch_a, branch_b, branch_c],
-    join="any",
-)
-```
-
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-# Task runs when at least 2 of 3 dependencies succeed
-quorum_task = TaskNode(
-    function=quorum_handler,
-    waits_for=[replica_a, replica_b, replica_c],
-    join="quorum",
-    min_success=2,
-)
-```
-
-## Recovery Handlers
-
-A node with `allow_failed_dependencies=True` receives `Failed(task_error)` for a failed dependency, or the `UPSTREAM_SKIPPED` sentinel for a skipped dependency. See [allow_failed_dependencies=True](/horsies/concepts/workflows/workflow-semantics/#allow_failed_dependenciestrue).
-
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-from horsies import Failed, Ok, OutcomeCode, Result, Succeeded, TaskError, TaskOutcome
-
-@app.task(name="recovery_handler")
-def recovery_handler(*, input_result: TaskOutcome[Data, TaskError]) -> Result[...]:
-    match input_result:
-        case Failed(err) if err.code == OutcomeCode.UPSTREAM_SKIPPED:
-            # Dependency was skipped (upstream failure)
-            return Ok({"status": "skipped_upstream"})
-        case Failed(err):
-            # Handle actual failure
-            return Ok({"recovered": True, "error": err})
-        case Succeeded(data):
-            return Ok({"passed_through": data})
-```
-
-## Sentinels
-
-The entry that a node with `allow_failed_dependencies=True` receives for a SKIPPED dependency:
-
-<!-- check: skip elided -- pseudo-code or a signature, not valid Python -->
-```python
-Failed(TaskError(
-    code=OutcomeCode.UPSTREAM_SKIPPED,
-    message="Upstream dependency was SKIPPED",
-    data={"dependency_index": <index>},
-))
-```
-
-The entry for a dependency with no stored result:
-
-<!-- check: skip elided -- pseudo-code or a signature, not valid Python -->
-```python
-Failed(TaskError(
-    code=OperationalCode.RESULT_DESERIALIZATION_ERROR,
-    message="Dependency node <node_id> (index <index>, task <task_name>) is <status> with no stored result",
-    data={"dependency_index": <index>},
-))
-```
-
-## Partial Inputs
-
-With `join="any"` or `join="quorum"`, each `args_from` parameter declares a default. See [args_from with join='any' / 'quorum'](/horsies/concepts/workflows/workflow-semantics/#args_from-with-joinany--quorum).
-
-```python
-@app.task("partial_consumer")
-def partial_consumer(
-    *,
-    b_result: TaskOutcome[int, TaskError] | None = None,
-    c_result: TaskOutcome[int, TaskError] | None = None,
-) -> Result[str, TaskError]:
-    ...
-```
-
-## Retry Policies in Workflows
-
-```python
-from enum import Enum
-
-from horsies import OperationalCode, RetryPolicy, Result, TaskError, JsonValue
+async def expense_approval(ctx: AsyncWorkflowContext, input: ExpenseInput) -> WorkflowResult[str, Rejected]:
+    for approver, window in APPROVERS:
+        match await ctx.run_step(notify, NotifyInput(request_id=input.request_id, recipient=approver)):
+            case Completed():
+                pass
+            case NotCompleted() as failure:
+                return failure
+        match await ctx.wait_first(Decision.arrival(match_key=input.request_id), until=window):
+            case First(SignalReceived(payload=Decision(approved=True, by=by))):
+                return Ok(f"approved by {by}")
+            case First(SignalReceived(payload=Decision(approved=False, by=by))):
+                return Err(Rejected(by=by))
+            case TimeReached():
+                await ctx.publish(STAGE, f"escalated past {approver}")
+    return Err(Rejected(by="nobody"))
 
 
-class FetchCode(str, Enum):
-    NETWORK_ERROR = "NETWORK_ERROR"
+# --- Polling: check a job, sleep, and start a fresh segment before the record fills.
 
 
-@app.task(
-    "fetch_data",
-    error_codes=FetchCode,
-    retry_policy=RetryPolicy.exponential(
-        base_seconds=1,
-        max_retries=3,
-        retry_for=[OperationalCode.UNHANDLED_EXCEPTION, FetchCode.NETWORK_ERROR],
-    ),
-)
-def fetch_data(*, url: str) -> Result[dict[str, JsonValue], TaskError]:
-    ...
+@dataclass(frozen=True)
+class PollInput:
+    job: str
+    ready_after: int
+    rounds_done: int
 
-# This task will retry up to 3 times when used in a workflow
-node = TaskNode(function=fetch_data, kwargs={'url': "https://api.example.com"})
-```
 
-## Success Policy
+@dataclass(frozen=True)
+class CheckInput:
+    job: str
+    round_number: int
+    ready_after: int
 
-See [Success Cases](/horsies/concepts/workflows/workflow-semantics/#success-cases-partial-success-policy) for the rules.
 
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-from horsies import SuccessPolicy, SuccessCase
+@horsies.task("check_job", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def check_job(attempt: AsyncAttempt, input: CheckInput) -> TaskResult[bool]:
+    return Ok(input.round_number >= input.ready_after)
 
-# Define success cases
-policy = SuccessPolicy(
-    cases=[
-        SuccessCase(required=[task_a]),  # Succeed if A completes
-        SuccessCase(required=[task_b]),  # OR if B completes
-    ],
-    optional=[cleanup_task],  # Declarative: no runtime effect
-)
 
-workflow = app.workflow(
-    "my_workflow",
-    nodes=[task_a, task_b, cleanup_task],
-    success_policy=policy,
-    definition_key="myapp.my_workflow.v1",
-)
-```
+ROUNDS_PER_SEGMENT = 2
 
-### Example: Shipping Workflow
 
-A package delivery workflow where multiple delivery outcomes are acceptable:
+@horsies.durable_function("poll_job", version=1, execution=Execution.SHARED, deadline=timedelta(hours=1))
+async def poll_job(ctx: AsyncWorkflowContext, input: PollInput) -> WorkflowResult[str]:
+    round_number = input.rounds_done
+    for _ in range(ROUNDS_PER_SEGMENT):
+        round_number += 1
+        match await ctx.run_step(check_job, CheckInput(input.job, round_number, input.ready_after)):
+            case Completed(True):
+                return Ok(f"{input.job} ready after {round_number} polls")
+            case Completed(False):
+                await ctx.sleep(timedelta(seconds=1))
+            case NotCompleted() as failure:
+                return failure
+    match ctx.new_segment(poll_job, PollInput(input.job, input.ready_after, round_number)):
+        case Ok(next_segment):
+            return next_segment
+        case Err(NewSegmentWithOpenSteps()):
+            raise AssertionError("every step of this segment ended before new_segment")
 
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-# Define tasks
-pickup = TaskNode(function=pickup_package)
-deliver_recipient = TaskNode(function=deliver_to_recipient, waits_for=[pickup])
-deliver_neighbor = TaskNode(function=deliver_to_neighbor, waits_for=[pickup])
-deliver_locker = TaskNode(function=deliver_to_locker, waits_for=[pickup])
-notify = TaskNode(function=send_notification, waits_for=[pickup])
 
-# Success policy: any delivery method is acceptable
-policy = SuccessPolicy(
-    cases=[
-        SuccessCase(required=[deliver_recipient]),
-        SuccessCase(required=[deliver_neighbor]),
-        SuccessCase(required=[deliver_locker]),
-    ],
-    optional=[notify],  # Declarative: no case requires notify
-)
-
-spec = app.workflow(
-    name="ship_package",
-    nodes=[pickup, deliver_recipient, deliver_neighbor, deliver_locker, notify],
-    success_policy=policy,
-    definition_key="myapp.ship_package.v1",
+DEFINITIONS = Definitions(
+    tasks=(reserve_stock, charge_card, ship_order, release_stock, notify, check_job),
+    workflows=(order_saga, expense_approval, poll_job),
 )
 ```
 
-**Behavior:**
-- If `deliver_to_recipient` succeeds → workflow COMPLETED
-- If `deliver_to_recipient` fails but `deliver_to_neighbor` succeeds → workflow COMPLETED
-- If all delivery methods fail → workflow FAILED
-- If `notify` fails but a delivery succeeds → workflow COMPLETED
+`app.py`:
 
-## Output Node Under a Success Policy
-
-A COMPLETED workflow whose output node is SKIPPED returns `RUN_OUTPUT_SKIPPED`. See [Output Node Under a Success Policy](/horsies/concepts/workflows/workflow-semantics/#output-node-under-a-success-policy).
-
-<!-- check: alone -->
-```python
-from horsies import Err, Failed, Ok, OutcomeCode, Succeeded, WorkflowHandle
-
-
-def read_label(handle: WorkflowHandle[str]) -> str | None:
-    match handle.get(wait_ms=30000):
-        case Ok(Succeeded(label)):
-            return label
-        case Ok(Failed(error)) if error.code == OutcomeCode.RUN_OUTPUT_SKIPPED:
-            return None  # The workflow succeeded and has no label.
-        case Ok(Failed(error)):
-            raise RuntimeError(error.message)
-        case Err(read_error):
-            raise RuntimeError(read_error.message)
-```
-
-## Best Practices
-
-### 1. Use allow_failed_dependencies for Recovery
-
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-# Primary task that can fail
-primary = TaskNode(function=fetch_data)
-
-# Recovery handler receives the error
-recovery = TaskNode(
-    function=recovery_handler,
-    allow_failed_dependencies=True,
-    waits_for=[primary],
-    args_from={"primary": primary},
-)
-```
-
-### 2. Design for Failure Visibility
-
-Structure DAGs so failures are visible in one node's result. The workflow is still FAILED, so read the aggregator with `result_for(final)`:
-
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-# Final aggregator that reports all branch outcomes
-final = TaskNode(
-    function=summarize_results,
-    allow_failed_dependencies=True,
-    waits_for=[branch_a, branch_b, branch_c],
-)
-```
-
-### 3. Use OnError.PAUSE for Critical Workflows
-
-```python
-from horsies import OnError, Ok, Result, TaskError, TaskNode
-
-@app.task("review_step")
-def review_step() -> Result[str, TaskError]:
-    return Ok("done")
-
-workflow = app.workflow(
-    "critical_pipeline",
-    nodes=[TaskNode(function=review_step, node_id="review")],
-    on_error=OnError.PAUSE,  # Stop for manual review on failure
-    definition_key="myapp.critical_pipeline.v1",
-)
-```
-
-### 4. Explicit Output Task
-
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-# Designate which task's result is the workflow output
-workflow = app.workflow(
-    "pipeline",
-    nodes=[a, b, c, final],
-    output=final,  # workflow.get() returns final's result
-    definition_key="myapp.pipeline.v1",
-)
-```
-
-## Result Keying
-
-```python
-# Same task used twice
-fetch_a = TaskNode(function=fetch_data, kwargs={'url': "url_a"})  # index 0
-fetch_b = TaskNode(function=fetch_data, kwargs={'url': "url_b"})  # index 1
-
-spec = WorkflowSpec(
-    name="parallel_fetch",
-    nodes=[fetch_a, fetch_b],
-    broker=broker,
-    definition_key="myapp.parallel_fetch.v1",
-)
-
-# start_async() returns Ok(handle) or Err(WorkflowStartError)
-match await spec.start_async():
-    case Err(start_error):
-        raise RuntimeError(start_error.message)
-    case Ok(handle):
-        pass
-
-# Wait for workflow completion first
-await handle.get_async(wait_ms=30000)
-
-# Now safe to access individual results (node_id keys)
-# results() returns Ok(dict) or Err(WorkflowHandleError)
-match handle.results():
-    case Err(results_error):
-        raise RuntimeError(results_error.message)
-    case Ok(results):
-        pass
-result_a = results["parallel_fetch:0"]  # First fetch: a TaskOutcome
-result_b = results["parallel_fetch:1"]  # Second fetch: a TaskOutcome
-
-# Typed access using handle.result_for(): a ReadResult
-# NOTE: result_for() / result_for_async() are non-blocking single queries.
-# Always wait for completion first.
-typed_a = handle.result_for(fetch_a)
-typed_b = handle.result_for(fetch_b)
-```
-
-## WorkflowContext
-
-Set `workflow_context_from` on the node, and declare `workflow_context: WorkflowContext | None` in the task. See [WorkflowContext](/horsies/concepts/workflows/workflow-semantics/#workflowcontext-type-safe-result-access) for its scope.
-
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-from horsies import Err, Failed, Ok, Result, Succeeded, TaskError, TaskNode, TaskOutcome, WorkflowContext
-
-node_a: TaskNode[int] = TaskNode(function=fetch_data, kwargs={'url': "url"})
-node_b: TaskNode[str] = TaskNode(function=transform, waits_for=[node_a], args_from={"data": node_a})
-node_c: TaskNode[Summary] = TaskNode(
-    function=aggregate,
-    waits_for=[node_a, node_b],
-    workflow_context_from=[node_a, node_b],  # Include both in context
-)
-
-@app.task(name="aggregate")
-def aggregate(*, workflow_context: WorkflowContext | None = None) -> Result[Summary, TaskError]:
-    if workflow_context is None:
-        return Err(TaskError(code="NO_CTX", message="Missing context"))
-
-    # Type-safe access: result_for returns TaskOutcome[T, TaskError] matching the node's type
-    a_result: TaskOutcome[int, TaskError] = workflow_context.result_for(node_a)
-    b_result: TaskOutcome[str, TaskError] = workflow_context.result_for(node_b)
-
-    match (a_result, b_result):
-        case (Failed(error), _):
-            return Err(error)
-        case (Succeeded(data), Succeeded(transformed)):
-            return Ok(Summary(data=data, transformed=transformed))
-        case (Succeeded(data), Failed()):
-            return Ok(Summary(data=data, transformed=None))
-```
-
-### Type Safety
-
-`result_for(node: TaskNode[T] | NodeKey[T])` returns `TaskOutcome[T, TaskError]` where `T` matches the node's generic parameter. This enables static type checking:
-
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-# Type checker knows these types
-a_result: TaskOutcome[int, TaskError] = ctx.result_for(node_a)      # node_a is TaskNode[int]
-b_result: TaskOutcome[str, TaskError] = ctx.result_for(node_b)      # node_b is TaskNode[str]
-
-match a_result:
-    case Succeeded(value):
-        reveal_type(value)  # int
-    case Failed(error):
-        reveal_type(error)  # TaskError
-```
-
-### NodeKey (Stable Lookup)
-
-`result_for` takes a `TaskNode` or a typed `NodeKey`. The lookup is by node id: see [Node IDs](/horsies/concepts/workflows/workflow-semantics/#node-ids).
-
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-key_a = node_a.key()  # NodeKey[int]
-result = workflow_context.result_for(key_a)
-```
-
-For dynamic workflows where node references are not available inside the task function, construct a `NodeKey` from the string ID:
-
-```python
+```python title="app.py"
+import os
 from datetime import timedelta
-from horsies import (
-    Horsies,
-    AppConfig, OutageTolerance,
-    PostgresConfig,
-    WorkflowContext,
-    NodeKey,
-    Err,
-    Failed,
-    Ok,
-    Result,
-    Succeeded,
-    TaskError,
+
+from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
+
+from patterns import DEFINITIONS
+
+WORKER = Worker(
+    "docs-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+    workflows=WorkflowPolicy(wake_up_crash_limit=3),
 )
 
-config = AppConfig(
-    database_outage_tolerance=OutageTolerance.none(),
-    idempotency_key_horizon=timedelta(days=1),
-    database=PostgresConfig(
-        database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
-    ),
-)
-app = Horsies(config)
 
-@app.task("fan_in")
-def fan_in(*, workflow_context: WorkflowContext | None = None) -> Result[str, TaskError]:
-    if workflow_context is None:
-        return Err(TaskError(code="NO_CTX", message="Missing context"))
+def build_app() -> AsyncHorsies:
+    match AsyncHorsies.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
 
-    i: int = 0
-    match workflow_context.result_for(NodeKey(f"save_{i}")):
-        case Failed(error):
-            return Err(error)
-        case Succeeded():
-            return Ok("ok")
+
+app = build_app()
 ```
 
-The string-based `NodeKey` pattern is common for fan-in tasks that gather results from dynamically created nodes.
+`producer.py`:
 
-If a TaskNode lacks `node_id`, `result_for()` raises:
-```
-RuntimeError: TaskNode node_id is not set. Ensure WorkflowSpec assigns node_id
-or provide an explicit node_id.
-```
-
-`node_id_from_text()` gives the slug that an auto-assigned node id starts with:
-
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-from horsies import node_id_from_text
-
-# Workflow name with spaces
-spec = app.workflow(
-    name="My Data Pipeline",
-    nodes=[a, b],
-    definition_key="myapp.my_data_pipeline.v1",
-)
-# Auto-generated node_ids: "My_Data_Pipeline:0", "My_Data_Pipeline:1"
-
-# node_id_from_text for your own use
-safe_name = node_id_from_text("Hello World!")  # "Hello_World"
-```
-
-## WorkflowMetadata
-
-A task that needs only the workflow metadata declares a `WorkflowMetadata` parameter:
-
-```python
-from horsies import WorkflowMetadata
-
-@app.task(name="my_task")
-def my_task(*, workflow_meta: WorkflowMetadata | None = None) -> Result[str, TaskError]:
-    if workflow_meta:
-        print(f"Running in workflow {workflow_meta.workflow_id}")
-        print(f"Node index: {workflow_meta.node_index}")
-        print(f"Task name: {workflow_meta.task_name}")
-    return Ok("done")
-```
-
-`WorkflowMetadata` is auto-injected if the task declares the parameter. Unlike `WorkflowContext`, it doesn't require `workflow_context_from`.
-
-## What the Receiving Function Gets
-
-`args_from` delivers the upstream task's `TaskOutcome[T, TaskError]`, not the raw `T`:
-
-```python
+```python title="producer.py"
+import asyncio
+import os
 from datetime import timedelta
+
 from horsies import (
-    Horsies,
-    AppConfig, OutageTolerance,
-    PostgresConfig,
-    TaskNode,
+    AsyncHorsies,
+    ChangeToken,
+    Completed,
+    Database,
     Err,
-    Failed,
+    NoNewValueYet,
+    NotCompleted,
+    NotRead,
     Ok,
-    Result,
-    Succeeded,
-    TaskError,
-    TaskOutcome,
+    Published,
+    Seen,
+    Signaled,
+    Started,
 )
 
-config = AppConfig(
-    database_outage_tolerance=OutageTolerance.none(),
-    idempotency_key_horizon=timedelta(days=1),
-    database=PostgresConfig(
-        database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
-    ),
+from patterns import (
+    DEFINITIONS,
+    STAGE,
+    CardDeclined,
+    Decision,
+    ExpenseInput,
+    OrderInput,
+    PollInput,
+    expense_approval,
+    order_saga,
+    poll_job,
 )
-app = Horsies(config)
 
-@app.task("produce_number")
-def produce_number() -> Result[int, TaskError]:
-    return Ok(42)
+WAIT = timedelta(seconds=60)
 
-# transform receives TaskOutcome[int, TaskError], not int:
-@app.task("transform")
-def transform(*, data: TaskOutcome[int, TaskError]) -> Result[str, TaskError]:
-    match data:
-        case Failed(error):
-            return Err(error)
-        case Succeeded(value):
-            return Ok(str(value))
 
-node_a: TaskNode[int] = TaskNode(function=produce_number)
-node_b: TaskNode[str] = TaskNode(
-    function=transform,
-    waits_for=[node_a],
-    args_from={"data": node_a},
-)
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+    async with app:
+        for order_id, cents in (("o-1", 5_000), ("o-2", 50_000)):
+            match await app.start(order_saga, OrderInput(order_id=order_id, cents=cents)):
+                case Started(run):
+                    pass
+                case other:
+                    raise SystemExit(f"start refused: {other}")
+            match await app.wait(run, max_wait=WAIT):
+                case Completed(text):
+                    print(f"{order_id}: {text}")
+                case CardDeclined():
+                    stage = await app.published(run, STAGE)
+                    print(f"{order_id}: card declined, stage {stage.value if isinstance(stage, Published) else stage}")
+                case other:
+                    raise SystemExit(f"{order_id}: {other}")
+
+        # The run escalates past the manager, then the director answers.
+        match await app.start(expense_approval, ExpenseInput(request_id="e-1")):
+            case Started(run):
+                pass
+            case other:
+                raise SystemExit(f"start refused: {other}")
+        token: ChangeToken | None = None
+        while True:
+            match await app.wait_published(run, STAGE, after=token, max_wait=timedelta(seconds=10)):
+                case Seen("escalated past manager"):
+                    print("escalated past the manager")
+                    break
+                case Seen(_, new_token):
+                    token = new_token
+                case NoNewValueYet() | NotRead():
+                    raise SystemExit("the run did not escalate")
+        match await app.signal(run, Decision(approved=True, by="dana"), match_key="e-1"):
+            case Signaled():
+                pass
+            case other:
+                raise SystemExit(f"signal: {other}")
+        match await app.wait(run, max_wait=WAIT):
+            case Completed(text):
+                print("expense:", text)
+            case other:
+                raise SystemExit(f"expense: {other}")
+
+        # The job is ready at poll 5: the run uses three segments.
+        match await app.start(poll_job, PollInput(job="job-1", ready_after=5, rounds_done=0)):
+            case Started(run):
+                pass
+            case other:
+                raise SystemExit(f"start refused: {other}")
+        match await app.wait(run, max_wait=WAIT):
+            case Completed(text):
+                print("poll:", text)
+            case NotCompleted(reason):
+                raise SystemExit(f"poll failed ({reason.code})")
+            case other:
+                raise SystemExit(f"poll: {other}")
+
+
+asyncio.run(main())
 ```
 
-## Things to Avoid
-
-### Fire-and-Forget with result_for()
-
-`result_for()` is non-blocking. It queries the database once and returns immediately. If the task hasn't completed, it returns `Err(ReadResultNotReady(...))`.
-
-**Don't do this:**
-
-```python
-# Fire-and-forget: start workflow without waiting
-match spec.start():
-    case Err(start_error):
-        raise RuntimeError(start_error.message)
-    case Ok(handle):
-        # Immediately call result_for() - task likely hasn't completed yet
-        result = handle.result_for(node)  # Returns Err(ReadResultNotReady(...))
+```bash
+horsies check app:app
+horsies worker app:app
+python producer.py
 ```
 
-**Do this instead:**
-
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-from horsies import Err, Ok, ReadResultNotReady
-
-match spec.start():
-    case Err(start_error):
-        raise RuntimeError(start_error.message)
-    case Ok(handle):
-        pass
-
-# Option 1: Wait for workflow completion first
-handle.get(wait_ms=30000)
-result = handle.result_for(node)  # `ReadResultNotReady` is still possible depending on your workflow definition
-
-# Option 2: Check if result is ready
-match handle.result_for(node):
-    case Err(ReadResultNotReady()):
-        # Handle not-ready case: poll, wait, or skip, decide for your use case
-        do_something()
-    case _:
-        pass  # an outcome or another read error: see Retrieving Results
+```text
+check passed: 9 definitions, 0 builders
+o-1: shipped o-1 from res-o-1
+o-2: card declined, stage compensated
+escalated past the manager
+expense: approved by dana
+poll: job-1 ready after 5 polls
 ```
 
-**Why this matters:**
+## Pattern: Compensation
 
-- Workflows can be long-running (minutes to hours)
-- `result_for()` does not block or poll - it's a single database query
-- Use `handle.get(wait_ms=...)` to wait for completion before accessing individual task results
+A durable function has no automatic rollback. The body decides what each failure means.
+
+- A step that ends with a declared error comes back as that error: `case CardDeclined() as declined`. The body runs `release_stock` and then returns `Err(declined)`.
+- A compensating step is a task with the same care as any other task: it uses `attempt.operation_key` as the key at the outside system, and a retry policy for process loss. See [Retry Policy](/horsies/tasks/retry-policy/).
+- A compensating step that fails returns its `NotCompleted`: the run ends failed, and the failed step is the cause. An operator can then act on the run.
+- `ctx.publish(STAGE, "compensated")` records progress that a reader sees with `app.published(run, STAGE)`.
+
+## Pattern: Escalation by Time
+
+`ctx.wait_first(Decision.arrival(match_key=...), until=window)` waits for the decision or for the window. The answer names which came first.
+
+- `First(SignalReceived(payload=Decision(approved=True, by=by)))` is a decision. The match reads the payload in the pattern.
+- `TimeReached()` is the window. The body goes on with the next approver.
+- A loop over a fixed tuple makes the same calls in the same order in every replay. A loop over a value that changes between replays does not: read such a value with `await ctx.now()` or in a task, so that it is recorded.
+
+## Pattern: Segments for Long Loops
+
+A run record holds up to `max_steps_per_segment` calls (default 1,000). A loop that polls for days would fill it. `ctx.new_segment(workflow, input)` returns `Ok(NewSegment)`. The body returns it, and the run goes on from line 1 of the function with the new input, a fresh record and the same run id.
+
+- Carry the state of the loop in the new input: `rounds_done` here.
+- Every step of the old segment must be ended. `Err(NewSegmentWithOpenSteps)` is the refusal. A body that cannot reach it treats it as a defect, as the example does.
+- `ctx.segment_steps_left()` gives the calls that remain in the segment.
+- The workflow named in `new_segment` has the same name as the running one: this version or another registered version.
+
+## Next Steps
+
+- [Durable Functions](/horsies/concepts/workflows/durable-functions/)
+- [Signals](/horsies/concepts/workflows/signals/)
+- [Crash-Safe Multi-Step Work](/horsies/guides/crash-safe-multi-step-work/)

@@ -96,7 +96,7 @@ export default defineConfig({
 							items: [
 								{ label: 'Architecture', slug: 'concepts/architecture' },
 								{ label: 'Task Lifecycle', slug: 'concepts/task-lifecycle' },
-								{ label: 'Queue Modes', slug: 'concepts/queue-modes' },
+								{ label: 'Queues', slug: 'concepts/queue-modes' },
 								{ label: 'Guarantees', slug: 'concepts/guarantees' },
 							],
 						},
@@ -123,14 +123,17 @@ export default defineConfig({
 								{ label: 'Shared Thread Tasks', slug: 'workers/shared-thread-tasks' },
 								{ label: 'Concurrency', slug: 'workers/concurrency' },
 								{ label: 'Heartbeats & Recovery', slug: 'workers/heartbeats-recovery' },
+								{ label: 'Child-Process Hooks', slug: 'workers/child-process-hooks' },
+								{ label: 'Event Handlers', slug: 'workers/event-handlers' },
 							],
 						},
 						{
 							label: 'Configuration',
 							items: [
+								{ label: 'App Configuration', slug: 'configuration/app-config' },
 								{ label: 'Database Config', slug: 'configuration/broker-config' },
+								{ label: 'Database Connections', slug: 'configuration/broker-connections' },
 								{ label: 'Remote PostgreSQL', slug: 'configuration/remote-postgres' },
-								{ label: 'Recovery Config', slug: 'configuration/recovery-config' },
 								{ label: 'Retention Config', slug: 'configuration/retention-config' },
 							],
 						},
@@ -168,7 +171,6 @@ export default defineConfig({
 							label: 'Operations',
 							items: [
 								{ label: 'Deployment Topology', slug: 'operations/deployment-topology' },
-								{ label: 'Atomic Enqueue & Topology', slug: 'operations/atomic-enqueue-and-topology' },
 								{ label: 'Upgrading the Release Line', slug: 'operations/upgrading-the-release-line' },
 								{ label: 'Deploying Code Changes', slug: 'operations/deploying-code-changes' },
 								{ label: 'Autovacuum Tuning', slug: 'operations/autovacuum-tuning' },
@@ -202,22 +204,22 @@ export default defineConfig({
 						{
 							label: 'Tasks',
 							items: [
-								{ label: 'Result Handling', slug: 'concepts/result-handling' },
 								{ label: 'Defining Tasks', slug: 'tasks/defining-tasks' },
 								{ label: 'Sending Tasks', slug: 'tasks/sending-tasks' },
-								{ label: 'Error Handling', slug: 'tasks/error-handling' },
-								{ label: 'Error Types', slug: 'tasks/error-types' },
-								{ label: 'Task Types', slug: 'tasks/task-types' },
 								{ label: 'Retrieving Results', slug: 'tasks/retrieving-results' },
+								{ label: 'Retry Policy', slug: 'tasks/retry-policy' },
+								{ label: 'Error Handling', slug: 'tasks/error-handling' },
+								{ label: 'Outcomes', slug: 'concepts/result-handling' },
 							],
 						},
 						{
 							label: 'Workflows',
 							items: [
-								{ label: 'Workflow API', slug: 'concepts/workflows/workflow-api' },
+								{ label: 'Durable Functions', slug: 'concepts/workflows/durable-functions' },
+								{ label: 'Graphs', slug: 'concepts/workflows/graphs' },
+								{ label: 'Signals', slug: 'concepts/workflows/signals' },
+								{ label: 'Child Workflows', slug: 'concepts/workflows/subworkflows' },
 								{ label: 'Workflow Examples', slug: 'concepts/workflows/workflow-examples' },
-								{ label: 'Subworkflows', slug: 'concepts/workflows/subworkflows' },
-								{ label: 'Typed Node Builder', slug: 'concepts/workflows/typed-node-builder' },
 								{ label: 'Start a Workflow Once', slug: 'guides/start-workflow-once' },
 								{ label: 'Crash-Safe Multi-Step Work', slug: 'guides/crash-safe-multi-step-work' },
 							],
@@ -232,7 +234,6 @@ export default defineConfig({
 						{
 							label: 'Workers',
 							items: [
-								{ label: 'Worker Profiles', slug: 'workers/worker-profiles' },
 								{ label: 'Child-Process Hooks', slug: 'workers/child-process-hooks' },
 								{ label: 'Event Handlers', slug: 'workers/event-handlers' },
 							],
@@ -248,7 +249,7 @@ export default defineConfig({
 							label: 'Monitoring',
 							items: [
 								{ label: 'Health Reads', slug: 'monitoring/health-reads' },
-								{ label: 'Broker Methods', slug: 'monitoring/broker-methods' },
+								{ label: 'Queues, Limits & Feed', slug: 'monitoring/broker-methods' },
 								{ label: 'Web UI Mount', slug: 'monitoring/web-ui-mount' },
 							],
 						},
@@ -263,8 +264,6 @@ export default defineConfig({
 							label: 'Operations',
 							items: [
 								{ label: 'Send in Your Transaction', slug: 'operations/send-in-your-transaction' },
-								{ label: 'Rerun in Your Transaction', slug: 'operations/rerun-in-your-transaction' },
-								{ label: 'Code Change Examples', slug: 'operations/code-change-examples' },
 								{ label: 'Async Frameworks', slug: 'guides/async-frameworks' },
 								{ label: 'Send from an HTTP Route', slug: 'guides/send-from-http-route' },
 								{ label: 'Testing', slug: 'operations/testing' },
@@ -372,6 +371,9 @@ export default defineConfig({
 							items: [
 								{ label: 'Installation', slug: 'typescript/installation' },
 								{ label: 'Getting Started', slug: 'typescript/quick-start/getting-started' },
+								{ label: 'First Graph', slug: 'typescript/quick-start/first-graph' },
+								{ label: 'First Durable Function', slug: 'typescript/quick-start/first-durable-function' },
+								{ label: 'Running a Worker', slug: 'typescript/quick-start/running-a-worker' },
 							],
 						},
 						{
@@ -382,6 +384,7 @@ export default defineConfig({
 								{ label: 'Task Errors', slug: 'typescript/tasks/errors' },
 								{ label: 'Sending Tasks', slug: 'typescript/tasks/sending-tasks' },
 								{ label: 'Retrieving Results', slug: 'typescript/tasks/retrieving-results' },
+								{ label: 'Retry Policy', slug: 'typescript/tasks/retry-policy' },
 								{ label: 'Cancellation', slug: 'typescript/tasks/cancellation' },
 							],
 						},
@@ -390,6 +393,8 @@ export default defineConfig({
 							items: [
 								{ label: 'Workflow API', slug: 'typescript/concepts/workflows/workflow-api' },
 								{ label: 'Subworkflows', slug: 'typescript/concepts/workflows/subworkflows' },
+								{ label: 'Durable Functions', slug: 'typescript/concepts/workflows/durable-functions' },
+								{ label: 'Signals', slug: 'typescript/concepts/workflows/signals' },
 							],
 						},
 						{
@@ -402,7 +407,7 @@ export default defineConfig({
 							label: 'Workers',
 							items: [
 								{ label: 'Worker Setup', slug: 'typescript/workers/worker-setup' },
-								{ label: 'Thread Seats', slug: 'typescript/workers/thread-seats' },
+								{ label: 'Execution Modes', slug: 'typescript/workers/thread-seats' },
 							],
 						},
 						{
@@ -423,7 +428,7 @@ export default defineConfig({
 						{
 							label: 'Observability',
 							items: [
-								{ label: 'Tracing Setup', slug: 'typescript/observability/tracing-setup' },
+								{ label: 'Telemetry Setup', slug: 'typescript/observability/tracing-setup' },
 							],
 						},
 						{
@@ -447,6 +452,7 @@ export default defineConfig({
 						{ label: 'Migrating to 0.7.0', slug: 'migrations/migration-to-0-7-0' },
 						{ label: 'Migrating to 0.8.0', slug: 'migrations/migration-to-0-8-0' },
 						{ label: 'Migrating to 0.8.2', slug: 'migrations/migration-to-0-8-2' },
+						{ label: 'Migrating to 0.9.0', slug: 'migrations/migration-to-0-9-0' },
 					],
 				},
 				{

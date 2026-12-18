@@ -105,7 +105,7 @@ What the parameter gets:
 | FAILED | The node is SKIPPED | The node runs with `TaskOutcome::Failed(error)` |
 | SKIPPED | The node is SKIPPED | The node runs with `Failed` and the code `UPSTREAM_SKIPPED` |
 
-A `TaskOutcome<S, E>` parameter has no default. A node that joins on any or on a quorum can start before a source ended, so `build` refuses `arg_from` on such a node with `HRS-013`. Give that node its dependency results through the workflow context. The rules are on [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/#dependency-semantics).
+A `TaskOutcome<S, E>` parameter has no default. A node that joins on any or on a quorum can start before a source ended, so `build` refuses `arg_from` on such a node with `HRS-013`. Give that node its dependency results through the workflow context. The rules are on [Workflow Semantics](/horsies/concepts/workflows/graphs/#values-and-outcomes).
 
 ## Read Results through the Workflow Context
 
@@ -170,7 +170,7 @@ let _audit = builder.task(
 | `.key()` | `Option<NodeKey<T>>`: the key of the node's result when the node has a given node id |
 | `.task_name()` | The task name |
 
-`JoinType` is `All`, `Any` or `Quorum { min_success }`. The join rules are on [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/#join-modes).
+`JoinType` is `All`, `Any` or `Quorum { min_success }`. The join rules are on [Workflow Semantics](/horsies/concepts/workflows/graphs/#joins).
 
 ## References and Keys
 
