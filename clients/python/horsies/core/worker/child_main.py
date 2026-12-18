@@ -61,8 +61,10 @@ def _extract_app_parts(app_obj: Any) -> tuple[Any, Any, Any, list[tuple[str, Any
 
 
 def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: Any) -> int:
-    """Serve a child host on `socket_fd` for `worker_pid` using an already-loaded app object."""
-    install_child_signal_handlers()
+    """Serve a child host on `socket_fd` for `worker_pid` using an already-loaded app object. The signal
+    dispositions are installed here only on the main thread; `child_entry` installs them before it uses a thread."""
+    if threading.current_thread() is threading.main_thread():
+        install_child_signal_handlers()
     definitions, worker, value_codec, notice_handlers = _extract_app_parts(app_obj)
     host_loop = _core.CoreHostLoop()
 

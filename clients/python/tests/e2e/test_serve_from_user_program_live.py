@@ -1,0 +1,190 @@
+# pyright: reportPrivateUsage=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Live workers started by the user's own program (`app.serve()`, no `horsies worker`): every kind of seat boots a child
+that runs the program again with the interpreter options and the arguments of the worker."""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+from collections.abc import AsyncIterator, Sequence
+
+import psutil
+import pytest
+
+import horsies
+import horsies._core as _core
+from tests.e2e import test_task_processes_live as helpers
+from tests.e2e.serve_programs import serve_tasks
+from tests.e2e.test_six_programs_live_worker import _producer, _wait_for_live_worker
+
+_PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
+_PROGRAMS = pathlib.Path(__file__).resolve().parent / 'serve_programs'
+_STOP_SECONDS = 20
+_BOOT_REFUSAL_SECONDS = 90
+
+
+def _worker_environment(db_url: str, extra: dict[str, str] | None) -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items() if key != 'HORSIES_APP_LOCATOR'}
+    env['DATABASE_URL'] = db_url
+    env['PYTHONPATH'] = str(_PY_ROOT)
+    env['PYTHONDONTWRITEBYTECODE'] = '1'
+    env.update(extra or {})
+    return env
+
+
+@contextlib.asynccontextmanager
+async def _program_worker(
+    command: Sequence[str], db_url: str, log_dir: pathlib.Path, *, extra_env: dict[str, str] | None = None
+) -> AsyncIterator[subprocess.Popen[str]]:
+    """Starts the user's program (`python <command>`) as the worker, with no locator in its environment."""
+    with (log_dir / 'out.log').open('w') as out, (log_dir / 'err.log').open('w') as err:
+        proc = subprocess.Popen(
+            [sys.executable, *command],
+            cwd=str(_PY_ROOT),
+            env=_worker_environment(db_url, extra_env),
+            stdout=out,
+            stderr=err,
+            text=True,
+        )
+        try:
+            yield proc
+        finally:
+            children = psutil.Process(proc.pid).children(recursive=True) if proc.poll() is None else []
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGTERM)
+                try:
+                    proc.wait(timeout=_STOP_SECONDS)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            for child in children:
+                with contextlib.suppress(psutil.NoSuchProcess):
+                    child.kill()
+
+
+async def _facts_of_each_seat(app: horsies.AsyncHorsies) -> dict[str, serve_tasks.ChildFacts]:
+    found: dict[str, serve_tasks.ChildFacts] = {}
+    for kind, task in (
+        ('isolated', serve_tasks.isolated_facts),
+        ('shared_async', serve_tasks.shared_async_facts),
+        ('shared_thread', serve_tasks.shared_thread_facts),
+    ):
+        out = await helpers._end(app, await helpers._sent(app, task, kind), seconds=60)
+        assert isinstance(out, horsies.Completed), (kind, out)
+        found[kind] = out.value
+    return found
+
+
+def _assert_each_seat_ran_in_its_own_child(
+    found: dict[str, serve_tasks.ChildFacts], worker_pid: int, *, optimize: int, dev_mode: bool
+) -> None:
+    pids = {facts.pid for facts in found.values()}
+    assert len(pids) == 3 and worker_pid not in pids, (found, worker_pid)
+    for kind, facts in found.items():
+        assert facts.optimize == optimize, (kind, facts)
+        assert facts.dev_mode is dev_mode, (kind, facts)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_script_serving_the_async_app_runs_tasks_on_every_kind_of_seat(db_url: str, tmp_path: pathlib.Path) -> None:
+    script = str(_PROGRAMS / 'serve_async_script.py')
+    async with _program_worker([script, '--label', 'one two'], db_url, tmp_path) as worker:
+        async with _producer(serve_tasks.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app, timeout_s=60)
+            found = await _facts_of_each_seat(app)
+    _assert_each_seat_ran_in_its_own_child(found, worker.pid, optimize=0, dev_mode=False)
+    for facts in found.values():
+        assert facts.argv == [script, '--label', 'one two'], facts
+        assert facts.main_file == script and facts.main_module == ''
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_script_serving_the_blocking_app_runs_tasks_on_every_kind_of_seat(db_url: str, tmp_path: pathlib.Path) -> None:
+    script = str(_PROGRAMS / 'serve_blocking_script.py')
+    async with _program_worker([script], db_url, tmp_path) as worker:
+        async with _producer(serve_tasks.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app, timeout_s=60)
+            found = await _facts_of_each_seat(app)
+    _assert_each_seat_ran_in_its_own_child(found, worker.pid, optimize=0, dev_mode=False)
+    assert {facts.argv[0] for facts in found.values()} == {script}
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_program_started_with_dash_m_runs_again_as_a_module_in_each_child(db_url: str, tmp_path: pathlib.Path) -> None:
+    module = 'tests.e2e.serve_programs.serve_module'
+    async with _program_worker(['-m', module, 'first', '--flag'], db_url, tmp_path) as worker:
+        async with _producer(serve_tasks.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app, timeout_s=60)
+            found = await _facts_of_each_seat(app)
+    _assert_each_seat_ran_in_its_own_child(found, worker.pid, optimize=0, dev_mode=False)
+    for facts in found.values():
+        assert facts.main_module == module, facts
+        assert facts.argv[1:] == ['first', '--flag'], facts
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('options', 'optimize', 'dev_mode'),
+    [(['-O'], 1, False), (['-X', 'dev'], 0, True), (['-OO', '-Xdev'], 2, True)],
+    ids=['optimize', 'dev-mode', 'optimize-twice-and-dev-mode-joined'],
+)
+async def test_each_child_sees_the_interpreter_options_of_the_worker(
+    db_url: str, tmp_path: pathlib.Path, options: list[str], optimize: int, dev_mode: bool
+) -> None:
+    script = str(_PROGRAMS / 'serve_blocking_script.py')
+    async with _program_worker([*options, script], db_url, tmp_path) as worker:
+        async with _producer(serve_tasks.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app, timeout_s=60)
+            found = await _facts_of_each_seat(app)
+    _assert_each_seat_ran_in_its_own_child(found, worker.pid, optimize=optimize, dev_mode=dev_mode)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_program_that_skips_serve_in_the_child_ends_the_serve_with_a_refusal_not_a_hang(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    script = str(_PROGRAMS / 'serve_skipped_in_child.py')
+    marker = str(tmp_path / 'first-run')
+    async with _program_worker([script], db_url, tmp_path, extra_env={'SERVE_PROGRAM_FIRST_RUN_MARKER': marker}) as worker:
+        code = await helpers_wait_for_exit(worker)
+    out = (tmp_path / 'out.log').read_text(encoding='utf-8')
+    assert code == 1, (code, out)
+    assert 'CHILD_BOOT_ATTEMPTS_EXHAUSTED' in out, out
+    boot_failed = _core.protocol_numbers().boot_failed_exit_code
+    assert f'exit code {boot_failed}' in (tmp_path / 'err.log').read_text(encoding='utf-8')
+    assert 'the program ended before app.serve()' in (tmp_path / 'err.log').read_text(encoding='utf-8')
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_worker_started_with_dash_c_is_refused_when_serve_starts(db_url: str, tmp_path: pathlib.Path) -> None:
+    program = (
+        'import asyncio, horsies\n'
+        'from tests.e2e.serve_programs import serve_tasks\n'
+        'async def main():\n'
+        '    created = horsies.AsyncHorsies.create(serve_tasks.DEFINITIONS, database=serve_tasks.database(), '
+        'worker=serve_tasks.build_worker())\n'
+        '    async with created.value as app:\n'
+        '        await app.serve()\n'
+        'asyncio.run(main())\n'
+    )
+    async with _program_worker(['-c', program], db_url, tmp_path) as worker:
+        code = await helpers_wait_for_exit(worker)
+    err = (tmp_path / 'err.log').read_text(encoding='utf-8')
+    assert code != 0 and 'COMMAND_TEXT' in err and 'cannot be run again by a child' in err, (code, err)
+
+
+async def helpers_wait_for_exit(proc: subprocess.Popen[str]) -> int:
+    """Waits for the program to end by itself within `_BOOT_REFUSAL_SECONDS`."""
+    await helpers._until(lambda: proc.poll() is not None, seconds=_BOOT_REFUSAL_SECONDS, what='the program ended')
+    assert proc.returncode is not None
+    return proc.returncode

@@ -1,0 +1,100 @@
+"""A child of a worker that the user's own program started with `app.serve()`.
+
+The worker starts each child as `python <interpreter options> -m horsies.core.worker.child_launch script <path>
+<arguments> <socket descriptor> <worker pid>` (or `module <name> ...`). `child_launch` records the child start here, then
+runs the program of the worker again with its own arguments (`runpy`, `__main__`). When that program reaches `app.serve()`,
+`serve()` finds the child start and serves as the child. A program that ends without reaching `serve()` ends the child
+without a handshake; the worker reports the exit.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from dataclasses import dataclass
+from typing import Any, NoReturn
+
+from horsies._reasons import HorsiesDefect
+from horsies.core.worker.rerun_entry import (
+    ModuleEntry,
+    NotRerunnableEntry,
+    ScriptEntry,
+    WorkerEntry,
+    read_worker_entry,
+)
+
+CHILD_LAUNCH_MODULE = 'horsies.core.worker.child_launch'
+SCRIPT_KIND = 'script'
+MODULE_KIND = 'module'
+
+
+@dataclass(frozen=True)
+class ChildStart:
+    """What the worker passed to this child process."""
+
+    socket_fd: int
+    worker_pid: int
+
+
+_child_start: ChildStart | None = None
+
+
+def record_child_start(start: ChildStart) -> None:
+    """Called once by `child_launch` before the program of the worker runs again."""
+    global _child_start
+    _child_start = start
+
+
+def current_child_start() -> ChildStart | None:
+    """The child start of this process; `None` in the worker."""
+    return _child_start
+
+
+def child_launch_arguments(entry: WorkerEntry) -> list[str] | None:
+    """The arguments (after the interpreter) of a child for `entry`; `None` when the entry cannot be run again."""
+    match entry:
+        case ScriptEntry(interpreter_options=options, path=path, arguments=arguments):
+            return [*options, '-m', CHILD_LAUNCH_MODULE, SCRIPT_KIND, path, *arguments]
+        case ModuleEntry(interpreter_options=options, module=module, arguments=arguments):
+            return [*options, '-m', CHILD_LAUNCH_MODULE, MODULE_KIND, module, *arguments]
+        case NotRerunnableEntry():
+            return None
+
+
+def _serve_as_child_blocking(app: Any, start: ChildStart) -> NoReturn:
+    from horsies.core.worker.child_main import run_child_with_app
+
+    code = run_child_with_app(start.socket_fd, start.worker_pid, app)
+    sys.stderr.flush()
+    os._exit(code)
+
+
+async def enter_serve_async(app: Any, *, has_worker: bool) -> None:
+    """Called first by `AsyncHorsies.serve`. In a child it serves as the child and never returns. In the worker it
+    refuses an entry that no child can run again."""
+    start = current_child_start()
+    if start is not None:
+        await asyncio.to_thread(_serve_as_child_blocking, app, start)
+    _refuse_unrerunnable_entry(has_worker=has_worker)
+
+
+def enter_serve_blocking(app: Any, *, has_worker: bool) -> None:
+    """Called first by `Horsies.serve`; as `enter_serve_async`."""
+    start = current_child_start()
+    if start is not None:
+        _serve_as_child_blocking(app, start)
+    _refuse_unrerunnable_entry(has_worker=has_worker)
+
+
+def _refuse_unrerunnable_entry(*, has_worker: bool) -> None:
+    if not has_worker or os.environ.get('HORSIES_APP_LOCATOR'):
+        return
+    entry = read_worker_entry(list(sys.orig_argv), interactive=bool(sys.flags.interactive))
+    if isinstance(entry, NotRerunnableEntry):
+        raise HorsiesDefect(
+            'serve',
+            f'the worker entry cannot be run again by a child ({entry.reason.value}: {entry.detail}); start the '
+            'worker from a script file or with `python -m module`, or with `horsies worker <app>`',
+        )
+

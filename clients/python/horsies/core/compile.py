@@ -37,6 +37,8 @@ from horsies.core.codec import (
     encode_value,
     extract_declared_error_payload,
 )
+from horsies.core.worker.child_entry import child_launch_arguments
+from horsies.core.worker.rerun_entry import read_worker_entry
 from horsies.core.durable import wrap_async_durable_body, wrap_blocking_durable_body
 from horsies.core.graph import GraphBuildState
 
@@ -722,10 +724,16 @@ def compile_database_config(db: Database) -> dict[str, object]:
 
 
 def _default_child_launch() -> dict[str, object]:
+    """A worker started by `horsies worker <app>` (it sets the locator) starts children of the locator. Any other
+    worker starts each child as its own command line again (`child_entry`). An entry that cannot be run again gets the
+    locator program here; `serve()` refuses that entry before any child starts."""
     app_locator = os.environ.get('HORSIES_APP_LOCATOR', '')
-    child_args = ['-m', 'horsies.core.worker.child_main']
     if app_locator:
-        child_args.extend(['--app', app_locator])
+        locator_args = ['-m', 'horsies.core.worker.child_main', '--app', app_locator]
+        return {'command': {'program': sys.executable, 'args': locator_args}, 'preload': None, 'log_level': 'INFO'}
+    entry = read_worker_entry(list(sys.orig_argv), interactive=bool(sys.flags.interactive))
+    rerun_args = child_launch_arguments(entry)
+    child_args = rerun_args if rerun_args is not None else ['-m', 'horsies.core.worker.child_main']
     return {
         'command': {'program': sys.executable, 'args': child_args},
         'preload': None,

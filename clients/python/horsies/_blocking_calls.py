@@ -1127,7 +1127,9 @@ class Horsies(NoWaitApp):
         """Registers the definitions and runs the worker (and the scheduler) until a stop signal or a drain. With no
                 `Worker`: `InvalidCall` `WORKER_CONFIG_MISSING`."""
         from horsies._app import decode_serve_outcome
+        from horsies.core.worker.child_entry import enter_serve_blocking
 
+        enter_serve_blocking(self, has_worker=self._worker is not None)
         stop_signal = _core.CoreStopSignal()
         previous: list[tuple[int, Any]] = []
 
@@ -1688,7 +1690,7 @@ class Schedules:
     def resume(self, name: str, *, reason: str) -> SchedulePauseOutcome:
         """Resumes a paused schedule. The fire times that passed during the pause follow the schedule's `catch_up`:
                 the newest `catch_up` of them fire once each (oldest first); the older ones are skipped and counted. Later
-                fire times follow the pattern (lead decision 2026-12-16)."""
+                fire times follow the pattern."""
         refused_name = text_refusal(CallName.RESUME_SCHEDULE, 'name', name)
         if refused_name is not None:
             return NotApplied(cast('Any', refused_name))
