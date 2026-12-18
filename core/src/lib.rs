@@ -163,7 +163,6 @@ pub(crate) use crate::core::history::periods::RetentionDays;
 pub(crate) use crate::db::listener::GAP_NOTICE_PAYLOAD;
 
 pub(crate) use crate::core::history::enqueue::SendPart;
-/// The origin of a claimed task row.
 
 // The fencing token of a run and the attempt facts.
 pub(crate) use crate::core::task::{

@@ -33,9 +33,10 @@ use crate::host::{
 use crate::process_exit::ProcessExit;
 use crate::refusal::RegisteredName;
 use crate::worker::executor::child_host::{
-    child_mode, run_child_host, BodyScope, BodyScopeSource, ChildApp, ChildHostFacts, ChildLogSetup, ChildMode,
-    ChildStartHook, EndedAttempt, EndedSpanMaker, EndedSpanScope, EventHandlerSet, EventLoopWatch,
-    HandlerChildApp, HandlerError, HandlerSpanSource, HostCoreWatch, CHILD_MODE_ARGUMENT,
+    child_mode, run_child_host, BodyScope, BodyScopeSource, ChildApp, ChildHostFacts,
+    ChildLogSetup, ChildMode, ChildStartHook, EndedAttempt, EndedSpanMaker, EndedSpanScope,
+    EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError, HandlerSpanSource,
+    HostCoreWatch, CHILD_MODE_ARGUMENT,
 };
 use crate::worker::executor::supervisor::ChildCommand;
 use crate::worker::from_manifest::AppCodec;

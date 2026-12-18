@@ -355,13 +355,17 @@ impl BodySpans for OtlpBodySpans {
                 workflow: run.workflow,
             }));
         let span = tracer.build_with_context(builder, &parent_cx);
-        let replaced = self.open.lock().expect("the open span lock is not poisoned").insert(
-            run.key(),
-            OpenAttemptSpan {
-                span,
-                execution: run.execution,
-            },
-        );
+        let replaced = self
+            .open
+            .lock()
+            .expect("the open span lock is not poisoned")
+            .insert(
+                run.key(),
+                OpenAttemptSpan {
+                    span,
+                    execution: run.execution,
+                },
+            );
         assert!(
             replaced.is_none(),
             "the body of attempt {} of task {} opened twice",
@@ -377,7 +381,11 @@ impl BodySpans for OtlpBodySpans {
             .lock()
             .expect("the open span lock is not poisoned")
             .remove(&run);
-        let Some(OpenAttemptSpan { mut span, execution }) = open else {
+        let Some(OpenAttemptSpan {
+            mut span,
+            execution,
+        }) = open
+        else {
             panic!(
                 "the body of attempt {} of task {} closed with no open span",
                 run.attempt.get(),
@@ -437,10 +445,10 @@ mod tests {
 
     use super::*;
     use crate::catalog::{BuiltInCode, SeatEndCode};
+    use crate::core::task::error::{OperationalCode, TaskErrorCode};
     use crate::core::task::ExecutionMode;
     use crate::events::AttemptNumber;
     use crate::telemetry::logs::{LogFormat, LogSubscriber};
-    use crate::core::task::error::{OperationalCode, TaskErrorCode};
     use crate::worker::executor::child_host::WorkflowNodeIndex;
 
     #[derive(Debug, Clone, Default)]
@@ -699,15 +707,24 @@ mod tests {
         assert_eq!(span.span_context.trace_id().to_string(), SENT_TRACE_ID);
         assert_eq!(span.parent_span_id.to_string(), SENT_SPAN_ID);
         assert_eq!(span.status, Status::Unset);
-        assert_eq!(attribute_of(span, "horsies.attempt.end").as_deref(), Some("returned"));
+        assert_eq!(
+            attribute_of(span, "horsies.attempt.end").as_deref(),
+            Some("returned")
+        );
         assert_eq!(attribute_of(span, "error.type"), None);
         assert_eq!(attribute_of(span, "horsies.attempt").as_deref(), Some("2"));
-        assert_eq!(attribute_of(span, "horsies.execution").as_deref(), Some("SHARED_ASYNC"));
+        assert_eq!(
+            attribute_of(span, "horsies.execution").as_deref(),
+            Some("SHARED_ASYNC")
+        );
         assert_eq!(
             attribute_of(span, "horsies.workflow.id").as_deref(),
             Some(workflow_id.to_string().as_str())
         );
-        assert_eq!(attribute_of(span, "horsies.workflow.node_index").as_deref(), Some("3"));
+        assert_eq!(
+            attribute_of(span, "horsies.workflow.node_index").as_deref(),
+            Some("3")
+        );
         assert_eq!(
             attribute_of(span, "horsies.workflow.root_id").as_deref(),
             Some(root_id.to_string().as_str())
@@ -719,7 +736,11 @@ mod tests {
     fn a_body_span_of_a_task_outside_a_workflow_has_no_workflow_attribute() {
         let (spans, captured) = capturing_body_spans();
         let carrier = BodyCarrier::NoCarrier;
-        let run = body_run(&carrier, ExecutionMode::SharedThread, RunWorkflow::NotInWorkflow);
+        let run = body_run(
+            &carrier,
+            ExecutionMode::SharedThread,
+            RunWorkflow::NotInWorkflow,
+        );
         let handle = spans.open(&run);
         spans.close(run.key(), &handle, &BodyOutcome::Returned);
 
@@ -732,7 +753,10 @@ mod tests {
         ] {
             assert_eq!(attribute_of(&exported[0], key), None, "{key}");
         }
-        assert_eq!(exported[0].parent_span_id, opentelemetry::trace::SpanId::INVALID);
+        assert_eq!(
+            exported[0].parent_span_id,
+            opentelemetry::trace::SpanId::INVALID
+        );
     }
 
     #[test]
@@ -750,14 +774,25 @@ mod tests {
         for (outcome, end, error_type) in [timed_out, cancelled, drained, lost, failed] {
             let (spans, captured) = capturing_body_spans();
             let carrier = BodyCarrier::NoCarrier;
-            let run = body_run(&carrier, ExecutionMode::SharedAsync, RunWorkflow::NotInWorkflow);
+            let run = body_run(
+                &carrier,
+                ExecutionMode::SharedAsync,
+                RunWorkflow::NotInWorkflow,
+            );
             let handle = spans.open(&run);
             spans.close(run.key(), &handle, &outcome);
 
             let exported = captured.lock().expect("lock spans");
             assert_eq!(exported.len(), 1, "{end}");
-            assert_eq!(attribute_of(&exported[0], "horsies.attempt.end").as_deref(), Some(end));
-            assert_eq!(attribute_of(&exported[0], "error.type").as_deref(), error_type, "{end}");
+            assert_eq!(
+                attribute_of(&exported[0], "horsies.attempt.end").as_deref(),
+                Some(end)
+            );
+            assert_eq!(
+                attribute_of(&exported[0], "error.type").as_deref(),
+                error_type,
+                "{end}"
+            );
             let status = match error_type {
                 Some(code) => Status::error(code),
                 None => Status::Unset,
@@ -774,7 +809,9 @@ mod tests {
     }
 
     async fn spawn_collector(answer: CollectorAnswer) -> (OtlpEndpointText, Arc<Mutex<Vec<u8>>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind collector");
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind collector");
         let addr = listener.local_addr().expect("collector address");
         let received = Arc::new(Mutex::new(Vec::<u8>::new()));
         let stored = Arc::clone(&received);
@@ -796,7 +833,10 @@ mod tests {
                             return;
                         }
                         request.extend_from_slice(&chunk[..read]);
-                        stored.lock().expect("store request").extend_from_slice(&chunk[..read]);
+                        stored
+                            .lock()
+                            .expect("store request")
+                            .extend_from_slice(&chunk[..read]);
                         if answers && request_is_complete(&request) {
                             let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
                             if stream.write_all(reply).await.is_err() {
@@ -831,7 +871,9 @@ mod tests {
     }
 
     fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-        haystack.windows(needle.len()).any(|window| window == needle)
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
     }
 
     /// The runtime of an isolated child has two threads
@@ -843,7 +885,11 @@ mod tests {
         let (endpoint, received) = spawn_collector(CollectorAnswer::AnswerRequests).await;
         let spans = OtlpBodySpans::from_endpoint(&endpoint).expect("build the exporter");
         let carrier = sample_carrier();
-        let run = body_run(&carrier, ExecutionMode::Isolated, RunWorkflow::NotInWorkflow);
+        let run = body_run(
+            &carrier,
+            ExecutionMode::Isolated,
+            RunWorkflow::NotInWorkflow,
+        );
 
         let handle = spans.open(&run);
         spans.close(run.key(), &handle, &BodyOutcome::Returned);
@@ -861,17 +907,47 @@ mod tests {
         let (endpoint, _received) = spawn_collector(CollectorAnswer::HoldConnections).await;
         let spans = OtlpBodySpans::from_endpoint(&endpoint).expect("build the exporter");
         let carrier = BodyCarrier::NoCarrier;
-        let run = body_run(&carrier, ExecutionMode::Isolated, RunWorkflow::NotInWorkflow);
+        let run = body_run(
+            &carrier,
+            ExecutionMode::Isolated,
+            RunWorkflow::NotInWorkflow,
+        );
 
         let handle = spans.open(&run);
         let started = std::time::Instant::now();
         spans.close(run.key(), &handle, &BodyOutcome::Returned);
         let waited = started.elapsed();
 
-        assert!(waited >= ISOLATED_FLUSH_BOUND, "the close did not wait for the flush: {waited:?}");
+        assert!(
+            waited >= ISOLATED_FLUSH_BOUND,
+            "the close did not wait for the flush: {waited:?}"
+        );
         assert!(
             waited < ISOLATED_FLUSH_BOUND * 4,
             "the close outlasted the flush bound: {waited:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_stop_of_a_child_hands_the_spans_of_its_shared_bodies_to_the_collector() {
+        let (endpoint, received) = spawn_collector(CollectorAnswer::AnswerRequests).await;
+        let spans = OtlpBodySpans::from_endpoint(&endpoint).expect("build the exporter");
+        let carrier = BodyCarrier::NoCarrier;
+        let run = body_run(
+            &carrier,
+            ExecutionMode::SharedAsync,
+            RunWorkflow::NotInWorkflow,
+        );
+
+        let handle = spans.open(&run);
+        spans.close(run.key(), &handle, &BodyOutcome::Returned);
+        spans.finish();
+
+        let body = received.lock().expect("read received").clone();
+        assert!(
+            contains_bytes(&body, b"horsies.task.app.charge"),
+            "the collector got no span when the child stopped: {} bytes",
+            body.len()
         );
     }
 
@@ -880,13 +956,21 @@ mod tests {
         let (endpoint, _received) = spawn_collector(CollectorAnswer::HoldConnections).await;
         let spans = OtlpBodySpans::from_endpoint(&endpoint).expect("build the exporter");
         let carrier = BodyCarrier::NoCarrier;
-        let run = body_run(&carrier, ExecutionMode::SharedAsync, RunWorkflow::NotInWorkflow);
+        let run = body_run(
+            &carrier,
+            ExecutionMode::SharedAsync,
+            RunWorkflow::NotInWorkflow,
+        );
 
         let handle = spans.open(&run);
         let started = std::time::Instant::now();
         spans.close(run.key(), &handle, &BodyOutcome::Returned);
 
-        assert!(started.elapsed() < ISOLATED_FLUSH_BOUND, "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < ISOLATED_FLUSH_BOUND,
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
@@ -894,7 +978,11 @@ mod tests {
     fn closing_a_body_that_was_never_opened_is_a_defect() {
         let (spans, _captured) = capturing_body_spans();
         let carrier = BodyCarrier::NoCarrier;
-        let run = body_run(&carrier, ExecutionMode::SharedAsync, RunWorkflow::NotInWorkflow);
+        let run = body_run(
+            &carrier,
+            ExecutionMode::SharedAsync,
+            RunWorkflow::NotInWorkflow,
+        );
         spans.close(run.key(), &tracing::Span::none(), &BodyOutcome::Returned);
     }
 
@@ -903,7 +991,11 @@ mod tests {
     fn opening_one_attempt_twice_is_a_defect() {
         let (spans, _captured) = capturing_body_spans();
         let carrier = BodyCarrier::NoCarrier;
-        let run = body_run(&carrier, ExecutionMode::SharedAsync, RunWorkflow::NotInWorkflow);
+        let run = body_run(
+            &carrier,
+            ExecutionMode::SharedAsync,
+            RunWorkflow::NotInWorkflow,
+        );
         let _first = spans.open(&run);
         let _second = spans.open(&run);
     }

@@ -9,13 +9,14 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use horsies::{
-    Client, Config, Database, DurableFunction, Graph, SendOutcome, StartOutcome, Task, TaskRunRef, WaitAnswer, WaitError, WorkflowRunId,
+    Client, Config, Database, DurableFunction, Graph, SendOutcome, StartOutcome, Task, TaskRunRef,
+    WaitAnswer, WaitError, WorkflowRunId,
 };
 use horsies_core::text_forms::WorkflowRunIdText;
 use horsies_ended_spans_tests::otlp::{Collector, SpanFacts};
 use horsies_ended_spans_tests::{
-    CHAIN_NODE_TASKS, GraphUnderDurable, HoldUntilTimeout, IsolatedRejects, IsolatedValue, SharedHolds, SharedValue,
-    SpanChain, definitions,
+    CHAIN_NODE_TASKS, GraphUnderDurable, HoldUntilTimeout, IsolatedRejects, IsolatedValue,
+    SharedHolds, SharedValue, SpanChain, definitions,
 };
 use horsies_program_test_support::live::LiveApp;
 
@@ -40,20 +41,31 @@ async fn live_app(collector: &Collector, label: &str) -> TestResult<LiveApp> {
 }
 
 /// The spans of each task name, once every name has one and a late second span of an attempt had time to arrive.
-async fn spans_of_each(collector: &Collector, task_names: &[&str]) -> TestResult<BTreeMap<String, Vec<SpanFacts>>> {
+async fn spans_of_each(
+    collector: &Collector,
+    task_names: &[&str],
+) -> TestResult<BTreeMap<String, Vec<SpanFacts>>> {
     let deadline = Instant::now() + SPAN_WAIT;
     loop {
         let spans = collector.spans()?;
         let missing: Vec<&str> = task_names
             .iter()
             .copied()
-            .filter(|name| !spans.iter().any(|span| span.text("horsies.task.name") == Some(*name)))
+            .filter(|name| {
+                !spans
+                    .iter()
+                    .any(|span| span.text("horsies.task.name") == Some(*name))
+            })
             .collect();
         if missing.is_empty() {
             break;
         }
         if Instant::now() >= deadline {
-            return Err(format!("no span for {missing:?}: {} POST bodies, spans={spans:?}", collector.body_count()).into());
+            return Err(format!(
+                "no span for {missing:?}: {} POST bodies, spans={spans:?}",
+                collector.body_count()
+            )
+            .into());
         }
         tokio::time::sleep(SPAN_POLL).await;
     }
@@ -62,24 +74,40 @@ async fn spans_of_each(collector: &Collector, task_names: &[&str]) -> TestResult
     Ok(task_names
         .iter()
         .map(|name| {
-            let named = spans.iter().filter(|span| span.text("horsies.task.name") == Some(*name)).cloned().collect();
+            let named = spans
+                .iter()
+                .filter(|span| span.text("horsies.task.name") == Some(*name))
+                .cloned()
+                .collect();
             ((*name).to_owned(), named)
         })
         .collect())
 }
 
-fn only_span<'a>(spans: &'a BTreeMap<String, Vec<SpanFacts>>, task_name: &str) -> TestResult<&'a SpanFacts> {
+fn only_span<'a>(
+    spans: &'a BTreeMap<String, Vec<SpanFacts>>,
+    task_name: &str,
+) -> TestResult<&'a SpanFacts> {
     match spans.get(task_name).map(Vec::as_slice) {
         Some([span]) => Ok(span),
-        other => Err(format!("{task_name} has {} spans: {other:?}", other.map_or(0, <[SpanFacts]>::len)).into()),
+        other => Err(format!(
+            "{task_name} has {} spans: {other:?}",
+            other.map_or(0, <[SpanFacts]>::len)
+        )
+        .into()),
     }
 }
 
-async fn send<T: Task>(live: &LiveApp, input: T::Input) -> TestResult<TaskRunRef<T::Input, T::Output, T::Error>> {
+async fn send<T: Task>(
+    live: &LiveApp,
+    input: T::Input,
+) -> TestResult<TaskRunRef<T::Input, T::Output, T::Error>> {
     match live.app.send(T::call(input)).await {
         SendOutcome::Sent(sent) => Ok(sent.run),
         SendOutcome::NotSent(reason) => Err(reason.into()),
-        SendOutcome::MaybeSent(maybe) => Err(format!("the send is not confirmed: {}", maybe.reason).into()),
+        SendOutcome::MaybeSent(maybe) => {
+            Err(format!("the send is not confirmed: {}", maybe.reason).into())
+        }
     }
 }
 
@@ -100,7 +128,10 @@ async fn a_worker_with_an_endpoint_sends_a_span_for_an_attempt_it_ended() -> Tes
 
     let spans = spans_of_each(&collector, &[HoldUntilTimeout::NAME]).await?;
     let span = only_span(&spans, HoldUntilTimeout::NAME)?;
-    assert_eq!(span.name, format!("horsies.task.{}", HoldUntilTimeout::NAME));
+    assert_eq!(
+        span.name,
+        format!("horsies.task.{}", HoldUntilTimeout::NAME)
+    );
     assert_eq!(span.text("error.type"), Some("TASK_TIMEOUT"));
     assert_eq!(span.text("horsies.execution"), Some("ISOLATED"));
     assert_eq!(span.status_code, 2);
@@ -118,27 +149,59 @@ async fn each_attempt_that_its_child_ended_has_one_span_with_how_it_ended() -> T
     let rejected = send::<IsolatedRejects>(&live, 9).await?;
     let holds = send::<SharedHolds>(&live, 10).await?;
 
-    assert!(matches!(live.app.wait(&isolated, RUN_WAIT).await, Ok(WaitAnswer::Completed(7))));
-    assert!(matches!(live.app.wait(&shared, RUN_WAIT).await, Ok(WaitAnswer::Completed(8))));
-    assert!(matches!(live.app.wait(&rejected, RUN_WAIT).await, Err(WaitError::Failed(_))));
+    assert!(matches!(
+        live.app.wait(&isolated, RUN_WAIT).await,
+        Ok(WaitAnswer::Completed(7))
+    ));
+    assert!(matches!(
+        live.app.wait(&shared, RUN_WAIT).await,
+        Ok(WaitAnswer::Completed(8))
+    ));
+    assert!(matches!(
+        live.app.wait(&rejected, RUN_WAIT).await,
+        Err(WaitError::Failed(_))
+    ));
     match live.app.wait(&holds, RUN_WAIT).await {
-        Err(WaitError::NotCompleted(failure)) => assert!(failure.reason.to_string().starts_with("TASK_TIMEOUT"), "{}", failure.reason),
-        other => return Err(format!("the shared run did not end at its timeout: {other:?}").into()),
+        Err(WaitError::NotCompleted(failure)) => assert!(
+            failure.reason.to_string().starts_with("TASK_TIMEOUT"),
+            "{}",
+            failure.reason
+        ),
+        other => {
+            return Err(format!("the shared run did not end at its timeout: {other:?}").into());
+        }
     }
 
-    let names = [IsolatedValue::NAME, SharedValue::NAME, IsolatedRejects::NAME, SharedHolds::NAME];
+    let names = [
+        IsolatedValue::NAME,
+        SharedValue::NAME,
+        IsolatedRejects::NAME,
+        SharedHolds::NAME,
+    ];
     let spans = spans_of_each(&collector, &names).await?;
 
     let completed_isolated = only_span(&spans, IsolatedValue::NAME)?;
-    assert_eq!(completed_isolated.text("horsies.execution"), Some("ISOLATED"));
-    assert_eq!(completed_isolated.text("horsies.attempt.end"), Some("returned"));
+    assert_eq!(
+        completed_isolated.text("horsies.execution"),
+        Some("ISOLATED")
+    );
+    assert_eq!(
+        completed_isolated.text("horsies.attempt.end"),
+        Some("returned")
+    );
     assert_eq!(completed_isolated.number("horsies.attempt"), Some(1));
     assert_eq!(completed_isolated.text("error.type"), None);
     assert_eq!(completed_isolated.status_code, 0);
 
     let completed_shared = only_span(&spans, SharedValue::NAME)?;
-    assert_eq!(completed_shared.text("horsies.execution"), Some("SHARED_ASYNC"));
-    assert_eq!(completed_shared.text("horsies.attempt.end"), Some("returned"));
+    assert_eq!(
+        completed_shared.text("horsies.execution"),
+        Some("SHARED_ASYNC")
+    );
+    assert_eq!(
+        completed_shared.text("horsies.attempt.end"),
+        Some("returned")
+    );
     assert_eq!(completed_shared.text("error.type"), None);
     assert_eq!(completed_shared.status_code, 0);
 
@@ -177,12 +240,31 @@ fn assert_chain_spans_name_their_nodes(
     let mut nodes: Vec<&SpanFacts> = spans.values().flatten().collect();
     assert_eq!(nodes.len(), CHAIN_NODE_TASKS.len(), "{nodes:?}");
     nodes.sort_by_key(|span| span.number("horsies.workflow.node_index"));
-    let indexes: Vec<Option<u64>> = nodes.iter().map(|span| span.number("horsies.workflow.node_index")).collect();
+    let indexes: Vec<Option<u64>> = nodes
+        .iter()
+        .map(|span| span.number("horsies.workflow.node_index"))
+        .collect();
     assert!(indexes.iter().all(Option::is_some), "{indexes:?}");
-    assert!(indexes.windows(2).all(|pair| pair[0] < pair[1]), "the nodes share an index: {indexes:?}");
-    let task_names: Vec<Option<&str>> = nodes.iter().map(|span| span.text("horsies.task.name")).collect();
-    assert_eq!(task_names, CHAIN_NODE_TASKS.iter().copied().map(Some).collect::<Vec<_>>());
-    let graph = nodes[0].text("horsies.workflow.id").ok_or("a node span names no graph run")?.to_owned();
+    assert!(
+        indexes.windows(2).all(|pair| pair[0] < pair[1]),
+        "the nodes share an index: {indexes:?}"
+    );
+    let task_names: Vec<Option<&str>> = nodes
+        .iter()
+        .map(|span| span.text("horsies.task.name"))
+        .collect();
+    assert_eq!(
+        task_names,
+        CHAIN_NODE_TASKS
+            .iter()
+            .copied()
+            .map(Some)
+            .collect::<Vec<_>>()
+    );
+    let graph = nodes[0]
+        .text("horsies.workflow.id")
+        .ok_or("a node span names no graph run")?
+        .to_owned();
     for span in &nodes {
         assert_eq!(span.text("horsies.workflow.id"), Some(graph.as_str()));
         assert_eq!(span.text("horsies.workflow.root_id"), Some(expected_root));
@@ -215,7 +297,8 @@ async fn each_node_of_a_graph_names_its_graph_run_its_node_and_the_root_run() ->
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn each_node_of_a_graph_that_a_durable_function_ran_as_a_child_names_the_graph_run_and_the_root_run() -> TestResult {
+async fn each_node_of_a_graph_that_a_durable_function_ran_as_a_child_names_the_graph_run_and_the_root_run()
+-> TestResult {
     let collector = Collector::start()?;
     let live = live_app(&collector, "graph_child_spans").await?;
     let started = match live.app.start(GraphUnderDurable::call(1)).await {
@@ -230,7 +313,10 @@ async fn each_node_of_a_graph_that_a_durable_function_ran_as_a_child_names_the_g
     let root_id = workflow_uuid_of(started.id());
     let spans = spans_of_each(&collector, &[SharedValue::NAME, IsolatedValue::NAME]).await?;
     let graph = assert_chain_spans_name_their_nodes(&spans, None, &root_id)?;
-    assert_ne!(graph, root_id, "the child graph is its own run: its nodes name it, and the durable run as the root");
+    assert_ne!(
+        graph, root_id,
+        "the child graph is its own run: its nodes name it, and the durable run as the root"
+    );
     live.stop().await?;
     Ok(())
 }

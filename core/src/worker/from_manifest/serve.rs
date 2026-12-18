@@ -1319,7 +1319,7 @@ mod settlement_log_tests {
     use crate::telemetry::trace_carrier::StoredTraceId;
     use crate::test_support::LogCapture;
     use crate::worker::executor::slots::{
-        ClaimedTask, RetryFacts, Settlement, RunWorkflow, TerminalState, WrittenEnd,
+        ClaimedTask, RetryFacts, RunWorkflow, Settlement, TerminalState, WrittenEnd,
     };
     use crate::worker::retry::read_stored_options;
 

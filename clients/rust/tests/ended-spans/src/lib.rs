@@ -5,9 +5,10 @@
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, Config, Database, Definitions, DurableFunction, DurableFunctionSpec, Execution, Graph,
-    GraphBuilder, GraphEnd, GraphSpec, HorsiesError, IsolatedProcesses, NoError, RunStop, SharedAsyncProcesses,
-    SharedProcessSpec, Task, TaskSpec, Telemetry, Worker, WorkflowContext, WorkflowPolicy,
+    AllOf, Attempt, AttemptStop, Config, Database, Definitions, DurableFunction,
+    DurableFunctionSpec, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError,
+    IsolatedProcesses, NoError, RunStop, SharedAsyncProcesses, SharedProcessSpec, Task, TaskSpec,
+    Telemetry, Worker, WorkflowContext, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -101,7 +102,9 @@ impl Task for IsolatedRejects {
     }
 
     async fn run(_attempt: Attempt, _input: u32) -> Result<u32, AttemptStop<SpanError>> {
-        Err(AttemptStop::Failed(SpanError::Rejected { why: "declined".to_owned() }))
+        Err(AttemptStop::Failed(SpanError::Rejected {
+            why: "declined".to_owned(),
+        }))
     }
 }
 
@@ -143,8 +146,16 @@ impl Graph for SpanChain {
 
     fn build(g: &mut GraphBuilder, input: u32) -> GraphEnd<u32> {
         let first = g.task("first", SharedValue::call(input));
-        let second = g.task_after("second", IsolatedValue::call(input), AllOf::new().completed(&first));
-        let third = g.task_after("third", SharedValue::call(input), AllOf::new().completed(&second));
+        let second = g.task_after(
+            "second",
+            IsolatedValue::call(input),
+            AllOf::new().completed(&first),
+        );
+        let third = g.task_after(
+            "third",
+            SharedValue::call(input),
+            AllOf::new().completed(&second),
+        );
         g.end(&third, AllOf::new().completed(&third))
     }
 }

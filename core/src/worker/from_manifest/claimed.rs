@@ -20,13 +20,15 @@
 use std::collections::HashMap;
 
 use crate::core::task::fencing::operation_chain_root;
+use crate::core::value_codec::CodecRoot;
 use crate::events::{RunTrace, TraceCarrierText};
 use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::worker::claim_pass::PreparedBegunAttempt;
-use crate::core::value_codec::CodecRoot;
 use crate::worker::executor::protocol::is_carrier_object;
 use crate::worker::executor::protocol::{TaskInputText, WorkflowNodeIndex};
-use crate::worker::executor::slots::{Claimed, ClaimedTask, ExecutionMode, RetryFacts, RunWorkflow};
+use crate::worker::executor::slots::{
+    Claimed, ClaimedTask, ExecutionMode, RetryFacts, RunWorkflow,
+};
 use crate::worker::retry::{read_stored_options, StoredOptions};
 
 /// The names of the queues that the worker registered, by queue id. Only

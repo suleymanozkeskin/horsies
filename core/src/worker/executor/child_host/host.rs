@@ -36,11 +36,11 @@ use crate::db::KeptOpen;
 use crate::host::AppCode;
 use crate::manifest::PoolRecycle;
 use crate::process_exit::ProcessExit;
-use crate::telemetry::otlp::OtlpTraceError;
 use crate::process_runtime::{
     process_runtime, shape_process_runtime, OsErrorCode, ProcessRuntimeRefusal, RuntimeShape,
     ShapeOutcome, ThreadStart,
 };
+use crate::telemetry::otlp::OtlpTraceError;
 use crate::worker::executor::protocol::{
     decode_parent_frame, AsyncSeats, BootDetail, BootErrorName, BootFailedFrame, ChildConnection,
     ChildExitCode, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, FrameReader,

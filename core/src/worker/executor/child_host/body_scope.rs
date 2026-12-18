@@ -32,14 +32,14 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::run::RunFacts;
-pub use crate::worker::executor::protocol::{
-    NegativeWorkflowNodeIndex, RunWorkflow, WorkflowNodeIndex,
-};
 use super::run_work::CancelCause;
 use crate::core::task::error::TaskErrorCode;
 use crate::core::task::fn_trait::RawTaskResult;
 use crate::events::{AttemptNumber, RunTrace};
 use crate::telemetry::otlp::{OtlpBodySpans, OtlpTraceError};
+pub use crate::worker::executor::protocol::{
+    NegativeWorkflowNodeIndex, RunWorkflow, WorkflowNodeIndex,
+};
 use crate::worker_manifest::WorkerEndedSpans;
 use crate::ExecutionMode;
 
@@ -74,9 +74,9 @@ impl BodyScope {
     pub fn from_manifest(spans: &WorkerEndedSpans) -> Result<Self, OtlpTraceError> {
         match spans {
             WorkerEndedSpans::NoSpans => Ok(Self::NoScope),
-            WorkerEndedSpans::MakeSpans { endpoint } => {
-                Ok(Self::Spans(Arc::new(OtlpBodySpans::from_endpoint(endpoint)?)))
-            }
+            WorkerEndedSpans::MakeSpans { endpoint } => Ok(Self::Spans(Arc::new(
+                OtlpBodySpans::from_endpoint(endpoint)?,
+            ))),
         }
     }
 

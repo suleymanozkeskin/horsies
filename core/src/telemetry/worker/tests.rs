@@ -184,7 +184,7 @@ use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::slots::outcome::ReadEnd;
 use crate::worker::executor::slots::{
     ChildPlacement, ClaimRead, ClaimedTask, NotRunCause, Placed, RetryFacts, RetryPlacement,
-    Settlement, RunWorkflow, TerminalState, WakeUpEnd, WrittenEnd,
+    RunWorkflow, Settlement, TerminalState, WakeUpEnd, WrittenEnd,
 };
 use crate::worker::recovery::ReaperPassReport;
 

@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::dispatch::{
     AttemptEnd, CancelledEnd, ClaimedTask, ExecutionMode, NotRunCause, RetryFacts, RetryPlacement,
-    Settlement, RunWorkflow, TerminalState, TimeoutCancel, TimeoutSeen, WrittenEnd,
+    RunWorkflow, Settlement, TerminalState, TimeoutCancel, TimeoutSeen, WrittenEnd,
 };
 use super::outcome::OutcomeWriter;
 use crate::broker::core_rows::StatementLog;
@@ -1011,10 +1011,10 @@ fn step_claimed_tasks(
                 origin: 2,
                 execution: ExecutionMode::SharedAsync,
                 workflow: RunWorkflow::InWorkflow {
-            workflow_id: uuid::Uuid::from_u128(0x57),
-            node_index: crate::worker::executor::protocol::WorkflowNodeIndex::SMALLEST,
-            root_workflow_id: uuid::Uuid::from_u128(0x58),
-        },
+                    workflow_id: uuid::Uuid::from_u128(0x57),
+                    node_index: crate::worker::executor::protocol::WorkflowNodeIndex::SMALLEST,
+                    root_workflow_id: uuid::Uuid::from_u128(0x58),
+                },
                 retry: RetryFacts {
                     retry_count: 0,
                     max_retries: 0,

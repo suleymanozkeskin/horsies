@@ -144,7 +144,7 @@ pub use child_exit::{
 pub use dispatch::TimeoutSeen;
 pub use dispatch::{
     AttemptEnd, AttemptLog, Claimed, ClaimedTask, ExecutionMode, NotRunCause, RetryFacts,
-    Settlement, RunWorkflow,
+    RunWorkflow, Settlement,
 };
 #[cfg(test)]
 pub use dispatch::{CancelEnd, TimeoutCancel};

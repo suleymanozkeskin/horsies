@@ -18,9 +18,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::body_scope::{BodyCarrier, RunWorkflow, WorkflowNodeIndex};
-use super::ended_spans::{
-    EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedSpanStep, EndedSpans,
-};
+use super::ended_spans::{EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedSpanStep, EndedSpans};
 use super::handler_host::{serve_handlers, HandlerChildTimes};
 use super::handlers::EventHandlerSet;
 use super::link::FrameWriter;

@@ -62,12 +62,18 @@ impl Collector {
                 std::thread::spawn(move || serve_connection(stream, &store));
             }
         });
-        Ok(Collector { endpoint: format!("http://127.0.0.1:{port}/v1/traces"), bodies })
+        Ok(Collector {
+            endpoint: format!("http://127.0.0.1:{port}/v1/traces"),
+            bodies,
+        })
     }
 
     /// The spans received so far, in the order of arrival.
     pub fn spans(&self) -> Result<Vec<SpanFacts>, String> {
-        let bodies = self.bodies.lock().map_err(|_poisoned| "the collector store is poisoned".to_owned())?;
+        let bodies = self
+            .bodies
+            .lock()
+            .map_err(|_poisoned| "the collector store is poisoned".to_owned())?;
         let mut spans = Vec::new();
         for body in bodies.iter() {
             spans.extend(spans_of(body)?);
@@ -129,7 +135,9 @@ fn read_varint(data: &[u8], at: &mut usize) -> Result<u64, String> {
     let mut value: u64 = 0;
     let mut shift = 0_u32;
     loop {
-        let byte = *data.get(*at).ok_or("a varint ends past the end of the message")?;
+        let byte = *data
+            .get(*at)
+            .ok_or("a varint ends past the end of the message")?;
         *at += 1;
         value |= u64::from(byte & 0x7f) << shift;
         if byte & 0x80 == 0 {
@@ -151,15 +159,22 @@ fn fields_of(data: &[u8]) -> Result<Vec<Field<'_>>, String> {
         let value = match wire {
             0 => FieldValue::Varint(read_varint(data, &mut at)?),
             2 => {
-                let length = usize::try_from(read_varint(data, &mut at)?).map_err(|error| error.to_string())?;
-                let end = at.checked_add(length).filter(|end| *end <= data.len()).ok_or("a field ends past the message")?;
+                let length = usize::try_from(read_varint(data, &mut at)?)
+                    .map_err(|error| error.to_string())?;
+                let end = at
+                    .checked_add(length)
+                    .filter(|end| *end <= data.len())
+                    .ok_or("a field ends past the message")?;
                 let bytes = &data[at..end];
                 at = end;
                 FieldValue::Bytes(bytes)
             }
             1 | 5 => {
                 let length = if wire == 1 { 8 } else { 4 };
-                let end = at.checked_add(length).filter(|end| *end <= data.len()).ok_or("a field ends past the message")?;
+                let end = at
+                    .checked_add(length)
+                    .filter(|end| *end <= data.len())
+                    .ok_or("a field ends past the message")?;
                 let bytes = &data[at..end];
                 at = end;
                 FieldValue::Bytes(bytes)
@@ -184,7 +199,10 @@ fn attribute_of(entry: &[u8]) -> Result<(String, AttributeValue), String> {
             (2, FieldValue::Bytes(any_value)) => {
                 for inner in fields_of(any_value)? {
                     match (inner.number, inner.value) {
-                        (1, FieldValue::Bytes(bytes)) => value = AttributeValue::Text(String::from_utf8_lossy(bytes).into_owned()),
+                        (1, FieldValue::Bytes(bytes)) => {
+                            value =
+                                AttributeValue::Text(String::from_utf8_lossy(bytes).into_owned())
+                        }
                         (3, FieldValue::Varint(number)) => value = AttributeValue::Number(number),
                         _ => {}
                     }
@@ -208,7 +226,9 @@ fn span_of(data: &[u8]) -> Result<SpanFacts, String> {
         match (field.number, field.value) {
             (1, FieldValue::Bytes(bytes)) => span.trace_id = hex(bytes),
             (4, FieldValue::Bytes(bytes)) => span.parent_span_id = hex(bytes),
-            (5, FieldValue::Bytes(bytes)) => span.name = String::from_utf8_lossy(bytes).into_owned(),
+            (5, FieldValue::Bytes(bytes)) => {
+                span.name = String::from_utf8_lossy(bytes).into_owned()
+            }
             (9, FieldValue::Bytes(bytes)) => {
                 let (key, value) = attribute_of(bytes)?;
                 let _previous = span.attributes.insert(key, value);
