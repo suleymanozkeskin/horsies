@@ -116,6 +116,7 @@ from horsies.core.codec import (
     require_ended_at,
 )
 from horsies.core.events_conv import decode_origin_dict
+from horsies.core.telemetry import context_trace_of
 from horsies.core.wire_reads import decode_task_state_record, decode_wf_state_record, required_dedup_digest
 
 if TYPE_CHECKING:
@@ -1158,7 +1159,7 @@ class DurableContextEngine:
             deadline=dl,
             once=once_wire,
             declared_run_limit=declared_rl,
-            trace=None,
+            trace=context_trace_of(wc.CtxSendReqTrace),
             sent_at=None,
         )
         return wc.encode_ctx_send(req)
@@ -1240,7 +1241,7 @@ class DurableContextEngine:
             deadline=dl,
             once=once_wire,
             declared_run_limit=declared_rl,
-            trace=None,
+            trace=context_trace_of(wc.CtxStartReqTrace),
             started_at=None,
         )
         return wc.encode_ctx_start(req)
@@ -1400,7 +1401,7 @@ class DurableContextEngine:
                 deadline=wc.CtxSignalOrStartReqStartDeadlineOfVersion(),
                 once=wc.CtxSignalOrStartReqStartOnce(key=key._key, keep=keep),
                 declared_run_limit=declared_rl,
-                trace=None,
+                trace=context_trace_of(wc.CtxSignalOrStartReqStartTrace),
                 started_at=None,
             ),
             signal_name=str(sig_name),

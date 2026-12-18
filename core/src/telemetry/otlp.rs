@@ -1,13 +1,21 @@
-//! OTLP trace exporter for attempts that the worker ended.
+//! OTLP trace exporters for the attempts of a worker.
 //!
 //! When a worker manifest carries an OTLP trace endpoint
-//! (`WorkerEndedSpans::MakeSpans { endpoint }`), [`OtlpEndedSpanMaker`]
-//! implements [`EndedSpanMaker`] for the handler child: for each ended
-//! attempt it extracts any propagated W3C trace context from the attempt's
-//! [`BodyCarrier`], records the span with its attempt timestamps and
-//! attributes, emits a correlated `tracing` event on the active subscriber,
-//! and exports the span asynchronously over OTLP/HTTP (binary protobuf) via a
-//! batched [`SdkTracerProvider`].
+//! (`WorkerEndedSpans::MakeSpans { endpoint }`), two exporters serve it:
+//!
+//! - [`OtlpEndedSpanMaker`] implements [`EndedSpanMaker`] for the handler
+//!   child: for each attempt that the worker ended (its child never ended the
+//!   span) it extracts any propagated W3C trace context from the attempt's
+//!   [`BodyCarrier`], records the span with its attempt timestamps and
+//!   attributes, emits a correlated `tracing` event on the active
+//!   subscriber, and exports the span asynchronously over OTLP/HTTP (binary
+//!   protobuf) via a batched [`SdkTracerProvider`].
+//! - [`OtlpBodySpans`] implements [`BodySpans`] for a task child: it opens the
+//!   span of each attempt when its body starts, in the trace of the send, and
+//!   ends it when the child ends the attempt (the body returned, failed, or
+//!   passed its deadline in a shared child). An attempt that the worker ends
+//!   by killing its child never ends its span here: the worker sends the
+//!   handler child its frame instead, so one attempt has one span.
 
 #![deny(
     clippy::too_many_lines,
@@ -18,8 +26,10 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::BTreeMap;
-use std::time::SystemTime;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::mpsc;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 use opentelemetry::propagation::{Extractor, TextMapPropagator};
 use opentelemetry::trace::{Span, SpanKind, Status, Tracer, TracerProvider};
@@ -32,8 +42,10 @@ use opentelemetry_sdk::trace::SdkTracerProvider;
 use opentelemetry_sdk::Resource;
 
 use crate::client::config::OtlpEndpointText;
+use crate::core::task::ExecutionMode;
 use crate::worker::executor::child_host::{
-    BodyCarrier, EndedAttempt, EndedSpanMaker, EndedWorkflow, RunWorkflow,
+    BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodySpans, EndedAttempt, EndedSpanMaker,
+    RunWorkflow,
 };
 
 /// Default OpenTelemetry service name for exported worker-ended spans.
@@ -41,6 +53,17 @@ const SERVICE_NAME: &str = "horsies";
 
 /// Instrumentation scope name for worker-ended attempt spans.
 const TRACER_SCOPE: &str = "horsies.worker";
+
+/// How long an isolated child waits for the export of the span of its attempt
+/// before it reports the end. An isolated child serves one attempt and the
+/// worker replaces it, so its span waits in the batch of the exporter and the
+/// child could be killed before it left. The wait is bounded because an
+/// unreachable collector must not delay the end of a task.
+const ISOLATED_FLUSH_BOUND: Duration = Duration::from_secs(2);
+
+/// How long a child waits for the export of its last spans when it stops.
+/// Bounded for the same reason as [`ISOLATED_FLUSH_BOUND`].
+const STOP_FLUSH_BOUND: Duration = Duration::from_secs(2);
 
 /// Why the OTLP trace exporter failed to build, flush, or shut down.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -152,22 +175,47 @@ impl EndedSpanMaker for OtlpEndedSpanMaker {
 
 /// Builds the OpenTelemetry span attributes for one worker-ended attempt.
 fn attempt_attributes(attempt: &EndedAttempt<'_>) -> Vec<KeyValue> {
+    let mut attrs = common_attributes(&AttemptFacts {
+        task_id: attempt.task_id,
+        task_name: attempt.task_name,
+        queue_name: attempt.queue_name,
+        attempt: attempt.attempt.get(),
+        worker_id: attempt.worker_id,
+        execution: attempt.execution,
+        workflow: attempt.workflow,
+    });
+    attrs.push(KeyValue::new("horsies.seat_end", attempt.seat_end.as_str()));
+    attrs.push(KeyValue::new("error.type", attempt.error_code.as_str()));
+    attrs
+}
+
+/// The facts of an attempt that its span names, whoever ends it.
+struct AttemptFacts<'a> {
+    task_id: uuid::Uuid,
+    task_name: &'a str,
+    queue_name: &'a str,
+    attempt: u32,
+    worker_id: &'a str,
+    execution: ExecutionMode,
+    workflow: RunWorkflow,
+}
+
+/// The attributes that every attempt span has. Pure.
+fn common_attributes(facts: &AttemptFacts<'_>) -> Vec<KeyValue> {
     let mut attrs = vec![
-        KeyValue::new("horsies.task.id", attempt.task_id.to_string()),
-        KeyValue::new("horsies.task.name", attempt.task_name.to_owned()),
-        KeyValue::new("horsies.queue.name", attempt.queue_name.to_owned()),
-        KeyValue::new("horsies.attempt", i64::from(attempt.attempt.get())),
-        KeyValue::new("horsies.worker.id", attempt.worker_id.to_owned()),
-        KeyValue::new("horsies.execution", attempt.execution.as_str()),
-        KeyValue::new("horsies.seat_end", attempt.seat_end.as_str()),
-        KeyValue::new("error.type", attempt.error_code.as_str()),
+        KeyValue::new("horsies.task.id", facts.task_id.to_string()),
+        KeyValue::new("horsies.task.name", facts.task_name.to_owned()),
+        KeyValue::new("horsies.queue.name", facts.queue_name.to_owned()),
+        KeyValue::new("horsies.attempt", i64::from(facts.attempt)),
+        KeyValue::new("horsies.worker.id", facts.worker_id.to_owned()),
+        KeyValue::new("horsies.execution", facts.execution.as_str()),
     ];
-    match attempt.workflow {
-        EndedWorkflow::Known(RunWorkflow::InWorkflow {
+    match facts.workflow {
+        RunWorkflow::InWorkflow {
             workflow_id,
             node_index,
             root_workflow_id,
-        }) => {
+        } => {
             attrs.push(KeyValue::new(
                 "horsies.workflow.id",
                 workflow_id.to_string(),
@@ -181,9 +229,185 @@ fn attempt_attributes(attempt: &EndedAttempt<'_>) -> Vec<KeyValue> {
                 root_workflow_id.to_string(),
             ));
         }
-        EndedWorkflow::Known(RunWorkflow::NotInWorkflow) | EndedWorkflow::WorkflowNotKnown => {}
+        RunWorkflow::NotInWorkflow => {}
     }
     attrs
+}
+
+/// An [`BodySpans`] that exports the span of each attempt that a task child
+/// ends, over OTLP/HTTP (binary protobuf), in the trace of the send of the
+/// task.
+///
+/// [`BodySpans::open`] starts the span when the body starts and keeps it by
+/// its run; [`BodySpans::close`] sets how the body ended and ends it. The
+/// body runs inside no `tracing` span of its own (`Span::none()`).
+pub struct OtlpBodySpans {
+    maker: OtlpEndedSpanMaker,
+    open: Mutex<HashMap<BodyRunKey, OpenAttemptSpan>>,
+}
+
+/// The span of an attempt whose body runs, and what the child does for its
+/// export when it ends.
+struct OpenAttemptSpan {
+    span: opentelemetry_sdk::trace::Span,
+    execution: ExecutionMode,
+}
+
+impl OtlpBodySpans {
+    /// Builds the exporter of `endpoint` with a batched background processor
+    /// on the Tokio runtime that is entered.
+    ///
+    /// Errors: [`OtlpTraceError::ExporterBuild`] if the endpoint or HTTP client
+    /// cannot be configured.
+    pub fn from_endpoint(endpoint: &OtlpEndpointText) -> Result<Self, OtlpTraceError> {
+        Ok(Self::from_maker(OtlpEndedSpanMaker::from_endpoint(
+            endpoint,
+        )?))
+    }
+
+    /// The spans of the bodies on the provider of `maker`.
+    fn from_maker(maker: OtlpEndedSpanMaker) -> Self {
+        Self {
+            maker,
+            open: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Wraps an already-configured [`SdkTracerProvider`].
+    pub fn from_provider(provider: SdkTracerProvider) -> Self {
+        Self::from_maker(OtlpEndedSpanMaker::from_provider(provider))
+    }
+
+    /// Flushes the buffered spans to the exporter, waiting at most `bound`.
+    /// Whether the flush finished in time does not change how an attempt
+    /// ends: a slow or absent collector costs the spans, not the task.
+    fn flush_within(&self, bound: Duration) {
+        let provider = self.maker.provider.clone();
+        let (done, flushed) = mpsc::channel::<()>();
+        let _flusher = std::thread::spawn(move || {
+            let outcome = provider.force_flush();
+            if let Err(error) = &outcome {
+                tracing::warn!("the spans of the attempts were not flushed: {error}");
+            }
+            let _ = done.send(());
+        });
+        if flushed.recv_timeout(bound).is_err() {
+            tracing::warn!(
+                "the spans of the attempts were not flushed within {bound:?}; the collector does \
+                 not answer",
+            );
+        }
+    }
+}
+
+/// How a body ended, for its span.
+struct EndedBody {
+    /// The value of `horsies.attempt.end`.
+    end: &'static str,
+    /// The `error.type` of the span, when the end is an error.
+    error_type: Option<String>,
+}
+
+/// How the span of a body that ended with `end` reads. Pure.
+fn ended_body_of(end: &BodyOutcome<'_>) -> EndedBody {
+    match end {
+        BodyOutcome::Returned => EndedBody {
+            end: "returned",
+            error_type: None,
+        },
+        BodyOutcome::Failed { error_code } => EndedBody {
+            end: "failed",
+            error_type: Some(error_code.to_string()),
+        },
+        BodyOutcome::TimedOut => EndedBody {
+            end: "timed_out",
+            error_type: Some(crate::catalog::BuiltInCode::TaskTimeout.as_str().to_owned()),
+        },
+        BodyOutcome::StoppedAtDrain => EndedBody {
+            end: "stopped_at_drain",
+            error_type: None,
+        },
+        BodyOutcome::Cancelled => EndedBody {
+            end: "cancelled",
+            error_type: Some(crate::catalog::TASK_CANCELLED_CODE.to_owned()),
+        },
+        BodyOutcome::ClaimLost => EndedBody {
+            end: "claim_lost",
+            error_type: None,
+        },
+    }
+}
+
+impl BodySpans for OtlpBodySpans {
+    fn open(&self, run: &BodyRun<'_>) -> tracing::Span {
+        let parent_cx = self.maker.parent_context(run.carrier);
+        let tracer = self.maker.provider.tracer(TRACER_SCOPE);
+        let builder = tracer
+            .span_builder(format!("horsies.task.{}", run.task_name))
+            .with_kind(SpanKind::Consumer)
+            .with_attributes(common_attributes(&AttemptFacts {
+                task_id: run.task_id,
+                task_name: run.task_name,
+                queue_name: run.queue_name,
+                attempt: run.attempt.get(),
+                worker_id: run.worker_id,
+                execution: run.execution,
+                workflow: run.workflow,
+            }));
+        let span = tracer.build_with_context(builder, &parent_cx);
+        let replaced = self
+            .open
+            .lock()
+            .expect("the open span lock is not poisoned")
+            .insert(
+                run.key(),
+                OpenAttemptSpan {
+                    span,
+                    execution: run.execution,
+                },
+            );
+        assert!(
+            replaced.is_none(),
+            "the body of attempt {} of task {} opened twice",
+            run.attempt.get(),
+            run.task_id,
+        );
+        tracing::Span::none()
+    }
+
+    fn close(&self, run: BodyRunKey, _span: &tracing::Span, end: &BodyOutcome<'_>) {
+        let open = self
+            .open
+            .lock()
+            .expect("the open span lock is not poisoned")
+            .remove(&run);
+        let Some(OpenAttemptSpan {
+            mut span,
+            execution,
+        }) = open
+        else {
+            panic!(
+                "the body of attempt {} of task {} closed with no open span",
+                run.attempt.get(),
+                run.task_id,
+            );
+        };
+        let ended = ended_body_of(end);
+        span.set_attribute(KeyValue::new("horsies.attempt.end", ended.end));
+        if let Some(error_type) = ended.error_type {
+            span.set_status(Status::error(error_type.clone()));
+            span.set_attribute(KeyValue::new("error.type", error_type));
+        }
+        span.end();
+        match execution {
+            ExecutionMode::Isolated => self.flush_within(ISOLATED_FLUSH_BOUND),
+            ExecutionMode::SharedAsync | ExecutionMode::SharedThread => {}
+        }
+    }
+
+    fn finish(&self) {
+        self.flush_within(STOP_FLUSH_BOUND);
+    }
 }
 
 /// Case-insensitive [`Extractor`] adapter over the stored trace carrier map.
@@ -221,6 +445,7 @@ mod tests {
 
     use super::*;
     use crate::catalog::{BuiltInCode, SeatEndCode};
+    use crate::core::task::error::{OperationalCode, TaskErrorCode};
     use crate::core::task::ExecutionMode;
     use crate::events::AttemptNumber;
     use crate::telemetry::logs::{LogFormat, LogSubscriber};
@@ -251,7 +476,7 @@ mod tests {
         carrier: &'a BodyCarrier,
         started_at: DateTime<Utc>,
         ended_at: DateTime<Utc>,
-        workflow: EndedWorkflow,
+        workflow: RunWorkflow,
     ) -> EndedAttempt<'a> {
         EndedAttempt {
             task_id: Uuid::from_u128(0x0192_f3b4_5c6d_7e8f_9a0b_1c2d_3e4f_5a6b),
@@ -287,11 +512,11 @@ mod tests {
             &carrier,
             started_at,
             ended_at,
-            EndedWorkflow::Known(RunWorkflow::InWorkflow {
+            RunWorkflow::InWorkflow {
                 workflow_id,
                 node_index: WorkflowNodeIndex::try_from(3).expect("node 3"),
                 root_workflow_id: root_id,
-            }),
+            },
         );
 
         let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -331,6 +556,10 @@ mod tests {
             Some(workflow_id.to_string().as_str())
         );
         assert_eq!(attr("horsies.workflow.node_index").as_deref(), Some("3"));
+        assert_eq!(
+            attr("horsies.workflow.root_id").as_deref(),
+            Some(root_id.to_string().as_str())
+        );
 
         let log_line = String::from_utf8(buf.lock().expect("buf").clone()).expect("utf8");
         assert!(
@@ -390,12 +619,7 @@ mod tests {
         let started_at = DateTime::from_timestamp(1_700_000_000, 0).expect("start");
         let ended_at = DateTime::from_timestamp(1_700_000_003, 0).expect("end");
         let carrier = sample_carrier();
-        let attempt = sample_attempt(
-            &carrier,
-            started_at,
-            ended_at,
-            EndedWorkflow::WorkflowNotKnown,
-        );
+        let attempt = sample_attempt(&carrier, started_at, ended_at, RunWorkflow::NotInWorkflow);
         maker.make(&attempt);
         maker.force_flush().expect("force flush over HTTP");
         maker.shutdown().expect("shutdown OTLP provider");
@@ -415,6 +639,365 @@ mod tests {
                 .any(|w| w == b"horsies.task.app.charge"),
             "OTLP protobuf payload must contain span name"
         );
+    }
+
+    const SENT_TRACE_ID: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+    const SENT_SPAN_ID: &str = "00f067aa0ba902b7";
+
+    fn body_run<'a>(
+        carrier: &'a BodyCarrier,
+        execution: ExecutionMode,
+        workflow: RunWorkflow,
+    ) -> BodyRun<'a> {
+        BodyRun {
+            task_id: Uuid::from_u128(0x0192_f3b4_5c6d_7e8f_9a0b_1c2d_3e4f_5a6b),
+            task_name: "app.charge",
+            queue_name: "payments",
+            attempt: AttemptNumber::from_constant(2),
+            worker_id: "worker-7",
+            execution,
+            workflow,
+            carrier,
+        }
+    }
+
+    fn capturing_body_spans() -> (OtlpBodySpans, Arc<Mutex<Vec<SpanData>>>) {
+        let exporter = CapturingExporter::default();
+        let captured = Arc::clone(&exporter.spans);
+        let provider = SdkTracerProvider::builder()
+            .with_simple_exporter(exporter)
+            .build();
+        (OtlpBodySpans::from_provider(provider), captured)
+    }
+
+    fn attribute_of(span: &SpanData, key: &str) -> Option<String> {
+        span.attributes
+            .iter()
+            .find(|kv| kv.key.as_str() == key)
+            .map(|kv| kv.value.as_str().into_owned())
+    }
+
+    #[test]
+    fn a_body_span_opens_in_the_trace_of_the_send_and_ends_when_the_body_closes() {
+        let (spans, captured) = capturing_body_spans();
+        let carrier = sample_carrier();
+        let workflow_id = Uuid::from_u128(0x1111);
+        let root_id = Uuid::from_u128(0x2222);
+        let run = body_run(
+            &carrier,
+            ExecutionMode::SharedAsync,
+            RunWorkflow::InWorkflow {
+                workflow_id,
+                node_index: WorkflowNodeIndex::try_from(3).expect("node 3"),
+                root_workflow_id: root_id,
+            },
+        );
+
+        let handle = spans.open(&run);
+        assert!(
+            captured.lock().expect("lock spans").is_empty(),
+            "a span that is open is not exported"
+        );
+        spans.close(run.key(), &handle, &BodyOutcome::Returned);
+
+        let exported = captured.lock().expect("lock spans");
+        assert_eq!(exported.len(), 1);
+        let span = &exported[0];
+        assert_eq!(span.name, "horsies.task.app.charge");
+        assert_eq!(span.span_context.trace_id().to_string(), SENT_TRACE_ID);
+        assert_eq!(span.parent_span_id.to_string(), SENT_SPAN_ID);
+        assert_eq!(span.status, Status::Unset);
+        assert_eq!(
+            attribute_of(span, "horsies.attempt.end").as_deref(),
+            Some("returned")
+        );
+        assert_eq!(attribute_of(span, "error.type"), None);
+        assert_eq!(attribute_of(span, "horsies.attempt").as_deref(), Some("2"));
+        assert_eq!(
+            attribute_of(span, "horsies.execution").as_deref(),
+            Some("SHARED_ASYNC")
+        );
+        assert_eq!(
+            attribute_of(span, "horsies.workflow.id").as_deref(),
+            Some(workflow_id.to_string().as_str())
+        );
+        assert_eq!(
+            attribute_of(span, "horsies.workflow.node_index").as_deref(),
+            Some("3")
+        );
+        assert_eq!(
+            attribute_of(span, "horsies.workflow.root_id").as_deref(),
+            Some(root_id.to_string().as_str())
+        );
+        assert!(span.end_time >= span.start_time);
+    }
+
+    #[test]
+    fn a_body_span_of_a_task_outside_a_workflow_has_no_workflow_attribute() {
+        let (spans, captured) = capturing_body_spans();
+        let carrier = BodyCarrier::NoCarrier;
+        let run = body_run(
+            &carrier,
+            ExecutionMode::SharedThread,
+            RunWorkflow::NotInWorkflow,
+        );
+        let handle = spans.open(&run);
+        spans.close(run.key(), &handle, &BodyOutcome::Returned);
+
+        let exported = captured.lock().expect("lock spans");
+        assert_eq!(exported.len(), 1);
+        for key in [
+            "horsies.workflow.id",
+            "horsies.workflow.node_index",
+            "horsies.workflow.root_id",
+        ] {
+            assert_eq!(attribute_of(&exported[0], key), None, "{key}");
+        }
+        assert_eq!(
+            exported[0].parent_span_id,
+            opentelemetry::trace::SpanId::INVALID
+        );
+    }
+
+    #[test]
+    fn a_body_span_names_how_the_body_ended() {
+        let timed_out = (BodyOutcome::TimedOut, "timed_out", Some("TASK_TIMEOUT"));
+        let cancelled = (BodyOutcome::Cancelled, "cancelled", Some("TASK_CANCELLED"));
+        let drained = (BodyOutcome::StoppedAtDrain, "stopped_at_drain", None);
+        let lost = (BodyOutcome::ClaimLost, "claim_lost", None);
+        let code = TaskErrorCode::BuiltIn(OperationalCode::UnhandledException.into());
+        let failed = (
+            BodyOutcome::Failed { error_code: &code },
+            "failed",
+            Some("UNHANDLED_EXCEPTION"),
+        );
+        for (outcome, end, error_type) in [timed_out, cancelled, drained, lost, failed] {
+            let (spans, captured) = capturing_body_spans();
+            let carrier = BodyCarrier::NoCarrier;
+            let run = body_run(
+                &carrier,
+                ExecutionMode::SharedAsync,
+                RunWorkflow::NotInWorkflow,
+            );
+            let handle = spans.open(&run);
+            spans.close(run.key(), &handle, &outcome);
+
+            let exported = captured.lock().expect("lock spans");
+            assert_eq!(exported.len(), 1, "{end}");
+            assert_eq!(
+                attribute_of(&exported[0], "horsies.attempt.end").as_deref(),
+                Some(end)
+            );
+            assert_eq!(
+                attribute_of(&exported[0], "error.type").as_deref(),
+                error_type,
+                "{end}"
+            );
+            let status = match error_type {
+                Some(code) => Status::error(code),
+                None => Status::Unset,
+            };
+            assert_eq!(exported[0].status, status, "{end}");
+        }
+    }
+
+    /// A collector on a local port. It reads each request; it answers `200`
+    /// only when `answer` is `AnswerRequests`, else it holds the connection.
+    enum CollectorAnswer {
+        AnswerRequests,
+        HoldConnections,
+    }
+
+    async fn spawn_collector(answer: CollectorAnswer) -> (OtlpEndpointText, Arc<Mutex<Vec<u8>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind collector");
+        let addr = listener.local_addr().expect("collector address");
+        let received = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let stored = Arc::clone(&received);
+        let _server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let stored = Arc::clone(&stored);
+                let answers = matches!(answer, CollectorAnswer::AnswerRequests);
+                let _connection = tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut chunk = [0_u8; 4096];
+                    loop {
+                        let Ok(read) = stream.read(&mut chunk).await else {
+                            return;
+                        };
+                        if read == 0 {
+                            return;
+                        }
+                        request.extend_from_slice(&chunk[..read]);
+                        stored
+                            .lock()
+                            .expect("store request")
+                            .extend_from_slice(&chunk[..read]);
+                        if answers && request_is_complete(&request) {
+                            let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+                            if stream.write_all(reply).await.is_err() {
+                                return;
+                            }
+                            request.clear();
+                        }
+                    }
+                });
+            }
+        });
+        let endpoint = OtlpEndpointText::new(format!("http://{addr}/v1/traces"))
+            .expect("the collector endpoint is valid");
+        (endpoint, received)
+    }
+
+    fn request_is_complete(request: &[u8]) -> bool {
+        let Some(head_end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return false;
+        };
+        let head = String::from_utf8_lossy(&request[..head_end]);
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        request.len() >= head_end + 4 + length
+    }
+
+    fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+    }
+
+    /// The runtime of an isolated child has two threads
+    /// (`SMALL_RUNTIME_THREADS`): the end of the attempt blocks one while the
+    /// batch task of the exporter runs on the other. The test runs on a
+    /// runtime of the same size.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_isolated_body_span_has_left_for_the_collector_when_the_body_closes() {
+        let (endpoint, received) = spawn_collector(CollectorAnswer::AnswerRequests).await;
+        let spans = OtlpBodySpans::from_endpoint(&endpoint).expect("build the exporter");
+        let carrier = sample_carrier();
+        let run = body_run(
+            &carrier,
+            ExecutionMode::Isolated,
+            RunWorkflow::NotInWorkflow,
+        );
+
+        let handle = spans.open(&run);
+        spans.close(run.key(), &handle, &BodyOutcome::Returned);
+
+        let body = received.lock().expect("read received").clone();
+        assert!(
+            contains_bytes(&body, b"horsies.task.app.charge"),
+            "the collector got no span when the close returned: {} bytes",
+            body.len()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_collector_that_never_answers_delays_an_isolated_close_by_at_most_the_flush_bound() {
+        let (endpoint, _received) = spawn_collector(CollectorAnswer::HoldConnections).await;
+        let spans = OtlpBodySpans::from_endpoint(&endpoint).expect("build the exporter");
+        let carrier = BodyCarrier::NoCarrier;
+        let run = body_run(
+            &carrier,
+            ExecutionMode::Isolated,
+            RunWorkflow::NotInWorkflow,
+        );
+
+        let handle = spans.open(&run);
+        let started = std::time::Instant::now();
+        spans.close(run.key(), &handle, &BodyOutcome::Returned);
+        let waited = started.elapsed();
+
+        assert!(
+            waited >= ISOLATED_FLUSH_BOUND,
+            "the close did not wait for the flush: {waited:?}"
+        );
+        assert!(
+            waited < ISOLATED_FLUSH_BOUND * 4,
+            "the close outlasted the flush bound: {waited:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_stop_of_a_child_hands_the_spans_of_its_shared_bodies_to_the_collector() {
+        let (endpoint, received) = spawn_collector(CollectorAnswer::AnswerRequests).await;
+        let spans = OtlpBodySpans::from_endpoint(&endpoint).expect("build the exporter");
+        let carrier = BodyCarrier::NoCarrier;
+        let run = body_run(
+            &carrier,
+            ExecutionMode::SharedAsync,
+            RunWorkflow::NotInWorkflow,
+        );
+
+        let handle = spans.open(&run);
+        spans.close(run.key(), &handle, &BodyOutcome::Returned);
+        spans.finish();
+
+        let body = received.lock().expect("read received").clone();
+        assert!(
+            contains_bytes(&body, b"horsies.task.app.charge"),
+            "the collector got no span when the child stopped: {} bytes",
+            body.len()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_shared_body_span_does_not_wait_for_the_collector_when_the_body_closes() {
+        let (endpoint, _received) = spawn_collector(CollectorAnswer::HoldConnections).await;
+        let spans = OtlpBodySpans::from_endpoint(&endpoint).expect("build the exporter");
+        let carrier = BodyCarrier::NoCarrier;
+        let run = body_run(
+            &carrier,
+            ExecutionMode::SharedAsync,
+            RunWorkflow::NotInWorkflow,
+        );
+
+        let handle = spans.open(&run);
+        let started = std::time::Instant::now();
+        spans.close(run.key(), &handle, &BodyOutcome::Returned);
+
+        assert!(
+            started.elapsed() < ISOLATED_FLUSH_BOUND,
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "closed with no open span")]
+    fn closing_a_body_that_was_never_opened_is_a_defect() {
+        let (spans, _captured) = capturing_body_spans();
+        let carrier = BodyCarrier::NoCarrier;
+        let run = body_run(
+            &carrier,
+            ExecutionMode::SharedAsync,
+            RunWorkflow::NotInWorkflow,
+        );
+        spans.close(run.key(), &tracing::Span::none(), &BodyOutcome::Returned);
+    }
+
+    #[test]
+    #[should_panic(expected = "opened twice")]
+    fn opening_one_attempt_twice_is_a_defect() {
+        let (spans, _captured) = capturing_body_spans();
+        let carrier = BodyCarrier::NoCarrier;
+        let run = body_run(
+            &carrier,
+            ExecutionMode::SharedAsync,
+            RunWorkflow::NotInWorkflow,
+        );
+        let _first = spans.open(&run);
+        let _second = spans.open(&run);
     }
 
     struct SharedBuf(Arc<Mutex<Vec<u8>>>);

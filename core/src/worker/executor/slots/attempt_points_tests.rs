@@ -31,7 +31,7 @@ fn task() -> ClaimedTask {
         retention_class_id: 1,
         origin: 1,
         execution: ExecutionMode::Isolated,
-        task_origin: TaskOrigin::Plain,
+        workflow: RunWorkflow::NotInWorkflow,
         retry: RetryFacts {
             retry_count: 0,
             max_retries: 2,

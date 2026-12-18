@@ -19,12 +19,11 @@
 //! span ([`EndedAttempt`]). With [`EndedSpanScope::NoSpans`] the child calls
 //! nothing.
 //!
-//! The frame carries the origin of the task. The worker knows no more of a
-//! graph node than that it is one (the start write of the child read the
-//! workflow and the node), so the span of a graph node task has no workflow
-//! attribute ([`EndedWorkflow::WorkflowNotKnown`]); the span of a plain task
-//! has none either, by [`RunWorkflow::NotInWorkflow`]. The handler child
-//! reads no database for a span.
+//! The frame carries the workflow node of the task ([`RunWorkflow`]): the
+//! claim of the attempt knows the workflow run, the step number and the root
+//! workflow run, so the span of a graph node names them, as the span of a
+//! child does. The span of a plain task has none ([`RunWorkflow::NotInWorkflow`]).
+//! The handler child reads no database for a span.
 //!
 //! A `make` that panics is caught and logged once per process; the child
 //! lives.
@@ -42,7 +41,7 @@ use crate::client::config::OtlpEndpointText;
 use crate::core::task::ExecutionMode;
 use crate::events::AttemptNumber;
 use crate::telemetry::otlp::{OtlpEndedSpanMaker, OtlpTraceError};
-use crate::worker::executor::protocol::{TaskOrigin, WorkerEndedSpanFrame};
+use crate::worker::executor::protocol::WorkerEndedSpanFrame;
 use crate::worker_manifest::WorkerEndedSpans;
 
 /// What the handler child does for an attempt that the worker ended.
@@ -93,17 +92,6 @@ pub trait EndedSpanMaker: Send + Sync {
     fn make(&self, attempt: &EndedAttempt<'_>);
 }
 
-/// The workflow node of the task of an attempt that the worker ended, for
-/// its span.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EndedWorkflow {
-    /// The node is known: the task is a plain task.
-    Known(RunWorkflow),
-    /// A workflow node links the task, and the worker does not know which.
-    /// The span has no workflow attribute.
-    WorkflowNotKnown,
-}
-
 /// The facts of the span of one attempt that the worker ended: the same
 /// facts as the span of a child, from the `worker_ended_span` frame.
 #[derive(Debug, Clone, Copy)]
@@ -119,7 +107,7 @@ pub struct EndedAttempt<'a> {
     /// The execution class of the child that ran the attempt.
     pub execution: ExecutionMode,
     /// The workflow node of the task.
-    pub workflow: EndedWorkflow,
+    pub workflow: RunWorkflow,
     /// The trace carrier that the send stored on the task row.
     pub carrier: &'a BodyCarrier,
     /// How the attempt ended on its seat.
@@ -178,7 +166,7 @@ impl EndedSpans {
             attempt: frame.attempt,
             worker_id: frame.worker_id.as_str(),
             execution: frame.child_execution,
-            workflow: workflow_of(frame.origin),
+            workflow: frame.workflow,
             carrier: &carrier,
             seat_end: frame.seat_end,
             error_code: frame.error_code,
@@ -192,14 +180,6 @@ impl EndedSpans {
                 EndedSpanStep::Panicked
             }
         }
-    }
-}
-
-/// The workflow node of a task of `origin`. Pure.
-fn workflow_of(origin: TaskOrigin) -> EndedWorkflow {
-    match origin {
-        TaskOrigin::Plain => EndedWorkflow::Known(RunWorkflow::NotInWorkflow),
-        TaskOrigin::GraphNode => EndedWorkflow::WorkflowNotKnown,
     }
 }
 

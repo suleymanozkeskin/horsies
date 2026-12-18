@@ -37,6 +37,7 @@ const CHILDREN_STOP_BOUND: std::time::Duration = STATE_WAIT
 fn launch(command: ChildCommand) -> ChildLaunch {
     ChildLaunch {
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
+        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
         command,
         preload: PreloadProgram::NoPreloadProgram,
         program: ChildProgram::Host,

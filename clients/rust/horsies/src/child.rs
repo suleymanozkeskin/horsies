@@ -7,7 +7,7 @@
 //! the child host with any registered notice handlers.
 
 use horsies_core::host::{
-    AppCode, AppCodeParts, BodyScope, ChildApp, ChildArgs, ChildHostFacts, ChildLogSetup,
+    AppCode, AppCodeParts, BodyScopeSource, ChildApp, ChildArgs, ChildHostFacts, ChildLogSetup,
     ChildMode, ChildStartHook, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerSpanSource,
     HostCoreWatch, child_mode, run_child_host,
 };
@@ -66,7 +66,7 @@ pub(crate) fn serve_child(pending: PendingChild, handlers: EventHandlerSet) -> !
         host: ChildHostFacts {
             hostname: std::env::var("HOSTNAME").unwrap_or_else(|_| "horsies-child".to_owned()),
             log_setup: ChildLogSetup::NoSetup,
-            body_scope: BodyScope::NoScope,
+            body_scope: BodyScopeSource::WorkerSetting,
             handler_child: HandlerChildApp {
                 handlers,
                 start_hook: pending.start_hook,

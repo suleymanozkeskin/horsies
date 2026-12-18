@@ -329,12 +329,6 @@ async def test_tasks_complete_and_the_worker_stops_in_time_when_the_trace_collec
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason='trace export: a worker whose app names an OTLP trace endpoint never opens a connection to it for a '
-    'completed attempt (15 s), so the export that the absent-collector and hung-collector tests must survive '
-    'is never tried',
-)
 async def test_a_worker_tries_to_export_the_spans_of_its_attempts_to_the_collector(db_url: str) -> None:
     with _collector_that_never_answers() as (port, accepted):
         endpoint = f'http://127.0.0.1:{port}/v1/traces'

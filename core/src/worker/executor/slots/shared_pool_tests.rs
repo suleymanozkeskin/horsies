@@ -139,7 +139,7 @@ fn claimed(execution: ExecutionMode) -> ClaimedTask {
         retention_class_id: 1,
         origin: 1,
         execution,
-        task_origin: TaskOrigin::Plain,
+        workflow: RunWorkflow::NotInWorkflow,
         retry: RetryFacts {
             retry_count: 0,
             max_retries: 0,
@@ -268,6 +268,7 @@ fn scripted_child(kind: SharedChildKindOfTest, frames: &[ChildFrame], after: &st
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: task.origin,
+            workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work: work_of(kind),
             input: TaskInputText::new("{}".to_owned()),
             trace: crate::events::RunTrace::NoCarrier,

@@ -95,7 +95,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinError;
 use uuid::Uuid;
 
-use super::body_scope::{BodyOutcome, OpenBody, RunWorkflow, SpanSource};
+use super::body_scope::{BodyOutcome, OpenBody, SpanSource};
 use super::end_path::{
     AsyncProgress, BlockingLatch, EndPathEntry, IsolatedReports, ProgressTicker, ThreadEndPath,
 };
@@ -484,6 +484,7 @@ pub(super) async fn run_isolated(
         tree_root: _,
         operation_chain_root,
         origin,
+        workflow,
         lineage,
         work,
         trace,
@@ -515,7 +516,6 @@ pub(super) async fn run_isolated(
         )
         .await;
     }
-    let workflow = RunWorkflow::NotInWorkflow;
     match scope.cancel_state() {
         SignalState::NotFired
         | SignalState::EndPath
@@ -540,7 +540,7 @@ pub(super) async fn run_isolated(
         IsolatedWork::Run => match prepare(&context.code, &facts.task_name, &input) {
             Prepared::Ended(end) => end,
             Prepared::Body { task, input } => {
-                let body = context.host.body_scope.open(
+                let body = context.body_scope.open(
                     &facts,
                     ExecutionMode::Isolated,
                     SpanSource {
@@ -1225,7 +1225,7 @@ pub(super) async fn async_seat_run(
 ) -> (SeatEnd, AttemptStart, RunAfter) {
     let run_ref = run_ref_of(run);
     let started_at = facts.begun_at;
-    let workflow = RunWorkflow::NotInWorkflow;
+    let workflow = run.workflow;
     let (end, post) = match (signal.state(), work) {
         (
             SignalState::Fired {
@@ -1363,7 +1363,6 @@ async fn async_body(
         };
     let scope = RunScope::timed(watch.register(run_ref), facts.task_attempt(), signal);
     let open = context
-        .host
         .body_scope
         .open(facts, ExecutionMode::SharedAsync, span);
     let calls = context.relay.attempt_of(AttemptOccupant::Shared {
@@ -2039,7 +2038,7 @@ fn thread_seat_run(
     let started_at = facts.begun_at;
     let span = SpanSource {
         trace: &run.trace,
-        workflow: RunWorkflow::NotInWorkflow,
+        workflow: run.workflow,
     };
     let (end, post) = match work {
         ThreadSeatWork::Refusal(refusal) => {
@@ -2415,7 +2414,6 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, PostBodyCh
         }
     });
     let open = context
-        .host
         .body_scope
         .open(facts, ExecutionMode::SharedThread, span);
     let ticker = Arc::new(ProgressTicker::new(

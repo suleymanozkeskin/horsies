@@ -36,51 +36,12 @@ use super::run_work::CancelCause;
 use crate::core::task::error::TaskErrorCode;
 use crate::core::task::fn_trait::RawTaskResult;
 use crate::events::{AttemptNumber, RunTrace};
+use crate::telemetry::otlp::{OtlpBodySpans, OtlpTraceError};
+pub use crate::worker::executor::protocol::{
+    NegativeWorkflowNodeIndex, RunWorkflow, WorkflowNodeIndex,
+};
+use crate::worker_manifest::WorkerEndedSpans;
 use crate::ExecutionMode;
-
-/// Non-negative workflow node/step index carried by span attribution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct WorkflowNodeIndex(i32);
-
-impl WorkflowNodeIndex {
-    /// Smallest valid node index (0).
-    pub const SMALLEST: Self = Self(0);
-
-    /// Raw signed integer value.
-    pub fn as_i32(self) -> i32 {
-        self.0
-    }
-}
-
-/// Refusal of a negative [`WorkflowNodeIndex`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("workflow node index must be non-negative, got {0}")]
-pub struct NegativeWorkflowNodeIndex(pub i32);
-
-impl TryFrom<i32> for WorkflowNodeIndex {
-    type Error = NegativeWorkflowNodeIndex;
-
-    fn try_from(value: i32) -> Result<Self, Self::Error> {
-        if value < 0 {
-            Err(NegativeWorkflowNodeIndex(value))
-        } else {
-            Ok(Self(value))
-        }
-    }
-}
-
-/// Whether a run is linked to a workflow node for telemetry span attribution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RunWorkflow {
-    /// A standalone task run not linked to a workflow node.
-    NotInWorkflow,
-    /// A task run linked to a workflow node.
-    InWorkflow {
-        workflow_id: Uuid,
-        node_index: WorkflowNodeIndex,
-        root_workflow_id: Uuid,
-    },
-}
 
 /// What the host does around each task body of a child.
 #[derive(Clone)]
@@ -89,6 +50,44 @@ pub enum BodyScope {
     NoScope,
     /// Each body runs inside the span that the client opens.
     Spans(Arc<dyn BodySpans>),
+}
+
+/// Where the task child gets its [`BodyScope`].
+#[derive(Clone)]
+pub enum BodyScopeSource {
+    /// The scope that the host built itself (a test child, an in-process
+    /// host).
+    Scope(BodyScope),
+    /// The setting of the worker: the task child builds its scope from the
+    /// `ended_spans` member of its init frame ([`BodyScope::from_manifest`]),
+    /// as the handler child does. Every client that serves a worker uses
+    /// this; none reads an endpoint itself.
+    WorkerSetting,
+}
+
+impl BodyScope {
+    /// Builds the scope of a task child from the worker manifest setting. The
+    /// exporter starts on the Tokio runtime that is entered.
+    ///
+    /// Errors: [`OtlpTraceError`] when the exporter of the worker's endpoint
+    /// cannot be built. The cause repeats, so the boot of the child fails.
+    pub fn from_manifest(spans: &WorkerEndedSpans) -> Result<Self, OtlpTraceError> {
+        match spans {
+            WorkerEndedSpans::NoSpans => Ok(Self::NoScope),
+            WorkerEndedSpans::MakeSpans { endpoint } => Ok(Self::Spans(Arc::new(
+                OtlpBodySpans::from_endpoint(endpoint)?,
+            ))),
+        }
+    }
+
+    /// The child stops serving: gives the client the chance to hand on what
+    /// it buffers ([`BodySpans::finish`]).
+    pub(super) fn finish(&self) {
+        match self {
+            BodyScope::NoScope => {}
+            BodyScope::Spans(spans) => spans.finish(),
+        }
+    }
 }
 
 /// The spans of the task bodies of a child, opened by the client.
@@ -109,6 +108,11 @@ pub trait BodySpans: Send + Sync {
     /// span cannot: `Span::none()` has no id. The host drops its handle on
     /// the span after this call.
     fn close(&self, run: BodyRunKey, span: &tracing::Span, end: &BodyOutcome<'_>);
+
+    /// The child stops serving: hand on what the client still buffers. The
+    /// host calls it once, on the thread that boots the child, after the last
+    /// body ended. The default does nothing.
+    fn finish(&self) {}
 }
 
 /// The run that a body belongs to: the task and its attempt. It is the key

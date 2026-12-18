@@ -120,6 +120,9 @@ pub struct ChildLaunch {
     /// Whether the children that commit feed events send them to the worker
     /// parent: when the app has an event handler.
     pub notice_forwarding: NoticeForwarding,
+    /// The worker's setting for the spans of the attempts that it ends. A task
+    /// child exports the span of each attempt that it ends to the endpoint.
+    pub ended_spans: WorkerEndedSpans,
 }
 
 /// How the preload process of the children starts (Linux).
@@ -330,7 +333,7 @@ fn init_frame(launch: &ChildLaunch, child_kind: ChildKind, facts: &PoolFacts) ->
             WorkerWorkloadKind::TasksOnly => NoticeForwarding::NotForwarded,
             WorkerWorkloadKind::WithWorkflows => launch.notice_forwarding,
         },
-        ended_spans: WorkerEndedSpans::NoSpans,
+        ended_spans: launch.ended_spans.clone(),
     }
 }
 

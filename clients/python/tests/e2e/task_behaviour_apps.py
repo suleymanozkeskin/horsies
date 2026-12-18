@@ -17,6 +17,7 @@ from datetime import timedelta
 from typing import Any
 
 import horsies
+from opentelemetry import trace
 
 SECOND = timedelta(seconds=1)
 
@@ -45,6 +46,14 @@ class PathOnly:
 @dataclass(frozen=True)
 class Num:
     n: int
+
+
+@dataclass(frozen=True)
+class Traced:
+    """A durable body takes `trace_id` (32 hex digits) as the trace that its sends continue."""
+
+    trace_id: str
+    value: int
 
 
 @dataclass(frozen=True)
@@ -329,6 +338,16 @@ async def raises_after_memory(attempt: horsies.AsyncAttempt, megabytes: int) -> 
     raise _NotBeforeError(f'failed holding {len(held)} bytes')
 
 
+class _RaisedByTheBodyError(Exception):
+    pass
+
+
+@_shared('lv_raises_unhandled', 15)
+async def raises_unhandled(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+    _ = (attempt, value)
+    raise _RaisedByTheBodyError('the body raised')
+
+
 @_isolated('lv_pid', 30)
 async def report_pid(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
     _ = (attempt, value)
@@ -459,6 +478,64 @@ def timeout_graph(g: horsies.GraphBuilder, hold: Hold) -> horsies.GraphEnd[int]:
     return g.end(output=node, completes_when=horsies.AllOf(node))
 
 
+# The span that a durable body continues: the trace of its input and a fixed span id, made current for the body.
+BODY_SPAN_ID = 0x00F067AA0BA902B7
+
+
+@horsies.durable_function(
+    'lv_trace_child',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=timedelta(minutes=5),
+    retention=horsies.Retention.days(7),
+)
+async def trace_child(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
+    stepped = await ctx.run_step(thread_value, value)
+    assert isinstance(stepped, horsies.Completed), stepped
+    return horsies.Ok(stepped.value)
+
+
+@horsies.durable_function(
+    'lv_trace_parent',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=timedelta(minutes=5),
+    retention=horsies.Retention.days(7),
+)
+async def trace_parent(ctx: horsies.AsyncWorkflowContext, traced: Traced) -> horsies.WorkflowResult[str]:
+    """Sends a task and starts a workflow inside a span, with a step between them that suspends the body (the body
+    runs again from its record, so the sends are not repeated). Gives the text of the id of the run that it started."""
+    body_span = trace.NonRecordingSpan(
+        trace.SpanContext(
+            trace_id=int(traced.trace_id, 16),
+            span_id=BODY_SPAN_ID,
+            is_remote=True,
+            trace_flags=trace.TraceFlags(trace.TraceFlags.SAMPLED),
+        )
+    )
+    with trace.use_span(body_span):
+        sent = await ctx.send(async_value, traced.value)
+        assert isinstance(sent, horsies.Sent), sent
+        stepped = await ctx.run_step(report_pid, traced.value)
+        assert isinstance(stepped, horsies.Completed), stepped
+        started = await ctx.start(trace_child, traced.value)
+        assert isinstance(started, horsies.Started), started
+    return horsies.Ok(started.run.id.to_text())
+
+
+@horsies.durable_function(
+    'lv_graph_under_durable',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=timedelta(minutes=5),
+    retention=horsies.Retention.days(7),
+)
+async def graph_under_durable(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
+    child = await ctx.run_child(chain_graph, value)
+    assert isinstance(child, horsies.Completed), child
+    return horsies.Ok(child.value)
+
+
 LIVE_DEFS = horsies.Definitions(
     tasks=(
         loop_report,
@@ -498,8 +575,9 @@ LIVE_DEFS = horsies.Definitions(
         async_value,
         declared_failure,
         child_hook_pid,
+        raises_unhandled,
     ),
-    workflows=(chain_graph, left_work_graph, timeout_graph),
+    workflows=(chain_graph, left_work_graph, timeout_graph, trace_parent, trace_child, graph_under_durable),
 )
 
 

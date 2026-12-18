@@ -278,6 +278,7 @@ fn a_run_frame_carries_the_tree_root_of_its_run_and_refuses_a_missing_one() {
         "begun_at": "2026-11-16T09:30:00.123456Z",
         "retention_class_id": 1,
         "origin": 1,
+        "workflow": {"kind": "not_in_workflow"},
         "lineage": {"rerun_epoch": null, "origin": {"kind": "sent_by_caller"}, "root_origin": {"kind": "sent_by_caller"}},
         "work": {"kind": "run"},
         "trace": {"kind": "no_carrier"},

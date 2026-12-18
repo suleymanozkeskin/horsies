@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::dispatch::{
     AttemptEnd, CancelledEnd, ClaimedTask, ExecutionMode, NotRunCause, RetryFacts, RetryPlacement,
-    Settlement, TaskOrigin, TerminalState, TimeoutCancel, TimeoutSeen, WrittenEnd,
+    RunWorkflow, Settlement, TerminalState, TimeoutCancel, TimeoutSeen, WrittenEnd,
 };
 use super::outcome::OutcomeWriter;
 use crate::broker::core_rows::StatementLog;
@@ -115,7 +115,7 @@ pub(super) async fn make_claimed_task(
         retention_class_id: fx.period_14d_class,
         origin: 1,
         execution: ExecutionMode::SharedAsync,
-        task_origin: TaskOrigin::Plain,
+        workflow: RunWorkflow::NotInWorkflow,
         retry: RetryFacts {
             retry_count: 0,
             max_retries: i32::from(max_attempts - 1),
@@ -975,7 +975,7 @@ async fn seed_plain_begun_tasks(
             retention_class_id: h.task_class_id,
             origin: 1,
             execution: ExecutionMode::SharedAsync,
-            task_origin: TaskOrigin::Plain,
+            workflow: RunWorkflow::NotInWorkflow,
             retry: RetryFacts {
                 retry_count: 0,
                 max_retries: 0,
@@ -1010,7 +1010,11 @@ fn step_claimed_tasks(
                 retention_class_id: c.retention_class_id,
                 origin: 2,
                 execution: ExecutionMode::SharedAsync,
-                task_origin: TaskOrigin::GraphNode,
+                workflow: RunWorkflow::InWorkflow {
+                    workflow_id: uuid::Uuid::from_u128(0x57),
+                    node_index: crate::worker::executor::protocol::WorkflowNodeIndex::SMALLEST,
+                    root_workflow_id: uuid::Uuid::from_u128(0x58),
+                },
                 retry: RetryFacts {
                     retry_count: 0,
                     max_retries: 0,

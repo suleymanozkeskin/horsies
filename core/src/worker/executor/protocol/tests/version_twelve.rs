@@ -13,7 +13,8 @@ use crate::core::task::ExecutionMode;
 use crate::events::RunTrace;
 use crate::feed::packed::{decode_group, encode_event, FeedEventKind, PackedEvent};
 use crate::worker::executor::protocol::{
-    NoticeBatch, NoticeCountOutOfBounds, NoticeForwarding, TaskOrigin, WorkerEndedSpanFrame,
+    NoticeBatch, NoticeCountOutOfBounds, NoticeForwarding, RunWorkflow, WorkerEndedSpanFrame,
+    WorkflowNodeIndex,
 };
 
 fn packed_event(number: i64) -> PackedEvent {
@@ -134,7 +135,11 @@ fn span_frame() -> WorkerEndedSpanFrame {
         started_at: chrono::DateTime::from_timestamp_nanos(1_700_000_000_000_123_456),
         ended_at: chrono::DateTime::from_timestamp_nanos(1_700_000_030_500_654_321),
         trace: carrier_trace(),
-        origin: TaskOrigin::GraphNode,
+        workflow: RunWorkflow::InWorkflow {
+            workflow_id: Uuid::from_u128(0x61),
+            node_index: WorkflowNodeIndex::try_from(3).unwrap(),
+            root_workflow_id: Uuid::from_u128(0x62),
+        },
     }
 }
 
@@ -151,7 +156,8 @@ fn the_worker_ended_span_frame_has_its_pinned_bytes() {
                 r#""started_at":"2023-11-14T22:13:20.000123456Z","#,
                 r#""ended_at":"2023-11-14T22:13:50.500654321Z","#,
                 r#""trace":{"kind":"carrier","text":"{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"},"#,
-                r#""origin":"GRAPH_NODE"}"#,
+                r#""workflow":{"kind":"in_workflow","workflow_id":"00000000-0000-0000-0000-000000000061","#,
+                r#""node_index":3,"root_workflow_id":"00000000-0000-0000-0000-000000000062"}}"#,
             ),
             b"",
         ),
@@ -162,7 +168,7 @@ fn the_worker_ended_span_frame_has_its_pinned_bytes() {
 fn a_worker_ended_span_frame_with_no_trace_round_trips() {
     let mut span = span_frame();
     span.trace = RunTrace::NoCarrier;
-    span.origin = TaskOrigin::Plain;
+    span.workflow = RunWorkflow::NotInWorkflow;
     let frame = ParentFrame::WorkerEndedSpan(span);
     let bytes = encode_parent_frame(&frame).unwrap().to_bytes();
     assert_eq!(decode_parent_bytes(&bytes), Ok(frame));

@@ -35,7 +35,7 @@ use horsies_core::definitions::{
     WorkflowVersionDeclaration,
 };
 use horsies_core::host::{
-    AppCode, AppCodeParts, AppCodec, AsyncTaskFn, BodyScope, ChildApp, ChildCommand,
+    AppCode, AppCodeParts, AppCodec, AsyncTaskFn, BodyScopeSource, ChildApp, ChildCommand,
     ChildHostFacts, ChildLogSetup, ChildStartHook, CodeRegistrationRefused, DatabaseStepBody,
     DatabaseStepBodyError, DatabaseStepCall, DatabaseStepConfig, DatabaseStepFuture,
     DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult, DurableContextHandle,
@@ -512,7 +512,7 @@ pub fn client_config(
 }
 
 /// The app of the child program: the code of the app, and the facts of a
-/// Rust binary (no log setup, no body span, no handler, the Rust runtime's
+/// Rust binary (no log setup, the body spans of the worker's setting, no handler, the Rust runtime's
 /// loop only, the standard exit, no host core).
 ///
 /// Errors: the refusal of a registration.
@@ -522,7 +522,7 @@ pub fn child_app() -> Result<ChildApp, OutsideAppRefused> {
         host: ChildHostFacts {
             hostname: "outside-client-child".to_owned(),
             log_setup: ChildLogSetup::NoSetup,
-            body_scope: BodyScope::NoScope,
+            body_scope: BodyScopeSource::WorkerSetting,
             handler_child: HandlerChildApp {
                 handlers: EventHandlerSet::new(),
                 start_hook: ChildStartHook::NoHook,

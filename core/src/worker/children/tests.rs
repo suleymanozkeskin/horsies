@@ -29,6 +29,7 @@ fn database() -> ChildDatabaseInit {
 fn launch() -> ChildLaunch {
     ChildLaunch {
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
+        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
         command: ChildCommand {
             program: PathBuf::from("/usr/bin/python3"),
             args: vec!["-m".into(), "horsies.core.worker.child_main".into()],

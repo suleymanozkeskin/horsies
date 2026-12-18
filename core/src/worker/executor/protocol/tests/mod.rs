@@ -6,6 +6,7 @@ mod frame_steps;
 mod held_blocks;
 mod python_vectors;
 mod version_eight;
+mod version_eighteen;
 mod version_eleven;
 mod version_fifteen;
 mod version_five;
@@ -847,6 +848,7 @@ fn the_isolated_run_frame_carries_the_input_as_its_body() {
                 operation_chain_root: uuid::Uuid::from_u128(0x7008),
                 lineage: crate::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
+                workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
                 work: IsolatedWork::Run,
                 trace: crate::events::RunTrace::NoCarrier,
                 input: TaskInputText::new(r#"{"a":1,"b":2}"#.to_owned()),
@@ -858,7 +860,7 @@ fn the_isolated_run_frame_carries_the_input_as_its_body() {
                 r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
                 r#""task_name":"app.tasks.add","queue_name":"default","attempt":1,"max_retries":0,"#,
                 r#""worker_id":1,"claim_generation":7,"#,
-                r#""begun_at":"2026-11-16T09:30:00.123456Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007008","origin":1,"lineage":{"rerun_epoch":null,"origin":{"kind":"sent_by_caller"},"root_origin":{"kind":"sent_by_caller"}},"#,
+                r#""begun_at":"2026-11-16T09:30:00.123456Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007008","origin":1,"workflow":{"kind":"not_in_workflow"},"lineage":{"rerun_epoch":null,"origin":{"kind":"sent_by_caller"},"root_origin":{"kind":"sent_by_caller"}},"#,
                 r#""work":{"kind":"run"},"#,
                 r#""trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
@@ -885,6 +887,7 @@ fn the_isolated_run_frame_carries_a_refusal_of_stored_options() {
                 operation_chain_root: uuid::Uuid::from_u128(0x7007),
                 lineage: crate::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
+                workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
                 work: IsolatedWork::Refusal(StoredOptionsRefusal::TimeoutValueInvalid(
                     RefusalReason::new("timeout_micros is below 1000".to_owned()).unwrap(),
                 )),
@@ -898,7 +901,7 @@ fn the_isolated_run_frame_carries_a_refusal_of_stored_options() {
                 r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
                 r#""task_name":"app.tasks.add","queue_name":"default","attempt":1,"max_retries":0,"#,
                 r#""worker_id":1,"claim_generation":7,"#,
-                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"lineage":{"rerun_epoch":null,"origin":{"kind":"sent_by_caller"},"root_origin":{"kind":"sent_by_caller"}},"#,
+                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"workflow":{"kind":"not_in_workflow"},"lineage":{"rerun_epoch":null,"origin":{"kind":"sent_by_caller"},"root_origin":{"kind":"sent_by_caller"}},"#,
                 r#""work":{"kind":"refusal","#,
                 r#""refusal":{"kind":"value_invalid","reason":"timeout_micros is below 1000"}},"#,
                 r#""trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
@@ -926,6 +929,7 @@ fn the_shared_run_frame_carries_the_seat_work() {
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
+            workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work,
             trace: crate::events::RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
@@ -939,7 +943,7 @@ fn the_shared_run_frame_carries_the_seat_work() {
                 r#""task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
                 r#""task_name":"app.tasks.fetch","queue_name":"default","attempt":1,"max_retries":0,"#,
                 r#""worker_id":1,"claim_generation":7,"#,
-                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"lineage":{{"rerun_epoch":null,"origin":{{"kind":"sent_by_caller"}},"root_origin":{{"kind":"sent_by_caller"}}}},"work":{},"#,
+                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"workflow":{{"kind":"not_in_workflow"}},"lineage":{{"rerun_epoch":null,"origin":{{"kind":"sent_by_caller"}},"root_origin":{{"kind":"sent_by_caller"}}}},"work":{},"#,
                 r#""trace":{{"kind":"no_carrier"}},"run_lease":{{"kind":"not_enforced"}}}}"#,
             ),
             work
@@ -1265,6 +1269,7 @@ fn the_begun_at_timestamp_round_trips_exactly() {
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
+            workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work: IsolatedWork::Run,
             trace: crate::events::RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
@@ -1286,7 +1291,7 @@ fn a_begun_at_with_an_offset_is_read() {
             r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
             r#""task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"#,
             r#""worker_id":1,"claim_generation":7,"#,
-            r#""begun_at":"2026-11-16T09:30:00.123456+00:00","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"lineage":{"rerun_epoch":null,"origin":{"kind":"sent_by_caller"},"root_origin":{"kind":"sent_by_caller"}},"#,
+            r#""begun_at":"2026-11-16T09:30:00.123456+00:00","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"workflow":{"kind":"not_in_workflow"},"lineage":{"rerun_epoch":null,"origin":{"kind":"sent_by_caller"},"root_origin":{"kind":"sent_by_caller"}},"#,
             r#""work":{"kind":"run"},"#,
             r#""trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
         ),
@@ -1402,7 +1407,7 @@ fn a_body_on_a_frame_without_one_is_refused() {
 #[test]
 fn input_that_is_not_utf8_is_refused() {
     let meta = format!(
-        r#"{{"kind":"run","task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":1,"claim_generation":7,"begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"lineage":{{"rerun_epoch":null,"origin":{{"kind":"sent_by_caller"}},"root_origin":{{"kind":"sent_by_caller"}}}},"work":{{"kind":"run"}},"trace":{{"kind":"no_carrier"}},"run_lease":{{"kind":"not_enforced"}}}}"#
+        r#"{{"kind":"run","task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":1,"claim_generation":7,"begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"workflow":{{"kind":"not_in_workflow"}},"lineage":{{"rerun_epoch":null,"origin":{{"kind":"sent_by_caller"}},"root_origin":{{"kind":"sent_by_caller"}}}},"work":{{"kind":"run"}},"trace":{{"kind":"no_carrier"}},"run_lease":{{"kind":"not_enforced"}}}}"#
     );
     assert_eq!(
         malformed_parent(&framed(&meta, &[0x7b, 0xff])),
@@ -1478,7 +1483,7 @@ fn a_stuck_report_names_live_work() {
 #[test]
 fn seat_work_outside_its_bounds_is_refused() {
     let meta = format!(
-        r#"{{"kind":"shared_run","dispatch":1,"task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":1,"claim_generation":7,"begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"lineage":{{"rerun_epoch":null,"origin":{{"kind":"sent_by_caller"}},"root_origin":{{"kind":"sent_by_caller"}}}},"work":{{"kind":"task","timeout_micros":999000,"cancel_grace_micros":1000000}},"trace":{{"kind":"no_carrier"}},"run_lease":{{"kind":"not_enforced"}}}}"#
+        r#"{{"kind":"shared_run","dispatch":1,"task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":1,"claim_generation":7,"begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"workflow":{{"kind":"not_in_workflow"}},"lineage":{{"rerun_epoch":null,"origin":{{"kind":"sent_by_caller"}},"root_origin":{{"kind":"sent_by_caller"}}}},"work":{{"kind":"task","timeout_micros":999000,"cancel_grace_micros":1000000}},"trace":{{"kind":"no_carrier"}},"run_lease":{{"kind":"not_enforced"}}}}"#
     );
     assert_eq!(
         malformed_parent(&framed(&meta, b"{}")),
@@ -1902,6 +1907,7 @@ fn a_run_frame_gives_the_body_the_operation_key_of_the_chain_root_of_its_claim()
         operation_chain_root: root,
         lineage: crate::core::task::AttemptLineage::of_plain_send(),
         origin: 1,
+        workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
         work: IsolatedWork::Run,
         trace: crate::events::RunTrace::NoCarrier,
         input: TaskInputText::new("{}".to_owned()),

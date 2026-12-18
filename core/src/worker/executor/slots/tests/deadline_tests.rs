@@ -156,7 +156,11 @@ fn compare_run_frame(claimed: &ClaimedTask, expected: &[u8]) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_run_frame_carries_the_claim_fields() {
     let claimed = ClaimedTask {
-        task_origin: TaskOrigin::GraphNode,
+        workflow: RunWorkflow::InWorkflow {
+            workflow_id: uuid::Uuid::from_u128(0x57),
+            node_index: crate::worker::executor::protocol::WorkflowNodeIndex::SMALLEST,
+            root_workflow_id: uuid::Uuid::from_u128(0x58),
+        },
         ..task(ExecutionMode::Isolated, "{}")
     };
     let expected = run_frame_bytes(&claimed);

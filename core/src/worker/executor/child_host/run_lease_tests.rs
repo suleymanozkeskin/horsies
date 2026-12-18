@@ -221,6 +221,7 @@ fn run_frame(run_lease: RunLease) -> ParentFrame {
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
+            workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work: IsolatedWork::Run,
             trace: RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
@@ -572,7 +573,7 @@ fn child_host_probe(fast_return: bool) {
         host: ChildHostFacts {
             hostname: "run-lease-probe".to_owned(),
             log_setup: ChildLogSetup::NoSetup,
-            body_scope: super::BodyScope::NoScope,
+            body_scope: super::BodyScopeSource::Scope(super::BodyScope::NoScope),
             handler_child: super::HandlerChildApp::without_handlers(),
             event_loop: super::EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Immediate(ExitDrain::OutputOnly),

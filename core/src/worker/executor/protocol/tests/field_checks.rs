@@ -200,6 +200,7 @@ fn the_child_decoder_refuses_a_parent_frame() {
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
+            workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work: SharedWork::AsyncTask {
                 timeout_micros: TaskTimeoutMicros::new(30_000_000).unwrap(),
                 cancel_grace_micros: CancelGraceMicros::new(5_000_000).unwrap(),

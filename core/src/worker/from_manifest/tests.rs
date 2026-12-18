@@ -41,7 +41,7 @@ use crate::worker::claim_pass::PreparedBegunAttempt;
 use crate::worker::executor::slots::scripted::{
     child_answering_every_run, idle_child_recording_pid, process_ended, TestDir,
 };
-use crate::worker::executor::slots::{PoolStopReport, TaskOrigin};
+use crate::worker::executor::slots::{PoolStopReport, RunWorkflow};
 use crate::worker::executor::supervisor::{ChildCommand, SpawnerStopReport};
 use crate::worker::retry::StoredOptions;
 use crate::worker::runner_beats::FnSelfStopHook;
@@ -453,7 +453,7 @@ fn a_begun_attempt_becomes_the_claimed_task_of_its_queue_and_class() {
     assert_eq!(claimed.task.task_id, attempt.task_run_id);
     assert_eq!(claimed.task.queue_name, "default");
     assert_eq!(claimed.task.execution, ExecutionMode::SharedAsync);
-    assert_eq!(claimed.task.task_origin, TaskOrigin::Plain);
+    assert_eq!(claimed.task.workflow, RunWorkflow::NotInWorkflow);
     assert_eq!(claimed.task.retry.retry_count, 1);
     assert_eq!(claimed.task.retry.max_retries, 2);
     assert!(matches!(
@@ -464,6 +464,123 @@ fn a_begun_attempt_becomes_the_claimed_task_of_its_queue_and_class() {
         child_run_of(&attempt, &[0xff, 0xfe], &queues),
         ChildRun::InputNotText
     );
+}
+
+/// The claimed task of an attempt that `attempt` describes, on the queue of
+/// `begun_attempt`.
+fn claimed_workflow_of(attempt: &PreparedBegunAttempt) -> RunWorkflow {
+    let queues = QueueNames::of_registered(&[("default".to_owned(), 3_i16)].into_iter().collect());
+    claimed_task_of(attempt, &queues).workflow
+}
+
+/// A node of a workflow run is claimed with its workflow run, its step
+/// number and the root of its tree: the run frames and the span of the run
+/// name them.
+#[test]
+fn a_claim_of_a_workflow_node_names_its_workflow_run_step_number_and_tree_root() {
+    let workflow_id = Uuid::from_u128(0x1111);
+    let root_id = Uuid::from_u128(0x2222);
+    let attempt = PreparedBegunAttempt {
+        workflow_run_id: Some(workflow_id),
+        step_seq: Some(4),
+        tree_root: crate::core::value_codec::CodecRoot::workflow_run(root_id),
+        ..begun_attempt()
+    };
+
+    assert_eq!(
+        claimed_workflow_of(&attempt),
+        RunWorkflow::InWorkflow {
+            workflow_id,
+            node_index: crate::worker::executor::protocol::WorkflowNodeIndex::try_from(4)
+                .expect("step 4 is a node index"),
+            root_workflow_id: root_id,
+        }
+    );
+}
+
+/// A node of a child workflow names the root of the whole tree, not its own
+/// workflow run.
+#[test]
+fn a_claim_of_a_node_of_a_child_workflow_names_the_root_of_the_tree() {
+    let child_workflow = Uuid::from_u128(0x3333);
+    let root_id = Uuid::from_u128(0x2222);
+    let attempt = PreparedBegunAttempt {
+        workflow_run_id: Some(child_workflow),
+        step_seq: Some(0),
+        tree_root: crate::core::value_codec::CodecRoot::workflow_run(root_id),
+        ..begun_attempt()
+    };
+
+    let RunWorkflow::InWorkflow {
+        workflow_id,
+        root_workflow_id,
+        ..
+    } = claimed_workflow_of(&attempt)
+    else {
+        panic!("a node of a child workflow is in a workflow");
+    };
+    assert_eq!(workflow_id, child_workflow);
+    assert_eq!(root_workflow_id, root_id);
+}
+
+/// A task run that names no workflow run and no step number is outside every
+/// workflow.
+#[test]
+fn a_claim_of_a_plain_task_is_outside_every_workflow() {
+    assert_eq!(
+        claimed_workflow_of(&begun_attempt()),
+        RunWorkflow::NotInWorkflow
+    );
+}
+
+/// The claim statement writes the workflow run and the step number
+/// together, and the tree of a node is rooted at a workflow run: a claim
+/// whose three values do not fit is a defect, with subject and cause.
+#[test]
+#[should_panic(expected = "do not describe one workflow node")]
+fn a_claim_with_a_workflow_run_and_no_step_number_is_a_defect() {
+    let attempt = PreparedBegunAttempt {
+        workflow_run_id: Some(Uuid::from_u128(0x1111)),
+        step_seq: None,
+        tree_root: crate::core::value_codec::CodecRoot::workflow_run(Uuid::from_u128(0x2222)),
+        ..begun_attempt()
+    };
+    let _workflow = claimed_workflow_of(&attempt);
+}
+
+#[test]
+#[should_panic(expected = "do not describe one workflow node")]
+fn a_claim_with_a_step_number_and_no_workflow_run_is_a_defect() {
+    let attempt = PreparedBegunAttempt {
+        workflow_run_id: None,
+        step_seq: Some(2),
+        ..begun_attempt()
+    };
+    let _workflow = claimed_workflow_of(&attempt);
+}
+
+#[test]
+#[should_panic(expected = "do not describe one workflow node")]
+fn a_claim_of_a_workflow_node_with_a_task_run_as_tree_root_is_a_defect() {
+    let attempt = PreparedBegunAttempt {
+        workflow_run_id: Some(Uuid::from_u128(0x1111)),
+        step_seq: Some(2),
+        tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(42)),
+        ..begun_attempt()
+    };
+    let _workflow = claimed_workflow_of(&attempt);
+}
+
+#[test]
+#[should_panic(expected = "step number of its workflow node")]
+fn a_claim_of_a_workflow_node_with_a_negative_step_number_is_a_defect() {
+    let attempt = PreparedBegunAttempt {
+        workflow_run_id: Some(Uuid::from_u128(0x1111)),
+        step_seq: Some(-1),
+        tree_root: crate::core::value_codec::CodecRoot::workflow_run(Uuid::from_u128(0x2222)),
+        ..begun_attempt()
+    };
+    let _workflow = claimed_workflow_of(&attempt);
 }
 
 /// The claim carries the first task run of the operation chain to the body:

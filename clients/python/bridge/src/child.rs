@@ -14,7 +14,7 @@ use std::ffi::OsString;
 use std::sync::Arc;
 
 use horsies_core::host::{
-    child_mode, run_child_host, AppCode, BodyScope, ChildApp, ChildArgs, ChildHostFacts,
+    child_mode, run_child_host, AppCode, BodyScopeSource, ChildApp, ChildArgs, ChildHostFacts,
     ChildLogSetup, ChildMode, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerSpanSource,
     HostCoreState, HostCoreStop, HostCoreWatch, HostLoop, LoopSpanDefect, CHILD_MODE_ARGUMENT,
 };
@@ -155,7 +155,7 @@ pub fn serve_child_blocking(
         host: ChildHostFacts {
             hostname: host_name,
             log_setup: ChildLogSetup::NoSetup,
-            body_scope: BodyScope::NoScope,
+            body_scope: BodyScopeSource::WorkerSetting,
             handler_child: HandlerChildApp {
                 handlers,
                 start_hook: handler_start_hook,

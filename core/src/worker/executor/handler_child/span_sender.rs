@@ -110,7 +110,7 @@ pub fn worker_ended_span_frame(
         started_at: end.started_at,
         ended_at: end.ended_at,
         trace: task.trace.clone(),
-        origin: task.task_origin,
+        workflow: task.workflow,
     })
 }
 
