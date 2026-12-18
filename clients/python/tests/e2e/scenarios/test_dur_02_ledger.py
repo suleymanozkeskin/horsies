@@ -93,22 +93,28 @@ def check_attempt_end(attempt: Any, expected_code: str | None, subject: str) -> 
     assert attempt.end.error.code == expected_code, f'{subject}: {attempt}'
 
 
-BUG_RETRY: Final = (
-    'BUG: Python encodes run_inline_step and run_database_step with RetryNoRetry '
-    '(clients/python/horsies/core/durable.py encode_run_inline_step, encode_run_database_step): the retry policy of the '
-    'task is ignored and the step has one attempt. The wire member by_task_options exists.'
-)
 BUG_TX_START: Final = (
     'BUG: tx.start in a database step raises HorsiesDefect "core fact missing: the answer of a held call carries no '
     'pre-assigned run id" (clients/python/horsies/core/wire_sends.py decode_start_in_caller_reply).'
 )
-XFAIL_BOTH: Final = pytest.mark.xfail(strict=True, reason=f'{BUG_RETRY} {BUG_TX_START}')
+BUG_THREAD_ATTEMPT_FACTS: Final = (
+    'BUG: the blocking inline step body of the shared thread seat reads attempt 1, max_attempts 1, fencing token 1 and no '
+    'worker on every attempt (clients/python/bridge/src/attempt.rs meta_from_fence, CallOrigin::InlineStep arm): the '
+    'retries run, but the body cannot count them. Rust bridge package.'
+)
+RETRY_REPRO_MODE_PARAMS: Final = [
+    pytest.param(mode, id=mode.value, marks=pytest.mark.xfail(strict=True, reason=BUG_THREAD_ATTEMPT_FACTS))
+    if mode is Mode.SHARED_THREAD
+    else pytest.param(mode, id=mode.value)
+    for mode in Mode
+]
+XFAIL_TX_START: Final = pytest.mark.xfail(strict=True, reason=BUG_TX_START)
 
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODE_PARAMS)
-@XFAIL_BOTH
+@XFAIL_TX_START
 async def test_dur_02_ledger_posting_through_inline_and_database_steps_survives_three_kills(
     scenario: Scenario, mode: Mode
 ) -> None:
@@ -248,15 +254,15 @@ async def test_dur_02_ledger_posting_through_inline_and_database_steps_survives_
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, reason=BUG_RETRY)
-async def test_dur_02_repro_inline_and_database_step_retries_follow_the_task_policy(scenario: Scenario) -> None:
-    """Smallest reproduction of BUG_RETRY: no kill. compute_fee fails twice with its declared error under a policy of
+@pytest.mark.parametrize('mode', RETRY_REPRO_MODE_PARAMS)
+async def test_dur_02_repro_inline_and_database_step_retries_follow_the_task_policy(scenario: Scenario, mode: Mode) -> None:
+    """Smallest reproduction of the ignored retry policy of inline and database steps: no kill. compute_fee fails twice with its declared error under a policy of
     three attempts and must complete on the third; flaky_entry must complete on its second attempt."""
-    prog = lp.program(Mode.SHARED_ASYNC)
+    prog = lp.program(mode)
     lp.install_rows(scenario.url)
     for gate in (lp.GATE_SIGN, lp.GATE_STAMP, lp.GATE_POST_ENTRY):
         ledger.open_gate(scenario.url, gate)
-    worker = scenario.workers.start(LOCATOR.format(mode='shared_async'), name='w1')
+    worker = scenario.workers.start(LOCATOR.format(mode=mode.value), name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         started = await when_range_open(lambda: app.start(prog.post_ledger, lp.PostingRef(entry_id=ENTRY)))

@@ -176,6 +176,7 @@ from horsies._runs import (
     WorkflowRunId,
     WorkflowRunState,
 )
+from horsies.core.zone_key import zone_key_of
 from horsies.core.codec import (
     decode_bytes,
     cancelled_end,
@@ -1161,6 +1162,14 @@ def build_schedule_create_or_change_call(
     from horsies._definitions import Task
 
     call = CallName.CHANGE_SCHEDULE if is_change else CallName.CREATE_SCHEDULE
+    zone_key = zone_key_of(timezone_val)
+    if zone_key is None:
+        return InvalidCall(
+            code=InvalidCallCode.TIME_ZONE_MISSING,
+            field='timezone',
+            subject=ReasonSubject(call=call, target=None),
+            detail=f'the time zone {timezone_val!r} has no IANA name; pass a ZoneInfo such as ZoneInfo("UTC")',
+        )
     encoded_input = encode_value(input_val)
     if isinstance(encoded_input, Err):
         return InvalidCall(
@@ -1188,7 +1197,7 @@ def build_schedule_create_or_change_call(
                 target=t_wire,
                 input=plain_input,
                 pattern=pattern._document,
-                timezone=timezone_val.key,
+                timezone=zone_key,
                 catch_up=catch_up,
                 retention=r_wire,
                 reason=reason,
@@ -1210,7 +1219,7 @@ def build_schedule_create_or_change_call(
             target=ct_wire,
             input=plain_input,
             pattern=pattern._document,
-            timezone=timezone_val.key,
+            timezone=zone_key,
             catch_up=catch_up,
             retention=cr_wire,
             reason=reason,

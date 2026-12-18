@@ -209,7 +209,7 @@ def program(mode: Mode) -> Program:
             'tally', tally_task,
             TallyIn(
                 audit_id=value.audit_id, graph_names=GRAPH_CHILDREN,
-                graph_outcomes=horsies.outcomes_of(graph_nodes),  # pyright: ignore[reportArgumentType]
+                graph_outcomes=horsies.outcomes_of(graph_nodes),
                 durable_names=DURABLE_CHILDREN, durable_outcomes=horsies.outcomes_of(durable_nodes),
             ),
             waits_for=horsies.AllOf(*[node.ended() for node in (*graph_nodes, *durable_nodes)]),

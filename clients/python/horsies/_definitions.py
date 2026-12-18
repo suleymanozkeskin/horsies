@@ -35,6 +35,7 @@ from horsies._runs import (
     TaskRunRef,
     WorkflowRunId,
 )
+from horsies.core.zone_key import zone_key_of
 from horsies.core.codec import (
     SIGNAL_BUFFER_LIMIT_ATTR,
     SIGNAL_NAME_ATTR,
@@ -1463,6 +1464,13 @@ class SchedulePattern:
         self, timezone: ZoneInfo, start: datetime, end: datetime, limit: int
     ) -> Ok[list[datetime]] | Err[InvalidCall[FireTimesInvalid]]:
         """Fire times in `[start, end)`, at most `limit` (1 to 10,000). Pure."""
+        zone_key = zone_key_of(timezone)
+        if zone_key is None:
+            return _invalid_fire_times(
+                InvalidCallCode.TIME_ZONE_MISSING.value,
+                'timezone',
+                f'the time zone {timezone!r} has no IANA name; pass a ZoneInfo such as ZoneInfo("UTC")',
+            )
         start_us = _to_epoch_micros(start)
         if start_us is None:
             return _invalid_fire_times(InvalidCallCode.TIME_ZONE_MISSING.value, 'start', 'start datetime must be timezone-aware')
@@ -1470,7 +1478,7 @@ class SchedulePattern:
         if end_us is None:
             return _invalid_fire_times(InvalidCallCode.TIME_ZONE_MISSING.value, 'end', 'end datetime must be timezone-aware')
         try:
-            times_us = _core.schedule_fire_times(self._text_for_core, timezone.key, start_us, end_us, limit)
+            times_us = _core.schedule_fire_times(self._text_for_core, zone_key, start_us, end_us, limit)
         except ValueError as err:
             code_text, _, detail = str(err).partition('|')
             return _invalid_fire_times(code_text, 'pattern', detail or str(err))
@@ -1559,6 +1567,10 @@ class Schedule:
         priority: int | None = None,
         deadline_after: timedelta | None = None,
     ) -> None:
+        if zone_key_of(timezone) is None:
+            raise HorsiesDefect(
+                'Schedule', f'timezone is {timezone!r}, which has no IANA name; pass a ZoneInfo such as ZoneInfo("UTC")'
+            )
         self._name = name
         self._target = target
         self._input = input

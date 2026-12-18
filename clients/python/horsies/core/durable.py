@@ -101,6 +101,7 @@ from horsies._runs import (
     WorkflowRunStateCode,
 )
 from horsies.core.codec_failures import DecodeFailure
+from horsies.core.retry_wire import stored_step_options
 from horsies.core.text_refusal import key_refusal, text_refusal
 from horsies.core.end_kind import run_end_kind_of
 from horsies.core.exception_text import exception_message
@@ -453,12 +454,12 @@ def _workflow_state_enum(text: str) -> WorkflowRunStateCode:
     return WorkflowRunStateCode(text)
 
 
-def _end_kind_from_wf_state(text: str) -> RunEndKind:
+def _end_kind_from_wf_state(text: str, subject: str) -> RunEndKind:
+    """The end kind of an ended workflow state text. `EXPIRED` is the state text of `DEADLINE_PASSED`. A text that
+    names no end kind is a defect of the client build (`HorsiesDefect` with the subject and the text)."""
     if text == 'EXPIRED':
         return RunEndKind.DEADLINE_PASSED
-    if text in ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED'):
-        return RunEndKind(text)
-    return RunEndKind.FAILED
+    return run_end_kind_of(text, subject)
 
 
 def _decode_absent_reason(reason: str, call: CallName) -> RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit:
@@ -517,7 +518,7 @@ def _decode_change_answer(
     if isinstance(answer, (wc.CtxWaitFirstAnsChangedAnswerReplyNotComing, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing)):
         return ReplyNotComing(
             cause=ReplyNotComingCause(answer.cause),
-            receiver_end=_end_kind_from_wf_state(answer.receiver_end),
+            receiver_end=_end_kind_from_wf_state(answer.receiver_end, f'ctx.{CallName.WAIT_REPLY.value}'),
         )
     if isinstance(answer, (wc.CtxWaitFirstAnsChangedAnswerReplied, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplied)):
         plain = _unwrap_stored_bytes(
@@ -867,6 +868,22 @@ def encode_wait_all_early(arr: SignalArrival[Any]) -> wc.CtxWaitAllReqEarlyItem:
     return wc.CtxWaitAllReqEarlyItemDeclared(name=str(sig_name), match_key=mk)
 
 
+def _inline_step_retry(task: Task[Any, Any, Any]) -> wc.CtxRunInlineStepReqConfigRetry:
+    """The retry of an inline step: by the stored options of its task, none when the task has no policy."""
+    options = stored_step_options(task._retry, task._timeout)
+    if options is None:
+        return wc.CtxRunInlineStepReqConfigRetryNoRetry()
+    return wc.CtxRunInlineStepReqConfigRetryByTaskOptions(options=options.encode('utf-8'))
+
+
+def _database_step_retry(task: DatabaseStepTask[Any, Any, Any]) -> wc.CtxRunDatabaseStepReqConfigRetry:
+    """The retry of a database step: by the stored options of its task, none when the task has no policy."""
+    options = stored_step_options(task._retry, task._timeout)
+    if options is None:
+        return wc.CtxRunDatabaseStepReqConfigRetryNoRetry()
+    return wc.CtxRunDatabaseStepReqConfigRetryByTaskOptions(options=options.encode('utf-8'))
+
+
 class DurableContextEngine:
     """Shared request-encoding and answer-decoding logic for `AsyncWorkflowContext` and `WorkflowContext`."""
 
@@ -996,7 +1013,7 @@ class DurableContextEngine:
             task_name=task.name,
             plain_input=_encoded_or_defect(input_val, 'ctx.run_inline_step', 'the step input'),
             config=wc.CtxRunInlineStepReqConfig(
-                retry=wc.CtxRunInlineStepReqConfigRetryNoRetry(),
+                retry=_inline_step_retry(task),
                 attempt_timeout=task._timeout,
                 stored_value_limit=CLUSTER_STORED_VALUE_LIMIT_BYTES,
             ),
@@ -1020,7 +1037,7 @@ class DurableContextEngine:
             task_name=task.name,
             plain_input=_encoded_or_defect(input_val, 'ctx.run_database_step', 'the step input'),
             config=wc.CtxRunDatabaseStepReqConfig(
-                retry=wc.CtxRunDatabaseStepReqConfigRetryNoRetry(),
+                retry=_database_step_retry(task),
                 step_timeout=task._timeout,
                 stored_value_limit=CLUSTER_STORED_VALUE_LIMIT_BYTES,
             ),
@@ -1638,7 +1655,7 @@ class DurableContextEngine:
                     case wc.CtxRequestEndAnsRefusedRefusalRunAlreadyEnded(state=st, ended_at=at):
                         return NotApplied(
                             RunAlreadyEnded(
-                                end=_end_kind_from_wf_state(st), ended_at=at, subject=subj, detail='already ended'
+                                end=_end_kind_from_wf_state(st, f'ctx.{CallName.REQUEST_WORKFLOW_END.value}'), ended_at=at, subject=subj, detail='already ended'
                             )
                         )
                     case wc.CtxRequestEndAnsRefusedRefusalCommandOnOwnRun():
@@ -1850,7 +1867,7 @@ def _decode_ctx_cmd_wf_refusal(ref: wc.CtxCommandWorkflowRunAnsRefusedRefusal, s
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalNotAllowedInState(state=st):
             return CommandNotAllowedInState(state=_workflow_state_enum(st), subject=subj, detail=f'not allowed in {st}')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalRunAlreadyEnded(state=st, ended_at=at):
-            return RunAlreadyEnded(end=_end_kind_from_wf_state(st), ended_at=at, subject=subj, detail='already ended')
+            return RunAlreadyEnded(end=_end_kind_from_wf_state(st, f'ctx.{subj.call.value}'), ended_at=at, subject=subj, detail='already ended')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalNotQuarantined():
             return NotQuarantined(subject=subj, detail='not quarantined')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalQuarantineNotCurrent(current=cur):
