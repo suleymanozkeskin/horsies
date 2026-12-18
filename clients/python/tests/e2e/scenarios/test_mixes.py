@@ -24,6 +24,7 @@ from tests.e2e.scenarios.mix import (
     lost_wake_up_codes,
     send_task,
     start_run,
+    state_change_time,
     task_step_run,
     wait_body_starts,
     wait_effect,
@@ -31,9 +32,10 @@ from tests.e2e.scenarios.mix import (
     wait_state_change,
     attempt_end_time,
 )
-from tests.e2e.scenarios.programs import books, claims
+from tests.e2e.scenarios.programs import books, claims, stops
 from tests.e2e.scenarios.programs.claims import (
     DOCUMENTS_PER_CLAIM,
+    RECORD_GATE,
     SCAN_GATE,
     SCORE_GATE,
     SCORE_OF_CLAIM,
@@ -45,6 +47,7 @@ CLAIMS_LOCATOR: Final = 'tests.e2e.scenarios.programs.claims:app'
 
 SCAN_STEP: Final = 1
 SCORE_STEP: Final = 2
+RECORD_STEP: Final = 4
 """The step numbers of the two queued steps of `intake` (start_step in program order)."""
 
 CLAIM_DEADLINE: Final = timedelta(seconds=6)
@@ -68,12 +71,13 @@ def expected_recorded(claim_id: str) -> Recorded:
 
 
 async def claim_at_its_gates(
-    scenario: Scenario, app: horsies.AsyncHorsies, worker_pid: int, claim_id: str, **options: Any
+    scenario: Scenario, app: horsies.AsyncHorsies, worker_pid: int, claim_id: str, *, hold_record: bool = False,
+    **options: Any,
 ) -> tuple[Any, Any, Any]:
     """Start `intake` for `claim_id`; wait until the isolated scan and the thread score stand at their gates. Gives the
     run and the two task runs of its steps."""
     prog = claims.program()
-    root = await start_run(app, prog.intake, Claim(claim_id=claim_id), **options)
+    root = await start_run(app, prog.intake, Claim(claim_id=claim_id, hold_record=hold_record), **options)
     scan_run = await task_step_run(app, root, SCAN_STEP, prog.scan_documents)
     score_run = await task_step_run(app, root, SCORE_STEP, prog.score_claim)
     await wait_body_starts(scenario.url, 'scan', claim_id, 1)
@@ -270,22 +274,27 @@ class BlockedLoopRun:
     """What the blocked-loop event of MIX-01 left behind, read after every run ended."""
 
     culprit_first_attempt: horsies.AttemptEnded
+    neighbour_first_attempt: horsies.AttemptEnded
     wake_up_losses: list[horsies.WakeUpEndCode]
 
 
 async def run_blocked_loop_event(scenario: Scenario, claim_id: str) -> BlockedLoopRun:
-    """The blocked-loop event: the culprit blocks the shared loop while both steps of intake are at their gates; both
-    gates open then, so the wake-up of intake is due while that loop is blocked. Checks everything that holds whether
-    or not horsies names the culprit, and gives the rest."""
+    """The blocked-loop event: the step `record` of intake holds its seat in the shared child at a gate (a neighbour
+    that cannot leave); the culprit then blocks that child's loop. Checks everything that holds whether or not horsies
+    names the culprit, and gives the rest."""
     prog = claims.program()
     worker = scenario.workers.start(CLAIMS_LOCATOR, name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
-        root, scan_run, score_run = await claim_at_its_gates(scenario, app, worker.pid, claim_id)
-        culprit = await send_task(app, prog.blocker, claims.BlockIn(claim_id=claim_id, seconds=BLOCK_SECONDS))
-        await wait_body_starts(scenario.url, 'block', claim_id, 1)
+        root, scan_run, score_run = await claim_at_its_gates(scenario, app, worker.pid, claim_id, hold_record=True)
         ledger.open_gate(scenario.url, SCAN_GATE)
         ledger.open_gate(scenario.url, SCORE_GATE)
+        await wait_body_starts(scenario.url, 'record', claim_id, 1)
+        record_run = await task_step_run(app, root, RECORD_STEP, prog.record)
+        culprit = await send_task(app, prog.blocker, claims.BlockIn(claim_id=claim_id, seconds=BLOCK_SECONDS))
+        await wait_body_starts(scenario.url, 'block', claim_id, 1)
+        await wait_body_starts(scenario.url, 'record', claim_id, 2)  # the neighbour was lost, its retry stands at the gate
+        ledger.open_gate(scenario.url, RECORD_GATE)
         end = await app.wait(root, max_wait=LOOP_BLOCK_BOUND)
         culprit_end = await app.wait(culprit, max_wait=LOOP_BLOCK_BOUND)
 
@@ -293,25 +302,27 @@ async def run_blocked_loop_event(scenario: Scenario, claim_id: str) -> BlockedLo
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
         assert culprit_end == horsies.Completed(claims.Blocked(claim_id=claim_id)), culprit_end
         culprit_attempts = await inv.attempts(app, culprit)
-        assert len(culprit_attempts) == 2, culprit_attempts
-        first_attempt = culprit_attempts[0]
-        assert isinstance(first_attempt, horsies.AttemptEnded), first_attempt
-        assert isinstance(culprit_attempts[1], horsies.AttemptEnded) and isinstance(
-            culprit_attempts[1].end, horsies.AttemptCompleted
-        ), culprit_attempts[1]
+        record_attempts = await inv.attempts(app, record_run)
+        for name, attempts in (('culprit', culprit_attempts), ('record', record_attempts)):
+            assert len(attempts) == 2, f'{name}: {attempts}'
+            assert isinstance(attempts[0], horsies.AttemptEnded), attempts[0]
+            assert isinstance(attempts[1], horsies.AttemptEnded), attempts[1]
+            assert isinstance(attempts[1].end, horsies.AttemptCompleted), attempts[1]
         inv.check_effects_once(
             scenario.url,
             {'scan': {claim_id}, 'score': {claim_id}, 'record': {claim_id}, 'block': {claim_id}},
         )
         inv.check_body_starts(
             scenario.url,
-            {('scan', claim_id): 1, ('score', claim_id): 1, ('record', claim_id): 1, ('block', claim_id): 2},
+            {('scan', claim_id): 1, ('score', claim_id): 1, ('record', claim_id): 2, ('block', claim_id): 2},
         )
         for name, run in (('scan', scan_run), ('score', score_run)):
             assert len(await inv.attempts(app, run)) == 1, f'{name} of another mode lost an attempt'
         await inv.check_no_stuck_run(app)
+        assert isinstance(culprit_attempts[0], horsies.AttemptEnded) and isinstance(record_attempts[0], horsies.AttemptEnded)
         return BlockedLoopRun(
-            culprit_first_attempt=first_attempt, wake_up_losses=lost_wake_up_codes(await inv.history(app, root))
+            culprit_first_attempt=culprit_attempts[0], neighbour_first_attempt=record_attempts[0],
+            wake_up_losses=lost_wake_up_codes(await inv.history(app, root)),
         )
 
 
@@ -319,33 +330,39 @@ async def run_blocked_loop_event(scenario: Scenario, claim_id: str) -> BlockedLo
 @pytest.mark.asyncio
 async def test_mix_01_a_blocked_shared_loop_costs_only_its_own_child_and_intake_completes(scenario: Scenario) -> None:
     found = await run_blocked_loop_event(scenario, 'claim-b')
-    end = found.culprit_first_attempt.end
-    assert isinstance(end, horsies.AttemptEndedByHorsies), found.culprit_first_attempt
-    assert end.code in SHARED_CHILD_DEATH_CODES | {horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP}, found.culprit_first_attempt
-    # The wake-up of intake was in that child: it was lost once, and the run went on (a loss is not a crash of intake).
-    assert len(found.wake_up_losses) == 1, found.wake_up_losses
-    assert found.wake_up_losses[0] in {
+    culprit_end = found.culprit_first_attempt.end
+    assert isinstance(culprit_end, horsies.AttemptEndedByHorsies), found.culprit_first_attempt
+    assert culprit_end.code in SHARED_CHILD_DEATH_CODES | {horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP}, culprit_end
+    neighbour_end = found.neighbour_first_attempt.end
+    assert isinstance(neighbour_end, horsies.AttemptEndedByHorsies), found.neighbour_first_attempt
+    assert neighbour_end.code in SHARED_CHILD_DEATH_CODES | {horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP}, neighbour_end
+    # Whether the wake-up of intake was handed to that child before the worker saw the block depends on timing: if it
+    # was, it was lost as a neighbour, once, and the run went on.
+    assert set(found.wake_up_losses) <= {
         horsies.WakeUpEndCode.KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP, horsies.WakeUpEndCode.LOST_WITH_SHARED_CHILD_PROCESS
     }, found.wake_up_losses
+    assert len(found.wake_up_losses) <= 1, found.wake_up_losses
 
 
 @pytest.mark.xfail(
     strict=True,
     reason=(
         'a blocked loop of a shared child names the culprit: the culprit attempt ends TASK_BLOCKED_EVENT_LOOP and the '
-        'wake-up of intake ends KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP; the worker gives ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS '
-        'and LOST_WITH_SHARED_CHILD_PROCESS (suspected: the LoopBlocked frame in core/src/worker/executor/slots/'
-        'shared_slot.rs, holder and culprit naming; the same defect as the strict xfail in test_task_shared_children_live)'
+        'neighbour attempt ends NEIGHBOUR_BLOCKED_LOOP; the worker gives ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS to '
+        'both (suspected: the LoopBlocked frame in core/src/worker/executor/slots/shared_slot.rs, holder and culprit '
+        'naming; the same defect as the strict xfail in test_task_shared_children_live)'
     ),
 )
 @pytest.mark.e2e
 @pytest.mark.asyncio
-async def test_mix_01_a_blocked_shared_loop_names_the_culprit_and_the_neighbour_wake_up(scenario: Scenario) -> None:
+async def test_mix_01_a_blocked_shared_loop_names_the_culprit_and_the_neighbour(scenario: Scenario) -> None:
     found = await run_blocked_loop_event(scenario, 'claim-n')
-    end = found.culprit_first_attempt.end
-    assert isinstance(end, horsies.AttemptEndedByHorsies), found.culprit_first_attempt
-    assert end.code is horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, found.culprit_first_attempt
-    assert found.wake_up_losses == [horsies.WakeUpEndCode.KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP], found.wake_up_losses
+    culprit_end = found.culprit_first_attempt.end
+    assert isinstance(culprit_end, horsies.AttemptEndedByHorsies), found.culprit_first_attempt
+    assert culprit_end.code is horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, found.culprit_first_attempt
+    neighbour_end = found.neighbour_first_attempt.end
+    assert isinstance(neighbour_end, horsies.AttemptEndedByHorsies), found.neighbour_first_attempt
+    assert neighbour_end.code is horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP, found.neighbour_first_attempt
 
 
 # --- MIX-02: the nightly ledger graph across the three seat kinds
@@ -598,3 +615,389 @@ async def test_mix_02_a_blocked_shared_loop_names_the_node_that_blocked_it(scena
     end = found.culprit_first_attempt.end
     assert isinstance(end, horsies.AttemptEndedByHorsies), found.culprit_first_attempt
     assert end.code is horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, found.culprit_first_attempt
+
+
+# --- MIX-03: a dispatch across the three seat kinds under stops
+
+STOPS_LOCATOR: Final = 'tests.e2e.scenarios.programs.stops:app'
+DISPATCH_DEADLINE: Final = timedelta(seconds=6)
+"""The deadline of the deadline event of MIX-03: the inline step of `fulfil` holds its thread wake-up at a gate, so
+the deadline passes while that wake-up runs."""
+DISPATCH_ITEMS: Final = ('a', 'b')
+
+
+def expected_report(dispatch_id: str) -> stops.Report:
+    """The specification of `dispatch`: the order is approved and shipped."""
+    return stops.Report(dispatch_id=dispatch_id, shipped=True)
+
+
+def expected_stops_effects(dispatch_id: str) -> dict[str, set[str]]:
+    return {
+        'quote': {dispatch_id}, 'pack': {f'{dispatch_id}:{item}' for item in DISPATCH_ITEMS}, 'seal': {dispatch_id},
+        'ship': {dispatch_id}, 'summary': {dispatch_id},
+    }
+
+
+async def dispatch_at_the_quote(
+    scenario: Scenario, app: horsies.AsyncHorsies, dispatch_id: str, *, hold_seal: bool = False, **options: Any
+) -> tuple[Any, Any]:
+    """Start `dispatch`; wait until `fulfil` runs its inline step (its thread wake-up stands at the quote gate). Gives
+    the graph run and the durable run."""
+    prog = stops.program()
+    root = await start_run(app, prog.dispatch, stops.Dispatch(dispatch_id=dispatch_id, items=DISPATCH_ITEMS, hold_seal=hold_seal), **options
+    )
+
+    async def read() -> Any | None:
+        return await inv.step_run_id(app, root, 'order', prog.fulfil)
+
+    order = prog.fulfil.ref(await wait_until(read, bound=STEP_BOUND, what='the run of node order'))
+    await wait_body_starts(scenario.url, 'quote', dispatch_id, 1)
+    return root, order
+
+
+async def wait_for_approval(app: horsies.AsyncHorsies, order: Any) -> None:
+    """Wait until `fulfil` waits for its approval (its WAIT_FOR_FIRST step is open)."""
+
+    async def read() -> bool | None:
+        for step in await inv.steps(app, order):
+            if isinstance(step, horsies.StepOpen) and step.kind is horsies.StepKind.WAIT_FOR_FIRST:
+                return True
+        return None
+
+    await wait_until(read, bound=STEP_BOUND, what='fulfil waiting for its approval')
+
+
+async def approve(app: horsies.AsyncHorsies, order: Any, dispatch_id: str) -> None:
+    sent = await app.signal(order, stops.Approved(approver=stops.APPROVER), match_key=dispatch_id)
+    assert isinstance(sent, horsies.Signaled), f'signal to {dispatch_id}: {sent}'
+
+
+async def pack_runs(app: horsies.AsyncHorsies, order: Any) -> tuple[Any, dict[str, Any]]:
+    """The child graph of `fulfil` (step 2) and the task run of each pack node, once they exist."""
+    prog = stops.program()
+
+    async def read_graph() -> Any | None:
+        return await inv.step_run_id(app, order, 2, prog.pack_order)
+
+    graph = prog.pack_order.ref(await wait_until(read_graph, bound=STEP_BOUND, what='the child graph pack_order'))
+    runs: dict[str, Any] = {}
+    for item in DISPATCH_ITEMS:
+
+        async def read_pack(item: str = item) -> Any | None:
+            return await inv.step_run_id(app, graph, f'pack_{item}', prog.pack_item)
+
+        runs[item] = prog.pack_item.ref(await wait_until(read_pack, bound=STEP_BOUND, what=f'node pack_{item}'))
+    return graph, runs
+
+
+async def check_completed_dispatch(
+    app: horsies.AsyncHorsies, scenario: Scenario, root: Any, order: Any, dispatch_id: str, end: Any
+) -> Any:
+    """outcome_everywhere, signals_once and lineage for a dispatch that completed. Gives the child graph run."""
+    prog = stops.program()
+    assert end == horsies.Completed(expected_report(dispatch_id)), end
+    await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+    shipment = horsies.Completed(stops.Shipment(order_id=dispatch_id, approver=stops.APPROVER))
+    await inv.check_workflow_end(app, order, horsies.RunEndKind.COMPLETED, shipment)
+    node = await app.step(root, 'order', prog.fulfil)
+    assert isinstance(node, horsies.Found) and node.value.outcome == shipment, node
+    graph, _runs = await pack_runs(app, order)
+    packed = horsies.Completed(stops.Packed(order_id=dispatch_id, items=DISPATCH_ITEMS))
+    await inv.check_workflow_end(app, graph, horsies.RunEndKind.COMPLETED, packed)
+    await inv.check_signals_once(app, order, [horsies.SignalDelivery.DELIVERED])
+    await inv.check_origin(app, order, horsies.SentByRun(run=root.id, step=node.value.facts.number))
+    await inv.check_no_stuck_run(app)
+    return graph
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_mix_03_the_kill_of_an_isolated_pack_child_leaves_the_thread_durable_waiting_on_its_child_graph(
+    scenario: Scenario,
+) -> None:
+    prog = stops.program()
+    dispatch_id = 'd-kill'
+    worker = scenario.workers.start(STOPS_LOCATOR, name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        worker_id = await live_worker_id(app, worker.pid)
+        root, order = await dispatch_at_the_quote(scenario, app, dispatch_id)
+        ledger.open_gate(scenario.url, stops.QUOTE_GATE)
+        for item in DISPATCH_ITEMS:
+            await wait_body_starts(scenario.url, 'pack', f'{dispatch_id}:{item}', 1)
+        victim = start_pid(scenario.url, 'pack', f'{dispatch_id}:a', 1)
+        other = start_pid(scenario.url, 'pack', f'{dispatch_id}:b', 1)
+        assert victim != other, 'two isolated pack bodies ran in one process'
+        kill_child(worker, victim)
+        await wait_body_starts(scenario.url, 'pack', f'{dispatch_id}:a', 2)  # the retry stands at the gate
+        ledger.open_gate(scenario.url, stops.PACK_GATE)
+        await wait_for_approval(app, order)
+        await approve(app, order, dispatch_id)
+        end = await app.wait(root, max_wait=STEP_BOUND)
+
+        graph, runs = await pack_runs(app, order)
+        _ = graph
+        await check_completed_dispatch(app, scenario, root, order, dispatch_id, end)
+        inv.check_effects_once(scenario.url, expected_stops_effects(dispatch_id))
+        inv.check_body_starts(
+            scenario.url,
+            {
+                ('quote', dispatch_id): 1, ('pack', f'{dispatch_id}:a'): 2, ('pack', f'{dispatch_id}:b'): 1,
+                ('seal', dispatch_id): 1, ('ship', dispatch_id): 1, ('summary', dispatch_id): 1,
+            },
+        )
+        attempts = await inv.attempts(app, runs['a'])
+        assert len(attempts) == 2, attempts
+        lost = attempts[0]
+        assert isinstance(lost, horsies.AttemptEnded) and isinstance(lost.end, horsies.AttemptEndedByHorsies), lost
+        assert lost.end.code is horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS, lost
+        assert lost.worker == worker_id
+        assert len(await inv.attempts(app, runs['b'])) == 1, 'the other pack lost an attempt'
+        for run in (root, order, graph):
+            assert lost_wake_up_codes(await inv.history(app, run)) == [], f'a wake-up of {run.id} was lost'
+
+
+async def stop_dispatch_while_thread_wake_up_runs(
+    scenario: Scenario, app: horsies.AsyncHorsies, root: Any, order: Any, dispatch_id: str, *, by_cancel: bool
+) -> tuple[datetime, Any, Any]:
+    """The cancel event and the deadline event: the root is stopped while the thread wake-up of `fulfil` runs its
+    inline step. The root is then ending; neither run has ended (the wake-up is not interrupted); then the quote gate
+    opens. Gives the time of the ENDING state change of the root and the end that the root and `fulfil` read."""
+    if by_cancel:
+        cancelled = await app.cancel(
+            root, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='operator stops the dispatch'
+        )
+        assert isinstance(cancelled, horsies.Applied), cancelled
+        root_cause = horsies.StateChangeCause.ENDING_BY_OPERATOR_CANCEL
+    else:
+        root_cause = horsies.StateChangeCause.ENDING_BY_DEADLINE
+    root_ending_at = await wait_state_change(app, root, horsies.WorkflowRunStateCode.ENDING, root_cause)
+    await wait_not_ended(app, root)
+    await wait_not_ended(app, order)
+    assert 'quote' not in {e.effect for e in ledger.effects(scenario.url)}, 'the inline step ended before its gate opened'
+    ledger.open_gate(scenario.url, stops.QUOTE_GATE)
+    root_end = await app.wait(root, max_wait=STEP_BOUND)
+    order_end = await app.wait(order, max_wait=STEP_BOUND)
+    return root_ending_at, root_end, order_end
+
+
+async def check_stopped_dispatch(
+    app: horsies.AsyncHorsies, scenario: Scenario, root: Any, order: Any, dispatch_id: str,
+    root_end_kind: horsies.RunEndKind, root_matches: Any, root_ending_at: datetime, root_end: Any, order_end: Any,
+) -> None:
+    """The checks that the cancel event and the deadline event share: the inline step ran once and was not
+    interrupted (its wake-up ended after it); `fulfil` went on no further than its next recorded call (no signal wait,
+    no seal, no ship, no report) and its last wake-up ended its run; its child graph, if it was started, ended too."""
+    prog = stops.program()
+
+    def cancelled_by_parent(waited: Any) -> bool:
+        return (
+            isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled)
+            and waited.reason.code is horsies.CancelCause.CANCELLED_BY_PARENT
+        )
+
+    assert root_matches(root_end), root_end
+    assert cancelled_by_parent(order_end), order_end
+    await inv.check_end_reads(app, root, root_end_kind, root_matches, subject=str(root.id))
+    await inv.check_end_reads(app, order, horsies.RunEndKind.CANCELLED, cancelled_by_parent, subject=str(order.id))
+    order_events = await inv.history(app, order)
+    quote_applied_at = effect_time(scenario.url, 'quote', dispatch_id)
+    wake_ups = inv.events_of(order_events, horsies.WakeUpEndedEvent)
+    assert wake_ups, 'fulfil has no ended wake-up'
+    assert wake_ups[0].ended_at >= quote_applied_at, (
+        f'the first wake-up of fulfil ended at {wake_ups[0].ended_at}, before its inline step applied its effect '
+        f'at {quote_applied_at}: the thread wake-up was interrupted'
+    )
+    assert wake_ups[-1].ended_how is horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED, wake_ups[-1]
+    assert root_ending_at <= quote_applied_at <= end_event_time(order_events), (root_ending_at, quote_applied_at)
+    steps = await inv.steps(app, order)
+    assert {s.kind for s in steps} <= {horsies.StepKind.INLINE_TASK, horsies.StepKind.CHILD}, (
+        f'fulfil went past its next recorded call: {steps}'
+    )
+    for step in steps:
+        if step.kind is horsies.StepKind.CHILD:
+            graph = prog.pack_order.ref(await inv.step_run_id(app, order, step.number, prog.pack_order))
+            graph_end = await app.wait(graph, max_wait=timedelta(0))
+            assert isinstance(graph_end, horsies.NotCompleted), f'the child graph of a stopped fulfil: {graph_end}'
+    applied = {e.effect for e in ledger.effects(scenario.url)}
+    assert applied == {'quote'}, f'effects of a stopped dispatch: {applied}'
+    assert not ledger.repeats(scenario.url), 'an effect was applied twice'
+    starts = ledger.body_starts(scenario.url)
+    assert [s for s in starts if s.body == 'quote'] and len([s for s in starts if s.body == 'quote']) == 1, starts
+    assert not [s for s in starts if s.body in {'seal', 'ship', 'summary'}], f'work after the stop: {starts}'
+    pack_keys = [s.key for s in starts if s.body == 'pack']
+    assert len(pack_keys) == len(set(pack_keys)), f'a cancelled pack body was started twice: {pack_keys}'
+    await inv.check_signals_once(app, order, [])
+    await inv.check_no_stuck_run(app)
+
+
+async def run_stopped_dispatch(
+    scenario: Scenario, dispatch_id: str, *, by_cancel: bool
+) -> list[tuple[datetime, Any]]:
+    """The cancel event (`by_cancel`) or the deadline event of MIX-03, with every check that both share. Gives the
+    history of the root."""
+    prog = stops.program()
+    worker = scenario.workers.start(STOPS_LOCATOR, name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        options: dict[str, Any] = {} if by_cancel else {'deadline': DISPATCH_DEADLINE}
+        root, order = await dispatch_at_the_quote(scenario, app, dispatch_id, **options)
+        root_ending_at, root_end, order_end = await stop_dispatch_while_thread_wake_up_runs(
+            scenario, app, root, order, dispatch_id, by_cancel=by_cancel
+        )
+
+        def cancelled_by_operator(waited: Any) -> bool:
+            return (
+                isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled)
+                and waited.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR
+            )
+
+        def deadline_passed(waited: Any) -> bool:
+            return (
+                isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.DeadlinePassed)
+                and waited.reason.code is horsies.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED
+            )
+
+        end_kind = horsies.RunEndKind.CANCELLED if by_cancel else horsies.RunEndKind.DEADLINE_PASSED
+        await check_stopped_dispatch(
+            app, scenario, root, order, dispatch_id, end_kind, cancelled_by_operator if by_cancel else deadline_passed,
+            root_ending_at, root_end, order_end,
+        )
+        return await inv.history(app, root)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_mix_03_a_cancel_of_the_root_waits_for_the_inline_step_of_the_thread_wake_up(scenario: Scenario) -> None:
+    await run_stopped_dispatch(scenario, 'd-cancel', by_cancel=True)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_mix_03_a_deadline_of_the_root_waits_for_the_inline_step_of_the_thread_wake_up(scenario: Scenario) -> None:
+    await run_stopped_dispatch(scenario, 'd-deadline', by_cancel=False)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        'a run that is ending by its deadline wakes only when something changed: the root of a dispatch whose deadline '
+        'passed while its child ran about 100 idle wake-ups a second (each SUSPENDED with no step recorded) until the '
+        'child ended (suspected: the due time of a run in ENDING keeps the passed deadline, so the run is due again at '
+        'once after each wake-up; look at the next-due computation of the engine for a run in ENDING_BY_DEADLINE)'
+    ),
+)
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_mix_03_a_run_ending_by_its_deadline_has_no_idle_wake_ups(scenario: Scenario) -> None:
+    events = await run_stopped_dispatch(scenario, 'd-idle', by_cancel=False)
+    idle = [
+        e for e in inv.events_of(events, horsies.WakeUpEndedEvent)
+        if e.steps_recorded == 0 and e.ended_how is horsies.WakeUpEndCode.SUSPENDED
+    ]
+    assert idle == [], f'{len(idle)} wake-ups of the root recorded nothing and suspended'
+
+
+@dataclass(frozen=True)
+class BlockedDispatchRun:
+    """What the blocked-loop event of MIX-03 left behind, read after the run ended."""
+
+    culprit_first_attempt: horsies.AttemptEnded
+    neighbour_first_attempt: horsies.AttemptEnded
+    pack_order_wake_up_losses: list[horsies.WakeUpEndCode]
+
+
+async def run_blocked_dispatch_event(scenario: Scenario, dispatch_id: str) -> BlockedDispatchRun:
+    """The blocked-loop event: the step `seal` of the child graph holds its seat in the shared child at a gate; the
+    culprit then blocks that child's loop, the loop of the wake-up seat of `pack_order`, while `fulfil` waits on that
+    graph. Checks what holds whether or not horsies names the culprit."""
+    prog = stops.program()
+    worker = scenario.workers.start(STOPS_LOCATOR, name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        root, order = await dispatch_at_the_quote(scenario, app, dispatch_id, hold_seal=True)
+        ledger.open_gate(scenario.url, stops.QUOTE_GATE)
+        for item in DISPATCH_ITEMS:
+            await wait_body_starts(scenario.url, 'pack', f'{dispatch_id}:{item}', 1)
+        ledger.open_gate(scenario.url, stops.PACK_GATE)
+        await wait_body_starts(scenario.url, 'seal', dispatch_id, 1)  # the neighbour holds its seat in the shared child
+        culprit = await send_task(app, prog.blocker, stops.BlockIn(order_id=dispatch_id, seconds=BLOCK_SECONDS))
+        await wait_body_starts(scenario.url, 'block', dispatch_id, 1)
+        await wait_body_starts(scenario.url, 'seal', dispatch_id, 2)  # the neighbour was lost, its retry stands at the gate
+        ledger.open_gate(scenario.url, stops.SEAL_GATE)
+        await wait_for_approval(app, order)
+        await approve(app, order, dispatch_id)
+        end = await app.wait(root, max_wait=LOOP_BLOCK_BOUND)
+        culprit_end = await app.wait(culprit, max_wait=LOOP_BLOCK_BOUND)
+
+        graph = await check_completed_dispatch(app, scenario, root, order, dispatch_id, end)
+        assert culprit_end == horsies.Completed(stops.Blocked(order_id=dispatch_id)), culprit_end
+        _graph, runs = await pack_runs(app, order)
+        seal_run = prog.seal_box.ref(await wait_until(
+            lambda: inv.step_run_id(app, graph, 'seal', prog.seal_box), bound=STEP_BOUND, what='node seal'
+        ))
+        inv.check_effects_once(scenario.url, expected_stops_effects(dispatch_id) | {'block': {dispatch_id}})
+        inv.check_body_starts(
+            scenario.url,
+            {
+                ('quote', dispatch_id): 1, ('pack', f'{dispatch_id}:a'): 1, ('pack', f'{dispatch_id}:b'): 1,
+                ('seal', dispatch_id): 2, ('ship', dispatch_id): 1, ('summary', dispatch_id): 1,
+                ('block', dispatch_id): 2,
+            },
+        )
+        for item, run in runs.items():
+            assert len(await inv.attempts(app, run)) == 1, f'pack {item} of another mode lost an attempt'
+        assert lost_wake_up_codes(await inv.history(app, order)) == [], 'a wake-up of the thread durable was lost'
+        assert lost_wake_up_codes(await inv.history(app, root)) == [], 'a wake-up of the graph was lost'
+        culprit_attempts = await inv.attempts(app, culprit)
+        seal_attempts = await inv.attempts(app, seal_run)
+        for name, attempts in (('culprit', culprit_attempts), ('seal', seal_attempts)):
+            assert len(attempts) == 2, f'{name}: {attempts}'
+            assert isinstance(attempts[0], horsies.AttemptEnded), attempts[0]
+            assert isinstance(attempts[1], horsies.AttemptEnded), attempts[1]
+            assert isinstance(attempts[1].end, horsies.AttemptCompleted), attempts[1]
+        assert isinstance(culprit_attempts[0], horsies.AttemptEnded) and isinstance(seal_attempts[0], horsies.AttemptEnded)
+        return BlockedDispatchRun(
+            culprit_first_attempt=culprit_attempts[0], neighbour_first_attempt=seal_attempts[0],
+            pack_order_wake_up_losses=lost_wake_up_codes(await inv.history(app, graph)),
+        )
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_mix_03_a_blocked_shared_loop_costs_only_its_own_child_and_the_thread_durable_goes_on(
+    scenario: Scenario,
+) -> None:
+    found = await run_blocked_dispatch_event(scenario, 'd-block')
+    culprit_end = found.culprit_first_attempt.end
+    assert isinstance(culprit_end, horsies.AttemptEndedByHorsies), found.culprit_first_attempt
+    assert culprit_end.code in SHARED_CHILD_DEATH_CODES | {horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP}, culprit_end
+    neighbour_end = found.neighbour_first_attempt.end
+    assert isinstance(neighbour_end, horsies.AttemptEndedByHorsies), found.neighbour_first_attempt
+    assert neighbour_end.code in SHARED_CHILD_DEATH_CODES | {horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP}, neighbour_end
+    # Whether the wake-up of pack_order was in that child when the worker saw the block depends on timing: if it was,
+    # it was lost as a neighbour, once, and the child graph went on.
+    assert set(found.pack_order_wake_up_losses) <= {
+        horsies.WakeUpEndCode.KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP, horsies.WakeUpEndCode.LOST_WITH_SHARED_CHILD_PROCESS
+    }, found.pack_order_wake_up_losses
+    assert len(found.pack_order_wake_up_losses) <= 1, found.pack_order_wake_up_losses
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        'a blocked loop of a shared child names the culprit: the culprit attempt ends TASK_BLOCKED_EVENT_LOOP and the '
+        'neighbour attempt ends NEIGHBOUR_BLOCKED_LOOP; the worker gives ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS to '
+        'both (suspected: the LoopBlocked frame in core/src/worker/executor/slots/shared_slot.rs, holder and culprit '
+        'naming; the same defect as the blocked-loop xfails of MIX-01 and MIX-02)'
+    ),
+)
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_mix_03_a_blocked_shared_loop_names_the_culprit_and_the_neighbour(scenario: Scenario) -> None:
+    found = await run_blocked_dispatch_event(scenario, 'd-name')
+    culprit_end = found.culprit_first_attempt.end
+    assert isinstance(culprit_end, horsies.AttemptEndedByHorsies), found.culprit_first_attempt
+    assert culprit_end.code is horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, found.culprit_first_attempt
+    neighbour_end = found.neighbour_first_attempt.end
+    assert isinstance(neighbour_end, horsies.AttemptEndedByHorsies), found.neighbour_first_attempt
+    assert neighbour_end.code is horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP, found.neighbour_first_attempt

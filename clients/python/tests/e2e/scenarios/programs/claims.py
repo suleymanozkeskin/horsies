@@ -31,6 +31,7 @@ from tests.e2e.scenarios.programs.common import (
 
 SCAN_GATE: Final = 'scan'
 SCORE_GATE: Final = 'score'
+RECORD_GATE: Final = 'record'
 WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
 """The deadline of the definition: far above the scenario's run time. The deadline event starts its run with a shorter
 deadline of its own."""
@@ -41,6 +42,8 @@ SCORE_OF_CLAIM: Final = 87
 @dataclass(frozen=True)
 class Claim:
     claim_id: str
+    hold_record: bool
+    """True: the step `record` stands at the gate `record` (a neighbour that holds its seat in the shared child)."""
 
 
 @dataclass(frozen=True)
@@ -70,6 +73,7 @@ class RecordIn:
     claim_id: str
     scanned: Scanned
     scored: Scored
+    hold: bool
 
 
 @dataclass(frozen=True)
@@ -104,6 +108,7 @@ class Program:
 def program() -> Program:
     scan_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
     score_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
+    record_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
     block_retry = horsies.Retry.fixed(
         max_attempts=2, delay=RETRY_DELAY, on=(horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, *LOSS_CODES)
     )
@@ -126,9 +131,13 @@ def program() -> Program:
         ledger.apply_effect('score', value.claim_id, facts_of(attempt))
         return horsies.Ok(Scored(claim_id=value.claim_id, score=SCORE_OF_CLAIM))
 
-    @horsies.task('mix01_record', execution=horsies.Execution.SHARED, timeout=BODY_TIMEOUT)
+    @horsies.task('mix01_record', execution=horsies.Execution.SHARED, timeout=GATED_BODY_TIMEOUT, retry=record_retry)
     async def record(attempt: horsies.AsyncAttempt, value: RecordIn) -> horsies.TaskResult[Recorded]:
         await ledger.record_start_async('record', value.claim_id, facts_of(attempt))
+        if value.hold:
+            closed = await ledger.wait_gate_async(RECORD_GATE)
+            if closed is not None:
+                raise RuntimeError(f'record {value.claim_id}: the gate {closed.gate} was never opened')
         await ledger.apply_effect_async('record', value.claim_id, facts_of(attempt))
         return horsies.Ok(Recorded(claim_id=value.claim_id, documents=value.scanned.documents, score=value.scored.score))
 
@@ -155,7 +164,7 @@ def program() -> Program:
                 pass
             case horsies.NotCompleted() as failure:
                 return failure
-        match await ctx.run_step(record, RecordIn(claim_id=claim.claim_id, scanned=scanned.value, scored=scored.value)):
+        match await ctx.run_step(record, RecordIn(claim_id=claim.claim_id, scanned=scanned.value, scored=scored.value, hold=claim.hold_record)):
             case horsies.Completed(recorded):
                 return horsies.Ok(recorded)
             case horsies.NotCompleted() as failure:
