@@ -23,9 +23,11 @@ mod references;
 mod scans;
 mod tasks;
 mod values;
+mod wait_cycle;
 
 pub(crate) use found::Found;
 pub(crate) use graphs::{route_of, BlueprintProblemRoute};
+pub(crate) use wait_cycle::closing_limit_edges;
 
 use crate::broker::client_family::ClientFamily;
 use crate::check::{
@@ -66,7 +68,7 @@ pub(crate) fn definition_problems(input: &DefinitionsUnderCheck<'_>) -> Vec<Chec
     references::signal_problems(defs, &mut found);
     references::run_limit_scope_problems(defs, &mut found);
     references::end_hook_cycle_problems(defs, &mut found);
-    references::run_limit_wait_cycle_problems(defs, &mut found);
+    wait_cycle::run_limit_wait_cycle_problems(defs, &mut found);
     references::execution_mode_problems(defs, input.code, input.family, &mut found);
     references::implementation_problems(defs, input.code, &mut found);
     scans::scan_problems(input, &mut found);
