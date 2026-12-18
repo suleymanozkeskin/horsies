@@ -51,9 +51,10 @@ use crate::worker::executor::protocol::ProcessId;
 
 /// A generation whose child drains: it is closed to new occupants, no kill
 /// was sent, and it holds an occupant; its drain clock runs from its first
-/// stuck occupant. Only [`DrainingGeneration::of`] builds one; the task that serves it never
-/// takes an occupant ([`GenerationRole::Draining`]), and a closed child never
-/// opens again, so a slot never holds two children that take occupants.
+/// stuck occupant. Only [`DrainingGeneration::of`] builds one; the task that
+/// serves it never takes an occupant ([`GenerationRole::Draining`]), and a
+/// closed child never opens again, so a slot never holds two children that
+/// take occupants.
 pub(super) struct DrainingGeneration(Generation);
 
 impl DrainingGeneration {

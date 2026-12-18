@@ -436,8 +436,9 @@ async fn boot_and_serve(
 
 /// Serve runs on one child until it is lost, killed, or closed and drained,
 /// or until it closes with an occupant that has time left while the drain
-/// of its slot is free: then it moves to the drain. A panic while the child serves is a defect: the child is
-/// killed, and every run of it ends as at a loss.
+/// of its slot is free: then it moves to the drain. A panic while the child
+/// serves is a defect: the child is killed, and every run of it ends as at
+/// a loss.
 async fn serve_generation(
     pool: &Arc<SharedPoolShared>,
     local: usize,
