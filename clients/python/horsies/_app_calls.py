@@ -1917,7 +1917,12 @@ class AsyncHorsies(AsyncNoWaitApp):
                 interactive interpreter, `-c`, a script from standard input, a missing script path): `InvalidCall`
                 `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts."""
         from horsies._app import decode_serve_outcome
+        from horsies._outcomes import Err as _Err
+        from horsies.core.worker.child_entry import enter_serve_async
 
+        refused = await enter_serve_async(self, has_worker=self._worker is not None)
+        if refused is not None:
+            return _Err(refused)
         stop_signal = _core.CoreStopSignal()
         loop = asyncio.get_running_loop()
         installed: list[int] = []
