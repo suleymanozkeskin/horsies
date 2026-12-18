@@ -121,6 +121,8 @@ describe("every value kind through the test runtime", () => {
         { ...SEED, doc: { x: undefined } },
         { ...SEED, tally: { b: 1n } },
         { ...SEED, level: 2 },
+        { ...SEED, doc: { a: { __h_task_result__: true } } },
+        { ...SEED, tally: new Map([["__horsies_key", 1n]]) },
       ];
 
       for (const value of refusals) {
