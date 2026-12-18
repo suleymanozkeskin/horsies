@@ -1,0 +1,202 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""What a definition and a setting refuse, and what a task records: the keywords of `horsies.task`, the retry codes of a
+task, the timeout of a task, the compiled form of an `async def` task, and a log format that does not exist."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+import pytest
+
+import horsies
+from horsies import Definitions, Execution, Ok, Retention, Retry, TaskResult
+from horsies.core import compile as compile_mod
+
+LARGEST_TIMEOUT = timedelta(milliseconds=2**32 - 1)
+
+
+class _Declared(horsies.Error, code='FS3_DECLARED'):
+    note: str
+
+
+class _Undeclared(horsies.Error, code='FS3_UNDECLARED'):
+    note: str
+
+
+class _OtherUndeclared(horsies.Error, code='FS3_OTHER_UNDECLARED'):
+    note: str
+
+
+def _task(name: str, **kwargs: Any) -> Any:
+    options: dict[str, Any] = {
+        'execution': Execution.SHARED,
+        'timeout': timedelta(seconds=5),
+        'cancel_grace': timedelta(seconds=1),
+        'retry': Retry.none(),
+        'retention': Retention.days(7),
+    }
+    options.update(kwargs)
+
+    @horsies.task(name, **options)
+    async def body(attempt: horsies.AsyncAttempt, value: int) -> TaskResult[int, _Declared]:
+        _ = attempt
+        return Ok(value)
+
+    return body
+
+
+def _problems(task: Any) -> list[Any]:
+    checked = horsies.check(Definitions(tasks=(task,)))
+    assert isinstance(checked, horsies.Err), checked
+    assert isinstance(checked.error, horsies.InvalidConfig), checked
+    return list(checked.error.problems)
+
+
+# --- the keywords of the decorator ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'keyword',
+    [
+        pytest.param({'retry_for': ['RATE_LIMITED']}, id='retry_for-at-the-top'),
+        pytest.param({'queue_nam': 'default'}, id='misspelled-queue'),
+    ],
+)
+def test_the_task_decorator_refuses_a_keyword_that_it_does_not_have_and_makes_no_task(keyword: dict[str, Any]) -> None:
+    name = next(iter(keyword))
+    with pytest.raises(TypeError, match=f"unexpected keyword argument '{name}'"):
+        _ = _task('fs3_unknown_keyword', **keyword)
+
+
+# --- the timeout of a task ------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('timeout', 'micros'),
+    [
+        pytest.param(timedelta(seconds=1), 1_000_000, id='the-least-1-s'),
+        pytest.param(LARGEST_TIMEOUT, 4_294_967_295_000, id='the-largest-49.7-days'),
+    ],
+)
+def test_a_task_with_the_least_or_the_largest_timeout_passes_the_check_and_compiles_with_that_timeout(
+    timeout: timedelta, micros: int
+) -> None:
+    task = _task('fs3_timeout_at_a_bound', timeout=timeout)
+    checked = horsies.check(Definitions(tasks=(task,)))
+    assert isinstance(checked, horsies.Ok), checked
+    compiled, _checks = compile_mod.compile_app_definitions(Definitions(tasks=(task,)))
+    (entry,) = compiled['tasks']  # pyright: ignore[reportGeneralTypeIssues]
+    assert entry['timeout_micros'] == micros  # pyright: ignore[reportIndexIssue]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason='a task timeout outside 1 s to 49.7 days (4,294,967,295 ms) is refused by the check as a problem: the check '
+    'passes, and a test runtime that registers the task is created; the core refuses it as HRS-102 only where it '
+    'declares task options',
+)
+@pytest.mark.parametrize(
+    'timeout',
+    [
+        pytest.param(timedelta(milliseconds=999), id='999-ms'),
+        pytest.param(timedelta(0), id='zero'),
+        pytest.param(LARGEST_TIMEOUT + timedelta(milliseconds=1), id='one-ms-above-the-largest'),
+        pytest.param(timedelta(days=100_000), id='100000-days'),
+    ],
+)
+def test_a_task_with_a_timeout_outside_its_bounds_is_refused_by_the_check(timeout: timedelta) -> None:
+    task = _task('fs3_timeout_out_of_bounds', timeout=timeout)
+    checked = horsies.check(Definitions(tasks=(task,)))
+    assert isinstance(checked, horsies.Err), checked
+
+
+# --- the compiled form of an async def task ---------------------------------------------------------------------------
+
+
+def test_an_async_def_task_keeps_its_name_and_compiles_with_its_timeout_its_grace_and_its_execution_mode() -> None:
+    task = _task('fs3_async_task', timeout=timedelta(milliseconds=5000), cancel_grace=timedelta(milliseconds=1500))
+    compiled, _checks = compile_mod.compile_app_definitions(Definitions(tasks=(task,)))
+    (entry,) = compiled['tasks']  # pyright: ignore[reportGeneralTypeIssues]
+    assert task.name == 'fs3_async_task'
+    assert entry['name'] == 'fs3_async_task'  # pyright: ignore[reportIndexIssue]
+    assert entry['timeout_micros'] == 5_000_000  # pyright: ignore[reportIndexIssue]
+    assert entry['cancel_grace_micros'] == 1_500_000  # pyright: ignore[reportIndexIssue]
+    assert entry['execution_mode'] == 'SHARED_ASYNC'  # pyright: ignore[reportIndexIssue]
+
+
+def test_a_task_with_a_one_character_name_passes_the_check_and_compiles_under_that_name() -> None:
+    task = _task('a')
+    assert isinstance(horsies.check(Definitions(tasks=(task,))), horsies.Ok)
+    compiled, _checks = compile_mod.compile_app_definitions(Definitions(tasks=(task,)))
+    assert [entry['name'] for entry in compiled['tasks']] == ['a']  # pyright: ignore[reportIndexIssue, reportGeneralTypeIssues]
+
+
+# --- the retry codes of a task ------------------------------------------------------------------------------------------
+
+
+def test_a_retry_on_an_error_that_the_task_does_not_declare_is_a_problem_that_names_the_task_and_the_code() -> None:
+    task = _task(
+        'fs3_retry_undeclared',
+        retry=Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(_Undeclared,)),
+    )
+    (problem,) = _problems(task)
+    assert problem.code is horsies.CheckProblemCode.RETRY_CODE_NOT_DECLARED_BY_TASK
+    assert problem.subject.text == 'task fs3_retry_undeclared'
+    assert 'FS3_UNDECLARED' in problem.detail
+
+
+def test_each_retry_code_that_the_task_does_not_declare_is_its_own_problem_and_a_declared_code_adds_none() -> None:
+    task = _task(
+        'fs3_retry_two_undeclared',
+        retry=Retry.fixed(
+            max_attempts=2, delay=timedelta(seconds=1), on=(_Undeclared, _Declared, _OtherUndeclared)
+        ),
+    )
+    problems = _problems(task)
+    assert [p.code for p in problems] == [horsies.CheckProblemCode.RETRY_CODE_NOT_DECLARED_BY_TASK] * 2
+    # The API names no order of the problems of one task: the two codes are the two problems, each once.
+    assert sorted(p.detail for p in problems) == [
+        '`FS3_OTHER_UNDECLARED` is not an error code that the task declares',
+        '`FS3_UNDECLARED` is not an error code that the task declares',
+    ]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason='a text in the list of retry codes is refused with an error that names the entry: horsies.task raises '
+    "AttributeError (\"'str' object has no attribute '__name__'\") when the task is defined",
+)
+def test_a_text_in_the_list_of_retry_codes_is_refused_with_an_error_that_names_the_entry() -> None:
+    entry: Any = 'BROKR_ERROR'
+    try:
+        task = _task('fs3_retry_text', retry=Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(entry,)))
+    except (TypeError, ValueError) as error:
+        assert 'BROKR_ERROR' in str(error), str(error)
+        return
+    problems = _problems(task)
+    assert any('BROKR_ERROR' in p.detail for p in problems), problems
+
+
+# --- a log format that does not exist -------------------------------------------------------------------------------------
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason='a log format that is not a LogFormat member is refused: Telemetry takes it, and the client create then '
+    "raises AttributeError (\"'str' object has no attribute 'value'\") instead of refusing it",
+)
+def test_a_log_format_that_is_not_a_member_of_the_closed_enum_is_refused() -> None:
+    kind: Any = 'XML'
+    try:
+        telemetry = horsies.Telemetry(logs=kind)
+    except (TypeError, ValueError):
+        return
+    task = _task('fs3_log_format')
+    created = horsies.AsyncHorsies.create(
+        Definitions(tasks=(task,)),
+        database=horsies.Database(url='postgresql://postgres@127.0.0.1:55433/fs3_never_connected'),
+        telemetry=telemetry,
+    )
+    assert isinstance(created, horsies.Err), created
+    assert isinstance(created.error, horsies.InvalidConfig), created
