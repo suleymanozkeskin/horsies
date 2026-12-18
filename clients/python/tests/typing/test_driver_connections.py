@@ -102,3 +102,43 @@ def mount_in_starlette(web: AsgiApp) -> Starlette:
 def test_the_web_ui_app_mounts_in_fastapi_and_in_starlette_under_strict_pyright(tmp_path: pathlib.Path) -> None:
     result = _pyright(tmp_path, 'mounts.py', _MOUNTS)
     assert result.returncode == 0, f'the web ui app does not fit an ASGI mount:\n{result.stdout}\n{result.stderr}'
+
+
+_WAIT_ALL = '''\
+from datetime import timedelta
+
+import horsies
+
+
+async def without_until(ctx: horsies.AsyncWorkflowContext, a: horsies.Pending[int], b: horsies.Pending[str]) -> None:
+    both: tuple[int, str] = await ctx.wait_all(a, b)
+    print(both)
+
+
+async def with_until(ctx: horsies.AsyncWorkflowContext, a: horsies.Pending[int]) -> None:
+    result = await ctx.wait_all(a, until=timedelta(seconds=1))
+    if isinstance(result, horsies.TimeReached):
+        return
+    print(result)
+'''
+
+_WAIT_ALL_UNTIL_HAS_NO_DEAD_CASE = '''\
+from datetime import timedelta
+
+import horsies
+
+
+async def refused(ctx: horsies.AsyncWorkflowContext, a: horsies.Pending[int]) -> None:
+    only: tuple[int] = await ctx.wait_all(a, until=timedelta(seconds=1))
+    print(only)
+'''
+
+
+def test_wait_all_without_until_has_no_time_reached_in_its_result(tmp_path: pathlib.Path) -> None:
+    result = _pyright(tmp_path, 'wait_all.py', _WAIT_ALL)
+    assert result.returncode == 0, f'wait_all typing:\n{result.stdout}\n{result.stderr}'
+
+
+def test_wait_all_with_until_still_has_time_reached_in_its_result(tmp_path: pathlib.Path) -> None:
+    result = _pyright(tmp_path, 'wait_all_until.py', _WAIT_ALL_UNTIL_HAS_NO_DEAD_CASE)
+    assert result.returncode != 0, result.stdout
