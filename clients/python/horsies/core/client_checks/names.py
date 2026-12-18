@@ -60,6 +60,7 @@ def resolve_name(name: str, fn: Callable[..., Any]) -> object:
             return closure.globals[name]
         if name in closure.builtins:
             return closure.builtins[name]
+    # kein-slop: ignore[no-swallowed-failure] -- a callable whose closure cannot be read (a builtin, an extension function) is resolved through its globals below
     except (TypeError, ValueError):
         pass
     globs = getattr(fn, '__globals__', None)

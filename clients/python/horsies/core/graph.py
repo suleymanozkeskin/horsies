@@ -241,6 +241,7 @@ class GraphBuildState:
             try:
                 computed = key_fn(input_val)
                 static_limit_key = str(computed)
+            # kein-slop: ignore[no-swallowed-failure] -- the static key text is an early lock hint of a root node; a key function that raises on the build input leaves the key unknown at build time
             except Exception:
                 static_limit_key = None
         return static_json, bindings, key_field, static_limit_key

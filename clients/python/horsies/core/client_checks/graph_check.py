@@ -160,6 +160,7 @@ def _walk_child_nesting(
         child_state = GraphBuildState()
         try:
             child_graph._builder(GraphBuilder(child_state), child_input)
+        # kein-slop: ignore[no-swallowed-failure] -- a child builder that raises on this input yields no node targets to follow; the check of the child graph itself reports that build
         except Exception:
             continue
         _walk_child_nesting(

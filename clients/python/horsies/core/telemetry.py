@@ -119,6 +119,7 @@ class ProducerMetrics:
         try:
             self._task_sent.add(1, attrs)
             self._task_send_duration.record(elapsed, attrs)
+        # kein-slop: ignore[no-swallowed-failure] -- the OpenTelemetry SDK of the user must never fail a send; the instruments belong to the user's exporter
         except Exception:
             pass
 
@@ -133,5 +134,6 @@ class ProducerMetrics:
         try:
             self._workflow_started.add(1, attrs)
             self._workflow_start_duration.record(elapsed, attrs)
+        # kein-slop: ignore[no-swallowed-failure] -- the OpenTelemetry SDK of the user must never fail a workflow start; the instruments belong to the user's exporter
         except Exception:
             pass

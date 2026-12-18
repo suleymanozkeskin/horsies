@@ -63,6 +63,7 @@ from horsies.core import logging as log_mod
 from horsies.core import telemetry as tel_mod
 from horsies.core import web as web_mod
 from horsies.core.worker import child_main, load_app_object, preload_main
+from horsies.core.worker.arguments import BadArguments, ProcessArguments, parse_process_arguments
 
 
 def _sample_defs() -> Definitions:
@@ -496,14 +497,17 @@ def test_child_main_and_preload_main_arg_parsing(
     env_locator: str | None,
     expected: tuple[str | None, int, int] | None,
 ) -> None:
-    """`child_main._parse_cli_args` and `preload_main._parse_args` validate fd, pid, and app locator."""
+    """`parse_process_arguments` validates fd, pid, and app locator for the child and the preload parent."""
     if env_locator is None:
         monkeypatch.delenv('HORSIES_APP_LOCATOR', raising=False)
     else:
         monkeypatch.setenv('HORSIES_APP_LOCATOR', env_locator)
-    assert child_main._parse_cli_args(argv) == expected  # pyright: ignore[reportPrivateUsage]
-    if '--horsies-child' not in argv:
-        assert preload_main._parse_args(argv) == expected  # pyright: ignore[reportPrivateUsage]
+    parsed = parse_process_arguments(argv)
+    match expected:
+        case None:
+            assert isinstance(parsed, BadArguments)
+        case (locator, fd, pid):
+            assert parsed == ProcessArguments(locator, fd, pid)
 
 
 def test_child_main_signal_handlers_and_extract_app_parts() -> None:

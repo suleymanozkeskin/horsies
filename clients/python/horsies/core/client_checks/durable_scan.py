@@ -179,12 +179,14 @@ class _DurableBodyScanner:
         self._ctx_param = self._find_ctx_param()
         self._local_names = names_bound_in(function_tree)
 
-    def _find_ctx_param(self) -> str:
+    def _find_ctx_param(self) -> str | None:
+        """The name of the first parameter, or `None` when the function has none or its signature cannot be read."""
         try:
             params = list(inspect.signature(self._function).parameters)
-            return params[0] if params else 'ctx'
+        # kein-slop: ignore[no-swallowed-failure] -- `None` is the named state "no readable first parameter": a builtin or extension function has no signature
         except (TypeError, ValueError):
-            return 'ctx'
+            return None
+        return params[0] if params else None
 
     def _path_text(self, dotted: str) -> str | None:
         """The text of a path to match against the lists: by identity, or `None` for a name that the body binds."""

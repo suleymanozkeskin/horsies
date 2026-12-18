@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import os
 import sys
 import uuid
 from typing import Final, assert_never
@@ -17,6 +16,7 @@ from horsies._definitions import Definitions
 from horsies._outcomes import Err, LiveCheckFoundProblems, LiveCheckOutcome, LiveCheckPassed, NotChecked, Ok
 from horsies._reasons import DeployError, InvalidCall, TransientError
 from horsies.core.compile import compile_database_config
+from horsies.core.settings import publish_app_locator
 from horsies.core.worker import load_app_object
 
 EXIT_OK: Final[int] = 0
@@ -102,7 +102,7 @@ def _cmd_check(locator: str, *, live: bool) -> int:
 
 
 def _cmd_worker(locator: str) -> int:
-    os.environ['HORSIES_APP_LOCATOR'] = locator
+    publish_app_locator(locator)
     try:
         obj = load_app_object(locator)
     except BaseException as exc:

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import inspect
 import json
-import os
 import sys
 from collections.abc import Callable
 from datetime import timedelta
@@ -37,6 +36,7 @@ from horsies.core.codec import (
     encode_value,
     extract_declared_error_payload,
 )
+from horsies.core.settings import app_locator_from_environment
 from horsies.core.durable import wrap_async_durable_body, wrap_blocking_durable_body
 from horsies.core.graph import GraphBuildState
 
@@ -722,7 +722,7 @@ def compile_database_config(db: Database) -> dict[str, object]:
 
 
 def _default_child_launch() -> dict[str, object]:
-    app_locator = os.environ.get('HORSIES_APP_LOCATOR', '')
+    app_locator = app_locator_from_environment()
     child_args = ['-m', 'horsies.core.worker.child_main']
     if app_locator:
         child_args.extend(['--app', app_locator])
@@ -882,8 +882,11 @@ def _enrich_workflow_version_targets(
             continue
         try:
             doc = cast('dict[str, object]', json.loads(raw_json))
-        except Exception:
-            continue
+        except json.JSONDecodeError as error:
+            raise HorsiesDefect(
+                f'graph {key[0]} v{key[1]}',
+                f'the blueprint JSON that the core returned is not JSON: {error}',
+            ) from error
         nodes = cast('list[dict[str, object]]', doc.get('nodes', []))
         found_targets: list[tuple[str, str]] = []
         for node in nodes:

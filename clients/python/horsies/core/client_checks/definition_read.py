@@ -61,7 +61,8 @@ def _check_run_limit_key(subject: HostSubject, run_limit: object, input_type: ob
                             f'key function expects {fn_in.__name__}, but definition input is {u.__name__}',
                         )
                     )
-        except Exception:
+        # kein-slop: ignore[no-swallowed-failure] -- a key function whose hints cannot be resolved (a forward reference to a name that is not importable here, a callable without a signature) has no input type to compare: the check has nothing to report
+        except (NameError, AttributeError, TypeError, ValueError):
             pass
 
 

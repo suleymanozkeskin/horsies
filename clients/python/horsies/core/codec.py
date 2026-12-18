@@ -1454,6 +1454,7 @@ def extract_callable_types(fn: object) -> tuple[object, object, object, bool]:
         params = list(sig.parameters.values())
         if len(params) >= 2 and params[1].name in hints:
             in_tp = hints[params[1].name]
+    # kein-slop: ignore[no-swallowed-failure] -- a callable without a readable signature (a builtin) has no second parameter: its input type stays `object`
     except (TypeError, ValueError):
         pass
     ret = hints.get('return')

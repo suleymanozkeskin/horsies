@@ -27,6 +27,7 @@ import horsies._core as _core
 from horsies._reasons import HorsiesDefect
 from horsies.core.compile import compile_app_code
 from horsies.core.worker import load_app_object
+from horsies.core.worker.arguments import BadArguments, parse_process_arguments
 
 _LOOP_TICK_SECONDS: Final[float] = 0.1
 
@@ -88,12 +89,15 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: Any) -> int:
                 host_loop,
             )
             result_box[0] = exit_code
-        except BaseException:
+        except BaseException as error:
+            sys.stderr.write(f'horsies child: the core host failed: {type(error).__name__}: {error}\n')
+            sys.stderr.flush()
             result_box[0] = _core.protocol_numbers().boot_failed_exit_code
         finally:
             done_event.set()
             try:
                 loop.call_soon_threadsafe(loop.stop)
+            # kein-slop: ignore[no-swallowed-failure] -- RuntimeError means the loop is already closed: there is nothing left to stop
             except RuntimeError:
                 pass
 
@@ -101,6 +105,7 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: Any) -> int:
         while not done_event.is_set():
             try:
                 host_loop.turned()
+            # kein-slop: ignore[no-swallowed-failure] -- the next tick calls `turned` again; the ticker must keep the loop alive until the host thread is done
             except Exception:
                 pass
             await asyncio.sleep(_LOOP_TICK_SECONDS)
@@ -109,6 +114,7 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: Any) -> int:
     try:
         try:
             threading.stack_size(8 * 1024 * 1024)
+        # kein-slop: ignore[no-swallowed-failure] -- a platform that refuses the stack size starts the host thread with its default stack
         except (ValueError, RuntimeError):
             pass
         worker_thread = threading.Thread(target=_serve_thread, name='horsies-child-host', daemon=True)
@@ -116,6 +122,7 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: Any) -> int:
     finally:
         try:
             threading.stack_size(prev_stack)
+        # kein-slop: ignore[no-swallowed-failure] -- restoring the stack size of this process after the thread started: a refusal leaves the size that the platform kept
         except (ValueError, RuntimeError):
             pass
     ticker_task = loop.create_task(_heartbeat())
@@ -125,52 +132,31 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: Any) -> int:
         ticker_task.cancel()
         try:
             loop.run_until_complete(asyncio.gather(ticker_task, return_exceptions=True))
+        # kein-slop: ignore[no-swallowed-failure] -- shutdown of the ticker in a child that ends with os._exit: the exit code is already decided
         except Exception:
             pass
         worker_thread.join(timeout=2.0)
         try:
             loop.close()
+        # kein-slop: ignore[no-swallowed-failure] -- closing the loop of a child that ends with os._exit: the exit code is already decided
         except Exception:
             pass
     return result_box[0]
-
-
-def _parse_cli_args(argv: list[str]) -> tuple[str | None, int, int] | None:
-    app_locator: str | None = os.environ.get('HORSIES_APP_LOCATOR') or None
-    positional: list[str] = []
-    idx = 0
-    while idx < len(argv):
-        tok = argv[idx]
-        if tok == '--app' and idx + 1 < len(argv):
-            app_locator = argv[idx + 1]
-            idx += 2
-            continue
-        if tok == '--horsies-child':
-            idx += 1
-            continue
-        positional.append(tok)
-        idx += 1
-    if len(positional) < 2:
-        return None
-    try:
-        socket_fd = int(positional[0])
-        worker_pid = int(positional[1])
-    except ValueError:
-        return None
-    if socket_fd < 0 or worker_pid <= 0:
-        return None
-    return app_locator, socket_fd, worker_pid
 
 
 def main(argv: list[str] | None = None) -> None:
     """CLI entry point invoked by the worker supervisor to start a child process."""
     install_child_signal_handlers()
     nums = _core.protocol_numbers()
-    parsed = _parse_cli_args(sys.argv[1:] if argv is None else argv)
-    if parsed is None:
+    parsed = parse_process_arguments(sys.argv[1:] if argv is None else argv)
+    if isinstance(parsed, BadArguments):
+        sys.stderr.write(f'horsies child: bad arguments: {parsed.cause}\n')
+        sys.stderr.flush()
         os._exit(nums.bad_arguments_exit_code)
-    app_locator, socket_fd, worker_pid = parsed
+    app_locator, socket_fd, worker_pid = parsed.app_locator, parsed.socket_fd, parsed.worker_pid
     if not app_locator:
+        sys.stderr.write('horsies child: bad arguments: no app locator (--app or HORSIES_APP_LOCATOR)\n')
+        sys.stderr.flush()
         os._exit(nums.bad_arguments_exit_code)
     try:
         app_obj = load_app_object(app_locator)
