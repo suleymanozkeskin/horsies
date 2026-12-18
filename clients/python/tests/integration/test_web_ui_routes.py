@@ -473,4 +473,7 @@ async def test_the_event_stream_answers_the_current_position_and_then_the_events
             later = await stream(f'after={position}')
     assert 'event: position' in start and f'"position":"{position}"' in start, start
     assert 'event: group' in later and '"kind":"TASK_RUN_SENT"' in later and '"kind":"TASK_RUN_ENDED"' in later, later
-    assert '41' not in later.replace('01a2', ''), 'the stream carries ids, codes and positions, never a user value'
+    frames = [json.loads(line.removeprefix('data: ')) for line in later.split('\n') if line.startswith('data: ')]
+    event_keys = {key for frame in frames for event in frame['events'] for key in event}
+    assert event_keys == {'kind', 'subject', 'other', 'code', 'detail', 'number', 'at'}, event_keys
+    assert 'user_value' not in later and '"41"' not in later, 'the stream carries ids, codes and positions, never a user value'

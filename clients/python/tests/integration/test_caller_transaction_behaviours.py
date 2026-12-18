@@ -226,7 +226,13 @@ async def test_a_connection_that_the_server_ends_before_the_send_fails_the_send_
             assert row is not None
             async with await psycopg.AsyncConnection.connect(db_url, autocommit=True) as killer:
                 await killer.execute('SELECT pg_terminate_backend(%s)', (row[0],))
-            await asyncio.sleep(0.2)
+                for _ in range(200):  # the backend ends a moment after the signal: wait until the server lists it no more
+                    listed = await (await killer.execute('SELECT count(*) FROM pg_stat_activity WHERE pid = %s', (row[0],))).fetchone()
+                    if listed is not None and listed[0] == 0:
+                        break
+                    await asyncio.sleep(0.05)
+                else:
+                    raise AssertionError('the terminated backend is still listed after 10 s')
             sent = await rt.app.transaction(victim).send(_double, 1)
     reason = _caller_failed(sent)
     assert reason.cause is horsies.TransientCode.DATABASE_SERVER_UNAVAILABLE, sent  # the server said: terminated by the administrator

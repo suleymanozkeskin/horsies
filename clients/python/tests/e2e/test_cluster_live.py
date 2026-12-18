@@ -16,7 +16,24 @@ import pytest
 import horsies
 from tests.e2e import integration_behaviour_apps as apps
 from tests.e2e.test_six_programs_live_worker import _producer, _running_worker
-from tests.e2e.test_task_processes_live import _end, _sent, _until
+from tests.e2e.test_task_processes_live import _end, _until
+
+
+ID_RANGE_WAIT_SECONDS = 60.0
+"""How long a send may meet `ID_RANGE_NOT_OPEN`: a worker on a loaded machine opens the id range of a fresh database late."""
+
+
+async def _sent(app: horsies.AsyncHorsies, task: Any, value: object, **kwargs: Any) -> Any:
+    """The run of a send; a send that meets `ID_RANGE_NOT_OPEN` is made again for up to `ID_RANGE_WAIT_SECONDS`."""
+    deadline = time.monotonic() + ID_RANGE_WAIT_SECONDS
+    while True:
+        sent = await app.send(task, value, **kwargs)
+        if isinstance(sent, horsies.Sent):
+            return sent.run
+        reason = getattr(sent, 'reason', None)
+        opening = isinstance(reason, horsies.TransientError) and reason.code is horsies.TransientCode.ID_RANGE_NOT_OPEN
+        assert opening and time.monotonic() < deadline, sent
+        await asyncio.sleep(0.2)
 
 
 def _locator(name: str) -> str:

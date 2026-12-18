@@ -137,7 +137,7 @@ async def test_a_cancel_reaches_an_awaited_write_and_the_write_runs_to_its_end_w
         with pytest.raises(asyncio.CancelledError):
             await write
         elapsed = time.monotonic() - started
-        await asyncio.sleep(0.3)
+        assert await _until(lambda: _run_count(db_url) == 1, seconds=20), 'the cancelled write was never written'
         replay = await rt.app.send_keyed(_ext_echo, 'cancelled', key=key)
         read = asyncio.create_task(rt.app.wait(horsies.TaskRunRef.of_id(replay.run.id), max_wait=timedelta(seconds=3)))  # type: ignore[union-attr]
         await asyncio.sleep(0.05)
@@ -204,16 +204,48 @@ async def test_a_blocking_write_that_its_caller_leaves_by_a_signal_still_runs_to
             sys.executable, '-c', script, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             env=dict(os.environ, PYTHONPATH=str(PY_ROOT), PYTHONDONTWRITEBYTECODE='1'), cwd=str(PY_ROOT),
         )
-        await asyncio.sleep(1.5)  # the child has left the write by now; the write still waits for the lock (a read of the table here would block the loop)
+        assert child.stdout is not None
+        waiting = await _until(lambda: _writes_waiting_for_the_lock(db_url) >= 1, seconds=60)
+        assert waiting, 'no statement of the child waited for the lock on horsies_task_runs'
+        lines: list[bytes] = []
+        while not lines or not lines[-1].startswith(b'LEFT_WRITE'):
+            line = await asyncio.wait_for(child.stdout.readline(), timeout=60)
+            assert line, 'the child ended before it left the write'
+            lines.append(line)
+        still_waiting = _writes_waiting_for_the_lock(db_url)
         await holder.rollback()
         await holder.close()
-        out, err = await asyncio.wait_for(child.communicate(), timeout=60)
+        rest, err = await asyncio.wait_for(child.communicate(), timeout=60)
+        out = b''.join(lines) + rest
         after = _run_count(db_url)
+    assert still_waiting >= 1, 'the write did not wait for the lock after its caller had left'
     assert child.returncode == 0, (out, err)
     assert b'LEFT_WRITE' in out and b'LATER_CALL_WORKS' in out, out
     left_after = float(out.split(b'LEFT_WRITE')[1].split()[0])
     assert left_after < 1.5, f'the signal took {left_after}s to end the blocked write'
     assert after == 1, 'the write that its caller left ran to its end once the lock was free'
+
+
+def _writes_waiting_for_the_lock(db_url: str) -> int:
+    """The number of lock requests on `horsies.horsies_task_runs` that are not granted (read from `pg_locks`, which takes no lock on the table)."""
+    query = (
+        'SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation '
+        "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'horsies' "
+        "AND c.relname = 'horsies_task_runs' AND NOT l.granted"
+    )
+    with psycopg.connect(db_url) as connection:
+        ((count,),) = connection.execute(query).fetchall()  # pyright: ignore[reportArgumentType]
+    return int(count)
+
+
+async def _until(condition: Any, *, seconds: float) -> bool:
+    """Polls `condition()` every 50 ms for at most `seconds`; true when it held."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        await asyncio.sleep(0.05)
+    return bool(condition())
 
 
 def _run_count(db_url: str) -> int:
