@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import Final, cast
+from collections.abc import Awaitable, Callable, MutableMapping, Sequence
+from typing import Any, Final, cast
 from urllib.parse import quote
 
 import horsies._core as _core
@@ -12,7 +12,7 @@ from horsies._reasons import HorsiesDefect
 _INTENT_HEADER_LOWER: Final[bytes] = b'x-horsies-intent'
 _CONTENT_TYPE_LOWER: Final[bytes] = b'content-type'
 
-type _AsgiMessage = Mapping[str, object]
+type _AsgiMessage = MutableMapping[str, Any]
 
 
 def _extract_header(headers: Sequence[tuple[bytes, bytes]], key: bytes) -> str | None:

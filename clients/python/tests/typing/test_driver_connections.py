@@ -78,3 +78,27 @@ def test_a_connection_whose_execute_takes_another_query_type_is_refused(tmp_path
     result = _pyright(tmp_path, 'refused.py', _DOES_NOT_FIT)
     assert result.returncode != 0, result.stdout
     assert 'reportReturnType' in result.stdout or 'reportAssignmentType' in result.stdout, result.stdout
+
+
+_MOUNTS = '''\
+from fastapi import FastAPI
+from starlette.applications import Starlette
+from starlette.routing import Mount
+
+from horsies import AsgiApp
+
+
+def mount_in_fastapi(web: AsgiApp) -> FastAPI:
+    api = FastAPI()
+    api.mount('/monitoring', web)
+    return api
+
+
+def mount_in_starlette(web: AsgiApp) -> Starlette:
+    return Starlette(routes=[Mount('/monitoring', app=web)])
+'''
+
+
+def test_the_web_ui_app_mounts_in_fastapi_and_in_starlette_under_strict_pyright(tmp_path: pathlib.Path) -> None:
+    result = _pyright(tmp_path, 'mounts.py', _MOUNTS)
+    assert result.returncode == 0, f'the web ui app does not fit an ASGI mount:\n{result.stdout}\n{result.stderr}'

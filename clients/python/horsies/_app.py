@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, MutableMapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -874,7 +874,7 @@ type _OpenTaskState = Literal[
     TaskRunStateCode.CANCELLING,
 ]
 
-type _AsgiMessage = Mapping[str, object]
+type _AsgiMessage = MutableMapping[str, Any]
 
 
 class AsgiApp(Protocol):
