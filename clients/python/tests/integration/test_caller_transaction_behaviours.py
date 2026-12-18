@@ -2,7 +2,7 @@
 """Sends and reruns in a caller transaction on the horsies database: what a Python caller sees when a call fails.
 
 A failed call leaves the caller transaction able only to roll back (the stub of `AsyncCallerTransaction`); the commit
-of the caller decides. Held calls (keyed calls, starts, signals) wait for a core package, see the xfail tests.
+of the caller decides. Held calls (keyed calls, starts, signals) wait for per-verb held answers of the core, see the xfail tests.
 """
 
 from __future__ import annotations
@@ -338,7 +338,7 @@ async def test_a_task_input_with_a_field_named_transaction_is_sent_in_a_caller_t
 
 HELD_REASON = (
     'a keyed call in a caller transaction is held; the client raises a defect "the answer of a held call carries no '
-    'pre-assigned run id (waits for the core package of per-verb held answers)" instead of giving SendHeld'
+    'pre-assigned run id yet (the core does not give one)" instead of giving SendHeld'
 )
 
 

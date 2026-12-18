@@ -58,7 +58,7 @@ use horsies_core::text_forms::{
     WorkflowRunIdText,
 };
 
-// v10 decision: an id has one text form: `Display` writes it, `FromStr` reads it (v9 `to_text` and `parse`).
+// An id has one text form: `Display` writes it, `FromStr` reads it (v9 `to_text` and `parse`).
 opaque_id! {
     /// The id of a task run. Opaque.
     TaskRunId: TaskRunIdText;

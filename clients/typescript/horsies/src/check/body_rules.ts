@@ -1,6 +1,6 @@
-// The floor lists of the body scan for TypeScript (section 4.2 of the check design). One entry is a path text that a
+// The floor lists of the body scan for TypeScript. One entry is a path text that a
 // call, a `new` expression or a member read must equal. This file is the TypeScript copy of the shared rule table; the
-// generated copy of the rule-table package replaces it when that package is on the program branch.
+// generated copy of that table replaces this file once it exists.
 
 /** The codes that the scan of a durable body or of a `record` compute produces. */
 export type BodyFindingCode =

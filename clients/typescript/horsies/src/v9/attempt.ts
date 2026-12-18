@@ -2,7 +2,7 @@
 // `_catalog/wire_ops.ts`. `attempt.app` is built by the app factory that `registerNoWaitAppFactory` receives.
 //
 // `publish` and `output.write` give no outcome. A failure of one is recorded in `progressFailures` of the attempt and
-// the body goes on. Recording the failure in the core waits for the core package that adds the progress record.
+// the body goes on. The core has no progress record yet, so the failure is not recorded in the core.
 
 import { decodeRefusalRecord } from "../_catalog/wire_common.ts";
 import {

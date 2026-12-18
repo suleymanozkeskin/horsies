@@ -8,7 +8,7 @@
 //!   (`TransientError<SendTransient>`), so a `match` on its code names exactly the codes that the call can give. Each
 //!   code set converts into its catalog and into [`ReasonCode`] by `From`.
 //! - The reason sets: one closed enum per failure fact of a call, with the exact code set of each coded reason.
-// v10 decision (lead 2026-12-16, Rust step 2 (1), (2)): exact code sets are types, generated from the model; the
+// Exact code sets are types, generated from the model; the
 // reason code is flat.
 
 use std::fmt;

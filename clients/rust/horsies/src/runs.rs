@@ -82,7 +82,7 @@ use horsies_core::text_forms::{
     WorkerIdText, WorkflowRunIdText,
 };
 
-// v10 decision: an id has one text form: `Display` writes it, `FromStr` reads it (v9 `to_text` and `parse`).
+// An id has one text form: `Display` writes it, `FromStr` reads it (v9 `to_text` and `parse`).
 opaque_id! {
     /// The id of a task run. Opaque.
     TaskRunId: TaskRunIdText;
@@ -338,7 +338,7 @@ pub trait WorkflowRef:
     type StepEndHooksReadReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// How a step read names a step: a 1-based step number (a durable function, at most 2,147,483,647) or a node id
     /// (a graph).
-    // v10 decision (lead 2026-12-16 (10)): a step read takes the address of its form, so a node id on a
+    // A step read takes the address of its form, so a node id on a
     // durable-function run (v9: `NodeIdOnDurableFunctionRun`) does not compile.
     type Step: crate::run_ops::IntoStepAddress;
 }
@@ -645,7 +645,7 @@ impl<In, T> GraphRunRef<In, T> {
     }
 }
 
-// v10 decision: a ref by id names the form it expects; a call through a ref of the wrong form answers
+// A ref by id names the form it expects; a call through a ref of the wrong form answers
 // `RunOfAnotherDefinition` (its `found` names the workflow).
 impl DurableRunRef<EncodedValue, EncodedValue, EncodedError> {
     /// A ref from the id alone, for a durable-function run: no definition check, values left encoded.
@@ -896,7 +896,7 @@ pub enum LimitPlace {
 }
 
 /// The idempotency key of a run.
-// v10 decision: "no key" is a named state (v9: `Option<RunKey>` with `None` for no key).
+// "no key" is a named state (v9: `Option<RunKey>` with `None` for no key).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RunKey {
     /// The run was made with no idempotency key.
@@ -954,7 +954,7 @@ pub struct TaskRunState {
     pub trace_id: Option<String>,
 }
 
-// v10 decision (lead 2026-12-16, Rust step 2 (7)): a run-state read is a closed union by state; the end, the
+// A run-state read is a closed union by state; the end, the
 // quarantine and the pause reason exist only inside the states that have them.
 /// The state of a task run: open (with its state code), or ended (with its end).
 #[derive(Debug, Clone)]
@@ -1607,7 +1607,7 @@ impl RunSummary {
 
 /// One task run of a list. The variant `RunSummary::Task` names its form, so a tool makes its ref with
 /// `TaskRunRef::of_id`.
-// v10 decision: the model's `form` of a task row (always TASK) is the variant itself; Rust has no constant field.
+// The model's `form` of a task row (always TASK) is the variant itself; Rust has no constant field.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct TaskRunSummary {

@@ -17,7 +17,7 @@ use crate::sealed::Sealed;
 /// A value of an earlier node in the input of a later node. The builder puts a stand-in here, and horsies puts the
 /// real value here before the later node runs. A stand-in is only for a field of a node input; any other use is a
 /// defect (`NODE_VALUE_USED_OUTSIDE_INPUT`).
-// v10 decision (lead 2026-12-16, (1)): the Rust form of a node value is `NodeValue<T>`.
+// The Rust form of a node value is `NodeValue<T>`.
 #[derive(Debug, Clone)]
 pub struct NodeValue<T> {
     form: NodeValueForm<T>,
@@ -97,7 +97,7 @@ impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for NodeValue<
 /// (`{"kind": "ok" | "err" | "cancelled" | "skipped" | "released", ...}`). It is a type of its own, not
 /// `NodeValue<NodeOutcome<..>>`: a `Result` reads only the `{"Ok": ..}` / `{"Err": ..}` form of serde, and a decoder
 /// that tries one form and then the other guesses.
-// v10 decision (lead 2026-12-17, (1)): the form of a node value comes from the type. Stub change: `WorkNode::outcome`
+// The form of a node value comes from the type. Stub change: `WorkNode::outcome`
 // and `outcomes_of` answer `NodeOutcomeValue<T, E, N>` in place of `NodeValue<NodeOutcome<T, E, N>>`.
 #[derive(Debug, Clone)]
 pub struct NodeOutcomeValue<T, E, N = NodeEndReason> {

@@ -207,7 +207,7 @@ CREATE TABLE horsies_workflow_versions (
     run_deadline_length interval NULL,    -- run deadline kind 1: the workflow run deadline is the run's due time plus
                                           -- this length
     run_limit_id integer NULL,            -- the run limit that the workflow names (horsies_run_limits)
-    wake_up_queue_id smallint NOT NULL,   -- the queue of the wake-ups (D62p), for both forms
+    wake_up_queue_id smallint NOT NULL,   -- the queue of the wake-ups, for both forms
     wake_up_priority smallint NOT NULL,   -- orders wake-ups in the claim
     version smallint NOT NULL,
     execution_mode smallint NOT NULL,     -- the declared mode of the wake-ups: 1 isolated, 2 shared async, 3 shared
@@ -357,7 +357,7 @@ CREATE TABLE horsies_hook_targets (
 -- (a sent run is not waited for) and nothing for an end hook target (its subject ended before it starts). A graph has
 -- step_definitions only. The registration then reads horsies_limit_wait_cycle and refuses a result that is not NULL
 -- (RUN_LIMIT_WAIT_CYCLE). an edge of kind 1 to a workflow stores lowest_target_version, the newest version of the
--- target when this version registered (1 if the target had no version then): a start takes the newest version (D42p)
+-- target when this version registered (1 if the target had no version then): a start takes the newest version
 -- and a version is never deleted, so a run of this version creates runs of that version of the target or of a later
 -- one only. horsies_limit_wait_cycle resolves a workflow target of kind 1 to the versions at or above it and of kind
 -- 2 to every version, and it reads the edges of the source versions only.
@@ -1862,7 +1862,7 @@ CREATE TABLE horsies_workflow_run_steps (
     workflow_run_id uuid NOT NULL,
     task_run_id uuid NULL,                -- task kinds: the step's task run (engine-minted)
     child_workflow_run_id uuid NULL,      -- kind 4: the child workflow run (engine-minted, fixed)
-    input_digest uuid NULL,               -- durable: the 128-bit digest of the call input (D32p)
+    input_digest uuid NULL,               -- durable: the 128-bit digest of the call input
     target_workflow_run_id uuid NULL,     -- kinds 19, 16, 12: the run that the call started or signalled; kind 7: the
                                           -- workflow run that the command names
     due_at timestamptz NULL,              -- kinds 5, 6, 13, 14: the sleep end, the wait deadline or the wait's until
@@ -1882,7 +1882,7 @@ CREATE TABLE horsies_workflow_run_steps (
     ended_rank integer NULL,              -- the order in which the wake-up recorded the end (every ended step)
     input_rank_bound integer NULL,        -- a started graph task step: its input uses only dependencies with a lower
                                           -- ended rank (the next_ended_rank at the start)
-    segment integer NULL,                 -- durable: the segment of the call (D10p, D47p)
+    segment integer NULL,                 -- durable: the segment of the call
     remaining_members integer NULL,       -- kinds 14, 15: the work members not ended yet; kind 14 also counts its
                                           -- other-run members that have not answered
     remaining_dependencies smallint NULL, -- graph: dependencies not ended
@@ -2094,7 +2094,7 @@ CREATE TABLE horsies_workflow_run_signals (
     signal_seq bigint NOT NULL,           -- from horsies_workflow_run_signal_seq (CACHE 1): the arrival order
     arrived_at timestamptz NOT NULL,
     signal_name_id integer NOT NULL,
-    consumed_by_step_seq integer NULL,    -- E06p: which wait it resolved
+    consumed_by_step_seq integer NULL,    -- which wait it resolved
     sent_by_step_seq integer NULL,        -- a signal that a durable function sent (a recorded signal): its step; the
                                           -- reply frontier wakes that run (inbox kind 6)
     retention_class_id smallint NOT NULL,
@@ -2162,7 +2162,7 @@ CREATE TABLE horsies_workflow_run_published_values (
     CONSTRAINT horsies_workflow_run_published_values_count CHECK (publish_count >= 1)
 ) PARTITION BY LIST (retention_class_id);
 
--- One wake-up of a workflow run (D58p, E16p). Written once, only for a wake-up that began: in the wake-up's last
+-- One wake-up of a workflow run. Written once, only for a wake-up that began: in the wake-up's last
 -- transaction; by the release statement of its worker (written only after the wake-up ended, the exit of its child
 -- process was seen, or the seat occupant lease bound of that process passed); by the same release statement in the
 -- reaper after a worker death; or by the begin of the next wake-up, which reports a defect when no release recorded
@@ -2282,7 +2282,7 @@ CREATE TABLE horsies_workflow_run_events (
 ------------------------------------------------------------------------------------------------------------------------
 
 -- One id range of one retention class. A range covers one leaf partition in each fact table of the class's family.
--- Rows are kept after the drop (state 4): they name the dropped ranges for absence reasons (E13). a range drops by
+-- Rows are kept after the drop (state 4): they name the dropped ranges for absence reasons. A range drops by
 -- its period alone (the fact tables are not feed sources), so it holds no xact_id_max.
 CREATE TABLE horsies_partition_ranges (
     lower_id uuid NOT NULL,
@@ -2714,7 +2714,7 @@ CREATE INDEX horsies_schedule_state_due ON horsies_schedule_state (next_fire_at,
 -- one refused fire: a fire of the scheduler that made no run. It is the one record of that fire (a fire that made a
 -- run is that run, origin 2); its insert writes the feed event ScheduleFireRefusedEvent (kind 10) in the same
 -- statement. The fire's transaction writes it under the schedule's state row lock; the scheduler never fires a
--- refused fire time again (E18p), so the key is the schedule and the fire time. A fire_slot that is refused answers
+-- refused fire time again, so the key is the schedule and the fire time. A fire_slot that is refused answers
 -- its caller and writes no row. The sweep deletes a row older than SCHEDULE_REFUSAL_KEEP, oldest first, in bounded
 -- batches by the time index.
 CREATE TABLE horsies_schedule_fire_refusals (
@@ -2865,7 +2865,7 @@ CREATE FUNCTION horsies_run_limit_lock_key(p_run_limit_id integer, p_key_digest 
 -- it wrote its rows, and refuses a result that is not NULL (RUN_LIMIT_WAIT_CYCLE). The recursion is finite: reach is
 -- a set of (limit, definition, flag) rows and lreach of (limit, limit) rows, with UNION. It reads registry rows only.
 -- it follows the edges of the source versions only, the versions whose runs can make a wait now
---   - the newest registered version of each workflow (a new start, a child and a fire take it, D42p)
+--   - the newest registered version of each workflow (a new start, a child and a fire take it)
 --   - a version that a worker serves (a row of horsies_worker_workflow_versions, kept to the worker's reap): a worker
 --     takes only the wake-ups of the versions that it serves, and a run creates runs and waits only in its wake-ups.
 -- A run of any other version makes no new wait: it holds what it holds until a worker serves its version again (that

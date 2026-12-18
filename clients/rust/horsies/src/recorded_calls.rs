@@ -237,14 +237,14 @@ fn start_call_named<S: StartCall>(
 /// digest only; the core reads the current maximum when it encodes the answer for a wire client
 /// (`current_max_open`, `operations/wire/context/resolve.rs`, not public), so a call through the host API has no
 /// `max_open`, and the maximum is not made up from the definition (that is its first maximum, not the current one).
-// WAITS FOR CORE (the current maximum of the run limit for an in-process client): a public read of the maximum of the
-// limit `run_limit_id`, or `max_open` in `RecordedRunRefusal::RunLimitFull`.
+// The core has no public read of the current maximum of the run limit for an in-process client: neither a read of the
+// maximum of the limit `run_limit_id` nor `max_open` in `RecordedRunRefusal::RunLimitFull`.
 fn run_limit_full_without_current_max(call: CallName, kind: NameKind, name: &str) -> ! {
     crate::link::defect(
         format!("{call:?}"),
         format!(
             "the recorded refusal of {kind:?} {name} is RunLimitFull, and the core sends no current max_open with it \
-             (WAITS FOR CORE: the current maximum of the run limit)"
+             (the core has no public read of the current maximum of the run limit)"
         ),
     )
 }
@@ -1717,7 +1717,7 @@ mod tests {
             );
         });
         assert!(
-            defect.cause.contains("max_open") && defect.cause.contains("WAITS FOR CORE"),
+            defect.cause.contains("max_open") && defect.cause.contains("no public read of the current maximum"),
             "{defect}"
         );
     }

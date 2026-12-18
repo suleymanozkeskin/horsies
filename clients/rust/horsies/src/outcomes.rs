@@ -6,7 +6,7 @@
 //!   variants are the facts of the model, side by side: it happened (`Sent`), it did not happen (`NotSent(reason)`),
 //!   it may have happened (`MaybeSent(maybe)`), and the other answers of the verb (`KeyConflict`). A call gives no
 //!   `Result`, so `?` cannot pass a Maybe on, `is_ok()` cannot say "worked" after a lost reply, and a `match` must
-//!   name `MaybeSent`. v10 decision (owner 2026-12-17, the Maybe decision, point 1).
+//!   name `MaybeSent`.
 //! - A flat enum is generic over the reason set `N` of its `Not…` fact and the reason `M` of its Maybe, so a call fixes
 //!   its exact set (`SendOutcome<R>` for `send`, `SendOutcome<R, RepeatSendReason, MaybeReason>` for a repeat,
 //!   `SendOutcome<R, HeldNewRunReason, OutcomeUnknowable>` for the apply of a held send).
@@ -490,8 +490,8 @@ pub struct RerunOnCommit<R> {
 /// happened, nothing was written (its `Not…` reasons), or no call can tell (`Maybe…` with [`OutcomeUnknowable`]).
 /// `to_string()` gives the text to store; [`DeferredCall::parse`] reads it back. Sealed: only horsies makes a held
 /// call.
-// v10 decision (lead 2026-12-16, step 1 (2)): one deferred-call type per held verb; `parse` gives their closed union.
-// v10 decision (owner 2026-12-17, the Maybe decision): one associated type, the flat outcome of the apply, replaces
+// One deferred-call type per held verb; `parse` gives their closed union.
+// One associated type, the flat outcome of the apply, replaces
 // `Answer` and `Failure`.
 pub trait HeldCall: held_call_seal::Sealed<Applied = Self::ApplyOutcome> + fmt::Display {
     /// The flat outcome of the apply.
@@ -878,7 +878,7 @@ pub struct RerunHeld<R, D = DeferredRerun<R>> {
 
 /// The answer of `call_answer`: the outcome of the apply of the held call (`Resolved`: horsies applied the call, and `O`
 /// is the flat outcome of its verb, with `Not…` facts and the `Maybe…` of [`OutcomeUnknowable`]), or where the call is.
-// v10 decision: the variant is `Resolved`: the apply reached an outcome, which can be a `Not…` or a `Maybe…` fact, so
+// The variant is `Resolved`: the apply reached an outcome, which can be a `Not…` or a `Maybe…` fact, so
 // it is not named after a success (it was `Answered` while a failure sat in `CallAnswerError`).
 #[derive(Debug, Clone)]
 #[must_use = "a call answer says whether the held call was applied"]
@@ -1448,7 +1448,7 @@ pub struct WorkerStopped {
 
 /// The name of every outcome of the model, for a log line or a metric label. `text()` gives the stable text
 /// (`"NOT_SENT"`).
-// v10 decision (lead 2026-12-16 (11)): `OutcomeKind` is exported in all three clients. The Rust outcome types do not
+// `OutcomeKind` is exported in all three clients. The Rust outcome types do not
 // carry it: a `match` on the outcome enums names them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OutcomeKind {

@@ -2,8 +2,8 @@
 
 Every body is written once, in async form. The blocking classes come from the same text: `await _run(` becomes
 `_run_sync(`, `await self._tx_run(` becomes `self._tx_run_sync(`, and `async def` becomes `def`.
-A write takes `give_up_after`; the core repairs a lost write inside the call from the core package of the in-call
-repair on, so the argument is read there (`_ = give_up_after` keeps the signature honest until then).
+A write takes `give_up_after`; the core has no in-call repair of a lost write yet,
+so the argument is not read (`_ = give_up_after` keeps the signature honest until then).
 """
 
 from __future__ import annotations

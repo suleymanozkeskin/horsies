@@ -95,7 +95,7 @@ async function advance(rt: TestRuntime, by: Duration): Promise<void> {
 
 /**
  * A copy of one frozen program with a text edit, for a program that reads a `waitFirst` answer in the form of the d.ts
- * (the member's `kind`). The lead decision of 2026-12-16 gives `waitFirst` the answers `First` to `Eighth` (the member
+ * (the member's `kind`). The model gives `waitFirst` the answers `First` to `Eighth` (the member
  * answer in `.value`), so the frozen file needs its port; the copy applies it. The frozen file is not edited.
  */
 function portedProgramCopy(program: string, file: string, edits: readonly (readonly [string, string])[]): { readonly dir: string; readonly cleanup: () => void } {
@@ -607,7 +607,7 @@ describe("frozen v10 programs on the test runtime", () => {
   });
 
   // The frozen test "a high-value invoice expires after 24 h" calls `rt.loseNextReply("START")` and expects the start to
-  // answer STARTED: the call repairs a lost write inside `giveUpAfter` (core package C3). Until then the client returns
+  // answer STARTED: the call repairs a lost write inside `giveUpAfter` (the core has no in-call repair yet). Until then the client returns
   // MAYBE_STARTED with a LOST_REPLY reason.
   it.todo("acme-billing lifecycle: a lost start reply is repaired inside the call (waits for the in-call repair of the core)");
 });

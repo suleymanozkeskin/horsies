@@ -577,7 +577,7 @@ pub enum Decoded {
 
 /// A value codec (encryption, compression). A codec failure or panic refuses with `DeployError`
 /// (`ValueCodecRefused`). Every process of the app declares the same codec.
-// v10 decision: `decode` answers `Decoded::KeyDestroyed` (v9: `None`), a named fact.
+// `decode` answers `Decoded::KeyDestroyed` (v9: `None`), a named fact.
 pub trait ValueCodec: Send + Sync + 'static {
     fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8>;
     fn decode(&self, data: &[u8], context: &CodecContext) -> Decoded;
@@ -649,7 +649,7 @@ impl Config {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// The closed list of configuration, static-check and live-check problem codes (the model's catalog).
-// v10 decision: the list follows the lead decisions of 2026-12-16 (10): no `AppCallInsideWorkerChildProcess`,
+// The list follows the model: no `AppCallInsideWorkerChildProcess`,
 // `SignalPayloadIsEndRequest`, `SignalReplyOnGraph`, `InlineStepHasDeadline`, `InlineStepHasPriority`,
 // `NodeInputTypeMismatch`, `BuilderBranchNotRunByCheckInputs`; new `BodySourceNotAvailable`, `BodyScanBoundReached`
 // (findings of `horsies check`, never a refusal at `create`), `GraphCheckInputDoesNotEncode`. A client-only code of the
@@ -737,7 +737,7 @@ pub enum CheckProblemCode {
     ImplementationNotListed,
     /// (Rust only) The build uses `panic = "abort"`. A blocking durable body suspends by unwinding, and a builder or a
     /// task panic must not end the process.
-    // v10 decision: the panic-strategy check covers every Rust app (lead decision (10)); the model keeps the name.
+    // The panic-strategy check covers every Rust app; the model keeps the name.
     BlockingDurableBodyNeedsPanicUnwind,
     /// The program is built with `panic = "abort"`: a panic of a body ends the process, so horsies cannot record it.
     PanicStrategyIsAbort,
@@ -857,7 +857,7 @@ pub struct ConfigProblem {
 /// What a problem or a finding of `create`, `check` or the live check is about (a task, a workflow version, a
 /// schedule, a queue, a run limit, a setting), as horsies writes it: `task charge`, `workflow order version 2`,
 /// `schedule nightly`. 1 to 1,024 bytes; a longer text is cut and ends with the truncation mark.
-// v10 decision (lead 2026-12-16, Rust step 2 (10)): one subject type for problems and findings; its text only (the
+// One subject type for problems and findings; its text only (the
 // core writes text).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -1676,7 +1676,7 @@ impl Schedules {
         crate::surfaces::schedule_create(&self.shared, schedule, reason).await
     }
     /// Changes a schedule that data owns to `schedule` (found by its name).
-    // v10 decision: `change` takes the same `Schedule` value as `create` (v9: every field as an argument).
+    // `change` takes the same `Schedule` value as `create` (v9: every field as an argument).
     pub async fn change(
         &self,
         schedule: Schedule,
@@ -1901,7 +1901,7 @@ impl Ops {
 /// `max_wait` (zero or more, no maximum): a length of zero reads the current answer once and does not wait (`wait`
 /// then gives `StillOpen` for an open run). A call of the client inside a worker child process is a defect (a panic with
 /// `HorsiesDefect`): a body uses `attempt.app()` or its context.
-// v10 decision (lead 2026-12-16, step 1 (3)): zero is a length, not a sentinel; a durable wait in a body keeps
+// Zero is a length, not a sentinel; a durable wait in a body keeps
 // "above 0".
 #[derive(Debug)]
 pub struct Client {
@@ -1989,7 +1989,7 @@ impl Client {
         let _ = crate::link::with_defects(self.shared.link.core().close()).await;
     }
     /// The same client with another `give_up_after` bound for its calls (zero is one try). It shares the connections.
-    // v10 decision: the Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
+    // The Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
     ///
     /// A bound with a part below a microsecond, or above `u64::MAX` microseconds, is a defect (a panic with
     /// `HorsiesDefect`): the core holds the bound in whole microseconds, and the call has no refusal for it.

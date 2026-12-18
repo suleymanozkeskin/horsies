@@ -1,5 +1,5 @@
 // The body scan of the TypeScript client (`horsies/src/check/body_scan.ts`): one test per code of the floor lists, per
-// outcome of the scan, and per limit case of section 6.2 of the check design. The parser is acorn (a dev tool of the
+// outcome of the scan, and per limit case. The parser is acorn (a dev tool of the
 // workspace, never a dependency of the package).
 
 import assert from "node:assert/strict";

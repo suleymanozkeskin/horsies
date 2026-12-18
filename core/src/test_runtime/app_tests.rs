@@ -267,7 +267,7 @@ async fn a_lost_reply_of_parse_test_runtime_or_serve_is_the_defect_not_armable()
 }
 
 /// A call of a read answers the lost connection of a read: the lost reply of
-/// `read_database_time` (D8).
+/// `read_database_time`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_reply_of_a_read_answers_the_lost_connection_and_the_next_read_answers() {
     let database = TestDatabase::create_empty().await;

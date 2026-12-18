@@ -732,7 +732,7 @@ interface WireRunSummaryLike {
 export type WorkflowFormLookup = (name: string, version: number | null) => "DURABLE_FUNCTION" | "GRAPH" | undefined;
 
 /** The lookup over the implementations of `definitions`. The core's run summary names no form, so a workflow that
- * this build does not register has no known form (it reads as `DURABLE_FUNCTION`; waits for the core to name it). */
+ * this build does not register has no known form (it reads as `DURABLE_FUNCTION`; the core does not name it yet). */
 export function workflowFormLookup(definitions: Definitions | undefined): WorkflowFormLookup {
   // SAFETY: a `Definitions` value is built by this package with its internal fields.
   const internal = definitions as unknown as DefinitionsInternal | undefined;

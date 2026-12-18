@@ -933,7 +933,7 @@ impl<C: CodeSet> CallerTransactionFailed<C> {
 /// `K` says how the lost write is repaired, by type: [`RepairByRepeat`] (a write with no key, a signal with no dedup
 /// key) or [`RepairBySameCall`] (a keyed write, a signal with a dedup key, a command, a schedule write, a feed write).
 /// Only a maybe with `LostReply<RepairByRepeat>` is [`Repeatable`](crate::Repeatable).
-// v10 decision (lead 2026-12-16 (9): repeat is typed per maybe kind; a keyed maybe has no repeat): the marker `K`.
+// The marker `K`.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct LostReply<K = RepairByRepeat> {

@@ -690,7 +690,7 @@ export function taskRunStatus(code: TaskRunStateCode, end: RunEndKind | undefine
 }
 
 /** Where a task run waits. A run that is not queued is an inline step run: the core's answer does not tell it from a
- * database step run (waits for the core to name which). */
+ * database step run (the core does not name which yet). */
 export function taskRunQueue(queue: { readonly kind: "named"; readonly name: string } | { readonly kind: "not_queued" }): TaskRunQueue {
   return queue.kind === "named" ? { kind: "ON_QUEUE", name: queue.name } : { kind: "INLINE_STEP_RUN" };
 }

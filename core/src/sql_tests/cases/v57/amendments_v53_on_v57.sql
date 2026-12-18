@@ -348,7 +348,7 @@ UPDATE horsies_workflow_run_steps SET state = 7, ended_at = horsies_now(), ended
 WHERE workflow_run_id = '00000000-0000-7000-8000-0000000a0001' AND retention_class_id = 5 AND step_seq = 1;
 UPDATE horsies_workflow_run_steps SET remaining_members = remaining_members - 1
 WHERE workflow_run_id = '00000000-0000-7000-8000-0000000a0001' AND retention_class_id = 5 AND step_seq = 3;
-SELECT am_check('after the last stopped member ended: the stop steps call answers in that slice (one wake, D15p)',
+SELECT am_check('after the last stopped member ended: the stop steps call answers in that slice (one wake)',
     am_stop_may_answer('00000000-0000-7000-8000-0000000a0001', 3));
 
 \echo '== a repeated task run cancel probes its command id when it finds no entry; with no record, the mark decides'

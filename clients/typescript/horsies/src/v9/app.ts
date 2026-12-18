@@ -3089,7 +3089,7 @@ export function createHorsiesApp(
       run: TaskRunRef<I, O, E> | DurableRunRef<I, O, E> | GraphRunRef<I, O>,
       waitOptions: { readonly maxWait: Duration },
     ): Promise<never> {
-      // `maxWait` of zero reads the current answer once (core package C4 gives that answer; the client sends it as it is).
+      // `maxWait` of zero reads the current answer once (the core gives that answer; the client sends it as it is).
       const maxWaitUs = wholeMicrosOrRefusal(waitOptions.maxWait, "maxWait");
 
       if (maxWaitUs instanceof DurationNotWholeMicroseconds) {

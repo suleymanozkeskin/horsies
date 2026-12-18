@@ -6,7 +6,7 @@
 // bridge; this module reads only the ESTree shape, so any ESTree parser can serve.)
 //
 // What the scan does not do: it follows no call into a helper, no alias (`const now = Date.now`), no computed callee.
-// What it cannot see passes with no warning (rule 2 of section 6.1 of the check design). A body that it cannot read is
+// What it cannot see passes with no warning (a rule of the check). A body that it cannot read is
 // an `UNREADABLE` outcome, never a pass.
 
 import {

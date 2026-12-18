@@ -1356,7 +1356,7 @@ pub enum FirstOf8<A, B, C, D, E, F, G, H> {
     TimeReached(TimeReached),
 }
 
-// v10 decision (lead 2026-12-16, (4)): Rust has no anonymous named sums, so the answer of a `wait_first` is `FirstOfN`
+// Rust has no anonymous named sums, so the answer of a `wait_first` is `FirstOfN`
 // with one variant per member in order, written out per arity.
 macro_rules! first_of {
     ($name:ident { $($idx:tt => $variant:ident: $param:ident),+ }) => {
@@ -1527,7 +1527,7 @@ macro_rules! call_failure {
     };
 }
 
-// v10 decision: a durable body can return the failed outcome of a `ctx` call (`?`), as Python and TypeScript bodies
+// A durable body can return the failed outcome of a `ctx` call (`?`), as Python and TypeScript bodies
 // can; the run ends failed with `FailedOutcomeReturned` and the reason as its cause.
 call_failure!(
     NewRun(RecordedNewRunReason),
@@ -1555,7 +1555,7 @@ call_failure!(
 /// with `.into()` or `?`, and so does the failed outcome (`Not…` or `Maybe…`) of an `attempt.app()` call or of an
 /// attempt read. The retry policy then decides: a declared error by its code, a returned call failure by
 /// `BuiltInCode::FailedOutcomeReturned`. A body that saw a stop request ends cleanly with `Stopped`.
-// v10 decision (lead 2026-12-16 (7)): a task body may return the failed outcome of one of its calls, a `Maybe…` too,
+// A task body may return the failed outcome of one of its calls, a `Maybe…` too,
 // as Python and TypeScript bodies can.
 #[derive(Debug, Clone)]
 pub enum AttemptStop<E> {
@@ -1623,7 +1623,7 @@ impl ReasonFacts {
     }
 }
 
-// v10 decision (owner 2026-12-17, the Maybe decision, point 2): a task body may return only a failed outcome that its
+// A task body may return only a failed outcome that its
 // next attempt can safely repeat. There is a conversion into `AttemptStop` from the reason set of every `Not…` fact
 // (nothing was written) and from the Maybe of a KEYED call (`LostReply<RepairBySameCall>`: the same call again is
 // safe). There is none from the Maybe of an unkeyed call (`LostReply<RepairByRepeat>`: a repeat would write twice) and

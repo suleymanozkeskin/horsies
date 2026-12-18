@@ -171,7 +171,7 @@ describe("lost reply and repeat", () => {
         (error: unknown) =>
           error instanceof Error &&
           error.name === "HorsiesDefect" &&
-          error.message.includes("waits for the core"),
+          error.message.includes("the core has no operation"),
       );
     });
   });

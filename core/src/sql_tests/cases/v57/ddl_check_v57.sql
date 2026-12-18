@@ -705,7 +705,7 @@ SELECT format($f$INSERT INTO horsies_workflow_run_steps (workflow_run_id, task_r
 $$;
 SELECT ddl_case('E', 'step: inline, started, an attempt in flight with its live facts', 'ACCEPT',
     ddl_inline_step_sql(2, 3, 'NULL', 'now()', 'now()', '9'));
-SELECT ddl_case('E', 'step: inline, started, no attempt in flight (a retry wait, D08p)', 'ACCEPT',
+SELECT ddl_case('E', 'step: inline, started, no attempt in flight (a retry wait)', 'ACCEPT',
     ddl_inline_step_sql(2, 3, 'NULL', 'NULL', 'NULL', 'NULL'));
 SELECT ddl_case('E', 'step: a queued step (kind 1) with live inline attempt facts', 'REFUSE horsies_workflow_run_steps_inline_attempt_shape',
     ddl_inline_step_sql(1, 3, 'NULL', 'now()', 'now()', '9'));

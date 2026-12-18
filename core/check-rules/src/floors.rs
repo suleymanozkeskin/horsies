@@ -1,5 +1,4 @@
-//! The floor lists of the body scan, by kind of mistake (design: client
-//! check parity, section 4.2). Python entries are qualified names after the
+//! The floor lists of the body scan, by kind of mistake. Python entries are qualified names after the
 //! name of the head is resolved to its object. TypeScript entries are global
 //! paths. A Rust entry `Type::f` matches any path that ends with these two
 //! segments.

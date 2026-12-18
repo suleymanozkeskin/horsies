@@ -609,7 +609,7 @@ fn task_open_code(code: TaskRunStateCode) -> TaskRunOpenCode {
 
 /// The form of a workflow that a run list names: the form of the definition when this client lists it, else the form
 /// that a read of the run answers.
-// WAITS FOR CORE (the form of a run summary is not nameable): `PublicRunSummary::form` holds a `RunForm`, and the core
+// The core does not export the form of a run summary: `PublicRunSummary::form` holds a `RunForm`, and the core
 // exports `RunState` and `RunSubject` from `operations::ops`, not `RunForm` (it is `pub` in
 // `broker/ops/list_runs/summary.rs` and re-exported by no public path), so a client cannot match it. The pause reason
 // of the summary is read from `PublicRunSummary::pause_reason`.

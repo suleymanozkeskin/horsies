@@ -1627,7 +1627,7 @@ def decide_l36_verdict(obs: L36Observation) -> VerdictDecision:
         + 'no_dep_start_in_window=True)'
     )
 
-    # 2. Overlap is empirically proven: any product failure is RED.
+    # 2. Overlap is proven: any product failure is RED.
     for case in obs.task_bursts:
         task_ok = (
             case.completed_count == case.batch_size

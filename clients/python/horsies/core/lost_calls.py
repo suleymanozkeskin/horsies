@@ -2,7 +2,7 @@
 
 The text of a lost call holds the call and its new run ids. The core gives only the kind of the call from a text
 (`lost_call_subtag`), not the run ids, so a lost call read back from text has no typed run yet.
-WAITS FOR the core: a function of the text form that gives the run ids of the lost call.
+The core has no function of the text form that gives the run ids of the lost call yet.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ def _missing_run_ids(call: str) -> HorsiesDefect:
     return HorsiesDefect(
         call,
         'core fact missing: a lost call read back from its text has no run ids, so it has no typed run '
-        '(waits for the core function of the text form that gives them)',
+        '(the core has no function of the text form that gives them yet)',
     )
 
 
@@ -85,7 +85,7 @@ def parse_lost_start_text(workflow: object, text: str) -> Ok[Any] | Err[InvalidC
 
 def parse_deferred_call_text(text: str) -> Ok[Any] | Err[InvalidCall[ParseDeferredInvalid]]:
     """`DeferredCall.parse`: the text is checked. A valid text is a defect until the core names the verb of a held call
-    (the text has no verb, and a per-verb deferred call needs it): WAITS FOR the held-call package of the core."""
+    (the text has no verb, and a per-verb deferred call needs it)."""
     try:
         _ = _core.parse_deferred_call(text)
     except ValueError as err:

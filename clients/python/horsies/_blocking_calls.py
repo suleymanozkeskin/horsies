@@ -1625,7 +1625,7 @@ class Schedules:
     def resume(self, name: str, *, reason: str) -> SchedulePauseOutcome:
         """Resumes a paused schedule. The fire times that passed during the pause follow the schedule's `catch_up`:
                 the newest `catch_up` of them fire once each (oldest first); the older ones are skipped and counted. Later
-                fire times follow the pattern (lead decision 2026-12-16)."""
+                fire times follow the pattern."""
         meta, values = wo.encode_resume_schedule(wo.ResumeScheduleReq(name=name, reason=reason))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_resume_schedule_answer)

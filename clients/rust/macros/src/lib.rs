@@ -23,7 +23,7 @@ const CODE_BYTES_MAXIMUM: usize = 64;
 
 /// The outcome kinds and the reason names and codes of the model. A declared error code equal to one of them is
 /// refused at its definition, so a code never reads as an outcome or a reason.
-// v10 decision (lead 2026-12-16 (8)): the list comes from the model (outcomes.toml, reasons.toml, the ReasonCode
+// The list comes from the model (outcomes.toml, reasons.toml, the ReasonCode
 // catalog); `horsies check` refuses the built-in code names (`ERROR_CODE_RESERVED`).
 const RESERVED_CODES: &[&str] = &[
     "ALREADY_FIRED",
