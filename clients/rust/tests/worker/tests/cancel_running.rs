@@ -136,7 +136,7 @@ async fn an_isolated_blocking_body_sees_the_cancel() {
 #[serial]
 async fn a_shared_async_body_sees_the_cancel() {
     let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::SharedOnly1x4).await;
+    let _worker = suite.worker(Profile::SplitShared1x4).await;
     let token = new_token();
     let sent = suite
         .app
@@ -163,7 +163,7 @@ async fn a_shared_async_body_sees_the_cancel() {
 #[serial]
 async fn a_shared_thread_body_sees_the_cancel() {
     let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::ThreadOnly1x4).await;
+    let _worker = suite.worker(Profile::SplitThread1x4).await;
     let token = new_token();
     let sent = suite
         .app

@@ -6,6 +6,7 @@ use std::time::Duration;
 use horsies::{Graph, StepStateCode};
 use horsies_test_worker::harness::{Must, Suite, end_join_not_met, failed, node_states, succeeded};
 use horsies_test_worker::instance::{Instance, Profile};
+use horsies_test_worker::tasks::subworkflow::LeafChildGraph;
 use horsies_test_worker::tasks::workflow::{
     AnyOfGraph, DiamondGraph, FanOutAllGraph, FanOutInput, FanOutQuorumGraph, LinearGraph,
     MaybeFailInput,
@@ -181,6 +182,19 @@ async fn test_graph_node_states_and_skip_cascade() {
         ]
     );
 
+    // (c) a graph of one node completes with the output of that node.
+    let single = suite
+        .app
+        .start(LeafChildGraph::call(item(9, false)))
+        .await
+        .must("start single");
+    assert_eq!(succeeded(&suite.app, &single.run, wait).await, 9);
+    let states = node_states(&suite.app, &single.run).await;
+    assert_eq!(
+        states_of(&states, &["produce"]),
+        vec![StepStateCode::Succeeded]
+    );
+
     // (b) a diamond: every node succeeded, the sink after both branches.
     let diamond = suite
         .app
@@ -207,15 +221,19 @@ async fn test_graph_node_states_and_skip_cascade() {
     let end = failed(&suite.app, &fan.run, wait).await;
     end_join_not_met(&end);
     let states = node_states(&suite.app, &fan.run).await;
+    // The graph ends when its end join can no longer be met, and it cancels the steps that still run: a branch
+    // that was running at that moment reads as cancelled, one that was done reads as succeeded.
     assert_eq!(
-        states_of(&states, &["item_0", "item_1", "item_2", "aggregate"]),
-        vec![
-            StepStateCode::Succeeded,
-            StepStateCode::Failed,
-            StepStateCode::Succeeded,
-            StepStateCode::Skipped
-        ]
+        states_of(&states, &["item_1", "aggregate"]),
+        vec![StepStateCode::Failed, StepStateCode::Skipped]
     );
+    for branch in ["item_0", "item_2"] {
+        let state = states_of(&states, &[branch])[0];
+        assert!(
+            matches!(state, StepStateCode::Succeeded | StepStateCode::Cancelled),
+            "{branch}: {state:?}"
+        );
+    }
 
     // (f) an any-of join with both members failed: both failed, the node after the join is skipped.
     let any = suite

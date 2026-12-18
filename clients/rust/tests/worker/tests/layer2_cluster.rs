@@ -13,8 +13,8 @@ use horsies_test_support::{poll, rows};
 use horsies_test_worker::harness::{Must, Suite, failed, succeeded, system_failure, wait_running};
 use horsies_test_worker::instance::{CLUSTER_WIDE_CAP, HIGH_QUEUE, Instance, LOW_QUEUE, Profile};
 use horsies_test_worker::tasks::basic::{
-    DurationInput, Idempotent, Pid, PidInput, Slow, SlowRetriedOnLoss, SlowTokenInput, Stamp,
-    TokenInput,
+    DurationInput, Idempotent, Pid, PidInput, Slow, SlowIdempotent, SlowRetriedOnLoss,
+    SlowTokenInput, Stamp, TokenInput,
 };
 use horsies_test_worker::tasks::custom::{
     HighTask, LowTask, NormalTask, SlowHighTask, SlowLowTask, SlowNormalTask,
@@ -177,14 +177,17 @@ async fn test_queue_priority_routing_and_caps() {
                 .run,
         );
     }
-    queues
-        .resume("low", "priority order")
-        .await
-        .must("resume low");
+    // The high queue is resumed first and the low queue once a high run is running: no low run can be claimed
+    // between the two resumes.
     queues
         .resume("high", "priority order")
         .await
         .must("resume high");
+    wait_running(&suite.app, &high_runs[0], RESULT_WAIT).await;
+    queues
+        .resume("low", "priority order")
+        .await
+        .must("resume low");
     let mut ends = Vec::new();
     for run in low_runs.iter().chain(high_runs.iter()) {
         succeeded(&suite.app, run, RESULT_WAIT).await;
@@ -512,4 +515,99 @@ fn ended_attempt_of(facts: &AttemptFacts) -> &AttemptEnded {
         AttemptFacts::Ended(ended) => ended,
         other => panic!("expected an ended attempt, got {other:?}"),
     }
+}
+
+fn started_lines(suite: &Suite, token: &str) -> usize {
+    suite
+        .markers
+        .read(&format!("{token}-started"))
+        .map_or(0, |text| {
+            text.lines().filter(|line| !line.is_empty()).count()
+        })
+}
+
+#[tokio::test]
+#[serial]
+async fn test_soft_cap_claims_run_each_task_once() {
+    let suite = Suite::start(BIN, Instance::SoftCap).await;
+    let _first = suite.worker(Profile::Isolated1).await;
+    let _second = suite.worker(Profile::Isolated1).await;
+    let mut runs = Vec::new();
+    for index in 0..20 {
+        let token = format!("soft-{index}");
+        let run = suite
+            .app
+            .send(SlowIdempotent::call(SlowTokenInput {
+                token: token.clone(),
+                duration_ms: 100,
+            }))
+            .await
+            .must("send slow idempotent")
+            .run;
+        runs.push((token, run));
+    }
+    for (token, run) in &runs {
+        assert_eq!(
+            succeeded(&suite.app, run, RESULT_WAIT).await,
+            format!("done_{token}")
+        );
+        assert_eq!(
+            started_lines(&suite, token),
+            1,
+            "{token} ran more than once"
+        );
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn test_a_prefetched_claim_of_a_killed_worker_runs_once_on_the_other_worker() {
+    let suite = Suite::start(BIN, Instance::SoftCap).await;
+    let first = suite.worker(Profile::Isolated1).await;
+    let blocker = suite
+        .app
+        .send(Slow::call(DurationInput {
+            duration_ms: 20_000,
+        }))
+        .await
+        .must("send the blocker")
+        .run;
+    wait_running(&suite.app, &blocker, RESULT_WAIT).await;
+    let token = format!("prefetched-{}", Uuid::new_v4().simple());
+    let waiting = suite
+        .app
+        .send(SlowIdempotent::call(SlowTokenInput {
+            token: token.clone(),
+            duration_ms: 300,
+        }))
+        .await
+        .must("send the run that waits behind the blocker")
+        .run;
+    // The only child process is busy: the run is claimed ahead (prefetch) and has not started.
+    poll::poll_until(
+        RESULT_WAIT,
+        "the run is claimed ahead of a free child",
+        async || match suite.app.state(&waiting).await.ok()?.state {
+            TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Claimed => Some(()),
+            TaskRunStatus::Open(_) | TaskRunStatus::Ended(_) => None,
+        },
+    )
+    .await;
+    assert_eq!(started_lines(&suite, &token), 0);
+
+    first.kill_group();
+    let _second = suite.worker(Profile::Isolated1).await;
+    assert_eq!(
+        succeeded(&suite.app, &waiting, Duration::from_secs(90)).await,
+        format!("done_{token}")
+    );
+    assert_eq!(
+        started_lines(&suite, &token),
+        1,
+        "the claim ran more than once"
+    );
+    assert_eq!(
+        system_failure(&failed(&suite.app, &blocker, Duration::from_secs(90)).await),
+        TaskRunEndFailure::AttemptLostWithWorker
+    );
 }

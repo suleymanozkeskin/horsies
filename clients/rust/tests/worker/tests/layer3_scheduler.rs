@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use horsies::{PageRequest, ScheduleStateCode, Task, TaskRunId};
+use horsies::{Fire, PageRequest, RunId, ScheduleStateCode, Task};
 use horsies_test_support::poll;
 use horsies_test_support::rows;
 use horsies_test_worker::harness::{Must, Suite, succeeded};
@@ -147,19 +147,22 @@ async fn test_schedule_life() {
 
     // (d) a fired run holds the input of its schedule and completes with the product of it.
     let fired = poll::poll_until(FIRE_WAIT, "the schedule with args fired", async || {
-        rows::read_tasks_named(&client, "e2e_scheduled_with_args")
+        let page = suite
+            .app
+            .schedules()
+            .fires(SCHEDULE_WITH_ARGS, None, None, PageRequest::first(20))
             .await
-            .into_iter()
-            .find(|row| row.status == "COMPLETED")
+            .ok()?;
+        page.items.into_iter().find_map(|fire| match fire {
+            Fire::Fired {
+                run: RunId::Task(id),
+                ..
+            } => Some(id),
+            Fire::Fired { .. } | Fire::Refused(_) => None,
+        })
     })
     .await;
-    let run = ScheduledWithArgs::ref_of(
-        fired
-            .task_id
-            .to_string()
-            .parse::<TaskRunId>()
-            .must("the id of a fired run"),
-    );
+    let run = ScheduledWithArgs::ref_of(fired);
     assert_eq!(
         suite
             .app

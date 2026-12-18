@@ -6,15 +6,19 @@
 use std::time::Duration;
 
 use horsies::{
-    BlockingTask, CancelScope, KeyedSendOutcome, Once, OutputWaitAnswer, PublishedAnswer, Task,
-    TaskRunEndCancel, TaskRunEndFailure, WaitError,
+    AttemptEnd, AttemptEnded, AttemptFacts, BlockingTask, CancelScope, Deadline, KeyedSendOutcome,
+    Once, OutputWaitAnswer, PublishedAnswer, ReadReason, RunEndKind, SendOutcome, Task,
+    TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure, TaskRunQueue, TaskRunStatus,
+    Timestamp, WaitAnswer, WaitError,
 };
-use horsies_test_worker::harness::{Must, Suite, cancelled, failed, succeeded, system_failure};
-use horsies_test_worker::instance::{Instance, Profile};
+use horsies_test_worker::harness::{
+    Must, Suite, cancelled, deadline_passed, failed, succeeded, system_failure, wait_running,
+};
+use horsies_test_worker::instance::{DEFAULT_QUEUE, DEFAULT_QUEUE_PRIORITY, Instance, Profile};
 use horsies_test_worker::tasks::basic::{
     AsyncSends, AsyncTimeoutSleeper, BasicCode, ComplexResultTask, DeliberateErrorTask,
     DurationInput, Idempotent, Kwargs, KwargsInput, NoRetryTask, PROGRESS_VALUE, Panics, Simple,
-    SimpleInput, TimeoutRetrySleeper, TimeoutSleeper, TokenInput,
+    SimpleInput, Slow, TimeoutRetrySleeper, TimeoutSleeper, TokenInput,
 };
 use horsies_test_worker::tasks::fencing::{
     FenceIsolatedAsync, FenceIsolatedBlocking, FenceRetry, FenceSharedAsync, FenceSharedThread,
@@ -23,6 +27,7 @@ use horsies_test_worker::tasks::retry::{
     Exponential, RetryCode, RetryErrorCode, RetryExhausted, RetryLongInterval, RetryOtherCode,
     RetrySuccess,
 };
+use horsies_test_worker::tasks::workflow::{MarkInput, MarkTask};
 use serial_test::serial;
 use uuid::Uuid;
 
@@ -374,8 +379,7 @@ async fn test_idempotency_keys_batches_delays_cancel_and_task_sends() {
 #[serial]
 async fn test_fencing_tokens_across_execution_modes_and_retry() {
     let suite = Suite::start(BIN, Instance::Default).await;
-    let _w1 = suite.worker(Profile::SplitShared1x4).await;
-    let _w2 = suite.worker(Profile::ThreadOnly1x4).await;
+    let mut isolated_and_async = suite.worker(Profile::SplitShared1x4).await;
 
     let iso_a = suite
         .app
@@ -404,6 +408,10 @@ async fn test_fencing_tokens_across_execution_modes_and_retry() {
     let f3 = succeeded(&suite.app, &sh_a.run, RESULT_WAIT).await;
     assert_eq!(f3.attempt, 1);
 
+    // A second worker with a thread seat serves the thread task: the first one is stopped, so that no isolated
+    // child of it can take the run.
+    let _end = isolated_and_async.stop().await;
+    let _isolated_and_thread = suite.worker(Profile::SplitThread1x4).await;
     let sh_t = suite
         .app
         .send(FenceSharedThread::call(()))
@@ -583,14 +591,23 @@ async fn test_run_reads_and_attempt_records() {
         "{closed:?}"
     );
 
-    // (f) a run id that no row holds is `RunNotFound`.
-    let missing_id: TaskRunId = "00000000-0000-4000-8000-000000000001"
-        .parse()
-        .must("a fixed run id");
+    // (f) a run id that no row holds yet.
+    // The id of a run of another database: a well formed id (its text carries a checksum) that this database
+    // holds no row for.
+    let elsewhere = Suite::start(BIN, Instance::Default).await;
+    let _elsewhere_worker = elsewhere.worker(Profile::Isolated1).await;
+    let foreign = elsewhere
+        .app
+        .send(Simple::call(SimpleInput { x: 1 }))
+        .await
+        .must("send in the other database");
+    let missing_id = foreign.run.id().clone();
     let missing = Simple::ref_of(missing_id);
+    // The id is new, so its id range can still accept commits: the answer is `RunNotFoundMayStillCommit`;
+    // `RunNotFound` is for an id of a closed range.
     assert!(matches!(
         suite.app.state(&missing).await,
-        Err(ReadReason::RunNotFound(_))
+        Err(ReadReason::RunNotFoundMayStillCommit(_))
     ));
 }
 
@@ -598,10 +615,17 @@ async fn test_run_reads_and_attempt_records() {
 #[serial]
 async fn test_start_deadlines() {
     let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated2).await;
-    let past = chrono::Utc::now() - chrono::Duration::seconds(10);
+    let _worker = suite.worker(Profile::Isolated1).await;
 
-    // (a) a first attempt that had to start in the past never starts: the body does not run.
+    // (a) a first attempt that cannot start in time never starts: the only child process is busy, the start-by
+    // passes while the run waits, and the body does not run. A start-by in the past is refused at the send.
+    let blocker = suite
+        .app
+        .send(Slow::call(DurationInput { duration_ms: 6_000 }))
+        .await
+        .must("send the blocker")
+        .run;
+    wait_running(&suite.app, &blocker, RESULT_WAIT).await;
     let token = format!("late-{}", Uuid::new_v4().simple());
     let late = suite
         .app
@@ -610,26 +634,34 @@ async fn test_start_deadlines() {
                 token: token.clone(),
                 label: "ran".to_owned(),
             })
-            .deadline(Deadline::first_attempt_start_by(past)),
+            .deadline(Deadline::first_attempt_start_by(Duration::from_secs(1))),
         )
         .await
-        .must("send a run whose start-by is in the past");
+        .must("send a run that must start within one second")
+        .run;
     assert_eq!(
-        deadline_passed(&failed(&suite.app, &late.run, RESULT_WAIT).await),
+        deadline_passed(&failed(&suite.app, &late, RESULT_WAIT).await),
         TaskRunEndDeadline::DeadlinePassedBeforeAttempt
     );
     assert!(
         suite.markers.read(&token).is_none(),
         "the body of a late run must not run"
     );
-    assert!(
+    assert!(suite.app.attempts(&late).await.must("attempts").is_empty());
+    assert_eq!(
+        succeeded(&suite.app, &blocker, RESULT_WAIT).await,
+        "slept_6000"
+    );
+    let past = chrono::Utc::now() - chrono::Duration::seconds(10);
+    assert!(matches!(
         suite
             .app
-            .attempts(&late.run)
-            .await
-            .must("attempts")
-            .is_empty()
-    );
+            .send(
+                Simple::call(SimpleInput { x: 1 }).deadline(Deadline::first_attempt_start_by(past))
+            )
+            .await,
+        SendOutcome::NotSent(_)
+    ));
 
     // (b) a start-by one minute after the due time is met by a free worker.
     let timely = suite

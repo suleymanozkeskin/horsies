@@ -29,11 +29,11 @@ pub const SOFT_CAP_CLAIM_LEASE: Duration = Duration::from_secs(2);
 /// The priority of the default queue of the test app.
 pub const DEFAULT_QUEUE_PRIORITY: u8 = 1;
 pub const DEFAULT_QUEUE: Queue = Queue::new("default", DEFAULT_QUEUE_PRIORITY);
-pub const HIGH_QUEUE: Queue = Queue::new("high", 1).cap(Cap::at_most(5));
-pub const NORMAL_QUEUE: Queue = Queue::new("normal", 50).cap(Cap::at_most(10));
-pub const LOW_QUEUE: Queue = Queue::new("low", 100).cap(Cap::at_most(20));
-pub const RECOVERY_DEFAULT_QUEUE: Queue = Queue::new("default", 1).cap(Cap::at_most(5));
-pub const RECOVERY_QUEUE: Queue = Queue::new("recovery", 1).cap(Cap::at_most(1));
+pub const HIGH_QUEUE: Queue = Queue::new("high", 1).cap(Cap::AtMost(5));
+pub const NORMAL_QUEUE: Queue = Queue::new("normal", 50).cap(Cap::AtMost(10));
+pub const LOW_QUEUE: Queue = Queue::new("low", 100).cap(Cap::AtMost(20));
+pub const RECOVERY_DEFAULT_QUEUE: Queue = Queue::new("default", 1).cap(Cap::AtMost(5));
+pub const RECOVERY_QUEUE: Queue = Queue::new("recovery", 1).cap(Cap::AtMost(1));
 
 /// How long a stopping worker of a test profile waits for its tasks.
 pub const TEST_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -115,7 +115,7 @@ impl Instance {
         let mut worker = profile.build_worker(self);
         match self {
             Self::ClusterCap => {
-                worker = worker.cluster(Cluster::new().cluster_cap(Cap::at_most(CLUSTER_WIDE_CAP)));
+                worker = worker.cluster(Cluster::new().cluster_cap(Cap::AtMost(CLUSTER_WIDE_CAP)));
             }
             Self::Recovery | Self::RecoveryQueues => {
                 worker = worker

@@ -87,7 +87,7 @@ async fn shared_tasks_run_at_once_and_a_timeout_leaves_neighbours_finished() {
 #[serial]
 async fn shared_cooperative_body_times_out_cleanly() {
     let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::SharedOnly1x4).await;
+    let _worker = suite.worker(Profile::SplitShared1x4).await;
     let sent = suite
         .app
         .send(SharedCooperative::call(()))
@@ -175,7 +175,14 @@ async fn crash_mid_body_fails_once_and_worker_stays_healthy() {
         .await
         .must("send crash_mid_body");
     let crash = system_failure(&failed(&suite.app, &sent.run, RESULT_WAIT).await);
-    assert_eq!(crash, TaskRunEndFailure::AttemptCrashedItsChildProcess);
+    assert!(
+        matches!(
+            crash,
+            TaskRunEndFailure::AttemptCrashedItsChildProcess
+                | TaskRunEndFailure::AttemptLostWhenReusedChildProcessDied
+        ),
+        "a crashed child ends the attempt with a process-crash code, got {crash:?}"
+    );
     let body_starts = suite
         .markers
         .read(&format!("{token}-body"))

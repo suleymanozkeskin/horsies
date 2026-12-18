@@ -7,12 +7,14 @@ use std::time::Duration;
 
 use std::fmt::Debug;
 
+use horsies::HorsiesError;
+
 use horsies::{
     BatchSendOutcome, BatchSent, BlockingTask, Client, CommandOutcome, EndJoinNotMet, FireOutcome,
     GraphRunEndReason, KeyedSendOutcome, KeyedStartOutcome, NoError, NotCompleted, PageRequest,
     Rerun, RerunOutcome, RunRef, SendOutcome, Sent, SignalOutcome, Signaled, StartOutcome, Started,
     StepStateCode, Task, TaskCall, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure,
-    TaskRunEndReason, TaskRunOpenCode, TaskRunRef, TaskRunStatus, WaitAnswer, WaitError,
+    TaskRunEndReason, TaskRunOpenCode, TaskRunRef, TaskRunStatus, Value, WaitAnswer, WaitError,
     WorkflowRef,
 };
 use horsies_test_support::database::{TestDatabase, Topology};
@@ -26,6 +28,9 @@ use crate::tasks::{basic, classes, custom, recovery};
 /// Longest wait for a spawned worker to install schema, start children, and
 /// complete its readiness probe task.
 pub const READY_LIMIT: Duration = Duration::from_secs(60);
+
+/// How long a worker must stay up after the readiness probe: a refused configuration exits within this time.
+const WORKER_ALIVE_CHECK: Duration = Duration::from_millis(1_000);
 
 /// Wait slice for one readiness probe poll.
 const READY_PROBE: Duration = Duration::from_millis(500);
@@ -151,6 +156,14 @@ impl Suite {
                 },
             )
             .await;
+        // Another worker of the same database may have served the probe: a worker that refused its own
+        // configuration exits at once, so a worker that is still running after the probe is a ready one.
+        poll::never_during(
+            WORKER_ALIVE_CHECK,
+            &format!("{} exited after the probe was served", worker.label()),
+            async || worker.exit_status().is_some(),
+        )
+        .await;
     }
 
     /// Start a scheduler process and wait until `horsies.horsies_schedule_state` has rows.
@@ -382,7 +395,11 @@ impl<R: Debug, N: Debug, M: Debug> Must for SignalOutcome<R, N, M> {
 }
 
 /// Wait until the task run `run` is running, at most `limit`.
-pub async fn wait_running<In, T, E>(app: &Client, run: &TaskRunRef<In, T, E>, limit: Duration) {
+pub async fn wait_running<In: Value, T: Value, E: HorsiesError>(
+    app: &Client,
+    run: &TaskRunRef<In, T, E>,
+    limit: Duration,
+) {
     poll::poll_until(limit, "the task run is running", async || {
         match app.state(run).await {
             Ok(state) => match state.state {
