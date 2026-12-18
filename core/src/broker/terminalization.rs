@@ -1952,6 +1952,7 @@ mod tests {
     /// family that the registration leaves out fails here.
     #[tokio::test]
     async fn a_failed_end_with_each_engine_written_code_ends_the_attempt() {
+        use crate::catalog::CodeEnum;
         use crate::core::task::error::{ContractCode, OperationalCode, OutcomeCode, RetrievalCode};
         let fx = TaskSendFixture::new().await;
         let codes: Vec<&'static str> = BuiltInCode::ALL
