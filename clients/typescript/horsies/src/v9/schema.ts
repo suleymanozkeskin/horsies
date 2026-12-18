@@ -214,6 +214,12 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
         out[key] = normalized.value;
       }
 
+      for (const [key, member] of Object.entries(record)) {
+        if (member !== undefined && !Object.hasOwn(kind.fields, key)) {
+          return doesNotFit(`${path}.${key}`, `no member: the schema names ${Object.keys(kind.fields).join(", ") || "no members"}`);
+        }
+      }
+
       return schemaOk(out);
     }
 
