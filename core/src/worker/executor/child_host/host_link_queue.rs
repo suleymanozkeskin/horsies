@@ -253,15 +253,13 @@ mod tests {
     #[test]
     fn a_take_waits_for_a_later_put_and_gets_its_item() {
         let queue = Arc::new(LinkQueue::<u8>::new(bound(1)));
+        // Nothing is offered: the take does not return an item, it waits out
+        // its bound.
+        assert_eq!(queue.take_within(BLOCKED_PAUSE), Err(TakeTimedOut));
         let taker = Arc::clone(&queue);
-        let take = thread::spawn(move || taker.take());
-        thread::sleep(BLOCKED_PAUSE);
-        assert!(
-            !take.is_finished(),
-            "the take waits while the queue is empty"
-        );
+        let take = thread::spawn(move || taker.take_within(JOIN_WAIT));
         queue.put(7).unwrap();
-        assert_eq!(join_within(take), Taken::Item(7));
+        assert_eq!(join_within(take), Ok(Taken::Item(7)));
     }
 
     #[test]

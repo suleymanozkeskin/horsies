@@ -767,6 +767,22 @@ fn a_blocking_read_takes_one_frame_and_names_the_eof() {
     ));
 }
 
+/// A parent that closes in the middle of a frame ends the read as the end
+/// of the stream, at every cut of the frame: in the header, in the metadata
+/// and in the body.
+#[test]
+fn a_parent_gone_in_the_middle_of_a_frame_is_the_end_of_the_stream() {
+    let bytes = encode_parent_frame(&ParentFrame::Stop).unwrap().to_bytes();
+    for cut in [1, 11, 12, bytes.len() - 1] {
+        let mut reader = FrameReader::new();
+        let mut stream: &[u8] = &bytes[..cut];
+        assert!(
+            matches!(read_frame(&mut stream, &mut reader), Err(ReadEnd::Eof)),
+            "a frame cut after {cut} bytes"
+        );
+    }
+}
+
 /// After a body returned with work left, the child ends that work (the grace
 /// and the cancel rounds) well inside the parent's backstop.
 #[test]

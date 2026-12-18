@@ -268,6 +268,18 @@ mod tests {
     }
 
     #[test]
+    fn a_custom_stylesheet_link_follows_the_config_and_comes_before_the_closing_head_tag() {
+        let page = inject(EMPTY_PAGE, "/", Some("/brand/override.css"));
+        let config_at = page
+            .find("window.__HORSIES_UI__")
+            .expect("the config is injected");
+        let link_at = page.find("override.css").expect("the link is injected");
+        let head_close_at = page.find("</head>").expect("the page keeps its head");
+        assert!(config_at < link_at, "{page}");
+        assert!(link_at < head_close_at, "{page}");
+    }
+
+    #[test]
     fn no_custom_css_means_no_extra_stylesheet() {
         let page = inject(EMPTY_PAGE, "/", None);
 
