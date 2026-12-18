@@ -1,0 +1,549 @@
+// Every vector of the core's golden fixtures that the TypeScript client decodes, decoded and compared.
+//
+// The fixtures are in `core/tests/fixtures/` (`stored_forms/`, `stored_forms_v57/`, `event_wire/`). The core's own
+// tests write or check each vector; this file reads the same files and decodes each with the client's decoders:
+//
+// - a stored value text: `fromWireJsonValue` of the schema of the vector's type (what `decodeSchemaBytes` runs);
+// - a stored error (code, message, data): `reviveDeclaredOrSystemError`;
+// - the codec header of stored data: `unwrapStoredValueBytes`;
+// - a feed event wire value: `decodeFeedEventRaw`;
+// - the stored code names: the client's catalog.
+//
+// A vector that the client decodes to another value is a client bug. Each one is listed in `KNOWN_DRIFT` with its
+// reason. A listed vector must fail: when the client is fixed, the vector decodes, the entry is stale, and the test
+// fails until the entry is removed.
+//
+// The forms that no client decodes have no test here: `task_options.json` and `trace_carrier.json` (the core reads
+// and writes them), `feed_packed_v57.json` (the database function `horsies_feed_event` writes them; the core reads
+// them), the bytes of an `HSTE` envelope (the core splits them into code, message and data before a client sees
+// them), and the schedule pattern texts (the client hands a pattern to the core as a typed value, and reads none).
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { describe, it } from "node:test";
+
+import { QuarantineReason } from "../../horsies/src/_catalog/catalog.ts";
+import { defineError } from "../../horsies/src/index.ts";
+import {
+  fromWireJsonValue,
+  h,
+  reviveDeclaredOrSystemError,
+  unwrapStoredValueBytes,
+} from "../../horsies/src/v9/schema.ts";
+import type { Schema } from "../../horsies/src/api/types.ts";
+import { decodeFeedEventRaw } from "../../horsies/src/v9/subsurfaces.ts";
+
+const FIXTURES = new URL("../../../../core/tests/fixtures/", import.meta.url);
+
+type Row = Record<string, unknown>;
+
+function load(relative: string): Row {
+  return JSON.parse(readFileSync(new URL(relative, FIXTURES), "utf8")) as Row;
+}
+
+function rows(document: Row, key: string): Row[] {
+  const listed = document[key];
+  assert.ok(Array.isArray(listed), `${key} is not a list`);
+
+  return listed as Row[];
+}
+
+function text(row: Row, key: string): string {
+  const value = row[key];
+  assert.equal(typeof value, "string", `${key} is not a string`);
+
+  return value as string;
+}
+
+/** Known drift: `<file>::<vector name>` to the reason that the client does not decode the vector to its value. */
+const KNOWN_DRIFT: ReadonlyMap<string, string> = new Map<string, string>();
+
+const NO_SCHEMA_KIND = "the client has no schema kind for this type";
+const INTEGER_KIND = "h.int() holds a safe integer (a JavaScript number); the value is above 2^53";
+const DATE_KIND = "h.date() holds a Date (milliseconds); the value has microseconds";
+
+/** One vector as a test: it passes when it decodes to the value, or, for a listed drift, when it does not. */
+function vectorTest(fileKey: string, name: string, drift: Map<string, string>, check: () => void): void {
+  const reason = drift.get(`${fileKey}::${name}`) ?? KNOWN_DRIFT.get(`${fileKey}::${name}`);
+
+  it(`${fileKey}: ${name}`, () => {
+    if (reason === undefined) {
+      check();
+
+      return;
+    }
+
+    let decoded = true;
+
+    try {
+      check();
+    } catch {
+      decoded = false;
+    }
+
+    assert.equal(decoded, false, `${name} decodes now (${reason}): remove its entry of the known drift`);
+  });
+}
+
+// ----------------------------------------------------------------------------------------------------------------
+// The neutral notation of the vector files as schemas and expected values.
+// ----------------------------------------------------------------------------------------------------------------
+
+function schemaOf(typeName: string): Schema<unknown> | null {
+  switch (typeName) {
+    case "none":
+      return h.none();
+    case "bool":
+      return h.bool();
+    case "i64":
+    case "u64":
+    case "i128":
+    case "u128":
+    case "big_int":
+      return h.int();
+    case "f64":
+      return h.float();
+    case "str":
+      return h.string();
+    case "datetime_utc":
+    case "datetime_offset":
+    case "date":
+      return h.date();
+    case "str_enum":
+      return h.enumOf(["red", "green"] as const);
+    case "optional_i64":
+      return h.optional(h.int());
+    case "list_i64":
+      return h.array(h.int());
+    case "record_order":
+      return h.object({ id: h.int(), amount: h.float() });
+    case "datetime_naive":
+    case "time":
+    case "uuid":
+    case "decimal":
+    case "bytes":
+    case "int_enum":
+    case "map_str_i64":
+    case "json":
+      return null;
+    default:
+      throw new Error(`unknown vector type ${typeName}`);
+  }
+}
+
+const ISO_INSTANT = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}:\d{2}|\+00:00)?)?$/;
+
+/** The instant of ISO 8601 text as whole microseconds since the epoch. */
+function microsOfIso(textValue: string): bigint {
+  const match = ISO_INSTANT.exec(textValue);
+  assert.ok(match, `${textValue} is not ISO 8601`);
+  const [, year, month, day, hour = "0", minute = "0", second = "0", fraction = "", offset = "Z"] = match;
+  const wholeMs = Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute), Number(second));
+  const micros = BigInt(wholeMs) * 1000n + BigInt(fraction.padEnd(6, "0"));
+
+  if (offset === "Z" || offset === "+00:00") {
+    return micros;
+  }
+
+  const sign = offset.startsWith("-") ? -1n : 1n;
+  const [offsetHours = "0", offsetMinutes = "0"] = offset.slice(1).split(":");
+  const offsetMicros = sign * (BigInt(offsetHours) * 60n + BigInt(offsetMinutes)) * 60n * 1_000_000n;
+
+  return micros - offsetMicros;
+}
+
+function expectedOf(typeName: string, notation: unknown): unknown {
+  switch (typeName) {
+    case "none":
+    case "bool":
+    case "str":
+    case "str_enum":
+      return notation;
+    case "i64":
+    case "u64":
+    case "i128":
+    case "u128":
+    case "big_int":
+      return BigInt(notation as string);
+    case "f64":
+      return Number(notation as string);
+    case "datetime_utc":
+    case "datetime_offset":
+    case "date":
+      return microsOfIso(notation as string);
+    case "optional_i64":
+      return notation === null ? undefined : BigInt(notation as string);
+    case "list_i64":
+      return (notation as string[]).map((item) => BigInt(item));
+    case "record_order": {
+      const fields = notation as Record<string, string>;
+
+      return { id: BigInt(fields["id"] as string), amount: Number(fields["amount"]) };
+    }
+
+    default:
+      throw new Error(`no expected value for the vector type ${typeName}`);
+  }
+}
+
+/** The decoded value in the terms of `expectedOf`: an integer as `bigint`, a Date as whole microseconds. */
+function comparable(value: unknown): unknown {
+  if (typeof value === "number" && Number.isInteger(value) && !Object.is(value, -0)) {
+    return BigInt(value);
+  }
+
+  if (value instanceof Date) {
+    return BigInt(value.getTime()) * 1000n;
+  }
+
+  if (Array.isArray(value)) {
+    return value.map(comparable);
+  }
+
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, member]) => [key, comparable(member)]));
+  }
+
+  return value;
+}
+
+/** Floats and integers share a JavaScript number: compare a float vector as a number. */
+function sameValue(typeName: string, got: unknown, expected: unknown, what: string): void {
+  if (typeName === "f64") {
+    assert.ok(Object.is(got, expected), `${what}: decoded ${String(got)}, expected ${String(expected)}`);
+
+    return;
+  }
+
+  if (typeName === "record_order") {
+    const record = got as Record<string, unknown>;
+    const wanted = expected as { id: bigint; amount: number };
+    assert.deepEqual(comparable(record["id"]), wanted.id, `${what}.id`);
+    assert.ok(Object.is(record["amount"], wanted.amount), `${what}.amount: decoded ${String(record["amount"])}`);
+
+    return;
+  }
+
+  assert.deepEqual(comparable(got), expected, what);
+}
+
+function decodeTyped(typed: Row, raw: unknown, what: string): void {
+  const typeName = text(typed, "type");
+  const schema = schemaOf(typeName);
+  assert.ok(schema !== null, `${what}: ${NO_SCHEMA_KIND} (${typeName})`);
+  const decoded = fromWireJsonValue(schema, raw);
+  assert.ok(decoded.ok, `${what}: the client refused the value: ${decoded.ok ? "" : decoded.error.message}`);
+  sameValue(typeName, decoded.value, expectedOf(typeName, typed["value"]), what);
+}
+
+// ----------------------------------------------------------------------------------------------------------------
+// stored_forms/task_input.json: one object, one member per parameter.
+// ----------------------------------------------------------------------------------------------------------------
+
+const TASK_INPUT = load("stored_forms/task_input.json");
+
+function driftOfTypedVector(fileKey: string, vectors: Row[], pick: (vector: Row) => Row[]): Map<string, string> {
+  const drift = new Map<string, string>();
+
+  for (const vector of vectors) {
+    for (const typed of pick(vector)) {
+      const typeName = text(typed, "type");
+      const name = text(vector, "name");
+
+      if (schemaOf(typeName) === null) {
+        drift.set(`${fileKey}::${name}`, `${NO_SCHEMA_KIND} (${typeName})`);
+      } else if (["i64", "u64", "i128", "u128", "big_int", "optional_i64", "list_i64"].includes(typeName) && hasBigInteger(typed["value"])) {
+        drift.set(`${fileKey}::${name}`, INTEGER_KIND);
+      } else if (["datetime_utc", "datetime_offset"].includes(typeName) && hasMicroseconds(typed["value"] as string)) {
+        drift.set(`${fileKey}::${name}`, DATE_KIND);
+      }
+    }
+  }
+
+  return drift;
+}
+
+function hasBigInteger(notation: unknown): boolean {
+  const items = Array.isArray(notation) ? notation : [notation];
+
+  return items.some((item) => {
+    if (typeof item !== "string" || !/^-?\d+$/.test(item)) {
+      return false;
+    }
+
+    const value = BigInt(item);
+
+    return value > BigInt(Number.MAX_SAFE_INTEGER) || value < BigInt(Number.MIN_SAFE_INTEGER);
+  });
+}
+
+function hasMicroseconds(isoText: string): boolean {
+  return microsOfIso(isoText) % 1000n !== 0n;
+}
+
+describe("golden stored forms: task input", () => {
+  const vectors = rows(TASK_INPUT, "vectors");
+  const drift = driftOfTypedVector("task_input", vectors, (vector) => rows(vector, "parameters"));
+
+  for (const vector of vectors) {
+    const name = text(vector, "name");
+
+    vectorTest("task_input", name, drift, () => {
+      const members = JSON.parse(text(vector, "text")) as Record<string, unknown>;
+      const parameters = rows(vector, "parameters");
+      assert.deepEqual(Object.keys(members), parameters.map((parameter) => text(parameter, "name")));
+
+      for (const parameter of parameters) {
+        decodeTyped(parameter, members[text(parameter, "name")], `${name}.${text(parameter, "name")}`);
+      }
+    });
+  }
+
+  for (const refused of rows(TASK_INPUT, "typed_refused_texts")) {
+    const name = text(refused, "name");
+
+    if (name === "unknown_member") {
+      continue; // the input is one value; a member that no parameter names is not a decode of a type
+    }
+
+    const refusalDrift = new Map<string, string>([
+      ["task_input_refused::float_for_integer", "JSON.parse reads 7.0 as the number 7: no JavaScript reader tells it from 7"],
+    ]);
+
+    vectorTest("task_input_refused", name, refusalDrift, () => {
+      const members = JSON.parse(text(refused, "text")) as Record<string, unknown>;
+      const parameters = rows(refused, "parameters");
+
+      const refusedMember = parameters.some((parameter) => {
+        const schema = schemaOf(text(parameter, "type"));
+        assert.ok(schema !== null);
+
+        return !fromWireJsonValue(schema, members[text(parameter, "name")]).ok;
+      });
+
+      assert.ok(refusedMember, `${name}: the client decoded a text that does not fit`);
+    });
+  }
+});
+
+// ----------------------------------------------------------------------------------------------------------------
+// stored_forms/result_envelope.json and error_data.json: the client reads the ok value, or code, message, data.
+// ----------------------------------------------------------------------------------------------------------------
+
+const ENDED_AT = new Date("2026-12-18T00:00:00Z");
+
+const CARD_DECLINED = defineError(
+  "CARD_DECLINED",
+  h.object({ attempt: h.int(), amount: h.float(), ratio: h.float(), reasons: h.array(h.string()) }),
+);
+
+const REFUSED_DATA = defineError("CARD_DECLINED", h.object({ data_refused: h.string() }));
+const NO_MESSAGE = defineError("NO_MESSAGE");
+
+function checkDecodedError(error: Row, storedData: unknown, what: string): void {
+  const notation = error["error_code"] as Record<string, string>;
+  const message = (error["message"] as string | null) ?? "";
+  const data = storedData ?? error["data"] ?? null;
+  const declared = "user" in notation;
+  const code = declared ? (notation["user"] as string) : (notation["built_in"] as string);
+  const definitions = [CARD_DECLINED, REFUSED_DATA, NO_MESSAGE].filter((definition) => definition.code === code);
+  const definition = storedData !== undefined && storedData !== null ? REFUSED_DATA : definitions[0];
+  const revived = reviveDeclaredOrSystemError(code, message, data, declared && definition ? [definition] : [], ENDED_AT);
+  assert.ok(revived.ok, `${what}: the client refused the error: ${revived.ok ? "" : revived.error.message}`);
+  const outcome = revived.value as Record<string, unknown>;
+
+  if (declared) {
+    assert.equal(outcome["kind"], code, `${what}: the declared error`);
+    const wanted = data as Record<string, unknown> | null;
+
+    for (const [key, member] of Object.entries(wanted ?? {})) {
+      assert.deepEqual(outcome[key], member, `${what}.${key}`);
+    }
+
+    return;
+  }
+
+  const reason = outcome["reason"] as { code: string; detail: string; kind: string };
+  assert.equal(outcome["kind"], "NOT_COMPLETED", `${what}: the outcome kind`);
+  assert.equal(reason.code, code, `${what}: the code`);
+  assert.equal(reason.detail, message, `${what}: the message`);
+}
+
+const RESULT_ENVELOPE = load("stored_forms/result_envelope.json");
+
+describe("golden stored forms: result envelope", () => {
+  const vectors = rows(RESULT_ENVELOPE, "vectors");
+  const drift = new Map<string, string>();
+
+  for (const vector of vectors) {
+    if (vector["ok"] !== undefined) {
+      const typed = vector["ok"] as Row;
+      const typeName = text(typed, "type");
+      const name = text(vector, "name");
+
+      if (schemaOf(typeName) === null) {
+        drift.set(`result_envelope::${name}`, `${NO_SCHEMA_KIND} (${typeName})`);
+      } else if (hasBigInteger(typed["value"])) {
+        drift.set(`result_envelope::${name}`, INTEGER_KIND);
+      } else if (["datetime_utc", "datetime_offset"].includes(typeName) && hasMicroseconds(typed["value"] as string)) {
+        drift.set(`result_envelope::${name}`, DATE_KIND);
+      }
+    }
+  }
+
+  for (const vector of vectors) {
+    const name = text(vector, "name");
+
+    vectorTest("result_envelope", name, drift, () => {
+      const envelope = JSON.parse(text(vector, "text")) as Record<string, unknown>;
+
+      if (vector["ok"] !== undefined) {
+        decodeTyped(vector["ok"] as Row, envelope["ok"], name);
+
+        return;
+      }
+
+      checkDecodedError(vector["err"] as Row, vector["stored_data"], name);
+    });
+  }
+});
+
+describe("golden stored forms: error data", () => {
+  for (const vector of rows(load("stored_forms/error_data.json"), "vectors")) {
+    const name = text(vector, "name");
+
+    vectorTest("error_data", name, new Map(), () => {
+      checkDecodedError(vector["error"] as Row, undefined, name);
+    });
+  }
+});
+
+// ----------------------------------------------------------------------------------------------------------------
+// stored_forms_v57/result_envelope_v57.json: code, message, data (codec framed) of a step or workflow end.
+// ----------------------------------------------------------------------------------------------------------------
+
+const DECLARED_CODES_OF_V57: ReadonlySet<string> = new Set(["PAYMENT_DECLINED", "STEP_FAILED"]);
+// The codes that a workflow declares: the core's own test names them (`core/src/stored_form_vectors/workflow_ends.rs`).
+
+const bodyCodec = {
+  encode: (plain: Uint8Array): Uint8Array => plain,
+  decode: (stored: Uint8Array): Uint8Array => stored,
+};
+
+function bytesOfHex(hex: string): Uint8Array {
+  return Uint8Array.from(hex.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
+}
+
+describe("golden stored forms: step and workflow end envelope", () => {
+  for (const vector of rows(load("stored_forms_v57/result_envelope_v57.json"), "vectors")) {
+    const name = text(vector, "name");
+
+    vectorTest("result_envelope_v57", name, new Map(), () => {
+      const code = text(vector, "code");
+      const message = (vector["message"] as string | null) ?? "";
+      const storedHex = vector["data_stored_hex"] as string | null;
+      let data: unknown = null;
+
+      if (storedHex !== null) {
+        const raw = bytesOfHex(storedHex);
+        const unwrapped = unwrapStoredValueBytes(raw, bodyCodec, "ERROR_DATA", { kind: "WORKFLOW_RUN" } as never);
+        assert.ok(unwrapped.ok);
+        assert.deepEqual([...unwrapped.bytes], [...raw.subarray(1)]);
+
+        if (raw[0] === 0) {
+          data = JSON.parse(new TextDecoder().decode(unwrapped.bytes));
+        }
+      }
+
+      if (DECLARED_CODES_OF_V57.has(code)) {
+        const revived = reviveDeclaredOrSystemError(code, message, data, [defineError(code)], ENDED_AT);
+        assert.ok(revived.ok);
+        assert.equal((revived.value as { kind: string }).kind, code);
+
+        return;
+      }
+
+      const revived = reviveDeclaredOrSystemError(code, message, data, [], ENDED_AT);
+      assert.ok(revived.ok);
+      const outcome = revived.value as { kind: string; reason: { code: string; detail: string } };
+      assert.equal(outcome.kind, "NOT_COMPLETED");
+      assert.equal(outcome.reason.code, code);
+      assert.equal(outcome.reason.detail, message);
+    });
+  }
+
+  it("a stored value with a codec frame and no codec is a defect", () => {
+    assert.throws(() => unwrapStoredValueBytes(bytesOfHex("017f7e7d"), undefined, "ERROR_DATA", { kind: "WORKFLOW_RUN" } as never));
+  });
+});
+
+// ----------------------------------------------------------------------------------------------------------------
+// stored_forms_v57/workflow_shape_v57.json: the names of the stored codes.
+// ----------------------------------------------------------------------------------------------------------------
+
+const WORKFLOW_CODES = load("stored_forms_v57/workflow_shape_v57.json");
+const EVENT_WIRE = load("event_wire/vectors.json");
+
+/** The wire value of a recorded step of `kind`: the vector `workflow_step_recorded` with its kind replaced. */
+function stepRecordedWire(kind: string): unknown {
+  const base = rows(EVENT_WIRE, "vectors").find((vector) => vector["name"] === "workflow_step_recorded");
+  assert.ok(base);
+  const wire = structuredClone(base["wire"]) as unknown[];
+  const inner = ((wire[1] as unknown[])[1] as unknown[]);
+  const position = inner.findIndex((field) => field === "SLEEP");
+  assert.ok(position > 0, "the vector holds the kind SLEEP");
+  inner[position] = kind;
+
+  return wire;
+}
+
+describe("golden stored forms: the stored code names", () => {
+  for (const row of rows(WORKFLOW_CODES, "step_kinds")) {
+    const label = text(row, "label");
+    const drift = new Map<string, string>();
+
+    if (["wait_first", "wait_all", "join_node"].includes(label)) {
+      drift.set(`step_kind::${label}`, "the client names this step kind differently");
+    }
+
+    vectorTest("step_kind", label, drift, () => {
+      const event = decodeFeedEventRaw(stepRecordedWire(label.toUpperCase()) as never);
+      assert.equal(typeof (event as unknown as { stepKind?: unknown }).stepKind, "string", `${label}: the event carries no step kind`);
+    });
+  }
+
+  for (const row of rows(WORKFLOW_CODES, "quarantine_reasons")) {
+    const name = text(row, "name");
+
+    it(`quarantine reason: ${name}`, () => {
+      assert.equal((QuarantineReason as Record<string, string>)[name], name);
+    });
+  }
+
+  it("the quarantine reasons of the client are the stored ones", () => {
+    const stored = rows(WORKFLOW_CODES, "quarantine_reasons").map((row) => text(row, "name")).sort();
+    assert.deepEqual(Object.values(QuarantineReason).sort(), stored);
+  });
+});
+
+// ----------------------------------------------------------------------------------------------------------------
+// event_wire/vectors.json: each feed event the core writes decodes to the event of its tag.
+// ----------------------------------------------------------------------------------------------------------------
+
+describe("golden stored forms: feed events", () => {
+  for (const vector of rows(EVENT_WIRE, "vectors")) {
+    const name = text(vector, "name");
+
+    vectorTest("event_wire", name, new Map(), () => {
+      const wire = vector["wire"] as unknown[];
+      const event = decodeFeedEventRaw(wire as never) as unknown as Record<string, unknown>;
+      assert.ok(event !== null && typeof event === "object", `${name}: the client gave no event`);
+      const feed = wire[1] as unknown[];
+
+      if (feed[0] === "TaskRun" || feed[0] === "WorkflowRun") {
+        const subject = (feed[1] as unknown[])[1] as string;
+        assert.ok(JSON.stringify(event).includes(subject), `${name}: the event does not name the run ${subject}`);
+      }
+    });
+  }
+});
