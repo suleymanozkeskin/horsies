@@ -266,16 +266,15 @@ def test_task_input_each_member_decodes_to_its_value(vector: Row) -> None:
 
 @pytest.mark.parametrize('refused', _rows(_TASK_INPUT, 'typed_refused_texts'), ids=lambda row: _text(row, 'name'))
 def test_task_input_text_that_does_not_fit_its_type_is_refused(refused: Row) -> None:
+    if _text(refused, 'name') == 'unknown_member':
+        pytest.skip('the input is one value; a member that no parameter names is not a decode of a type')
     parsed = _unwrap(parse_json_bytes(_text(refused, 'text').encode('utf-8')))
     assert isinstance(parsed, dict)
     members = cast('dict[str, object]', parsed)
     parameters = _rows(refused, 'parameters')
-    declared = {_text(parameter, 'name') for parameter in parameters}
-    undeclared_member = bool(set(members) - declared)
-    member_refused = any(
+    assert any(
         _refuses(_text(parameter, 'type'), members[_text(parameter, 'name')]) for parameter in parameters
     )
-    assert undeclared_member or member_refused
 
 
 def _refuses(type_name: str, raw: object) -> bool:
