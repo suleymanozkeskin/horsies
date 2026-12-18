@@ -293,3 +293,58 @@ tests:
             exp_annotations:
               summary: "The notice listener of worker worker-1:9464 stopped."
               description: "The worker stops with its claim wake listener. Check the database connection of the worker."
+
+  - name: HorsiesScheduleFireRefused fires for the schedule with a refused fire time and stays quiet for the others
+    interval: 1m
+    input_series:
+      - series: 'horsies_schedule_fires_refused_total{job="horsies-worker", instance="worker-1:9464", schedule="nightly", cause="TARGET_NOT_REGISTERED"}'
+        values: '0 0 1 1 1 1'
+      - series: 'horsies_schedule_fires_refused_total{job="horsies-worker", instance="worker-1:9464", schedule="hourly", cause="TARGET_NOT_REGISTERED"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: HorsiesScheduleFireRefused
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              schedule: nightly
+              cause: TARGET_NOT_REGISTERED
+            exp_annotations:
+              summary: "The scheduler refused a fire time of schedule nightly (cause TARGET_NOT_REGISTERED)."
+              description: "The schedule moves on and never fires the refused slot again. The cause tells what to fix."
+
+  - name: HorsiesReaperPassFailing fires for the step that failed and stays quiet for a step that did not
+    interval: 1m
+    input_series:
+      - series: 'horsies_recovery_pass_failures_total{job="horsies-worker", instance="worker-1:9464", step="lost_attempts"}'
+        values: '0 0 1 1 1 1'
+      - series: 'horsies_recovery_pass_failures_total{job="horsies-worker", instance="worker-1:9464", step="retention"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: HorsiesReaperPassFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              step: lost_attempts
+            exp_annotations:
+              summary: "A reaper pass stopped at a failure in lost_attempts."
+              description: "Recovery of lost work waits until a pass finishes. The log of the worker has the cause."
+
+  - name: HorsiesSeriesDropped fires for the metric that dropped series and stays quiet for a metric that did not
+    interval: 1m
+    input_series:
+      - series: 'horsies_telemetry_series_dropped_total{job="horsies-worker", instance="worker-1:9464", metric="horsies_task_runs_total"}'
+        values: '0 0 5 5 5 5'
+      - series: 'horsies_telemetry_series_dropped_total{job="horsies-worker", instance="worker-1:9464", metric="horsies_task_duration_seconds"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: HorsiesSeriesDropped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              metric: horsies_task_runs_total
+            exp_annotations:
+              summary: "The metric horsies_task_runs_total holds its greatest number of series."
+              description: "A worker drops the samples of new series. Aggregate over the task label or declare fewer names."
