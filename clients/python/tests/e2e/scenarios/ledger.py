@@ -1,0 +1,227 @@
+"""The ledger of a scenario: what task bodies did, written by the bodies into the scenario database.
+
+Bodies run in worker child processes. They record each start (with the attempt, the fencing token and the pid of
+their process), apply effects under a business key, and wait at named gates that the harness opens. Durable bodies do
+no I/O, so only task bodies (steps, nodes, hooks) use the ledger. The harness reads the ledger to check the invariants
+and to place faults: a body that waits at a gate is inside a known step, and its pid is known.
+
+Tables (in the scenario database, beside the horsies schema):
+- `e2e_body_starts`: one row per body start.
+- `e2e_effects`: one row per business key; the first apply wins.
+- `e2e_effect_repeats`: every later apply of a key that already exists, with the operation key that made it.
+- `e2e_gates`: one row per opened gate.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Final
+
+import psycopg
+
+DATABASE_URL_VARIABLE: Final = 'DATABASE_URL'
+"""The variable that names the scenario database in a worker process (set by the harness)."""
+
+GATE_POLL: Final = timedelta(milliseconds=100)
+"""Time between two reads of a gate. Short against every step time of the scenarios (seconds)."""
+
+GATE_BOUND: Final = timedelta(seconds=300)
+"""The longest wait of a body at a gate. It is longer than any scenario; a body that reaches it reports an error,
+so a harness that forgot a gate fails visibly instead of hanging."""
+
+SCHEMA: Final = """
+CREATE TABLE IF NOT EXISTS e2e_body_starts (
+    id bigserial PRIMARY KEY,
+    body text NOT NULL,
+    key text NOT NULL,
+    operation_key text NOT NULL,
+    attempt integer NOT NULL,
+    fencing_token bigint NOT NULL,
+    pid integer NOT NULL,
+    started_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TABLE IF NOT EXISTS e2e_effects (
+    effect text NOT NULL,
+    key text NOT NULL,
+    operation_key text NOT NULL,
+    attempt integer NOT NULL,
+    fencing_token bigint NOT NULL,
+    applied_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (effect, key)
+);
+CREATE TABLE IF NOT EXISTS e2e_effect_repeats (
+    id bigserial PRIMARY KEY,
+    effect text NOT NULL,
+    key text NOT NULL,
+    operation_key text NOT NULL,
+    attempt integer NOT NULL,
+    fencing_token bigint NOT NULL,
+    applied_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TABLE IF NOT EXISTS e2e_gates (
+    gate text PRIMARY KEY,
+    opened_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+"""
+
+
+@dataclass(frozen=True)
+class BodyStart:
+    """One start of a body, as the body recorded it."""
+
+    body: str
+    key: str
+    operation_key: str
+    attempt: int
+    fencing_token: int
+    pid: int
+
+
+@dataclass(frozen=True)
+class Effect:
+    """The first apply of a business key."""
+
+    effect: str
+    key: str
+    operation_key: str
+    attempt: int
+    fencing_token: int
+
+
+@dataclass(frozen=True)
+class Repeat:
+    """A later apply of a business key that the ledger already holds."""
+
+    effect: str
+    key: str
+    operation_key: str
+    attempt: int
+
+
+@dataclass(frozen=True)
+class GateTimedOut:
+    """A body waited `GATE_BOUND` at a gate that the harness never opened."""
+
+    gate: str
+
+
+def _url() -> str:
+    url = os.environ.get(DATABASE_URL_VARIABLE)
+    if url is None:
+        raise RuntimeError(f'ledger: {DATABASE_URL_VARIABLE} is not set in this process (the harness sets it)')
+    return url
+
+
+# --- Harness side
+
+
+def install(url: str) -> None:
+    """Create the ledger tables in the scenario database."""
+    with psycopg.connect(url, autocommit=True) as connection:
+        connection.execute(SCHEMA)
+
+
+def open_gate(url: str, gate: str) -> None:
+    with psycopg.connect(url, autocommit=True) as connection:
+        connection.execute('INSERT INTO e2e_gates (gate) VALUES (%s) ON CONFLICT DO NOTHING', (gate,))
+
+
+def body_starts(url: str, body: str | None = None) -> list[BodyStart]:
+    with psycopg.connect(url, autocommit=True) as connection:
+        rows = connection.execute(
+            'SELECT body, key, operation_key, attempt, fencing_token, pid FROM e2e_body_starts'
+            ' WHERE %s::text IS NULL OR body = %s ORDER BY id',
+            (body, body),
+        ).fetchall()
+    return [BodyStart(r[0], r[1], r[2], r[3], r[4], r[5]) for r in rows]
+
+
+def effects(url: str) -> list[Effect]:
+    with psycopg.connect(url, autocommit=True) as connection:
+        rows = connection.execute(
+            'SELECT effect, key, operation_key, attempt, fencing_token FROM e2e_effects ORDER BY effect, key'
+        ).fetchall()
+    return [Effect(r[0], r[1], r[2], r[3], r[4]) for r in rows]
+
+
+def repeats(url: str) -> list[Repeat]:
+    with psycopg.connect(url, autocommit=True) as connection:
+        rows = connection.execute('SELECT effect, key, operation_key, attempt FROM e2e_effect_repeats ORDER BY id').fetchall()
+    return [Repeat(r[0], r[1], r[2], r[3]) for r in rows]
+
+
+# --- Body side, blocking form (def bodies)
+
+_START_SQL: Final = (
+    'INSERT INTO e2e_body_starts (body, key, operation_key, attempt, fencing_token, pid) VALUES (%s, %s, %s, %s, %s, %s)'
+)
+_EFFECT_SQL: Final = (
+    'INSERT INTO e2e_effects (effect, key, operation_key, attempt, fencing_token) VALUES (%s, %s, %s, %s, %s)'
+    ' ON CONFLICT (effect, key) DO NOTHING RETURNING effect'
+)
+_REPEAT_SQL: Final = (
+    'INSERT INTO e2e_effect_repeats (effect, key, operation_key, attempt, fencing_token) VALUES (%s, %s, %s, %s, %s)'
+)
+
+
+@dataclass(frozen=True)
+class AttemptFacts:
+    """The facts of the attempt that a body records with each ledger write."""
+
+    operation_key: str
+    attempt: int
+    fencing_token: int
+
+
+def record_start(body: str, key: str, facts: AttemptFacts) -> None:
+    with psycopg.connect(_url(), autocommit=True) as connection:
+        connection.execute(_START_SQL, (body, key, facts.operation_key, facts.attempt, facts.fencing_token, os.getpid()))
+
+
+def apply_effect(effect: str, key: str, facts: AttemptFacts) -> None:
+    """Apply the effect `effect` of the business key `key` once; a later apply is kept as a repeat."""
+    with psycopg.connect(_url(), autocommit=True) as connection:
+        first = connection.execute(_EFFECT_SQL, (effect, key, facts.operation_key, facts.attempt, facts.fencing_token)).fetchone()
+        if first is None:
+            connection.execute(_REPEAT_SQL, (effect, key, facts.operation_key, facts.attempt, facts.fencing_token))
+
+
+def wait_gate(gate: str) -> GateTimedOut | None:
+    """Wait until the harness opens `gate`; `GateTimedOut` after `GATE_BOUND`."""
+    deadline = time.monotonic() + GATE_BOUND.total_seconds()
+    with psycopg.connect(_url(), autocommit=True) as connection:
+        while time.monotonic() < deadline:
+            if connection.execute('SELECT 1 FROM e2e_gates WHERE gate = %s', (gate,)).fetchone() is not None:
+                return None
+            time.sleep(GATE_POLL.total_seconds())
+    return GateTimedOut(gate)
+
+
+# --- Body side, async form (async def bodies: no blocking call on the event loop)
+
+
+async def record_start_async(body: str, key: str, facts: AttemptFacts) -> None:
+    async with await psycopg.AsyncConnection.connect(_url(), autocommit=True) as connection:
+        await connection.execute(_START_SQL, (body, key, facts.operation_key, facts.attempt, facts.fencing_token, os.getpid()))
+
+
+async def apply_effect_async(effect: str, key: str, facts: AttemptFacts) -> None:
+    async with await psycopg.AsyncConnection.connect(_url(), autocommit=True) as connection:
+        cursor = await connection.execute(_EFFECT_SQL, (effect, key, facts.operation_key, facts.attempt, facts.fencing_token))
+        if await cursor.fetchone() is None:
+            await connection.execute(_REPEAT_SQL, (effect, key, facts.operation_key, facts.attempt, facts.fencing_token))
+
+
+async def wait_gate_async(gate: str) -> GateTimedOut | None:
+    deadline = time.monotonic() + GATE_BOUND.total_seconds()
+    async with await psycopg.AsyncConnection.connect(_url(), autocommit=True) as connection:
+        while time.monotonic() < deadline:
+            cursor = await connection.execute('SELECT 1 FROM e2e_gates WHERE gate = %s', (gate,))
+            if await cursor.fetchone() is not None:
+                return None
+            await asyncio.sleep(GATE_POLL.total_seconds())
+    return GateTimedOut(gate)
