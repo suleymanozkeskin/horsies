@@ -14,5 +14,11 @@ chrono = "0.4"
 url = "2"
 libc = "0.2"
 
-[lints]
-workspace = true
+[lints.rust]
+unused_must_use = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+
+# An empty workspace table keeps this crate out of any enclosing workspace.
+[workspace]

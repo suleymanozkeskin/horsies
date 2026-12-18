@@ -18,5 +18,11 @@ horsies-core = { path = "../../../../core" }
 serde = "1"
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 
-[lints]
-workspace = true
+[lints.rust]
+unused_must_use = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+
+# An empty workspace table keeps this crate out of any enclosing workspace.
+[workspace]

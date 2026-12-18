@@ -31,9 +31,15 @@ uuid = { version = "1", features = ["v4", "serde"] }
 [dev-dependencies]
 serial_test = "3"
 
-[lints]
-workspace = true
+[lints.rust]
+unused_must_use = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
 
 [[bin]]
 name = "acme"
 path = "src/main.rs"
+
+# An empty workspace table keeps this crate out of any enclosing workspace.
+[workspace]
