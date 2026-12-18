@@ -84,17 +84,18 @@ async def step_numbers_of_kind(app: horsies.AsyncHorsies, run: Any, kind: horsie
 
 
 async def check_attempts_match_ledger(
-    app: horsies.AsyncHorsies, url: str, runs: dict[tuple[str, str], Any]
+    app: horsies.AsyncHorsies, url: str, runs: dict[tuple[str, str], Any], effect_of_body: dict[str, str] | None = None
 ) -> None:
     """history_matches_effects, for task steps: for each `(body, key)` the attempts that `app.attempts` reads are as
-    many as the body starts of the ledger, and the completed attempts are as many as the effects of the same name."""
+    many as the body starts of the ledger, and the completed attempts are as many as the effects of the body (the effect
+    has the name of the body unless `effect_of_body` names another)."""
     effects = {(e.effect, e.key) for e in ledger.effects(url)}
     starts = Counter((s.body, s.key) for s in ledger.body_starts(url))
     for (body, key), run in runs.items():
         facts = await inv.attempts(app, run)
         assert len(facts) == starts[(body, key)], f'{body} {key}: {len(facts)} attempts, {starts[(body, key)]} body starts'
         completed = sum(1 for a in facts if isinstance(a, horsies.AttemptEnded) and isinstance(a.end, horsies.AttemptCompleted))
-        applied = 1 if (body, key) in effects else 0
+        applied = 1 if ((effect_of_body or {}).get(body, body), key) in effects else 0
         assert completed == applied, f'{body} {key}: {completed} completed attempts, {applied} effects applied'
 
 
