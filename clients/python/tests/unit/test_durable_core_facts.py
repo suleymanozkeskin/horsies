@@ -67,3 +67,24 @@ def test_a_refused_read_of_a_run_of_another_definition_names_the_definition_that
     assert isinstance(decoded, RunOfAnotherDefinition)
     assert decoded.found.name == 'wf.other'
     assert decoded.found.kind == NameKind.WORKFLOW
+
+
+def test_a_run_ref_that_names_no_retention_is_sent_with_the_default_retention_of_definitions() -> None:
+    from dataclasses import dataclass
+
+    from horsies import Retention
+    from horsies.core.durable import encode_ctx_retention
+
+    @dataclass(frozen=True)
+    class Days:
+        days: int
+
+    @dataclass(frozen=True)
+    class Forever:
+        pass
+
+    # `Definitions.default_retention` of the spec: roadmap api/v10/model/definitions.toml (7 days).
+    spec_default_retention_days = 7
+    assert encode_ctx_retention(None, Days, Forever) == Days(days=spec_default_retention_days)
+    assert encode_ctx_retention(Retention.days(30), Days, Forever) == Days(days=30)
+    assert encode_ctx_retention(Retention.forever(), Days, Forever) == Forever()

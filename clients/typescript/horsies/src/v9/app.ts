@@ -149,6 +149,7 @@ import type {
   TaskImplementationInternal,
   WorkflowImplementationInternal,
 } from "./definitions.ts";
+import { DEFAULT_RETENTION_DAYS } from "./definitions.ts";
 import { buildGraphBlueprintJson } from "./graph.ts";
 import {
   makeChangeToken,
@@ -208,7 +209,13 @@ import {
   decodeWorkflowRunEventRaw,
   isTaskRunRefValue,
 } from "./subsurfaces.ts";
-import { DurationNotWholeMicroseconds, durationToMicros, encodingDurations, wholeMicrosOrRefusal } from "./units.ts";
+import {
+  DurationNotWholeMicroseconds,
+  durationToMicros,
+  encodingDurations,
+  MICROS_PER_SECOND,
+  wholeMicrosOrRefusal,
+} from "./units.ts";
 import {
   dateToMicros,
   microsToDate,
@@ -320,8 +327,6 @@ import type {
   StartItem,
   StartOptions,
 } from "./types.ts";
-
-const US_PER_SECOND = 1_000_000;
 
 // =============================================================================
 // Internal helper types & guards
@@ -997,7 +1002,7 @@ function encodeRetentionOption(
   fallback: RetentionInternal | undefined,
 ): SendTaskReqItemRetention {
   // Stopgap until the sends read the `defaultRetention` of `Definitions`: a definition with no retention keeps 7 days.
-  const ret = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ retention as unknown as RetentionInternal | undefined) ?? fallback ?? { _kind: "PERIOD", _days: 7 };
+  const ret = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ retention as unknown as RetentionInternal | undefined) ?? fallback ?? { _kind: "PERIOD", _days: DEFAULT_RETENTION_DAYS };
 
   if (ret._kind === "FOREVER") {
     return { kind: "forever" };
@@ -1905,7 +1910,7 @@ function parseQuarantineEventSeq(text: string): bigint {
 // =============================================================================
 
 function durationOrDefaultUs(value: Duration | undefined, defaultSeconds: number, field: string): number {
-  return value !== undefined ? durationToMicros(value, field) : defaultSeconds * US_PER_SECOND;
+  return value !== undefined ? durationToMicros(value, field) : defaultSeconds * MICROS_PER_SECOND;
 }
 
 /** The JSON client configuration that the bridge reads. `giveUpAfterMicros`: the `giveUpAfter` of the app (`null`: none named). */

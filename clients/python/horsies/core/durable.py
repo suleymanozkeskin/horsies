@@ -142,7 +142,9 @@ if TYPE_CHECKING:
 def encode_ctx_retention[D, F](ret: Retention | None, days_cls: type[D], forever_cls: type[F]) -> D | F:
     """Encode a `Retention` into a generated context-wire retention union."""
     if ret is None:
-        return cast('D', cast('Any', days_cls)(days=30))
+        from horsies._definitions import DEFAULT_RETENTION_DAYS
+
+        return cast('D', cast('Any', days_cls)(days=DEFAULT_RETENTION_DAYS))
     if ret._days is None:
         return forever_cls()
     return cast('D', cast('Any', days_cls)(days=ret._days))

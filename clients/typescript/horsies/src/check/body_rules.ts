@@ -113,11 +113,7 @@ export const BUILDER_RULES: ReadonlyArray<{ readonly code: BodyFindingCode; read
   { code: "GRAPH_BUILDER_READS_CLOCK", rules: CLOCK_RULES },
 ];
 
-/** The most bytes of one body source (the bound `BODY_SCAN_SOURCE_MAXIMUM_BYTES` of the core contract). */
-export const BODY_SCAN_SOURCE_MAXIMUM_BYTES = 1_048_576;
-
-/** The deepest nesting that the walk visits (`BODY_SCAN_DEPTH_MAXIMUM`). */
-export const BODY_SCAN_DEPTH_MAXIMUM = 256;
+export { BODY_SCAN_DEPTH_MAXIMUM, BODY_SCAN_SOURCE_MAXIMUM_BYTES } from "../_catalog/defaults.ts";
 
 /** The context methods whose first argument names a step target. */
 export const STEP_CALL_METHODS: ReadonlySet<string> = new Set(["runStep", "startStep", "runChild", "startChild"]);

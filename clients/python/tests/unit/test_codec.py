@@ -337,6 +337,25 @@ def test_codec_encode_rejects_excessive_nesting_depth() -> None:
         encode_value(nested)
 
 
+# `MAX_VALUE_JSON_DEPTH` of the core (core/src/core/codec/user_value.rs): the levels of a value that user code builds.
+CORE_MAX_VALUE_LEVELS = 200
+
+
+def _levels_of_empty_lists(levels: int) -> object:
+    nested: object = []
+    for _ in range(levels - 1):
+        nested = [nested]
+    return nested
+
+
+def test_codec_encode_accepts_the_core_maximum_of_levels_and_refuses_one_more_in_the_client() -> None:
+    """The client limit is the core limit (`USER_VALUE_NESTING_MAXIMUM`): level 200 passes, level 201 never reaches the core."""
+    at_maximum = _levels_of_empty_lists(CORE_MAX_VALUE_LEVELS)
+    assert encode_value(at_maximum) == b'[' * CORE_MAX_VALUE_LEVELS + b']' * CORE_MAX_VALUE_LEVELS
+    with pytest.raises(CodecError, match='nesting depth exceeds'):
+        encode_value(_levels_of_empty_lists(CORE_MAX_VALUE_LEVELS + 1))
+
+
 @pytest.mark.parametrize(
     ('raw', 'tp'),
     [

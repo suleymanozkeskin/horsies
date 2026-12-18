@@ -1,8 +1,9 @@
 // The nesting walk of `CHILD_NESTING_CANNOT_END`: a graph whose check input starts child graphs with no wait and no
 // bound input, down a chain that comes back to a graph with the same input, or that is deeper than a run can nest.
 
-/** The deepest nesting that the walk follows (the bound `CHILD_NESTING_WALK_DEPTH_MAXIMUM` of the core contract). */
-export const CHILD_NESTING_WALK_DEPTH_MAXIMUM = 32;
+import { CHILD_NESTING_WALK_DEPTH_MAXIMUM } from "../_catalog/defaults.ts";
+
+export { CHILD_NESTING_WALK_DEPTH_MAXIMUM };
 
 /** A graph run to follow: the graph version and its input as canonical JSON text. */
 export interface NestedGraphRun {

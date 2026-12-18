@@ -72,38 +72,32 @@ export interface ProgressFailure {
 /** The wire codes of a progress call that no code of the body can cause: the call is a defect of the code. */
 const PROGRESS_DEFECT_CODES: ReadonlySet<string> = new Set(["OUTPUT_AFTER_LIMIT", "INLINE_STEP_HAS_NO_OUTPUT"]);
 
-/** What a progress call does with a refusal: it is a defect, a retention slot that does not exist yet, or recorded. */
-type ProgressRefusalVerdict =
-  | { readonly kind: "TRY_NEXT_RETENTION_CLASS" }
-  | { readonly kind: "RECORDED"; readonly failure: ProgressFailure };
-
-function judgeProgressRefusal(call: ProgressFailure["call"], refusal: WireRefusal): ProgressRefusalVerdict {
+/** What a progress call does with a refusal: it is a defect, or it is recorded. */
+function judgeProgressRefusal(call: ProgressFailure["call"], refusal: WireRefusal): ProgressFailure {
   if (refusal.kind === "DEFECT" && PROGRESS_DEFECT_CODES.has(refusal.wireCode)) {
     throw new HorsiesDefect(call === "PUBLISH" ? "attempt.publish" : "output.write", `${refusal.wireCode}: ${refusal.detail}`);
   }
 
-  if (refusal.kind === "DEFECT" && refusal.wireCode === "ATTEMPT_LOST_CLAIM") {
-    const detail = refusal.detail.toLowerCase();
-
-    if (detail.includes("does not exist") || detail.includes("not found")) {
-      return { kind: "TRY_NEXT_RETENTION_CLASS" };
-    }
-  }
-
-  return { kind: "RECORDED", failure: { call, reason: refusal } };
+  return { call, reason: refusal };
 }
 
-const RETENTION_CLASS_CANDIDATES: readonly number[] = [1, 2, 3, 4, 5, 6, 7, 8];
+/**
+ * The retention class of the claim of the attempt. A core attempt that names none is a defect: the client does not
+ * try classes to find one.
+ */
+function requireRetentionClass(retentionClassId: number, subject: string): number {
+  if (retentionClassId < 1) {
+    throw new HorsiesDefect(subject, "core fact missing: this attempt names no retention class of its claim");
+  }
 
-function retentionCandidates(resolved: number): readonly number[] {
-  return resolved >= 1 ? [resolved] : RETENTION_CLASS_CANDIDATES;
+  return retentionClassId;
 }
 
 class AttemptOutputWriter implements OutputWriter {
   readonly #native: NativeCoreAttempt;
   readonly #taskRunUuid: string;
   readonly #failures: ProgressFailure[];
-  #resolvedRetention: number;
+  readonly #retentionClassId: number;
   #nextSeq = 1;
 
   constructor(
@@ -114,33 +108,24 @@ class AttemptOutputWriter implements OutputWriter {
   ) {
     this.#native = nativeAttempt;
     this.#taskRunUuid = taskRunUuid;
-    this.#resolvedRetention = retentionClassId >= 1 ? retentionClassId : 0;
+    this.#retentionClassId = retentionClassId;
     this.#failures = failures;
   }
 
   async write(chunk: Uint8Array): Promise<void> {
     const seq = this.#nextSeq;
+    const retentionClass = requireRetentionClass(this.#retentionClassId, "output.write");
+    const call = encodeWriteOutput({ run: { id: this.#taskRunUuid, retentionClass }, seq, chunk });
+    const reply = await unwrapAsync("CoreAttempt.runWire", () => this.#native.runWire(call.meta, call.values));
 
-    for (const retentionClass of retentionCandidates(this.#resolvedRetention)) {
-      const call = encodeWriteOutput({ run: { id: this.#taskRunUuid, retentionClass }, seq, chunk });
-      const reply = await unwrapAsync("CoreAttempt.runWire", () => this.#native.runWire(call.meta, call.values));
+    if (reply.answered) {
+      decodeWriteOutputAnswer(reply.meta, reply.values);
+      this.#nextSeq += 1;
 
-      if (reply.answered) {
-        decodeWriteOutputAnswer(reply.meta, reply.values);
-        this.#resolvedRetention = retentionClass;
-        this.#nextSeq += 1;
-
-        return;
-      }
-
-      const verdict = judgeProgressRefusal("WRITE_OUTPUT", refusalFromRecord(decodeRefusalRecord(reply.meta)));
-
-      if (verdict.kind === "RECORDED") {
-        this.#failures.push(verdict.failure);
-
-        return;
-      }
+      return;
     }
+
+    this.#failures.push(judgeProgressRefusal("WRITE_OUTPUT", refusalFromRecord(decodeRefusalRecord(reply.meta))));
   }
 }
 
@@ -183,7 +168,7 @@ class TaskAttemptRuntime implements Attempt {
   readonly #taskRunUuid: string;
   readonly #valueCodec: ValueCodec | undefined;
   readonly #ledger: LedgerSlot;
-  #resolvedRetention: number;
+  readonly #retentionClassId: number;
 
   constructor(
     nativeAttempt: NativeCoreAttempt,
@@ -208,7 +193,7 @@ class TaskAttemptRuntime implements Attempt {
     this.worker = makeWorkerId(meta.workerId ?? 0);
     this.origin = parseOriginJson(meta.originJson);
     this.rootOrigin = parseOriginJson(meta.rootOriginJson);
-    this.#resolvedRetention = meta.retentionClassId >= 1 ? meta.retentionClassId : 0;
+    this.#retentionClassId = meta.retentionClassId;
     this.output = new AttemptOutputWriter(
       nativeAttempt,
       this.#taskRunUuid,
@@ -248,30 +233,23 @@ class TaskAttemptRuntime implements Attempt {
       throw err;
     }
 
-    for (const retentionClass of retentionCandidates(this.#resolvedRetention)) {
-      const call = encodePublishFromAttempt({
-        run: { id: this.#taskRunUuid, retentionClass },
-        name: pub.name,
-        value: encodedValue,
-      });
+    const retentionClass = requireRetentionClass(this.#retentionClassId, "attempt.publish");
 
-      const reply = await unwrapAsync("CoreAttempt.runWire", () => this.#native.runWire(call.meta, call.values));
+    const call = encodePublishFromAttempt({
+      run: { id: this.#taskRunUuid, retentionClass },
+      name: pub.name,
+      value: encodedValue,
+    });
 
-      if (reply.answered) {
-        decodePublishFromAttemptAnswer(reply.meta, reply.values);
-        this.#resolvedRetention = retentionClass;
+    const reply = await unwrapAsync("CoreAttempt.runWire", () => this.#native.runWire(call.meta, call.values));
 
-        return;
-      }
+    if (reply.answered) {
+      decodePublishFromAttemptAnswer(reply.meta, reply.values);
 
-      const verdict = judgeProgressRefusal("PUBLISH", refusalFromRecord(decodeRefusalRecord(reply.meta)));
-
-      if (verdict.kind === "RECORDED") {
-        this.progressFailures.push(verdict.failure);
-
-        return;
-      }
+      return;
     }
+
+    this.progressFailures.push(judgeProgressRefusal("PUBLISH", refusalFromRecord(decodeRefusalRecord(reply.meta))));
   }
 
   async readPublished<V>(
@@ -279,7 +257,7 @@ class TaskAttemptRuntime implements Attempt {
   ): Promise<Published<V> | NotPublishedYet | NotRead<ValueErased | ReadPublishedFaults>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const pub = published as PublishedValueInternal<V>;
-    const retentionClass = this.#resolvedRetention >= 1 ? this.#resolvedRetention : 1;
+    const retentionClass = requireRetentionClass(this.#retentionClassId, "attempt.readPublished");
     const subject = "attempt.readPublished";
 
     const call = encodeReadPublishedFromAttempt({

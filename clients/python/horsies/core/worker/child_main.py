@@ -28,6 +28,8 @@ from horsies.core.compile import compile_app_code
 from horsies.core.worker import load_app_object
 
 _LOOP_TICK_SECONDS: Final[float] = 0.1
+_HOST_THREAD_STACK_BYTES: Final[int] = 8 * 1024 * 1024
+_HOST_THREAD_JOIN_TIMEOUT_SECONDS: Final[float] = 2.0
 
 
 def _sigterm_noop(_signum: int, _frame: FrameType | None) -> None:
@@ -104,7 +106,7 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: Any) -> int:
     prev_stack = threading.stack_size()
     try:
         try:
-            threading.stack_size(8 * 1024 * 1024)
+            threading.stack_size(_HOST_THREAD_STACK_BYTES)
         except (ValueError, RuntimeError):
             pass
         worker_thread = threading.Thread(target=_serve_thread, name='horsies-child-host', daemon=True)
@@ -123,7 +125,7 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: Any) -> int:
             loop.run_until_complete(asyncio.gather(ticker_task, return_exceptions=True))
         except Exception:
             pass
-        worker_thread.join(timeout=2.0)
+        worker_thread.join(timeout=_HOST_THREAD_JOIN_TIMEOUT_SECONDS)
         try:
             loop.close()
         except Exception:

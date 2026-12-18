@@ -1,0 +1,59 @@
+"""List the numeric constants of the Rust code (the core, the bridges, the Rust client) that are not in the registry.
+
+Run from the repository root: `python3 crossclient/list_rust_constants.py > crossclient/bounds_core_inventory.tsv`.
+
+A row is one `const` or `static` item of non-test code whose initializer holds a number. The column `registered` is
+`yes` when `crossclient/bounds.toml` lists the constant as a use of a bound. This is a listing: it does not fail. The
+Rust check that fails on an unregistered bound is a later package.
+
+Columns: file, line, name, type, initializer, registered.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+ROOTS = ('core/src', 'clients/rust/horsies/src', 'clients/rust/macros/src', 'clients/python/bridge/src', 'clients/typescript/bridge/src')
+CONSTANT = re.compile(r'^\s*(?:pub(?:\([a-z]+\))?\s+)?(?:const|static)\s+([A-Z][A-Z0-9_]*)\s*:\s*([^=]+?)\s*=\s*(.+?);?\s*$')
+HAS_NUMBER = re.compile(r'(?<![A-Za-z_])\d')
+TEST_MARKER = re.compile(r'^\s*#\[cfg\(test\)\]')
+
+
+def is_test_file(path: Path) -> bool:
+    parts = path.relative_to(REPOSITORY_ROOT).parts
+    return any(part == 'tests' or part.endswith('_tests') for part in parts) or path.name.endswith('_tests.rs') or path.name in {'tests.rs', 'test_support.rs'}
+
+
+def registered_uses() -> set[tuple[str, str]]:
+    registry = tomllib.loads((REPOSITORY_ROOT / 'crossclient' / 'bounds.toml').read_text(encoding='utf-8'))
+    return {(use['file'], use['name']) for entry in registry['bound'] for use in entry['uses']}
+
+
+def main() -> int:
+    registered = registered_uses()
+    rows: list[tuple[str, int, str, str, str, str]] = []
+    for root in ROOTS:
+        for path in sorted((REPOSITORY_ROOT / root).rglob('*.rs')):
+            if is_test_file(path):
+                continue
+            relative = path.relative_to(REPOSITORY_ROOT).as_posix()
+            for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), start=1):
+                if TEST_MARKER.match(line):
+                    break
+                match = CONSTANT.match(line)
+                if match is None or not HAS_NUMBER.search(match.group(3)):
+                    continue
+                name, kind, initializer = match.group(1), match.group(2), match.group(3)
+                rows.append((relative, number, name, kind, initializer, 'yes' if (relative, name) in registered else 'no'))
+    sys.stdout.write('file\tline\tname\ttype\tinitializer\tregistered\n')
+    for row in rows:
+        sys.stdout.write('\t'.join(str(cell) for cell in row) + '\n')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
