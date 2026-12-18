@@ -15,13 +15,21 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, live_worker_id
+from tests.e2e.scenarios.helpers_g import (
+    UTC,
+    database_time,
+    datetime_key,
+    check_catch_up,
+    fires_of,
+    pass_database_time,
+    wait_fires,
+)
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.sched_ops import (
     AUDIT_CHANGED_EVERY,
     AUDIT_FIRST_EVERY,
     NIGHTLY_CATCH_UP,
     NIGHTLY_EVERY,
-    UTC,
     Label,
     program,
 )
@@ -32,70 +40,6 @@ PAUSE_FOR: Final = 3 * NIGHTLY_EVERY + timedelta(seconds=1)
 """The pause of `nightly`: more than `NIGHTLY_CATCH_UP` fire times pass, so some are skipped."""
 SETTLE: Final = timedelta(seconds=2)
 """Time after a pause or a removal for a fire that the scheduler had decided before the command to commit."""
-
-
-async def history_of(app: horsies.AsyncHorsies, name: str) -> list[Any]:
-    """The fire history of a schedule: every entry (a fired run or a refusal), oldest first."""
-    entries: list[Any] = []
-    after: horsies.PageCursor | None = None
-    for _ in range(inv.PAGE_BOUND):
-        found = await app.schedules.fires(name, page_size=inv.PAGE_SIZE, after=after)
-        assert isinstance(found, horsies.Found), (name, found)
-        entries.extend(found.value.items)
-        after = found.value.next_page
-        if after is None:
-            return sorted(entries, key=lambda entry: entry.fire_time)
-    raise AssertionError(f'{name}: more than {inv.PAGE_BOUND} pages of fires')
-
-
-async def fires_of(app: horsies.AsyncHorsies, name: str) -> list[Any]:
-    """The fires of a schedule that made a run. A fire time that the scheduler met before the worker opened the id
-    range of the new database is refused `ID_RANGE_CLOSED` and stays refused; no other refusal may appear."""
-    entries = await history_of(app, name)
-    for entry in entries:
-        if isinstance(entry, horsies.FireRefused):
-            assert entry.code is horsies.ReasonCode.ID_RANGE_CLOSED, f'{name}: {entry}'
-    return [entry for entry in entries if isinstance(entry, horsies.FiredRun)]
-
-
-async def database_time(app: horsies.AsyncHorsies) -> datetime:
-    read = await app.ops.database_time()
-    assert isinstance(read, horsies.Found), read
-    return read.value
-
-
-async def pass_database_time(app: horsies.AsyncHorsies, span: timedelta, what: str) -> datetime:
-    """Wait until the database clock has advanced by `span`; gives the time that it read at the end."""
-    until = (await database_time(app)) + span
-
-    async def read() -> datetime | None:
-        now = await database_time(app)
-        return now if now >= until else None
-
-    return await wait_until(read, bound=span + STEP_BOUND, what=what)
-
-
-async def wait_fires(app: horsies.AsyncHorsies, name: str, count: int) -> list[Any]:
-    async def read() -> list[Any] | None:
-        fires = await fires_of(app, name)
-        return fires if len(fires) >= count else None
-
-    try:
-        return await wait_until(read, bound=STEP_BOUND, what=f'{count} fires of {name}')
-    except AssertionError as failure:
-        state = await app.schedules.state(name)
-        raise AssertionError(f'{failure}: {await fires_of(app, name)}; state {state}') from failure
-
-
-def grid_points(anchor: datetime, step: timedelta, after: datetime, until: datetime) -> list[datetime]:
-    """The fire times `anchor + k * step` in the open-closed window `(after, until]`."""
-    first = anchor + step * (((after - anchor) // step) + 1)
-    points: list[datetime] = []
-    current = first
-    while current <= until:
-        points.append(current)
-        current += step
-    return points
 
 
 @pytest.mark.e2e
@@ -130,20 +74,13 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
         assert isinstance(state, horsies.Found) and state.value.state is horsies.ScheduleStateCode.PAUSED, state
         resumed = await app.schedules.resume('nightly', reason='scenario')
         assert isinstance(resumed, horsies.Applied), resumed
-        resumed_at = await database_time(app)
 
         async def caught_up() -> list[Any] | None:
             after = [f for f in await fires_of(app, 'nightly') if f.fire_time > last_before]
             return after if len(after) >= NIGHTLY_CATCH_UP else None
 
         after = await wait_until(caught_up, bound=STEP_BOUND, what='the catch-up fires of nightly after the resume')
-        missed = grid_points(last_before, NIGHTLY_EVERY, last_before, resumed_at)
-        assert len(missed) >= 3, f'the pause missed only {len(missed)} fire times'
-        window = [f for f in after if f.fire_time <= resumed_at]
-        assert [f.fire_time for f in window] == missed[-NIGHTLY_CATCH_UP:], (
-            f'catch-up fire times {[f.fire_time for f in window]}, the newest {NIGHTLY_CATCH_UP} of {missed}'
-        )
-        assert sum(f.skipped_before for f in window) == len(missed) - NIGHTLY_CATCH_UP, window
+        await check_catch_up(app, prog.nightly_graph, after, last_before, NIGHTLY_EVERY, NIGHTLY_CATCH_UP, subject='nightly')
         assert paused_at >= last_before
 
         # A fire by hand: Fired once, then AlreadyFired with the same run.
@@ -231,8 +168,3 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
         assert applied == expected, (applied, expected)
         assert ledger.repeats(scenario.url) == [], 'a fire time made two runs'
         await inv.check_no_stuck_run(app)
-
-
-def datetime_key(value: datetime) -> str:
-    """One text for a fire time, whatever time zone its source reads it in."""
-    return value.astimezone(UTC).isoformat()
