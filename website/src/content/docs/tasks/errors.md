@@ -1,347 +1,204 @@
 ---
 title: Errors Reference
 section: shared
-summary: The error codes of horsies - the codes a task can end with, the codes of the client calls, and the HRS codes of config and definition errors.
-related: [error-handling, error-types, ../rust/tasks/errors, ../concepts/result-handling]
-tags: [errors, BuiltInTaskCode, HorsiesErrorCode, reference]
+summary: Every code that a run can end with, every reason of a client call, the retry conditions, and the closed code sets of transient, deployment and invalid-call reasons.
+related: [error-handling, retry-policy, ../concepts/result-handling, ../concepts/workflows/workflow-semantics]
+tags: [errors, codes, reasons, reference]
 ---
 
 # Errors Reference
 
-Horsies has two kinds of error codes: the **task error codes** that a task ends with, and the **HRS codes** of config, task definition and workflow definition errors, which stop an app before it runs. The client calls (send, workflow start, workflow handle) have their own code catalogs. The three clients use the same codes and names.
+horsies has two kinds of code. A **run end code** says why a task run or a workflow run ended without a value. A **reason code** says why a call of the client did not happen, or may not have happened. Every code is part of a closed set, and a `match` over a set is exhaustive.
 
-The API of the error types is on the client pages: [Error Types](/horsies/tasks/error-types/) (Python) and [Task Errors](/horsies/rust/tasks/errors/) (Rust), and [Errors](/horsies/typescript/tasks/errors/) (TypeScript).
+A declared error of the author is a third kind: a class that extends `horsies.Error` with its own code. A declared code never equals a code of this page: the app refuses it with `ERROR_CODE_RESERVED`.
 
-## Task Error Codes
+## Run End Codes
 
-A task ends with its own code or with a built-in code. A task that ends `FAILED` stores its error code with its record, so a task info read returns it. Each execution attempt is recorded with its own error code, message and outcome. See [Retrieving Results](/horsies/tasks/retrieving-results/#task-metadata-and-attempt-history).
+A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. The three that carry no value are `SystemFailure(code=...)`, `Cancelled(code=...)` and `DeadlinePassed(code=...)`. `NotCompleted(reason)` holds one of them. A graph adds `EndJoinNotMet` and `NodeSkipped`. A child workflow step adds `ChildStepReleased`.
 
-### BuiltInTaskCode (4-Family Split)
+### Failure Codes (`BuiltInCode`)
 
-All built-in error codes are grouped into four families. The umbrella type alias `BuiltInTaskCode` is the union of all four enums. User code should handle these explicitly.
+| Code | Meaning |
+|------|---------|
+| `UNHANDLED_EXCEPTION` | The body raised an exception that it did not catch. |
+| `RETURN_TYPE_MISMATCH` | The body returned a value that does not fit the declared output or error types. |
+| `RETURN_NOT_A_TASK_RESULT` | The body returned a value that is not a `TaskResult`. |
+| `STORED_INPUT_UNREADABLE` | The stored input could not be decoded into the input type. |
+| `RESULT_TOO_LARGE` | The result is over the size limit of a stored value. |
+| `TASK_TIMEOUT` | The attempt ran longer than the `timeout` of the task. |
+| `TASK_STUCK` | The body did not stop after its cancel rounds, and its child process was killed. The task is blamed. |
+| `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` | An inline step on the seat of a wake-up was stopped because the time limit of the wake-up passed before the timeout of the step. |
+| `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | The attempt was alone in a fresh child process, and the child died. The attempt is blamed. |
+| `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` | A shared child process died with several runs in it. No run is blamed. |
+| `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | A reused child process died with this one run in it. The run is not blamed. |
+| `ATTEMPT_LOST_WITH_WORKER` | The worker process was lost. |
+| `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` | The drain of the worker at its stop ended the attempt. |
+| `ATTEMPT_LOST_SEAT_LEASE_EXPIRED` | The seat lease of the attempt expired. |
+| `ATTEMPT_LOST_SEAT_DEFECT` | A defect of the seat ended the attempt. The attempt is not blamed. |
+| `NEIGHBOUR_BLOCKED_LOOP` | Another task held the event loop of the shared async child process, and the child was killed with this run in it. |
+| `NEIGHBOUR_STUCK` | The child process was killed at `max_drain_time` because another run was stuck. This run is not blamed. |
+| `TASK_BLOCKED_EVENT_LOOP` | The body held the event loop of its shared async child process for too long. The task is blamed. |
+| `DEADLINE_PASSED_BEFORE_ATTEMPT` | The deadline passed before an attempt began. |
+| `DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE` | The deadline passed while the run waited for a place of its run limit. |
+| `DEADLINE_PASSED_WHILE_QUEUE_PAUSED` | The deadline passed while the queue was paused. |
+| `STEP_INPUT_REFUSED` | The input of a workflow step was refused at the call: over the size limit of a stored value, or not readable back. |
+| `RUN_LIMIT_FULL` | A run limit refused the run when it arrived. |
+| `CHILD_DEPTH_LIMIT_REACHED` | A child workflow was not started: its nesting depth would pass 32. |
+| `SIGNAL_WAIT_TIMED_OUT` | The `until` of a signal wait node of a graph passed before the signal came. |
+| `UNHANDLED_FAILED_OUTCOME` | The body returned while a failed outcome of one of its calls was never looked at. |
+| `FAILED_OUTCOME_RETURNED` | The body returned the failed outcome of one of its calls. `detail` names the call. |
+| `UNHANDLED_MAYBE_OUTCOME` | The body returned while a `Maybe...` outcome of one of its calls was never looked at. |
 
-#### OperationalCode
+`PROCESS_LOSS_CODES` lists the codes that the attempt itself did not cause: the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`. See [Retry Policy](/horsies/tasks/retry-policy/).
 
-Errors from task execution, broker, and worker internals.
+### Workflow Failure Causes (`WorkflowFailureCause`)
 
-<!-- members: OperationalCode -->
-| Code | Description | Auto-Retry? |
-| ---- | ----------- | ----------- |
-| `UNHANDLED_EXCEPTION` | Uncaught exception in task code, wrapped to `UNHANDLED_EXCEPTION` by library  | Yes, if in `retry_for` |
-| `TASK_EXCEPTION` | The worker caught an exception outside the task wrapper, or a validator raised on a default | Yes, if in `retry_for` |
-| `WORKER_CRASHED` | Worker process died during execution | Yes, if in `retry_for` |
-| `DATABASE_ERROR` | Database or broker failure during operation | No |
-| `WORKER_RESOLUTION_ERROR` | Failed to resolve task by name | No |
-| `WORKER_SERIALIZATION_ERROR` | Failed to serialize/deserialize task data: the stored arguments, a stored timeout (or the stored cancel grace of a `SHARED_ASYNC` row) that the worker cannot use, a stored `retry_policy` that does not validate as `RetryPolicy` (this failure does not retry), or an `args_from` result whose stored error holds a custom code that the upstream task does not declare. No user code ran. A stored-data cause does not clear on a retry | Yes, if in `retry_for` |
-| `RESULT_DESERIALIZATION_ERROR` | A stored result or a stored workflow error is corrupt or could not be deserialized | No |
-| `RUN_ENQUEUE_FAILED` | Workflow node failed after it went to ENQUEUED, while its task was built or enqueued | No |
-| `CHILD_GRAPH_LOAD_FAILED` | Subworkflow definition could not be loaded | No |
-| `RUN_RECOVERY_LIMIT_REACHED` | Workflow recovery raised a persistent error in `workflow_recovery_failure_limit` reaper passes, so the workflow failed closed | No |
-| `CHILD_GRAPH_DEPTH_LIMIT_REACHED` | The engine did not start a child workflow, because its depth would pass 32 | No |
-| `TASK_BLOCKED_LOOP` | The task held the event loop of its shared async child for the block limit (5 s) or longer, before its `timeout_ms`. The worker killed the child. The encode of a returned result does not count toward the limit. The retry runs in an isolated child. See [Shared Async Tasks](/horsies/workers/shared-async-tasks/#a-blocked-event-loop) | Yes, if in `retry_for` |
-| `NEIGHBOUR_BLOCKED_LOOP` | Another task held the event loop of this task's shared async child for the block limit (5 s) or longer, before this task's `timeout_ms`. The worker killed the child, with this task in it. The encode of a returned result does not count toward the limit. See [Shared Async Tasks](/horsies/workers/shared-async-tasks/#a-blocked-event-loop) | Yes, if in `retry_for` |
-| `RUN_START_INCOMPLETE` | An ACTIVE workflow has no node rows: its start did not finish. Recovery fails the workflow with this code | No |
-| `START_REFUSED` | The database ran the start of the attempt and refused it with a permanent SQLSTATE, or its answer did not decode. No task code ran; the worker charges the attempt. A start that never reached the server (a failed connection or login, a closed pool) or that a read-only server refused is not charged | Yes, if in `retry_for` |
+| Code | Meaning |
+|------|---------|
+| `FAILED_BY_OPERATOR` | An operator ended the run with `app.fail`. |
+| `FAILED_BY_RUN` | Another run ended it with `ctx.fail`. |
+| `END_JOIN_NOT_MET` | A graph: every node ended and `completes_when` did not hold. |
 
-#### ContractCode
+### Cancel Causes (`CancelCause`)
 
-Errors from type/schema validation and structural contracts.
+| Code | Meaning |
+|------|---------|
+| `TASK_RUN_CANCELLED_BY_OPERATOR` | An operator cancelled the task run with `app.cancel`. |
+| `CANCELLED_BY_WORKFLOW_ENDING` | A step was cancelled because its workflow run was ending. |
+| `STOPPED_BY_WORKFLOW_CODE` | The durable body stopped the step with `ctx.stop_steps`. |
+| `CANCELLED_BY_OPERATOR` | An operator cancelled the workflow run. |
+| `CANCELLED_BY_RUN` | Another run cancelled it with `ctx.cancel`. |
+| `CANCELLED_BY_PARENT` | The parent run ended or stopped the child. |
+| `END_REQUEST_ACCEPTED_BY_CODE` | The durable body took the end request and returned `end_run_cancelled()`. |
+| `END_WINDOW_PASSED` | The window of an end request passed with the run open. |
+| `END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE` | The window of an end request passed while the run waited for a run limit place. |
+| `END_WINDOW_PASSED_WHILE_QUEUE_PAUSED` | The window of an end request passed while the queue was paused. |
+| `REFUSED_BY_RUN_LIMIT` | A delayed run, or a run of a caller transaction, arrived at a full limit with `WhenFull.REFUSE`. |
 
-<!-- members: ContractCode -->
-| Code | Description | Auto-Retry? |
-| ---- | ----------- | ----------- |
-| `RETURN_TYPE_MISMATCH` | The task returned a value that does not fit its declared type, or something that is not a task result (in Python: not an `Ok` or an `Err`), including `None` | Yes, if in `retry_for` |
-| `NO_TYPE_AVAILABLE` | A successful result could not be decoded because the caller does not have the task's or workflow's declared success type locally registered | No |
-| `GRAPH_CONTEXT_MISSING_ID` | A workflow context read got a node that has no `node_id` | No |
-| `NODE_NOT_IN_CONTEXT` | A workflow context read got a node that has an id, but the context holds no entry for it: the node is not in `workflow_context_from`, or its dependency did not finish | No |
+### Deadline Causes (`DeadlineCause`)
 
-A return that is not a task result has `variant` `'not_a_task_result'`, an empty `validation_errors` and a count of 0. It no longer goes through `exception_mapper` or `default_unhandled_error_code`, so it is not retried unless a policy lists `RETURN_TYPE_MISMATCH`.
+| Code | Meaning |
+|------|---------|
+| `DEADLINE_PASSED_BEFORE_ATTEMPT` | A task run: the deadline passed before an attempt began. |
+| `DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE` | A task run: the deadline passed while it waited for a run limit place. |
+| `DEADLINE_PASSED_WHILE_QUEUE_PAUSED` | A task run: the deadline passed while its queue was paused. |
+| `WORKFLOW_RUN_DEADLINE_PASSED` | A workflow run: the deadline passed while the run was open. |
+| `WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE` | A workflow run: the deadline passed while it waited for a run limit place. |
+| `WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED` | A workflow run: the deadline passed while its queue was paused. |
 
-`RETURN_TYPE_MISMATCH` does not store the returned value. `message` names the variant, the actual type, the expected type and the failing fields. `data` holds `variant`, `expected_type`, `actual_type`, `validation_errors` (at most 10 entries, each with `loc`, `msg` and `type`) and `validation_error_count`. `exception` is `None`. A validator whose error text holds a lone surrogate gives one `validation_errors` entry of type `lone_surrogate`, because pydantic cannot build that text.
+### Quarantine Reasons (`QuarantineReason`)
 
-#### RetrievalCode
+The engine quarantines a workflow run when it cannot go on while the run is active. A quarantine ends the run never by itself: an operator unblocks, fails or cancels it. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
 
-Codes of the read errors of `handle.get()` / `get_async()`, `result_for()` and the result reads of the app. A read error says that the read gave no outcome. It is not a failure of the task. In Python, a read returns each code as `Err(read_error)`, with one `ReadError` class per code: see [Read Errors](/horsies/tasks/error-types/#read-errors-readresult).
+| Code | Meaning |
+|------|---------|
+| `WORKFLOW_CODE_RAISED` | The durable body or the graph builder raised an exception. |
+| `JOURNAL_MISMATCH` | A replay met a call that differs from the record: another kind, name or order. |
+| `STEP_INPUT_CHANGED` | A replay met a step whose input differs from the recorded input. |
+| `WAKE_UP_CRASH_LIMIT_REACHED` | The wake-ups of the run crashed `wake_up_crash_limit` times. |
+| `STEP_NOT_IN_DEFINITIONS` | The run has a step whose task is not in the definitions of the worker. |
+| `SENT_RUN_NOT_IN_DEFINITIONS` | A recorded send or start names a definition that the worker does not have. |
+| `OBSERVED_RUN_NOT_IN_DEFINITIONS` | A wait or a read names a run whose definition the worker does not have. |
+| `SEGMENT_FULL` | The segment reached `max_steps_per_segment`. |
+| `RECORD_UNREADABLE` | The stored record of the run cannot be read. |
+| `GRAPH_BUILDER_NOT_ON_WORKER` | The worker does not have the builder of the graph. |
+| `GRAPH_BUILD_REFUSED` | The graph that the builder made was refused: it breaks a rule of a graph. |
+| `WAKE_UP_END_NOT_RECORDED` | A wake-up ended and its end was not recorded. |
+| `END_HOOK_TARGET_NOT_IN_DEFINITIONS` | An end hook names a target that the worker does not have. |
+| `NEW_SEGMENT_VERSION_NOT_REGISTERED` | `ctx.new_segment` names a version that is not registered. |
+| `DURABLE_SUSPEND_SWALLOWED` | A durable body went on after its suspend began (for example, a call on the context after an `except` that caught the suspend). |
+| `STEP_START_DEPLOYMENT_PROBLEM` | A step start met a deployment cause. No step was written. |
 
-<!-- members: RetrievalCode -->
-| Code | Description | Auto-Retry? |
-| ---- | ----------- | ----------- |
-| `WAIT_TIMEOUT` | `get()` timed out; task may still be running | No |
-| `TASK_NOT_FOUND` | Task ID doesn't exist in database | No |
-| `RUN_NOT_FOUND` | Workflow ID doesn't exist in database, or retention removed the workflow after `get()` read its terminal status | No |
-| `NODE_NOT_FOUND` | The workflow exists and has no node of the id that `result_for()` asked for | No |
-| `RESULT_NOT_AVAILABLE` | Result cache was never set | No |
-| `RESULT_NOT_READY` | Result not yet available; the task or the workflow node is still running | No |
-| `ASYNC_CONTEXT` | Sync `get()` / `result_for()` was called on a thread that runs an event loop; nothing ran; not cached. Call `await handle.get_async()` / `result_for_async()` | No |
-| `INVALID_INPUT` | An argument of `get()` / `get_async()` was refused before any read, for example a `wait_ms` that is negative, not an int, or above `MAX_TASK_TIMEOUT_MS` (4,294,967,295 ms); not cached | No |
-| `WAIT_INSIDE_TASK` | A result wait was called inside a worker child, where task bodies run; it waited for nothing; not cached. Compose the tasks with a workflow: see [Waiting for a Result Inside a Task](/horsies/concepts/result-handling/#waiting-for-a-result-inside-a-task) | No |
-| `UNKNOWN_CUSTOM_CODE` | The stored error has a custom code that the declared code type of the task does not name; the same read gives the same error | No |
+## Reasons of Calls
 
-#### OutcomeCode
+Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `retry`, `subject` and `detail`. See [Outcomes](/horsies/concepts/result-handling/). The reasons:
 
-Terminal outcome codes for tasks and workflows.
+| Reason | Code | `retry` | Meaning |
+|--------|------|---------|---------|
+| `TransientError` | from a call catalog | `LATER` | The database could not serve the call within give_up_after, and no try can have written. |
+| `DeployError` | from a call catalog | `AFTER_DEPLOYMENT_CHANGE` | The call is valid and the deployment is not ready. Nothing was written. |
+| `InvalidCall` | from a call catalog | `AFTER_CALL_CHANGE` | An argument failed the check at the boundary. Nothing was written. `field` names the argument. |
+| `InvalidConfig` | `INVALID_CONFIG` | `AFTER_CALL_CHANGE` | create or check found problems in the configuration or the definitions. |
+| `LostReply` | `LOST_REPLY` | `SAME_CALL_AGAIN` with a key, `ONLY_AS_REPEAT` without | The reply of a write was lost after every repeat inside give_up_after; the write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a schedule name, a command); ONLY_AS_REPEAT when it had none. |
+| `OutcomeUnknowable` | `OUTCOME_UNKNOWABLE` | `RECONCILE_BY_IDS` | Only from app.repeat and app.call_answer: retention removed the record of the first call, so no call can tell whether it committed. |
+| `CallerTransactionFailed` | `CALLER_TRANSACTION_FAILED` | `AFTER_CALLER_TRANSACTION_RESTART` | A statement failed on the caller connection; the caller transaction can only roll back. |
+| `ApplyRefused` | `APPLY_REFUSED` | `AFTER_DEPLOYMENT_CHANGE` | The caller transaction committed a held call, and its apply was refused. The call never applies. |
+| `RunLimitFull` | `RUN_LIMIT_FULL` | `AFTER_TARGET_STATE_CHANGE` | The limit key of the run has no free place, and the limit uses WhenFull.REFUSE. Nothing was written. |
+| `RunNotFound` | `RUN_NOT_FOUND` | `NEVER` | No run has this id, and its id window is closed: the run never committed and never will. |
+| `RunDroppedByRetention` | `RUN_DROPPED_BY_RETENTION` | `NEVER` | Retention dropped the id window; if the run existed, its record is gone. |
+| `RunNotFoundMayStillCommit` | `RUN_NOT_FOUND_MAY_STILL_COMMIT` | `AFTER_TARGET_STATE_CHANGE` | No run has this id yet, and its id window is still open. |
+| `RunOfAnotherDefinition` | `RUN_OF_ANOTHER_DEFINITION` | `AFTER_CALL_CHANGE` | The typed ref names a run of another definition. |
+| `RunAlreadyEnded` | `RUN_ALREADY_ENDED` | `NEVER` | The run has ended. The one name for an ended run, for commands and signals alike. |
+| `SignalRefusedWorkflowRunEnding` | `SIGNAL_REFUSED_WORKFLOW_RUN_ENDING` | `NEVER` | The workflow run is ending and will never read this signal. |
+| `SignalBufferFull` | `SIGNAL_BUFFER_FULL` | `AFTER_TARGET_STATE_CHANGE` | The buffer of the run for this signal name is full. Nothing was written. |
+| `SignalDedupKeyConflict` | `SIGNAL_DEDUP_KEY_CONFLICT` | `AFTER_CALL_CHANGE` | The run holds a signal with this dedup key and another payload. |
+| `CommandNotAllowedInState` | `COMMAND_NOT_ALLOWED_IN_STATE` | `AFTER_TARGET_STATE_CHANGE` | The current state of the run does not allow the command. Nothing was written. |
+| `CancelRefusedTaskRunning` | `CANCEL_REFUSED_TASK_RUNNING` | `AFTER_TARGET_STATE_CHANGE` | The task body runs and the scope is ONLY_IF_NOT_RUNNING. Nothing changed. |
+| `TaskRunIsStepOfWorkflowRun` | `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` | `AFTER_CALL_CHANGE` | The task run is a step of a workflow run; command the workflow run. |
+| `CommandOnOwnRun` | `COMMAND_ON_OWN_RUN` | `AFTER_CALL_CHANGE` | A run cannot command itself; return or end from its body. |
+| `NotQuarantined` | `NOT_QUARANTINED` | `NEVER` | The run is not quarantined now. |
+| `QuarantineNotCurrent` | `QUARANTINE_NOT_CURRENT` | `NEVER` | The quarantine id is no longer current. |
+| `VersionMoveChangesRunLimit` | `VERSION_MOVE_CHANGES_RUN_LIMIT` | `AFTER_CALL_CHANGE` | The target version declares another run limit. |
+| `VersionMoveDropsBufferedSignal` | `VERSION_MOVE_DROPS_BUFFERED_SIGNAL` | `AFTER_CALL_CHANGE` | The run buffers a signal that the target version does not declare. |
+| `ValueErased` | `VALUE_ERASED` | `NEVER` | The stored value was erased (its codec key was destroyed). |
+| `IdRangeClosed` | `ID_RANGE_CLOSED` | `NEVER` | The id window of this call is closed for new writes. |
+| `BatchItemRefused` | `BATCH_ITEM_REFUSED` | `AFTER_CALL_CHANGE` | One item failed its check, so the batch wrote nothing. |
+| `BatchItemKeyConflict` | `BATCH_ITEM_KEY_CONFLICT` | `AFTER_CALL_CHANGE` | The key of one item names a run of another request, so the batch wrote nothing. |
+| `BatchItemRunLimitFull` | `BATCH_ITEM_RUN_LIMIT_FULL` | `AFTER_TARGET_STATE_CHANGE` | One item met a full REFUSE run limit, so the batch wrote nothing. |
+| `RepeatRefusedFirstCallNotCommitted` | `REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED` | `NEVER` | app.repeat: the first call did not commit and its id window is closed. Make a new call. |
+| `RerunSourceIsChild` | `RERUN_SOURCE_IS_CHILD` | `AFTER_CALL_CHANGE` | The source is a child workflow run; rerun its root. |
+| `RerunRefusedSourceCompleted` | `RERUN_REFUSED_SOURCE_COMPLETED` | `NEVER` | The source run completed; only a failed, cancelled or deadline-passed run can be rerun. |
+| `RerunRefusedSourceNotEnded` | `RERUN_REFUSED_SOURCE_NOT_ENDED` | `AFTER_TARGET_STATE_CHANGE` | The source run has not ended yet. |
+| `KeyRunEnding` | `KEY_RUN_ENDING` | `AFTER_TARGET_STATE_CHANGE` | signal_or_start: the run of the key is ending. |
+| `KeyRunEndedInsideWindow` | `KEY_RUN_ENDED_INSIDE_WINDOW` | `AFTER_TARGET_STATE_CHANGE` | signal_or_start: the key names an ended run; a new run can start after the window. |
+| `KeyRunEndedKeyKeptForever` | `KEY_RUN_ENDED_KEY_KEPT_FOREVER` | `AFTER_CALL_CHANGE` | signal_or_start: Once.forever keeps the key, and the key names an ended run. Only another key can start a run. |
+| `TokenOfAnotherRun` | `TOKEN_OF_ANOTHER_RUN` | `AFTER_CALL_CHANGE` | The ChangeToken belongs to another run. |
+| `WaitTargetRunsInsideWakeUp` | `WAIT_TARGET_RUNS_INSIDE_WAKE_UP` | `AFTER_CALL_CHANGE` | ChangeOf: the target task run is an inline or database step that runs inside a wake-up. |
+| `NewSegmentWithOpenSteps` | `NEW_SEGMENT_WITH_OPEN_STEPS` | `AFTER_CALL_CHANGE` | new_segment: steps or children are still open. |
+| `FireTimeTakenByAnotherRun` | `FIRE_TIME_TAKEN_BY_ANOTHER_RUN` | `AFTER_CALL_CHANGE` | schedules.fire: another run holds this fire time. |
+| `ScheduleOwnedByCode` | `SCHEDULE_OWNED_BY_CODE` | `AFTER_CALL_CHANGE` | schedules.change, remove: the schedule is owned by code; change it in code. |
+| `ScheduleWasRemoved` | `SCHEDULE_WAS_REMOVED` | `NEVER` | The schedule was removed and will never fire again. |
+| `StepNotInGraph` | `STEP_NOT_IN_GRAPH` | `NEVER` | The built graph of the run has no node with this id. |
+| `StepNotRecordedYet` | `STEP_NOT_RECORDED_YET` | `AFTER_TARGET_STATE_CHANGE` | The durable function has not recorded a step with this number yet. |
+| `GraphNotBuiltYet` | `GRAPH_NOT_BUILT_YET` | `AFTER_TARGET_STATE_CHANGE` | The graph waits for its first wake-up to build its nodes. |
+| `FeedGap` | `FEED_GAP` | `NEVER` | feed.read: retention dropped unread events; resume from lowest_position. |
+| `FeedReaderNotRegistered` | `FEED_READER_NOT_REGISTERED` | `AFTER_TARGET_STATE_CHANGE` | No feed reader has this name. |
+| `FeedPositionAheadOfReader` | `FEED_POSITION_AHEAD_OF_READER` | `AFTER_CALL_CHANGE` | feed.read: after is ahead of the highest acknowledged position of the reader. |
+| `WorkerNotFound` | `WORKER_NOT_FOUND` | `NEVER` | No worker has this id. |
+| `WorkerAlreadyDeclaredDead` | `WORKER_ALREADY_DECLARED_DEAD` | `NEVER` | The worker was declared dead; recovery took over its work. |
+| `StepLimitReached` | `STEP_LIMIT_REACHED` | `AFTER_CALL_CHANGE` | Test runtime: run_until_idle ran max_steps steps and work is still due. |
+| `SystemFailure` | from a call catalog | `NEVER` | The run failed with a horsies cause. |
+| `Cancelled` | from a call catalog | `NEVER` | The run ended cancelled. Work done before stays done. |
+| `DeadlinePassed` | from a call catalog | `NEVER` | The deadline of the run passed before it ended. |
+| `EndJoinNotMet` | `END_JOIN_NOT_MET` | `NEVER` | Graph run: every node ended and completes_when did not hold. |
+| `NodeSkipped` | `NODE_SKIPPED` | `NEVER` | Graph node: the node never ran because its waits_for join could no longer hold. |
+| `ChildStepReleased` | `CHILD_STEP_RELEASED` | `NEVER` | Child workflow step: the parent run ended and released the child run (ChildAtParentEnd.KEEP_RUNNING), which keeps running. |
 
-<!-- members: OutcomeCode -->
-| Code | Description | Auto-Retry? |
-| ---- | ----------- | ----------- |
-| `TASK_CANCELLED` | Task was cancelled before completion | No |
-| `TASK_EXPIRED` | Task's `good_until` deadline passed before execution started (PENDING or CLAIMED) | No |
-| `TASK_TIMEOUT` | Task exceeded its `timeout_ms` execution limit: the worker killed its child process, or, for a `SHARED_ASYNC` task on a shared async child, cancelled it and ended its work. `data` has `task_id` and `timeout_ms`; a `SHARED_ASYNC` task on a shared async child also has `cancel_end`: `RETURNED_AFTER_SIGNAL`, `DROPPED_AFTER_GRACE` or `KILLED_WITH_CHILD` ([The Timeout](/horsies/workers/shared-async-tasks/#the-timeout)) | Yes, if in `retry_for` |
-| `RUN_PAUSED` | Workflow was paused | No |
-| `RUN_EXPIRED` | A paused workflow passed `paused_workflow_cancel_after` and expired; `data` holds the policy name and the age | No |
-| `RUN_FAILED` | Workflow failed | No |
-| `RUN_CANCELLED` | Workflow was cancelled | No |
-| `UPSTREAM_SKIPPED` | Upstream task in workflow was skipped | No |
-| `CHILD_RUN_FAILED` | Subworkflow failed | No |
-| `RUN_SUCCESS_CASE_NOT_MET` | Workflow success condition was not satisfied | No |
-| `RUN_OUTPUT_SKIPPED` | A `COMPLETED` workflow has no output: its output node is SKIPPED, and a success case does not require that node; `data` names the workflow and the node | No |
+### The Retry Conditions
 
-#### Workflow Errors
+| `retry` | Meaning |
+|---------|---------|
+| `AFTER_CALL_CHANGE` | The same call is refused again. Change the call or its input. |
+| `NEVER` | The target is gone for good, or the run ended. A second try never helps. |
+| `AFTER_DEPLOYMENT_CHANGE` | The same call can work after a deployment change (registration, grant, schema, setting, build). |
+| `LATER` | Nothing was written. The same call later can work with no other change. |
+| `AFTER_TARGET_STATE_CHANGE` | Nothing was written. The state of the target refuses the call now. |
+| `ONLY_AS_REPEAT` | The write may have happened and the call had no key. Only `app.repeat(maybe)` is safe. |
+| `SAME_CALL_AGAIN` | The write may have happened and the call had a key. The same call again is safe. |
+| `RECONCILE_BY_IDS` | No call can tell whether the first call committed. Reconcile by the run ids. |
+| `AFTER_CALLER_TRANSACTION_RESTART` | The caller transaction can only roll back. Run the whole transaction again. |
 
-Workflow-specific error codes are distributed across the four families above:
+### The Coded Reasons
 
-- **OperationalCode**: `RUN_ENQUEUE_FAILED`, `CHILD_GRAPH_LOAD_FAILED`, `RUN_RECOVERY_LIMIT_REACHED`, `CHILD_GRAPH_DEPTH_LIMIT_REACHED`
-- **ContractCode**: `GRAPH_CONTEXT_MISSING_ID`, `NODE_NOT_IN_CONTEXT`
-- **RetrievalCode**: `RUN_NOT_FOUND`, `NODE_NOT_FOUND`
-- **OutcomeCode**: `RUN_PAUSED`, `RUN_EXPIRED`, `RUN_FAILED`, `RUN_CANCELLED`, `UPSTREAM_SKIPPED`, `CHILD_RUN_FAILED`, `RUN_SUCCESS_CASE_NOT_MET`, `RUN_OUTPUT_SKIPPED`
+`TransientError`, `DeployError` and `InvalidCall` carry a `code` from a closed set. Each call lists the exact subset that it can give; the `detail` of a reason names the cause in words.
 
-### Reserved Codes
+- `TransientError` (15 codes, retry `LATER`): `DATABASE_UNREACHABLE`, `DATABASE_CONNECTION_LOST`, `DATABASE_POOL_WAIT_TIMED_OUT`, `DATABASE_CONNECTION_LIMIT_REACHED`, `DATABASE_SERVER_RESOURCES_EXHAUSTED`, `DATABASE_SERVER_OUT_OF_MEMORY`, `DATABASE_TRANSACTION_CONFLICT`, `DATABASE_TRANSACTION_ROLLED_BACK`, `DATABASE_LOCK_WAIT_TIMED_OUT`, `DATABASE_STATEMENT_TIMED_OUT`, `DATABASE_SERVER_UNAVAILABLE`, `DATABASE_STATEMENT_COMPLETION_UNKNOWN`, `ID_RANGE_NOT_OPEN`, `KEY_MOVED_DURING_CALL`, `APP_DATABASE_UNREACHABLE`.
+- `DeployError` (56 codes, retry `AFTER_DEPLOYMENT_CHANGE`): `DATABASE_SERVER_DISK_FULL`, `DATABASE_AUTHENTICATION_REFUSED`, `DATABASE_PERMISSION_DENIED`, `DATABASE_SCHEMA_OBJECT_MISSING`, `DATABASE_SCHEMA_NEWER_THAN_CLIENT`, `DATABASE_SCHEMA_OLDER_THAN_CLIENT`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `DATABASE_SCHEMA_NOT_OWN_CHAIN`, `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT`, `DATABASE_OF_OTHER_CLIENT_FAMILY`, `DATABASE_READ_ONLY`, `DATABASE_CONFIGURATION_LIMIT_REACHED`, `DATABASE_DROPPED`, `TASK_NOT_REGISTERED`, `WORKFLOW_VERSION_NOT_REGISTERED`, `NAME_NEVER_REGISTERED`, `QUEUE_NOT_REGISTERED`, `QUEUE_NOT_SERVED_FOR_TASK_MODE`, `RETENTION_CLASS_NOT_REGISTERED`, `RUN_LIMIT_NOT_REGISTERED`, `RUN_LIMIT_OF_DEFINITION_DIFFERS`, `SCHEDULE_NOT_REGISTERED`, `SCHEDULE_TARGET_NOT_REGISTERED`, `CLUSTER_SETTINGS_NOT_REGISTERED`, `SENDS_AND_STARTS_TURNED_OFF`, `CLIENT_CLOCK_SKEW_TOO_LARGE`, `VALUE_OVER_REGISTERED_LIMIT`, `BATCH_TOO_LARGE`, `CALLER_CONNECTION_OTHER_DATABASE`, `APP_DATABASE_READ_REFUSED`, `RUN_VALUE_UNREADABLE`, `RUN_ERROR_CODE_UNKNOWN`, `VALUE_CODEC_REFUSED`, `END_HOOK_TARGET_MAXIMUM_REACHED`, `DATABASE_CONNECTION_SETTINGS_UNREADABLE`, `RUN_LIMIT_DEFINITION_CONFLICT`, `TASK_RUN_LIMIT_CONFLICT`, `WORKFLOW_FORM_CONFLICT`, `VERSION_DEFINITION_CONFLICT`, `SCHEDULE_NAME_OWNED_BY_DATA`, `WORKER_HOST_NAME_INVALID`, `REGISTRY_ID_RANGE_EXHAUSTED`, `WORKER_PLACEMENT_NOT_ON_LINUX`, `WORKER_ALLOWED_CPUS_UNREADABLE`, `WORKER_TOO_FEW_CORES_FOR_OWN_CORE`, `WORKER_CPU_TOPOLOGY_UNREADABLE`, `WORKER_THREADS_UNLISTED`, `WORKER_THREADS_ABOVE_MAXIMUM`, `WORKER_THREAD_CPUS_REFUSED`, `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `CHILD_SLOT_DEFECTS_REPEATED`, `CHILD_BASELINE_OVER_LIMIT`, `SESSION_URL_KEEPS_NO_SESSION_STATE`, `APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED`, `LISTENER_SUBSCRIPTION_LIMIT_REACHED`.
+- `InvalidCall` (42 codes, retry `AFTER_CALL_CHANGE`): `INPUT_REFUSED`, `PAYLOAD_REFUSED`, `VALUE_TOO_LARGE`, `DEADLINE_NOT_AFTER_DUE_TIME`, `DUE_TIME_OVER_MAXIMUM`, `COUNT_OUT_OF_RANGE`, `TEXT_SIZE_OUT_OF_RANGE`, `DURATION_OUT_OF_RANGE`, `BYTE_SIZE_OUT_OF_RANGE`, `TIME_ZONE_MISSING`, `NAME_INVALID`, `TEXT_FORM_MALFORMED`, `TEXT_OF_ANOTHER_KIND`, `TEXT_FROM_NEWER_FORMAT`, `TEXT_OF_ANOTHER_DEFINITION`, `SIGNAL_NOT_DECLARED`, `PUBLISHED_VALUE_NOT_DECLARED`, `NOT_A_FIRE_TIME_OF_PATTERN`, `WORKER_CONFIG_MISSING`, `TEST_DATABASE_IS_PRODUCTION`, `TEST_DATABASE_IN_USE`, `DURATION_OVER_MAXIMUM`, `STEP_OF_ANOTHER_DEFINITION`, `NODE_ID_ON_DURABLE_FUNCTION_RUN`, `APP_DATABASE_NOT_IN_CONFIG`, `CURSOR_OF_ANOTHER_LIST`, `KEY_REPEATED_IN_BATCH`, `BATCH_ITEM_OF_ANOTHER_DEFINITION`, `CALL_OF_ANOTHER_DATABASE`, `FEED_START_POSITION_OUT_OF_RANGE`, `RUN_LIMIT_HAS_NO_KEY_FIELD`, `RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN`, `STEP_NOT_IN_SEGMENT`, `RUN_LIMIT_KEY_MISSING`, `ERROR_CODE_TEXT_INVALID`, `END_HOOK_TARGET_NOT_QUEUED_TASK`, `RUN_LIMIT_KEY_ON_END_HOOK_TARGET`, `WAIT_NEEDS_UNTIL`, `WAIT_ALL_SIGNAL_NOT_EARLY`, `TIME_BEFORE_MINIMUM`, `TIME_NOT_WHOLE_MICROSECONDS`, `DURATION_NOT_WHOLE_MICROSECONDS`.
+- `CallerTransactionFailed` carries one more family: `TRANSACTION_ALREADY_ABORTED`.
 
-Every code of the four families is reserved: a task's own code must not have the name of a built-in code. `WORKFLOW_STOPPED` is reserved too; it is not a task code. A client refuses a reserved name as a task's own code, as a `retry_for` entry of a custom code, and in the config. A built-in code is stored in a tagged form, `{"__builtin_task_code__": "DATABASE_ERROR"}`, and a task's own code as plain text, so a stored code reads back as the same kind. The client rules: [Python](/horsies/tasks/error-types/#reserved-built-in-code-enforcement), [Rust](/horsies/rust/tasks/errors/#the-code-type), [TypeScript](/horsies/typescript/tasks/errors/#the-kind-and-the-code).
+## Configuration Problems
 
-### Declared Error Codes
+`AsyncHorsies.create` and `horsies check` give `InvalidConfig(problems)`. Each problem has a `code`, a `subject` and a `detail`. The codes of `CheckProblemCode` (134 codes):
 
-A task can declare its own error codes. The declared codes close the set of values of the `error_code` label of the task's worker metrics:
-
-- each built-in code, by its value (`DATABASE_ERROR`);
-- each code that the task declares (`CARD_DECLINED`);
-- `undeclared`, for every other custom code of the task.
-
-A declared set has no size limit. The label holds the first 100,000 declared codes of the app, in text order; a code after them counts as `undeclared` there ([Label Rules](/horsies/observability/metrics/#a-name-that-cannot-be-a-label-value)). Only the label folds a code into `undeclared`: the task's error, its attempt record, its events, traces and logs keep the exact code. `horsies check` lists the declared codes of each task that declares some.
-
-Each client refuses a bad set when the task is defined:
-
-| Refusal | Code |
-| ------- | ---- |
-| A built-in code or a reserved name (`WORKFLOW_STOPPED`) | `HRS-212` |
-| An empty code, a code that is not `UPPER_SNAKE_CASE`, or an exception class name (`TimeoutError`) | `HRS-112` |
-| A code given twice | `HRS-113` |
-
-Declaring is optional. The client APIs: [Python](/horsies/tasks/defining-tasks/#declare-error-codes) (`error_codes=` of `@app.task`, plus the values of the task's and the app's exception mappers, with no second declaration), [Rust](/horsies/rust/tasks/errors/#the-code-type) (`CustomErrorCode::CODES` of the task's code type, with no other user work), [TypeScript](/horsies/typescript/tasks/errors/#declared-codes).
-
-## Call Error Codes
-
-The codes of the client calls. The error types that carry them are on the client pages.
-
-### Send Error Codes
-
-<!-- members: TaskSendErrorCode -->
-| Code | Description | Resend methods |
-| ---- | ----------- | ------------- |
-| `SEND_SUPPRESSED` | Send suppressed during worker import/discovery to prevent side effects | Refused |
-| `ASYNC_CONTEXT` | Sync send (or sync resend) called inside a running event loop -- the blocking enqueue would stall the loop; `resend_async(err)` completes the same dispatch (or call the `*_async` entry point with the original args) | Accepted |
-| `VALIDATION_FAILED` | Argument serialization or validation failed before enqueue, the broker refused the input before the write (`INVALID_INPUT`, `INVALID_TASK_OPTIONS`), a resend method refused the payload (the error of another task), or the app that a Rust send names does not register the task | Refused |
-| `ENQUEUE_FAILED` | Broker/database failure during enqueue, or the core of the process could not run the send ([Python: Calls That Run on the Core](/horsies/tasks/error-types/#calls-that-run-on-the-core)); the row may or may not exist | Accepted |
-| `PAYLOAD_MISMATCH` | The task id exists, and the command or the idempotency key differs from the original send -- the payload was altered between send and resend | Refused |
-| `PAYLOAD_TOO_LARGE` | The serialized input exceeds `payload.reject_bytes` bytes of UTF-8 text; nothing was enqueued | Refused |
-| `IDEMPOTENCY_KEY_CONFLICT` | The idempotency key is reserved by another task with a different command; nothing was enqueued. `owner_task_id` names the owner task. Send the same command as the owner task, or use another key. A send with the key after the reservation ends starts a new task | Refused |
-| `RELEASE_LINE_NEWER` | The database is at a release line above this build's; nothing was enqueued. Not retryable for this build: a build of the database's line sends. `stored` is the stored line as text; `own_line` is this build's line | Refused |
-| `RELEASE_LINE_SUPERSEDED` | An advance away from this build's line is migrating; nothing was enqueued. Not retryable for this build: run a build of the target line. `own_line` is this build's line; `to_line` is the target line | Refused |
-| `RELEASE_LINE_NOT_YET_ADVANCED` | The database does not admit this build's release line yet (an older line, or an advance to this line that has not settled); nothing was enqueued. Retryable: the resend succeeds after the advance settles | Accepted |
-| `RELEASE_LINE_MIGRATION_FAILED` | `horsies upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE; nothing was enqueued. Not retryable: the resend refuses it. Fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `to_line`. The error has `from_line`, `to_line`, `own_line`, `version`, `sqlstate`, `failure` and `failed_at` | Refused |
-
-### Workflow Start Error Codes
-
-<!-- members: WorkflowStartErrorCode -->
-| Code | Retryable | When |
-|---|---|---|
-| `DATABASE_NOT_CONFIGURED` | No | `spec.start()` called without broker |
-| `VALIDATION_FAILED` | No | A start check (`WorkflowValidationError`) refused the start, or a retry of another workflow's error. Any other exception in the start checks is a defect and propagates. In the start transaction, an exception that is not a database or driver error is a defect and propagates, also a `SerializationError` |
-| `WORKFLOW_ID_CONFLICT` | No | The workflow id exists for another workflow name; nothing was written. Use another id |
-| `WORKFLOW_COMMAND_CONFLICT` | No | The workflow id holds a workflow of the same name that another start command started, or a sub-workflow; nothing was written. Send the same start command, or use another id. See [Start a Workflow Once per Entity](/horsies/guides/start-workflow-once/) |
-| `ENQUEUE_FAILED` | Maybe | Schema init or the start transaction failed with a database or driver error. Any other exception in the start transaction propagates |
-| `ASYNC_CONTEXT` | No | Sync `spec.start()` / `resend_start()` was called on a thread that runs an event loop; nothing was written. Call `await spec.resend_start_async(err)` to complete the start with the error's id |
-| `RELEASE_LINE_NEWER` | No | The database is at a release line above this build's. Nothing was written. A build of the database's line starts it. `stored` is the stored line as text; `own_line` is this build's line |
-| `RELEASE_LINE_SUPERSEDED` | No | An advance away from this build's line is migrating. Nothing was written. Run a build of the target line. `own_line` is this build's line; `to_line` is the target line |
-| `RELEASE_LINE_NOT_YET_ADVANCED` | Yes | The database does not admit this build's release line yet: it is at an older line, or the advance to this line has not settled. Nothing was written. `resend_start` succeeds after the advance settles |
-| `RELEASE_LINE_MIGRATION_FAILED` | No | `horsies upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. Nothing was written. Fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `to_line`. The error has `from_line`, `to_line`, `own_line`, `version`, `sqlstate`, `failure` and `failed_at` |
-
-### Workflow Handle Error Codes
-
-<!-- members: WorkflowHandleErrorCode -->
-| Code | Variant | Other fields | Retryable | When |
-|---|---|---|---|---|
-| `WORKFLOW_NOT_FOUND` | `WorkflowHandleNotFound` | – | No | No workflow has this id; nothing changed |
-| `DATABASE_OPERATION_FAILED` | `WorkflowHandleDatabaseOperationFailed` | `cause: BaseException` | The core's classification of the cause | A database or driver error. A read changed nothing; `cancel()`, `pause()` and `resume()` before its commit rolled back, or the commit outcome is unknown |
-| `STORED_DATA_INVALID` | `WorkflowHandleStoredDataInvalid` | `cause: BaseException` | No | A stored workflow status that is not a `WorkflowStatus` (`status()`, `cancel()`), or a subworkflow summary that is not valid (`tasks()`); nothing changed, and a repeat returns the same error |
-| `RESUME_RECOVERY_FAILED` | `WorkflowHandleResumeRecoveryFailed` | `cause: BaseException` | No | `resume()` committed, and the recovery pass for the workflow tree, which runs after the commit, failed with a database error. The workflow is `RUNNING`; the worker reaper runs the same pass over all workflows. A repeated `resume()` returns `Ok(False)` |
-| `ASYNC_CONTEXT` | `WorkflowHandleAsyncContext` | – | No | A sync handle method or `pause_workflow` / `resume_workflow` called on a thread that runs an event loop; nothing ran. Call the `*_async` form (sync `get()` / `result_for()` return the read error `ASYNC_CONTEXT` instead) |
-| `INVALID_WORKFLOW_ID` | `WorkflowHandleInvalidWorkflowId` | `workflow_id_text: str`, `cause: BaseException` | No | The workflow id text of `Horsies.workflow_handle(workflow_id)` is not a UUID; no handle was built, and the same text is refused again. It is not in the `WorkflowHandleError` union |
-
-`get()` returns a status read failure as a read error. `WORKFLOW_NOT_FOUND` becomes `Err(ReadWorkflowNotFound(...))`. `DATABASE_OPERATION_FAILED` and `STORED_DATA_INVALID` become `Err(ReadDatabaseError(...))`.
-
-## Config Error Codes (HorsiesError)
-
-A config, task definition or workflow definition that breaks a rule stops the app before it runs: the worker or the scheduler does not start and takes no task. Each refusal carries an `HorsiesErrorCode` (`HRS-xxx`), its category, a message, notes and help text.
-
-### PgBouncer Configuration Errors
-
-These startup and operator messages usually mean the deployment is using
-transaction-pooled PgBouncer without a direct/session-capable URL.
-
-```text
-a separate session_database is required when pgbouncer_transaction_mode=True
-```
-
-Set `PostgresConfig.session_database` to a separate direct/session-capable
-Postgres URL. Managed providers, such as PlanetScale Postgres, may expose
-separate pooled and direct connection strings; verify the current ports and URLs
-in your provider dashboard or docs.
-
-```text
-session URL check failed: LISTEN on <session URL> received no NOTIFY within 2000 ms
-```
-
-The session check of the worker start found that the session URL does not keep
-session state. Workers do not support PgBouncer-only transaction-pool deployment.
-
-```text
-LISTEN unavailable; falling back to polling
-```
-
-Producer-side result waits can poll when notifications are unavailable. This is
-not the supported worker dispatch mode.
-
-```text
-the session_database URL appears to be transaction-pooled; LISTEN notification was not delivered
-```
-
-`horsies check --live` accepted the session URL at the SQL level, but a
-`LISTEN` + `NOTIFY` behavior probe did not deliver a notification. Use a direct
-Postgres URL or a session-pooling URL for the separate `session_database`.
-
-See [PgBouncer Troubleshooting](/horsies/troubleshooting/pgbouncer/) for the full
-deployment pattern.
-
-### HorsiesErrorCode Categories
-
-| Range | Category | Description |
-| ----- | -------- | ----------- |
-| HRS-001-HRS-099 | Workflow Validation | Invalid workflow specification |
-| HRS-100-HRS-199 | Task Definition | Invalid task decorator usage |
-| HRS-200-HRS-299 | Configuration | Invalid app/broker configuration |
-| HRS-300-HRS-399 | Registry | Task registration failures |
-
-### Workflow Validation (HRS-001-HRS-099)
-
-<!-- members: HorsiesErrorCode part -->
-| Code | Name | Description |
-| ---- | ---- | ----------- |
-| HRS-001 | `WORKFLOW_NO_NAME` | Workflow has no name |
-| HRS-002 | `WORKFLOW_NO_NODES` | Workflow has no nodes |
-| HRS-003 | `WORKFLOW_INVALID_NODE_ID` | Invalid node ID reference, or `key()` on a node with no `node_id` |
-| HRS-004 | `WORKFLOW_DUPLICATE_NODE_ID` | Duplicate node ID |
-| HRS-005 | `WORKFLOW_NO_ROOT_TASKS` | No root tasks in workflow |
-| HRS-006 | `WORKFLOW_INVALID_DEPENDENCY` | Invalid dependency reference |
-| HRS-007 | `WORKFLOW_CYCLE_DETECTED` | Cycle detected in workflow DAG |
-| HRS-008 | `WORKFLOW_INVALID_ARGS_FROM` | Invalid args_from reference |
-| HRS-009 | `WORKFLOW_INVALID_CONTEXT_FROM` | Invalid ctx_from reference |
-| HRS-010 | `WORKFLOW_CONTEXT_PARAMETER_MISSING` | Context parameter missing |
-| HRS-011 | `WORKFLOW_INVALID_OUTPUT` | Invalid output specification |
-| HRS-012 | `WORKFLOW_INVALID_SUCCESS_POLICY` | Invalid success policy |
-| HRS-013 | `WORKFLOW_INVALID_JOIN` | Invalid join configuration |
-| HRS-014 | `WORKFLOW_UNRESOLVED_QUEUE` | Queue name not resolved |
-| HRS-015 | `WORKFLOW_UNRESOLVED_PRIORITY` | Priority not resolved |
-| HRS-016 | `WORKFLOW_NO_DEFINITION_KEY` | Workflow definition/spec missing `definition_key` |
-| HRS-017 | `WORKFLOW_DUPLICATE_DEFINITION_KEY` | Two definitions share the same `definition_key` |
-| HRS-018 | `WORKFLOW_SUBWORKFLOW_APP_MISSING` | Subworkflow app reference missing |
-| HRS-019 | `WORKFLOW_INVALID_KWARG_KEY` | Unknown kwargs or args_from key for callable |
-| HRS-020 | `WORKFLOW_MISSING_REQUIRED_PARAMS` | Missing required parameters for task or subworkflow |
-| HRS-021 | `WORKFLOW_KWARGS_ARGS_FROM_OVERLAP` | kwargs and args_from share one or more keys |
-| HRS-022 | `WORKFLOW_SUBWORKFLOW_PARAMS_REQUIRE_BUILD_WITH` | Subworkflow params passed but build_with is not overridden |
-| HRS-024 | `WORKFLOW_ARGS_FROM_TYPE_MISMATCH` | args_from source result type doesn't match target parameter |
-| HRS-025 | `WORKFLOW_OUTPUT_TYPE_MISMATCH` | Output node type doesn't match WorkflowSpec generic |
-| HRS-026 | `WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED` | Positional args are not supported for workflow nodes |
-| HRS-027 | `WORKFLOW_CHECK_CASES_REQUIRED` | Parameterized workflow builder missing test cases |
-| HRS-028 | `WORKFLOW_CHECK_CASE_INVALID` | Workflow builder test case is invalid |
-| HRS-029 | `WORKFLOW_CHECK_BUILDER_EXCEPTION` | Workflow builder raised an exception or returned non-WorkflowSpec, or `build_with()` returned a spec that this call did not build |
-| HRS-030 | `WORKFLOW_CHECK_UNDECORATED_BUILDER` | Function returns WorkflowSpec but lacks @app.check_workflow_builder |
-| HRS-031 | `WORKFLOW_KWARGS_NOT_SERIALIZABLE` | kwargs value fails JSON serialization, also a lone surrogate in a string or a dict key |
-| HRS-032 | `WORKFLOW_INVALID_ID` | supplied `workflow_id` is not a UUID |
-| HRS-033 | `WORKFLOW_INVALID_DEFINITION_CONFIG` | A `WorkflowDefinition` class defines `Meta`, or sets `config` to a value that is not a `WorkflowDefinitionConfig`; raised when the class is created |
-| HRS-034 | `WORKFLOW_INVALID_PRIORITY` | A `TaskNode` sets a `priority` outside 1–100; raised when the spec is built |
-| HRS-035 | `WORKFLOW_NAIVE_GOOD_UNTIL` | A `TaskNode` sets a naive `good_until` (no `tzinfo`); raised when the spec is built |
-| HRS-036 | `WORKFLOW_SUBWORKFLOW_DEPTH_LIMIT` | `horsies check`: a subworkflow nesting with no `waits_for` on its path would start a child workflow deeper than 32 |
-| HRS-037 | `WORKFLOW_SUBWORKFLOW_SELF_NESTING` | `horsies check`: a subworkflow includes itself with the same kwargs and with no `waits_for` between, so its nesting never ends |
-| HRS-038 | `WORKFLOW_TOO_MANY_NODES` | A `WorkflowSpec` has more than 10,000 nodes; raised when the spec is built |
-| HRS-039 | `WORKFLOW_CHECK_BUILD_LIMIT` | `horsies check`: the nesting walk of one root workflow built 320,000 child workflows (`MAX_CHECK_SUBWORKFLOW_BUILDS`, 10,000 nodes times a depth of 32) and stopped, so part of its nesting is not checked |
-
-### Task Definition (HRS-100-HRS-199)
-
-<!-- members: HorsiesErrorCode part -->
-| Code | Name | Description |
-| ---- | ---- | ----------- |
-| HRS-100 | `TASK_NO_RETURN_TYPE` | Task function missing return type |
-| HRS-101 | `TASK_INVALID_RETURN_TYPE` | Return type is not `Result[T, TaskError]` |
-| HRS-102 | `TASK_INVALID_OPTIONS` | Invalid task options |
-| HRS-103 | `TASK_INVALID_QUEUE` | Invalid queue specification |
-| HRS-104 | `TASK_PREDECORATED_NOT_SUPPORTED` | Task function is pre-decorated: it has a `__wrapped__` chain. Apply `@app.task()` to the raw function |
-| HRS-105 | `TASK_STRICT_SIGNATURE_VIOLATION` | Task signature fails the strict check: a parameter that is not keyword-only (`*args`, `**kwargs`, positional), a type that is not allowed (for example `Any`, a bare container, `set`, `bytes`), or a return type that is not `Result[OkT, TaskError]` |
-| HRS-107 | `TASK_SHARED_ASYNC_REQUIRES_ASYNC_DEF` | `execution=Execution.SHARED_ASYNC` on a function defined with `def`. Define it with `async def`, or use `SHARED_THREAD` |
-| HRS-108 | `TASK_SHARED_THREAD_REQUIRES_DEF` | `execution=Execution.SHARED_THREAD` on a function defined with `async def`. Define it with `def`, or use `SHARED_ASYNC` |
-| HRS-109 | `TASK_SHARED_EXECUTION_REQUIRES_TIMEOUT` | `SHARED_ASYNC` or `SHARED_THREAD` without `timeout_ms` |
-| HRS-110 | `TASK_CANCEL_GRACE_REQUIRES_SHARED_ASYNC` | `cancel_grace_ms` with the execution class `SHARED_THREAD` |
-| HRS-111 | `TASK_CANCEL_GRACE_OUT_OF_RANGE` | `cancel_grace_ms` outside `MIN_CANCEL_GRACE_MS` (100) to `MAX_CANCEL_GRACE_MS` (10,000) |
-| HRS-112 | `TASK_INVALID_ERROR_CODE` | A declared error code is empty, not `UPPER_SNAKE_CASE`, or an exception class name. See [Declared Error Codes](#declared-error-codes) |
-| HRS-113 | `TASK_DUPLICATE_ERROR_CODE` | A task declares one error code more than once |
-
-### Configuration (HRS-200-HRS-299)
-
-<!-- members: HorsiesErrorCode part -->
-| Code | Name | Description |
-| ---- | ---- | ----------- |
-| HRS-200 | `CONFIG_INVALID_QUEUE_MODE` | Invalid queue mode or custom queue list: `custom_queues` in `DEFAULT` mode, missing or duplicate `custom_queues` in `CUSTOM` mode, or a `CustomQueueConfig.name` that is empty, has whitespace at the start or the end, is longer than 52 bytes of UTF-8 text (`QUEUE_NAME_MAX_BYTES`), or has no UTF-8 text |
-| HRS-201 | `CONFIG_INVALID_CLUSTER_CAP` | Invalid cluster capacity |
-| HRS-202 | `CONFIG_INVALID_PREFETCH` | Invalid prefetch setting |
-| HRS-203 | `DATABASE_INVALID_URL` | Invalid broker URL |
-| HRS-204 | `CONFIG_INVALID_RECOVERY` | Invalid recovery configuration |
-| HRS-205 | `CONFIG_INVALID_SCHEDULE` | Invalid schedule configuration |
-| HRS-206 | `CLI_INVALID_ARGS` | Invalid CLI arguments |
-| HRS-207 | `WORKER_INVALID_LOCATOR` | Invalid worker locator |
-| HRS-208 | `CONFIG_INVALID_RESILIENCE` | Invalid resilience configuration |
-| HRS-209 | `CONFIG_INVALID_EXCEPTION_MAPPER` | Invalid exception mapper |
-| HRS-210 | `MODULE_IMPORT_ERROR` | Module raised an error during import |
-| HRS-211 | `DATABASE_INIT_FAILED` | Broker failed to initialize |
-| HRS-212 | `CHECK_RESERVED_CODE_COLLISION` | User config value collides with a reserved built-in error code, or a task declares a built-in code or a reserved name as its own error code |
-| HRS-213 | `CONFIG_INVALID_DATABASE_POOL` | A `PostgresConfig` pool value outside its range: `pool_size` outside 1 to 10,000, `max_overflow` outside 0 to 10,000, `pool_timeout_seconds` outside 0 to 4,294,967,295 s, or the `seconds` of `pool_recycle` outside 0 to 4,294,967,295 s. `pool_size=0` and `max_overflow=-1` (no limit in SQLAlchemy) are refused, and the help says to give a number. Also a `PostgresConfig` that sets a pool field removed in 0.7.0: `worker_pool_size` or `worker_max_overflow` (the help names `WorkerProfile.pool`), or `worker_child_pool_min_size`, `worker_child_pool_max_size` or `worker_child_pool_check` (the help names the `pool` field of each child kind that replaces it) |
-| HRS-214 | `CONFIG_INVALID_CHILD_HOOK` | `on_child_start` or `on_handler_child_start` received a value that is not callable, or an async function |
-| HRS-215 | `CONFIG_INVALID_KEEPALIVE` | A TCP value outside its range: with keepalives on, `tcp_keepalives.idle_seconds` or `tcp_keepalives.interval_seconds` outside 1 to 32,767 s, or `tcp_keepalives.probes` outside 1 to 127; or `tcp_user_timeout.milliseconds` outside 1 to 2,147,483,647 ms. The first value out of range is refused, in field order. Rust: `Horsies::new` refuses it |
-| HRS-216 | `CONFIG_INVALID_RETENTION` | Invalid retention configuration |
-| HRS-217 | `CHECK_LIVE_ASYNC_CONTEXT` | `check(live=True)` was called on a thread that runs an event loop; the live check did not run |
-| HRS-218 | `CONFIG_INVALID_WORKER_PROFILE` | A worker profile in `AppConfig.worker_profiles` is not valid: a name a `--profile` argument cannot carry, a profile with no children, a claim limit above the capacity of the worker, a child pool whose `min_size` is above its resolved `max_size`, or a `PoolSize` below 3 (`PARENT_POOL_MIN_CONNECTIONS`) for the pool of the worker process (`ParentPool.max_size`). The message names the profile and the field path |
-| HRS-219 | `CHECK_WORKER_CONNECTIONS` | `check(live=True)`: one worker of a profile opens more Postgres connections itself than the server has usable slots (the error also states what task code that sends adds: the `task_send_pool` of each child kind), or the server limit could not be read |
-| HRS-220 | `CONFIG_OTEL_API_MISSING` | `AppConfig(tracing=OtelTracing())` and the OpenTelemetry API is not installed. The help names the extra: `pip install 'horsies[otel]'` |
-| HRS-221 | `CONFIG_INVALID_TRACE_LINK` | A `TraceLinkTemplate` of `MonitoringUIConfig` that the core refuses: not an `http` or `https` URL with a host, not exactly one `{trace_id}`, a brace outside it, a byte outside printable ASCII, or more than 2,048 bytes. The note names the rule |
-| HRS-222 | `EVENT_HANDLER_UNKNOWN_EVENT_TYPE` | An event handler registration names a value that is not an event type: in Python, `app.on_event(value)` with a class of another kind, the union `AnyEvent`, a name or an event instance. The Rust registration takes the event type as a type parameter |
-| HRS-223 | `EVENT_HANDLER_INVALID_SIGNATURE` | An event handler cannot take the events of its type: in Python, a value that is not a function or a bound method, a generator function, a function that does not take a call with one event, or an event parameter annotated with another event type. The Rust compiler checks the handler |
-| HRS-224 | `EVENT_HANDLER_DUPLICATE_NAME` | An earlier event handler of the app has the same name. In Python the name is `module.qualname` of the function: the same function registered twice, or two lambdas of one scope |
-| HRS-225 | `EVENT_HANDLER_INVALID_NAME` | The name of an event handler is empty, longer than 255 characters, or `(unknown)`; in Python, also a function with no module name |
-| HRS-226 | `EVENT_HANDLER_LIMIT` | The app has 32 event handlers already, the most that a handler child runs |
-| HRS-227 | `CONFIG_INVALID_PAYLOAD` | A payload size bound (`warn_bytes` or `reject_bytes`) is not valid. Only the Rust and TypeScript clients raise it; in Python, `PayloadPolicy` refuses the value through its field bounds (a pydantic `ValidationError`) |
-| HRS-228 | `OUTAGE_TOLERANCE_ABOVE_MAXIMUM` | The declared outage duration is above the largest value that the worker's heartbeat window and liveness regain bound allow. The message names the maximum. A worker raises it at its start |
-| HRS-229 | `WINDOW_BELOW_REGAIN_FLOOR` | With `fail_stale_running` on, half of `running_stale_threshold_ms` is below the regain overhead of the liveness lock, so no outage tolerance is valid. The message names the smallest `running_stale_threshold_ms`. A worker raises it at its start |
-| HRS-230 | `OUTAGE_TOLERANCE_INVALID` | An outage duration or a held results budget is outside its bound: a duration that is not a whole number of milliseconds, below 1 ms or above 3,600,000 ms; a budget of 0 bytes or above 16 GiB |
-| HRS-231 | `HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE` | A worker profile sets `held_results_budget` while the app declares `OutageTolerance.none()` |
-| HRS-232 | `CHECK_INSTALLATION_READ_FAILED` | The live check could not read the installation id after the connection check passed: the statement failed (the cause is in the note), or the row does not decode |
-| HRS-233 | `KEY_HORIZON_INVALID` | An idempotency key horizon (of the app, a task or a key) is outside 1 microsecond to 1825 days |
-| HRS-234 | `KEY_HORIZON_ABOVE_RETENTION` | The key horizon of a task (its own, else the app's) is above the retention period of the task's history record: its queue's `queue_retention`, else the 30-day default |
-| HRS-235 | `CONFIG_INVALID_APP_DATABASES` | An `app_databases` entry of the app config is not valid: a name that is not 1 to 63 bytes of `[a-z][a-z0-9_]*`, or more than 64 entries |
-
-### Registry (HRS-300-HRS-399)
-
-<!-- members: HorsiesErrorCode part -->
-| Code | Name | Description |
-| ---- | ---- | ----------- |
-| HRS-300 | `TASK_NOT_REGISTERED` | Task not found in registry |
-| HRS-301 | `TASK_DUPLICATE_NAME` | Duplicate task name |
-| HRS-302 | `WORKFLOW_UNREGISTERED_TASK` | A workflow node names a task that the app of its workflow builder does not register. The Rust client raises it: `builder.task(node)` on a builder of an app that does not register the task, or registers it with another input or output type. The node is not added |
+`NODE_ID_REPEATED`, `NODE_ID_INVALID`, `NODE_VALUE_USED_OUTSIDE_INPUT`, `NODE_INPUT_NOT_A_DEPENDENCY`, `NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`, `NODE_OF_ANOTHER_BUILDER`, `QUORUM_ABOVE_DEPENDENCY_COUNT`, `QUORUM_NOT_ABOVE_ZERO`, `GRAPH_TOO_MANY_NODES`, `GRAPH_TOO_LARGE`, `GRAPH_JOIN_TREE_TOO_DEEP`, `GRAPH_JOIN_TREE_TOO_LARGE`, `GRAPH_BUILDER_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `SINK_NODE_NOT_IN_END_JOIN`, `OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN`, `RUN_LIMIT_KEY_OF_ANOTHER_INPUT`, `RUN_LIMIT_WAIT_CYCLE`, `LIMITED_WORKFLOW_WITHOUT_DEADLINE`, `SIGNAL_NAME_RESERVED`, `GRAPH_SIGNAL_WAIT_OF_END_REQUEST`, `ERROR_CODE_TEXT_INVALID`, `ERROR_CODE_REPEATED`, `ERROR_CODE_RESERVED`, `TYPE_CANNOT_CROSS_WIRE`, `RETRY_CODE_NOT_DECLARED_BY_TASK`, `RETRY_CODE_NAMED_TWICE`, `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`, `VALUE_OUT_OF_BOUND`, `DURATION_NOT_WHOLE_MICROSECONDS`, `NAME_INVALID`, `DEFINITION_REFERENCED_NOT_LISTED`, `END_HOOK_TARGET_NOT_QUEUED_TASK`, `SCHEDULE_TARGET_NOT_QUEUED_TASK`, `DEFINITION_LIST_ABOVE_MAXIMUM`, `DATABASE_URL_MALFORMED`, `POOLER_SESSION_URL_EQUALS_DATABASE_URL`, `WORKFLOW_POLICY_MISSING`, `WORKER_HAS_NO_CHILD_PROCESSES`, `WORKER_SERVES_NO_QUEUE`, `WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT`, `SELF_STOP_NOT_ABOVE_BEAT_INTERVAL`, `CLUSTER_CAP_WITH_PREFETCH`, `TASK_NAME_REPEATED`, `WORKFLOW_VERSION_LISTED_TWICE`, `QUEUE_NAME_REPEATED`, `SIGNAL_NAME_REPEATED`, `SIGNAL_BUFFER_LIMIT_CONFLICT`, `PUBLISHED_VALUE_NAME_REPEATED`, `RUN_LIMIT_NAME_REPEATED`, `SCHEDULE_NAME_REPEATED`, `WORKFLOW_NAME_REPEATED`, `WORKFLOW_FORM_MISMATCH`, `SCHEDULE_INPUT_DOES_NOT_FIT`, `DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_READS_RANDOMNESS`, `DURABLE_BODY_CALLS_NETWORK`, `DURABLE_BODY_CALLS_DATABASE`, `END_HOOK_INPUT_TYPE_MISMATCH`, `END_HOOK_COUNT_ABOVE_MAXIMUM`, `SIGNAL_NOT_DECLARED`, `PUBLISHED_VALUE_NOT_DECLARED`, `SLEEP_LONGER_THAN_DEADLINE`, `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`, `NODE_DEFINITION_NOT_IN_DEFINITIONS`, `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `CHILD_NESTING_CANNOT_END`, `RUN_LIMIT_SCOPE_INVALID`, `RUN_LIMIT_KEY_IS_NODE_REFERENCE`, `NODE_INPUT_TOO_LARGE`, `DURATION_NOT_ABOVE_ZERO`, `EXECUTION_MODE_BODY_KIND_MISMATCH`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`, `RETRY_POLICY_HAS_NO_CODES`, `DEFINITION_NOT_LISTED`, `IMPLEMENTATION_NOT_LISTED`, `INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`, `INLINE_STEP_OF_LIMITED_TASK`, `DURABLE_BODY_READS_ENVIRONMENT`, `DURABLE_BODY_READS_FILE`, `DURABLE_BODY_UNORDERED_ITERATION`, `DURABLE_BODY_CONCURRENCY_PRIMITIVE`, `DURABLE_BODY_SWALLOWS_SUSPEND`, `STEP_CALL_NOT_IN_DEFINITIONS`, `INLINE_STEP_ISOLATION_REFUSED`, `OBSERVED_RUN_NOT_IN_DEFINITIONS`, `SENT_RUN_NOT_IN_DEFINITIONS`, `END_HOOK_CYCLE`, `END_HOOK_TARGET_MAXIMUM_REACHED`, `RUN_LIMIT_KEY_ON_END_HOOK_TARGET`, `RECORD_FUNCTION_CALLS_HORSIES`, `RECORD_FUNCTION_DOES_IO`, `PATCH_NOT_DECLARED`, `NEW_SEGMENT_OF_ANOTHER_WORKFLOW`, `INLINE_STEP_TASK_PUBLISHES_VALUE`, `APP_IMPORT_RAISED`, `SCHEDULE_INPUT_TOO_LARGE`, `VERSION_DEFINITION_CONFLICT`, `VERSION_WITH_OPEN_RUNS_REMOVED`, `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`, `STORED_OUTCOME_TYPE_CHANGED`, `AWAITED_SIGNAL_REMOVED`, `REFERENCED_TASK_REMOVED`, `BUILDER_WITH_PENDING_CHILD_CHANGED`, `APP_DATABASE_OUTBOX_MISSING`, `APP_DATABASE_OUTBOX_SCHEMA_OLD`, `CONNECTIONS_ABOVE_SERVER_LIMIT`, `WORKERS_DISAGREE_ON_TASK_MODE`, `WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS`, `WAITING_WORK_ON_UNSERVED_ROUTE`, `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS`, `RUN_LIMIT_DEFINITION_CONFLICT`, `RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL`, `TASK_RUN_LIMIT_CONFLICT`, `SCHEDULE_NAME_OWNED_BY_DATA`, `CHILD_PROCESS_EXIT_NOT_SEEN`, `SYNCHRONOUS_REPLICATION_OFF`, `IDLE_TRANSACTION_TIMEOUT_OFF`, `SHARED_LOCK_TABLE_SMALL_FOR_BATCHES`, `VALUE_CODEC_CANNOT_DECODE`, `TASK_RUNS_WITHOUT_LIVE_WORKER`, `AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND`, `SCHEDULE_STORED_INPUT_DOES_NOT_FIT`, `GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS`, `APP_DATABASE_IS_HORSIES_DATABASE`, `APP_DATABASE_UNREADABLE`, `SERVER_CONNECTION_LIMIT_UNREADABLE`, `BODY_SOURCE_NOT_AVAILABLE`, `BODY_SCAN_BOUND_REACHED`, `GRAPH_CHECK_INPUT_DOES_NOT_ENCODE`, `OUTCOME_DISCARDED_WITHOUT_IGNORE`, `DECLARED_ERROR_IS_FINAL`, `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`, `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`.

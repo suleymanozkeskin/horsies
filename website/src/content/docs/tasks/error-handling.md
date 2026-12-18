@@ -1,321 +1,262 @@
 ---
 title: Error Handling
 section: python
-summary: Patterns for handling task errors and read errors with explicit control flow.
-related: [errors, retrieving-results, retry-policy]
-tags: [tasks, errors, Result, TaskOutcome, ReadError, patterns]
+summary: The ways a task run ends without a value (declared error, horsies failure, cancel, deadline), how a body handles the outcomes of its own calls, and how a body ends cleanly at a stop request.
+related: [defining-tasks, retry-policy, retrieving-results, ../concepts/result-handling, errors]
+tags: [tasks, errors, declared errors, cancel, outcomes, stop request]
 ---
 
 # Error Handling
 
-Handle errors explicitly through dedicated handlers or explicit returns. Avoid raising exceptions - they break control flow and obscure error paths.
+A task run ends in one of five ways. Each way has its own type, so a `match` over the answer of `app.wait` names each one.
 
-For exhaustive error code reference, see [errors](/horsies/tasks/errors/).
+| End | Answer of `app.wait` | Who decides |
+|-----|----------------------|-------------|
+| Completed | `Completed(value)` | The body returned `Ok(value)`. |
+| Declared error | The error instance itself | The body returned `Err(error)`. |
+| Failed | `NotCompleted(SystemFailure(code=...))` | horsies: an unhandled exception, a timeout, a lost process, an unlooked-at failed outcome. |
+| Cancelled | `NotCompleted(Cancelled(code=...))` | An operator, a parent run, or a stop request. |
+| Deadline passed | `NotCompleted(DeadlinePassed(code=...))` | The deadline passed before an attempt could begin. |
 
-This document means to be a pattern guide rather than definitive way to handle your errors.
-Adjust to your needs.
+A declared error is part of the contract of the task. Every other end is a fact about the run, not a value that the body chose.
 
-## Why and When
+## A Complete Example
 
-### Error Categories
+`tasks.py`:
 
-| Category | Source | Examples | Auto-Retry? |
-| -------- | ------ | -------- | ----------- |
-| Read errors | `handle.get()` gave no outcome | `ReadWaitTimeout`, `ReadDatabaseError` | No |
-| Execution errors | Task raised an exception, or its worker process died | `UNHANDLED_EXCEPTION`, `TASK_EXCEPTION`, `WORKER_CRASHED` | If in `retry_for` |
-| Domain errors | User returned error | `"RATE_LIMITED"`, `"VALIDATION_FAILED"` | If in `retry_for` |
-
-A read gives an execution error or a domain error as `Ok(Failed(task_error))`. It gives a read error as `Err(read_error)`. The read errors are on [ReadError](/horsies/concepts/result-handling/#readerror).
-
-### When to Handle Errors
-
-Handle errors when:
-
-- The error is a **read error** (task may still complete)
-- The error is **not in `retry_for`** (won't be retried)
-- The task has **exhausted retries** (final failure)
-
-## How To
-
-### Configure Automatic Retries
-
-The library handles retries automatically when `retry_for` matches the error. The entries are code members: built-in members, and members of the `Enum` class that the task declares with `error_codes=`:
-
-```python
-from enum import Enum
-
-from horsies import OperationalCode, RetryPolicy, Result, TaskError, JsonValue
-
-
-class FetchCode(str, Enum):
-    RATE_LIMITED = "RATE_LIMITED"
-    TIMEOUT = "TIMEOUT"
-
-
-@app.task(
-    "fetch_api_data",
-    error_codes=FetchCode,
-    retry_policy=RetryPolicy.exponential(
-        base_seconds=30,
-        max_retries=3,
-        retry_for=[OperationalCode.UNHANDLED_EXCEPTION, FetchCode.RATE_LIMITED],
-    ),
-)
-def fetch_api_data(*, url: str) -> Result[dict[str, JsonValue], TaskError]:
-    # If this returns a RATE_LIMITED error or raises an unhandled exception,
-    # the worker automatically retries up to 3 times
-    ...
-```
-
-To avoid try/except boilerplate for mapping exceptions to error codes, use `exception_mapper`:
-
-> **Exact-class matching.** The mapper looks up `type(exc)` exactly —
-> subclasses do **not** inherit a parent's mapping. Mapping
-> `ConnectionError` will not catch `ConnectionResetError`; map each
-> concrete class you expect (this matters when retry policies key on
-> the mapped error code).
-
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-@app.task(
-    "fetch_api_data",
-    error_codes=FetchCode,
-    retry_policy=RetryPolicy.exponential(
-        base_seconds=30,
-        max_retries=3,
-        retry_for=[FetchCode.RATE_LIMITED, FetchCode.TIMEOUT],
-    ),
-    exception_mapper={
-        RateLimitError: "RATE_LIMITED",
-        TimeoutError: "TIMEOUT",
-    },
-)
-def fetch_api_data(*, url: str) -> Result[dict[str, JsonValue], TaskError]:
-    # Unhandled RateLimitError/TimeoutError automatically mapped and retried
-    ...
-```
-
-The `RetryPolicy` API is in [Configure Retries](/horsies/tasks/defining-tasks/#configure-retries). The retry rules are on [Retry Policy](/horsies/tasks/retry-policy/).
-
-### Handling Upstream Failures in Chained Tasks
-
-Tasks wired with `args_from` receive the upstream `TaskOutcome`: `Succeeded(value)` or `Failed(task_error)`, not just the raw success value. Use this workflow example as the canonical guard pattern:
-
-```python
+```python title="tasks.py"
+import asyncio
 from datetime import timedelta
-from pydantic import SecretStr
-from dataclasses import dataclass
+
+import horsies
+from horsies import (
+    AsyncAttempt,
+    Definitions,
+    Execution,
+    KeyConflict,
+    NoStopRequest,
+    Ok,
+    Once,
+    Sent,
+    TaskResult,
+    ignore,
+)
+
+
+@horsies.task("echo", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def echo(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
+    return Ok(input)
+
+
+@horsies.task("careless", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def careless(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
+    # priority 0 is refused: the outcome is NotSent. The body never looks at it.
+    await attempt.app.send(echo, input, priority=0)
+    return Ok("not reached as completed")
+
+
+@horsies.task("forwarding", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def forwarding(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
+    key = Once(f"echo-{attempt.operation_key}", keep=timedelta(hours=1))
+    match await attempt.app.send_keyed(echo, input, key=key, priority=0):
+        case Sent() | KeyConflict():
+            return Ok("sent")
+        case failed:
+            return failed  # a Not... outcome may be returned: the attempt fails with FAILED_OUTCOME_RETURNED
+
+
+@horsies.task("deliberate", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def deliberate(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
+    ignore(await attempt.app.send(echo, input, priority=0))  # the one written discard
+    return Ok("completed")
+
+
+@horsies.task("slow", execution=Execution.SHARED, timeout=timedelta(seconds=1))
+async def slow(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
+    await asyncio.sleep(30)
+    return Ok(input)
+
+
+@horsies.task("until_stopped", execution=Execution.SHARED, timeout=timedelta(minutes=1))
+async def until_stopped(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
+    while True:
+        match attempt.stop_request():
+            case NoStopRequest():
+                await asyncio.sleep(0.1)
+            case stop:
+                return stop  # ends the run cleanly, with the cause of the request
+
+
+DEFINITIONS = Definitions(tasks=(echo, careless, forwarding, deliberate, slow, until_stopped))
+```
+
+`app.py` is the app of the worker, as in [Defining Tasks](/horsies/tasks/defining-tasks/):
+
+```python title="app.py"
+import os
+from datetime import timedelta
+
+from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
+
+from tasks import DEFINITIONS
+
+WORKER = Worker(
+    "docs-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+)
+
+
+def build_app() -> AsyncHorsies:
+    match AsyncHorsies.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+
+app = build_app()
+```
+
+`producer.py`:
+
+```python title="producer.py"
+import asyncio
+import os
+from datetime import timedelta
 
 from horsies import (
-    Horsies,
-    AppConfig, OutageTolerance,
-    PostgresConfig,
-    Result,
-    TaskError,
-    TaskNode,
-    TaskOutcome,
-    Succeeded,
-    Failed,
-    OnError,
-    Ok,
+    AnyTaskRunRef,
+    Applied,
+    AsyncHorsies,
+    Cancelled,
+    CancelScope,
+    Completed,
+    Database,
+    DeadlinePassed,
     Err,
+    NotCompleted,
+    Ok,
+    Sent,
+    StillOpen,
+    SystemFailure,
 )
 
-config = AppConfig(
-    database_outage_tolerance=OutageTolerance.none(),
-    idempotency_key_horizon=timedelta(days=1),
-    database=PostgresConfig(
-        database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
-    ),
-)
-app = Horsies(config)
+from tasks import DEFINITIONS, careless, deliberate, forwarding, slow, until_stopped
+
+WAIT = timedelta(seconds=30)
 
 
-@dataclass
-class ProductRecord:
-    product_id: str
-    name: str
-    price_cents: int
+async def describe(app: AsyncHorsies, label: str, run: AnyTaskRunRef) -> None:
+    match await app.wait(run, max_wait=WAIT):
+        case Completed(value):
+            print(f"{label}: completed {value!r}")
+        case NotCompleted(SystemFailure(code=code)):
+            print(f"{label}: failed with {code.value}")
+        case NotCompleted(Cancelled(code=code)):
+            print(f"{label}: cancelled with {code.value}")
+        case NotCompleted(DeadlinePassed(code=code)):
+            print(f"{label}: deadline passed with {code.value}")
+        case StillOpen():
+            raise SystemExit(f"{label}: still open")
+        case other:
+            raise SystemExit(f"{label}: {other}")
 
 
-@app.task("fetch_product_page")
-def fetch_product_page(*, url: str) -> Result[str, TaskError]:
-    if "missing" in url:
-        return Err(TaskError(
-            code="FETCH_FAILED",
-            message=f"Could not fetch {url}",
-        ))
-    return Ok("<html>...</html>")
-
-
-@app.task("parse_product_page")
-def parse_product_page(
-    *,
-    page_result: TaskOutcome[str, TaskError],
-) -> Result[ProductRecord, TaskError]:
-    match page_result:
-        case Failed():
-            return Err(TaskError(
-                code="UPSTREAM_FAILED",
-                message="Cannot parse product page: fetch failed",
-            ))
-        case Succeeded():
-            return Ok(ProductRecord(
-                product_id="product-123",
-                name="Widget Pro",
-                price_cents=1999,
-            ))
-
-
-@app.task("save_product_record")
-def save_product_record(
-    *,
-    product_result: TaskOutcome[ProductRecord, TaskError],
-) -> Result[None, TaskError]:
-    match product_result:
-        case Failed():
-            return Err(TaskError(
-                code="UPSTREAM_FAILED",
-                message="Cannot save product: parse failed",
-            ))
-        case Succeeded(product):
-            _ = product  # persist to storage
-            return Ok(None)
-
-
-fetch: TaskNode[str] = TaskNode(
-    function=fetch_product_page,
-    kwargs={'url': "https://example.com/missing"},
-    node_id="fetch_product_page",
-)
-parse: TaskNode[ProductRecord] = TaskNode(
-    function=parse_product_page,
-    waits_for=[fetch],
-    args_from={"page_result": fetch},
-    allow_failed_dependencies=True,
-    node_id="parse_product_page",
-)
-save: TaskNode[None] = TaskNode(
-    function=save_product_record,
-    waits_for=[parse],
-    args_from={"product_result": parse},
-    allow_failed_dependencies=True,
-    node_id="save_product_record",
-)
-
-spec = app.workflow(
-    name="product_ingest",
-    nodes=[fetch, parse, save],
-    output=save,
-    on_error=OnError.FAIL,
-    definition_key="myapp.product_ingest.v1",
-)
-match spec.start():
-    case Ok(handle):
-        handle.get(wait_ms=30000)
-    case Err(start_err):
-        raise RuntimeError(f"Start failed: {start_err.code}")
-```
-
-This pattern only runs when the downstream task actually executes. With `join="all"` and `allow_failed_dependencies=False` (default), any failed or skipped dependency causes the task to be SKIPPED, so this guard code never runs. With `join="any"` or `join="quorum"`, the task can still run if the success threshold is met. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/) for default join rules and failure propagation.
-
-### Handle Errors with Explicit Returns
-
-Prefer explicit returns over raising exceptions:
-
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-from horsies import Err, Failed, Ok, ReadTaskNotFound, ReadWaitTimeout, Succeeded
-from instance import my_task
-
-def process_task() -> str | None:
-    match my_task.send(x=10, y=20):
-        case Err(send_err):
-            print(f"Send failed: {send_err.code} - {send_err.message}")
-            return None
-        case Ok(handle):
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
             pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
 
-    match handle.get(wait_ms=5000):
-        case Ok(Succeeded(value)):
-            return value
-        case Ok(Failed(task_error)):
-            # Pass to centralized handler
-            handle_error(task_error)
-            return None
-        case Err(ReadWaitTimeout()):
-            # Task may still be running
-            # check status again using task id if you need absolute decisions
-            return None
-        case Err(ReadTaskNotFound()):
-            return None
-        case Err(read_error):
-            # Pass to centralized handler
-            handle_read_error(read_error)
-            return None
+    async with app:
+        for task, label in ((careless, "careless"), (forwarding, "forwarding"), (deliberate, "deliberate"), (slow, "slow")):
+            match await app.send(task, "x"):
+                case Sent(run):
+                    await describe(app, label, run)
+                case other:
+                    raise SystemExit(f"send refused: {other}")
+
+        match await app.send(until_stopped, "x"):
+            case Sent(run):
+                await asyncio.sleep(1)
+                match await app.cancel(run, scope=CancelScope.STOP_IF_RUNNING, reason="docs example"):
+                    case Applied():
+                        await describe(app, "until_stopped", run)
+                    case other:
+                        raise SystemExit(f"cancel: {other}")
+            case other:
+                raise SystemExit(f"send refused: {other}")
+
+
+asyncio.run(main())
 ```
 
-### Centralized Error Handler
-
-Create a handler that **returns actions**, not just logs.
-
-## Things to Avoid
-
-**Don't raise exceptions for flow control.**
-
-<!-- check: skip elided -- shows a wrong form next to the right one -->
-```python
-# Wrong - exceptions break control flow
-match handle.get():
-    case Ok(Failed(task_error)):
-        raise RuntimeError(f"Task failed: {task_error.code}")
-    case _:
-        ...  # the other arms
-
-# Correct - explicit return and handling
-match handle.get():
-    case Ok(Failed(task_error)):
-        handle_error(task_error)
-        return None
-    case _:
-        ...  # the other arms
+```bash
+horsies check app:app
+horsies worker app:app
+python producer.py
 ```
 
-**Don't ignore errors after logging.**
-
-<!-- check: skip elided -- shows a wrong form next to the right one -->
-```python
-# Wrong - logs but continues as if nothing happened
-match handle.get():
-    case Ok(Failed(task_error)):
-        print(task_error.message)
-    case _:
-        pass
-# Code continues...
-
-# Correct - handle and return explicitly
-match handle.get():
-    case Ok(Failed(task_error)):
-        handle_error(task_error)
-        return task_error.code
-    case _:
-        ...  # the other arms
+```text
+check passed: 6 definitions, 0 builders
+careless: failed with UNHANDLED_FAILED_OUTCOME
+forwarding: failed with FAILED_OUTCOME_RETURNED
+deliberate: completed 'completed'
+slow: failed with TASK_TIMEOUT
+until_stopped: cancelled with TASK_RUN_CANCELLED_BY_OPERATOR
 ```
 
-**Don't manually retry errors that should be auto-retried.**
+## Declared Errors
 
-<!-- check: skip elided -- shows a wrong form next to the right one -->
-```python
-# Wrong - duplicates library retry logic
-if error.code == "RATE_LIMITED":
-    manually_schedule_retry(task_id)
+A declared error is a class that extends `horsies.Error` and names its code: `class OutOfStock(horsies.Error, code="OUT_OF_STOCK"): sku: str`. Its fields are a frozen dataclass.
 
-# Correct - configure retry_for on the retry policy
-@app.task(
-    "my_task",
-    error_codes=FetchCode,
-    retry_policy=RetryPolicy.fixed([60, 120, 300], retry_for=[FetchCode.RATE_LIMITED]),
-)
-def my_task() -> Result[str, TaskError]:
-    ...
-```
+- The task lists the class in its result type: `TaskResult[Reservation, OutOfStock]`. Several errors are a union: `TaskResult[T, A | B]`.
+- The body returns `Err(OutOfStock(sku=...))`. The run ends, and `app.wait` gives the instance itself.
+- The code uses `A-Z`, `0-9` and `_` and has 1 to 64 bytes. A code of a horsies code set is refused with `ERROR_CODE_RESERVED` when the app is built.
+- A declared error can start a retry when the task lists it in `Retry(on=...)`. See [Retry Policy](/horsies/tasks/retry-policy/).
+- Declare an error for a result that the caller can act on. Do not declare an error for a defect. A defect is an exception: the run fails with `UNHANDLED_EXCEPTION`.
+
+## Failures That horsies Writes
+
+A failed run carries `SystemFailure(code=...)`. The codes that a task run can end with:
+
+| Code | Cause |
+|------|-------|
+| `UNHANDLED_EXCEPTION` | The body raised an exception that it did not catch. |
+| `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT` | The body returned a value that is not a `TaskResult` of the declared types. |
+| `RESULT_TOO_LARGE`, `STORED_INPUT_UNREADABLE` | A stored value is over its size limit, or cannot be decoded. |
+| `TASK_TIMEOUT` | The attempt ran longer than `timeout`. |
+| `ATTEMPT_LOST_*`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `NEIGHBOUR_BLOCKED_LOOP`, `NEIGHBOUR_STUCK`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK` | The child process or the worker was lost, or a body blocked its neighbours. `PROCESS_LOSS_CODES` lists the codes that the attempt did not cause. |
+| `UNHANDLED_FAILED_OUTCOME`, `FAILED_OUTCOME_RETURNED`, `UNHANDLED_MAYBE_OUTCOME` | The body ignored or forwarded the failed outcome of one of its own calls. See below. |
+| `RUN_LIMIT_FULL` | A run limit refused the run. |
+
+[Errors Reference](/horsies/tasks/errors/) lists every code and its meaning.
+
+## Outcomes of the Calls in a Body
+
+A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call gives an outcome value, as in a producer. The body must look at it:
+
+- A failed outcome that the body never looks at ends the attempt with `UNHANDLED_FAILED_OUTCOME`. A `Maybe...` outcome that it never looks at ends it with `UNHANDLED_MAYBE_OUTCOME`.
+- A body may return a failed outcome that the next attempt can repeat safely: a `Not...` outcome, or the `Maybe...` of a keyed call. The attempt ends with `FAILED_OUTCOME_RETURNED`, and the retry policy decides. The `Maybe...` of a call with no key is not in the return type: a repeat could write twice. Handle it with `attempt.app.repeat(maybe)`, or send with a key.
+- `ignore(outcome)` is the one deliberate discard. `_ = await attempt.app.send(...)` is not a discard: `horsies check` reports it with `OUTCOME_DISCARDED_WITHOUT_IGNORE`.
+
+## Stop Requests
+
+A stop request reaches a running attempt when an operator cancels the run, a workflow run ends, the timeout passes, or the worker drains. `attempt.stop_request()` gives `StopRequested` or `NoStopRequest`. A body that sees a request returns the `StopRequested` value. The result depends on the cause:
+
+- A cancel ends the run as cancelled with the cause of the request.
+- `WORKER_DRAINING` releases the attempt. It is no failure and starts no retry. Another worker claims the run.
+- A timeout or a lost claim keeps its own end.
+
+An isolated task is killed after `cancel_grace` when its body does not return. With `on_stop_request=OnStopRequest.LEAVE_TO_BODY` it is not killed: the body must check the request. A thread seat cannot stop a running body, so a `def` body on a shared seat takes no `cancel_grace`.
+
+## Next Steps
+
+- [Errors Reference](/horsies/tasks/errors/)
+- [Outcomes](/horsies/concepts/result-handling/)
+- [Retry Policy](/horsies/tasks/retry-policy/)

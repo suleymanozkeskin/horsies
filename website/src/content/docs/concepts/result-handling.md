@@ -1,354 +1,201 @@
 ---
-title: Result Handling
+title: Outcomes
 section: python
-summary: The Result that a task body returns, the TaskOutcome and the ReadResult that a reader gets, the ReadError classes, and the built-in error codes.
-related: [task-lifecycle, ../../tasks/retrieving-results]
-tags: [concepts, results, errors, Result, TaskOutcome, ReadResult, ReadError]
+summary: How every call of the client answers with a value, the three facts of a write (done, not done, maybe done), the reasons, and the repair of a lost reply.
+related: [../tasks/sending-tasks, ../tasks/retrieving-results, ../tasks/error-handling, ../tasks/errors]
+tags: [concepts, outcomes, reasons, Sent, NotSent, MaybeSent, retry]
 ---
 
-## Result
+# Outcomes
 
-A task body returns `Result[T, TaskError]`:
+No call of the horsies client raises for an expected failure. A call returns an outcome value. Only a defect in the code that calls horsies raises `HorsiesDefect`, with the subject and the cause.
 
-- `T` is the success type.
-- `TaskError` is the error type. It is always `TaskError`.
+## The Three Facts of a Write
 
-The body returns one of two values:
+A write is a send, a start, a signal, a rerun, a command or a schedule change. Its outcome states one of three facts:
 
-- `Ok(value)`: the task succeeded with a value of type `T`.
-- `Err(task_error)`: the task failed with a `TaskError`.
+| Fact | Outcome | Meaning |
+|------|---------|---------|
+| It happened | `Sent`, `Started`, `Signaled`, `Applied`, `Rerun`, `Created` | The write committed. The outcome carries the run or the result. |
+| It did not happen | `NotSent`, `NotStarted`, `NotSignaled`, `NotApplied`, `NotRerun`, `NotCreated` | Nothing was written, and nothing will be. The outcome carries a reason. |
+| It may have happened | `MaybeSent`, `MaybeStarted`, `MaybeSignaled`, `MaybeApplied`, `MaybeRerun`, `MaybeCreated` | The reply was lost after every repeat inside `give_up_after`. The write may have committed. |
 
-`Result`, `Ok` and `Err` come from `horsies`. The annotation `Ok[T] | Err[TaskError]` is the same type, and `@app.task` accepts it too.
+A `Maybe...` outcome is never a kind of `Not...`. The caller must handle the third fact: do not read it as a failure and do not read it as success.
 
-```python
-from horsies import Err, Ok, Result, TaskError
+A read or a wait has its own pair: `Found` or `Completed` when the value exists, and `NotRead(reason)` when the call could not read. A wait adds `StillOpen(state)`: the time passed and the run is open.
 
-@app.task("divide")
-def divide(*, a: int, b: int) -> Result[float, TaskError]:
-    if b == 0:
-        return Err(TaskError(
-            code="DIVISION_BY_ZERO",
-            message="Cannot divide by zero",
-        ))
-    return Ok(a / b)
+## A Reason
+
+Every `Not...` and `NotRead` outcome carries one reason. A reason has four facts:
+
+| Fact | Type | Meaning |
+|------|------|---------|
+| `code` | a closed code enum | What failed. One code names one cause. |
+| `retry` | `RetryCondition` | What must change before a second try can work. |
+| `subject` | `ReasonSubject` | What the code is about: a field, a run, a definition. |
+| `detail` | text | The cause in words, for a log. |
+
+`match reason.retry` answers one question for every reason of every call:
+
+| `retry` | Meaning |
+|---------|---------|
+| `AFTER_CALL_CHANGE` | The same call is refused again. Change the call or its input. |
+| `NEVER` | The target is gone or the run ended. A second try never helps. |
+| `AFTER_DEPLOYMENT_CHANGE` | The deployment is not ready: a registration, a grant, a schema or a setting. The same call can work after a change. |
+| `LATER` | Nothing was written. The same call later can work with no other change. |
+| `AFTER_TARGET_STATE_CHANGE` | The state of the target refuses the call now. |
+| `ONLY_AS_REPEAT` | The write may have happened and the call had no key. Only `app.repeat(maybe)` is safe. |
+| `SAME_CALL_AGAIN` | The write may have happened and the call had a key. The same call again is safe. |
+| `RECONCILE_BY_IDS` | No call can tell whether the first call committed. Reconcile by the run ids. |
+| `AFTER_CALLER_TRANSACTION_RESTART` | The caller transaction can only roll back. Run the whole transaction again. |
+
+The reason classes are `InvalidCall`, `DeployError`, `TransientError`, `LostReply`, `OutcomeUnknowable`, `RunLimitFull`, `RunNotFound` and the rest of the list in [Errors Reference](/horsies/tasks/errors/). The first three carry a code from a closed set that belongs to the call.
+
+## An Example
+
+`tasks.py`:
+
+```python title="tasks.py"
+from datetime import timedelta
+
+import horsies
+from horsies import AsyncAttempt, Definitions, Execution, Ok, TaskResult
+
+
+@horsies.task("echo", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def echo(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
+    return Ok(input)
+
+
+DEFINITIONS = Definitions(tasks=(echo,))
 ```
 
-A direct call returns the same `Result`: `divide(a=1, b=2)` returns `Ok(0.5)`.
+`app.py`:
 
-## TaskOutcome
+```python title="app.py"
+import os
+from datetime import timedelta
 
-`TaskOutcome[T, TaskError]` tells how a task ended. It is one of two frozen classes:
+from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
 
-| Class | Field | The task |
-|-------|-------|----------|
-| `Succeeded(value)` | `value: T` | Returned `Ok(value)` |
-| `Failed(error)` | `error: TaskError` | Returned `Err(error)`, or the library recorded the error for the task, for example `TASK_TIMEOUT`, `TASK_CANCELLED` or `WORKER_CRASHED` |
+from tasks import DEFINITIONS
 
-These places give a `TaskOutcome`:
+WORKER = Worker(
+    "docs-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+)
 
-- A read of a task or a workflow, inside `Ok(...)`. See [ReadResult](#readresult).
-- A node parameter that `args_from` fills.
-- `WorkflowContext.result_for(node)`.
 
-```python
-from horsies import Failed, Succeeded, TaskOutcome
+def build_app() -> AsyncHorsies:
+    match AsyncHorsies.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
 
-@app.task("describe_quotient")
-def describe_quotient(*, quotient: TaskOutcome[float, TaskError]) -> Result[str, TaskError]:
-    match quotient:
-        case Succeeded(value):
-            return Ok(f"quotient={value}")
-        case Failed(error):
-            return Err(TaskError(code="UPSTREAM_FAILED", message=error.message))
+
+app = build_app()
 ```
 
-## ReadResult
-
-A read of a task or a workflow returns `ReadResult[T, TaskError]`. It has three forms:
-
-| Form | Meaning |
-|------|---------|
-| `Ok(Succeeded(value))` | The task returned `value` |
-| `Ok(Failed(task_error))` | The task returned this error, or the library recorded it for the task |
-| `Err(read_error)` | The read gave no outcome. `read_error` is one class of [`ReadError`](#readerror) |
-
-These calls return a `ReadResult`:
-
-- `TaskHandle.get()` and `TaskHandle.get_async()`
-- `WorkflowHandle.get()` and `WorkflowHandle.get_async()`
-- `WorkflowHandle.result_for()` and `WorkflowHandle.result_for_async()`
-- `app.get_result()` and `app.get_result_async()`
-
-Read the result with one `match`, with one arm for each form:
-
-```python
-match divide.send(a=10, b=2):
-    case Ok(handle):
-        match handle.get(wait_ms=30_000):
-            case Ok(Succeeded(value)):
-                print(f"Result: {value}")
-            case Ok(Failed(task_error)):
-                print(f"Task failed: {task_error.code} - {task_error.message}")
-            case Err(read_error):
-                print(f"Read failed: {read_error.code} - {read_error.message}")
-    case Err(send_err):
-        print(f"Send failed: {send_err.code} - {send_err.message}")
-```
-
-`Err(read_error)` does not tell how the task ended. For some classes, the task can still run: see the table below.
-
-### ReadError
-
-`ReadError` is a closed union of frozen classes. Each class has the name of its code. A `match` on `ReadError` is exhaustive under a type checker. Each class has `code` (its catalog member) and `message` (the subject and the cause). `ReadDatabaseError` also has `retryable` (whether the cause may clear) and `cause` (the exception of the cause, or `NoCause()`).
-
-| Class | Code | When | Kept by `TaskHandle` |
-|-------|------|------|----------------------|
-| `ReadWaitTimeout` | `RetrievalCode.WAIT_TIMEOUT` | The wait limit passed before the task or the workflow ended. It can still run, and a later read can find it ended | No |
-| `ReadTaskNotFound` | `RetrievalCode.TASK_NOT_FOUND` | Neither the live table nor the task history holds the task. A handle built by id can race the commit of its send, so a later read can find it | No |
-| `ReadWorkflowNotFound` | `RetrievalCode.RUN_NOT_FOUND` | No workflow has the id of the handle, or retention removed the workflow after `get()` read its terminal status | No |
-| `ReadNodeNotFound` | `RetrievalCode.NODE_NOT_FOUND` | `WorkflowHandle.result_for()`: the workflow has no node of the id. The same id gives the same error on every read | No |
-| `ReadResultNotAvailable` | `RetrievalCode.RESULT_NOT_AVAILABLE` | The task reached a terminal status and stored no result, or a handle with no broker holds no result | Yes |
-| `ReadResultNotReady` | `RetrievalCode.RESULT_NOT_READY` | `WorkflowHandle.result_for()`: the node exists and stores no result yet. A later read can find one | No |
-| `ReadWaitInsideTask` | `RetrievalCode.WAIT_INSIDE_TASK` | A result wait in a worker child, where task bodies run. Nothing was read. See [Waiting for a Result Inside a Task](#waiting-for-a-result-inside-a-task) | No |
-| `ReadAsyncContext` | `RetrievalCode.ASYNC_CONTEXT` | A sync read on a thread that runs an event loop. Nothing was read. Call the `*_async` form there | No |
-| `ReadInvalidInput` | `RetrievalCode.INVALID_INPUT` | `wait_ms` is negative, not an int, or above `MAX_TASK_TIMEOUT_MS`. Nothing was read | No |
-| `ReadResultDeserializationError` | `OperationalCode.RESULT_DESERIALIZATION_ERROR` | The stored result does not read as the result of the declared types. The same read gives the same error until the stored value changes | Yes |
-| `ReadUnknownCustomCode` | `RetrievalCode.UNKNOWN_CUSTOM_CODE` | The stored error has a custom code that the declared `Enum` of the task does not name: a row of another version of the task. `custom_code` holds the stored text. The fix is a deploy of the `Enum` with the code | Yes |
-| `ReadDatabaseError` | `OperationalCode.DATABASE_ERROR` | The database, the connection or the core call failed, or a workflow handle read found stored workflow data that is not valid. The condition can clear, so a later read can succeed | No |
-| `ReadNoTypeAvailable` | `ContractCode.NO_TYPE_AVAILABLE` | The task succeeded, and this process has no declared type to read the value with: the handle was built by id, or the task or the workflow is not registered here | Yes |
-| `ReadGraphContextMissingId` | `ContractCode.GRAPH_CONTEXT_MISSING_ID` | `WorkflowHandle.result_for()` got a node with no `node_id`. Nothing was read | No |
-
-A `TaskHandle` keeps an outcome and each class with "Yes": a later `get()` returns it with no read. A class with "No" is not kept, so a later `get()` reads again.
-
-A read does its checks before it reads, in this order. Only the first check that fails gives its class:
-
-1. `ReadInvalidInput`: the wait limit (`wait_ms`) is not `None` or an int from 0 to `MAX_TASK_TIMEOUT_MS`.
-2. `ReadWaitInsideTask`: the read runs in a process that runs task bodies.
-3. A `TaskHandle` returns the read that it keeps.
-4. `ReadAsyncContext`: a sync read runs on a thread that runs an event loop.
-
-The Rust and the TypeScript clients use the same order. So a read inside a task with a wait above the limit gives `INVALID_INPUT` in each client.
-
-Match a class to handle one failure in its own arm:
-
-```python
-from horsies import ReadDatabaseError, ReadResult, ReadTaskNotFound, ReadWaitTimeout
-
-def describe_read(read: ReadResult[float, TaskError]) -> str:
-    match read:
-        case Ok(Succeeded(value)):
-            return f"value {value}"
-        case Ok(Failed(task_error)):
-            return f"task failed: {task_error.code}"
-        case Err(ReadWaitTimeout() | ReadTaskNotFound() | ReadDatabaseError()):
-            return "no outcome yet: read again later"
-        case Err(read_error):
-            return f"no outcome: {read_error.code} - {read_error.message}"
-```
-
-## TaskError Structure
-
-`TaskError` is a Pydantic model. `code` is required. The other fields are optional. A key that the model does not declare is refused.
-
-`TaskError[C]` is generic in the type `C` of its custom code, with the default `str`. A task that declares an `Enum` `E` with `error_codes=` and returns `TaskError[E]` has members of `E` as its custom codes ([Declare Error Codes](/horsies/tasks/defining-tasks/#declare-error-codes)).
-
-| Field | Type | Purpose |
-|-------|------|---------|
-| `code` | `C \| BuiltInTaskCode` (required): a custom code, or a built-in code | Identifies the error type |
-| `message` | `str` | Human-readable description |
-| `data` | `Any` | Additional context (dict, list, etc.) |
-| `exception` | `BaseException` or `ExceptionRecord` | Live exception in-process; flattened on the wire to `type`, `module`, `message`, `repr`, and `traceback` |
-
-<!-- check: skip elided -- a return statement shown without its function -->
-```python
-return Err(TaskError(
-    code="VALIDATION_FAILED",
-    message="Input validation failed",
-    data={"field": "email", "reason": "invalid format"},
-))
-```
-
-## Built-In Error Codes
-
-When the library itself encounters an error (not your task code), it uses one of four error code families. The umbrella type alias `BuiltInTaskCode` covers all of them.
-
-### OperationalCode
-
-<!-- members: OperationalCode -->
-| Code | When |
-| ---- | ---- |
-| `UNHANDLED_EXCEPTION` | Task raised an uncaught exception |
-| `TASK_EXCEPTION` | The worker caught an exception outside the task wrapper, or a validator raised on a default |
-| `WORKER_CRASHED` | A child process died (the worker sees it at once), or the worker died (detected via missing heartbeats) |
-| `DATABASE_ERROR` | Broker failed while retrieving the result |
-| `WORKER_RESOLUTION_ERROR` | Worker couldn't find the task in registry |
-| `WORKER_SERIALIZATION_ERROR` | Result couldn't be serialized. A result whose value text is above `MAX_RESULT_VALUE_BYTES` (`MAX_BODY_BYTES` less the 43 bytes of the ok result envelope) ends with this code in every client, with the message `the result is above the 1073741780 byte bound`. The error data holds `task_name` and `result_bytes_above`, the bound that the text is above. The encode stops at the bound, so the size of the text is not known. The core writes this error; a client only reports that the bound was passed (the Python child asks the core for the text). The V8 string limit does not bound the result of a TypeScript task, in `SHARED_ASYNC`, `ISOLATED` or `SHARED_THREAD`: its text is never one string. One string value in the result is still bounded by V8 |
-| `RESULT_DESERIALIZATION_ERROR` | A stored result or a stored workflow error is corrupt or could not be deserialized |
-| `RUN_ENQUEUE_FAILED` | Workflow node failed during enqueue/build |
-| `CHILD_GRAPH_LOAD_FAILED` | Subworkflow definition could not be loaded |
-| `RUN_RECOVERY_LIMIT_REACHED` | Workflow recovery raised a persistent error in too many reaper passes |
-| `CHILD_GRAPH_DEPTH_LIMIT_REACHED` | The engine did not start a child workflow, because its depth would pass 32 |
-| `TASK_BLOCKED_LOOP` | The task held the event loop of its shared async child past the block limit, before its `timeout_ms`; the worker killed the child. The encode of a returned result does not count. Code of the result type that runs during the encode does count: a Python validator or serializer, or a TypeScript `conversion`, `checked` rule or default function |
-| `NEIGHBOUR_BLOCKED_LOOP` | Another task held the event loop of this task's shared async child past the block limit, before this task's `timeout_ms`; the worker killed the child. The encode of a result does not count |
-| `RUN_START_INCOMPLETE` | An ACTIVE workflow has no node rows: its start did not finish, and recovery failed it |
-| `START_REFUSED` | The database refused the start of the attempt for good, or its answer did not decode; no task code ran, and the worker charged the attempt |
-
-### ContractCode
-
-<!-- members: ContractCode -->
-| Code | When |
-| ---- | ---- |
-| `RETURN_TYPE_MISMATCH` | The returned value does not fit the declared type, or it is not an `Ok` or an `Err`, including `None` |
-| `NO_TYPE_AVAILABLE` | A successful result could not be decoded because the caller does not have the task's declared success type locally registered |
-| `GRAPH_CONTEXT_MISSING_ID` | A workflow context read got a node that has no `node_id` |
-| `NODE_NOT_IN_CONTEXT` | A workflow context read got a node that has an id, but the context holds no entry for it |
-
-### RetrievalCode
-
-A read gives these codes as `read_error.code`, not inside a `TaskError`. Each code has its own class: see [ReadError](#readerror).
-
-<!-- members: RetrievalCode -->
-| Code | When |
-| ---- | ---- |
-| `WAIT_TIMEOUT` | Timeout elapsed while waiting for result (task may still be running) |
-| `TASK_NOT_FOUND` | Task ID doesn't exist in database |
-| `RUN_NOT_FOUND` | Workflow ID doesn't exist in database, or retention removed the workflow after `get()` read its terminal status |
-| `NODE_NOT_FOUND` | The workflow exists and has no node of the id that `result_for()` asked for |
-| `RESULT_NOT_AVAILABLE` | Result cache is empty for an immediate/sync handle |
-| `RESULT_NOT_READY` | Result not yet available; task is still running |
-| `ASYNC_CONTEXT` | Sync `get()` / `result_for()` was called on a thread that runs an event loop; nothing ran; not cached. Call `await handle.get_async()` / `result_for_async()` |
-| `INVALID_INPUT` | An argument of `get()` / `get_async()` was refused before any read, for example a `wait_ms` that is negative, not an int, or above `MAX_TASK_TIMEOUT_MS`; not cached |
-| `WAIT_INSIDE_TASK` | A result wait was called inside a worker child, where task bodies run; it waited for nothing; not cached. Compose the tasks with a workflow: see [Waiting for a Result Inside a Task](#waiting-for-a-result-inside-a-task) |
-| `UNKNOWN_CUSTOM_CODE` | The stored error has a custom code that the declared code type of the task does not name; the same read gives the same error |
-
-### OutcomeCode
-
-<!-- members: OutcomeCode -->
-| Code | When |
-| ---- | ---- |
-| `TASK_CANCELLED` | Task was cancelled before completion |
-| `TASK_EXPIRED` | Task's `good_until` deadline passed before execution started |
-| `TASK_TIMEOUT` | Task exceeded its `timeout_ms` execution limit: the worker killed its child process, or, for a `SHARED_ASYNC` task on a shared async child, cancelled it and ended its work. `data` has `task_id` and `timeout_ms`; a `SHARED_ASYNC` task on a shared async child also has `cancel_end`: `RETURNED_AFTER_SIGNAL`, `DROPPED_AFTER_GRACE` or `KILLED_WITH_CHILD` ([The Timeout](/horsies/workers/shared-async-tasks/#the-timeout)). A shared child run whose body returned before its deadline and whose result encode reports no new work for its backstop window (the cancel grace and 10 seconds for a shared async run, 10 seconds for a shared thread run) also ends `TASK_TIMEOUT`, and its retry runs in an isolated child |
-| `RUN_PAUSED` | Workflow was paused |
-| `RUN_EXPIRED` | A paused workflow passed `paused_workflow_cancel_after` and expired |
-| `RUN_FAILED` | Workflow failed |
-| `RUN_CANCELLED` | Workflow was cancelled |
-| `UPSTREAM_SKIPPED` | Upstream task in workflow was skipped |
-| `CHILD_RUN_FAILED` | Subworkflow failed |
-| `RUN_SUCCESS_CASE_NOT_MET` | Workflow success condition was not satisfied |
-| `RUN_OUTPUT_SKIPPED` | A `COMPLETED` workflow has no output: its output node is SKIPPED, and a success case does not require that node |
-
-## Waiting for a Result Inside a Task
-
-A task does not wait for the result of another task. In a worker child, these calls return `Err(ReadWaitInsideTask(...))` (`RetrievalCode.WAIT_INSIDE_TASK`) at once and wait for nothing:
-
-- `TaskHandle.get()` and `TaskHandle.get_async()` on a handle from `send()` or `send_async()`
-- `app.get_result()` and `app.get_result_async()`
-- `WorkflowHandle.get()` and `WorkflowHandle.get_async()`
-
-The raw result reads wait too. In a worker child they return `Err(DatabaseWaitInsideTask)` (`DatabaseErrorCode.WAIT_INSIDE_TASK`) at once: `app.get_raw_result()`, `app.get_raw_result_async()`, `broker.get_raw_result_record()` and `broker.get_raw_result_record_async()`.
-
-The refusal is the first check of each call. It comes before the check of `wait_ms` (`ReadInvalidInput`) and before the check of the event loop (`ReadAsyncContext`). The rule covers the whole child process: the task body, the threads that it starts, and the `on_child_start` hooks.
-
-These calls do not wait, so they work in a task:
-
-- `send()` and `send_async()`
-- starting a workflow
-- `TaskHandle.info()`
-- `workflow_context.result_for()`
-
-A task that waits keeps its child while it waits. When enough tasks wait for other tasks, no child is free for the tasks that they wait for, and nothing moves until timeouts end the waits. A loop in a task that polls `info()` and sleeps holds its child the same way; it is outside this contract.
-
-A workflow node that waits for its dependencies is only a row, and the worker starts it when they finish. Compose the steps as a workflow:
-
-| The task… | Workflow form |
-| --------- | ------------- |
-| sends a, waits, then sends b with the result of a | `TaskNode`s with `waits_for` and `args_from` |
-| sends several tasks, then combines their results | fan-out, then a fan-in node |
-| gets the number of tasks from a result | a `SubWorkflowNode`: `build_with()` runs when the node is ready, with the upstream results ([Dynamic Fan-Out with `args_from`](/horsies/concepts/workflows/subworkflows/#dynamic-fan-out-with-args_from)) |
-| chooses the next step from a result | `build_with()` chooses the nodes |
-| has steps that can fail | `allow_failed_dependencies`, `join="any"` or `join="quorum"`, `success_policy` |
-
-## Domain Errors vs Library Errors
-
-**Domain errors**: Your task returns an error for business logic reasons.
-
-```python
-@app.task("transfer_funds")
-def transfer_funds(*, amount: float) -> Result[str, TaskError]:
-    if amount <= 0:
-        # This is a domain error - expected, handled
-        return Err(TaskError(
-            code="INVALID_AMOUNT",
-            message="Amount must be positive",
-        ))
-    return Ok("Transfer complete")
-```
-
-**Built-in errors**: Something went wrong in the infrastructure.
-
-```python
-# If your task raises an exception:
-@app.task("buggy_task")
-def buggy_task() -> Result[str, TaskError]:
-    raise ValueError("Oops")  # Becomes UNHANDLED_EXCEPTION
-```
-
-In both cases, a reader gets `Ok(Failed(task_error))`. The error codes are different.
-
-## Runtime Type Validation
-
-Horsies validates that your returned value matches the declared type:
-
-<!-- check: skip elided -- returns a wrong type on purpose, to show the runtime check -->
-```python
-@app.task("typed_task")
-def typed_task() -> Result[int, TaskError]:
-    return Ok("not an int")  # RETURN_TYPE_MISMATCH error
-```
-
-This validation happens at runtime using Pydantic's `TypeAdapter`.
-
-## None as Valid Success
-
-`Result[None, TaskError]` is valid for tasks that don't return a value:
-
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-@app.task("fire_and_forget")
-def fire_and_forget() -> Result[None, TaskError]:
-    do_something()
-    return Ok(None)
-```
-
-## Shortcut Methods and Test Asserts
-
-`Ok` and `Err` keep `is_ok()`, `is_err()`, `ok_value`, `err_value`, `unwrap()` and `unwrap_err()`. On a `ReadResult`, `ok_value` and `unwrap()` give the `TaskOutcome`, not the value: `Succeeded(value)` or `Failed(task_error)`. `err_value` gives the `ReadError`. `unwrap()` and `unwrap_err()` raise an exception on the wrong form. Read the value with a `match`.
-
-In a test, compare the whole result with `==`. `Ok`, `Succeeded` and `Failed` compare by value:
-
-```python
-import pytest
-
-from horsies import OutcomeCode
-
-
-def test_divide() -> None:
-    assert divide(a=1, b=2) == Ok(0.5)
-
-
-def assert_succeeded(read: ReadResult[int, TaskError]) -> None:
-    assert read == Ok(Succeeded(42))
-
-
-def assert_task_timeout(read: ReadResult[int, TaskError]) -> None:
-    match read:
-        case Ok(Failed(task_error)):
-            assert task_error.code == OutcomeCode.TASK_TIMEOUT
+`producer.py` makes one write that works and one that the call refuses, and prints what a reason carries:
+
+```python title="producer.py"
+import asyncio
+import os
+from datetime import timedelta
+
+from horsies import (
+    AsyncHorsies,
+    Completed,
+    Database,
+    Err,
+    MaybeSent,
+    NotSent,
+    NotRead,
+    Ok,
+    RetryCondition,
+    Sent,
+    StillOpen,
+)
+
+from tasks import DEFINITIONS, echo
+
+
+def advice(retry: RetryCondition) -> str:
+    match retry:
+        case RetryCondition.AFTER_CALL_CHANGE:
+            return "change the call"
+        case RetryCondition.LATER:
+            return "try the same call later"
         case _:
-            pytest.fail(f"expected a failed outcome, got {read!r}")
+            return "see the table of retry conditions"
 
 
-def assert_wait_timeout(read: ReadResult[int, TaskError]) -> None:
-    assert isinstance(read, Err) and isinstance(read.err_value, ReadWaitTimeout)
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+    async with app:
+        match await app.send(echo, "hello"):
+            case Sent(run, already_sent=already_sent):
+                print("sent, already_sent:", already_sent)
+            case NotSent(reason):
+                raise SystemExit(f"not sent: {reason.code}")
+            case MaybeSent() as maybe:
+                raise SystemExit(f"maybe sent, repair with app.repeat: {maybe.reason.retry}")
+
+        match await app.wait(run, max_wait=timedelta(seconds=30)):
+            case Completed(value):
+                print("completed:", value)
+            case StillOpen(state):
+                raise SystemExit(f"still open: {state}")
+            case NotRead(reason):
+                raise SystemExit(f"not read: {reason.code}")
+            case other:
+                raise SystemExit(f"ended without a value: {other}")
+
+        # Priority 0 is outside 1 to 100: the call is refused and nothing is written.
+        match await app.send(echo, "hello", priority=0):
+            case NotSent(reason):
+                print("not sent:", reason.code.value, "|", reason.retry.value, "|", advice(reason.retry))
+                print("subject:", reason.subject)
+            case other:
+                raise SystemExit(f"expected a refusal: {other}")
+
+
+asyncio.run(main())
 ```
+
+```bash
+horsies check app:app
+horsies worker app:app
+python producer.py
+```
+
+```text
+check passed: 1 definitions, 0 builders
+sent, already_sent: False
+completed: hello
+not sent: COUNT_OUT_OF_RANGE | AFTER_CALL_CHANGE | change the call
+subject: ReasonSubject(call=<CallName.SEND: 'SEND'>, target=None)
+```
+
+## Rules for the Caller
+
+- Match every outcome of a write. A call whose result is dropped hides the third fact.
+- Never answer `MaybeSent` by sending again with no key. Use `app.repeat(maybe)`, or send with a key and repeat the same call. See [Sending Tasks](/horsies/tasks/sending-tasks/).
+- A reason with `retry` `NEVER` or `AFTER_CALL_CHANGE` is a fact about the call or the target. Log it and stop.
+- The `Maybe...` of a call stores with `to_text()` and reads back with the `parse_lost_*` method of the definition. The text holds the input of the call: treat it as private data.
+
+## Next Steps
+
+- [Sending Tasks](/horsies/tasks/sending-tasks/)
+- [Retrieving Results](/horsies/tasks/retrieving-results/)
+- [Errors Reference](/horsies/tasks/errors/)

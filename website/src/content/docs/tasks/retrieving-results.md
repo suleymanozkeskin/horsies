@@ -1,202 +1,253 @@
 ---
 title: Retrieving Results
 section: python
-summary: Reading the outcome of a task with TaskHandle.get() - the ReadResult, its match, the wait limit, the handle cache and the task info.
-related: [sending-tasks, ../../concepts/result-handling]
-tags: [tasks, results, TaskHandle, ReadResult, TaskOutcome, ReadError, errors]
+summary: Wait for the end of a task run, read its state and input, follow its published values and live output, and read its attempts.
+related: [sending-tasks, defining-tasks, ../concepts/result-handling, error-handling]
+tags: [tasks, wait, state, published, output, attempts]
 ---
 
 # Retrieving Results
 
-Read the outcome of a task with `TaskHandle.get()` or `get_async()`. A read returns a `ReadResult`: `Ok(Succeeded(value))`, `Ok(Failed(task_error))` or `Err(read_error)`. The types and the `ReadError` classes are on [Result Handling](/horsies/concepts/result-handling/#readresult). For error handling patterns, see [Error Handling](/horsies/tasks/error-handling/).
+A send gives a run ref: `Sent(run)`. The ref is typed with the input, the output and the declared errors of the task. Every read and wait takes the ref and gives an outcome value. No read raises.
 
-## How To
+## A Complete Example
 
-### Basic Retrieval
+`tasks.py`:
 
-```python
-from horsies import Err, Failed, Ok, ReadWaitTimeout, Succeeded
-from instance import my_task
+```python title="tasks.py"
+import asyncio
+from datetime import timedelta
 
-send_result = my_task.send(x=10, y=20)
-if send_result.is_err():
-    raise RuntimeError(f"Send failed: {send_result.err_value.code}")
-handle = send_result.ok_value
+import horsies
+from horsies import AsyncAttempt, Definitions, Execution, Ok, PublishedValue, TaskResult
 
-# Block until complete (or timeout/error)
-match handle.get():
-    case Ok(Succeeded(value)):
-        print(f"Success: {value}")
-    case Ok(Failed(task_error)):
-        print(f"Task failed: {task_error.code} - {task_error.message}")
-    case Err(ReadWaitTimeout()):
-        print(f"Timeout waiting for {handle.task_id}")
-    case Err(read_error):
-        print(f"Read failed: {read_error.code} - {read_error.message}")
+PERCENT = PublishedValue("percent", int)
+
+
+@horsies.task(
+    "copy_files",
+    execution=Execution.SHARED,
+    timeout=timedelta(minutes=1),
+    published=(PERCENT,),
+)
+async def copy_files(attempt: AsyncAttempt, input: int) -> TaskResult[int]:
+    for step in range(1, input + 1):
+        await attempt.output.write(f"copied {step}\n".encode())
+        await attempt.publish(PERCENT, step * 100 // input)
+        await asyncio.sleep(0.3)
+    return Ok(input)
+
+
+DEFINITIONS = Definitions(tasks=(copy_files,))
 ```
 
-### Async Retrieval
+`app.py` is the app of the worker, as in [Defining Tasks](/horsies/tasks/defining-tasks/):
 
-```python
-send_result = await my_task.send_async(x=10, y=20)
-if send_result.is_err():
-    raise RuntimeError(f"Send failed: {send_result.err_value.code}")
-handle = send_result.ok_value
-read = await handle.get_async()  # a ReadResult: match it as in Basic Retrieval
-```
-`get_async()` waits for broker notifications (LISTEN/NOTIFY) with a polling fallback if notifications are lost.
+```python title="app.py"
+import os
+from datetime import timedelta
 
-On a thread that runs an event loop, sync `get()` returns `Err(ReadAsyncContext(...))`, and sync `info()` returns `Err(DatabaseAsyncContext(...))`. Both do nothing. Use `get_async()` and `info_async()` there.
+from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
 
-### Timeouts
+from tasks import DEFINITIONS
 
-Specify maximum wait time in milliseconds:
+WORKER = Worker(
+    "docs-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+)
 
-```python
-# Wait up to 5 seconds
-match handle.get(wait_ms=5000):
-    case Err(ReadWaitTimeout()):
-        # Task didn't complete in time - may still be running
-        print("Timed out, task may still complete later")
-    case _:
-        pass  # an outcome or another read error: match them as in Basic Retrieval
-```
 
-A `wait_ms` that is negative, not an int, or above `MAX_TASK_TIMEOUT_MS` gives `Err(ReadInvalidInput(...))`, and nothing is read.
+def build_app() -> AsyncHorsies:
+    match AsyncHorsies.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
 
-### Result Caching
 
-The handle keeps a final answer: an outcome, `ReadResultNotAvailable`, `ReadResultDeserializationError` or `ReadNoTypeAvailable`. A later `get()` returns it with no database query. The handle does not keep the other read errors, for example `ReadWaitTimeout` or `ReadDatabaseError`. After one of them, a later `get()` reads again.
-
-```python
-send_result = my_task.send(...)
-if send_result.is_err():
-    raise RuntimeError(f"Send failed: {send_result.err_value.code}")
-handle = send_result.ok_value
-
-# First call fetches from database
-read1 = handle.get()
-
-# A later call returns the kept answer
-read2 = handle.get()  # No database query when read1 is a final answer
+app = build_app()
 ```
 
-### Checking Result State
+`producer.py`:
 
-```python
-match handle.get():
-    case Ok(Succeeded(value)):
-        print(value)       # the success value
-    case Ok(Failed(task_error)):
-        print(task_error)  # the TaskError of the task
-    case Err(read_error):
-        print(read_error)  # why the read gave no outcome
+```python title="producer.py"
+import asyncio
+import os
+from datetime import timedelta
+
+from horsies import (
+    AsyncHorsies,
+    ChangeToken,
+    Completed,
+    Database,
+    Err,
+    Found,
+    NoNewValueYet,
+    NotCompleted,
+    NotRead,
+    OutputDone,
+    OutputPosition,
+    OutputRead,
+    Ok,
+    Published,
+    Seen,
+    Sent,
+    StillOpen,
+)
+
+from tasks import DEFINITIONS, PERCENT, copy_files
+
+
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+    async with app:
+        match await app.send(copy_files, 4):
+            case Sent(run):
+                pass
+            case other:
+                raise SystemExit(f"send refused: {other}")
+
+        # max_wait of zero reads the current answer once.
+        match await app.wait(run, max_wait=timedelta(0)):
+            case StillOpen():
+                print("open")
+            case Completed():
+                print("already completed")
+            case other:
+                raise SystemExit(f"read: {other}")
+
+        # Follow the published value: each wait returns the newest value after the token.
+        token: ChangeToken | None = None
+        latest = 0
+        while True:
+            match await app.wait_published(run, PERCENT, after=token, max_wait=timedelta(seconds=10)):
+                case Seen(value, new_token):
+                    latest, token = value, new_token
+                case NoNewValueYet():
+                    break
+                case NotRead(reason):
+                    raise SystemExit(f"published wait refused ({reason.code}): {reason.detail}")
+        print("last published percent:", latest)
+
+        # Read the live output of the newest attempt, chunk by chunk, until the run has ended.
+        position: OutputPosition | None = None
+        output = ""
+        while True:
+            match await app.wait_output(run, after=position, max_wait=timedelta(seconds=10)):
+                case OutputRead(attempt, chunks):
+                    output += b"".join(chunk.data for chunk in chunks).decode()
+                    position = OutputPosition(attempt=attempt, number=chunks[-1].number)
+                case OutputDone():
+                    break
+                case other:
+                    raise SystemExit(f"output wait: {other}")
+        print("output:", output.replace("\n", " ").strip())
+
+        match await app.wait(run, max_wait=timedelta(seconds=30)):
+            case Completed(value):
+                print("completed with", value)
+            case NotCompleted(reason):
+                raise SystemExit(f"not completed ({reason.code}): {reason.detail}")
+            case other:
+                raise SystemExit(f"wait: {other}")
+
+        # Reads of an ended run.
+        match await app.state(run):
+            case Found(state):
+                print("state:", state.state)
+            case other:
+                raise SystemExit(f"state: {other}")
+        match await app.published(run, PERCENT):
+            case Published(value):
+                print("published:", value)
+            case other:
+                raise SystemExit(f"published: {other}")
+        match await app.input(run):
+            case Found(value):
+                print("input:", value)
+            case other:
+                raise SystemExit(f"input: {other}")
+        match await app.attempts(run):
+            case Found(attempts):
+                print("attempts:", len(attempts))
+            case other:
+                raise SystemExit(f"attempts: {other}")
+
+
+asyncio.run(main())
 ```
 
-### Task Metadata and Attempt History
-
-Use `handle.info()` to fetch task metadata without waiting for completion:
-
-```python
-from horsies import is_ok
-
-info_result = handle.info(include_result=True, include_failed_reason=True)
-if is_ok(info_result) and info_result.ok_value is not None:
-    task_info = info_result.ok_value
-    print(f"Status: {task_info.status}, Retries: {task_info.retry_count}")
-    print(f"Error code: {task_info.error_code}")  # final error_code (None if not failed)
+```bash
+horsies check app:app
+horsies worker app:app
+python producer.py
 ```
 
-`TaskInfo.result` is one of three states:
-
-| `TaskInfo.result` | Meaning |
-|---|---|
-| `ResultSlotNotRequested()` | The read did not pass `include_result=True` |
-| `ResultSlotNotStored()` | The read passed `include_result=True`, and the task stored no result. A live task has none |
-| `ResultSlotStored(outcome)` | The read passed `include_result=True`, and the task stored a result. `outcome` is a `TaskOutcome`: `Succeeded(value)` or `Failed(error)` |
-
-```python
-from horsies import ResultSlotStored, Succeeded, is_ok
-
-stored_info_result = handle.info(include_result=True)
-if is_ok(stored_info_result) and stored_info_result.ok_value is not None:
-    match stored_info_result.ok_value.result:
-        case ResultSlotStored(value=Succeeded(value)):
-            print(f"Returned: {value}")
-        case _:
-            print("No stored value")
+```text
+check passed: 1 definitions, 0 builders
+open
+last published percent: 100
+output: copied 1 copied 2 copied 3 copied 4
+completed with 4
+state: ENDED COMPLETED
+published: 100
+input: 4
+attempts: 1
 ```
 
-`handle.info` and `app.get_task_info` decode an ok value with the task's type when the task is registered in this process. They leave it plain JSON when it is not.
+## Waiting for the End
 
-To inspect per-attempt execution history, pass `include_attempts=True`:
+`app.wait(run, max_wait=)` waits for the end of the run for at most `max_wait`. `max_wait` is 0 or more with no maximum. Zero reads the current answer once. A pause of a workflow never ends a wait.
 
-```python
-info_result = handle.info(include_attempts=True)
-if is_ok(info_result) and info_result.ok_value is not None:
-    task_info = info_result.ok_value
-    for attempt in task_info.attempts or []:
-        print(f"Attempt {attempt.attempt}: {attempt.outcome} "
-              f"(retry={attempt.will_retry}, error={attempt.error_code})")
-```
+The answer of a task run is one of these:
 
-`TaskInfo.attempts` is `None` when `include_attempts=False` (default) and `[]` when requested but no history exists. Attempts are ordered by attempt number descending (most recent first).
+| Answer | Meaning |
+|--------|---------|
+| `Completed(value)` | The run completed. `value` has the output type of the task. |
+| a declared error | The run ended with `Err(error)`. The instance of the declared error is the answer itself: `case DivisionByZero(numerator=n)`. |
+| `NotCompleted(SystemFailure)` | The run failed with a horsies code, such as `UNHANDLED_EXCEPTION` or `TASK_TIMEOUT`. |
+| `NotCompleted(Cancelled)` | The run was cancelled. |
+| `NotCompleted(DeadlinePassed)` | The deadline passed before an attempt began. |
+| `StillOpen(state)` | `max_wait` passed and the run is open. `state` is a `TaskRunStateCode`. |
+| `NotRead(reason)` | The wait could not read: the run does not exist, its value was erased, the call is invalid, or the database failed. |
 
-Attempt history and `error_code` are only available from version `0.1.0a26` onward.
+The type checker knows this list from the ref. A task with no declared error has no declared-error case. See [Error Handling](/horsies/tasks/error-handling/).
 
-### Terminal Statuses
+## State
 
-`TaskInfo.status` is a `TaskStatus`. Each status has `is_terminal`, and `TASK_TERMINAL_STATES` holds the terminal statuses. The statuses and their transitions are on [Task Lifecycle](/horsies/concepts/task-lifecycle/).
+`app.state(run)` reads the state of a run once. `Found(TaskRunState)` carries `state` (open with a code, or ended with its end), the task name, the queue, the origin, the times `sent_at` and `due_at`, the `deadline`, the `operation_key` and the `priority`. The task run codes are `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING` and `ENDED`.
 
-```python
-from horsies import TaskStatus, TASK_TERMINAL_STATES
+## Published Values
 
-status = TaskStatus.FAILED
-status.is_terminal  # True
+A task declares a `PublishedValue(name, type)` in `published=` and writes it with `await attempt.publish(value_declaration, value)`. A reader sees the latest value.
 
-TaskStatus.RUNNING.is_terminal  # False
+- `app.published(run, declaration)` gives `Published(value)`, or `NotPublishedYet` when the run has not written one.
+- `app.wait_published(run, declaration, after=token, max_wait=)` waits for a value newer than `token`. `Seen(value, token)` carries the value and its token. `skipped` counts the values between `after` and `token`: the wait gives the latest value, not each value. `NoNewValueYet(state)` says that no newer value came within `max_wait`, or that the run ended with none.
+- A token belongs to one run. A token of another run gives `NotRead(TokenOfAnotherRun)`.
+- A task body that fails to write gets no outcome: horsies records the failure and the attempt goes on. A value over the protocol size is a defect (`HorsiesDefect`).
 
-# Frozenset for use in queries or filters
-TASK_TERMINAL_STATES  # frozenset({TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED, TaskStatus.EXPIRED})
-```
+## Live Output
 
-### Testing
+`await attempt.output.write(chunk)` appends a chunk of 1 to 65,536 bytes to the output of the attempt. Chunk numbers start at 1 in every attempt.
 
-For unit tests, call tasks directly:
+`app.wait_output(run, after=position, max_wait=)` reads the chunks after `position`. With no position it reads from chunk 1 of the newest attempt. `OutputRead` carries the attempt number and up to 1,000 chunks (4 MiB). `OutputDone` says that the run ended and every chunk was read. `NoOutputYet(state)` says that `max_wait` passed with no new chunk.
 
-```python
-def test_my_task():
-    result = my_task(x=10, y=20)  # Direct call, no queue
+## Input and Attempts
 
-    assert result == Ok("expected_output")
-```
+- `app.input(run)` gives `Found(input)`. A run whose retention erased its values gives `NotRead(ValueErased)`.
+- `app.attempts(run)` gives `Found(tuple of AttemptFacts)` in attempt order: one entry per attempt, up to 32,767.
 
-## Things to Avoid
+## Next Steps
 
-**Don't silently ignore errors by only logging them.**
-
-<!-- check: skip elided -- shows a wrong form next to the right one -->
-```python
-# Wrong - logs error but takes no action
-match handle.get():
-    case Ok(Failed(task_error)):
-        print(task_error.message)
-    case _:
-        pass
-# Code continues as if nothing happened...
-
-# Correct - handle or propagate errors
-match handle.get():
-    case Ok(Succeeded(value)):
-        print(f"Success: {value}")
-    case Ok(Failed(task_error)):
-        # depending on your use case, either pass to a error handler ( prefer this when possible )
-        your_error_handler(task_error)
-        # or return/raise to propagate
-        return task_error.code
-    case Err(read_error):
-        your_read_error_handler(read_error)
-        return read_error.code
-```
-
-For detailed error handling patterns, see [error-handling](/horsies/tasks/error-handling/).
+- [Retry Policy](/horsies/tasks/retry-policy/)
+- [Error Handling](/horsies/tasks/error-handling/)
+- [Outcomes](/horsies/concepts/result-handling/)
