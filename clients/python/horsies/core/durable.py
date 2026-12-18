@@ -7,7 +7,7 @@ import hashlib
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, assert_never, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, assert_never, cast
 
 import horsies._core as _core
 from horsies._catalog import wire_context as wc
@@ -127,6 +127,7 @@ if TYPE_CHECKING:
     from horsies._context import (
         ChildAtParentEnd,
         NewSegment,
+        _ChangeMember,
         SignalArrival,
         WaitMember,
     )
@@ -204,6 +205,10 @@ def _limit_key_bytes(run_limit: RunLimit | KeyedRunLimit | None, input_val: obje
     return None
 
 
+# OPEN: the wire field `limit_key_digest` is required and has no variant for a limit without a key; the nil UUID stands for it.
+NO_LIMIT_KEY_DIGEST: Final = uuid.UUID(int=0)
+
+
 def _encoded_or_invalid(
     value: object, call: CallName, field: str, code: InvalidCallCode = InvalidCallCode.INPUT_REFUSED
 ) -> bytes | InvalidCall:
@@ -232,6 +237,47 @@ def _decoded_or_defect(decoded: Ok[object] | Err[DecodeFailure], subject: str, w
 def _limit_key_digest(text: bytes) -> uuid.UUID:
     digest = hashlib.sha256(text).digest()[:16]
     return uuid.UUID(bytes=digest)
+
+
+def _declared_signal_name(signal_cls: type[object] | None, subject: str) -> str:
+    """The name that `@horsies.signal` set on `signal_cls`. A class without it is a defect of the program: the call
+    cannot name the signal. Effects: none."""
+    if signal_cls is None:
+        raise HorsiesDefect(subject, 'a signal wait member names no signal class')
+    name = getattr(signal_cls, SIGNAL_NAME_ATTR, None)
+    if not isinstance(name, str):
+        raise HorsiesDefect(subject, f'signal class {signal_cls.__name__} is not decorated with @horsies.signal')
+    return name
+
+
+def _published_value_name(member: _ChangeMember[Any]) -> str:
+    """The name of the published value that a PUBLISHED change member watches. The constructor of the member always sets
+    it for this kind; a member without it is a defect. Effects: none."""
+    if member._published_name is None:
+        raise HorsiesDefect('ctx.wait', 'core fact missing: a PUBLISHED change member has no published value name')
+    return member._published_name
+
+
+def workflow_hook_version(hook: EndHook) -> int:
+    """The version of the workflow that a workflow end hook starts. Only a workflow definition is a target of this kind;
+    any other target is a defect. Effects: none."""
+    from horsies._definitions import AnyWorkflow
+
+    target = hook._target
+    if not isinstance(target, AnyWorkflow):
+        raise HorsiesDefect('end_hook', f'a workflow end hook names {type(target).__name__}, which is no workflow')
+    return target.version
+
+
+def _limit_key_digest_of(run_limit: KeyedRunLimit, input_val: object) -> uuid.UUID:
+    """The key digest of a keyed run limit. `INPUT_FIELD` scope digests the key text of the input; `CREATING_RUN` has no
+    key and sends `NO_LIMIT_KEY_DIGEST`. An `INPUT_FIELD` limit with no key function is a defect."""
+    if run_limit._scope != 'INPUT_FIELD':
+        return NO_LIMIT_KEY_DIGEST
+    key_bytes = _limit_key_bytes(run_limit, input_val)
+    if key_bytes is None:
+        raise HorsiesDefect('ctx.run_limit', f'the run limit {run_limit._limit._name!r} has scope INPUT_FIELD and no key function')
+    return _limit_key_digest(key_bytes)
 
 
 def _subject(call: CallName, target: TaskRunId | WorkflowRunId | NamedTarget | None = None) -> ReasonSubject:
@@ -318,7 +364,7 @@ def _encode_hooks_for(
             dl = no_dl_cls() if hook._deadline is None else after_cls(length=hook._deadline)
             out.append(task_cls(task_name=hook._target.name, deadline=dl))
         else:
-            out.append(wf_cls(workflow_name=hook._target.name, version=getattr(hook._target, 'version', 1)))
+            out.append(wf_cls(workflow_name=hook._target.name, version=workflow_hook_version(hook)))
     return out
 
 
@@ -445,6 +491,15 @@ _FAILURE_MESSAGE_GIVEN = (
 )
 
 
+def _change_token_position(text: str) -> int:
+    """The position (state change number or publish count) that a change token holds. The client writes the text itself, so
+    a text that is no whole number is a defect."""
+    try:
+        return int(text)
+    except ValueError as err:
+        raise HorsiesDefect('ctx.wait', f'a change token holds the position {text!r}, which is no whole number') from err
+
+
 def _ended_failure_of(
     failure: (
         wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure
@@ -520,9 +575,9 @@ def _decode_change_answer(
 ) -> Any:
     """The answer of a `ChangeOf` member: the member's change type (`TaskEndChange`, `StateChange`, ...)."""
     from horsies._app import CodecRole
-    from horsies._context import _ChangeMember
+    from horsies._context import _ChangeMember as _ChangeMemberClass
 
-    cm = cast('_ChangeMember[Any]', member)
+    cm = cast('_ChangeMemberClass[Any]', member)
     if isinstance(answer, (wc.CtxWaitFirstAnsChangedAnswerRefused, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused)):
         if answer.refusal == 'WAIT_TARGET_RUNS_INSIDE_WAKE_UP':
             return NotRead(WaitTargetRunsInsideWakeUp(subject=_subject(CallName.WAIT), detail=answer.refusal))
@@ -689,7 +744,7 @@ def encode_wait_first_member(member: WaitMember[Any]) -> wc.CtxWaitFirstReqMembe
     if isinstance(member, SignalArrival):
         if member._is_end_request:
             return wc.CtxWaitFirstReqMembersItemSignal(arrival=wc.CtxWaitFirstReqMembersItemSignalArrivalEndRequest())
-        sig_name = getattr(member._signal_cls, SIGNAL_NAME_ATTR, '')
+        sig_name = _declared_signal_name(member._signal_cls, 'ctx.wait_first')
         mk: wc.CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKey = (
             wc.CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKeyNoKey()
             if member._match_key is None
@@ -723,10 +778,7 @@ def _encode_change_member_first(cm: Any) -> wc.CtxWaitFirstReqMembersItemChangeM
         wc.CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotSeenYet()
     )
     if cm._after is not None:
-        try:
-            seq_val = int(cm._after.to_text())
-        except ValueError:
-            seq_val = 0
+        seq_val = _change_token_position(cm._after.to_text())
         if cm._kind == 'STATE':
             after = wc.CtxWaitFirstReqMembersItemChangeMemberObserveAfterStateChangeSeq(seq=seq_val)
         else:
@@ -740,7 +792,7 @@ def _encode_change_member_first(cm: Any) -> wc.CtxWaitFirstReqMembersItemChangeM
         else:
             fact = wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue(
                 workflow_name=cm._def_name,
-                value_name=cm._published_name or '',
+                value_name=_published_value_name(cm),
             )
         watched: wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatched = (
             wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRun(
@@ -761,7 +813,7 @@ def _encode_change_member_first(cm: Any) -> wc.CtxWaitFirstReqMembersItemChangeM
             if cm._kind == 'END'
             else wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue(
                 task_name=cm._def_name,
-                value_name=cm._published_name or '',
+                value_name=_published_value_name(cm),
             )
         )
         watched = wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRun(
@@ -815,10 +867,7 @@ def _encode_change_member_all(cm: Any) -> wc.CtxWaitAllReqMembersItemChangeMembe
         wc.CtxWaitAllReqMembersItemChangeMemberObserveAfterNotSeenYet()
     )
     if cm._after is not None:
-        try:
-            seq_val = int(cm._after.to_text())
-        except ValueError:
-            seq_val = 0
+        seq_val = _change_token_position(cm._after.to_text())
         if cm._kind == 'STATE':
             after = wc.CtxWaitAllReqMembersItemChangeMemberObserveAfterStateChangeSeq(seq=seq_val)
         else:
@@ -832,7 +881,7 @@ def _encode_change_member_all(cm: Any) -> wc.CtxWaitAllReqMembersItemChangeMembe
         else:
             fact = wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue(
                 workflow_name=cm._def_name,
-                value_name=cm._published_name or '',
+                value_name=_published_value_name(cm),
             )
         watched: wc.CtxWaitAllReqMembersItemChangeMemberObserveWatched = (
             wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRun(
@@ -853,7 +902,7 @@ def _encode_change_member_all(cm: Any) -> wc.CtxWaitAllReqMembersItemChangeMembe
             if cm._kind == 'END'
             else wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue(
                 task_name=cm._def_name,
-                value_name=cm._published_name or '',
+                value_name=_published_value_name(cm),
             )
         )
         watched = wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRun(
@@ -873,7 +922,7 @@ def _encode_change_member_all(cm: Any) -> wc.CtxWaitAllReqMembersItemChangeMembe
 def encode_wait_all_early(arr: SignalArrival[Any]) -> wc.CtxWaitAllReqEarlyItem:
     if arr._is_end_request:
         return wc.CtxWaitAllReqEarlyItemEndRequest()
-    sig_name = getattr(arr._signal_cls, SIGNAL_NAME_ATTR, '')
+    sig_name = _declared_signal_name(arr._signal_cls, 'ctx.wait_all')
     mk: wc.CtxWaitAllReqEarlyItemDeclaredMatchKey = (
         wc.CtxWaitAllReqEarlyItemDeclaredMatchKeyNoKey()
         if arr._match_key is None
@@ -1318,7 +1367,7 @@ class DurableContextEngine:
         raw_payload = _encoded_or_invalid(payload, CallName.SIGNAL, 'payload', InvalidCallCode.PAYLOAD_REFUSED)
         if isinstance(raw_payload, InvalidCall):
             return raw_payload
-        sig_name = getattr(type(payload), SIGNAL_NAME_ATTR, '')
+        sig_name = _declared_signal_name(type(payload), 'ctx.signal')
         mk: wc.CtxSignalReqMatchKey = (
             wc.CtxSignalReqMatchKeyNoKey() if match_key is None else wc.CtxSignalReqMatchKeyKey(key=match_key)
         )
@@ -1391,7 +1440,7 @@ class DurableContextEngine:
         raw_payload = _encoded_or_invalid(payload, CallName.SIGNAL_OR_START, 'payload', InvalidCallCode.PAYLOAD_REFUSED)
         if isinstance(raw_payload, InvalidCall):
             return raw_payload
-        sig_name = getattr(type(payload), SIGNAL_NAME_ATTR, '')
+        sig_name = _declared_signal_name(type(payload), 'ctx.signal_or_start')
         keep: wc.CtxSignalOrStartReqStartOnceKeep = (
             wc.CtxSignalOrStartReqStartOnceKeepForever()
             if key._keep is None
@@ -1720,13 +1769,12 @@ def _encode_ctx_declared_limit_send(
         return None
     if isinstance(run_limit, RunLimit):
         return wc.CtxSendReqDeclaredRunLimit(
-            limit_name=run_limit._name, scope='WHOLE_LIMIT', limit_key_digest=uuid.UUID(int=0)
+            limit_name=run_limit._name, scope='WHOLE_LIMIT', limit_key_digest=NO_LIMIT_KEY_DIGEST
         )
-    key_bytes = _limit_key_bytes(run_limit, input_val)
     return wc.CtxSendReqDeclaredRunLimit(
         limit_name=run_limit._limit._name,
         scope=cast("Literal['WHOLE_LIMIT', 'INPUT_FIELD', 'CREATING_RUN']", run_limit._scope),
-        limit_key_digest=_limit_key_digest(key_bytes) if key_bytes is not None else uuid.UUID(int=0),
+        limit_key_digest=_limit_key_digest_of(run_limit, input_val),
     )
 
 
@@ -1739,13 +1787,12 @@ def _encode_ctx_declared_limit_start(
         return None
     if isinstance(run_limit, RunLimit):
         return wc.CtxStartReqDeclaredRunLimit(
-            limit_name=run_limit._name, scope='WHOLE_LIMIT', limit_key_digest=uuid.UUID(int=0)
+            limit_name=run_limit._name, scope='WHOLE_LIMIT', limit_key_digest=NO_LIMIT_KEY_DIGEST
         )
-    key_bytes = _limit_key_bytes(run_limit, input_val)
     return wc.CtxStartReqDeclaredRunLimit(
         limit_name=run_limit._limit._name,
         scope=cast("Literal['WHOLE_LIMIT', 'INPUT_FIELD', 'CREATING_RUN']", run_limit._scope),
-        limit_key_digest=_limit_key_digest(key_bytes) if key_bytes is not None else uuid.UUID(int=0),
+        limit_key_digest=_limit_key_digest_of(run_limit, input_val),
     )
 
 
@@ -1758,13 +1805,12 @@ def _encode_ctx_declared_limit_sos(
         return None
     if isinstance(run_limit, RunLimit):
         return wc.CtxSignalOrStartReqStartDeclaredRunLimit(
-            limit_name=run_limit._name, scope='WHOLE_LIMIT', limit_key_digest=uuid.UUID(int=0)
+            limit_name=run_limit._name, scope='WHOLE_LIMIT', limit_key_digest=NO_LIMIT_KEY_DIGEST
         )
-    key_bytes = _limit_key_bytes(run_limit, input_val)
     return wc.CtxSignalOrStartReqStartDeclaredRunLimit(
         limit_name=run_limit._limit._name,
         scope=cast("Literal['WHOLE_LIMIT', 'INPUT_FIELD', 'CREATING_RUN']", run_limit._scope),
-        limit_key_digest=_limit_key_digest(key_bytes) if key_bytes is not None else uuid.UUID(int=0),
+        limit_key_digest=_limit_key_digest_of(run_limit, input_val),
     )
 
 

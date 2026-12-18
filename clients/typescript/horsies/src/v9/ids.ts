@@ -324,14 +324,22 @@ export function makeQuarantineIdFromParts(eventSeq: number | bigint, workflowRun
     getAddon().formatQuarantineId(BigInt(eventSeq), workflowRunUuid ?? null),
   );
 
-  const text = formatted.ok && typeof formatted.value === "string" ? formatted.value : String(eventSeq);
 
-  return makeQuarantineId(text);
+  if (!formatted.ok || typeof formatted.value !== "string") {
+    throw new HorsiesDefect("formatQuarantineId", `the core could not write the text form of the quarantine of event ${String(eventSeq)}`);
+  }
+
+  return makeQuarantineId(formatted.value);
 }
 
 export function makeWorkerId(workerNumber: number): WorkerIdType {
   const formatted = unwrapSync("formatWorkerId", () => getAddon().formatWorkerId(workerNumber));
-  const text = formatted.ok && typeof formatted.value === "string" ? formatted.value : String(workerNumber);
+
+  if (!formatted.ok || typeof formatted.value !== "string") {
+    throw new HorsiesDefect("formatWorkerId", `the core could not write the text form of the worker ${String(workerNumber)}`);
+  }
+
+  const text = formatted.value;
 
   return Object.freeze({
     [brand]: "WorkerId" as const,
@@ -411,11 +419,11 @@ export function makeEncodedValue(bytes: Uint8Array): EncodedValue {
   });
 }
 
-export function makeEncodedError(code: string, _message?: string, dataBytes?: Uint8Array): EncodedError {
+export function makeEncodedError(code: string, dataBytes?: Uint8Array): EncodedError {
   return Object.freeze({
     kind: "ENCODED_ERROR" as const,
     code,
-    data: makeEncodedValue(dataBytes ?? new Uint8Array(0)),
+    ...(dataBytes !== undefined ? { data: makeEncodedValue(dataBytes) } : {}),
   });
 }
 
@@ -545,15 +553,24 @@ export function makeDeferredCall(
   return Object.freeze(call);
 }
 
+/** The code or the detail that the core gives with a refused text form. A missing one is a defect. */
+function requiredParseFact(value: string | null | undefined, fact: string): string {
+  if (value === null || value === undefined) {
+    throw new HorsiesDefect("ids.parse", `core fact missing: the answer of a refused text form has no ${fact}`);
+  }
+
+  return value;
+}
+
 function invalidTextCall<C extends string>(
   code: string | null | undefined,
   detail: string | null | undefined,
 ): Err<InvalidCall<C & InvalidCallCode>> {
   // SAFETY: the core names the code of the text form check; the call site types it as the codes of its call.
   const invalid = makeInvalidCall(
-    (code ?? "TEXT_FORM_MALFORMED") as InvalidCallCode,
+    requiredParseFact(code, "code") as InvalidCallCode,
     "PARSE",
-    detail ?? "invalid text form",
+    requiredParseFact(detail, "detail"),
     "text",
   ) as InvalidCall<C & InvalidCallCode>;
 

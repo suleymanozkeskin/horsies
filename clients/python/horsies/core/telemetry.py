@@ -24,7 +24,17 @@ from horsies._outcomes import (
     SentOnCommit,
     Started,
 )
-from horsies._reasons import BatchItemRunLimitFull, DeployError, RunLimitFull, TransientError
+from horsies._reasons import (
+    BatchItemKeyConflict,
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    DeployError,
+    HorsiesDefect,
+    InvalidCall,
+    Reason,
+    RunLimitFull,
+    TransientError,
+)
 
 
 class _WireTrace(Protocol):
@@ -86,7 +96,10 @@ def context_trace_of(trace_type: type[_ContextTraceT]) -> _ContextTraceT | None:
 
 
 def _result_label(outcome: object) -> str:
-    """The metric label of the outcome of a send, a start or a batch."""
+    """The metric label of the outcome of a send, a start or a batch: one value of `pm.CALL_RESULT_VALUES`.
+
+    An outcome that no send or start gives (and a reason that `_reason_label` does not name) is a defect, not a label.
+    """
     match outcome:
         case Sent() | Started() | BatchSent() | BatchStarted() | SentOnCommit() | BatchSentOnCommit():
             return pm.SEND_OK_RESULT
@@ -97,10 +110,11 @@ def _result_label(outcome: object) -> str:
         case NotSent(reason=reason) | NotStarted(reason=reason):
             return _reason_label(reason)
         case _:
-            return 'INVALID_CALL'
+            raise HorsiesDefect('telemetry.result_label', f'no metric label for the outcome {type(outcome).__name__}')
 
 
-def _reason_label(reason: object) -> str:
+def _reason_label(reason: Reason) -> str:
+    """The metric label of the reason of a refused send or start: one value of `pm.CALL_RESULT_VALUES`."""
     match reason:
         case RunLimitFull() | BatchItemRunLimitFull():
             return 'RUN_LIMIT_FULL'
@@ -108,8 +122,12 @@ def _reason_label(reason: object) -> str:
             return 'DEPLOY_ERROR'
         case TransientError():
             return 'TRANSIENT_ERROR'
-        case _:
+        case InvalidCall() | BatchItemRefused():
             return 'INVALID_CALL'
+        case BatchItemKeyConflict():
+            return 'KEY_CONFLICT'
+        case _:
+            raise HorsiesDefect('telemetry.reason_label', f'no metric label for the reason {type(reason).__name__}')
 
 
 class ProducerMetrics:

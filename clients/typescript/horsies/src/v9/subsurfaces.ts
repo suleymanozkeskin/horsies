@@ -480,7 +480,7 @@ function convertTaskRunNotice(notice: TaskRunNotice): FeedEvent {
   }
 }
 
-function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRunEvent {
+export function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRunEvent {
   const run = makeWorkflowRunIdFromUuid(notice.run);
 
   switch (notice.tag) {
@@ -553,7 +553,7 @@ function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRunEvent {
         kind: "COMMAND_APPLIED_EVENT",
         run,
         command: notice.action,
-        reason: notice.reason.tag === "Present" ? notice.reason.value : "",
+        ...(notice.reason.tag === "Present" ? { reason: notice.reason.value } : {}),
         ...(issuedBy !== undefined ? { issuedBy } : {}),
       };
     }
@@ -1076,7 +1076,11 @@ function encodeScheduleRetention(
     return { kind: "forever" };
   }
 
-  return { kind: "days", count: ret._days ?? 1 };
+  if (ret._days === undefined) {
+    throw new HorsiesDefect("schedule.retention", "a retention of kind PERIOD has no number of days");
+  }
+
+  return { kind: "days", count: ret._days };
 }
 
 function parseSchedulePatternDoc(pattern: SchedulePattern): WireJson {

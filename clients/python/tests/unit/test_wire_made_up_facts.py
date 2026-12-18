@@ -36,27 +36,13 @@ _REFLECTION = (
     'Python reflection: a class or function without this attribute has none by the language, and the empty value is the '
     'language answer, not a fact of the core.'
 )
-_DETAIL_TEXT = (
-    "The human text `detail` of an outcome. The core's message is optional and the empty text is the public form of no "
-    'detail.'
-)
-_OPEN_ABSENT_ERROR_DATA = (
-    'OPEN: a declared error with no data is read as the JSON text `null`. The spec has no variant for an error without '
-    'data in `EncodedError`.'
-)
 _OPEN_NIL_KEY_DIGEST = (
-    'OPEN: the wire field `limit_key_digest` is required, and a limit without a key has no digest; the nil UUID stands '
-    'for it. The wire has no variant for no key.'
+    'OPEN: the wire field `limit_key_digest` is required, and a limit without a key (scope WHOLE_LIMIT or CREATING_RUN) '
+    'has no digest; the constant `NO_LIMIT_KEY_DIGEST` (the nil UUID) stands for it. The wire has no variant for no key.'
 )
-_OPEN_SIGNAL_NAME = 'OPEN: a signal class with no declared name is encoded with the empty name; it is a defect or a refusal.'
-_OPEN_CHANGE_NAME = 'OPEN: a change member with no published name is encoded with the empty name; it is a defect or a refusal.'
-_OPEN_HOOK_VERSION = 'OPEN: a hook target that has no version (a task) is encoded with version 1.'
 
 ALLOWED: dict[Key, str] = {
-    ('core/wire_reads.py', '_decode_attempt_end', SiteKind.IF_EXPRESSION, "item.error_data.value if isinstance(item.error_data, wo.ReadAttemptsAnsAttemptsItemErrorDataDecoded) else b'null'"): _OPEN_ABSENT_ERROR_DATA,
-    ('core/wire_reads.py', '_decode_step_outcome_wire', SiteKind.OR_LITERAL, "msg or ''"): _DETAIL_TEXT,
-    ('core/wire_reads.py', '_decode_task_wait_end', SiteKind.OR_LITERAL, "end.error_message or ''"): _DETAIL_TEXT,
-    ('core/wire_reads.py', '_decode_workflow_wait_end', SiteKind.OR_LITERAL, "msg or ''"): _DETAIL_TEXT,
+    ('core/durable.py', '<module>', SiteKind.NIL_UUID, 'uuid.UUID(int=0)'): _OPEN_NIL_KEY_DIGEST,
     ('core/codec.py', '_expand_generic_alias', SiteKind.GET_DEFAULT, "getattr(alias, '__type_params__', ())"): _REFLECTION,
     ('core/codec.py', 'decode_parsed', SiteKind.GET_DEFAULT, "getattr(origin, '__parameters__', ())"): _REFLECTION,
     ('core/codec.py', '_safe_type_hints', SiteKind.GET_DEFAULT, "getattr(cls, '__annotations__', {})"): _REFLECTION,
@@ -71,35 +57,14 @@ ALLOWED: dict[Key, str] = {
         'The hook input of a step end holds `end_cause` for the end kinds that have a cause and `outcome` for the others; '
         'each branch reads only the member of its kind.'
     ),
-    ('core/codec.py', '_decode_hook_end_value', SiteKind.IF_EXPRESSION, "reason_str if isinstance(reason_str, str) else ''"): _DETAIL_TEXT,
-    ('core/codec.py', 'decode_error_outcome', SiteKind.OR_LITERAL, "message or ''"): _DETAIL_TEXT,
-    ('core/codec.py', 'decode_error_outcome', SiteKind.IF_EXPRESSION, "data_bytes if data_bytes is not None else b'null'"): _OPEN_ABSENT_ERROR_DATA,
     ('core/refusals.py', 'decode_refusal_from_record', SiteKind.EMPTY_KEYWORD, "LostWriteWire(new_runs=(), text='', retry=RetryCondition.SAME_CALL_AGAIN, subject=subject, detail=detail, decoder=None)"): (
         'OPEN: a lost write read from a stored refusal record has no run ids and no text form until the core gives a '
         'function of the text form (the same open point as `core/lost_calls.py`).'
-    ),
-    ('core/durable.py', '_encode_hooks_for', SiteKind.GET_DEFAULT, "getattr(hook._target, 'version', 1)"): _OPEN_HOOK_VERSION,
-    ('core/durable.py', 'encode_wait_first_member', SiteKind.GET_DEFAULT, "getattr(member._signal_cls, SIGNAL_NAME_ATTR, '')"): _OPEN_SIGNAL_NAME,
-    ('core/durable.py', 'encode_wait_all_early', SiteKind.GET_DEFAULT, "getattr(arr._signal_cls, SIGNAL_NAME_ATTR, '')"): _OPEN_SIGNAL_NAME,
-    ('core/durable.py', 'DurableContextEngine.encode_signal', SiteKind.GET_DEFAULT, "getattr(type(payload), SIGNAL_NAME_ATTR, '')"): _OPEN_SIGNAL_NAME,
-    ('core/durable.py', 'DurableContextEngine.encode_signal_or_start', SiteKind.GET_DEFAULT, "getattr(type(payload), SIGNAL_NAME_ATTR, '')"): _OPEN_SIGNAL_NAME,
-    ('core/durable.py', '_encode_change_member_first', SiteKind.OR_LITERAL, "cm._published_name or ''"): _OPEN_CHANGE_NAME,
-    ('core/durable.py', '_encode_change_member_all', SiteKind.OR_LITERAL, "cm._published_name or ''"): _OPEN_CHANGE_NAME,
-    ('core/durable.py', '_encode_ctx_declared_limit_send', SiteKind.NIL_UUID, 'uuid.UUID(int=0)'): _OPEN_NIL_KEY_DIGEST,
-    ('core/durable.py', '_encode_ctx_declared_limit_start', SiteKind.NIL_UUID, 'uuid.UUID(int=0)'): _OPEN_NIL_KEY_DIGEST,
-    ('core/durable.py', '_encode_ctx_declared_limit_sos', SiteKind.NIL_UUID, 'uuid.UUID(int=0)'): _OPEN_NIL_KEY_DIGEST,
-    ('core/events_conv.py', '_convert_workflow_notice', SiteKind.IF_EXPRESSION, "notice.reason.value if isinstance(notice.reason, ev.OptionalReasonPresent) else ''"): (
-        'OPEN: the notice has an optional reason (`OptionalReasonPresent`), and the public `CommandAppliedEvent.reason` is '
-        'a text. An absent reason and an empty reason read the same.'
     ),
     ('core/outcome_map.py', 'failed_write', SiteKind.IF_EXPRESSION, 'refs_of(lost.new_runs) if refs_of is not None else ()'): (
         'A lost write that names runs and has no `refs_of` is a defect (the line before). With no runs named, the empty '
         'tuple is the true value.'
     ),
-    ('core/caller_tx.py', '_exec_generic_async', SiteKind.GET_DEFAULT, "getattr(res, 'rowcount', 0)"): 'OPEN: a result of an unknown driver that has no `rowcount` reads as 0 affected rows.',
-    ('core/caller_tx.py', '_exec_generic_sync', SiteKind.GET_DEFAULT, "getattr(res, 'rowcount', 0)"): 'OPEN: a result of an unknown driver that has no `rowcount` reads as 0 affected rows.',
-    ('core/caller_tx.py', '_exec_generic_async', SiteKind.IF_EXPRESSION, 'int(rc) if isinstance(rc, int) else 0'): 'OPEN: a `rowcount` that is no integer reads as 0 affected rows.',
-    ('core/caller_tx.py', '_exec_generic_sync', SiteKind.IF_EXPRESSION, 'int(rc) if isinstance(rc, int) else 0'): 'OPEN: a `rowcount` that is no integer reads as 0 affected rows.',
 }
 
 

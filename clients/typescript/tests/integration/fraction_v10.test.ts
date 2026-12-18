@@ -53,7 +53,7 @@ const DEFINITIONS = Definitions({
       return ok({
         sendKind: sent.kind,
         sendCode: sent.kind === "NOT_SENT" && sent.reason.kind === "INVALID_CALL" ? sent.reason.code : "",
-        sendField: sent.kind === "NOT_SENT" && sent.reason.kind === "INVALID_CALL" ? sent.reason.field : "",
+        sendField: sent.kind === "NOT_SENT" && sent.reason.kind === "INVALID_CALL" ? (sent.reason.field ?? "names no field") : "",
       });
     }),
   ],
@@ -84,7 +84,7 @@ describe("a length with a part below one microsecond, in the other call families
           const sent = await tx.send(work, { tag: "a" }, { delay: FRACTION });
 
           if (sent.kind === "NOT_SENT" && sent.reason.kind === "INVALID_CALL") {
-            sendField = sent.reason.field;
+            sendField = sent.reason.field ?? "names no field";
           }
 
           return sent;

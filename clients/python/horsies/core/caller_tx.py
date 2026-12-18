@@ -13,8 +13,8 @@ from datetime import datetime, timezone
 from typing import Any, Final, cast, final
 
 import horsies._core as _core
+from horsies._reasons import CallName, HorsiesDefect, InvalidCall, InvalidCallCode, ReasonSubject
 from horsies.core.wire_fields import required_field
-from horsies._reasons import CallName, InvalidCall, InvalidCallCode, ReasonSubject
 
 _DOLLAR_PARAM_RE: Final[re.Pattern[str]] = re.compile(r'\$(\d+)')
 
@@ -174,7 +174,7 @@ def make_async_driver_runner(conn: object) -> Callable[[dict[str, object]], Awai
                 return await _exec_sqlalchemy_async(conn, named_sql, params, shape)
             return await _exec_generic_async(conn, sql, params, shape)
         except BaseException as exc:
-            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            if isinstance(exc, (KeyboardInterrupt, SystemExit, HorsiesDefect)):
                 raise
             sqlstate, lost = _extract_sqlstate(exc)
             return {
@@ -204,7 +204,7 @@ def make_blocking_driver_runner(conn: object) -> Callable[[dict[str, object]], d
                 return _exec_sqlalchemy_sync(conn, named_sql, params, shape)
             return _exec_generic_sync(conn, sql, params, shape)
         except BaseException as exc:
-            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            if isinstance(exc, (KeyboardInterrupt, SystemExit, HorsiesDefect)):
                 raise
             sqlstate, lost = _extract_sqlstate(exc)
             return {
@@ -275,6 +275,15 @@ def _exec_sqlalchemy_sync(
     return {'ok': True, 'rows': _normalize_rows(res.fetchall())}
 
 
+def _generic_rowcount(res: object) -> int:
+    """The affected-row count of the result of a statement of an unknown driver. The DB-API `rowcount` is -1 when the
+    driver cannot tell; that reads as 0 rows. A result with no integer `rowcount` is a defect of the driver adapter."""
+    rowcount = getattr(res, 'rowcount', None)
+    if not isinstance(rowcount, int) or isinstance(rowcount, bool):
+        raise HorsiesDefect('caller_tx', f'driver fact missing: the result of type {type(res).__name__} has no integer rowcount')
+    return max(0, rowcount)
+
+
 async def _exec_generic_async(
     conn: Any, sql: str, params: list[object], shape: str
 ) -> dict[str, object]:
@@ -282,15 +291,14 @@ async def _exec_generic_async(
     if shape == 'NO_ROWS':
         if isinstance(res, str):
             return {'ok': True, 'affected': _extract_affected_from_status(res)}
-        rc = getattr(res, 'rowcount', 0)
-        return {'ok': True, 'affected': max(0, int(rc) if isinstance(rc, int) else 0)}
+        return {'ok': True, 'affected': _generic_rowcount(res)}
     if hasattr(res, 'fetchall'):
         fetched = res.fetchall()
         rows = await fetched if inspect.isawaitable(fetched) else fetched
         return {'ok': True, 'rows': _normalize_rows(rows)}
     if isinstance(res, list):
         return {'ok': True, 'rows': _normalize_rows(cast('list[Sequence[object]]', res))}
-    return {'ok': True, 'rows': []}
+    raise HorsiesDefect('caller_tx', f'driver fact missing: a statement result of type {type(res).__name__} has no rows, no list and no row count to read')
 
 
 def _exec_generic_sync(
@@ -300,14 +308,13 @@ def _exec_generic_sync(
     if shape == 'NO_ROWS':
         if isinstance(res, str):
             return {'ok': True, 'affected': _extract_affected_from_status(res)}
-        rc = getattr(res, 'rowcount', 0)
-        return {'ok': True, 'affected': max(0, int(rc) if isinstance(rc, int) else 0)}
+        return {'ok': True, 'affected': _generic_rowcount(res)}
     if hasattr(res, 'fetchall'):
         rows = res.fetchall()
         return {'ok': True, 'rows': _normalize_rows(rows)}
     if isinstance(res, list):
         return {'ok': True, 'rows': _normalize_rows(cast('list[Sequence[object]]', res))}
-    return {'ok': True, 'rows': []}
+    raise HorsiesDefect('caller_tx', f'driver fact missing: a statement result of type {type(res).__name__} has no rows, no list and no row count to read')
 
 
 # --- Database-step SQL connections over CoreStepTx

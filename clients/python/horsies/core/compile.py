@@ -33,7 +33,6 @@ from horsies.core.codec_failures import DecodeFailure
 from horsies.core.exception_text import exception_end_text
 from horsies.core.codec import (
     SIGNAL_BUFFER_LIMIT_ATTR,
-    SIGNAL_NAME_ATTR,
     ValueCodecBridgeAdapter,
     decode_bytes,
     encode_value,
@@ -42,7 +41,7 @@ from horsies.core.codec import (
 from horsies.core.retry_wire import retry_dict, retry_entry_code, td_us
 from horsies.core.worker.child_entry import child_launch_arguments
 from horsies.core.worker.rerun_entry import read_worker_entry
-from horsies.core.durable import wrap_async_durable_body, wrap_blocking_durable_body
+from horsies.core.durable import _declared_signal_name, workflow_hook_version, wrap_async_durable_body, wrap_blocking_durable_body
 from horsies.core.graph import GraphBuildState
 from horsies.core.wire_fields import required_field
 
@@ -73,10 +72,6 @@ if TYPE_CHECKING:
         Task,
         WorkflowDefinition,
     )
-
-
-SEPARATE_DATABASE_POLL_DEFAULT_MICROSECONDS: Final[int] = 100_000
-"""The poll interval that a separate app database writes when its reader names none."""
 
 
 def _td_days(td: timedelta) -> int:
@@ -118,7 +113,7 @@ def _hook_target_dict(hook: EndHook) -> dict[str, object]:
     return {
         'kind': 'WORKFLOW_VERSION',
         'workflow_name': hook._target.name,
-        'version': getattr(hook._target, 'version', 1),
+        'version': workflow_hook_version(hook),
     }
 
 
@@ -277,10 +272,9 @@ def compile_app_definitions(
         sig_entries: list[dict[str, object]] = []
         sig_names: list[str] = []
         for s in wf_impl._signals:
-            s_name = getattr(s, SIGNAL_NAME_ATTR, s.__name__)
-            s_limit = getattr(s, SIGNAL_BUFFER_LIMIT_ATTR, 1)
-            sig_entries.append({'name': str(s_name), 'buffer_limit': int(s_limit)})
-            sig_names.append(str(s_name))
+            s_name = _declared_signal_name(s, 'compile.signal')
+            sig_entries.append({'name': s_name, 'buffer_limit': _declared_buffer_limit(s)})
+            sig_names.append(s_name)
         if wf.name not in workflows_by_name:
             workflows_by_name[wf.name] = {
                 'name': wf.name,
@@ -320,7 +314,7 @@ def compile_app_definitions(
         workflow_versions.append(ver_entry)
 
     for sched in definitions._schedules:
-        code_schedule = _compile_code_schedule(sched, _add_ret)
+        code_schedule = _compile_code_schedule(sched, _add_ret, definitions._default_retention)
         if code_schedule is not None:
             code_schedules.append(code_schedule)
 
@@ -338,14 +332,25 @@ def compile_app_definitions(
     return app_defs, task_checks
 
 
+def _declared_buffer_limit(signal_cls: type[object]) -> int:
+    """The buffer limit that `@horsies.signal` set. The spec has no default: a class without one is a defect."""
+    limit = getattr(signal_cls, SIGNAL_BUFFER_LIMIT_ATTR, None)
+    if not isinstance(limit, int) or isinstance(limit, bool):
+        raise HorsiesDefect('compile.signal', f'signal class {signal_cls.__name__} has no buffer limit from @horsies.signal')
+    return limit
+
+
 def _compile_code_schedule(
     sched: Schedule,
     add_ret: Callable[[str, Retention], None],
+    default_retention: Retention,
 ) -> dict[str, object] | None:
     """The code schedule for the core, or `None` for a schedule whose input does not encode.
 
     Such a schedule is not compiled: the read of the definitions reports `SCHEDULE_INPUT_DOES_NOT_FIT`, and `create`
-    and `check` refuse on it. No input is made up.
+    and `check` refuse on it. No input is made up. A database step has no retention of its own: the schedule that names
+    one takes the `default_retention` of the definitions (the core refuses that target, `SCHEDULE_TARGET_NOT_QUEUED_TASK`,
+    and the wire needs a retention).
     """
     from horsies._definitions import DatabaseStepTask, Retention, Task, retention_of
 
@@ -353,9 +358,7 @@ def _compile_code_schedule(
     if sched._retention is not None:
         ret = sched._retention
     elif isinstance(target, DatabaseStepTask):
-        # A database step has no retention. The core refuses this target (`SCHEDULE_TARGET_NOT_QUEUED_TASK`), so the
-        # retention below is never used by a run.
-        ret = Retention.days(1)
+        ret = default_retention
     else:
         ret = retention_of(target)
     if isinstance(target, (Task, DatabaseStepTask)):
@@ -723,7 +726,9 @@ def compile_client_config(
         elif rw._kind == 'LISTEN_ON_SESSION_URL':
             rw_dict = {'kind': 'LISTEN_ON_SESSION_URL', 'session_url': rw._session_url}
         else:
-            rw_dict = {'kind': 'POLL', 'every_micros': td_us(rw._every) if rw._every is not None else SEPARATE_DATABASE_POLL_DEFAULT_MICROSECONDS}
+            if rw._every is None:
+                raise HorsiesDefect('compile.relay_wake', f'a poll relay wake of the app database {adb._name} has no interval')
+            rw_dict = {'kind': 'POLL', 'every_micros': td_us(rw._every)}
         app_dbs[adb._name] = {
             'kind': 'SEPARATE',
             'url': adb._url,

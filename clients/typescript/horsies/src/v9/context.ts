@@ -453,6 +453,15 @@ function getRefRetention(
   return def?._retention;
 }
 
+/** A fact of a reference, a hook or a change member that its constructor always sets. A missing fact is a defect. */
+function requiredRefFact<T>(value: T | undefined, owner: string, fact: string): T {
+  if (value === undefined) {
+    throw new HorsiesDefect("ctx", `core fact missing: ${owner} has no ${fact}`);
+  }
+
+  return value;
+}
+
 function getWorkflowRefName(run: WorkflowRunRef<unknown, unknown, unknown>): string {
   const known = knownWorkflowName(run);
 
@@ -530,7 +539,7 @@ function encodeEndHooks(hooks: readonly EndHook<never>[] | undefined): CtxEndHoo
     if (internal._kind === "TASK") {
       out.push({
         kind: "task",
-        taskName: internal._taskName ?? "",
+        taskName: requiredRefFact(internal._taskName, "a task end hook", "task name"),
         deadline:
           internal._deadline !== undefined
             ? { kind: "after_end", length: durationToMicros(internal._deadline, "endHooks.deadline") }
@@ -539,8 +548,8 @@ function encodeEndHooks(hooks: readonly EndHook<never>[] | undefined): CtxEndHoo
     } else {
       out.push({
         kind: "workflow_version",
-        workflowName: internal._workflowName ?? "",
-        version: internal._workflowVersion ?? 1,
+        workflowName: requiredRefFact(internal._workflowName, "a workflow end hook", "workflow name"),
+        version: requiredRefFact(internal._workflowVersion, "a workflow end hook", "workflow version"),
       });
     }
   }
@@ -604,11 +613,15 @@ function encodeCtxOnce(key: Once | undefined): CtxSendReqOnce | null {
 
   const dur = k._window ?? k._keep;
 
+  if (dur === undefined || dur === null) {
+    throw new HorsiesDefect("key.window", `the key ${k._key} is not FOREVER and names no window and no keep duration`);
+  }
+
   return {
     key: k._key,
     keep: {
       kind: "after_end",
-      micros: BigInt(dur !== undefined && dur !== null ? durationToMicros(dur, "key.window") : 0),
+      micros: BigInt(durationToMicros(dur, "key.window")),
     },
   };
 }
@@ -813,14 +826,12 @@ function makeSignalSentOrAwaiting<R>(
   retention: RetentionInternal,
   replySchema: Schema<R> | undefined,
 ): SignalSent | SignalAwaitingReply<R> {
-  const bufferedPart = delivery === "BUFFERED" && buffered !== null ? { buffered } : {};
-
   if (replySchema !== undefined) {
     const awaiting: SignalAwaitingReplyInternal<R> = {
       [brand]: "SignalAwaitingReply",
       run,
       delivery,
-      ...bufferedPart,
+      ...(delivery === "BUFFERED" && buffered !== null ? { buffered } : {}),
       _signalSeq: signalSeq,
       _dedupDigest: dedupDigest,
       _retention: retention,
@@ -833,7 +844,7 @@ function makeSignalSentOrAwaiting<R>(
   const sent: SignalSentInternal = {
     run,
     delivery,
-    ...bufferedPart,
+    ...(delivery === "BUFFERED" && buffered !== null ? { buffered } : {}),
     _signalSeq: signalSeq,
     _dedupDigest: dedupDigest,
     _retention: retention,
@@ -940,7 +951,7 @@ export function decodeStepOutcome<O, E>(
 
       // SAFETY: declared/system error union matches the validated error payload.
       return decodedOrDefect(
-        reviveFailedStep("ctx.step", ans.errorCode, ans.errorMessage ?? "", parsedData, declaredErrors, endedFactsOf(ans), ledger),
+        reviveFailedStep("ctx.step", ans.errorCode, ans.errorMessage ?? undefined, parsedData, declaredErrors, endedFactsOf(ans), ledger),
         "ctx.step",
         "the stored error data of a step",
       ) as StepOutcome<O, E>;
@@ -993,9 +1004,9 @@ export function requireEndedFailure(fact: string, failure: EndedFailure | null):
   return failure;
 }
 
-/** The public `detail` of a system failure is text: a message that the run did not give is the empty text there. */
-export function failureMessageText(message: EndedFailure["message"]): string {
-  return message.kind === "given" ? message.text : "";
+/** The public `detail` of a system failure: the message that the run gave, or absent when the run gave none. */
+export function failureMessageText(message: EndedFailure["message"]): string | undefined {
+  return message.kind === "given" ? message.text : undefined;
 }
 
 /** `NOT_READ` of a wait member: the wait could not read, for `reason`. */
@@ -1228,7 +1239,7 @@ function decodeObservedFact(
       }
 
       if (cm._isUntyped && cm._declaredErrors.length === 0) {
-        return makeEncodedError(taskFailure.errorCode, "", errorBytes);
+        return makeEncodedError(taskFailure.errorCode, errorBytes);
       }
 
       return outcomeOrUnreadable(
@@ -1337,7 +1348,7 @@ function encodeChangeMember(
           : ({
               kind: "published_value",
               workflowName: cm._defName,
-              valueName: cm._publishedName ?? "",
+              valueName: requiredRefFact(cm._publishedName, "a PUBLISHED change member", "published value name"),
             } as const);
 
     return {
@@ -1360,7 +1371,7 @@ function encodeChangeMember(
       : ({
           kind: "published_value",
           taskName: cm._defName,
-          valueName: cm._publishedName ?? "",
+          valueName: requiredRefFact(cm._publishedName, "a PUBLISHED change member", "published value name"),
         } as const);
 
   return {
@@ -3456,9 +3467,9 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     if (!parsed.ok || parsed.eventSeq === null || parsed.eventSeq === undefined) {
       const refused = makeInvalidCall(
         // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        (parsed.code ?? "TEXT_FORM_MALFORMED") as InvalidCallCode,
+        requiredRefFact(parsed.code ?? undefined, "the parse answer of a quarantine id", "code") as InvalidCallCode,
         "UNBLOCK_WORKFLOW_RUN",
-        parsed.detail ?? "invalid quarantine id",
+        requiredRefFact(parsed.detail ?? undefined, "the parse answer of a quarantine id", "detail"),
         "quarantine",
       );
 

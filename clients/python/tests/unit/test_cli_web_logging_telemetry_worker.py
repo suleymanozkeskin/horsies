@@ -398,7 +398,6 @@ def test_logging_configure_levels_and_refresh(level_arg: int | str, expected_lev
         pytest.param(NotSent(InvalidCall(code=InvalidCallCode.INPUT_REFUSED, field='input', subject=ReasonSubject(call=CallName.SEND, target=None), detail='i')), 'INVALID_CALL', id='label_invalid_call'),
         pytest.param(NotSent(DeployError(code=DeployCode.DATABASE_SCHEMA_OBJECT_MISSING, subject=ReasonSubject(call=CallName.SEND, target=None), detail='d')), 'DEPLOY_ERROR', id='label_deploy_error'),
         pytest.param(NotSent(TransientError(code=TransientCode.DATABASE_UNREACHABLE, subject=ReasonSubject(call=CallName.SEND, target=None), detail='t')), 'TRANSIENT_ERROR', id='label_transient_error'),
-        pytest.param(object(), 'INVALID_CALL', id='label_unknown_fallback'),
     ],
 )
 def test_telemetry_result_label_mapping(outcome: object, expected_label: str) -> None:

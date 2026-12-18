@@ -130,7 +130,7 @@ export function makeInvalidCall(
     retry: "AFTER_CALL_CHANGE",
     subject,
     detail,
-    field: field ?? "",
+    ...(field !== undefined ? { field } : {}),
   };
 }
 
@@ -311,69 +311,59 @@ function isWireObj(val: WireJson | undefined): val is WireJsonObject {
   return val !== null && val !== undefined && typeof val === "object" && !Array.isArray(val);
 }
 
-function strField(obj: WireJsonObject, key: string): string {
-  const val = obj[key];
-
-  return typeof val === "string" ? val : "";
-}
+const REFUSAL_SUBJECT = "wire.refusal";
 
 /** The text at `key` of a record that the core writes. A key that is not there, or is no text, is a defect: the core always gives it. */
-function requiredStrField(obj: WireJsonObject, key: string, subject: string): string {
+function recordText(obj: WireJsonObject, key: string): string {
   const val = obj[key];
 
   if (typeof val !== "string") {
-    throw new HorsiesDefect(subject, `core fact missing: the record of the core has no text at key ${key}`);
+    throw new HorsiesDefect(REFUSAL_SUBJECT, `core fact missing: the record of the core has no text at key ${key}`);
   }
 
   return val;
 }
 
-function optStrField(obj: WireJsonObject, key: string): string | undefined {
+/** The whole number at `key` of a record that the core writes. A key that is not there, or is no whole number, is a defect. */
+function recordCount(obj: WireJsonObject, key: string): number {
   const val = obj[key];
 
-  return typeof val === "string" ? val : undefined;
+  if (typeof val !== "number" || !Number.isSafeInteger(val)) {
+    throw new HorsiesDefect(REFUSAL_SUBJECT, `core fact missing: the record of the core has no whole number at key ${key}`);
+  }
+
+  return val;
 }
 
-function numField(obj: WireJsonObject, key: string): number {
+/** The member `key` of a record that the core writes, as a record. A key that is not there, or is no record, is a defect. */
+function recordObject(obj: WireJsonObject, key: string): WireJsonObject {
   const val = obj[key];
 
-  return typeof val === "number" ? val : 0;
+  if (!isWireObj(val)) {
+    throw new HorsiesDefect(REFUSAL_SUBJECT, `core fact missing: the record of the core has no record at key ${key}`);
+  }
+
+  return val;
 }
 
-function dateFromMicrosValue(val: WireJson | undefined): Date {
-  if (typeof val === "number") {
-    return new Date(Math.trunc(val / 1_000));
+/** An instant that the core writes as whole microseconds since the epoch. Anything else is a defect. */
+function instantOf(val: WireJson | undefined, key: string): Date {
+  if (typeof val !== "number" || !Number.isSafeInteger(val)) {
+    throw new HorsiesDefect(REFUSAL_SUBJECT, `core fact missing: the record of the core has no instant (whole microseconds) at key ${key}`);
   }
 
-  if (typeof val === "string") {
-    const parsed = Date.parse(val);
-
-    if (!Number.isNaN(parsed)) {
-      return new Date(parsed);
-    }
-  }
-
-  return new Date(0);
+  return new Date(Math.trunc(val / 1_000));
 }
 
-function dateFromMicrosField(obj: WireJsonObject, ...keys: string[]): Date {
-  for (const key of keys) {
-    if (obj[key] !== undefined && obj[key] !== null) {
-      return dateFromMicrosValue(obj[key]);
-    }
-  }
-
-  return new Date(0);
+function recordInstant(obj: WireJsonObject, key: string): Date {
+  return instantOf(obj[key], key);
 }
 
-function optionalDateFromMicrosField(obj: WireJsonObject, ...keys: string[]): Date | undefined {
-  for (const key of keys) {
-    if (obj[key] !== undefined && obj[key] !== null) {
-      return dateFromMicrosValue(obj[key]);
-    }
-  }
+/** The instant at `key`, or `undefined` when the record has no such key (the spec names a run end whose time is not known). */
+function optionalRecordInstant(obj: WireJsonObject, key: string): Date | undefined {
+  const val = obj[key];
 
-  return undefined;
+  return val === undefined || val === null ? undefined : instantOf(val, key);
 }
 
 const RUN_END_KINDS: readonly RunEndKind[] = ["COMPLETED", "FAILED", "CANCELLED", "DEADLINE_PASSED"];
@@ -384,52 +374,46 @@ function optionalRunEndKind(obj: WireJsonObject, key: string): RunEndKind | unde
   return RUN_END_KINDS.find((kind) => kind === raw);
 }
 
-function parseNamedTarget(raw: WireJson | null | undefined): NamedTarget | undefined {
-  if (!isWireObj(raw ?? undefined)) {
-    return undefined;
+const NAME_KINDS: readonly NameKind[] = ["TASK", "WORKFLOW", "SCHEDULE", "QUEUE", "RUN_LIMIT"];
+
+function parseNamedTarget(raw: WireJsonObject): NamedTarget {
+  const kind = recordText(raw, "name_kind");
+  const nameKind = NAME_KINDS.find((candidate) => candidate === kind);
+
+  if (nameKind === undefined) {
+    throw new HorsiesDefect(REFUSAL_SUBJECT, `core fact unknown: the name kind ${kind} is none of ${NAME_KINDS.join(", ")}`);
   }
 
-  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-  const obj = raw as WireJsonObject;
-  const kind = obj["name_kind"] ?? obj["kind"];
-  const name = obj["name"];
-
-  if (typeof kind === "string" && typeof name === "string") {
-    return { kind: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ kind as NameKind, name };
-  }
-
-  return undefined;
+  return { kind: nameKind, name: recordText(raw, "name") };
 }
 
-function parseRunId(raw: WireJson | undefined, kindHint?: string): TaskRunId | WorkflowRunId {
+/** A run id as the core writes it: `{ kind: "task" | "workflow", id }`. */
+function parseRunId(raw: WireJson | undefined, key: string): TaskRunId | WorkflowRunId {
   const makers = reqIdMakers();
 
-  if (typeof raw === "string") {
-    if (raw.startsWith("wf_") || kindHint === "WORKFLOW") {
-      return makers.workflowRunId(raw);
-    }
-
-    return makers.taskRunId(raw);
+  if (!isWireObj(raw)) {
+    throw new HorsiesDefect(REFUSAL_SUBJECT, `core fact missing: the record of the core has no run id record at key ${key}`);
   }
 
-  if (isWireObj(raw)) {
-    const id = strField(raw, "id");
-    const kind = strField(raw, "kind").toLowerCase();
+  const id = recordText(raw, "id");
+  const kind = recordText(raw, "kind");
 
-    return kind === "workflow" || id.startsWith("wf_")
-      ? makers.workflowRunId(id)
-      : makers.taskRunId(id);
+  switch (kind) {
+    case "task":
+      return makers.taskRunId(id);
+    case "workflow":
+      return makers.workflowRunId(id);
+    default:
+      throw new HorsiesDefect(REFUSAL_SUBJECT, `core fact unknown: the run kind ${kind} is neither task nor workflow`);
   }
-
-  return makers.taskRunId("");
 }
 
-function parseRunIdList(raw: WireJson | undefined): readonly (TaskRunId | WorkflowRunId)[] {
+function parseRunIdList(raw: WireJson | undefined, key: string): readonly (TaskRunId | WorkflowRunId)[] {
   if (!Array.isArray(raw)) {
-    return [];
+    throw new HorsiesDefect(REFUSAL_SUBJECT, `core fact missing: the record of the core has no list of run ids at key ${key}`);
   }
 
-  return raw.map((item) => parseRunId(item));
+  return raw.map((item) => parseRunId(item, key));
 }
 
 function parseSchemaVersions(raw: WireJsonObject): SchemaVersions {
@@ -437,8 +421,8 @@ function parseSchemaVersions(raw: WireJsonObject): SchemaVersions {
 
   return {
     kind: "SCHEMA_VERSIONS",
-    found: numField(raw, "found"),
-    build: numField(raw, "build"),
+    found: recordCount(raw, "found"),
+    build: recordCount(raw, "build"),
     ...(typeof oldestServed === "number" ? { oldestServed } : {}),
   };
 }
@@ -450,21 +434,18 @@ function parseSubjectTarget(
     return undefined;
   }
 
-  const kind = raw["kind"];
+  const kind = recordText(raw, "kind");
 
-  if (kind === "run" && raw["run"] !== undefined) {
-    return parseRunId(raw["run"]);
+  switch (kind) {
+    case "run":
+      return parseRunId(raw["run"], "run");
+    case "schema_versions":
+      return parseSchemaVersions(raw);
+    case "named":
+      return parseNamedTarget(recordObject(raw, "named"));
+    default:
+      throw new HorsiesDefect(REFUSAL_SUBJECT, `core fact unknown: the subject target kind ${kind} is none of run, named, schema_versions`);
   }
-
-  if (kind === "schema_versions") {
-    return parseSchemaVersions(raw);
-  }
-
-  if (kind === "named" && isWireObj(raw["named"])) {
-    return parseNamedTarget(raw["named"]);
-  }
-
-  return parseNamedTarget(raw);
 }
 
 function decodeSubject(record: RefusalRecord): ReasonSubject {
@@ -480,6 +461,15 @@ export function refusalFromWireMeta(meta: Uint8Array): WireRefusal {
   const record = decodeRefusalRecord(meta);
 
   return refusalFromRecord(record);
+}
+
+/** The argument that an `InvalidCall` record names. The core writes it for the class; a record without it is a defect. */
+function requiredCallField(record: RefusalRecord): string {
+  if (record.field === null) {
+    throw new HorsiesDefect(REFUSAL_SUBJECT, "core fact missing: an InvalidCall record has no field");
+  }
+
+  return record.field;
 }
 
 /** Convert a decoded `RefusalRecord` into the `WireRefusal` of its code: a v10 `Reason`, or one of the three wire
@@ -517,7 +507,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         retry: "AFTER_CALL_CHANGE",
         subject,
         detail,
-        field: record.field ?? "",
+        field: requiredCallField(record),
       };
     default:
       break;
@@ -527,15 +517,12 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
     case "KEY_CONFLICT":
       return {
         kind: "KEY_CONFLICT",
-        run: parseRunId(p["existing"] ?? p["existing_run"] ?? p["existingRun"]),
+        run: parseRunId(p["existing"], "existing"),
         subject,
         detail,
       };
     case "RUN_OF_ANOTHER_DEFINITION": {
-      const found = parseNamedTarget(p["found"]) ?? {
-        kind: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ "TASK" as NameKind,
-        name: strField(p, "actual_name") || strField(p, "actualName"),
-      };
+      const found = parseNamedTarget(recordObject(p, "found"));
 
       return {
         kind: "RUN_OF_ANOTHER_DEFINITION",
@@ -555,7 +542,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         subject,
         detail,
         workflowRun: makers.workflowRunId(
-          strField(p, "workflow_run") || strField(p, "workflowRun"),
+          recordText(p, "workflow_run"),
         ),
       };
     case "GRAPH_RUN_REFUSES_END_REQUEST":
@@ -567,7 +554,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         retry: "AFTER_CALL_CHANGE",
         subject,
         detail,
-        firstSentAt: dateFromMicrosField(p, "first_sent_at", "first_sent_at_us", "firstSentAt"),
+        firstSentAt: recordInstant(p, "first_sent_at"),
       };
     case "SCHEDULE_NAME_TAKEN":
       return { kind: "SCHEDULE_NAME_TAKEN", subject, detail };
@@ -578,7 +565,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         retry: "AFTER_CALL_CHANGE",
         subject,
         detail,
-        steps: numField(p, "steps") || numField(p, "limit"),
+        steps: recordCount(p, "steps"),
       };
     case "RERUN_SOURCE_IS_CHILD":
       return {
@@ -587,7 +574,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         retry: "AFTER_CALL_CHANGE",
         subject,
         detail,
-        root: makers.workflowRunId(strField(p, "root") || strField(p, "parent")),
+        root: makers.workflowRunId(recordText(p, "root")),
       };
     case "TOKEN_OF_ANOTHER_RUN":
       return {
@@ -620,7 +607,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         retry: "AFTER_CALL_CHANGE",
         subject,
         detail,
-        openSteps: numField(p, "open_steps") || numField(p, "openSteps"),
+        openSteps: recordCount(p, "open_steps"),
       };
     case "VERSION_MOVE_OF_GRAPH_RUN":
       return { kind: "DEFECT", wireCode: "VERSION_MOVE_OF_GRAPH_RUN", subject, detail };
@@ -639,7 +626,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         retry: "AFTER_CALL_CHANGE",
         subject,
         detail,
-        signal: strField(p, "signal"),
+        signal: recordText(p, "signal"),
       };
     case "FIRE_TIME_TAKEN_BY_ANOTHER_RUN":
       return {
@@ -648,7 +635,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         retry: "AFTER_CALL_CHANGE",
         subject,
         detail,
-        run: parseRunId(p["run"] ?? p["existing_run"] ?? p["existingRun"]),
+        run: parseRunId(p["run"], "run"),
       };
     case "FEED_POSITION_AHEAD_OF_READER":
       return {
@@ -666,41 +653,33 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         subject,
         detail,
       };
+    case "BATCH_ITEM_KEY_CONFLICT":
+      return {
+        kind: "BATCH_ITEM_KEY_CONFLICT",
+        code: "BATCH_ITEM_KEY_CONFLICT",
+        retry: "AFTER_CALL_CHANGE",
+        subject,
+        detail,
+        item: recordCount(p, "item"),
+        existing: parseRunId(p["existing"], "existing"),
+      };
     case "BATCH_ITEM_REFUSED": {
-      const item = typeof p["item"] === "number" ? p["item"] : numField(p, "index");
-      const rawCause = p["cause"];
+      const rawCause = recordObject(p, "cause");
+      const causeClass = recordText(rawCause, "class");
 
-      if (isWireObj(rawCause) && strField(rawCause, "class") === "KeyConflict") {
-        return {
-          kind: "BATCH_ITEM_KEY_CONFLICT",
-          code: "BATCH_ITEM_KEY_CONFLICT",
-          retry: "AFTER_CALL_CHANGE",
-          subject,
-          detail,
-          item,
-          existing: parseRunId(rawCause["existing"]),
-        };
+      if (causeClass !== "InvalidCall") {
+        throw new HorsiesDefect(REFUSAL_SUBJECT, `core fact unknown: the cause class ${causeClass} of a refused batch item is not InvalidCall`);
       }
 
-      const cause: InvalidCall = isWireObj(rawCause)
-        ? {
-            kind: "INVALID_CALL",
-            // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-            code: requiredStrField(rawCause, "code", "wire.refusal") as InvalidCallCode,
-            retry: "AFTER_CALL_CHANGE",
-            subject,
-            detail,
-            field: strField(rawCause, "field"),
-          }
-        : {
-            kind: "INVALID_CALL",
-            // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-            code: (optStrField(p, "inner_code") ?? optStrField(p, "innerCode") ?? "INPUT_REFUSED") as InvalidCallCode,
-            retry: "AFTER_CALL_CHANGE",
-            subject,
-            detail,
-            field: optStrField(p, "inner_field") ?? optStrField(p, "innerField") ?? "",
-          };
+      const cause: InvalidCall = {
+        kind: "INVALID_CALL",
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
+        code: recordText(rawCause, "code") as InvalidCallCode,
+        retry: "AFTER_CALL_CHANGE",
+        subject,
+        detail,
+        field: recordText(rawCause, "field"),
+      };
 
       return {
         kind: "BATCH_ITEM_REFUSED",
@@ -708,7 +687,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         retry: "AFTER_CALL_CHANGE",
         subject,
         detail,
-        item,
+        item: recordCount(p, "item"),
         cause,
       };
     }
@@ -734,7 +713,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         subject,
         detail,
         end: optionalRunEndKind(p, "end"),
-        endedAt: optionalDateFromMicrosField(p, "ended_at", "ended_at_us", "endedAt"),
+        endedAt: optionalRecordInstant(p, "ended_at"),
       });
 
     case "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING":
@@ -778,17 +757,19 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         detail,
       };
     case "QUARANTINE_NOT_CURRENT": {
-      const rawCurrent = p["current"];
+      const rawCurrent = recordObject(p, "current");
+      const currentKind = recordText(rawCurrent, "kind");
       let current: QuarantineId | undefined;
 
-      if (typeof rawCurrent === "string" && rawCurrent.length > 0) {
-        current = makers.quarantineId(rawCurrent);
-      } else if (isWireObj(rawCurrent) && strField(rawCurrent, "kind") === "quarantine") {
-        const qid = strField(rawCurrent, "quarantine_id") || strField(rawCurrent, "id");
-
-        if (qid.length > 0) {
-          current = makers.quarantineId(qid);
-        }
+      switch (currentKind) {
+        case "quarantine":
+          current = makers.quarantineId(recordText(rawCurrent, "quarantine_id"));
+          break;
+        case "no_quarantine":
+          current = undefined;
+          break;
+        default:
+          throw new HorsiesDefect(REFUSAL_SUBJECT, `core fact unknown: the current quarantine kind ${currentKind} is neither quarantine nor no_quarantine`);
       }
 
       return {
@@ -817,29 +798,15 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         subject,
         detail,
       };
-    case "FEED_GAP": {
-      const rawPos = p["lowest_position"] ?? p["lowestPosition"];
-      let posText: string;
-
-      if (isWireObj(rawPos)) {
-        posText = strField(rawPos, "text");
-      } else if (typeof rawPos === "string") {
-        posText = rawPos;
-      } else {
-        posText =
-          strField(p, "earliest_available_position") ||
-          strField(p, "earliestAvailablePosition");
-      }
-
+    case "FEED_GAP":
       return {
         kind: "FEED_GAP",
         code: "FEED_GAP",
         retry: "NEVER",
         subject,
         detail,
-        lowestPosition: makeFeedPositionInline(posText),
+        lowestPosition: makeFeedPositionInline(recordText(recordObject(p, "lowest_position"), "text")),
       };
-    }
 
     case "ID_RANGE_CLOSED":
       return {
@@ -864,7 +831,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         retry: "NEVER",
         subject,
         detail,
-        deadAt: dateFromMicrosField(p, "dead_at", "dead_at_us", "deadAt"),
+        deadAt: recordInstant(p, "dead_at"),
       };
     case "VALUE_ERASED":
       return {
@@ -881,8 +848,8 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         retry: "AFTER_TARGET_STATE_CHANGE",
         subject,
         detail,
-        limit: strField(p, "limit"),
-        maxOpen: numField(p, "max_open") || numField(p, "maxOpen"),
+        limit: recordText(p, "limit"),
+        maxOpen: recordCount(p, "max_open"),
       };
     case "BATCH_ITEM_RUN_LIMIT_FULL":
       return {
@@ -891,8 +858,8 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         retry: "AFTER_TARGET_STATE_CHANGE",
         subject,
         detail,
-        item: typeof p["item"] === "number" ? p["item"] : numField(p, "index"),
-        limit: strField(p, "limit"),
+        item: recordCount(p, "item"),
+        limit: recordText(p, "limit"),
       };
     case "RUN_NOT_FOUND_MAY_STILL_COMMIT":
       return {
@@ -903,13 +870,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         detail,
       };
     case "COMMAND_NOT_ALLOWED_IN_STATE": {
-      const rawState = p["state"];
-
-      const stateStr = isWireObj(rawState)
-        ? strField(rawState, "state")
-        : typeof rawState === "string"
-          ? rawState
-          : "ENDED";
+      const stateStr = recordText(recordObject(p, "state"), "state");
 
       return {
         kind: "COMMAND_NOT_ALLOWED_IN_STATE",
@@ -936,7 +897,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         retry: "AFTER_TARGET_STATE_CHANGE",
         subject,
         detail,
-        bufferLimit: numField(p, "buffer_limit") || numField(p, "bufferLimit"),
+        bufferLimit: recordCount(p, "buffer_limit"),
       };
     case "RERUN_REFUSED_SOURCE_NOT_ENDED":
       return {
@@ -953,7 +914,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         retry: "AFTER_TARGET_STATE_CHANGE",
         subject,
         detail,
-        run: makers.workflowRunId(strField(p, "run")),
+        run: makers.workflowRunId(recordText(p, "run")),
       };
     case "KEY_RUN_ENDED_INSIDE_WINDOW":
       return {
@@ -962,13 +923,8 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         retry: "AFTER_TARGET_STATE_CHANGE",
         subject,
         detail,
-        endedRun: makers.workflowRunId(strField(p, "ended_run") || strField(p, "run")),
-        windowEndsAt: dateFromMicrosField(
-          p,
-          "window_ends_at",
-          "window_ends_at_us",
-          "windowEndsAt",
-        ),
+        endedRun: makers.workflowRunId(recordText(p, "ended_run")),
+        windowEndsAt: recordInstant(p, "window_ends_at"),
       };
     case "KEY_RUN_ENDED_KEY_KEPT_FOREVER":
       return {
@@ -977,7 +933,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         retry: "AFTER_CALL_CHANGE",
         subject,
         detail,
-        endedRun: makers.workflowRunId(strField(p, "ended_run") || strField(p, "run")),
+        endedRun: makers.workflowRunId(recordText(p, "ended_run")),
       };
     case "STEP_NOT_RECORDED_YET":
       return {
@@ -1004,28 +960,32 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         detail,
       };
     case "APPLY_REFUSED": {
-      const rawCause = p["cause"] ?? p["refusal"];
+      const rawCause = recordObject(p, "cause");
+      const causeClass = recordText(rawCause, "class");
       let cause: DeployError | InvalidCall;
 
-      if (isWireObj(rawCause) && strField(rawCause, "class") === "Deploy") {
-        cause = {
-          kind: "DEPLOY_ERROR",
-          code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ requiredStrField(rawCause, "code", "wire.refusal") as DeployCode,
-          retry: "AFTER_DEPLOYMENT_CHANGE",
-          subject,
-          detail,
-        };
-      } else if (isWireObj(rawCause)) {
-        cause = {
-          kind: "INVALID_CALL",
-          code: /* SAFETY: core refusal envelope narrows to the declared refusal union for this operation. */ requiredStrField(rawCause, "code", "wire.refusal") as InvalidCallCode,
-          retry: "AFTER_CALL_CHANGE",
-          subject,
-          detail,
-          field: strField(rawCause, "field"),
-        };
-      } else {
-        cause = makeInvalidCall("INPUT_REFUSED", subject.call, detail);
+      switch (causeClass) {
+        case "Deploy":
+          cause = {
+            kind: "DEPLOY_ERROR",
+            code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ recordText(rawCause, "code") as DeployCode,
+            retry: "AFTER_DEPLOYMENT_CHANGE",
+            subject,
+            detail,
+          };
+          break;
+        case "InvalidCall":
+          cause = {
+            kind: "INVALID_CALL",
+            code: /* SAFETY: core refusal envelope narrows to the declared refusal union for this operation. */ recordText(rawCause, "code") as InvalidCallCode,
+            retry: "AFTER_CALL_CHANGE",
+            subject,
+            detail,
+            field: recordText(rawCause, "field"),
+          };
+          break;
+        default:
+          throw new HorsiesDefect(REFUSAL_SUBJECT, `core fact unknown: the cause class ${causeClass} of a refused apply is neither Deploy nor InvalidCall`);
       }
 
       return {
@@ -1039,31 +999,31 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
     }
 
     case "OUTCOME_UNKNOWN": {
-      const rawLostCall = p["lost_call"];
-      let lostCallText: string | undefined;
-      let newRuns: readonly (TaskRunId | WorkflowRunId)[] = [];
+      const rawLostCall = recordObject(p, "lost_call");
 
-      if (isWireObj(rawLostCall)) {
-        lostCallText = optStrField(rawLostCall, "text");
-        newRuns = parseRunIdList(rawLostCall["new_runs"]);
-      } else {
-        lostCallText = optStrField(p, "lost_call_text") ?? optStrField(p, "lostCallText");
-        newRuns = parseRunIdList(p["new_runs"] ?? p["newRuns"]);
-      }
-
-      return makeLostReply(subject, detail, { keyed: false, text: lostCallText, runs: newRuns });
+      return makeLostReply(subject, detail, {
+        keyed: false,
+        text: recordText(rawLostCall, "text"),
+        runs: parseRunIdList(rawLostCall["new_runs"], "new_runs"),
+      });
     }
 
     case "OUTCOME_UNKNOWN_CALL_AGAIN":
       return makeLostReply(subject, detail, { keyed: true });
     case "OUTCOME_UNKNOWABLE": {
-      const rawRunIds = p["run_ids"] ?? p["runIds"];
-      let runIds: readonly (TaskRunId | WorkflowRunId)[] = [];
+      const rawRunIds = recordObject(p, "run_ids");
+      const runIdsKind = recordText(rawRunIds, "kind");
+      let runIds: readonly (TaskRunId | WorkflowRunId)[];
 
-      if (isWireObj(rawRunIds) && strField(rawRunIds, "kind") === "runs") {
-        runIds = parseRunIdList(rawRunIds["runs"]);
-      } else if (Array.isArray(rawRunIds)) {
-        runIds = parseRunIdList(rawRunIds);
+      switch (runIdsKind) {
+        case "runs":
+          runIds = parseRunIdList(rawRunIds["runs"], "runs");
+          break;
+        case "no_run_exists":
+          runIds = [];
+          break;
+        default:
+          throw new HorsiesDefect(REFUSAL_SUBJECT, `core fact unknown: the run ids kind ${runIdsKind} is neither runs nor no_run_exists`);
       }
 
       return {
@@ -1077,18 +1037,11 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
     }
 
     case "CALLER_TRANSACTION_FAILED": {
-      const rawCause = p["cause"];
-      let cause: TransientCode | DeployCode;
-
-      if (isWireObj(rawCause)) {
-        cause = /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ requiredStrField(rawCause, "code", "wire.refusal") as
-          | TransientCode
-          | DeployCode;
-      } else if (typeof rawCause === "string" && rawCause.length > 0) {
-        cause = /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ rawCause as TransientCode | DeployCode;
-      } else {
-        cause = "DATABASE_TRANSACTION_ROLLED_BACK";
-      }
+      // The class of the cause (`Transient`, `Deploy`, `CallerTransaction`) selects the catalog of its code; the public
+      // cause is that code.
+      const rawCause = recordObject(p, "cause");
+      // SAFETY: core refusal envelope narrows the code of each cause class to the declared catalogs.
+      const cause = recordText(rawCause, "code") as TransientCode | DeployCode;
 
       return {
         kind: "CALLER_TRANSACTION_FAILED",

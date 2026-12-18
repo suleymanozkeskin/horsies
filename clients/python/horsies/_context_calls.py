@@ -21,7 +21,7 @@ from horsies._outcome_support import track_if_failed
 from horsies._outcomes import Err, NotApplied, NotRead, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Ok
 from horsies._reasons import CallName, HorsiesDefect, InvalidCall, InvalidCallCode, ReasonSubject
 from horsies._outcomes import NoStopRequest, StopRequested
-from horsies._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId
+from horsies._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId, RanOnTestRuntime
 from horsies.core.codec import decode_bytes, encode_value
 from horsies.core.durable import (
     DurableContextEngine,
@@ -315,7 +315,7 @@ class AsyncAttempt:
     _output: AsyncOutputWriter
     _app: AsyncNoWaitApp
     _run: TaskRunId
-    _worker: WorkerId | None
+    _worker: WorkerId | RanOnTestRuntime
     _origin: Origin | None
     _root_origin: Origin | None
 
@@ -327,7 +327,7 @@ class AsyncAttempt:
         self._app = AsyncNoWaitApp(core_attempt)
         self._run = TaskRunId._from_uuid(_attempt_task_uuid(core_attempt))
         worker_id = core_attempt.worker_id
-        self._worker = None if worker_id is None else WorkerId._from_int(worker_id)
+        self._worker = RanOnTestRuntime() if worker_id is None else WorkerId._from_int(worker_id)
         self._origin = None if core_attempt.origin is None else decode_origin_dict(core_attempt.origin)
         self._root_origin = None if core_attempt.root_origin is None else decode_origin_dict(core_attempt.root_origin)
 
@@ -363,9 +363,7 @@ class AsyncAttempt:
         return self._core.attempt
 
     @property
-    def worker(self) -> WorkerId:
-        if self._worker is None:
-            raise HorsiesDefect('attempt.worker', 'core fact missing: this attempt names no worker (a test runtime attempt has none)')
+    def worker(self) -> WorkerId | RanOnTestRuntime:
         return self._worker
 
     @property
@@ -391,7 +389,7 @@ class AsyncAttempt:
         retention_class = _attempt_retention_class(self._core, 'attempt.publish')
         built = build_attempt_publish_call(self._run._uuid, retention_class, published, value)
         if isinstance(built, InvalidCall):
-            raise HorsiesDefect('attempt.publish', built.detail)
+            raise HorsiesDefect('attempt.publish', f'the publish call is invalid: {built.code.value} (field {built.field})')
         answered, ans_meta, ans_values = await self._core.run_wire_async(built[0], built[1])
         _ = decode_attempt_publish_reply(answered, ans_meta, ans_values)
 
@@ -1135,7 +1133,7 @@ class Attempt:
     _output: OutputWriter
     _app: NoWaitApp
     _run: TaskRunId
-    _worker: WorkerId | None
+    _worker: WorkerId | RanOnTestRuntime
     _origin: Origin | None
     _root_origin: Origin | None
 
@@ -1147,7 +1145,7 @@ class Attempt:
         self._app = NoWaitApp(core_attempt)
         self._run = TaskRunId._from_uuid(_attempt_task_uuid(core_attempt))
         worker_id = core_attempt.worker_id
-        self._worker = None if worker_id is None else WorkerId._from_int(worker_id)
+        self._worker = RanOnTestRuntime() if worker_id is None else WorkerId._from_int(worker_id)
         self._origin = None if core_attempt.origin is None else decode_origin_dict(core_attempt.origin)
         self._root_origin = None if core_attempt.root_origin is None else decode_origin_dict(core_attempt.root_origin)
 
@@ -1183,9 +1181,7 @@ class Attempt:
         return self._core.attempt
 
     @property
-    def worker(self) -> WorkerId:
-        if self._worker is None:
-            raise HorsiesDefect('attempt.worker', 'core fact missing: this attempt names no worker (a test runtime attempt has none)')
+    def worker(self) -> WorkerId | RanOnTestRuntime:
         return self._worker
 
     @property
@@ -1211,7 +1207,7 @@ class Attempt:
         retention_class = _attempt_retention_class(self._core, 'attempt.publish')
         built = build_attempt_publish_call(self._run._uuid, retention_class, published, value)
         if isinstance(built, InvalidCall):
-            raise HorsiesDefect('attempt.publish', built.detail)
+            raise HorsiesDefect('attempt.publish', f'the publish call is invalid: {built.code.value} (field {built.field})')
         answered, ans_meta, ans_values = self._core.run_wire_blocking(built[0], built[1])
         _ = decode_attempt_publish_reply(answered, ans_meta, ans_values)
 

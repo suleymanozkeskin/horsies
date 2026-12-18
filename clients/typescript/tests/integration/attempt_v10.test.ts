@@ -79,6 +79,9 @@ const WORK_BODY = implement(Work, async (attempt, input): Promise<TaskResult<num
       return ok(6);
     }
 
+    case "worker":
+      return ok("kind" in attempt.worker && attempt.worker.kind === "RAN_ON_TEST_RUNTIME" ? 11 : 12);
+
     default:
       return err({ kind: "UNUSED" }) as unknown as TaskResult<number>;
   }
@@ -164,6 +167,10 @@ describe("task body on the test runtime", () => {
 
     assert.equal(result.kind, "NOT_COMPLETED");
     assert.match(result.text, /FAILED_OUTCOME_RETURNED: the body returned NOT_SENT of/);
+  });
+
+  test("an attempt of the test runtime names the test runtime as its worker", async () => {
+    assert.match((await runMode("worker")).text, /"value":11/);
   });
 
   test("publish gives no outcome and the run goes on", async () => {

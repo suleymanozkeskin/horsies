@@ -763,6 +763,12 @@ class WorkerId:
 
 
 @final
+@dataclass(frozen=True)
+class RanOnTestRuntime:
+    """The attempt ran on the test runtime: no worker process claimed it, so it has no `WorkerId`."""
+
+
+@final
 class FeedPosition:
     """Position of one event in the event feed."""
 
@@ -914,10 +920,10 @@ class EncodedValue:
 @final
 @dataclass(frozen=True)
 class EncodedError:
-    """A declared error left encoded: its `code` and encoded `data`."""
+    """A declared error left encoded: its `code` and encoded `data` (`None` when the error carries no data)."""
 
     code: str
-    data: EncodedValue
+    data: EncodedValue | None
 
 
 class EndedBy(Enum):
@@ -1751,7 +1757,7 @@ class CommandAppliedEvent:
 
     run: WorkflowRunId
     command: WorkflowCommand
-    reason: str
+    reason: str | None
     issued_by: WorkflowRunId | TaskRunId | None
 
 

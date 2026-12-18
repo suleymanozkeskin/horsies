@@ -16,6 +16,7 @@ import ts from "typescript";
 import horsies from "./src/index.ts";
 import { lintConfig } from "./lint-config.ts";
 import { MADE_UP_FACT_ALLOWED } from "./made-up-fact-allowed.ts";
+
 import type { ThrowBoundary } from "./src/only-defects-thrown.ts";
 
 const WORKSPACE_DIR = fileURLToPath(new URL("../", import.meta.url));

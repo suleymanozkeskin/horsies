@@ -730,14 +730,28 @@ function endReasonSubject(call: CallName): ReasonSubject {
 
 /** A run-end reason of horsies (`SYSTEM_FAILURE`, `CANCELLED`, `DEADLINE_PASSED`) with the fields that every reason has.
  * `call`: the call that read the end (`STEP` by default). */
-export function endReason<K extends "SYSTEM_FAILURE" | "CANCELLED" | "DEADLINE_PASSED", C extends string>(
+export function endReason<K extends "CANCELLED" | "DEADLINE_PASSED", C extends string>(
   kind: K,
   code: C,
   detail: string,
   endedAt: Date,
+  call?: CallName,
+): { readonly kind: K; readonly code: C; readonly retry: "NEVER"; readonly subject: ReasonSubject; readonly detail: string; readonly endedAt: Date };
+export function endReason<C extends string>(
+  kind: "SYSTEM_FAILURE",
+  code: C,
+  detail: string | undefined,
+  endedAt: Date,
+  call?: CallName,
+): { readonly kind: "SYSTEM_FAILURE"; readonly code: C; readonly retry: "NEVER"; readonly subject: ReasonSubject; readonly detail?: string | undefined; readonly endedAt: Date };
+export function endReason(
+  kind: "SYSTEM_FAILURE" | "CANCELLED" | "DEADLINE_PASSED",
+  code: string,
+  detail: string | undefined,
+  endedAt: Date,
   call: CallName = "STEP",
-): { readonly kind: K; readonly code: C; readonly retry: "NEVER"; readonly subject: ReasonSubject; readonly detail: string; readonly endedAt: Date } {
-  return { kind, code, retry: "NEVER", subject: endReasonSubject(call), detail, endedAt };
+): object {
+  return { kind, code, retry: "NEVER", subject: endReasonSubject(call), ...(detail !== undefined ? { detail } : {}), endedAt };
 }
 
 /** `NOT_COMPLETED` with `reason`, for a step, node or run that ended with no output and no declared error. */
@@ -757,7 +771,7 @@ export function completed<T>(value: T): Completed<T> {
  */
 export function reviveDeclaredOrSystemError(
   code: string,
-  message: string,
+  message: string | undefined,
   rawData: unknown,
   declaredErrors: readonly AnyErrorDefinition[],
   endedAt: Date | undefined,
@@ -839,7 +853,7 @@ export function reviveCancelledStep(
 export function reviveFailedStep(
   site: string,
   code: string,
-  message: string,
+  message: string | undefined,
   rawData: unknown,
   declaredErrors: readonly AnyErrorDefinition[],
   facts: EndedFacts,

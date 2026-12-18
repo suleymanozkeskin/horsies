@@ -89,9 +89,8 @@ value = 1000000
 unit = "microseconds"
 kind = "DEFAULT"
 status = "open"
-question = "A fallback that the Python and TypeScript clients write when a retry names no delay or no base. The retry builders always name one, so the fallback never runs; it is a made-up value for a missing fact. The core refuses a retry interval below 1 s (`MIN_RETRY_INTERVAL_MICROS`). Decide: remove the fallback and treat a missing delay as a defect."
+question = "A fallback that the TypeScript client writes when an exponential retry names no base. The retry builders always name one, so the fallback never runs; it is a made-up value for a missing fact. The core refuses a retry interval below 1 s (`MIN_RETRY_INTERVAL_MICROS`). The Python client treats a missing delay or base as a defect (`retry_dict`); the TypeScript client is to follow."
 uses = [
-  { language = "python", file = "clients/python/horsies/core/retry_wire.py", name = "RETRY_DELAY_FALLBACK_MICROSECONDS", expr = "1_000_000" },
   { language = "typescript", file = "clients/typescript/horsies/src/v9/serialize.ts", name = "RETRY_DELAY_FALLBACK_MICROSECONDS", expr = "1_000_000" },
 ]
 
@@ -108,14 +107,14 @@ uses = [
 ]
 
 [[bound]]
-name = "SEPARATE_DATABASE_POLL_DEFAULT_MICROSECONDS"
+name = "RELAY_POLL_EVERY_MINIMUM_MICROSECONDS"
 value = 100000
 unit = "microseconds"
-kind = "DEFAULT"
-status = "open"
-question = "The poll interval that a separate app database writes when its reader names none (Python). The core states only the shortest poll, `RELAY_POLL_EVERY_MICROS_MIN` (100 ms, so that a poll of every worker does not keep the app database busy). A default equal to the minimum polls as often as the core allows. Give the reason for the default, or choose a value above the minimum."
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The shortest poll interval of the relay of a separate app database: a poll of every worker does not keep the app database busy. A poll relay names its interval (`RelayWake.poll(every)`); no client writes a default."
+reason_source = "roadmap api/v10/python/horsies/_app.pyi `RelayWake` (`poll(every)`: at least 100 ms); core/src/core/config/app_databases/separate.rs `RELAY_POLL_EVERY_MICROS_MIN`"
 uses = [
-  { language = "python", file = "clients/python/horsies/core/compile.py", name = "SEPARATE_DATABASE_POLL_DEFAULT_MICROSECONDS", expr = "100_000" },
   { language = "core", file = "core/src/core/config/app_databases/separate.rs", name = "RELAY_POLL_EVERY_MICROS_MIN", expr = "100_000" },
 ]
 
