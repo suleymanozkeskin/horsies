@@ -2,13 +2,13 @@
 """Product bugs that scenarios CTL-01, CTL-05, TXN-01 and HOK-01 found, each as the smallest reproduction.
 
 Each test is a strict xfail: it fails today for the named reason and must pass when the bug is fixed (then the
-`xfail` mark is removed and the scenario that carries the behaviour takes it over). One test is not strict: its bug
-is intermittent (it shows in about three of five runs), so a pass is not proof of a fix.
+`xfail` mark is removed and the scenario that carries the behaviour takes it over). The stall of the wake-ups of other
+runs behind a child closed by a body that ignores its stop is fixed: CTL-05 carries it (its case
+`shared_async-bodies_ignore_their_stop`), and `test_closing_child.py` pins it on each shared seat kind.
 """
 
 from __future__ import annotations
 
-import asyncio
 
 import pytest
 
@@ -23,7 +23,7 @@ from tests.e2e.scenarios.programs.notifications import OrderIn, Release
 from tests.e2e.scenarios.test_composition import STEP_BOUND
 from tests.e2e.scenarios.test_hooks import wait_wait_open
 from tests.e2e.scenarios.programs.common import Mode
-from tests.e2e.scenarios.test_control import drive_claim_one, drive_claim_three, drive_claim_two, wait_end
+from tests.e2e.scenarios.test_control import drive_claim_three, wait_end
 
 
 @pytest.mark.e2e
@@ -47,34 +47,6 @@ async def test_ctl_05_bug_history_of_a_run_that_ended_with_an_unconsumed_signal(
         await wait_end(app, run)
         events = await inv.history(app, run)
         assert inv.events_of(events, horsies.SignalNotConsumedAtEndEvent), 'the unconsumed Evidence is reported at the end'
-
-
-@pytest.mark.e2e
-@pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=False,
-    raises=AssertionError,
-    reason=(
-        'A task body on a shared async seat that never looks at its stop request, when stopped by a cancel, makes the '
-        'worker close its shared async child ("a task needed a second cancel"); the child stays DRAINING past '
-        'max_drain_time while that body still runs, and every wake-up of that child stalls: the due sleep of one run '
-        'and the deadline of another never fire, and a third run stays ENDING. A second variant of the same path ends '
-        'the worker with the panic "a second wake-up of workflow run ... was dispatched by this worker" '
-        '(core/src/worker/from_manifest/child_exits.rs:168). Suspected: the drain of a shared child that holds a '
-        'stopped task, and the re-dispatch of the wake-ups that the closed child held.'
-    ),
-)
-async def test_ctl_05_bug_a_stopped_stubborn_shared_async_body_stalls_the_wake_ups_of_other_runs(
-    scenario: Scenario,
-) -> None:
-    prog = claims.program(Mode.SHARED_ASYNC, cooperative=False)
-    scenario.workers.start('tests.e2e.scenarios.programs.claims:stubborn_app_shared_async', name='w1')
-    async with open_app(prog.definitions, scenario.url) as app:
-        await wait_for_workers(app, 1)
-        url = scenario.url
-        await asyncio.gather(
-            drive_claim_one(app, prog, url), drive_claim_two(app, prog, url), drive_claim_three(app, prog, url)
-        )
 
 
 @pytest.mark.e2e

@@ -293,10 +293,14 @@ C1_SLEEP_SECONDS: Final = 10
 SHORT_SLEEP_SECONDS: Final = 1
 
 CTL_05_MODES: Final = [
-    pytest.param(Mode.ISOLATED, id='isolated'),
-    pytest.param(Mode.SHARED_ASYNC, id='shared_async'),
-    pytest.param(Mode.SHARED_THREAD, id='shared_thread'),
+    pytest.param(Mode.ISOLATED, True, id='isolated'),
+    pytest.param(Mode.SHARED_ASYNC, True, id='shared_async'),
+    pytest.param(Mode.SHARED_ASYNC, False, id='shared_async-bodies_ignore_their_stop'),
+    pytest.param(Mode.SHARED_THREAD, True, id='shared_thread'),
 ]
+"""The seat mode and whether the gated bodies end at their first stop request (`cooperative`). The bodies of the
+case that ignores the stop are dropped by the second cancel of their child after the cancel grace: the child closes
+while other bodies still run on it, and the due sleep of C1, the deadline of C2 and the end of C3 still find a seat."""
 
 
 async def step_facts(app: horsies.AsyncHorsies, run: Any, kind: horsies.StepKind) -> list[Any]:
@@ -415,15 +419,27 @@ def cause_position(events: list[tuple[Any, Any]], cause: horsies.StateChangeCaus
     return position_of(events, horsies.WorkflowRunStateChangedEvent, cause=cause)
 
 
+def claims_entry(mode: Mode, cooperative: bool) -> str:
+    """The worker app of the claims program: blocking for thread seats; `stubborn` when the bodies ignore their stop."""
+    match (mode.blocking, cooperative):
+        case (True, True):
+            return 'blocking_app'
+        case (False, True):
+            return 'app'
+        case (False, False):
+            return 'stubborn_app'
+        case (True, False):
+            raise AssertionError('a thread seat cannot be cancelled: its body must end at its stop request')
+
+
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.parametrize('mode', CTL_05_MODES)
+@pytest.mark.parametrize(('mode', 'cooperative'), CTL_05_MODES)
 async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_starts_no_work(
-    scenario: Scenario, mode: Mode
+    scenario: Scenario, mode: Mode, cooperative: bool
 ) -> None:
-    prog = claims.program(mode)
-    entry = 'blocking_app' if mode.blocking else 'app'
-    scenario.workers.start(f'tests.e2e.scenarios.programs.claims:{entry}_{mode.value}', name='w1')
+    prog = claims.program(mode, cooperative=cooperative)
+    scenario.workers.start(f'tests.e2e.scenarios.programs.claims:{claims_entry(mode, cooperative)}_{mode.value}', name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
         await wait_for_workers(app, 1)
         url = scenario.url
@@ -510,3 +526,9 @@ async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_sta
             await inv.check_origin(app, child_run, horsies.SentByRun(run=run.id, step=2))
             await inv.check_completed_iff_effect(app, url, child_run, 1, prog.verify_step, effect='verify', key=label)
         await inv.check_no_stuck_run(app)
+
+        # drain_ends: a child that closed (after a second cancel) retires after its last occupant.
+        async def retired() -> bool | None:
+            return True if await inv.draining_children(app) == [] else None
+
+        await wait_until(retired, bound=STEP_BOUND, what='no child stays DRAINING with occupants after the run ends')

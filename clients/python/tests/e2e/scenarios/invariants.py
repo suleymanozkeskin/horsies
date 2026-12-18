@@ -121,6 +121,19 @@ async def check_no_stuck_run(app: horsies.AsyncHorsies) -> None:
     assert waiting.value.items == (), f'task runs still waiting: {waiting.value.items}'
 
 
+async def draining_children(app: horsies.AsyncHorsies) -> list[horsies.ChildProcessFacts]:
+    """The child processes that the live workers report DRAINING (they take no new work) and that hold occupants."""
+    health = await app.ops.health()
+    assert isinstance(health, horsies.Found), health
+    return [
+        child
+        for worker in health.value.workers
+        if isinstance(worker, horsies.WorkerFacts) and worker.state is horsies.WorkerStateCode.LIVE
+        for child in worker.child_processes
+        if child.state == 'DRAINING' and child.occupants > 0
+    ]
+
+
 async def check_signals_once(app: horsies.AsyncHorsies, run: Any, expected: list[horsies.SignalDelivery]) -> None:
     """signals_once: the accepted signals of a run, in order, each consumed exactly once."""
     events = await history(app, run)
