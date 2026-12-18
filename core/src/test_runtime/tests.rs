@@ -66,6 +66,7 @@ pub(super) const PARENT_FLOW: &str = "wf.parent";
 pub(super) const SLEEP_FLOW: &str = "wf.sleep";
 pub(super) const WRITE_FLOW: &str = "wf.write";
 pub(super) const FOREIGN_WRITE_FLOW: &str = "wf.foreign_write";
+pub(super) const STOP_FLOW: &str = "wf.stop";
 pub(super) const PANIC_FLOW: &str = "wf.panic";
 pub(super) const GRAPH_FLOW: &str = "wf.graph";
 pub(super) const HOOK_TASK: &str = "t.hook";
@@ -127,7 +128,7 @@ fn version(name: &str, form_steps: Vec<WaitTarget>) -> WorkflowVersionDeclaratio
     }
 }
 
-const DURABLE_FLOWS: [&str; 11] = [
+const DURABLE_FLOWS: [&str; 12] = [
     PARENT_FLOW,
     FAIL_FLOW,
     SEGMENT_FLOW,
@@ -135,6 +136,7 @@ const DURABLE_FLOWS: [&str; 11] = [
     SLEEP_FLOW,
     WRITE_FLOW,
     FOREIGN_WRITE_FLOW,
+    STOP_FLOW,
     PANIC_FLOW,
     REPLAY_FLOW,
     REPLAY_FLOW_TWO,
@@ -416,6 +418,33 @@ fn foreign_write_flow() -> Arc<dyn DurableBody> {
     })
 }
 
+/// The gates of [`stop_flow`]: the body tells the test that its first step is
+/// recorded, and waits for the test to go on.
+pub(super) static STOP_FLOW_FIRST_STEP_RECORDED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+pub(super) static STOP_FLOW_GO_ON: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// A durable function that records a database step, waits at a gate inside
+/// its wake-up, then makes a second recorded call and returns.
+fn stop_flow() -> Arc<dyn DurableBody> {
+    Arc::new(|handle: DurableContextHandle| -> HostBodyFuture {
+        Box::pin(async move {
+            let step = || {
+                ContextCall::RunDatabaseStep(DatabaseStepCall {
+                    task_name: WRITE_STEP.to_owned(),
+                    plain_input: b"1".to_vec(),
+                    config: DatabaseStepConfig::default(),
+                    end_hooks: Vec::new(),
+                })
+            };
+            let _first = handle.dispatch_wire(step()).await;
+            STOP_FLOW_FIRST_STEP_RECORDED.notify_one();
+            STOP_FLOW_GO_ON.notified().await;
+            let _second = handle.dispatch_wire(step()).await;
+            Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))
+        })
+    })
+}
+
 /// A durable function that fails with the code `FAKE`.
 fn fail_flow() -> Arc<dyn DurableBody> {
     durable(|_ctx| {
@@ -525,6 +554,7 @@ pub(super) fn code_with_hooks(
     register_version(&mut code, SLEEP_FLOW, 2, sleep_flow());
     register(&mut code, WRITE_FLOW, write_flow());
     register(&mut code, FOREIGN_WRITE_FLOW, foreign_write_flow());
+    register(&mut code, STOP_FLOW, stop_flow());
     register(&mut code, PANIC_FLOW, panic_flow());
     register(&mut code, FAIL_FLOW, fail_flow());
     register(&mut code, REPLAY_FLOW, replay_flow(first));
