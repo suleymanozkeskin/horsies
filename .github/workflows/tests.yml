@@ -111,6 +111,13 @@ jobs:
         working-directory: clients/python
         run: uv run --no-sync pyright -p pyproject.toml horsies
 
+      # Type-check the python blocks of the docs and the skill files with
+      # pyright in standard mode. A block that is not meant to check carries a
+      # marker with its reason. See clients/python/tests/docs_examples/extract.py.
+      - name: Typecheck doc examples
+        working-directory: clients/python
+        run: uv run --no-sync python -m tests.docs_examples.check
+
       - name: Run unit tests
         run: uv run --no-sync pytest clients/python/tests/unit/ -v --tb=short
 
