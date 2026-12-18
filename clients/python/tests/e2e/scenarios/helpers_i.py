@@ -6,10 +6,17 @@ These helpers add to `harness.py`, `invariants.py` and `helpers_a.py` without ch
 
 from __future__ import annotations
 
+import asyncio
+import os
+import time
 from datetime import datetime, timedelta
 from typing import Any, Final
+from urllib.parse import urlsplit
+
+import psycopg
 
 import horsies
+from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.helpers_a import STEP_BOUND
 from tests.e2e.scenarios.programs.common import BEAT_INTERVAL, DEATH_SPAN
@@ -68,3 +75,86 @@ async def check_queue(app: horsies.AsyncHorsies, run: Any, queue_name: str, *, s
 
 def timedelta_text(value: timedelta) -> str:
     return f'{value.total_seconds():.1f} s'
+
+
+# --- Database outage (FLT-03)
+
+OUTAGE_TERMINATE_BOUND: Final = timedelta(seconds=10)
+"""How long the harness ends backends of the refused database until none is left: a connection that was being made
+when the refusal began shows up one pass later."""
+
+
+class DatabaseOutage:
+    """Refuses every connection to one database and ends its backends, from a control database of its own.
+
+    The control database is never the `postgres` database: the scenario owns it and drops it at the end (`close`).
+    `begin` and `end` are the only two states; the database accepts connections again after `end`.
+    """
+
+    def __init__(self, admin_url: str, control_name: str, control_url: str, subject_name: str) -> None:
+        self.admin_url = admin_url
+        self.control_name = control_name
+        self.control_url = control_url
+        self.subject_name = subject_name
+
+    @staticmethod
+    def create(subject_url: str) -> DatabaseOutage:
+        """A control database beside the scenario database `subject_url`."""
+        from tests.conftest import create_temp_database
+
+        subject_name = urlsplit(subject_url).path.lstrip('/')
+        admin_url, control_name, control_url = create_temp_database()
+        return DatabaseOutage(admin_url, control_name, control_url, subject_name)
+
+    def begin(self) -> None:
+        """Refuse new connections and end every backend of the database."""
+        with psycopg.connect(self.control_url, autocommit=True) as connection:
+            connection.execute(f'ALTER DATABASE "{self.subject_name}" ALLOW_CONNECTIONS false')
+            deadline = time.monotonic() + OUTAGE_TERMINATE_BOUND.total_seconds()
+            while True:
+                connection.execute(
+                    'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()',
+                    (self.subject_name,),
+                ).fetchall()
+                remaining = connection.execute(
+                    'SELECT count(*) FROM pg_stat_activity WHERE datname = %s', (self.subject_name,)
+                ).fetchone()
+                assert remaining is not None
+                if remaining[0] == 0:
+                    return
+                if time.monotonic() >= deadline:
+                    raise AssertionError(f'outage: {remaining[0]} backends of {self.subject_name} are still connected')
+                time.sleep(0.05)
+
+    def end(self) -> None:
+        """Accept connections again."""
+        with psycopg.connect(self.control_url, autocommit=True) as connection:
+            connection.execute(f'ALTER DATABASE "{self.subject_name}" ALLOW_CONNECTIONS true')
+
+    def close(self) -> None:
+        from tests.conftest import drop_temp_database
+
+        drop_temp_database(self.admin_url, self.control_name)
+
+
+async def wait_gate_through_outages(gate: str) -> ledger.GateTimedOut | None:
+    """Wait at `gate` like `ledger.wait_gate_async`, and keep waiting through a database outage: a read that fails on
+    a lost or refused connection is made again on a new connection. A body that must live through an outage waits so;
+    the harness opens the gate only when the database accepts connections."""
+    deadline = time.monotonic() + ledger.GATE_BOUND.total_seconds()
+    connection: psycopg.AsyncConnection[Any] | None = None
+    try:
+        while time.monotonic() < deadline:
+            try:
+                if connection is None or connection.closed:
+                    connection = await psycopg.AsyncConnection.connect(os.environ[ledger.DATABASE_URL_VARIABLE], autocommit=True)
+                cursor = await connection.execute('SELECT 1 FROM e2e_gates WHERE gate = %s', (gate,))
+                if await cursor.fetchone() is not None:
+                    return None
+            except psycopg.OperationalError:
+                connection = None
+            await asyncio.sleep(ledger.GATE_POLL.total_seconds())
+        return ledger.GateTimedOut(gate)
+    finally:
+        if connection is not None and not connection.closed:
+            await connection.close()
