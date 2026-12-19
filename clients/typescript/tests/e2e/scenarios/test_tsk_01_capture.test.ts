@@ -1,6 +1,13 @@
 // Scenario TSK-01 (tasks): payment capture on two workers: exponential retries that recover, exhaust, end at once and
 // stop at a deadline; output chunks and published values across attempts; fencing tokens; a start-by deadline that passes
 // behind a queue cap; a begun attempt that outlives its deadline; a wait that times out.
+//
+// The shared_thread mode is test.failing for the TypeScript defect `BUG_TS_CLI_THREAD_SEAT_ENTRY`: a SHARED_THREAD
+// task under the CLI worker entry (`horsies worker <module>`) never runs. The seat pool starts a worker thread from
+// `process.argv[1]`, which under the CLI entry is `horsies/src/tools/bin.ts` without the `worker <module>` arguments;
+// the thread prints usage and exits, and the task stays waiting. The smallest reproduction is
+// `test_ts_bug_cli_thread_seat.test.ts`. With the `SERVE_ASYNC` entry the same mode and checks pass on Bun and Node
+// workers. The isolated and shared_async modes pass on the CLI entry.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -11,7 +18,7 @@ import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
-import type { Mode } from "./programs/common.ts";
+import { ALL_MODES, type Mode } from "./programs/common.ts";
 import {
   EVERY_ATTEMPT_START_BY,
   FIRST_ATTEMPT_START_BY,
@@ -26,7 +33,7 @@ import {
   type Program,
 } from "./programs/capture.ts";
 
-const MODES: readonly Mode[] = ["isolated", "shared_async"];
+const MODES: readonly Mode[] = ALL_MODES;
 const STEP_BOUND = harness.STEP_BOUND;
 const TWO_STEPS = H.Duration.milliseconds(2 * harness.durationMs(STEP_BOUND));
 
@@ -443,7 +450,9 @@ async function runCapture(app: H.Horsies, prog: Program, url: string): Promise<v
 
 describe("TSK-01 capture retries back off and stop at deadlines with output and published values across attempts", () => {
   for (const mode of MODES) {
-    test(`tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output_and_published_values_across_attempts [${mode}]`, async () => {
+    const name = `tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output_and_published_values_across_attempts [${mode}]`;
+
+    const body = async (): Promise<void> => {
       await harness.withScenario("tsk01_capture", async ({ url, workers }) => {
         const prog = program(mode);
 
@@ -460,6 +469,12 @@ describe("TSK-01 capture retries back off and stop at deadlines with output and 
           await runCapture(app, prog, url);
         });
       });
-    }, 240_000);
+    };
+
+    if (mode === "shared_thread") {
+      test.failing(name, body, 240_000);
+    } else {
+      test(name, body, 240_000);
+    }
   }
 });

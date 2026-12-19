@@ -16,20 +16,34 @@ import {
 import type { AttemptFacts } from "../ledger.ts";
 import * as ledger from "../ledger.ts";
 
-/** The TypeScript scenario port runs ISOLATED and SHARED_ASYNC seats. The shared thread seat scenarios are not ported
- * yet. */
-export type Mode = "isolated" | "shared_async";
+/** The seat modes that ported scenarios with workflow wake-ups run: isolated child processes and shared async seats. */
+export type PortedMode = "isolated" | "shared_async";
 
-export const MODES: readonly Mode[] = ["isolated", "shared_async"];
+/** The seat modes of the scenario port: isolated child processes, shared async seats and shared thread seats. */
+export type Mode = PortedMode | "shared_thread";
+
+/** The modes that the ported scenarios whose programs have workflow wake-ups run. The TypeScript client refuses
+ * SHARED_THREAD wake-ups (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`); scenarios that need them stay listed, not ported. */
+export const MODES: readonly PortedMode[] = ["isolated", "shared_async"];
+
+/** Every seat mode of the port. A scenario whose Python test lists `shared_thread` and whose program has no workflow
+ * wake-up on a thread seat runs on all three modes. */
+export const ALL_MODES: readonly Mode[] = ["isolated", "shared_async", "shared_thread"];
 
 export function executionOf(mode: Mode): ExecutionKind {
-  return mode === "isolated" ? "ISOLATED" : "SHARED_ASYNC";
+  switch (mode) {
+    case "isolated":
+      return "ISOLATED";
+    case "shared_async":
+      return "SHARED_ASYNC";
+    case "shared_thread":
+      return "SHARED_THREAD";
+  }
 }
 
-/** The execution of a task declared on a shared seat (an inline step is never isolated). The scenario port has no thread
- * seats, so a shared-seat task on every mode uses the shared async seat. */
-export function sharedExecutionOf(_mode: Mode): ExecutionKind {
-  return "SHARED_ASYNC";
+/** The execution of a task declared on a shared seat (an inline step is never isolated). */
+export function sharedExecutionOf(mode: Mode): ExecutionKind {
+  return mode === "shared_thread" ? "SHARED_THREAD" : "SHARED_ASYNC";
 }
 
 /** The process-loss codes that a step retries when the scenario retries a loss: the whole crash family, as the Python
@@ -92,6 +106,8 @@ export const SCHEDULER_CHECK_INTERVAL = Duration.seconds(1);
 export interface WorkerProfileOptions {
   readonly isolated?: number | undefined;
   readonly sharedSeats: number;
+  /** Seats of the shared thread child process, when the profile has one (the Python `mixed_worker` always does). */
+  readonly sharedThread?: number | undefined;
   readonly databaseStepConnections?: number;
   readonly storedValueLimitBytes?: number;
   readonly clusterCap?: number | undefined;
@@ -122,6 +138,15 @@ export function mixedWorker(name: string, options: WorkerProfileOptions): Worker
         ? {}
         : { databaseStepConnections: options.databaseStepConnections }),
     },
+    ...(options.sharedThread === undefined
+      ? {}
+      : {
+          sharedThread: {
+            count: 1,
+            seatsPerProcess: options.sharedThread,
+            maxDrainTime: MAX_DRAIN_TIME,
+          },
+        }),
     workflows: { wakeUpCrashLimit: WAKE_UP_CRASH_LIMIT },
     ...cluster,
     claimLease: CLAIM_LEASE,

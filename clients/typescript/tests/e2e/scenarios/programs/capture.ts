@@ -303,8 +303,12 @@ export function program(mode: Mode): Program {
   return result;
 }
 
-export function workerProfile(_mode: Mode): WorkerProfileOptions {
-  return { isolated: ISOLATED_PROCESSES, sharedSeats: SEATS_PER_SHARED_PROCESS };
+export function workerProfile(mode: Mode): WorkerProfileOptions {
+  return {
+    isolated: ISOLATED_PROCESSES,
+    sharedSeats: SEATS_PER_SHARED_PROCESS,
+    ...(mode === "shared_thread" ? { sharedThread: SEATS_PER_SHARED_PROCESS } : {}),
+  };
 }
 
 export function workerName(mode: Mode): string {

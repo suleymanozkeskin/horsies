@@ -46,6 +46,7 @@ import {
   executionOf,
   factsOf,
   type Mode,
+  type PortedMode,
   type WorkerProfileOptions,
 } from "./common.ts";
 
@@ -78,7 +79,7 @@ export interface Family {
 export interface Program {
   readonly definitions: DefinitionsType;
   readonly sharedDefinitions: DefinitionsType;
-  readonly families: Readonly<Record<Mode, Family>>;
+  readonly families: Readonly<Record<PortedMode, Family>>;
 }
 
 export type TopologyVariant = "isolated_only" | "shared_only" | "mixed";
@@ -254,14 +255,14 @@ export function program(): Program {
 
   const isolated = buildIsolatedFamily();
   const sharedAsync = buildSharedAsyncFamily();
-  const built: Readonly<Record<Mode, BuiltFamily>> = { isolated, shared_async: sharedAsync };
+  const built: Readonly<Record<PortedMode, BuiltFamily>> = { isolated, shared_async: sharedAsync };
 
-  const families: Readonly<Record<Mode, Family>> = {
+  const families: Readonly<Record<PortedMode, Family>> = {
     isolated: isolated.family,
     shared_async: sharedAsync.family,
   };
 
-  const definitionsOf = (modes: readonly Mode[]): DefinitionsType => {
+  const definitionsOf = (modes: readonly PortedMode[]): DefinitionsType => {
     const tasks: TaskImplementation[] = [];
     const workflows: WorkflowImplementation[] = [];
 

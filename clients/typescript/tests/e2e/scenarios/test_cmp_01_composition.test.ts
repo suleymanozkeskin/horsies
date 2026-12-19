@@ -1,6 +1,6 @@
 // Scenario CMP-01 (composition): a graph of durable orders packing through child graphs survives a worker kill.
 // Plans: isolated and shared_async. The Python plans shared_thread and mixed (durable child on a thread seat) are
-// omitted: the TypeScript client has no SHARED_THREAD seat.
+// listed, not ported: they need SHARED_THREAD workflow wake-ups, which the TypeScript client refuses.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";

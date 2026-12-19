@@ -2,7 +2,8 @@
 // every seat kind.
 //
 // The TypeScript client is async-only: it has the CLI entry (`horsies worker <module>`) and the user-program entry
-// (`app.serve()`, `scenario_serve.ts`); it has no blocking entry (`serve_blocking`) and no shared_thread seat. Its
+// (`app.serve()`, `scenario_serve.ts`); it has no blocking entry (`serve_blocking`). Its shared_thread mode is listed,
+// not ported: it needs blocking entries and SHARED_THREAD workflow wake-ups, which the TypeScript client refuses. Its
 // entries pass runtime flags (`--no-warnings`, `--no-deprecation`), which every task body sees in `process.execArgv`
 // (the Python original checks `sys.flags.dev_mode` and `sys.warnoptions` from `-X dev` and `-W default`).
 
@@ -51,10 +52,10 @@ const APPROVER = "ops";
 const WORKER_CHILD_PROCESSES = ISOLATED_PROCESSES + 1;
 
 /** Configured child processes of the TypeScript worker profile: isolated processes and one shared async process (the
- * client has no shared_thread group). */
+ * port runs the isolated and shared_async modes; its shared_thread mode is listed, not ported). */
 const WORKER_SEATS = { isolated: ISOLATED_PROCESSES, sharedAsync: 8, sharedThread: 0 };
 
-/** Seats of the worker profile: isolated and shared async; the client has no shared_thread seats. */
+/** Seats of the worker profile of the two ported modes: isolated and shared async. */
 const ZERO_WAIT = H.Duration.microseconds(0);
 
 function expectedReport(batch: Batch): BatchReport {

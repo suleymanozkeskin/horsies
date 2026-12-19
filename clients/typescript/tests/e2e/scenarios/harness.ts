@@ -81,6 +81,12 @@ const SCENARIO_SERVE = path.resolve(import.meta.dirname, "scenario_serve.ts");
  * a user program that awaits `app.serve()`; it has no blocking entry. */
 export type WorkerEntry = "CLI" | "SERVE_ASYNC";
 
+/** The worker entry when a worker names none: the command entry, or `await app.serve()` when the run sets
+ * `HORSIES_SCENARIO_WORKER_ENTRY=SERVE_ASYNC`. */
+function defaultWorkerEntry(): WorkerEntry {
+  return process.env["HORSIES_SCENARIO_WORKER_ENTRY"] === "SERVE_ASYNC" ? "SERVE_ASYNC" : "CLI";
+}
+
 function workerCommand(entry: WorkerEntry, interpreterOptions: readonly string[]): readonly string[] {
   switch (entry) {
     case "CLI":
@@ -180,6 +186,12 @@ export function exitStatus(code: number | null, signal: NodeJS.Signals | null): 
 /** The runtime of a worker process (and of the child processes that it starts): the runtime of this test process, or
  * Node. Node has the Promise hooks that name the culprit of a loop blocked after an `await`; Bun has none. */
 export type WorkerRuntime = "THIS_RUNTIME" | "NODE";
+
+/** The worker runtime when a worker names none: the runtime of this test process (Bun under `bun test`), or Node when
+ * the run sets `HORSIES_SCENARIO_WORKER_RUNTIME=NODE` (so one scenario file can run on both workers). */
+function defaultWorkerRuntime(): WorkerRuntime {
+  return process.env["HORSIES_SCENARIO_WORKER_RUNTIME"] === "NODE" ? "NODE" : "THIS_RUNTIME";
+}
 
 /** The path of the binary of `runtime`. Node is the `node` of the PATH; its child processes load the dev addon through
  * `NODE_OPTIONS`, which the preload of the tests sets. */
@@ -441,8 +453,8 @@ export class Workers {
       logPath,
       locator,
       options.env ?? {},
-      options.runtime,
-      options.entry ?? "CLI",
+      options.runtime ?? defaultWorkerRuntime(),
+      options.entry ?? defaultWorkerEntry(),
       options.interpreterOptions ?? [],
     );
 

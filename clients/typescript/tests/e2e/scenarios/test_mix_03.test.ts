@@ -1,12 +1,12 @@
-// Scenario MIX-03: a dispatch across the two seat kinds the TypeScript client supports.
+// Scenario MIX-03: a dispatch across the two seat kinds that this TypeScript port can use (no thread wake-up).
 // Ported: isolated pack child kill (the durable waits on its child graph), blocked shared loop (costs only its own
 // child and the durable goes on, names culprit and neighbour).
 // The blocked-loop tests run their worker on Node: Node's Promise hooks mark the run at each continuation, so the
 // host-loop watch names the run whose code blocks the loop after an await (TASK_BLOCKED_EVENT_LOOP) and its neighbours
 // (NEIGHBOUR_BLOCKED_LOOP). Bun has no Promise hooks; there only a block before the first await of a body is named
 // (horsies/src/v9/loop_marks.ts). Regression test: test_ts_bug_blocked_loop_culprit.test.ts.
-// Not ported because their point is a shared_thread wake-up that cannot be interrupted (the TypeScript client has no
-// thread seat):
+// Not ported: their point is a shared_thread wake-up that cannot be interrupted, and the TypeScript client refuses
+// SHARED_THREAD workflow wake-ups (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`); this scenario stays listed, not ported.
 // - mix_03_a_cancel_of_the_root_waits_for_the_inline_step_of_the_thread_wake_up
 // - mix_03_a_deadline_of_the_root_waits_for_the_inline_step_of_the_thread_wake_up
 // - mix_03_a_run_ending_by_its_deadline_has_no_idle_wake_ups (also a strict xfail in Python)

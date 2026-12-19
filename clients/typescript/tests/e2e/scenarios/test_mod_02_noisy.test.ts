@@ -1,5 +1,6 @@
 // Scenario MOD-02: a body that spoils a shared child (a blocked event loop) beside a durable wake-up.
-// The TypeScript client has no shared_thread seat: the scenario runs on shared_async only.
+// The scenario runs on shared_async; shared_thread is listed, not ported: it needs SHARED_THREAD workflow wake-ups,
+// which the TypeScript client refuses.
 // The test runs its worker on Node: Node's Promise hooks mark the run at each continuation, so the
 // host-loop watch names the run whose code blocks the loop after an await (TASK_BLOCKED_EVENT_LOOP) and its neighbours
 // (NEIGHBOUR_BLOCKED_LOOP). Bun has no Promise hooks; there only a block before the first await of a body is named

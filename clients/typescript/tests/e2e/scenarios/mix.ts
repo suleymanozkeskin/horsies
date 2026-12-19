@@ -177,6 +177,92 @@ export async function waitNotEnded(app: H.Horsies, run: invariants.AnyWorkflowRu
   assert.equal(waited.kind, "STILL_OPEN", `${run.id.toText()} ended while a thread body still runs: ${JSON.stringify(waited)}`);
 }
 
+
+/** The common path of the cancel event and the deadline event of MIX-01 and MIX-02: each `(gate, effect)` of
+ * `finished` opens and its effect is applied, then the run is stopped (an operator cancel, or its own deadline, which
+ * the caller gave at the start) while the thread body stands at `threadGate`. The run is then ending and has not
+ * ended; then the gate opens. Gives the time of the ENDING state change and the end of the run. */
+export async function stopRunWhileThreadBodyRuns(
+  app: H.Horsies,
+  url: string,
+  root: invariants.AnyWorkflowRunRef,
+  key: string,
+  options: {
+    readonly byCancel: boolean;
+    readonly finished: readonly (readonly [string, string])[];
+    readonly threadGate: string;
+    readonly threadEffect: string;
+  },
+): Promise<{ readonly endingAt: Date; readonly end: invariants.WaitLike }> {
+  for (const [gate, effect] of options.finished) {
+    await ledger.openGate(url, gate);
+    await waitEffect(url, effect, key);
+  }
+
+  let cause: H.StateChangeCause;
+
+  if (options.byCancel) {
+    const cancelled = await app.cancel(root, {
+      runningSteps: "STOP_RUNNING_STEPS",
+      reason: "operator stops the run",
+    });
+
+    assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
+    cause = "ENDING_BY_OPERATOR_CANCEL";
+  } else {
+    cause = "ENDING_BY_DEADLINE";
+  }
+
+  const endingAt = await waitStateChange(app, root, "ENDING", cause);
+
+  await waitNotEnded(app, root);
+
+  const applied = (await ledger.effects(url)).some((effect) => effect.effect === options.threadEffect);
+
+  assert.ok(!applied, "the thread body ended before its gate opened");
+  await ledger.openGate(url, options.threadGate);
+
+  return { endingAt, end: await invariants.waitWorkflow(app, root, STEP_BOUND) };
+}
+
+/** history_matches_effects: the thread body applied its effect after the run began to end; its attempt ended after
+ * that and before the run's end event; the step ended cancelled by the workflow ending. */
+export async function checkThreadStepEndedBetween(
+  app: H.Horsies,
+  url: string,
+  root: invariants.AnyWorkflowRunRef,
+  threadRun: invariants.AnyTaskRunRef,
+  effect: string,
+  key: string,
+  endingAt: Date,
+): Promise<void> {
+  const events = await invariants.history(app, root);
+  const endedAt = endEventTime(events);
+  const appliedAt = await effectTime(url, effect, key);
+  const attempts = await invariants.attempts(app, threadRun);
+
+  assert.equal(attempts.length, 1, JSON.stringify(attempts));
+  const attempt = attempts[0];
+
+  assert.ok(attempt !== undefined, "the thread step has no attempt");
+  const attemptEndedAt = attemptEndTime(attempt);
+
+  assert.ok(
+    endingAt.getTime() <= appliedAt.getTime()
+      && appliedAt.getTime() <= attemptEndedAt.getTime()
+      && attemptEndedAt.getTime() <= endedAt.getTime(),
+    `order broken: ending ${endingAt.toISOString()}, effect ${appliedAt.toISOString()}, attempt end ${attemptEndedAt.toISOString()}, run end ${endedAt.toISOString()}`,
+  );
+
+  const outcome = await invariants.waitWorkflow(app, threadRun, H.Duration.microseconds(0));
+
+  assert.equal(outcome.kind, "NOT_COMPLETED", JSON.stringify(outcome));
+  const reason = outcome.reason as { readonly kind?: string; readonly code?: string };
+
+  assert.equal(reason.kind, "CANCELLED", JSON.stringify(outcome));
+  assert.equal(reason.code, "CANCELLED_BY_WORKFLOW_ENDING", JSON.stringify(outcome));
+}
+
 const LOST_WAKE_UP_CODES: ReadonlySet<H.WakeUpEndCode> = new Set([
   "WORKER_LOST",
   "LOST_WITH_SHARED_CHILD_PROCESS",

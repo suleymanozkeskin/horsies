@@ -1,15 +1,16 @@
-// Scenario MIX-02: the nightly ledger graph across the two seat kinds the TypeScript client supports.
-// Ported: worker kill, shared async child kill (costs only its node), blocked shared loop (costs only the node that
-// blocks it, names the node).
+// Scenario MIX-02: the nightly ledger graph across the three seat kinds.
+// Ported: worker kill, shared async child kill (costs only its node), cancel and deadline while the thread node runs,
+// blocked shared loop (costs only the node that blocks it, names the node).
 // The blocked-loop tests run their worker on Node: Node's Promise hooks mark the run at each continuation, so the
 // host-loop watch names the run whose code blocks the loop after an await (TASK_BLOCKED_EVENT_LOOP) and its neighbours
 // (NEIGHBOUR_BLOCKED_LOOP). Bun has no Promise hooks; there only a block before the first await of a body is named
 // (horsies/src/v9/loop_marks.ts). Regression test: test_ts_bug_blocked_loop_culprit.test.ts.
-// Not ported because their point is a shared_thread seat that cannot be interrupted (the TypeScript client has no
-// thread seat):
-// - mix_02_a_cancel_while_the_thread_node_runs_ends_the_graph_after_the_thread_body_returns
-// - mix_02_a_deadline_while_the_thread_node_runs_ends_the_graph_after_the_thread_body_returns
 
+// Every test here is `test.failing` for the TypeScript defect `BUG_TS_CLI_THREAD_SEAT_ENTRY`: its program has a
+// SHARED_THREAD task (`score_claim` / `load_warehouse`), and under the CLI worker entry (`horsies worker <module>`) the
+// thread seat starts the CLI entry script itself with no `worker <module>` arguments, prints usage and exits, so the
+// thread task never runs. Smallest reproduction: `test_ts_bug_cli_thread_seat.test.ts`. With the `SERVE_ASYNC` entry
+// all checks pass on Bun and Node workers (`HORSIES_SCENARIO_WORKER_ENTRY=SERVE_ASYNC`).
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
@@ -36,6 +37,9 @@ import {
 const BOOKS_LOCATOR = "mix_books:shared_async";
 const BOOKS_NODES = ["extract", "transform", "load"] as const;
 const BLOCK_SECONDS = 30.0;
+const BOOKS_DEADLINE = H.Duration.seconds(6);
+/** The deadline of the deadline event of MIX-02: the nodes start together, so it passes while `load` stands at its
+ * gate. */
 
 const SHARED_CHILD_DEATH_CODES: ReadonlySet<H.BuiltInCode> = new Set([
   "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
@@ -80,17 +84,19 @@ async function booksAtTheirGates(
   url: string,
   app: H.Horsies,
   period: string,
-  options: { readonly blockSeconds?: number } = {},
+  options: { readonly blockSeconds?: number; readonly deadline?: H.Duration | undefined } = {},
 ): Promise<{
   readonly root: invariants.AnyWorkflowRunRef;
   readonly runs: Record<string, invariants.AnyTaskRunRef>;
 }> {
   const prog = program();
 
-  const root = await helpersH.startWorkflow(app, prog.closeBooks, {
-    period,
-    blockSeconds: options.blockSeconds ?? 0,
-  });
+  const root = await helpersH.startWorkflow(
+    app,
+    prog.closeBooks,
+    { period, blockSeconds: options.blockSeconds ?? 0 },
+    options.deadline === undefined ? undefined : { deadline: options.deadline },
+  );
 
   const runs = await booksNodeRuns(app, root);
 
@@ -176,8 +182,24 @@ async function runBlockedBooksEvent(
   });
 }
 
-describe("MIX-02 nightly ledger graph across two seat kinds", () => {
-  test("mix_02_the_ledger_graph_with_nodes_on_three_seat_kinds_survives_a_worker_kill", async () => {
+async function checkUnstartedReconcile(
+  app: H.Horsies,
+  url: string,
+  root: invariants.AnyWorkflowRunRef,
+  period: string,
+): Promise<void> {
+  /** The node `reconcile` of a run that ended before its three nodes: SKIPPED, no run, no body start. */
+  const skipped = (await invariants.steps(app, root)).filter((step) => step.node === "reconcile");
+
+  assert.equal(skipped.length, 1, JSON.stringify(skipped));
+  assert.equal(skipped[0]?.state, "SKIPPED", JSON.stringify(skipped));
+  const starts = (await ledger.bodyStarts(url, "reconcile")).filter((start) => start.key === period);
+
+  assert.equal(starts.length, 0, `reconcile ran: ${JSON.stringify(starts)}`);
+}
+
+describe("MIX-02 nightly ledger graph across three seat kinds", () => {
+  test.failing("mix_02_the_ledger_graph_with_nodes_on_three_seat_kinds_survives_a_worker_kill", async () => {
     await harness.withScenario("mix02_worker_kill", async ({ url, workers }) => {
       const prog = program();
       const period = "2026-11";
@@ -228,7 +250,7 @@ describe("MIX-02 nightly ledger graph across two seat kinds", () => {
     });
   }, 300_000);
 
-  test("mix_02_the_kill_of_the_shared_async_child_costs_only_its_node", async () => {
+  test.failing("mix_02_the_kill_of_the_shared_async_child_costs_only_its_node", async () => {
     await harness.withScenario("mix02_child_kill", async ({ url, workers }) => {
       const prog = program();
       const period = "2026-10";
@@ -313,7 +335,107 @@ describe("MIX-02 nightly ledger graph across two seat kinds", () => {
     });
   }, 180_000);
 
-  test("mix_02_a_blocked_shared_loop_costs_only_the_node_that_blocks_it", async () => {
+  test.failing("mix_02_a_cancel_while_the_thread_node_runs_ends_the_graph_after_the_thread_body_returns", async () => {
+    await harness.withScenario("mix02_cancel_thread", async ({ url, workers }) => {
+      const prog = program();
+      const period = "2026-09-x";
+      const worker = workers.start(BOOKS_LOCATOR, { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await helpersH.liveWorkerId(app, worker.pid);
+        const { root, runs } = await booksAtTheirGates(url, app, period);
+
+        const { endingAt, end } = await mix.stopRunWhileThreadBodyRuns(app, url, root, period, {
+          byCancel: true,
+          finished: [[EXTRACT_GATE, "extract"], [TRANSFORM_GATE, "transform"]],
+          threadGate: LOAD_GATE,
+          threadEffect: "load",
+        });
+
+        const cancelledByOperator = (waited: unknown): boolean => {
+          const value = waited as {
+            readonly kind?: string;
+            readonly reason?: { readonly kind?: string; readonly code?: string };
+          };
+
+          return value.kind === "NOT_COMPLETED"
+            && value.reason?.kind === "CANCELLED"
+            && value.reason.code === "CANCELLED_BY_OPERATOR";
+        };
+
+        await invariants.checkEndReads(app, root, "CANCELLED", cancelledByOperator, { subject: root.id.toText() });
+        assert.ok(cancelledByOperator(end), JSON.stringify(end));
+        const loadRun = runs["load"];
+
+        assert.ok(loadRun !== undefined, "missing load run");
+        await mix.checkThreadStepEndedBetween(app, url, root, loadRun, "load", period, endingAt);
+        await checkUnstartedReconcile(app, url, root, period);
+        await invariants.checkEffectsOnce(url, {
+          extract: new Set([period]),
+          transform: new Set([period]),
+          load: new Set([period]),
+        });
+        await invariants.checkBodyStarts(url, {
+          [invariants.pairKey("extract", period)]: 1,
+          [invariants.pairKey("transform", period)]: 1,
+          [invariants.pairKey("load", period)]: 1,
+        });
+        await invariants.checkNoStuckRun(app);
+      });
+    });
+  }, 180_000);
+
+  test.failing("mix_02_a_deadline_while_the_thread_node_runs_ends_the_graph_after_the_thread_body_returns", async () => {
+    await harness.withScenario("mix02_deadline_thread", async ({ url, workers }) => {
+      const prog = program();
+      const period = "2026-09-d";
+      const worker = workers.start(BOOKS_LOCATOR, { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await helpersH.liveWorkerId(app, worker.pid);
+        const { root, runs } = await booksAtTheirGates(url, app, period, { deadline: BOOKS_DEADLINE });
+
+        const { endingAt, end } = await mix.stopRunWhileThreadBodyRuns(app, url, root, period, {
+          byCancel: false,
+          finished: [[EXTRACT_GATE, "extract"], [TRANSFORM_GATE, "transform"]],
+          threadGate: LOAD_GATE,
+          threadEffect: "load",
+        });
+
+        const deadlinePassed = (waited: unknown): boolean => {
+          const value = waited as {
+            readonly kind?: string;
+            readonly reason?: { readonly kind?: string; readonly code?: string };
+          };
+
+          return value.kind === "NOT_COMPLETED"
+            && value.reason?.kind === "DEADLINE_PASSED"
+            && value.reason.code === "WORKFLOW_RUN_DEADLINE_PASSED";
+        };
+
+        await invariants.checkEndReads(app, root, "DEADLINE_PASSED", deadlinePassed, { subject: root.id.toText() });
+        assert.ok(deadlinePassed(end), JSON.stringify(end));
+        const loadRun = runs["load"];
+
+        assert.ok(loadRun !== undefined, "missing load run");
+        await mix.checkThreadStepEndedBetween(app, url, root, loadRun, "load", period, endingAt);
+        await checkUnstartedReconcile(app, url, root, period);
+        await invariants.checkEffectsOnce(url, {
+          extract: new Set([period]),
+          transform: new Set([period]),
+          load: new Set([period]),
+        });
+        await invariants.checkBodyStarts(url, {
+          [invariants.pairKey("extract", period)]: 1,
+          [invariants.pairKey("transform", period)]: 1,
+          [invariants.pairKey("load", period)]: 1,
+        });
+        await invariants.checkNoStuckRun(app);
+      });
+    });
+  }, 180_000);
+
+  test.failing("mix_02_a_blocked_shared_loop_costs_only_the_node_that_blocks_it", async () => {
     await harness.withScenario("mix02_blocked_loop_costs", async ({ url, workers }) => {
       const found = await runBlockedBooksEvent(url, workers, "2026-08");
       const end = found.culpritFirstAttempt.end;
@@ -326,7 +448,7 @@ describe("MIX-02 nightly ledger graph across two seat kinds", () => {
     });
   }, 240_000);
 
-  test("mix_02_a_blocked_shared_loop_names_the_node_that_blocked_it", async () => {
+  test.failing("mix_02_a_blocked_shared_loop_names_the_node_that_blocked_it", async () => {
     await harness.withScenario("mix02_blocked_loop_names", async ({ url, workers }) => {
       const found = await runBlockedBooksEvent(url, workers, "2026-07");
       const end = found.culpritFirstAttempt.end;

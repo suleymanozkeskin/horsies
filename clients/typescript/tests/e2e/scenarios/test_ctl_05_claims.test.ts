@@ -7,7 +7,8 @@
 // ordering is timing-dependent: an isolated run recorded consumed before accepted and failed checkSignalsOnce, and a
 // later run of both modes passed. Both modes here are test.failing for this known core defect.
 //
-// The TypeScript client has the modes isolated and shared_async; the shared_thread (blocking) mode is omitted.
+// The TypeScript client runs isolated and shared_async here; the shared_thread (blocking durable) mode is listed, not
+// ported: it needs SHARED_THREAD workflow wake-ups, which the TypeScript client refuses.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
