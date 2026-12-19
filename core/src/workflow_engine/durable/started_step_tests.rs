@@ -146,33 +146,7 @@ async fn a_durable_run_row_without_its_segment_is_a_shape_error_and_a_child_read
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("a transaction");
-    // The CHECK holds the segment of a durable run: this transaction drops it
-    // to write the defect, and its rollback restores it.
-    execute_unnamed_in(
-        &mut tx,
-        StatementLog::Off,
-        "test_drop_form_check",
-        "ALTER TABLE horsies.horsies_workflow_runs \
-         DROP CONSTRAINT horsies_workflow_runs_graph_facts_by_form",
-        &[],
-        &[],
-        deadline,
-    )
-    .await
-    .expect("drop the form CHECK in this transaction");
-    execute_unnamed_in(
-        &mut tx,
-        StatementLog::Off,
-        "test_erase_segment",
-        &format!(
-            "UPDATE horsies.{run_leaf} SET segment = NULL, segment_first_seq = NULL WHERE id = $1"
-        ),
-        &[ParameterType::Uuid],
-        &[&run],
-        deadline,
-    )
-    .await
-    .expect("erase the segment of the run");
+    erase_the_segment_in(&mut tx, &run_leaf, run, deadline).await;
 
     let durable = load_durable_run_row_in(
         &mut tx,
@@ -207,6 +181,42 @@ async fn a_durable_run_row_without_its_segment_is_a_shape_error_and_a_child_read
     .expect("the run has a row");
     assert_eq!(child.state, WorkflowRunState::Active.to_db_code());
     roll_back(tx, deadline).await.expect("roll back");
+}
+
+/// Writes the defect in `tx`: the CHECK holds the segment of a durable run,
+/// so `tx` drops it and erases the segment and the first step of `run`; the
+/// rollback of `tx` restores both.
+async fn erase_the_segment_in(
+    tx: &mut crate::db::Transaction<'_>,
+    run_leaf: &str,
+    run: uuid::Uuid,
+    deadline: crate::db::WorkDeadline,
+) {
+    execute_unnamed_in(
+        tx,
+        StatementLog::Off,
+        "test_drop_form_check",
+        "ALTER TABLE horsies.horsies_workflow_runs \
+         DROP CONSTRAINT horsies_workflow_runs_graph_facts_by_form",
+        &[],
+        &[],
+        deadline,
+    )
+    .await
+    .expect("drop the form CHECK in this transaction");
+    execute_unnamed_in(
+        tx,
+        StatementLog::Off,
+        "test_erase_segment",
+        &format!(
+            "UPDATE horsies.{run_leaf} SET segment = NULL, segment_first_seq = NULL WHERE id = $1"
+        ),
+        &[ParameterType::Uuid],
+        &[&run],
+        deadline,
+    )
+    .await
+    .expect("erase the segment of the run");
 }
 
 /// The name of the run leaf of `run`.
