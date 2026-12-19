@@ -146,7 +146,29 @@ def test_a_declared_error_of_an_attempt_is_not_a_declared_error_end_of_the_step(
 
 
 def test_two_halves_in_two_sites_do_not_reach_a_rule_cell(tmp_path: Path) -> None:
-    """`graph_node` and `exhausted` would each be true somewhere, never in one site: the cell needs one site."""
+    """`durable_step` is true at one step and `on_declared` at another (an inline step): no site holds both."""
+    plain = Work('r.s0', 'gen_task_none', (ScriptOk(),))
+    retried = Work('r.s1', 'gen_task_declared', (ScriptDeclaredError('ERR_A'), ScriptOk()))
+    case = Case(
+        GEN_VERSION,
+        '00000000000000bb',
+        'test_runtime',
+        'shared_async',
+        Durable('r', 1, (RunStep('queued', plain, OnFailContinue()), RunStep('inline', retried, OnFailContinue())), ReturnOk()),
+        (),
+        (),
+    )
+    observation = _observation()
+    observation['works'] = {
+        'r.s0': {'end': {'end': 'COMPLETED', 'value': {}}, 'view': {'class': 'completed'}, 'attempts': [{'n': 1, 'end': 'completed'}]},
+        'r.s1': _observation()['works']['r.s0'],
+    }
+    done = exercised(case, observation)
+    assert ('placement', 'durable_step') in done.values() and ('retry', 'on_declared') in done.values()
+    assert 'retry_where:durable_step|on_declared' not in done.cells(_catalog(tmp_path))
+
+
+def test_a_failed_step_ends_declared_error_and_shows_no_retry(tmp_path: Path) -> None:
     observation = _observation()
     observation['works']['r.s0']['attempts'] = [{'n': 1, 'end': 'failed', 'error_code': 'ERR_A'}]
     observation['works']['r.s0']['end'] = {'end': 'FAILED', 'view': {'class': 'declared_error', 'code': 'ERR_A'}}
