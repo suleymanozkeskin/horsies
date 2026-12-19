@@ -42,6 +42,7 @@ from horsies import (
     outcomes_of,
     values_of,
 )
+from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
 from horsies.core.graph import GraphBuildState
 
 
@@ -177,7 +178,7 @@ def test_graph_v2_blueprint_passes_core_parser() -> None:
 
     raw = _build_graph_json(g_full, _StepIn(label='a', value=3))
     doc = json.loads(raw)
-    assert doc['data_version'] == 2
+    assert doc['data_version'] == GRAPH_BLUEPRINT_DATA_VERSION
     _core.parse_graph_blueprint_data(raw)
 
 

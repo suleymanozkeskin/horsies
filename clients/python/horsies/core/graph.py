@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, TypeIs, cast
 from horsies.core.bridge_dict import BridgeDict
 from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
 from horsies._class_markers import signal_name_of
+from horsies.core.run_limit_key import limit_key_field, limit_key_json
 from horsies._outcomes import Err
 from horsies._reasons import HorsiesDefect
 from horsies.core.graph_mistake import GraphBuildMistake, GraphBuildMistakeCode
@@ -215,13 +216,14 @@ class GraphBuildState:
         input_val: object,
         run_limit: RunLimit | KeyedRunLimit | None,
     ) -> tuple[str | None, list[BridgeDict], str | None, str | None]:
+        """The static input JSON and the bindings of a node, and, for a target whose run limit is keyed by an input
+        field, the key field and the plain canonical JSON of the key value that the limit's key function gives for the
+        node's input (the bytes that a send of the input carries). The core refuses a key field that a node binds
+        (`RUN_LIMIT_FIELD_IS_NODE_REFERENCE`): such a node gives no key value."""
         from horsies._definitions import KeyedRunLimit
 
-        key_field: str | None = None
-        key_fn = None
-        if isinstance(run_limit, KeyedRunLimit) and run_limit._scope == 'INPUT_FIELD':
-            key_field = run_limit._field
-            key_fn = run_limit._key_fn
+        keyed = run_limit if isinstance(run_limit, KeyedRunLimit) and run_limit._scope == 'INPUT_FIELD' else None
+        key_field = limit_key_field(keyed, 'GraphBuilder') if keyed is not None else None
 
         fields = _extract_top_level_fields(input_val)
         bindings: list[BridgeDict] = []
@@ -249,15 +251,15 @@ class GraphBuildState:
                 )
             static_json = _encoded_or_defect(input_val, 'the input').decode('utf-8')
 
-        static_limit_key: str | None = None
-        if key_field is not None and key_fn is not None and key_field not in bound_field_names:
-            try:
-                computed = key_fn(input_val)
-                static_limit_key = str(computed)
-            # kein-slop: ignore[no-swallowed-failure] -- the static key text is an early lock hint of a root node; a key function that raises on the build input leaves the key unknown at build time
-            except Exception:
-                static_limit_key = None
-        return static_json, bindings, key_field, static_limit_key
+        key_json: str | None = None
+        if keyed is not None and key_field not in bound_field_names:
+            encoded_key = limit_key_json(keyed, input_val, 'GraphBuilder')
+            if isinstance(encoded_key, Err):
+                raise HorsiesDefect(
+                    'GraphBuilder', f'the run limit key of a node cannot be encoded: {encoded_key.error.message}'
+                )
+            key_json = encoded_key.value.decode('utf-8')
+        return static_json, bindings, key_field, key_json
 
     def _compile_placeholder(self, field: str, ph: NodeBindingPlaceholder) -> BridgeDict:
         if ph.builder_id != self.builder_id:
@@ -295,7 +297,7 @@ class GraphBuildState:
         end_hooks: Sequence[EndHook],
     ) -> int:
         join_tree = self._compile_waits_for(waits_for)
-        static_json, bindings, key_field, static_limit_key = self._compile_input_and_bindings(
+        static_json, bindings, key_field, key_json = self._compile_input_and_bindings(
             input_val, task._run_limit
         )
         max_attempts = 1 if task._retry._kind == 'NONE' else task._retry._max_attempts
@@ -318,7 +320,7 @@ class GraphBuildState:
                         'publish_as': publish_as.name if publish_as is not None else None,
                         'end_hooks': _encode_hooks(end_hooks),
                         'run_limit_key_field': key_field,
-                        'static_limit_key_text': static_limit_key,
+                        'limit_key_json': key_json,
                         'deadline': _encode_task_deadline(deadline),
                     }
                 },
@@ -339,7 +341,7 @@ class GraphBuildState:
         end_hooks: Sequence[EndHook],
     ) -> int:
         join_tree = self._compile_waits_for(waits_for)
-        static_json, bindings, key_field, static_limit_key = self._compile_input_and_bindings(
+        static_json, bindings, key_field, key_json = self._compile_input_and_bindings(
             input_val, workflow._run_limit
         )
         seq = self._next_step_seq()
@@ -361,7 +363,7 @@ class GraphBuildState:
                         'end_hooks': _encode_hooks(end_hooks),
                         'when_parent_ends': 'CANCEL',
                         'run_limit_key_field': key_field,
-                        'static_limit_key_text': static_limit_key,
+                        'limit_key_json': key_json,
                         'deadline': _encode_child_deadline(deadline),
                     }
                 },

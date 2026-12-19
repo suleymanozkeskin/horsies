@@ -36,13 +36,8 @@ _REFLECTION = (
     'Python reflection: a class or function without this attribute has none by the language, and the empty value is the '
     'language answer, not a fact of the core.'
 )
-_OPEN_NIL_KEY_DIGEST = (
-    'OPEN: the wire field `limit_key_digest` is required, and a limit without a key (scope WHOLE_LIMIT or CREATING_RUN) '
-    'has no digest; the constant `NO_LIMIT_KEY_DIGEST` (the nil UUID) stands for it. The wire has no variant for no key.'
-)
 
 ALLOWED: dict[Key, str] = {
-    ('core/durable.py', '<module>', SiteKind.NIL_UUID, 'uuid.UUID(int=0)'): _OPEN_NIL_KEY_DIGEST,
     ('core/codec.py', '_expand_generic_alias', SiteKind.GET_DEFAULT, "getattr(alias, '__type_params__', ())"): _REFLECTION,
     ('core/codec.py', 'decode_parsed', SiteKind.GET_DEFAULT, "getattr(origin, '__parameters__', ())"): _REFLECTION,
     ('core/codec.py', '_safe_type_hints', SiteKind.GET_DEFAULT, "getattr(cls, '__annotations__', {})"): _REFLECTION,
