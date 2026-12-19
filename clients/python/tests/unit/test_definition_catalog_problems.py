@@ -181,6 +181,28 @@ def test_a_durable_function_that_runs_itself_as_a_child_gives_child_nesting_cann
     assert horsies.CheckProblemCode.CHILD_NESTING_CANNOT_END in checked
 
 
+def test_a_durable_function_that_runs_itself_as_a_child_with_a_computed_input_has_no_child_nesting_problem() -> None:
+    """The rule names a child with a fixed input; a computed input can end the nesting (the engine also bounds the
+    depth of a run tree). The body passes `value - 1` and stops at 0."""
+
+    @horsies.durable_function(
+        'py6_countdown_child',
+        version=1,
+        execution=Execution.SHARED,
+        deadline=None,
+        retention=RET,
+    )
+    async def countdown(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
+        if value > 0:
+            child = await ctx.run_child(countdown, value - 1)
+            _ = child
+        return Ok(value)
+
+    checked = horsies.check(horsies.Definitions(workflows=(countdown,)))
+    assert isinstance(checked, horsies.Ok), checked
+    assert checked.value.findings == (), checked
+
+
 def test_open_in_a_durable_body_gives_durable_body_reads_file() -> None:
     @horsies.durable_function(
         'py6_open_body',

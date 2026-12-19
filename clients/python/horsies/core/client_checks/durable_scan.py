@@ -191,6 +191,7 @@ class _DurableBodyScanner:
         self._unresolved_calls = unresolved_calls
         self._ctx_param = self._find_ctx_param()
         self._local_names = names_bound_in(function_tree)
+        self._fixed_input_name = self._find_fixed_input_name(function_tree)
 
     def _find_ctx_param(self) -> str | None:
         """The name of the first parameter, or `None` when the function has none or its signature cannot be read."""
@@ -200,6 +201,35 @@ class _DurableBodyScanner:
         except (TypeError, ValueError):
             return None
         return params[0] if params else None
+
+    def _find_fixed_input_name(self, function_tree: ast.AST) -> str | None:
+        """The name of the input parameter of the durable body when the body never binds that name again: a child call
+        that passes this name passes the input of this run unchanged. `None` for a helper function (its parameters are
+        not the input of the run), a body with no input parameter, or a body that binds the name again."""
+        if self._depth != 0:
+            return None
+        try:
+            params = list(inspect.signature(self._function).parameters)
+        # kein-slop: ignore[no-swallowed-failure] -- `None` is the named state "no readable input parameter": a builtin or extension function has no signature
+        except (TypeError, ValueError):
+            return None
+        if len(params) < 2:
+            return None
+        input_name = params[1]
+        for node in ast.walk(function_tree):
+            match node:
+                case ast.Name(id=name, ctx=ast.Store() | ast.Del()) if name == input_name:
+                    return None
+                case _:
+                    pass
+        return input_name
+
+    def _passes_fixed_input(self, node: ast.Call) -> bool:
+        """`True` when the input argument of a child call is the input of this run, unchanged."""
+        if self._fixed_input_name is None or len(node.args) < 2:
+            return False
+        input_argument = node.args[1]
+        return isinstance(input_argument, ast.Name) and input_argument.id == self._fixed_input_name
 
     def _path_text(self, dotted: str) -> str | None:
         """The text of a path to match against the lists: by identity, or `None` for a name that the body binds."""
@@ -394,12 +424,17 @@ class _DurableBodyScanner:
             self._unresolved_calls.append(UNRESOLVED_STEP)
         elif method in ('run_child', 'start_child') and isinstance(resolved, AnyWorkflow):
             self._step_calls.append({'kind': 'WORKFLOW', 'name': resolved.name})
-            if resolved.name == self._wf.name and resolved.version == self._wf.version:
+            if (
+                resolved.name == self._wf.name
+                and resolved.version == self._wf.version
+                and self._passes_fixed_input(node)
+            ):
                 self._problems.append(
                     host_problem(
                         CheckProblemCode.CHILD_NESTING_CANNOT_END,
                         self._subject,
-                        f'unbounded child workflow nesting at {resolved.name} version {resolved.version}',
+                        f'{resolved.name} version {resolved.version} runs itself as a child with the input of its own '
+                        'run: the nesting repeats without end; give the child a computed input, or end the nesting',
                     )
                 )
         elif method in _CHILD_METHODS:
