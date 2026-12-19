@@ -2,30 +2,39 @@
 // HORSIES_SCENARIO_APP (`<program>:<mode>`). The TypeScript client supports the seat modes `isolated` and
 // `shared_async`; it has no `shared_thread` seat.
 
-import { Horsies, type Definitions, type Worker } from "../../../horsies/src/index.ts";
+import { Horsies, type Definitions, type Scheduler, type Worker } from "../../../horsies/src/index.ts";
 
 import { program as approvalsProgram, workerName as approvalsWorkerName, workerProfile as approvalsWorkerProfile } from "./programs/approvals.ts";
 import { program as auditProgram, workerName as auditWorkerName, workerProfile as auditWorkerProfile } from "./programs/audit.ts";
+import { program as backOfficeProgram, workerName as backOfficeWorkerName, workerProfile as backOfficeWorkerProfile } from "./programs/back_office.ts";
 import { program as campaignProgram, workerName as campaignWorkerName, workerProfile as campaignWorkerProfile } from "./programs/campaign.ts";
+import { program as captureProgram, workerName as captureWorkerName, workerProfile as captureWorkerProfile } from "./programs/capture.ts";
 import { program as catalogImportProgram, workerName as catalogImportWorkerName, workerProfile as catalogImportWorkerProfile } from "./programs/catalog_import.ts";
-import { mixedWorker, type Mode, type WorkerProfileOptions } from "./programs/common.ts";
+import { program as checkoutProgram, workerName as checkoutWorkerName, workerProfile as checkoutWorkerProfile } from "./programs/checkout.ts";
+import { SCHEDULER_CHECK_INTERVAL, mixedWorker, type Mode, type WorkerProfileOptions } from "./programs/common.ts";
 import { program as digestProgram, workerName as digestWorkerName, workerProfile as digestWorkerProfile } from "./programs/digest.ts";
+import { program as dockProgram, workerName as dockWorkerName, workerProfile as dockWorkerProfile } from "./programs/dock.ts";
 import { program as meterProgram, workerName as meterWorkerName, workerProfile as meterWorkerProfile } from "./programs/meter.ts";
 import { program as importsProgram, workerName as importsWorkerName, workerProfile as importsWorkerProfile } from "./programs/imports.ts";
+import { program as limitsProgram, workerName as limitsWorkerName, workerProfile as limitsWorkerProfile } from "./programs/limits.ts";
 import { program as meteringProgram, workerName as meteringWorkerName, workerProfile as meteringWorkerProfile } from "./programs/metering.ts";
 import { program as payoutsProgram, workerName as payoutsWorkerName, workerProfile as payoutsWorkerProfile } from "./programs/payouts.ts";
 import { program as pipelineProgram, workerName as pipelineWorkerName, workerProfile as pipelineWorkerProfile } from "./programs/pipeline.ts";
 import { program as onboardingProgram, workerName as onboardingWorkerName, workerProfile as onboardingWorkerProfile } from "./programs/onboarding.ts";
 import { program as ordersProgram, workerName as ordersWorkerName, workerProfile as ordersWorkerProfile } from "./programs/orders.ts";
 import { program as priceWatchProgram, workerName as priceWatchWorkerName, workerProfile as priceWatchWorkerProfile } from "./programs/price_watch.ts";
+import { program as queuesProgram, workerName as queuesWorkerName, workerProfile as queuesWorkerProfile } from "./programs/queues.ts";
 import { program as quotesProgram, workerName as quotesWorkerName, workerProfile as quotesWorkerProfile } from "./programs/quotes.ts";
+import { program as recordsProgram, workerName as recordsWorkerName, workerProfile as recordsWorkerProfile } from "./programs/records.ts";
 import { program as releaseTrainProgram, workerName as releaseTrainWorkerName, workerProfile as releaseTrainWorkerProfile } from "./programs/release_train.ts";
 import { program as repricingProgram, workerName as repricingWorkerName, workerProfile as repricingWorkerProfile } from "./programs/repricing.ts";
+import { program as schedOpsProgram, workerName as schedOpsWorkerName, workerProfile as schedOpsWorkerProfile } from "./programs/sched_ops.ts";
 import { program as ticketsProgram, workerName as ticketsWorkerName, workerProfile as ticketsWorkerProfile } from "./programs/tickets.ts";
 
 interface Built {
   readonly definitions: Definitions;
   readonly worker: Worker;
+  readonly scheduler?: Scheduler;
 }
 
 function parseLocator(locator: string): { readonly name: string; readonly mode: Mode } {
@@ -43,8 +52,83 @@ function build(locator: string): Built {
   let definitions: Definitions;
   let profile: WorkerProfileOptions;
   let workerName: string;
+  let scheduler: Scheduler | undefined;
 
   switch (name) {
+    case "limits": {
+      const prog = limitsProgram(mode);
+
+      definitions = prog.definitions;
+      profile = limitsWorkerProfile(mode);
+      workerName = limitsWorkerName(mode);
+      break;
+    }
+    case "dock": {
+      const prog = dockProgram(mode);
+
+      definitions = prog.definitions;
+      profile = dockWorkerProfile(mode);
+      workerName = dockWorkerName(mode);
+      break;
+    }
+    case "checkout": {
+      const prog = checkoutProgram(mode);
+
+      definitions = prog.definitions;
+      profile = checkoutWorkerProfile(mode);
+      workerName = checkoutWorkerName(mode);
+      break;
+    }
+    case "back_office": {
+      const prog = backOfficeProgram(mode);
+
+      definitions = prog.definitions;
+      profile = backOfficeWorkerProfile(mode);
+      workerName = backOfficeWorkerName(mode);
+      scheduler = { checkInterval: SCHEDULER_CHECK_INTERVAL };
+      break;
+    }
+    case "sched_ops": {
+      const prog = schedOpsProgram(mode);
+
+      definitions = prog.definitions;
+      profile = schedOpsWorkerProfile(mode);
+      workerName = schedOpsWorkerName(mode);
+      scheduler = { checkInterval: SCHEDULER_CHECK_INTERVAL };
+      break;
+    }
+    case "queues": {
+      const prog = queuesProgram(mode);
+
+      definitions = prog.definitions;
+      profile = queuesWorkerProfile(mode, false);
+      workerName = queuesWorkerName(mode, false);
+      break;
+    }
+    case "queues_one_seat": {
+      const prog = queuesProgram(mode);
+
+      definitions = prog.definitions;
+      profile = queuesWorkerProfile(mode, true);
+      workerName = queuesWorkerName(mode, true);
+      break;
+    }
+    case "capture": {
+      const prog = captureProgram(mode);
+
+      definitions = prog.definitions;
+      profile = captureWorkerProfile(mode);
+      workerName = captureWorkerName(mode);
+      break;
+    }
+    case "records": {
+      const prog = recordsProgram();
+
+      definitions = prog.definitions;
+      profile = recordsWorkerProfile(mode);
+      workerName = recordsWorkerName(mode);
+      break;
+    }
     case "onboarding": {
       const prog = onboardingProgram(mode);
 
@@ -185,7 +269,11 @@ function build(locator: string): Built {
       throw new Error(`no scenario program ${JSON.stringify(name)}`);
   }
 
-  return { definitions, worker: mixedWorker(workerName, profile) };
+  return {
+    definitions,
+    worker: mixedWorker(workerName, profile),
+    ...(scheduler === undefined ? {} : { scheduler }),
+  };
 }
 
 const built = build(process.env["HORSIES_SCENARIO_APP"] ?? "");
@@ -195,6 +283,7 @@ export const definitions = built.definitions;
 const created = Horsies.create(definitions, {
   database: { url: process.env["DATABASE_URL"] ?? "" },
   worker: built.worker,
+  ...(built.scheduler === undefined ? {} : { scheduler: built.scheduler }),
 });
 
 if (created.kind !== "OK") {

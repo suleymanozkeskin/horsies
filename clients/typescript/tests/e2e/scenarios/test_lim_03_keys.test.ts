@@ -1,0 +1,385 @@
+// Scenario LIM-03 (limits): Once keys on a task, a graph and a durable function: replay, conflict, the end inside and
+// after the keep window, forever, concurrent callers and run_for_key.
+
+import assert from "node:assert/strict";
+import { describe, test } from "bun:test";
+
+import * as H from "../../../horsies/src/index.ts";
+
+import * as helpers from "./helpers.ts";
+import * as harness from "./harness.ts";
+import * as invariants from "./invariants.ts";
+import type { Mode } from "./programs/common.ts";
+import { effectKey, program, type Charged, type OrderIn } from "./programs/checkout.ts";
+
+const KEEP = H.Duration.seconds(12);
+/** The keep window of the timed keys: above the time that a run of this program needs to end and be read, below the
+ * bound that the scenario waits for the window to pass. */
+const CONCURRENT_CALLERS = 10;
+const STEP_BOUND = harness.STEP_BOUND;
+/** The Python LIM-03 program and test use the shared async seat only. */
+const MODES: readonly Mode[] = ["shared_async"];
+
+type AnyRun = invariants.AnyTaskRunRef | invariants.AnyWorkflowRunRef;
+
+interface Made {
+  readonly kind: "MADE";
+  readonly run: AnyRun;
+  readonly already: boolean;
+}
+
+interface Conflict {
+  readonly kind: "CONFLICT";
+  readonly run: AnyRun;
+}
+
+type Answer = Made | Conflict;
+
+interface Form {
+  readonly name: string;
+  readonly definition:
+    | H.TaskDefinition<OrderIn, Charged, never>
+    | H.GraphDefinition<OrderIn, Charged>
+    | H.DurableFunctionDefinition<OrderIn, Charged, never>;
+  readonly effect: string;
+  readonly call: (value: OrderIn, key: H.Once) => Promise<Answer>;
+  readonly taskRuns: (run: AnyRun) => Promise<H.TaskRunId[]>;
+}
+
+interface KeyedRunValue {
+  readonly kind: string;
+  readonly run: AnyRun;
+  readonly end?: H.RunEndKind | undefined;
+}
+
+interface RunForKeyOutcome {
+  readonly kind: string;
+  readonly value?: KeyedRunValue | undefined;
+}
+
+interface StateRead {
+  readonly kind: string;
+  readonly value?: {
+    readonly state: { readonly kind: string; readonly end?: H.RunEndKind | undefined };
+  };
+}
+
+interface WaitRead {
+  readonly kind: string;
+}
+
+async function waitRun(app: H.Horsies, run: AnyRun, maxWait: H.Duration): Promise<WaitRead> {
+  const call = app.wait as unknown as (
+    run: AnyRun,
+    options: { readonly maxWait: H.Duration },
+  ) => Promise<WaitRead>;
+
+  return await call.call(app, run, { maxWait });
+}
+
+async function readState(app: H.Horsies, run: AnyRun): Promise<StateRead> {
+  const call = app.state as unknown as (run: AnyRun) => Promise<StateRead>;
+
+  return await call.call(app, run);
+}
+
+async function runForKey(
+  app: H.Horsies,
+  definition: Form["definition"],
+  key: string,
+): Promise<RunForKeyOutcome> {
+  const call = app.runForKey as unknown as (definition: unknown, key: string) => Promise<RunForKeyOutcome>;
+
+  return await call.call(app, definition, key);
+}
+
+function madeOf(outcome: unknown): Answer {
+  const value = outcome as
+    | {
+        readonly kind?: string;
+        readonly run?: AnyRun;
+        readonly alreadySent?: boolean;
+        readonly alreadyStarted?: boolean;
+      }
+    | undefined;
+
+  if (value === undefined || typeof value.kind !== "string") {
+    assert.fail(`a keyed call gave ${JSON.stringify(outcome)}`);
+  }
+
+  if (value.kind === "SENT" && value.run !== undefined) {
+    return { kind: "MADE", run: value.run, already: value.alreadySent === true };
+  }
+
+  if (value.kind === "STARTED" && value.run !== undefined) {
+    return { kind: "MADE", run: value.run, already: value.alreadyStarted === true };
+  }
+
+  if (value.kind === "KEY_CONFLICT" && value.run !== undefined) {
+    return { kind: "CONFLICT", run: value.run };
+  }
+
+  assert.fail(`a keyed call gave ${JSON.stringify(outcome)}`);
+}
+
+function made(answer: Answer): Made {
+  assert.equal(answer.kind, "MADE", JSON.stringify(answer));
+
+  if (answer.kind !== "MADE") {
+    throw new Error(JSON.stringify(answer));
+  }
+
+  return answer;
+}
+
+function assertSameRunRef(actual: AnyRun, expected: AnyRun, subject: string): void {
+  assert.ok(
+    invariants.isSameId(actual.id, expected.id),
+    `${subject}: run ${actual.id.toText()}, expected ${expected.id.toText()}`,
+  );
+
+  if ("form" in expected) {
+    assert.ok("form" in actual, `${subject}: expected a workflow run, got a task run ${actual.id.toText()}`);
+    assert.equal(actual.form, expected.form, subject);
+    assert.equal(actual.workflowName, expected.workflowName, subject);
+    assert.equal(actual.workflowVersion, expected.workflowVersion, subject);
+  } else {
+    assert.ok(!("form" in actual), `${subject}: expected a task run, got a workflow run ${actual.id.toText()}`);
+    assert.equal(actual.taskName, expected.taskName, subject);
+  }
+}
+
+function assertKeyedEnded(found: RunForKeyOutcome, run: AnyRun, subject: string): void {
+  assert.equal(found.kind, "FOUND", `${subject}: ${JSON.stringify(found)}`);
+  assert.notEqual(found.value, undefined, `${subject}: ${JSON.stringify(found)}`);
+  const value = found.value;
+
+  assert.ok(value !== undefined, subject);
+  assert.equal(value.kind, "ENDED", `${subject}: ${JSON.stringify(found)}`);
+  assert.equal(value.end, "COMPLETED", `${subject}: ${JSON.stringify(found)}`);
+  assertSameRunRef(value.run, run, subject);
+}
+
+async function exercise(
+  app: H.Horsies,
+  form: Form,
+): Promise<{ readonly keys: Set<string>; readonly runs: readonly (readonly [string, AnyRun])[] }> {
+  // Run the key cases of one form; give the effect keys that its runs must have applied.
+  const name = form.name;
+  const timed = (suffix: string): H.Once => H.Once(`${name}-${suffix}`, { keep: KEEP });
+  const order = (suffix: string): OrderIn => ({ ref: `${name}-${suffix}` });
+  const runs: [string, AnyRun][] = [];
+
+  // key_where replay and conflict: the same request gives the first run; another input names the first run.
+  const first = made(await form.call(order("main"), timed("main")));
+
+  assert.equal(first.already, false, JSON.stringify(first));
+  const again = made(await form.call(order("main"), timed("main")));
+
+  assert.equal(again.already, true, JSON.stringify(again));
+  assertSameRunRef(again.run, first.run, `${name}: the replay gives the first run`);
+  const conflict = await form.call(order("other"), timed("main"));
+
+  assert.equal(conflict.kind, "CONFLICT", JSON.stringify(conflict));
+  assertSameRunRef(conflict.run, first.run, `${name}: the conflict names the first run`);
+  runs.push(["main", first.run]);
+
+  // key_where concurrent: ten callers of one key make one run.
+  const concurrent = (
+    await Promise.all(
+      Array.from({ length: CONCURRENT_CALLERS }, () => form.call(order("conc"), timed("conc"))),
+    )
+  ).map(made);
+  const uniqueRuns = concurrent.filter(
+    (item, index) => concurrent.findIndex((other) => invariants.isSameId(other.run.id, item.run.id)) === index,
+  );
+
+  assert.equal(uniqueRuns.length, 1, JSON.stringify(concurrent.map((item) => item.run.id.toText())));
+  assert.equal(
+    concurrent.filter((item) => !item.already).length,
+    1,
+    JSON.stringify(concurrent.map((item) => ({ already: item.already, run: item.run.id.toText() }))),
+  );
+  const firstConcurrent = concurrent[0];
+
+  assert.ok(firstConcurrent !== undefined, `${name}: no concurrent answer`);
+  runs.push(["conc", firstConcurrent.run]);
+
+  // key_where forever: after the end, the key still names the first run.
+  const forever = made(await form.call(order("forever"), H.Once.forever(`${name}-forever`)));
+
+  assert.equal(forever.already, false, JSON.stringify(forever));
+  runs.push(["forever", forever.run]);
+  assert.equal((await waitRun(app, forever.run, STEP_BOUND)).kind, "COMPLETED", `${name}: the forever run ends`);
+  const after = made(await form.call(order("forever"), H.Once.forever(`${name}-forever`)));
+
+  assert.equal(after.already, true, JSON.stringify(after));
+  assertSameRunRef(after.run, forever.run, `${name}: the forever key after the end`);
+  assertKeyedEnded(await runForKey(app, form.definition, `${name}-forever`), forever.run, `${name}-forever`);
+
+  // key_where after_end: inside the keep window the key names the ended run; after it, a request makes a new run.
+  assert.equal((await waitRun(app, first.run, STEP_BOUND)).kind, "COMPLETED", `${name}: the first run ends`);
+  const inside = made(await form.call(order("main"), timed("main")));
+
+  assert.equal(inside.already, true, JSON.stringify(inside));
+  assertSameRunRef(inside.run, first.run, `${name}: inside the keep window`);
+  assertKeyedEnded(await runForKey(app, form.definition, `${name}-main`), first.run, `${name}-main`);
+
+  const newRun = async (): Promise<Made | undefined> => {
+    const answer = made(await form.call(order("main"), timed("main")));
+
+    return answer.already ? undefined : answer;
+  };
+  const bound = H.Duration.milliseconds(harness.durationMs(KEEP) + harness.durationMs(STEP_BOUND));
+  const second = await harness.waitUntil(newRun, {
+    bound,
+    what: `${name}: a new run after the keep window`,
+  });
+
+  assert.ok(!invariants.isSameId(second.run.id, first.run.id), JSON.stringify(second));
+  runs.push(["main", second.run]);
+  const newest = await runForKey(app, form.definition, `${name}-main`);
+
+  assert.equal(newest.kind, "FOUND", `${name}-main: ${JSON.stringify(newest)}`);
+  assert.notEqual(newest.value, undefined, `${name}-main: ${JSON.stringify(newest)}`);
+
+  if (newest.value !== undefined) {
+    assertSameRunRef(newest.value.run, second.run, `${name}-main newest`);
+  }
+
+  for (const run of [firstConcurrent.run, second.run]) {
+    assert.equal((await waitRun(app, run, STEP_BOUND)).kind, "COMPLETED", `${name}: a made run ends`);
+  }
+
+  const keys = new Set<string>();
+
+  for (const [suffix, run] of runs) {
+    const state = await readState(app, run);
+
+    assert.equal(state.kind, "FOUND", `${name} ${suffix}: ${JSON.stringify(state)}`);
+    const status = state.value?.state;
+
+    assert.ok(
+      status !== undefined && status.kind === "ENDED" && status.end === "COMPLETED",
+      `${name} ${suffix}: ${JSON.stringify(state)}`,
+    );
+
+    for (const taskRun of await form.taskRuns(run)) {
+      keys.add(effectKey(`${name}-${suffix}`, taskRun));
+    }
+  }
+
+  return { keys, runs };
+}
+
+async function runKeyScenario(app: H.Horsies, url: string, mode: Mode): Promise<void> {
+  const prog = program(mode);
+  const callTask: Form["call"] = async (value, key) =>
+    madeOf(await harness.whenRangeOpen(() => app.sendKeyed(prog.charge, value, { key })));
+  const callGraph: Form["call"] = async (value, key) =>
+    madeOf(await harness.whenRangeOpen(() => app.startKeyed(prog.fulfil, value, { key })));
+  const callDurable: Form["call"] = async (value, key) =>
+    madeOf(await harness.whenRangeOpen(() => app.startKeyed(prog.checkout, value, { key })));
+  const taskRunsOfTask = async (run: AnyRun): Promise<H.TaskRunId[]> => {
+    if ("form" in run) {
+      throw new Error(`not a task run: ${run.id.toText()}`);
+    }
+
+    return [run.id];
+  };
+  const taskRunsOfGraph = async (run: AnyRun): Promise<H.TaskRunId[]> => {
+    if (!("form" in run)) {
+      throw new Error(`not a workflow run: ${run.id.toText()}`);
+    }
+
+    const madeRun = await invariants.stepRunId(app, run, "pay", prog.fulfilNode);
+
+    assert.notEqual(madeRun, undefined, `${run.id.toText()}: the pay node made no run`);
+
+    return [madeRun as H.TaskRunId];
+  };
+  const taskRunsOfDurable = async (run: AnyRun): Promise<H.TaskRunId[]> => {
+    if (!("form" in run)) {
+      throw new Error(`not a workflow run: ${run.id.toText()}`);
+    }
+
+    const madeRun = await invariants.stepRunId(app, run, 1, prog.checkoutStep);
+
+    assert.notEqual(madeRun, undefined, `${run.id.toText()}: step 1 made no run`);
+
+    return [madeRun as H.TaskRunId];
+  };
+  const forms: readonly Form[] = [
+    { name: "task", definition: prog.charge, effect: "charge", call: callTask, taskRuns: taskRunsOfTask },
+    { name: "graph", definition: prog.fulfil, effect: "fulfil", call: callGraph, taskRuns: taskRunsOfGraph },
+    { name: "durable", definition: prog.checkout, effect: "checkout", call: callDurable, taskRuns: taskRunsOfDurable },
+  ];
+  const expected: Record<string, Set<string>> = {};
+  const freshReads: [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown][] = [];
+
+  for (const form of forms) {
+    const { keys, runs } = await exercise(app, form);
+
+    expected[form.effect] = keys;
+
+    for (const [suffix, run] of runs) {
+      freshReads.push([run, { kind: "COMPLETED", value: { ref: `${form.name}-${suffix}` } }]);
+
+      if (form.name === "graph" || form.name === "durable") {
+        if (!("form" in run)) {
+          throw new Error(`not a workflow run: ${run.id.toText()}`);
+        }
+
+        const events = await invariants.history(app, run);
+
+        assert.equal(
+          invariants.eventsOf(events, "WORKFLOW_RUN_STARTED_EVENT").length,
+          1,
+          `${form.name} ${run.id.toText()}: ${JSON.stringify(events)}`,
+        );
+      }
+    }
+
+    if (form.name === "graph" || form.name === "durable") {
+      const listed = await app.ops.listRuns(
+        H.RunFilter.workflowRuns({ workflow: form.definition as invariants.AnyWorkflowDefinition }),
+        { pageSize: invariants.PAGE_SIZE },
+      );
+
+      assert.equal(listed.kind, "FOUND", JSON.stringify(listed));
+
+      if (listed.kind === "FOUND") {
+        invariants.assertSameIds(
+          listed.value.items.map((item) => item.run),
+          runs.map(([, run]) => run.id),
+          `${form.name} listed workflow runs`,
+        );
+      }
+    }
+  }
+
+  // Every run that was made applied one effect of its own; a replayed or conflicting call made none.
+  for (const [effect, keys] of Object.entries(expected)) {
+    assert.equal(keys.size, 4, `${effect}: ${JSON.stringify([...keys].sort())}`);
+  }
+
+  await invariants.checkEffectsOnce(url, expected);
+  await helpers.checkFreshAppReads(prog.definitions, url, freshReads);
+  await invariants.checkNoStuckRun(app);
+}
+
+describe("LIM-03 Once keys replay conflict expire and name the newest run on a task a graph and a durable function", () => {
+  for (const mode of MODES) {
+    test(`lim_03_once_keys_replay_conflict_expire_and_name_the_newest_run_on_a_task_a_graph_and_a_durable [${mode}]`, async () => {
+      await harness.withScenario("lim03_checkout", async ({ url, workers }) => {
+        const prog = program(mode);
+        const worker = workers.start(`checkout:${mode}`, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await harness.liveWorkerId(app, worker.pid);
+          await runKeyScenario(app, url, mode);
+        });
+      });
+    }, 180_000);
+  }
+});

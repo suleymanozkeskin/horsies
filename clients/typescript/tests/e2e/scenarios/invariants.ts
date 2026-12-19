@@ -921,7 +921,7 @@ export async function checkOrigin(
 
 export async function checkEndReads(
   app: H.Horsies,
-  run: AnyWorkflowRunRef,
+  run: AnyWorkflowRunRef | AnyTaskRunRef,
   end: H.RunEndKind,
   matches: (outcome: unknown) => boolean,
   options: { readonly subject: string },
@@ -930,7 +930,13 @@ export async function checkEndReads(
 
   assert.ok(matches(waited), `${options.subject}: wait read ${JSON.stringify(waited)}`);
 
-  const state = await app.state(run);
+  const readState = app.state as unknown as (
+    run: AnyWorkflowRunRef | AnyTaskRunRef,
+  ) => Promise<{
+    readonly kind: string;
+    readonly value?: { readonly state: { readonly kind: string; readonly end?: H.RunEndKind | undefined } };
+  }>;
+  const state = await readState.call(app, run);
 
   assert.equal(state.kind, "FOUND", `${options.subject}: ${JSON.stringify(state)}`);
 
@@ -938,18 +944,22 @@ export async function checkEndReads(
     throw new Error(`${options.subject}: ${JSON.stringify(state)}`);
   }
 
+  const status = state.value?.state;
+
   assert.ok(
-    state.value.state.kind === "ENDED" && state.value.state.end === end,
-    `${options.subject}: state ${JSON.stringify(state.value.state)}, expected ${end}`,
+    status !== undefined && status.kind === "ENDED" && status.end === end,
+    `${options.subject}: state ${JSON.stringify(state.value?.state)}, expected ${end}`,
   );
 
-  const event = await endEvent(app, run);
+  if ("form" in run) {
+    const event = await endEvent(app, run);
 
-  assert.equal(event.ended.end, end, `${options.subject}: end event ${JSON.stringify(event)}, expected ${end}`);
-  await checkFeedEnd(app, run, event);
+    assert.equal(event.ended.end, end, `${options.subject}: end event ${JSON.stringify(event)}, expected ${end}`);
+    await checkFeedEnd(app, run, event);
 
-  if (run.form === "GRAPH") {
-    await checkGraphEndOrder(app, run);
+    if (run.form === "GRAPH") {
+      await checkGraphEndOrder(app, run);
+    }
   }
 
   return waited;

@@ -2,6 +2,7 @@
 // ledger facts of an attempt.
 
 import {
+  Cap,
   Duration,
   PROCESS_LOSS_CODES,
   Retention,
@@ -68,17 +69,34 @@ export const SHUTDOWN_WAIT_LIMIT = Duration.seconds(10);
 
 export const RETENTION = Retention.days(7);
 
+export const SCHEDULER_CHECK_INTERVAL = Duration.seconds(1);
+/** How often the scheduler of a schedule scenario polls due fire times (the Python `helpers_g.py`
+ * `SCHEDULER_CHECK_INTERVAL`): below the 1 s interval of the shortest schedule. */
+
 export interface WorkerProfileOptions {
-  readonly isolated: number;
+  readonly isolated?: number | undefined;
   readonly sharedSeats: number;
   readonly databaseStepConnections?: number;
   readonly storedValueLimitBytes?: number;
+  readonly clusterCap?: number | undefined;
 }
 
 export function mixedWorker(name: string, options: WorkerProfileOptions): Worker {
+  const cluster =
+    options.storedValueLimitBytes === undefined && options.clusterCap === undefined
+      ? {}
+      : {
+          cluster: {
+            ...(options.storedValueLimitBytes === undefined
+              ? {}
+              : { storedValueLimitBytes: options.storedValueLimitBytes }),
+            ...(options.clusterCap === undefined ? {} : { clusterCap: Cap.atMost(options.clusterCap) }),
+          },
+        };
+
   return {
     name,
-    isolated: { count: options.isolated },
+    ...(options.isolated === undefined ? {} : { isolated: { count: options.isolated } }),
     sharedAsync: {
       count: 1,
       seatsPerProcess: options.sharedSeats,
@@ -88,9 +106,7 @@ export function mixedWorker(name: string, options: WorkerProfileOptions): Worker
         : { databaseStepConnections: options.databaseStepConnections }),
     },
     workflows: { wakeUpCrashLimit: WAKE_UP_CRASH_LIMIT },
-    ...(options.storedValueLimitBytes === undefined
-      ? {}
-      : { cluster: { storedValueLimitBytes: options.storedValueLimitBytes } }),
+    ...cluster,
     claimLease: CLAIM_LEASE,
     beatInterval: BEAT_INTERVAL,
     selfStopAfter: SELF_STOP_AFTER,
