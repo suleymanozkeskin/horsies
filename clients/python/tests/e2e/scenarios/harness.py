@@ -168,7 +168,10 @@ class Workers:
         """Start one worker by `entry`, under `interpreter_options` (for example ('-X', 'dev'))."""
         environment = dict(os.environ)
         environment['DATABASE_URL'] = self.database_url
-        environment['HORSIES_APP_LOCATOR'] = locator
+        if entry is Entry.CLI:
+            environment['HORSIES_APP_LOCATOR'] = locator
+        else:
+            environment.pop('HORSIES_APP_LOCATOR', None)
         environment['PYTHONPATH'] = str(PYTHON_ROOT)
         environment['PYTHONDONTWRITEBYTECODE'] = '1'
         environment.update(self.extra_env)
