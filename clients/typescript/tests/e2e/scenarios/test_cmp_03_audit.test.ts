@@ -1,9 +1,7 @@
 // Scenario CMP-03 (composition): a graph whose child graphs and child durable functions end every way, read through
 // every surface.
-// TypeScript product finding: child d_failed returns the NOT_COMPLETED outcome of its step from the durable body;
-// the TypeScript client encodes that as RAISED (HorsiesFailedOutcome), so the engine quarantines the run with
-// WORKFLOW_CODE_RAISED instead of ending FAILED with FAILED_OUTCOME_RETURNED. Smallest reproduction:
-// test_ts_bug_returned_failed_outcome.test.ts. The scenario test stays faithful (test.failing) until the client fixes it.
+// A durable body here returns the NOT_COMPLETED outcome of a step: the run ends FAILED with FAILED_OUTCOME_RETURNED
+// (regression test of the returned failed outcome: test_ts_bug_returned_failed_outcome.test.ts).
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -116,7 +114,7 @@ function foundStep(read: unknown, subject: string): H.StepState<unknown, unknown
 
 describe("CMP-03 audit graph reads every end of child graphs and child durables", () => {
   for (const mode of MODES) {
-    test.failing(`cmp_03_audit_graph_reads_every_end_of_child_graphs_and_child_durables [${mode}]`, async () => {
+    test(`cmp_03_audit_graph_reads_every_end_of_child_graphs_and_child_durables [${mode}]`, async () => {
       await harness.withScenario("cmp03_audit", async ({ url, workers }) => {
         const prog = program(mode);
         const worker = workers.start(`audit:${mode}`, { name: "w1" });

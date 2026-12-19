@@ -2368,9 +2368,11 @@ export interface ReplayReport {
 export interface ReplayClean extends Outcome<"REPLAY_CLEAN"> {
   readonly report: ReplayReport;
 }
-/** This build would quarantine open runs. It wins over `REPLAY_INCOMPLETE` when both hold. */
+/** This build would quarantine open runs (`groups`). It wins over `REPLAY_INCOMPLETE` when both hold. `report` holds
+ * the counts of the test. */
 export interface ReplayFoundProblems extends Outcome<"REPLAY_FOUND_PROBLEMS"> {
   readonly groups: readonly [ReplayQuarantineGroup, ...ReplayQuarantineGroup[]];
+  readonly report: ReplayReport;
 }
 /** No problem found, but some runs could not be tested or were above `maxRuns`. */
 export interface ReplayIncomplete extends Outcome<"REPLAY_INCOMPLETE"> {
@@ -4260,8 +4262,8 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   /** Runs `compute` once and records its value with `value`; a replay gives the recorded value. For a value that is not
    * the same in every run (a random number). `compute` does no I/O and calls no horsies. */
   record<V>(value: Schema<V>, compute: () => V): Promise<Ok<V> | Err<InvalidCall<RecordedValueInvalid>>>;
-  /** The recorded time of the database. */
-  now(): Promise<Date>;
+  /** The recorded time of the database, with the microseconds that the core records. */
+  now(): Promise<Instant>;
   /** A recorded new unique id text. */
   newId(): Promise<string>;
   /** Recorded: true in runs that reached this point after `patch` was deployed, false in older runs. */
@@ -4772,9 +4774,11 @@ export interface ConfigProblem {
   readonly detail: string;
 }
 /** What a check that found no problem counted. */
+/** `check` found no problem. `findings` lists what it could not check (for example a body with no source). */
 export interface CheckPassed {
   readonly definitions: number;
   readonly buildersRun: number;
+  readonly findings: readonly ConfigProblem[];
 }
 
 // =====================================================================================================================
@@ -5439,11 +5443,15 @@ export interface TestRuntime {
 export type TestRuntimeApi = {
   /** Makes a fresh horsies schema in the test database at `url` and registers `definitions` on a worker in this
    * process: it needs no worker profile and runs every execution kind. `wakeUpCrashLimit`: 1 to 1,000, default 3.
-   * Refuses a database with a production schema (`TEST_DATABASE_IS_PRODUCTION`) and one that another live runtime
-   * holds (`TEST_DATABASE_IN_USE`). */
+   * `giveUpAfter` (> 0, default 5 s): the bound of the app's calls. Refuses a database with a production schema
+   * (`TEST_DATABASE_IS_PRODUCTION`) and one that another live runtime holds (`TEST_DATABASE_IN_USE`). */
   create(
     definitions: Definitions,
-    options: { readonly url: string; readonly wakeUpCrashLimit?: number | undefined },
+    options: {
+      readonly url: string;
+      readonly wakeUpCrashLimit?: number | undefined;
+      readonly giveUpAfter?: Duration | undefined;
+    },
   ): Promise<Ok<TestRuntime> | Err<InvalidConfig | TestCreateFaults>>;
 };
 

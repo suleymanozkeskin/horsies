@@ -79,7 +79,7 @@ export function runEndKindOf(raw: string, subject: string): RunEndKind {
     case "DEADLINE_PASSED":
       return raw;
     default:
-      throw new HorsiesDefect(subject, `the core gave the end kind ${JSON.stringify(raw)}, which this client does not know`);
+      throw new HorsiesDefect(subject, `the core gave the end kind ${JSON.stringify(raw)}, which is not an end kind of this client`);
   }
 }
 
@@ -147,7 +147,18 @@ export function parseOriginJson(jsonText: string): Origin {
       const runId = originText(obj, "run_id", kind);
       const runKind = originText(obj, "run_kind", kind);
       const step = originStep(obj, kind);
-      const run = runKind === "TASK" ? makeTaskRunIdFromWire(runId) : makeWorkflowRunIdFromWire(runId);
+      let run: TaskRunId | WorkflowRunId;
+
+      switch (runKind) {
+        case "TASK":
+          run = makeTaskRunIdFromWire(runId);
+          break;
+        case "WORKFLOW":
+          run = makeWorkflowRunIdFromWire(runId);
+          break;
+        default:
+          throw new HorsiesDefect("wire.origin", `core fact broken: the field run_kind of the origin ${kind} is ${JSON.stringify(runKind)}, which is neither TASK nor WORKFLOW`);
+      }
 
       return step === undefined ? { kind: "SENT_BY_RUN", run } : { kind: "SENT_BY_RUN", run, step };
     }
@@ -155,7 +166,18 @@ export function parseOriginJson(jsonText: string): Origin {
     case "RERUN_OF": {
       const sourceId = originText(obj, "source_id", kind);
       const sourceKind = originText(obj, "source_kind", kind);
-      const source = sourceKind === "WORKFLOW" ? makeWorkflowRunIdFromWire(sourceId) : makeTaskRunIdFromWire(sourceId);
+      let source: TaskRunId | WorkflowRunId;
+
+      switch (sourceKind) {
+        case "TASK":
+          source = makeTaskRunIdFromWire(sourceId);
+          break;
+        case "WORKFLOW":
+          source = makeWorkflowRunIdFromWire(sourceId);
+          break;
+        default:
+          throw new HorsiesDefect("wire.origin", `core fact broken: the field source_kind of the origin ${kind} is ${JSON.stringify(sourceKind)}, which is neither TASK nor WORKFLOW`);
+      }
 
       return { kind: "RERUN_OF", source };
     }
@@ -381,7 +403,14 @@ export function decodeWorkflowRunState(ans: ReadWorkflowStateAns): WorkflowRunSt
 // ---- Wire event notice conversions ----
 
 function convertRunRefNotice(ref: RunRefNotice): TaskRunId | WorkflowRunId {
-  return ref.tag === "Task" ? makeTaskRunIdFromUuid(ref.id) : makeWorkflowRunIdFromUuid(ref.id);
+  switch (ref.tag) {
+    case "Task":
+      return makeTaskRunIdFromUuid(ref.id);
+    case "Workflow":
+      return makeWorkflowRunIdFromUuid(ref.id);
+    default:
+      throw new HorsiesDefect("wire.runRef", `core fact unknown: a run reference has tag ${JSON.stringify(ref)}`);
+  }
 }
 
 function convertOriginNotice(origin: OriginNotice): Origin {
@@ -447,11 +476,14 @@ function convertStepKindNotice(kind: StepKindNotice): StepKind {
 }
 
 function convertFailureNotice(notice: FailureNotice): BuiltInCode | DeclaredErrorCode {
-  if (notice.tag === "BuiltIn") {
-    return notice.code;
+  switch (notice.tag) {
+    case "BuiltIn":
+      return notice.code;
+    case "DeclaredError":
+      return { kind: "DECLARED_ERROR_CODE", code: notice.code };
+    default:
+      throw new HorsiesDefect("wire.failure", `core fact unknown: a failure notice has tag ${JSON.stringify(notice)}`);
   }
-
-  return { kind: "DECLARED_ERROR_CODE", code: notice.code };
 }
 
 function convertCommandIssuer(cmd: CommandNotice): WorkflowRunId | TaskRunId | undefined {
@@ -469,7 +501,11 @@ function convertCommandIssuer(cmd: CommandNotice): WorkflowRunId | TaskRunId | u
   }
 }
 
-function convertTaskEndFacts(
+function unexpectedEndCause(subject: string, end: RunEndKind, tag: string): never {
+  throw new HorsiesDefect(subject, `core fact broken: the end ${end} carries the cause tag ${JSON.stringify(tag)}, which that end does not take`);
+}
+
+export function convertTaskEndFacts(
   end: RunEndKind,
   cause: TaskEndCauseNotice,
 ):
@@ -477,44 +513,50 @@ function convertTaskEndFacts(
   | { readonly end: "FAILED"; readonly cause: BuiltInCode | DeclaredErrorCode }
   | { readonly end: "CANCELLED"; readonly cause: CancelCause | StoppedAtStopRequest }
   | { readonly end: "DEADLINE_PASSED"; readonly cause: DeadlineCause } {
-  switch (end) {
-    case "COMPLETED":
+  switch (cause.tag) {
+    case "NoCause":
+      if (end !== "COMPLETED") {
+        return unexpectedEndCause("wire.taskEnd", end, cause.tag);
+      }
+
       return { end: "COMPLETED" };
-    case "FAILED": {
-      if (cause.tag === "DeclaredError") {
-        return { end: "FAILED", cause: { kind: "DECLARED_ERROR_CODE", code: cause.code } };
+    case "DeclaredError":
+      if (end !== "FAILED") {
+        return unexpectedEndCause("wire.taskEnd", end, cause.tag);
       }
 
-      if (cause.tag === "BuiltIn") {
-        return { end: "FAILED", cause: cause.code };
+      return { end: "FAILED", cause: { kind: "DECLARED_ERROR_CODE", code: cause.code } };
+    case "BuiltIn":
+      if (end !== "FAILED") {
+        return unexpectedEndCause("wire.taskEnd", end, cause.tag);
       }
 
-      return { end: "FAILED", cause: "UNHANDLED_EXCEPTION" };
-    }
-
-    case "CANCELLED": {
-      if (cause.tag === "StoppedAtStopRequest") {
-        return { end: "CANCELLED", cause: { kind: "STOPPED_AT_STOP_REQUEST" } };
+      return { end: "FAILED", cause: cause.code };
+    case "Cancel":
+      if (end !== "CANCELLED") {
+        return unexpectedEndCause("wire.taskEnd", end, cause.tag);
       }
 
-      if (cause.tag === "Cancel") {
-        return { end: "CANCELLED", cause: cause.cause };
+      return { end: "CANCELLED", cause: cause.cause };
+    case "StoppedAtStopRequest":
+      if (end !== "CANCELLED") {
+        return unexpectedEndCause("wire.taskEnd", end, cause.tag);
       }
 
-      return { end: "CANCELLED", cause: "TASK_RUN_CANCELLED_BY_OPERATOR" };
-    }
-
-    case "DEADLINE_PASSED": {
-      if (cause.tag === "Deadline") {
-        return { end: "DEADLINE_PASSED", cause: cause.cause };
+      return { end: "CANCELLED", cause: { kind: "STOPPED_AT_STOP_REQUEST" } };
+    case "Deadline":
+      // The core fixture pairs a task run's FAILED end with the Deadline cause; a deadline cause names a deadline end.
+      if (end !== "DEADLINE_PASSED" && end !== "FAILED") {
+        return unexpectedEndCause("wire.taskEnd", end, cause.tag);
       }
 
-      return { end: "DEADLINE_PASSED", cause: "DEADLINE_PASSED_BEFORE_ATTEMPT" };
-    }
+      return { end: "DEADLINE_PASSED", cause: cause.cause };
+    default:
+      throw new HorsiesDefect("wire.taskEnd", "core fact broken: an end notice carries a cause tag that the catalog does not name");
   }
 }
 
-function convertWorkflowEndFacts(
+export function convertWorkflowEndFacts(
   end: RunEndKind,
   cause: WorkflowEndCauseNotice,
 ):
@@ -522,44 +564,49 @@ function convertWorkflowEndFacts(
   | { readonly end: "FAILED"; readonly cause: BuiltInCode | WorkflowFailureCause | DeclaredErrorCode }
   | { readonly end: "CANCELLED"; readonly cause: CancelCause }
   | { readonly end: "DEADLINE_PASSED"; readonly cause: DeadlineCause } {
-  switch (end) {
-    case "COMPLETED":
+  switch (cause.tag) {
+    case "NoCause":
+      if (end !== "COMPLETED") {
+        return unexpectedEndCause("wire.workflowEnd", end, cause.tag);
+      }
+
       return { end: "COMPLETED" };
-    case "FAILED": {
-      if (cause.tag === "DeclaredError") {
-        return { end: "FAILED", cause: { kind: "DECLARED_ERROR_CODE", code: cause.code } };
+    case "DeclaredError":
+      if (end !== "FAILED") {
+        return unexpectedEndCause("wire.workflowEnd", end, cause.tag);
       }
 
-      if (cause.tag === "BuiltIn") {
-        return { end: "FAILED", cause: cause.code };
+      return { end: "FAILED", cause: { kind: "DECLARED_ERROR_CODE", code: cause.code } };
+    case "BuiltIn":
+      if (end !== "FAILED") {
+        return unexpectedEndCause("wire.workflowEnd", end, cause.tag);
       }
 
-      if (cause.tag === "WorkflowFailure") {
-        return { end: "FAILED", cause: cause.cause };
+      return { end: "FAILED", cause: cause.code };
+    case "WorkflowFailure":
+      if (end !== "FAILED") {
+        return unexpectedEndCause("wire.workflowEnd", end, cause.tag);
       }
 
-      return { end: "FAILED", cause: "UNHANDLED_EXCEPTION" };
-    }
-
-    case "CANCELLED": {
-      if (cause.tag === "Cancel") {
-        return { end: "CANCELLED", cause: cause.cause };
+      return { end: "FAILED", cause: cause.cause };
+    case "Cancel":
+      if (end !== "CANCELLED") {
+        return unexpectedEndCause("wire.workflowEnd", end, cause.tag);
       }
 
-      return { end: "CANCELLED", cause: "CANCELLED_BY_OPERATOR" };
-    }
-
-    case "DEADLINE_PASSED": {
-      if (cause.tag === "Deadline") {
-        return { end: "DEADLINE_PASSED", cause: cause.cause };
+      return { end: "CANCELLED", cause: cause.cause };
+    case "Deadline":
+      if (end !== "DEADLINE_PASSED") {
+        return unexpectedEndCause("wire.workflowEnd", end, cause.tag);
       }
 
-      return { end: "DEADLINE_PASSED", cause: "WORKFLOW_RUN_DEADLINE_PASSED" };
-    }
+      return { end: "DEADLINE_PASSED", cause: cause.cause };
+    default:
+      throw new HorsiesDefect("wire.workflowEnd", "core fact broken: an end notice carries a cause tag that the catalog does not name");
   }
 }
 
-function convertTaskRunNotice(notice: TaskRunNotice): FeedEvent {
+export function convertTaskRunNotice(notice: TaskRunNotice): FeedEvent {
   const run = makeTaskRunIdFromUuid(notice.run);
 
   switch (notice.tag) {
@@ -586,7 +633,7 @@ function convertTaskRunNotice(notice: TaskRunNotice): FeedEvent {
   }
 }
 
-function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRunEvent {
+export function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRunEvent {
   const run = makeWorkflowRunIdFromUuid(notice.run);
 
   switch (notice.tag) {
@@ -716,7 +763,7 @@ function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRunEvent {
   }
 }
 
-function convertFeedEventNotice(notice: FeedEventNotice): FeedEvent {
+export function convertFeedEventNotice(notice: FeedEventNotice): FeedEvent {
   switch (notice.tag) {
     case "TaskRun":
       return convertTaskRunNotice(notice.event);

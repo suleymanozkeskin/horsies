@@ -75,6 +75,20 @@ export const LOG_TAIL_BYTES = 16_384;
 /** Bytes of a worker log printed when a scenario fails or a worker exits early. */
 
 const SERVE_ENTRY = path.resolve(import.meta.dirname, "serve_entry.ts");
+const SCENARIO_SERVE = path.resolve(import.meta.dirname, "scenario_serve.ts");
+
+/** How a worker starts (catalog dimension `entry`). The TypeScript client is async-only: it has the command entry and
+ * a user program that awaits `app.serve()`; it has no blocking entry. */
+export type WorkerEntry = "CLI" | "SERVE_ASYNC";
+
+function workerCommand(entry: WorkerEntry, interpreterOptions: readonly string[]): readonly string[] {
+  switch (entry) {
+    case "CLI":
+      return [...interpreterOptions, BIN_PATH, "worker", SERVE_ENTRY];
+    case "SERVE_ASYNC":
+      return [...interpreterOptions, SCENARIO_SERVE];
+  }
+}
 
 export function durationMs(value: Duration): number {
   return value.microseconds / 1000;
@@ -163,6 +177,28 @@ export function exitStatus(code: number | null, signal: NodeJS.Signals | null): 
   return -(number as number);
 }
 
+/** The runtime of a worker process (and of the child processes that it starts): the runtime of this test process, or
+ * Node. Node has the Promise hooks that name the culprit of a loop blocked after an `await`; Bun has none. */
+export type WorkerRuntime = "THIS_RUNTIME" | "NODE";
+
+/** The path of the binary of `runtime`. Node is the `node` of the PATH; its child processes load the dev addon through
+ * `NODE_OPTIONS`, which the preload of the tests sets. */
+function runtimePath(runtime: WorkerRuntime): string {
+  switch (runtime) {
+    case "THIS_RUNTIME":
+      return process.execPath;
+    case "NODE": {
+      const found = spawnSync("which", ["node"], { encoding: "utf8" });
+
+      if (found.status !== 0 || found.stdout.trim().length === 0) {
+        throw new Error(`no node binary on the PATH: ${found.stderr}`);
+      }
+
+      return found.stdout.trim();
+    }
+  }
+}
+
 export class WorkerProcess {
   readonly name: string;
   readonly databaseUrl: string;
@@ -179,6 +215,9 @@ export class WorkerProcess {
     logPath: string,
     locator: string,
     extraEnv: Readonly<Record<string, string>> = {},
+    runtime: WorkerRuntime = "THIS_RUNTIME",
+    entry: WorkerEntry = "CLI",
+    interpreterOptions: readonly string[] = [],
   ) {
     this.name = name;
     this.databaseUrl = databaseUrl;
@@ -186,7 +225,7 @@ export class WorkerProcess {
     const fd = openSync(logPath, "a");
 
     try {
-      this.child = spawn(process.execPath, [BIN_PATH, "worker", SERVE_ENTRY], {
+      this.child = spawn(runtimePath(runtime), workerCommand(entry, interpreterOptions), {
         cwd: TS_ROOT,
         env: {
           ...process.env,
@@ -384,9 +423,28 @@ export class Workers {
     this.logFolder = logFolder;
   }
 
-  start(locator: string, options: { readonly name: string; readonly env?: Readonly<Record<string, string>> }): WorkerProcess {
+  start(
+    locator: string,
+    options: {
+      readonly name: string;
+      readonly env?: Readonly<Record<string, string>>;
+      readonly runtime?: WorkerRuntime;
+      readonly entry?: WorkerEntry;
+      readonly interpreterOptions?: readonly string[];
+    },
+  ): WorkerProcess {
     const logPath = path.join(this.logFolder, `${options.name}-${Math.trunc(monotonicMs())}-${this.started.length}.log`);
-    const worker = new WorkerProcess(options.name, this.databaseUrl, logPath, locator, options.env ?? {});
+
+    const worker = new WorkerProcess(
+      options.name,
+      this.databaseUrl,
+      logPath,
+      locator,
+      options.env ?? {},
+      options.runtime,
+      options.entry ?? "CLI",
+      options.interpreterOptions ?? [],
+    );
 
     this.started.push(worker);
 

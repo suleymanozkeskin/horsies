@@ -44,11 +44,9 @@ import type {
   NativeWireReply,
 } from "./bridge.ts";
 import type {
-  DeadlineInternal,
   DefinitionsInternal,
   DurableFunctionDefinitionInternal,
   GraphDefinitionInternal,
-  OnceInternal,
   RetentionInternal,
   RunLimitInternal,
   SignalDefinitionInternal,
@@ -118,6 +116,7 @@ import type {
 import { firstSendOptionRefusal } from "./send_option_checks.ts";
 import { runLimitWireOf } from "./run_limit_key.ts";
 import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
+import { deadlineFact, onceFact, retentionFact } from "./definitions.ts";
 import { DurationNotWholeMicroseconds, durationToMicros } from "./units.ts";
 import { dateToMicros, workflowFormOnWire } from "./wire_convert.ts";
 
@@ -214,14 +213,9 @@ function encodeRetention(ret: Retention | RetentionInternal | undefined): SendTa
     return { kind: "days", days: DEFAULT_RETENTION_DAYS };
   }
 
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const internal = ret as RetentionInternal;
+  const fact = retentionFact(ret);
 
-  if (internal._kind === "FOREVER" || internal._days === undefined) {
-    return { kind: "forever" };
-  }
-
-  return { kind: "days", days: internal._days };
+  return fact.kind === "FOREVER" ? { kind: "forever" } : { kind: "days", days: fact.days };
 }
 
 function encodeDue(delay: Date | Duration | undefined): SendTaskInCallerReqCallItemDue {
@@ -241,29 +235,14 @@ function encodeTaskDeadline(deadline: Deadline | undefined): SendTaskInCallerReq
     return null;
   }
 
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const d = deadline as DeadlineInternal & { readonly _startBy?: Date | Duration | undefined };
+  const fact = deadlineFact(deadline);
+  const scope = fact.scope === "BEFORE_EVERY_ATTEMPT" ? "every_attempt" : "first_attempt";
 
-  const scope: "first_attempt" | "every_attempt" =
-    d._scope === "BEFORE_EVERY_ATTEMPT" ? "every_attempt" : "first_attempt";
-
-  if (d._kind === "AT" && d._instant !== undefined) {
-    return { kind: "at", at: dateToMicros(d._instant), scope };
+  if (fact.kind === "AT") {
+    return { kind: "at", at: dateToMicros(fact.instant), scope };
   }
 
-  if (d._kind === "AFTER" && d._duration !== undefined) {
-    return { kind: "after_due", after: durationToMicros(d._duration, "deadline"), scope };
-  }
-
-  if (d._startBy instanceof Date) {
-    return { kind: "at", at: dateToMicros(d._startBy), scope };
-  }
-
-  if (d._startBy !== undefined) {
-    return { kind: "after_due", after: durationToMicros(d._startBy, "deadline"), scope };
-  }
-
-  return null;
+  return { kind: "after_due", after: durationToMicros(fact.duration, "deadline"), scope };
 }
 
 function encodeWorkflowDeadline(deadline: Duration | Date | undefined): StartWorkflowInCallerReqCallItemDeadline {
@@ -283,26 +262,11 @@ function encodeOnce(key: Once | undefined): SendTaskInCallerReqCallItemKey | nul
     return null;
   }
 
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const k = key as OnceInternal & { readonly _keep?: Duration | null | undefined };
+  const fact = onceFact(key);
 
-  if (k._windowKind === "FOREVER" || (k._window === undefined && (k._keep === undefined || k._keep === null))) {
-    return { key: k._key, keep: { kind: "forever" } };
-  }
-
-  const dur = k._window ?? k._keep;
-
-  if (dur === undefined || dur === null) {
-    throw new HorsiesDefect("key.window", `the key ${k._key} is not FOREVER and names no window and no keep duration`);
-  }
-
-  return {
-    key: k._key,
-    keep: {
-      kind: "window",
-      keep: durationToMicros(dur, "key.window"),
-    },
-  };
+  return fact.keep.kind === "FOREVER"
+    ? { key: fact.key, keep: { kind: "forever" } }
+    : { key: fact.key, keep: { kind: "window", keep: durationToMicros(fact.keep.duration, "key.window") } };
 }
 
 function encodeRunLimit(
@@ -326,30 +290,26 @@ function toNodeBuffer(bytes: Uint8Array): Uint8Array {
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
-function convertNativeCallerParam(param: NativeCallerParam): unknown {
+export function convertNativeCallerParam(param: NativeCallerParam): unknown {
   if (param.kind.startsWith("NULL:")) {
     return null;
   }
 
   switch (param.kind) {
     case "BOOL":
-      return param.boolValue ?? null;
+      return bridgeSlot(param.boolValue, "boolValue", param.kind);
     case "INT2":
     case "INT4":
-      return param.intValue !== null && param.intValue !== undefined ? Number(param.intValue) : null;
+      return Number(bridgeSlot(param.intValue, "intValue", param.kind));
     case "INT8":
-      return param.intValue !== null && param.intValue !== undefined ? safeBigIntParam(param.intValue) : null;
+      return safeBigIntParam(bridgeSlot(param.intValue, "intValue", param.kind));
     case "TEXT":
     case "UUID":
-      return param.textValue ?? null;
+      return bridgeSlot(param.textValue, "textValue", param.kind);
     case "BYTEA":
-      return param.bytesValue !== null && param.bytesValue !== undefined
-        ? toNodeBuffer(param.bytesValue)
-        : null;
+      return toNodeBuffer(bridgeSlot(param.bytesValue, "bytesValue", param.kind));
     case "TIMESTAMPTZ":
-      return param.intValue !== null && param.intValue !== undefined
-        ? new Date(Number(param.intValue / 1_000n))
-        : null;
+      return new Date(Number(bridgeSlot(param.intValue, "intValue", param.kind) / 1_000n));
     case "INT2_ARRAY":
     case "INT4_ARRAY":
       return bridgeSlot(param.intArray, "intArray", param.kind).map((v) => Number(v));
@@ -373,11 +333,19 @@ function parseBigIntCell(val: unknown): bigint {
   }
 
   if (typeof val === "number") {
-    return BigInt(Math.trunc(val));
+    if (!Number.isSafeInteger(val)) {
+      throw new HorsiesDefect("caller column", `expected an integer value, got the non-integer or unsafe number ${String(val)}`);
+    }
+
+    return BigInt(val);
   }
 
   if (typeof val === "string") {
-    return BigInt(val.trim());
+    try {
+      return BigInt(val.trim());
+    } catch {
+      throw new HorsiesDefect("caller column", `expected an integer value, got the text ${JSON.stringify(val)}`);
+    }
   }
 
   throw new HorsiesDefect("caller column", `expected integer value, got ${typeof val}`);
@@ -520,33 +488,63 @@ function convertJsCellToNative(val: unknown, valueType: string): NativeCallerCel
   }
 }
 
-function convertDriverResultToNative(
+function rowCountOf(raw: unknown): number {
+  if (Array.isArray(raw)) {
+    // SAFETY: an array driver result may carry the affected count as its own member.
+    const record = raw as unknown as { readonly count?: unknown };
+    const count = record.count;
+
+    if (typeof count !== "number" || !Number.isSafeInteger(count)) {
+      throw new HorsiesDefect("caller_tx", `driver fact missing: a NO_ROWS result is an array with no whole row count`);
+    }
+
+    return Math.max(0, count);
+  }
+
+  if (raw === null || typeof raw !== "object") {
+    throw new HorsiesDefect("caller_tx", `driver fact missing: a NO_ROWS result has no row count (got ${String(raw)})`);
+  }
+
+  // SAFETY: the check above narrowed the driver result to a non-null object.
+  const record = raw as Record<string, unknown>;
+
+  if (Object.hasOwn(record, "rowCount")) {
+    const rowCount = record["rowCount"];
+
+    // SAFETY: node-postgres reports no row count for a transaction control or DDL command as null; the command affected no rows.
+    if (rowCount === null) {
+      return 0;
+    }
+
+    if (typeof rowCount !== "number" || !Number.isSafeInteger(rowCount)) {
+      throw new HorsiesDefect("caller_tx", `driver fact broken: a NO_ROWS result has a rowCount that is not a whole number (${String(rowCount)})`);
+    }
+
+    return Math.max(0, rowCount);
+  }
+
+  if (Object.hasOwn(record, "count")) {
+    const count = record["count"];
+
+    if (typeof count !== "number" || !Number.isSafeInteger(count)) {
+      throw new HorsiesDefect("caller_tx", `driver fact broken: a NO_ROWS result has a count that is not a whole number (${String(count)})`);
+    }
+
+    return Math.max(0, count);
+  }
+
+  throw new HorsiesDefect("caller_tx", "driver fact missing: a NO_ROWS result has neither rowCount nor count");
+}
+
+export function convertDriverResultToNative(
   raw: unknown,
   resultKind: string,
   columns: ReadonlyArray<NativeCallerColumn>,
 ): NativeCallerAnswer {
   if (resultKind === "NO_ROWS") {
-    let affected = 0;
-
-    if (Array.isArray(raw)) {
-      const count = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ raw as unknown as { readonly count?: unknown }).count;
-
-      if (typeof count === "number" && Number.isFinite(count)) {
-        affected = Math.max(0, Math.trunc(count));
-      }
-    } else if (raw !== null && typeof raw === "object") {
-      // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-      const obj = raw as Record<string, unknown>;
-      const rc = obj["rowCount"] ?? obj["count"];
-
-      if (typeof rc === "number" && Number.isFinite(rc)) {
-        affected = Math.max(0, Math.trunc(rc));
-      }
-    }
-
     return {
       ok: true,
-      rowsAffected: BigInt(affected),
+      rowsAffected: BigInt(rowCountOf(raw)),
     };
   }
 
@@ -554,10 +552,17 @@ function convertDriverResultToNative(
 
   if (Array.isArray(raw)) {
     rawRows = raw;
-  } else if (raw !== null && typeof raw === "object" && Array.isArray((/* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ raw as Record<string, unknown>)["rows"])) {
-    rawRows = /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (/* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ raw as Record<string, unknown>)["rows"] as readonly unknown[];
+  } else if (raw !== null && typeof raw === "object") {
+    // SAFETY: the check above narrowed the driver result to a non-null object.
+    const rows = (raw as Record<string, unknown>)["rows"];
+
+    if (!Array.isArray(rows)) {
+      throw new HorsiesDefect("caller_tx", `driver fact missing: a result of shape ${resultKind} has no rows array`);
+    }
+
+    rawRows = rows;
   } else {
-    rawRows = [];
+    throw new HorsiesDefect("caller_tx", `driver fact missing: a result of shape ${resultKind} is no rows array and no result object`);
   }
 
   const convertedRows: NativeCallerCell[][] = [];
@@ -578,7 +583,6 @@ function convertDriverResultToNative(
     } else if (row !== null && typeof row === "object") {
       // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
       const record = row as Record<string, unknown>;
-      const fallbackValues = Object.values(record);
 
       for (let i = 0; i < columns.length; i += 1) {
         const col = columns[i];
@@ -587,9 +591,14 @@ function convertDriverResultToNative(
           continue;
         }
 
-        const cellVal = Object.hasOwn(record, col.name) ? record[col.name] : fallbackValues[i];
-        cells.push(convertJsCellToNative(cellVal, col.valueType));
+        if (!Object.hasOwn(record, col.name)) {
+          throw new HorsiesDefect("caller column", `driver fact missing: a row object has no column ${JSON.stringify(col.name)}`);
+        }
+
+        cells.push(convertJsCellToNative(record[col.name], col.valueType));
       }
+    } else {
+      throw new HorsiesDefect("caller_tx", `driver fact broken: a row of shape ${resultKind} is neither an array nor an object`);
     }
 
     convertedRows.push(cells);

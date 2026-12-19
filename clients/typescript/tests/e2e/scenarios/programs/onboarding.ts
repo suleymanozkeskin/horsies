@@ -40,6 +40,7 @@ import {
   executionOf,
   factsOf,
   sharedExecutionOf,
+  membersOf,
   type Mode,
   type WorkerProfileOptions,
 } from "./common.ts";
@@ -404,7 +405,7 @@ export function program(mode: Mode): Program {
         "smoke",
         smokeTest,
         { tenantId: value.tenantId, ready: valuesOf(services) },
-        { waitsFor: AllOf(services) },
+        { waitsFor: AllOf(membersOf(services)) },
       );
 
       return g.end({ output: smoke, completesWhen: AllOf([smoke]) });

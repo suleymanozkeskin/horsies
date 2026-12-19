@@ -1,0 +1,121 @@
+// The pure helpers of the worker-thread seat: the seat marker of `workerData`, the child-to-seat message protocol and the
+// shared stop cell.
+
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+
+import { seatMarkerOfWorkerData, SEAT_MARKER_KEY, SEAT_PROTOCOL_VERSION } from "../../horsies/src/v9/seat_marker.ts";
+import {
+  attachSeatStopCell,
+  clearSeatStopCell,
+  newSeatStopCell,
+  parseMainToSeat,
+  parseSeatToMain,
+  readSeatStopCell,
+  writeSeatStopDefect,
+  writeSeatStopRequested,
+} from "../../horsies/src/v9/seat_protocol.ts";
+import { HorsiesDefect } from "../../horsies/src/v9/results.ts";
+
+describe("the seat marker of workerData", () => {
+  test("is undefined without a marker and names the marker of a seat worker", () => {
+    const stopCell = newSeatStopCell().buffer;
+
+    assert.equal(seatMarkerOfWorkerData(null), undefined);
+    assert.equal(seatMarkerOfWorkerData({ other: 1 }), undefined);
+    assert.deepEqual(
+      seatMarkerOfWorkerData({ [SEAT_MARKER_KEY]: { version: SEAT_PROTOCOL_VERSION, seatIndex: 2, stopCell } }),
+      { version: SEAT_PROTOCOL_VERSION, seatIndex: 2, stopCell },
+    );
+  });
+
+  test("rejects a marker of another version, a bad index and a non-shared cell", () => {
+    const stopCell = newSeatStopCell().buffer;
+
+    for (const marker of [
+      { version: SEAT_PROTOCOL_VERSION + 1, seatIndex: 0, stopCell },
+      { version: SEAT_PROTOCOL_VERSION, seatIndex: -1, stopCell },
+      { version: SEAT_PROTOCOL_VERSION, seatIndex: 0, stopCell: new ArrayBuffer(4) },
+    ]) {
+      assert.throws(() => seatMarkerOfWorkerData({ [SEAT_MARKER_KEY]: marker }), HorsiesDefect);
+    }
+  });
+});
+
+describe("the stop cell of a seat worker", () => {
+  test("is clear, reads a requested cause and time, and reads a defect text", () => {
+    const cell = newSeatStopCell();
+
+    assert.deepEqual(readSeatStopCell(attachSeatStopCell(cell.buffer)), { kind: "none" });
+
+    writeSeatStopRequested(cell, "TIMEOUT_PASSED", 123n);
+    assert.deepEqual(readSeatStopCell(cell), { kind: "requested", cause: "TIMEOUT_PASSED", requestedAtUs: 123n });
+
+    clearSeatStopCell(cell);
+    assert.deepEqual(readSeatStopCell(cell), { kind: "none" });
+
+    writeSeatStopDefect(cell, "the stop request failed");
+    assert.deepEqual(readSeatStopCell(cell), { kind: "defect", message: "the stop request failed" });
+  });
+
+  test("refuses a shared buffer smaller than the stop cell", () => {
+    assert.throws(() => attachSeatStopCell(new SharedArrayBuffer(8)), HorsiesDefect);
+  });
+});
+
+describe("the message protocol of a seat worker", () => {
+  test("parses every main-to-seat message and refuses an unknown kind", () => {
+    const run = parseMainToSeat({
+      kind: "run",
+      protocol: SEAT_PROTOCOL_VERSION,
+      jobId: 1,
+      taskName: "work",
+      input: new Uint8Array([1]),
+      metadata: { kind: "value", value: { taskRunId: "tr_1" } },
+    });
+
+    assert.equal(run.kind, "run");
+    assert.equal(run.kind === "run" ? run.taskName : "", "work");
+
+    const reply = parseMainToSeat({
+      kind: "wireReply",
+      protocol: SEAT_PROTOCOL_VERSION,
+      id: 2,
+      envelope: { kind: "value", value: {} },
+    });
+
+    assert.equal(reply.kind, "wireReply");
+
+    assert.throws(
+      () => parseMainToSeat({ kind: "other", protocol: SEAT_PROTOCOL_VERSION }),
+      (error: Error) => error instanceof HorsiesDefect && error.cause.includes("not known"),
+    );
+  });
+
+  test("parses every seat-to-main message and refuses another protocol version", () => {
+    const ready = parseSeatToMain({ kind: "ready", protocol: SEAT_PROTOCOL_VERSION, seatIndex: 1 });
+
+    const result = parseSeatToMain({
+      kind: "result",
+      protocol: SEAT_PROTOCOL_VERSION,
+      jobId: 3,
+      answer: { kind: "COMPLETED", value: null },
+    });
+
+    const wire = parseSeatToMain({
+      kind: "wire",
+      protocol: SEAT_PROTOCOL_VERSION,
+      id: 4,
+      meta: new Uint8Array([1]),
+      values: new Uint8Array([2]),
+    });
+
+    assert.equal(ready.kind, "ready");
+    assert.equal(result.kind, "result");
+    assert.equal(wire.kind, "wire");
+    assert.throws(
+      () => parseSeatToMain({ kind: "ready", protocol: SEAT_PROTOCOL_VERSION + 1, seatIndex: 0 }),
+      HorsiesDefect,
+    );
+  });
+});

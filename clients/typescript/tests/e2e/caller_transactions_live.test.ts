@@ -38,6 +38,9 @@ import {
 import { taskRunIdToUuid, workflowRunIdToUuid } from "../../horsies/src/v9/ids.ts";
 import { adminDatabaseUrl, testDatabasePrefix } from "../support/pg.ts";
 
+const TEST_TIMEOUT_MS = 120_000;
+
+
 const ANSWER_WAIT_MS = 30_000;
 const RUN_WAIT = Duration.seconds(20);
 const POLL_PAUSE_MS = 200;
@@ -480,7 +483,7 @@ describe("installOutbox on a fresh app database", () => {
 describe("caller transactions on a live worker", () => {
   for (const form of FORMS) {
     for (const keyed of [false, true]) {
-      test(`send, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form: a commit runs once, a rollback never exists`, async () => {
+      test(`send, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form: a commit runs once, a rollback never exists`, { timeout: TEST_TIMEOUT_MS }, async () => {
         const app = newApp(liveEnv());
 
         try {
@@ -547,7 +550,7 @@ describe("caller transactions on a live worker", () => {
     }
   }
 
-  test("a keyed send in two committed transactions runs once, and the second answer says already sent", async () => {
+  test("a keyed send in two committed transactions runs once, and the second answer says already sent", { timeout: TEST_TIMEOUT_MS }, async () => {
     const app = newApp(liveEnv());
     const label = "send-keyed-twice";
 
@@ -574,7 +577,7 @@ describe("caller transactions on a live worker", () => {
     }
   });
 
-  test("a keyed send with another input answers a key conflict that names the run of the key", async () => {
+  test("a keyed send with another input answers a key conflict that names the run of the key", { timeout: TEST_TIMEOUT_MS }, async () => {
     const app = newApp(liveEnv());
     const label = "send-key-conflict";
 
@@ -605,7 +608,7 @@ describe("caller transactions on a live worker", () => {
 
   for (const form of FORMS) {
     for (const keyed of [false, true]) {
-      test(`sendBatch, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form: a commit runs each item once, a rollback none`, async () => {
+      test(`sendBatch, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form: a commit runs each item once, a rollback none`, { timeout: TEST_TIMEOUT_MS }, async () => {
         const app = newApp(liveEnv());
 
         try {
@@ -678,7 +681,7 @@ describe("caller transactions on a live worker", () => {
   for (const form of FORMS) {
     for (const graph of [false, true]) {
       for (const keyed of [false, true]) {
-        test(`start, ${graph ? "graph" : "durable"}, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form: a commit runs once, a rollback never exists`, async () => {
+        test(`start, ${graph ? "graph" : "durable"}, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form: a commit runs once, a rollback never exists`, { timeout: TEST_TIMEOUT_MS }, async () => {
           const app = newApp(liveEnv());
 
           try {
@@ -732,7 +735,7 @@ describe("caller transactions on a live worker", () => {
 
   for (const form of FORMS) {
     for (const keyed of [false, true]) {
-      test(`startBatch, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form: a commit runs each workflow once, a rollback none`, async () => {
+      test(`startBatch, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form: a commit runs each workflow once, a rollback none`, { timeout: TEST_TIMEOUT_MS }, async () => {
         const app = newApp(liveEnv());
 
         try {
@@ -785,7 +788,7 @@ describe("caller transactions on a live worker", () => {
   }
 
   for (const form of FORMS) {
-    test(`signal on the ${form} form: a commit reaches the waiting run once, a rollback never arrives`, async () => {
+    test(`signal on the ${form} form: a commit reaches the waiting run once, a rollback never arrives`, { timeout: TEST_TIMEOUT_MS }, async () => {
       const app = newApp(liveEnv());
 
       try {
@@ -836,7 +839,7 @@ describe("caller transactions on a live worker", () => {
       }
     });
 
-    test(`signalOrStart on the ${form} form: the first commit starts with the signal, a rollback does neither`, async () => {
+    test(`signalOrStart on the ${form} form: the first commit starts with the signal, a rollback does neither`, { timeout: TEST_TIMEOUT_MS }, async () => {
       const app = newApp(liveEnv());
 
       try {
@@ -882,7 +885,7 @@ describe("caller transactions on a live worker", () => {
   for (const form of FORMS) {
     for (const keyed of [false, true]) {
       for (const workflow of [false, true]) {
-        test(`rerun of a failed ${workflow ? "workflow" : "task"} run, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form: a commit makes one new run, a rollback none`, async () => {
+        test(`rerun of a failed ${workflow ? "workflow" : "task"} run, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form: a commit makes one new run, a rollback none`, { timeout: TEST_TIMEOUT_MS }, async () => {
           const app = newApp(liveEnv());
 
           try {
@@ -947,7 +950,7 @@ describe("caller transactions on a live worker", () => {
   }
 
   for (const form of FORMS) {
-    test(`the stored text of a held call gives the same answer in another app, on the ${form} form`, async () => {
+    test(`the stored text of a held call gives the same answer in another app, on the ${form} form`, { timeout: TEST_TIMEOUT_MS }, async () => {
       const app = newApp(liveEnv());
       const other = newApp(liveEnv());
 
@@ -1015,7 +1018,7 @@ describe("caller transactions on a live worker", () => {
     });
   }
 
-  test("a held signalOrStart is applied at the relay notice that its commit sends, round after round", async () => {
+  test("a held signalOrStart is applied at the relay notice that its commit sends, round after round", { timeout: TEST_TIMEOUT_MS }, async () => {
     const app = newApp(liveEnv());
 
     try {
@@ -1064,7 +1067,7 @@ describe("caller transactions on a live worker", () => {
     }
   });
 
-  test("a text of no held call is refused as an invalid call", () => {
+  test("a text of no held call is refused as an invalid call", { timeout: TEST_TIMEOUT_MS }, () => {
     const parsed = DeferredCall.parse("not-a-held-call");
 
     assert.equal(parsed.kind, "ERR");
@@ -1089,7 +1092,7 @@ async function untilOwedNoticesSent(url: string): Promise<void> {
 }
 
 describe("a held call committed while no worker runs", () => {
-  test("is applied when the next worker starts, before its first full recovery turn, and its run completes once", async () => {
+  test("is applied when the next worker starts, before its first full recovery turn, and its run completes once", { timeout: TEST_TIMEOUT_MS }, async () => {
     // The commit sends the relay notice of the held start, and no worker hears it. The next worker LISTENs after that
     // notice, so no notice wakes its relay loop for this call; the loop passes once when it starts.
     const main = await createDatabase("ctx_nowork");

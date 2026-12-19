@@ -1,5 +1,6 @@
-// What a task body that throws gives as the end of its run: every thrown value is UNHANDLED_EXCEPTION, and its detail is the
-// text of the value. 0.9.0 keeps no cause chain, no type name and no traceback, and cuts no message. Needs the addon
+// What a task body that throws gives as the end of its run: every thrown value is UNHANDLED_EXCEPTION, and its detail is
+// `Name: message` of an Error (the `Type: message` of the Python client), else the text of the value. 0.9.0 keeps no
+// cause chain and no traceback, and cuts no message. Needs the addon
 // (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
@@ -102,19 +103,19 @@ describe("a body that throws", () => {
     const ended = await endOf(LongMessage);
 
     assert.deepEqual([ended.kind, ended.code], ["NOT_COMPLETED", "UNHANDLED_EXCEPTION"]);
-    assert.equal(ended.detail.length, LONG_MESSAGE_LENGTH);
+    assert.equal(ended.detail, `Error: ${"\u00e9".repeat(LONG_MESSAGE_LENGTH)}`);
   });
 
   test("a cause chain of 100 links gives the message of the outermost error, and ends", async () => {
     const ended = await endOf(Chain);
 
-    assert.deepEqual([ended.kind, ended.code, ended.detail], ["NOT_COMPLETED", "UNHANDLED_EXCEPTION", `link${String(CHAIN_LINKS - 1)}`]);
+    assert.deepEqual([ended.kind, ended.code, ended.detail], ["NOT_COMPLETED", "UNHANDLED_EXCEPTION", `Error: link${String(CHAIN_LINKS - 1)}`]);
   });
 
   test("an error that is its own cause gives its message, and ends", async () => {
     const ended = await endOf(Cycle);
 
-    assert.deepEqual([ended.kind, ended.code, ended.detail], ["NOT_COMPLETED", "UNHANDLED_EXCEPTION", "cycle"]);
+    assert.deepEqual([ended.kind, ended.code, ended.detail], ["NOT_COMPLETED", "UNHANDLED_EXCEPTION", "Error: cycle"]);
   });
 
   test("a value whose text cannot be made ends the run as UNHANDLED_EXCEPTION", async () => {

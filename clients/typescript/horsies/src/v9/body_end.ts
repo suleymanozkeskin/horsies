@@ -1,20 +1,28 @@
-// The end-of-body rule of API v10: what a body that returned says about the failed outcomes of its calls.
+// The end-of-body rule of API v10: what a body that returned says about the failed outcomes of its calls. The order is
+// the order of the Python client (`judge_body_end`), so one program ends the same way in both.
 //
-// 1. A body that returns the failed outcome of one of its calls ends failed with `FAILED_OUTCOME_RETURNED`.
-// 2. Else a Maybe outcome that the body never looked at ends it failed with `UNHANDLED_MAYBE_OUTCOME`. The Maybe wins
-//    over a certain failure that nobody looked at: a retry policy may name `UNHANDLED_FAILED_OUTCOME`, and the write
-//    of the Maybe may have happened.
-// 3. Else a certain failed outcome that the body never looked at ends it failed with `UNHANDLED_FAILED_OUTCOME`.
+// 1. A Maybe outcome that the body never looked at ends it failed with `UNHANDLED_MAYBE_OUTCOME`. The Maybe wins over
+//    every other end: no retry takes this end, and the write of the Maybe may have happened.
+// 2. Else a certain failed outcome that the body never looked at ends it failed with `UNHANDLED_FAILED_OUTCOME`.
+// 3. Else a body that returns the failed outcome of one of its calls ends failed with `FAILED_OUTCOME_RETURNED` (the
+//    returned outcome counts as looked at: it is the answer of the body).
 // 4. Else the body ended as it chose.
-// `ignore(outcome)` marks an outcome as looked at.
+// `ignore(outcome)` marks an outcome as looked at. The core builds the code and the message of each failed end from
+// the names that the bridge answer carries (`BodyOutcomeEndAnswer`).
 
 import { FAILED_OUTCOME_KINDS, MAYBE_OUTCOME_KINDS } from "../api/outcomes.ts";
 import type { OutcomeLedger, UnlookedOutcome } from "../api/outcomes.ts";
+import { HorsiesDefect } from "../defect.ts";
 
 /** What the end of a body says. */
 export type BodyEndVerdict =
   | { readonly kind: "CLEAN" }
-  | { readonly kind: "RETURNED_FAILED_OUTCOME"; readonly outcomeKind: string; readonly call: string }
+  | {
+    readonly kind: "RETURNED_FAILED_OUTCOME";
+    readonly outcomeKind: string;
+    readonly call: string;
+    readonly reasonCode: string;
+  }
   | { readonly kind: "UNLOOKED_MAYBE_OUTCOME"; readonly first: UnlookedOutcome; readonly count: number }
   | { readonly kind: "UNLOOKED_FAILED_OUTCOME"; readonly first: UnlookedOutcome; readonly count: number };
 
@@ -29,18 +37,29 @@ function isReason(value: unknown): value is { readonly kind: string; readonly su
   );
 }
 
-function callOf(outcome: Record<string, unknown>, fallback: string): string {
-  const reason = outcome["reason"] ?? outcome["error"];
 
-  if (isReason(reason) && typeof reason.subject?.call === "string") {
-    return reason.subject.call;
+/** The code of the reason of a failed outcome: `reason.code`, or `error.code` of an `Err` whose error is a reason of
+ * horsies. Every failed outcome kind carries a reason, so a failed outcome without one is a defect of the client. */
+function reasonCodeOf(outcome: Record<string, unknown>, kind: string): string {
+  const reason = kind === "ERR" ? outcome["error"] : outcome["reason"];
+
+  if (typeof reason === "object" && reason !== null) {
+    // SAFETY: the reason is a non-null object, checked first; its `code` is read as unknown and tested.
+    const code = (reason as Record<string, unknown>)["code"];
+
+    if (typeof code === "string") {
+      return code;
+    }
   }
 
-  return fallback;
+  throw new HorsiesDefect("judgeBodyEnd", `the returned failed outcome ${kind} carries no reason code`);
 }
 
 /** The failed outcome that `result` is, or `undefined` when `result` is not the failed outcome of a call. */
-function returnedFailedOutcome(result: unknown): { readonly kind: string; readonly call: string } | undefined {
+function returnedFailedOutcome(
+  result: unknown,
+  ledger: OutcomeLedger,
+): { readonly kind: string; readonly call: string; readonly reasonCode: string } | undefined {
   if (typeof result !== "object" || result === null) {
     return undefined;
   }
@@ -58,17 +77,15 @@ function returnedFailedOutcome(result: unknown): { readonly kind: string; readon
     return undefined;
   }
 
-  return { kind, call: callOf(record, kind) };
+  // The call is the one that made the outcome in this body (the Python client's `call_of`); an outcome that no call of
+  // this body made is named by its kind, as the Python client names it by its class.
+  return { kind, call: ledger.callOf(result) ?? kind, reasonCode: reasonCodeOf(record, kind) };
 }
 
-/** Judges a finished body. Reads `kind` of `result` (it marks that outcome as looked at). Pure apart from that. */
+/** Judges a finished body. Reads `kind` of `result` first (it marks that outcome as looked at), then the outcomes
+ * that nobody looked at. Pure apart from that. */
 export function judgeBodyEnd(result: unknown, ledger: OutcomeLedger): BodyEndVerdict {
-  const returned = returnedFailedOutcome(result);
-
-  if (returned !== undefined) {
-    return { kind: "RETURNED_FAILED_OUTCOME", outcomeKind: returned.kind, call: returned.call };
-  }
-
+  const returned = returnedFailedOutcome(result, ledger);
   const unlooked = ledger.unlooked();
   const unlookedMaybes = unlooked.filter((outcome) => MAYBE_OUTCOME_KINDS.has(outcome.kind));
   const firstMaybe = unlookedMaybes[0];
@@ -83,25 +100,52 @@ export function judgeBodyEnd(result: unknown, ledger: OutcomeLedger): BodyEndVer
     return { kind: "UNLOOKED_FAILED_OUTCOME", first, count: unlooked.length };
   }
 
+  if (returned !== undefined) {
+    return {
+      kind: "RETURNED_FAILED_OUTCOME",
+      outcomeKind: returned.kind,
+      call: returned.call,
+      reasonCode: returned.reasonCode,
+    };
+  }
+
   return { kind: "CLEAN" };
 }
 
-/** The bridge end of a Maybe outcome that nobody looked at. The core builds the code and the message. */
-export function unhandledMaybeOutcomeAnswer(
-  verdict: Extract<BodyEndVerdict, { readonly kind: "UNLOOKED_MAYBE_OUTCOME" }>,
-): { readonly kind: "UNHANDLED_MAYBE_OUTCOME"; readonly call: string; readonly outcome: string } {
-  return { kind: "UNHANDLED_MAYBE_OUTCOME", call: verdict.first.subject, outcome: verdict.first.kind };
+/** The bridge answer of a failed end of a body. The core builds the code and the message from these names, so the
+ * three clients end the same way. */
+export type BodyOutcomeEndAnswer =
+  | { readonly kind: "UNHANDLED_MAYBE_OUTCOME"; readonly call: string; readonly outcome: string }
+  | { readonly kind: "UNHANDLED_FAILED_OUTCOME"; readonly call: string; readonly outcome: string }
+  | {
+    readonly kind: "FAILED_OUTCOME_RETURNED";
+    readonly call: string;
+    readonly outcome: string;
+    readonly reasonCode: string;
+  };
+
+/** The bridge answer of a verdict that ends the body failed. Pure. */
+export function bodyOutcomeEndAnswer(
+  verdict: Exclude<BodyEndVerdict, { readonly kind: "CLEAN" }>,
+): BodyOutcomeEndAnswer {
+  switch (verdict.kind) {
+    case "UNLOOKED_MAYBE_OUTCOME":
+      return { kind: "UNHANDLED_MAYBE_OUTCOME", call: verdict.first.subject, outcome: verdict.first.kind };
+    case "UNLOOKED_FAILED_OUTCOME":
+      return { kind: "UNHANDLED_FAILED_OUTCOME", call: verdict.first.subject, outcome: verdict.first.kind };
+    case "RETURNED_FAILED_OUTCOME":
+      return {
+        kind: "FAILED_OUTCOME_RETURNED",
+        call: verdict.call,
+        outcome: verdict.outcomeKind,
+        reasonCode: verdict.reasonCode,
+      };
+  }
 }
 
-/** The text of an unhandled answer for a certain failure or a returned failed outcome. The code is the start of the
- * message. A Maybe outcome that nobody looked at is [`unhandledMaybeOutcomeAnswer`], not this text. */
-export function failureTextOf(
-  verdict: Exclude<BodyEndVerdict, { readonly kind: "CLEAN" | "UNLOOKED_MAYBE_OUTCOME" }>,
-): string {
-  switch (verdict.kind) {
-    case "RETURNED_FAILED_OUTCOME":
-      return `FAILED_OUTCOME_RETURNED: the body returned ${verdict.outcomeKind} of ${verdict.call}`;
-    case "UNLOOKED_FAILED_OUTCOME":
-      return `UNHANDLED_FAILED_OUTCOME: ${verdict.first.kind} of ${verdict.first.subject} was never looked at (${verdict.count} in all)`;
-  }
+/** The text of the stored end of a task body, a database step or a stand-in that threw `thrown`: `Name: message` for an
+ * `Error` (the `Type: message` of the Python client, so a `HorsiesDefect` is named in both), else the text of the
+ * thrown value. Pure. */
+export function thrownEndText(thrown: unknown): string {
+  return thrown instanceof Error ? `${thrown.name}: ${thrown.message}` : String(thrown);
 }

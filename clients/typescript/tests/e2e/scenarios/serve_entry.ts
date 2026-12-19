@@ -1,8 +1,34 @@
 // The user program of the scenario workers: `horsies worker` imports this module and serves the app of the locator in
-// HORSIES_SCENARIO_APP (`<program>:<mode>`). The TypeScript client supports the seat modes `isolated` and
-// `shared_async`; it has no `shared_thread` seat.
+// HORSIES_SCENARIO_APP (`<program>:<mode>`). The TypeScript scenario port supports the seat modes `isolated` and
+// `shared_async`; it has no `shared_thread` mode yet.
 
-import { Horsies, type Definitions, type Scheduler, type Worker } from "../../../horsies/src/index.ts";
+import { Horsies, type Definitions, type Scheduler, type Telemetry, type Worker } from "../../../horsies/src/index.ts";
+
+import { program as batchImportProgram, workerName as batchImportWorkerName, workerProfile as batchImportWorkerProfile } from "./programs/batch_import.ts";
+import { program as intakeProgram, workerName as intakeWorkerName, workerProfile as intakeWorkerProfile } from "./programs/intake.ts";
+import { OTLP_ENDPOINT_VARIABLE, program as observedFulfilmentProgram } from "./programs/observed_fulfilment.ts";
+import { program as workerBatchProgram, workerName as workerBatchWorkerName, workerProfile as workerBatchWorkerProfile } from "./programs/worker_batch.ts";
+import { program as workerLifecycleProgram, workerName as workerLifecycleWorkerName, workerProfile as workerLifecycleWorkerProfile } from "./programs/worker_lifecycle.ts";
+import { program as workerOptionsProbeProgram, workerName as workerOptionsProbeWorkerName, workerProfile as workerOptionsProbeWorkerProfile } from "./programs/worker_options_probe.ts";
+import { program as fleetProgram, workerName as fleetWorkerName, workerProfile as fleetWorkerProfile } from "./programs/fleet.ts";
+import { program as invoicesProgram, workerName as invoicesWorkerName, workerProfile as invoicesWorkerProfile } from "./programs/invoices.ts";
+import { program as joinsProgram, workerName as joinsWorkerName, workerProfile as joinsWorkerProfile } from "./programs/joins.ts";
+import { program as refundsProgram, workerName as refundsWorkerName, workerProfile as refundsWorkerProfile } from "./programs/refunds.ts";
+import { program as reviewsProgram, workerName as reviewsWorkerName, workerProfile as reviewsWorkerProfile } from "./programs/reviews.ts";
+import { program as mixClaimsProgram, workerName as mixClaimsWorkerName, workerProfile as mixClaimsWorkerProfile } from "./programs/claims.ts";
+import { program as mixBooksProgram, workerName as mixBooksWorkerName, workerProfile as mixBooksWorkerProfile } from "./programs/books.ts";
+import { program as mixStopsProgram, workerName as mixStopsWorkerName, workerProfile as mixStopsWorkerProfile } from "./programs/stops.ts";
+import { program as claimsDeskProgram, workerName as claimsDeskWorkerName, workerProfile as claimsDeskWorkerProfile } from "./programs/claims_desk.ts";
+import { program as settlementProgram, workerName as settlementWorkerName, workerProfile as settlementWorkerProfile } from "./programs/settlement.ts";
+import { program as failuresProgram, workerName as failuresWorkerName, workerProfile as failuresWorkerProfile } from "./programs/failures.ts";
+import { program as ledgerPostingProgram, worker as ledgerPostingWorker } from "./programs/ledger_posting.ts";
+import { program as notificationsProgram, workerName as notificationsWorkerName, workerProfile as notificationsWorkerProfile } from "./programs/notifications.ts";
+import { program as bootFaultsProgram, worker as bootFaultsWorker } from "./programs/boot_faults.ts";
+import { program as longInlineProgram, worker as longInlineWorker } from "./programs/long_inline.ts";
+import { program as noisyProgram, worker as noisyWorker } from "./programs/noisy.ts";
+import { program as oneSeatProgram, worker as oneSeatWorker } from "./programs/one_seat.ts";
+import { program as renderJobsProgram, workerName as renderJobsWorkerName, workerProfile as renderJobsWorkerProfile } from "./programs/render_jobs.ts";
+import { program as topologiesProgram, worker as topologiesWorker } from "./programs/topologies.ts";
 
 import { program as approvalsProgram, workerName as approvalsWorkerName, workerProfile as approvalsWorkerProfile } from "./programs/approvals.ts";
 import { program as auditProgram, workerName as auditWorkerName, workerProfile as auditWorkerProfile } from "./programs/audit.ts";
@@ -30,11 +56,47 @@ import { program as releaseTrainProgram, workerName as releaseTrainWorkerName, w
 import { program as repricingProgram, workerName as repricingWorkerName, workerProfile as repricingWorkerProfile } from "./programs/repricing.ts";
 import { program as schedOpsProgram, workerName as schedOpsWorkerName, workerProfile as schedOpsWorkerProfile } from "./programs/sched_ops.ts";
 import { program as ticketsProgram, workerName as ticketsWorkerName, workerProfile as ticketsWorkerProfile } from "./programs/tickets.ts";
+import { BUILD_VARIABLE as CLAIM_FLOW_BUILD_VARIABLE, program as claimFlowProgram, workerName as claimFlowWorkerName, workerProfile as claimFlowWorkerProfile } from "./programs/claim_flow.ts";
+import { installNoticeHandlers } from "./programs/console.ts";
+import { BUILD_VARIABLE as DEPLOY_CHECK_BUILD_VARIABLE, PERMIT_BUILD as DEPLOY_CHECK_PERMIT_BUILD, SHARED_WORKER_BUILD as DEPLOY_CHECK_SHARED_WORKER_BUILD, URL_VARIABLE as DEPLOY_CHECK_URL_VARIABLE, program as deployCheckProgram, registrarWorker as deployCheckRegistrarWorker, sharedAsyncWorker as deployCheckSharedAsyncWorker } from "./programs/deploy_check.ts";
+import { program as fulfilmentProgram, uniform as fulfilmentUniform, workerProfile as fulfilmentWorkerProfile } from "./programs/fulfilment.ts";
+import { BUILD_VARIABLE as LOANS_BUILD_VARIABLE, program as loansProgram, workerName as loansWorkerName, workerProfile as loansWorkerProfile } from "./programs/loans.ts";
+import { BUILD_VARIABLE as MONTHLY_REPORT_BUILD_VARIABLE, program as monthlyReportProgram, workerName as monthlyReportWorkerName, workerProfile as monthlyReportWorkerProfile } from "./programs/monthly_report.ts";
+import { program as orgChartProgram, workerName as orgChartWorkerName, workerProfile as orgChartWorkerProfile } from "./programs/org_chart.ts";
+import { VERSIONS_VARIABLE as PRICING_VERSIONS_VARIABLE, program as pricingProgram, workerName as pricingWorkerName, workerProfile as pricingWorkerProfile } from "./programs/pricing.ts";
+import { program as drainingNodesProgram, workerName as drainingNodesWorkerName, workerProfile as drainingNodesWorkerProfile } from "./programs/draining_nodes.ts";
+import { program as poisonWakeUpProgram, workerName as poisonWakeUpWorkerName, workerProfile as poisonWakeUpWorkerProfile } from "./programs/poison_wake_up.ts";
+import { program as recoveryBoundProgram, workerName as recoveryBoundWorkerName, workerProfile as recoveryBoundWorkerProfile } from "./programs/recovery_bound.ts";
+import { program as recoveryChainProgram, workerName as recoveryChainWorkerName, workerProfile as recoveryChainWorkerProfile } from "./programs/recovery_chain.ts";
+import { program as regionSyncProgram, workerName as regionSyncWorkerName, workerProfile as regionSyncWorkerProfile } from "./programs/region_sync.ts";
+import { program as rollingRestartProgram, workerName as rollingRestartWorkerName, workerProfile as rollingRestartWorkerProfile } from "./programs/rolling_restart.ts";
 
 interface Built {
   readonly definitions: Definitions;
-  readonly worker: Worker;
+  readonly worker?: Worker;
   readonly scheduler?: Scheduler;
+  readonly setup?: (app: Horsies) => void;
+  readonly telemetry?: Telemetry;
+}
+
+function integerEnvironment(name: string): number {
+  const raw = process.env[name];
+
+  if (raw === undefined || !/^\d+$/u.test(raw)) {
+    throw new Error(`${name} must be an integer, got ${JSON.stringify(raw)}`);
+  }
+
+  return Number.parseInt(raw, 10);
+}
+
+function versionsEnvironment(name: string): number[] {
+  const raw = process.env[name];
+
+  if (raw === undefined) {
+    throw new Error(`${name} is not set in this process`);
+  }
+
+  return raw.split(",").map((part) => Number.parseInt(part, 10));
 }
 
 function parseLocator(locator: string): { readonly name: string; readonly mode: Mode } {
@@ -53,8 +115,75 @@ function build(locator: string): Built {
   let profile: WorkerProfileOptions;
   let workerName: string;
   let scheduler: Scheduler | undefined;
+  let setup: ((app: Horsies) => void) | undefined;
+  let telemetry: Telemetry | undefined;
 
   switch (name) {
+    case "worker_lifecycle": {
+      const prog = workerLifecycleProgram(mode);
+
+      definitions = prog.definitions;
+      profile = workerLifecycleWorkerProfile(mode);
+      workerName = workerLifecycleWorkerName(mode);
+      break;
+    }
+
+    case "worker_batch": {
+      const prog = workerBatchProgram(mode);
+
+      definitions = prog.definitions;
+      profile = workerBatchWorkerProfile(mode);
+      workerName = workerBatchWorkerName(mode);
+      break;
+    }
+
+    case "worker_options_probe": {
+      const prog = workerOptionsProbeProgram();
+
+      definitions = prog.definitions;
+      profile = workerOptionsProbeWorkerProfile(mode);
+      workerName = workerOptionsProbeWorkerName();
+      break;
+    }
+
+    case "intake": {
+      const prog = intakeProgram();
+
+      definitions = prog.definitions;
+      profile = intakeWorkerProfile(mode);
+      workerName = intakeWorkerName();
+      break;
+    }
+
+    case "observed_fulfilment": {
+      const prog = observedFulfilmentProgram();
+      const endpoint = process.env[OTLP_ENDPOINT_VARIABLE];
+
+      definitions = prog.definitions;
+      profile = fulfilmentWorkerProfile("shared_async");
+      workerName = "cmp01-observed-shared_async";
+      telemetry = endpoint === undefined ? {} : { otlpTraceEndpoint: endpoint };
+      break;
+    }
+
+    case "batch_import": {
+      const prog = batchImportProgram(mode);
+
+      definitions = prog.definitions;
+      profile = batchImportWorkerProfile(mode);
+      workerName = batchImportWorkerName(mode);
+      break;
+    }
+
+    case "settlement": {
+      const prog = settlementProgram(mode);
+
+      definitions = prog.definitions;
+      profile = settlementWorkerProfile(mode);
+      workerName = settlementWorkerName(mode);
+      break;
+    }
+
     case "limits": {
       const prog = limitsProgram(mode);
 
@@ -291,6 +420,341 @@ function build(locator: string): Built {
       break;
     }
 
+    case "loans": {
+      const prog = loansProgram(mode, integerEnvironment(LOANS_BUILD_VARIABLE));
+
+      definitions = prog.definitions;
+      profile = loansWorkerProfile(mode);
+      workerName = loansWorkerName(mode);
+      break;
+    }
+
+    case "claim_flow": {
+      const prog = claimFlowProgram(mode, integerEnvironment(CLAIM_FLOW_BUILD_VARIABLE));
+
+      definitions = prog.definitions;
+      profile = claimFlowWorkerProfile(mode);
+      workerName = claimFlowWorkerName(mode);
+      break;
+    }
+
+    case "pricing": {
+      const prog = pricingProgram(mode, versionsEnvironment(PRICING_VERSIONS_VARIABLE));
+
+      definitions = prog.definitions;
+      profile = pricingWorkerProfile(mode);
+      workerName = pricingWorkerName(mode);
+      break;
+    }
+
+    case "monthly_report": {
+      const prog = monthlyReportProgram(mode, integerEnvironment(MONTHLY_REPORT_BUILD_VARIABLE));
+
+      definitions = prog.definitions;
+      profile = monthlyReportWorkerProfile(mode);
+      workerName = monthlyReportWorkerName(mode);
+      break;
+    }
+
+    case "org_chart": {
+      const prog = orgChartProgram(mode);
+
+      definitions = prog.definitions;
+      profile = orgChartWorkerProfile(mode);
+      workerName = orgChartWorkerName(mode);
+      break;
+    }
+
+    case "console": {
+      const prog = fulfilmentProgram(fulfilmentUniform("shared_async"));
+
+      definitions = prog.definitions;
+      profile = fulfilmentWorkerProfile("shared_async");
+      workerName = "obs01";
+      setup = installNoticeHandlers;
+      break;
+    }
+
+    case "deploy_check": {
+      const build = integerEnvironment(DEPLOY_CHECK_BUILD_VARIABLE);
+      const prog = deployCheckProgram(build);
+
+      return {
+        definitions: prog.definitions,
+        ...(build === DEPLOY_CHECK_SHARED_WORKER_BUILD ? { worker: deployCheckSharedAsyncWorker("obs02") } : {}),
+      };
+    }
+
+    case "deploy_check_registrar": {
+      const prog = deployCheckProgram(DEPLOY_CHECK_PERMIT_BUILD);
+
+      return { definitions: prog.definitions, worker: deployCheckRegistrarWorker() };
+    }
+
+    case "recovery_chain": {
+      const prog = recoveryChainProgram(mode);
+
+      definitions = prog.definitions;
+      profile = recoveryChainWorkerProfile(mode);
+      workerName = recoveryChainWorkerName(mode);
+      break;
+    }
+
+    case "draining_nodes": {
+      const prog = drainingNodesProgram(mode);
+
+      definitions = prog.definitions;
+      profile = drainingNodesWorkerProfile(mode);
+      workerName = drainingNodesWorkerName(mode);
+      break;
+    }
+
+    case "region_sync": {
+      const prog = regionSyncProgram(mode);
+
+      definitions = prog.definitions;
+      profile = regionSyncWorkerProfile(mode);
+      workerName = regionSyncWorkerName(mode);
+      break;
+    }
+
+    case "rolling_restart": {
+      const prog = rollingRestartProgram(mode);
+
+      definitions = prog.definitions;
+      profile = rollingRestartWorkerProfile(mode);
+      workerName = rollingRestartWorkerName(mode);
+      break;
+    }
+
+    case "poison_wake_up": {
+      const prog = poisonWakeUpProgram(mode);
+
+      definitions = prog.definitions;
+      profile = poisonWakeUpWorkerProfile(mode);
+      workerName = poisonWakeUpWorkerName(mode);
+      break;
+    }
+
+    case "recovery_bound": {
+      const prog = recoveryBoundProgram();
+
+      definitions = prog.definitions;
+      profile = recoveryBoundWorkerProfile("isolated");
+      workerName = recoveryBoundWorkerName();
+      break;
+    }
+
+    case "render_jobs": {
+      const prog = renderJobsProgram(mode);
+
+      definitions = prog.definitions;
+      profile = renderJobsWorkerProfile(mode);
+      workerName = renderJobsWorkerName(mode);
+      break;
+    }
+
+    case "noisy": {
+      const prog = noisyProgram(mode);
+
+      return { definitions: prog.definitions, worker: noisyWorker(mode) };
+    }
+
+    case "long_inline": {
+      const prog = longInlineProgram(mode);
+
+      return { definitions: prog.definitions, worker: longInlineWorker(mode) };
+    }
+
+    case "one_seat": {
+      const prog = oneSeatProgram(mode);
+
+      return { definitions: prog.definitions, worker: oneSeatWorker(mode) };
+    }
+
+    case "topologies_isolated_only": {
+      const prog = topologiesProgram();
+
+      return { definitions: prog.definitions, worker: topologiesWorker("isolated_only") };
+    }
+
+    case "topologies_shared_only": {
+      const prog = topologiesProgram();
+
+      return { definitions: prog.sharedDefinitions, worker: topologiesWorker("shared_only") };
+    }
+
+    case "topologies_mixed": {
+      const prog = topologiesProgram();
+
+      return { definitions: prog.definitions, worker: topologiesWorker("mixed") };
+    }
+
+    case "boot_faults": {
+      const prog = bootFaultsProgram(mode);
+
+      return { definitions: prog.definitions, worker: bootFaultsWorker(mode) };
+    }
+
+    case "claims_desk": {
+      const prog = claimsDeskProgram(mode);
+
+      definitions = prog.definitions;
+      profile = claimsDeskWorkerProfile(mode);
+      workerName = claimsDeskWorkerName(mode);
+      break;
+    }
+
+    case "claims_desk_stubborn": {
+      const prog = claimsDeskProgram(mode, { cooperative: false });
+
+      definitions = prog.definitions;
+      profile = claimsDeskWorkerProfile(mode);
+      workerName = claimsDeskWorkerName(mode);
+      break;
+    }
+
+    case "ledger_posting": {
+      const prog = ledgerPostingProgram(mode);
+
+      return { definitions: prog.definitions, worker: ledgerPostingWorker(mode) };
+    }
+
+    case "failures": {
+      const prog = failuresProgram(mode);
+
+      definitions = prog.definitions;
+      profile = failuresWorkerProfile(mode);
+      workerName = failuresWorkerName(mode);
+      break;
+    }
+
+    case "notifications": {
+      const prog = notificationsProgram(mode);
+
+      definitions = prog.definitions;
+      profile = notificationsWorkerProfile(mode);
+      workerName = notificationsWorkerName(mode);
+      break;
+    }
+
+    case "mix_claims": {
+      const prog = mixClaimsProgram();
+
+      definitions = prog.definitions;
+      profile = mixClaimsWorkerProfile(mode);
+      workerName = mixClaimsWorkerName(mode);
+      break;
+    }
+
+    case "mix_books": {
+      const prog = mixBooksProgram();
+
+      definitions = prog.definitions;
+      profile = mixBooksWorkerProfile(mode);
+      workerName = mixBooksWorkerName(mode);
+      break;
+    }
+
+    case "mix_stops": {
+      const prog = mixStopsProgram();
+
+      definitions = prog.definitions;
+      profile = mixStopsWorkerProfile(mode);
+      workerName = mixStopsWorkerName(mode);
+      break;
+    }
+
+    case "fulfilment": {
+      const prog = fulfilmentProgram(fulfilmentUniform(mode));
+
+      definitions = prog.definitions;
+      profile = fulfilmentWorkerProfile(mode);
+      workerName = `cmp01-${mode}`;
+      break;
+    }
+
+    case "reviews": {
+      const prog = reviewsProgram(mode);
+
+      definitions = prog.definitions;
+      profile = reviewsWorkerProfile(mode);
+      workerName = reviewsWorkerName(mode);
+      break;
+    }
+
+    case "fleet_caller_queued": {
+      const prog = fleetProgram(mode, { supervisorSignals: false, inlineCheckpoint: false });
+
+      definitions = prog.definitions;
+      profile = fleetWorkerProfile(mode);
+      workerName = fleetWorkerName(mode);
+      break;
+    }
+
+    case "fleet_supervisor_queued": {
+      const prog = fleetProgram(mode, { supervisorSignals: true, inlineCheckpoint: false });
+
+      definitions = prog.definitions;
+      profile = fleetWorkerProfile(mode);
+      workerName = fleetWorkerName(mode);
+      break;
+    }
+
+    case "fleet_caller_inline": {
+      const prog = fleetProgram(mode, { supervisorSignals: false, inlineCheckpoint: true });
+
+      definitions = prog.definitions;
+      profile = fleetWorkerProfile(mode);
+      workerName = fleetWorkerName(mode);
+      break;
+    }
+
+    case "fleet_supervisor_inline": {
+      const prog = fleetProgram(mode, { supervisorSignals: true, inlineCheckpoint: true });
+
+      definitions = prog.definitions;
+      profile = fleetWorkerProfile(mode);
+      workerName = fleetWorkerName(mode);
+      break;
+    }
+
+    case "refunds": {
+      const prog = refundsProgram();
+
+      definitions = prog.definitions;
+      profile = refundsWorkerProfile(mode);
+      workerName = refundsWorkerName(mode);
+      break;
+    }
+
+    case "invoices": {
+      const prog = invoicesProgram(mode);
+
+      definitions = prog.definitions;
+      profile = invoicesWorkerProfile(mode);
+      workerName = invoicesWorkerName(mode);
+      break;
+    }
+
+    case "joins": {
+      const prog = joinsProgram(mode);
+
+      definitions = prog.definitions;
+      profile = joinsWorkerProfile(mode, false);
+      workerName = joinsWorkerName(mode, false);
+      break;
+    }
+
+    case "joins_one_seat": {
+      const prog = joinsProgram(mode);
+
+      definitions = prog.definitions;
+      profile = joinsWorkerProfile(mode, true);
+      workerName = joinsWorkerName(mode, true);
+      break;
+    }
+
     default:
       throw new Error(`no scenario program ${JSON.stringify(name)}`);
   }
@@ -299,21 +763,35 @@ function build(locator: string): Built {
     definitions,
     worker: mixedWorker(workerName, profile),
     ...(scheduler === undefined ? {} : { scheduler }),
+    ...(setup === undefined ? {} : { setup }),
+    ...(telemetry === undefined ? {} : { telemetry }),
   };
 }
 
-const built = build(process.env["HORSIES_SCENARIO_APP"] ?? "");
+const locator = process.env["HORSIES_SCENARIO_APP"] ?? "";
+const built = build(locator);
 
 export const definitions = built.definitions;
 
+const scenarioName = locator.split(":")[0];
+
+const databaseUrl = scenarioName === "deploy_check"
+  ? (process.env[DEPLOY_CHECK_URL_VARIABLE] ?? "")
+  : (process.env["DATABASE_URL"] ?? "");
+
 const created = Horsies.create(definitions, {
-  database: { url: process.env["DATABASE_URL"] ?? "" },
-  worker: built.worker,
+  database: { url: databaseUrl },
+  ...(built.worker === undefined ? {} : { worker: built.worker }),
   ...(built.scheduler === undefined ? {} : { scheduler: built.scheduler }),
+  ...(built.telemetry === undefined ? {} : { telemetry: built.telemetry }),
 });
 
 if (created.kind !== "OK") {
   throw new Error(`scenario worker app refused: ${JSON.stringify(created.error.problems)}`);
+}
+
+if (built.setup !== undefined) {
+  built.setup(created.value);
 }
 
 export const app = created.value;

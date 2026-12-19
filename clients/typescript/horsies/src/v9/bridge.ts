@@ -110,6 +110,8 @@ export interface NativeCheckOutcome {
   readonly ok: boolean;
   readonly definitions?: number | null;
   readonly buildersRun?: number | null;
+  /** The findings of a check that passed; none for a check that failed. */
+  readonly findings?: ReadonlyArray<NativeCheckProblem> | null;
   readonly problems?: ReadonlyArray<NativeCheckProblem> | null;
 }
 
@@ -125,19 +127,19 @@ export interface NativeAttemptMeta {
   readonly taskRunId: string;
   readonly taskName: string;
   readonly attempt: number;
-  readonly maxAttempts: number;
+  readonly maxAttempts?: number | null;
   readonly operationKey: string;
   readonly workflowRunId?: string | null;
   readonly workerId?: number | null;
-  readonly retentionClassId: number;
+  readonly retentionClassId?: number | null;
   readonly fencingToken?: bigint | null;
-  readonly originJson: string;
-  readonly rootOriginJson: string;
+  readonly originJson?: string | null;
+  readonly rootOriginJson?: string | null;
 }
 
 export interface NativeStopRequested {
-  readonly cause: string;
-  readonly requestedAtUs: bigint;
+  readonly cause?: string | null;
+  readonly requestedAtUs?: bigint | null;
 }
 
 export interface NativeDurableContextMeta {
@@ -237,8 +239,12 @@ export interface NativeTaskAnswer {
   readonly errorMessage?: string | null;
   readonly errorData?: Uint8Array | null;
   readonly message?: string | null;
+  /** The call and the outcome kind of a failed body end (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME`,
+   * `FAILED_OUTCOME_RETURNED`). */
   readonly call?: string | null;
   readonly outcome?: string | null;
+  /** The reason code of the returned outcome of a `FAILED_OUTCOME_RETURNED` end. */
+  readonly reasonCode?: string | null;
 }
 
 export interface NativeDurableInvocation {
@@ -258,8 +264,12 @@ export interface NativeDurableAnswer {
   readonly commandId?: string | null;
   readonly errorType?: string | null;
   readonly message?: string | null;
+  /** The call and the outcome kind of a failed body end (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME`,
+   * `FAILED_OUTCOME_RETURNED`). */
   readonly call?: string | null;
   readonly outcome?: string | null;
+  /** The reason code of the returned outcome of a `FAILED_OUTCOME_RETURNED` end. */
+  readonly reasonCode?: string | null;
 }
 
 export interface NativeGraphInvocation {
@@ -494,6 +504,7 @@ export interface BridgeAddon {
   checkDefinitionsStatic(
     definitionsBundleJson: string,
     registeredTaskNames: ReadonlyArray<string>,
+    registeredBlockingTaskNames: ReadonlyArray<string>,
     registeredDbStepNames: ReadonlyArray<string>,
     registeredDurableKeys: ReadonlyArray<string>,
     registeredGraphKeys: ReadonlyArray<string>,
@@ -504,6 +515,7 @@ export interface BridgeAddon {
     callbacks: NativeHostCallbacks | null,
     url: string,
     wakeUpCrashLimit?: number | null,
+    giveUpAfterMicros?: number | null,
   ): Promise<NativeEnvelope<NativeTestRuntimeCreateOutcome>>;
   createWebHandler(
     client: NativeCoreClient,
@@ -548,6 +560,7 @@ export interface BridgeAddon {
     currentId: string,
   ): Promise<NativeEnvelope<NativeResetOutcome>>;
   childMode(argv: ReadonlyArray<string>): NativeEnvelope<NativeChildMode>;
+  markChildProcess(): NativeEnvelope<undefined>;
   serveChild(
     socketFd: number,
     workerPid: number,

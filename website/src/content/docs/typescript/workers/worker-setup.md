@@ -149,7 +149,7 @@ FROM A WORKFLOW
 |-------|---------|
 | `name` | The name of the worker. Required. |
 | `sharedAsync` | A group of shared child processes with async seats. |
-| `sharedThread` | A group of shared child processes with thread seats. This client does not run thread seats. See [Execution Modes](/horsies/typescript/workers/thread-seats/). |
+| `sharedThread` | A group of shared child processes with thread seats. It serves `execution: "SHARED_THREAD"` tasks. See [Execution Modes](/horsies/typescript/workers/thread-seats/). |
 | `isolated` | A group of isolated child processes. |
 | `workflows` | The policy for workflow wake-ups. Required when the definitions hold a graph or a durable function. |
 | `prefetchBuffer` | Attempts claimed ahead of free seats. Absent: no prefetch. Not allowed with a `clusterCap`. |

@@ -74,6 +74,24 @@ static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
+/// The claim time of attempt `attempt` of a step that runs inside its
+/// wake-up (an inline step or a database step). The first attempt is claimed
+/// with the seat of the wake-up that runs it (`wake_up_claimed_at`). A retry
+/// is claimed when it begins (`began_at`): the attempt before it ended first,
+/// in this wake-up or in the recovery of the wake-up that retries it, after
+/// that wake-up's claim; a retry claimed at the wake-up's claim would read as
+/// claimed before the attempt before it ended. Pure.
+pub(crate) fn step_attempt_claimed_at(
+    attempt: i16,
+    wake_up_claimed_at: DateTime<Utc>,
+    began_at: DateTime<Utc>,
+) -> DateTime<Utc> {
+    match attempt {
+        1 => wake_up_claimed_at,
+        _ => began_at,
+    }
+}
+
 static READ_DB_NOW: TypedStatement = TypedStatement::new(
     "durable_inline_read_db_now",
     "SELECT horsies.horsies_now() AS db_now",
@@ -873,7 +891,7 @@ async fn begin_inline_attempt_tx(
                     &task_run_id,
                     &req.input_digest,
                     &began_at,
-                    &req.wake_up_claimed_at,
+                    &step_attempt_claimed_at(attempt, req.wake_up_claimed_at, began_at),
                     &req.claim_generation,
                     &req.step_seq,
                     &req.segment,
@@ -927,7 +945,7 @@ async fn begin_inline_attempt_tx(
                     &req.workflow_run_id,
                     &req.step_seq,
                     &req.retention_class_id,
-                    &req.wake_up_claimed_at,
+                    &step_attempt_claimed_at(attempt, req.wake_up_claimed_at, began_at),
                     &began_at,
                     &req.claim_generation,
                 ],
@@ -1029,7 +1047,7 @@ async fn finish_inline_success_tx(
                 task_name_id,
                 worker_id: req.worker_id,
                 claim_generation: req.claim_generation,
-                claimed_at: req.wake_up_claimed_at,
+                claimed_at: step_attempt_claimed_at(attempt, req.wake_up_claimed_at, began_at),
                 began_at,
                 attempt,
                 ended_by: AttemptEndedBy::Worker,
@@ -1289,7 +1307,7 @@ async fn finish_inline_failure_tx(
                 task_name_id,
                 worker_id: req.worker_id,
                 claim_generation: req.claim_generation,
-                claimed_at: req.wake_up_claimed_at,
+                claimed_at: step_attempt_claimed_at(attempt, req.wake_up_claimed_at, began_at),
                 began_at,
                 attempt,
                 ended_by: AttemptEndedBy::Worker,
@@ -2505,5 +2523,25 @@ mod lost_attempt_tests {
                 String::from_utf8_lossy(options)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod claim_time_tests {
+    use super::step_attempt_claimed_at;
+    use chrono::{TimeZone, Utc};
+
+    #[test]
+    fn the_first_attempt_is_claimed_with_the_wake_up_and_a_retry_when_it_begins() {
+        let wake_up_claimed_at = Utc.timestamp_opt(1_000, 0).single().expect("instant");
+        // The recovery of the lost attempt 1 ended it after the claim of this
+        // wake-up; attempt 2 began after that end.
+        let began_at = Utc.timestamp_opt(1_001, 0).single().expect("instant");
+        assert_eq!(
+            step_attempt_claimed_at(1, wake_up_claimed_at, began_at),
+            wake_up_claimed_at
+        );
+        assert_eq!(step_attempt_claimed_at(2, wake_up_claimed_at, began_at), began_at);
+        assert_eq!(step_attempt_claimed_at(7, wake_up_claimed_at, began_at), began_at);
     }
 }

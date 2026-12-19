@@ -23,31 +23,6 @@ export const RECOVERY_BOUND = H.Duration.milliseconds(DEATH_SPAN_MS + 2 * REAPER
 
 export const LOOP_BLOCK_BOUND = H.Duration.seconds(120);
 
-export async function startRun(
-  app: H.Horsies,
-  workflow: invariants.AnyWorkflowDefinition,
-  value: unknown,
-  options?: H.StartOptions,
-): Promise<invariants.AnyWorkflowRunRef> {
-  const call = app.start as unknown as (
-    workflow: invariants.AnyWorkflowDefinition,
-    value: unknown,
-    options?: H.StartOptions,
-  ) => Promise<{ readonly kind: string; readonly run?: invariants.AnyWorkflowRunRef }>;
-
-  const started = await whenRangeOpen(() =>
-    call.call(app, workflow, value, options) as Promise<{ readonly kind: string; readonly run?: invariants.AnyWorkflowRunRef }>
-  );
-
-  assert.equal(started.kind, "STARTED", JSON.stringify(started));
-
-  if (started.kind !== "STARTED" || started.run === undefined) {
-    throw new Error(`start did not give a run: ${JSON.stringify(started)}`);
-  }
-
-  return started.run;
-}
-
 export async function sendTask(
   app: H.Horsies,
   task: invariants.AnyTaskDefinition,

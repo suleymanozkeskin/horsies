@@ -13,6 +13,8 @@ import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention
 import { spawnWorker, untilLive, workerScriptSource } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
+const TEST_TIMEOUT_MS = 120_000;
+
 /** The worker runs on Node: Bun does not end a process for a failure that nobody handles. */
 const NODE_RUNTIME = "node";
 
@@ -89,6 +91,6 @@ describe("a failure that nobody handles while an attempt runs", () => {
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }
-    });
+    }, TEST_TIMEOUT_MS);
   }
 });

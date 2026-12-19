@@ -502,6 +502,7 @@ async fn create_of_a_name_under_two_forms_answers_the_refusal_of_the_check() {
         definitions_with_a_name_under_two_forms(),
         url,
         &StandIns::new(),
+        crate::client::GiveUpAfter::default(),
     );
     let Err(TestRuntimeError::InvalidConfig(of_check)) = checked else {
         panic!("the check refuses a name under two forms");

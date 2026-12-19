@@ -650,6 +650,7 @@ pub fn baseline_sql_file_texts() -> Envelope<Vec<String>> {
 pub fn check_definitions_static(
     definitions_bundle_json: String,
     registered_task_names: Vec<String>,
+    registered_blocking_task_names: Vec<String>,
     registered_db_step_names: Vec<String>,
     registered_durable_keys: Vec<String>,
     registered_graph_keys: Vec<String>,
@@ -663,6 +664,7 @@ pub fn check_definitions_static(
         };
         let code = build_check_only_app_code(
             &registered_task_names,
+            &registered_blocking_task_names,
             &registered_db_step_names,
             &registered_durable_keys,
             &registered_graph_keys,
@@ -696,19 +698,20 @@ pub fn check_definitions_static(
 
 fn build_check_only_app_code(
     task_names: &[String],
+    blocking_task_names: &[String],
     db_step_names: &[String],
     durable_keys: &[String],
     graph_keys: &[String],
 ) -> AppCode {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
     use horsies_core::host::{
-        AsyncTaskFn, BuiltInTaskCode, ChildStartHook, DatabaseStepBody, DatabaseStepBodyError,
-        DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture, DurableContextHandle,
-        GraphBuildContext, GraphBuildUserError, GraphTextBuilder, GraphTextFuture, HostBodyEnd,
-        OperationalCode, RawTaskResult, RegisteredTask, TaskError, TaskErrorCode, TaskErrorKind,
-        TaskMetadata, TextGraphBuilder, WorkflowCodeKey,
+        AsyncTaskFn, BlockingTaskFn, BuiltInTaskCode, ChildStartHook, DatabaseStepBody,
+        DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture,
+        DurableContextHandle, GraphBuildContext, GraphBuildUserError, GraphTextBuilder,
+        GraphTextFuture, HostBodyEnd, OperationalCode, RawTaskResult, RegisteredTask, TaskError,
+        TaskErrorCode, TaskErrorKind, TaskMetadata, TextGraphBuilder, WorkflowCodeKey,
     };
     use horsies_core::refusal::RegisteredName;
 
@@ -729,6 +732,21 @@ fn build_check_only_app_code(
                     message: Some("check-only stub cannot execute".to_owned()),
                     kind: TaskErrorKind::Plain,
                 })
+            })
+        }
+    }
+
+    struct CheckStubBlockingTask;
+    impl BlockingTaskFn for CheckStubBlockingTask {
+        fn execute(&self, _args: &[u8]) -> RawTaskResult {
+            RawTaskResult::Err(TaskError {
+                exception: None,
+                error_code: TaskErrorCode::BuiltIn(BuiltInTaskCode::Operational(
+                    OperationalCode::UnhandledException,
+                )),
+                data: None,
+                message: Some("check-only stub cannot execute".to_owned()),
+                kind: TaskErrorKind::Plain,
             })
         }
     }
@@ -772,14 +790,20 @@ fn build_check_only_app_code(
     }
 
     let mut tasks = TaskRegistry::new();
+    let blocking: BTreeSet<&str> = blocking_task_names.iter().map(String::as_str).collect();
     for name in task_names {
-        let _ignored = tasks.register(
-            name.clone(),
+        let registered = if blocking.contains(name.as_str()) {
+            RegisteredTask::Blocking {
+                task: Arc::new(CheckStubBlockingTask),
+                metadata: TaskMetadata::default(),
+            }
+        } else {
             RegisteredTask::Async {
                 task: Arc::new(CheckStubTask),
                 metadata: TaskMetadata::default(),
-            },
-        );
+            }
+        };
+        let _ignored = tasks.register(name.clone(), registered);
     }
     let mut database_steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>> = BTreeMap::new();
     for name in db_step_names {

@@ -1,0 +1,184 @@
+// Scenario CTL-05: the claims desk, a durable function that is paused while it waits.
+//
+// Durable `claim(ClaimIn)` starts the step `assess` (gate `assess:<label>`) and the child durable function `verify`
+// (its step stands at the gate `verify:<label>`), sleeps `sleepSeconds`, waits for an `Evidence` signal of its label
+// (`waitFirst`, with a bound that only a missing signal reaches), waits for the step and the child (`waitAll`), and
+// runs the step `settle`. Every step and the child are started before the run is paused; `settle` is the work that a
+// paused run must not start.
+//
+// `program(mode)` builds the definitions on one seat mode. The bodies end at the first stop request; with
+// `cooperative: false` they never look at it (the stubborn program of the bug test).
+
+import {
+  Definitions,
+  Duration,
+  defineDurableFunction,
+  defineSignal,
+  h,
+  implement,
+  ok,
+  type DurableFunctionDefinition,
+  type Definitions as DefinitionsType,
+  type TaskDefinition,
+} from "../../../../horsies/src/index.ts";
+
+import {
+  executionOf,
+  type Mode,
+  type WorkerProfileOptions,
+} from "./common.ts";
+import { gatedTask, type Done, type Label } from "./gated.ts";
+
+export const EVIDENCE_WINDOW = Duration.minutes(5);
+
+/** The bound of the Evidence wait: far above the scenario's run time, so only a signal ends the wait. */
+export const ISOLATED_PROCESSES = 10;
+
+/** Seats of the isolated group: two gated bodies of each of three runs at once, and the wake-ups. */
+export const SEATS_PER_SHARED_PROCESS = 8;
+
+export interface ClaimIn {
+  readonly label: string;
+  readonly sleepSeconds: number;
+}
+
+export interface Settled {
+  readonly label: string;
+  readonly evidence: string;
+}
+
+export const Evidence = defineSignal({
+  name: "evidence",
+  payload: h.object({ note: h.string() }),
+  bufferLimit: 4,
+});
+
+export interface Program {
+  readonly mode: Mode;
+  readonly cooperative: boolean;
+  readonly definitions: DefinitionsType;
+  readonly claim: DurableFunctionDefinition<ClaimIn, Settled, never>;
+  readonly verify: DurableFunctionDefinition<Label, Done, never>;
+  readonly assess: TaskDefinition<Label, Done, never>;
+  readonly verifyStep: TaskDefinition<Label, Done, never>;
+  readonly settle: TaskDefinition<Label, Done, never>;
+}
+
+const programs = new Map<string, Program>();
+
+export function program(mode: Mode, options: { readonly cooperative?: boolean } = {}): Program {
+  const cooperative = options.cooperative ?? true;
+  const cacheKey = `${mode}:${String(cooperative)}`;
+  const existing = programs.get(cacheKey);
+
+  if (existing !== undefined) {
+    return existing;
+  }
+
+  const execution = executionOf(mode);
+  const assess = gatedTask("ctl05_assess", "assess", mode, { cooperative });
+  const verifyStep = gatedTask("ctl05_verify_step", "verify", mode, { cooperative });
+  const settle = gatedTask("ctl05_settle", "settle", mode, { cooperative });
+
+  const verify = defineDurableFunction({
+    name: "ctl05_verify",
+    version: 1,
+    input: h.object({ label: h.string() }),
+    output: h.object({ stage: h.string(), label: h.string() }),
+    execution,
+    deadline: null,
+  });
+
+  const verifyBody = implement(verify, async (ctx, value) => {
+    const done = await ctx.runStep(verifyStep.definition, value);
+
+    if (done.kind === "COMPLETED") {
+      return ok(done.value);
+    }
+
+    if (done.kind === "NOT_COMPLETED") {
+      return done;
+    }
+
+    throw new Error(`verify ${value.label}: verify step ended ${JSON.stringify(done)}`);
+  });
+
+  const claim = defineDurableFunction({
+    name: "ctl05_claim",
+    version: 1,
+    input: h.object({ label: h.string(), sleepSeconds: h.int() }),
+    output: h.object({ label: h.string(), evidence: h.string() }),
+    execution,
+    deadline: null,
+    signals: [Evidence],
+  });
+
+  const claimBody = implement(claim, async (ctx, value) => {
+    const label: Label = { label: value.label };
+    const assessing = await ctx.startStep(assess.definition, label);
+    const verifying = await ctx.startChild(verify, label, { whenParentEnds: "CANCEL" });
+
+    await ctx.sleep(Duration.seconds(value.sleepSeconds));
+
+    const arrived = await ctx.waitFirst([Evidence.arrival({ matchKey: value.label })], {
+      until: EVIDENCE_WINDOW,
+    });
+
+    if (arrived.kind === "TIME_REACHED") {
+      throw new Error(`${value.label}: no Evidence within the bound`);
+    }
+
+    if (arrived.kind !== "FIRST") {
+      throw new Error(`${value.label}: unexpected Evidence wait ${JSON.stringify(arrived)}`);
+    }
+
+    const note = arrived.value.payload.note;
+    const outcomes = await ctx.waitAll([assessing, verifying]);
+
+    for (const outcome of outcomes) {
+      if (outcome.kind === "NOT_COMPLETED") {
+        return outcome;
+      }
+    }
+
+    const settled = await ctx.runStep(settle.definition, label);
+
+    if (settled.kind === "COMPLETED") {
+      return ok({ label: value.label, evidence: note });
+    }
+
+    if (settled.kind === "NOT_COMPLETED") {
+      return settled;
+    }
+
+    throw new Error(`${value.label}: settle ended ${JSON.stringify(settled)}`);
+  });
+
+  const definitions = Definitions({
+    tasks: [assess.body, verifyStep.body, settle.body],
+    workflows: [claimBody, verifyBody],
+  });
+
+  const result: Program = {
+    mode,
+    cooperative,
+    definitions,
+    claim,
+    verify,
+    assess: assess.definition,
+    verifyStep: verifyStep.definition,
+    settle: settle.definition,
+  };
+
+  programs.set(cacheKey, result);
+
+  return result;
+}
+
+export function workerProfile(_mode: Mode): WorkerProfileOptions {
+  return { isolated: ISOLATED_PROCESSES, sharedSeats: SEATS_PER_SHARED_PROCESS };
+}
+
+export function workerName(mode: Mode): string {
+  return `ctl05-${mode}`;
+}

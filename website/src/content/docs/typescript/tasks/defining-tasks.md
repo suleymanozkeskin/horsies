@@ -187,7 +187,7 @@ operation key is text: true | fencing token is a number: true
 | `name` | yes | | The name that the database stores. Keep it stable: renaming a task orphans its stored runs. |
 | `input` | yes | | The schema of the input, from `h.*`. See [Wire Types](/horsies/typescript/tasks/wire-types/). |
 | `output` | yes | | The schema of the value of `ok(...)`. |
-| `execution` | yes | | `"SHARED_ASYNC"` or `"ISOLATED"`. See below. |
+| `execution` | yes | | `"SHARED_ASYNC"`, `"SHARED_THREAD"` or `"ISOLATED"`. See below. |
 | `timeout` | yes | | The time limit of one attempt, a `Duration` from 1 second to 49.7 days. An attempt over the limit ends with the code `TASK_TIMEOUT`. |
 | `errors` | no | none | The declared errors that the body may return. See [Errors Reference](/horsies/typescript/tasks/errors/). |
 | `queue` | no | `Queue.DEFAULT` | The queue where runs wait to be claimed. |
@@ -208,9 +208,9 @@ The input and the output types come from the schemas. The type of the body, the 
 |------|------|------------------------------------|
 | `"SHARED_ASYNC"` | an async seat in a shared child process | yes |
 | `"ISOLATED"` | a child process for this run only | yes |
-| `"SHARED_THREAD"` | a thread seat in a shared child process | no |
+| `"SHARED_THREAD"` | a thread seat in a shared child process | yes |
 
-`SUPPORTED_EXECUTION_KINDS` lists the kinds that the TypeScript client runs. A task with `"SHARED_THREAD"` is refused by `Horsies.create` and `horsies check` with `EXECUTION_MODE_BODY_KIND_MISMATCH`: every TypeScript body is async, and a thread seat needs a blocking body.
+`SUPPORTED_EXECUTION_KINDS` lists the kinds that the TypeScript client runs: `ISOLATED`, `SHARED_ASYNC` and `SHARED_THREAD`. A `"SHARED_THREAD"` task runs its body on a worker thread of a shared child process and takes no `cancelGrace` or `onStopRequest`: a thread cannot be cancelled. A workflow with `execution: "SHARED_THREAD"` is refused by `Horsies.create` and `horsies check` with `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`.
 
 The worker needs a child process group for the kind of each task. A shared async group serves `"SHARED_ASYNC"`. An isolated group serves every kind. A worker with no seat for a task refuses the definitions with `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`. See [Worker Setup](/horsies/typescript/workers/worker-setup/).
 

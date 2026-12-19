@@ -404,17 +404,95 @@ export function makePageCursor(text: string): PageCursorType {
   });
 }
 
-export function makeEncodedValue(bytes: Uint8Array): EncodedValue {
-  let text: string;
+/** The offset of the first invalid UTF-8 sequence, or `undefined` when the bytes are valid UTF-8. Pure. */
+function firstInvalidUtf8Byte(bytes: Uint8Array): number | undefined {
+  let offset = 0;
 
-  try {
-    text = UTF8_DECODER.decode(bytes);
-  } catch {
-    text = "";
+  while (offset < bytes.length) {
+    const lead = bytes[offset] ?? 0;
+
+    if (lead <= 0x7f) {
+      offset += 1;
+
+      continue;
+    }
+
+    let continuations: number;
+    let low = 0x80;
+    let high = 0xbf;
+
+    if (lead >= 0xc2 && lead <= 0xdf) {
+      continuations = 1;
+    } else if (lead >= 0xe0 && lead <= 0xef) {
+      continuations = 2;
+
+      if (lead === 0xe0) {
+        low = 0xa0;
+      } else if (lead === 0xed) {
+        high = 0x9f;
+      }
+    } else if (lead >= 0xf0 && lead <= 0xf4) {
+      continuations = 3;
+
+      if (lead === 0xf0) {
+        low = 0x90;
+      } else if (lead === 0xf4) {
+        high = 0x8f;
+      }
+    } else {
+      return offset;
+    }
+
+    if (offset + continuations >= bytes.length) {
+      return offset;
+    }
+
+    const first = bytes[offset + 1] ?? 0;
+
+    if (first < low || first > high) {
+      return offset;
+    }
+
+    for (let next = 2; next <= continuations; next += 1) {
+      const continuation = bytes[offset + next] ?? 0;
+
+      if (continuation < 0x80 || continuation > 0xbf) {
+        return offset;
+      }
+    }
+
+    offset += continuations + 1;
+  }
+
+  return undefined;
+}
+
+/** The defect of bytes that are not UTF-8, or `undefined` when the bytes are valid UTF-8. Pure. */
+export function encodedValueDefect(bytes: Uint8Array): HorsiesDefect | undefined {
+  const invalid = firstInvalidUtf8Byte(bytes);
+
+  if (invalid === undefined) {
+    return undefined;
+  }
+
+  const byte = bytes[invalid] ?? 0;
+
+  return new HorsiesDefect(
+    "EncodedValue",
+    `the stored value is not UTF-8 at byte offset ${String(invalid)} (0x${byte.toString(16).padStart(2, "0")}); the value has ${String(bytes.byteLength)} bytes`,
+  );
+}
+
+/** The stored value of UTF-8 text, or a defect that names its value and the offset of its first invalid byte. */
+export function makeEncodedValue(bytes: Uint8Array): EncodedValue {
+  const defect = encodedValueDefect(bytes);
+
+  if (defect !== undefined) {
+    throw defect;
   }
 
   return Object.freeze({
-    text,
+    text: UTF8_DECODER.decode(bytes),
     sizeBytes: bytes.byteLength,
   });
 }
@@ -504,7 +582,18 @@ export function knownWorkflowVersion(ref: WorkflowRunRefType<unknown, unknown, u
 
 /** The form of a workflow definition: a graph, or a durable function. */
 function formOf(definition: { readonly kind?: string } | undefined): "DURABLE_FUNCTION" | "GRAPH" {
-  return definition?.kind === "GRAPH" ? "GRAPH" : "DURABLE_FUNCTION";
+  switch (definition?.kind) {
+    case "GRAPH":
+      return "GRAPH";
+    case "DURABLE_FUNCTION":
+      return "DURABLE_FUNCTION";
+    case undefined:
+    default:
+      throw new HorsiesDefect(
+        "WorkflowRunRef",
+        `core fact unknown: the definition of a workflow run ref has kind ${String(definition?.kind)}, which is neither GRAPH nor DURABLE_FUNCTION`,
+      );
+  }
 }
 
 /**

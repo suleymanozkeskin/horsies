@@ -442,22 +442,38 @@ fn shortage_of(os_error: OsErrorCode, step_cause: ReportedBootCause) -> Reported
     }
 }
 
+/// The shape of a child runtime with `worker_threads` runtime threads: the
+/// child's async bodies, its writes and its connections run on it, so the
+/// child starts one runtime.
+pub fn child_runtime_shape(worker_threads: NonZeroUsize) -> RuntimeShape {
+    RuntimeShape {
+        worker_threads,
+        max_blocking_threads: CHILD_MAX_BLOCKING_THREADS,
+        thread_name: RUNTIME_THREAD_NAME,
+        on_thread_start: ThreadStart::Nothing,
+    }
+}
+
+/// The shape of a child runtime before its init frame names its kind: the
+/// smallest child shape (an isolated or a shared thread child). A client
+/// process that knows it is a child before it imports the app uses this shape
+/// from the first call; the child host keeps the shape its kind asks for when
+/// no core call ran before it.
+pub fn default_child_runtime_shape() -> RuntimeShape {
+    let worker_threads =
+        NonZeroUsize::new(SMALL_RUNTIME_THREADS).expect("SMALL_RUNTIME_THREADS is not zero");
+    child_runtime_shape(worker_threads)
+}
+
 /// The runtime of the process, shaped for a child with `worker_threads`
-/// runtime threads: the child's async bodies, its writes and its
-/// connections run on it, so the child starts one runtime. A runtime that
-/// ran before child mode (code that `main` ran first) is used with the
-/// shape it started with.
+/// runtime threads. A runtime that ran before child mode (code that `main`
+/// ran first) is used with the shape it started with.
 ///
 /// Errors: the boot cause and the detail of a runtime that cannot start.
 pub(super) fn start_child_runtime(
     worker_threads: NonZeroUsize,
 ) -> Result<&'static tokio::runtime::Runtime, (ReportedBootCause, String)> {
-    let shape = RuntimeShape {
-        worker_threads,
-        max_blocking_threads: CHILD_MAX_BLOCKING_THREADS,
-        thread_name: RUNTIME_THREAD_NAME,
-        on_thread_start: ThreadStart::Nothing,
-    };
+    let shape = child_runtime_shape(worker_threads);
     match shape_process_runtime(shape) {
         ShapeOutcome::Shaped => {}
         ShapeOutcome::AlreadyRunning => tracing::warn!(

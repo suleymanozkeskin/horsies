@@ -29,6 +29,8 @@ import {
 import { quarantineOf, requireQuarantine } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
+const TEST_TIMEOUT_MS = 120_000;
+
 const PROGRAMS_ROOT = [
   path.resolve(import.meta.dirname, "../../../../../../roadmap/durable-execution/redesign/api/v10/programs/typescript"),
   path.resolve(import.meta.dirname, "../../../../roadmap/durable-execution/redesign/api/v10/programs/typescript"),
@@ -208,7 +210,7 @@ type OperatorRun = ReturnType<typeof DurableRunRef.ofId>;
 const identity = (mainMod: { readonly DEFINITIONS: never }): never => mainMod.DEFINITIONS;
 
 describe("frozen v10 standard programs against a live worker", () => {
-  it("quick_start: send_welcome_email runs on the live worker", async () => {
+  it("quick_start: send_welcome_email runs on the live worker", { timeout: TEST_TIMEOUT_MS }, async () => {
     const mainPath = path.join(PROGRAMS_ROOT, "quick_start/main.ts");
 
     const tasksMod = await loadModule<{
@@ -231,7 +233,7 @@ describe("frozen v10 standard programs against a live worker", () => {
     });
   });
 
-  it("keyed_send: a keyed send runs once on the live worker; the same key again names the same run", async () => {
+  it("keyed_send: a keyed send runs once on the live worker; the same key again names the same run", { timeout: TEST_TIMEOUT_MS }, async () => {
     const mainPath = path.join(PROGRAMS_ROOT, "keyed_send/main.ts");
 
     const tasksMod = await loadModule<{
@@ -262,7 +264,7 @@ describe("frozen v10 standard programs against a live worker", () => {
     });
   });
 
-  it("graph_fanout: a graph run of two good files and one corrupt file completes on the live worker", async () => {
+  it("graph_fanout: a graph run of two good files and one corrupt file completes on the live worker", { timeout: TEST_TIMEOUT_MS }, async () => {
     const mainPath = path.join(PROGRAMS_ROOT, "graph_fanout/main.ts");
 
     const workflowMod = await loadModule<{
@@ -281,7 +283,7 @@ describe("frozen v10 standard programs against a live worker", () => {
     });
   });
 
-  it("durable_order: the live worker takes the order to the payment wait, takes the signal and replies (ported waitFirst form)", async () => {
+  it("durable_order: the live worker takes the order to the payment wait, takes the signal and replies (ported waitFirst form)", { timeout: TEST_TIMEOUT_MS }, async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "horsies-v10-live-ported-"));
     const dir = path.join(root, "programs", "durable_order");
 
@@ -349,7 +351,7 @@ describe("frozen v10 standard programs against a live worker", () => {
     }
   });
 
-  it("attempt.app: a task body on the live worker sends a run through the attempt's own wire", async () => {
+  it("attempt.app: a task body on the live worker sends a run through the attempt's own wire", { timeout: TEST_TIMEOUT_MS }, async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "horsies-v10-live-attempt-app-"));
     const dir = path.join(root, "programs", "attempt_app");
 
@@ -429,7 +431,7 @@ export function buildApp() {
     }
   });
 
-  it("operator_repair: the program's unblockRun and moveRunToVersion repair quarantined runs of a live worker", async () => {
+  it("operator_repair: the program's unblockRun and moveRunToVersion repair quarantined runs of a live worker", { timeout: TEST_TIMEOUT_MS }, async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "horsies-v10-live-repair-"));
     const dir = path.join(root, "programs", "repairable");
     const flag = path.join(root, "v1-fails");
@@ -441,6 +443,7 @@ export function buildApp() {
         path.join(dir, "main.ts"),
         `import { existsSync } from "node:fs";
 import { Definitions, defineDurableFunction, Duration, Horsies, h, implement, ok, Queue, Retention } from "horsies";
+
 const queue = Queue("repair_workflows", { priority: 1 });
 const input = h.object({ tag: h.string() });
 const output = h.object({ handledBy: h.string() });

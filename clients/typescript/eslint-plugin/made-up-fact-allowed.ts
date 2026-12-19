@@ -5,9 +5,6 @@
 
 import type { AllowedMadeUpFact } from "./src/no-made-up-fact.ts";
 
-const DEFINITION_FACT =
-  "OPEN: a run reference made from an id alone (`TaskRunRef.ofId`, `DurableRunRef.ofId`) has no definition, and its name and version read as the empty text and 0. The spec names no state for a reference without a name; proposed: a variant `NameNotKnown` on the reference, as the reference of an id alone is the one state that has it.";
-
 const API_DEFAULT =
   "A documented default of an option of the API: a call that leaves the option out gets the default. The core gives no fact here.";
 
@@ -23,8 +20,6 @@ export const MADE_UP_FACT_ALLOWED: Readonly<Record<string, readonly AllowedMadeU
     { text: "params ?? []", reason: API_DEFAULT },
   ],
   "v9/context.ts": [
-    { text: "def?.name ?? \"\"", reason: DEFINITION_FACT },
-    { text: "def?.version ?? 1", reason: DEFINITION_FACT },
     { text: "def._signature.errors ?? []", reason: NO_ERRORS },
     { text: "def?._signature?.errors ?? []", reason: NO_ERRORS },
     { text: "options.runningSteps ?? \"STOP_RUNNING_STEPS\"", reason: API_DEFAULT },
@@ -36,7 +31,6 @@ export const MADE_UP_FACT_ALLOWED: Readonly<Record<string, readonly AllowedMadeU
     { text: "options.runs ?? []", reason: API_DEFAULT },
   ],
   "v9/subsurfaces.ts": [
-    { text: "internal?._workflows ?? []", reason: "An app that has no definitions has no registered workflows. The empty list is the true value." },
     { text: "options?.reasons !== undefined ? [...options.reasons] : []", reason: API_DEFAULT },
   ],
   "v9/wire_convert.ts": [],

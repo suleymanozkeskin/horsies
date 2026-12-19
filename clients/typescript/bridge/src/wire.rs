@@ -42,10 +42,19 @@ pub fn wire_call_of(meta: &Uint8Array, values: &Uint8Array) -> WireCall {
     }
 }
 
+/// Serialize one refusal record into JSON bytes. A failure is a client defect of the bridge's record
+/// shape: it crashes loud instead of crossing as an empty meta buffer.
+fn serialize_refusal_meta<T: serde::Serialize>(record: &T) -> Vec<u8> {
+    match serde_json::to_vec(record) {
+        Ok(bytes) => bytes,
+        Err(err) => panic!("client defect: a refusal record does not serialize to JSON: {err}"),
+    }
+}
+
 /// Serialize a core `Refusal` into JSON bytes using the TypeScript client family.
 pub fn refusal_meta_bytes(refusal: &Refusal) -> Vec<u8> {
     let record = refusal_record(refusal, ClientFamily::TypeScript);
-    serde_json::to_vec(&record).unwrap_or_default()
+    serialize_refusal_meta(&record)
 }
 
 /// One static or live check problem returned to TypeScript.
@@ -76,4 +85,23 @@ impl From<&CheckProblem> for NativeCheckProblem {
 /// Convert a slice of core `CheckProblem`s into N-API objects.
 pub fn native_check_problems(problems: &[CheckProblem]) -> Vec<NativeCheckProblem> {
     problems.iter().map(NativeCheckProblem::from).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Failing;
+
+    impl serde::Serialize for Failing {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("planned refusal serialization failure"))
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "client defect: a refusal record does not serialize to JSON")]
+    fn a_refusal_record_that_cannot_serialize_is_a_defect() {
+        let _bytes = serialize_refusal_meta(&Failing);
+    }
 }

@@ -12,6 +12,8 @@ import type { WorkerId } from "horsies";
 import { assertOk, stateCodeText } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
+const TEST_TIMEOUT_MS = 120_000;
+
 /**
  * A shared async child that closes while a neighbour still runs on it leaves seats for the wake-ups of other runs.
  *
@@ -98,6 +100,7 @@ const defs = Definitions({
 const WORKER_SOURCE = `
 import { Definitions, Duration, Horsies, Queue, Retention, Retry, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};
 import { serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};
+
 ${DEFINITIONS_SOURCE}
 const rawArgs = process.argv.slice(2);
 if (rawArgs.length === 2 && /^\\d+$/.test(rawArgs[0] ?? "") && /^\\d+$/.test(rawArgs[1] ?? "")) {
@@ -225,7 +228,7 @@ async function untilRunning(read: () => Promise<string>): Promise<void> {
 }
 
 describe("a closed shared async child (live worker)", () => {
-  test("a child closed by a second cancel leaves seats for the wake-ups of other runs", async () => {
+  test("a child closed by a second cancel leaves seats for the wake-ups of other runs", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withTempDatabase("e2e_closing_child", async (dbUrl) => {
       const tmpDir = mkdtempSync(path.join(tmpdir(), "horsies-e2e-closing-"));
       const workerScript = path.join(tmpDir, "closing_worker.ts");

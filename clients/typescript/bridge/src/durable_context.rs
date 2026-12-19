@@ -269,9 +269,12 @@ async fn send_step_stmt(
     {
         return StepStatementOutcome::Refused(StepStatementRefusal::NoOpenStep);
     }
-    rx.await.unwrap_or(StepStatementOutcome::Refused(
-        StepStatementRefusal::NoOpenStep,
-    ))
+    match rx.await {
+        Ok(outcome) => outcome,
+        Err(_) => StepStatementOutcome::Failed(StepStatementFailure::OutcomeUnknown {
+            message: "the step statement channel closed before it answered".to_owned(),
+        }),
+    }
 }
 
 async fn send_step_caller_wire(
@@ -486,4 +489,52 @@ fn native_step_row(row: StepRow) -> Vec<NativeStepCell> {
             },
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_dropped_step_statement_reply_is_outcome_unknown_not_no_open_step() {
+        let (sender, mut receiver) = CoreStepTx::pair();
+        let holder = tokio::spawn(async move {
+            let message = receiver.recv().await.expect("the statement message");
+            match message {
+                StepTxMsg::Statement { statement: _, reply } => drop(reply),
+                StepTxMsg::CallerWire { .. } => unreachable!("the test sends a statement"),
+            }
+        });
+        let outcome = send_step_stmt(
+            &sender.sender,
+            StepStatement {
+                sql: "SELECT 1".to_owned(),
+                params: Vec::new(),
+            },
+        )
+        .await;
+        holder.await.expect("the test holder ends");
+        match outcome {
+            StepStatementOutcome::Failed(StepStatementFailure::OutcomeUnknown { .. }) => {}
+            other => panic!("a dropped reply is OUTCOME_UNKNOWN, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_closed_step_channel_is_no_open_step() {
+        let (sender, receiver) = CoreStepTx::pair();
+        drop(receiver);
+        let outcome = send_step_stmt(
+            &sender.sender,
+            StepStatement {
+                sql: "SELECT 1".to_owned(),
+                params: Vec::new(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            outcome,
+            StepStatementOutcome::Refused(StepStatementRefusal::NoOpenStep)
+        ));
+    }
 }

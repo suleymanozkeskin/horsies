@@ -231,6 +231,7 @@ pub struct CreateTestRuntime {
     inputs: TestRuntimeInputs,
     url: String,
     wake_up_crash_limit: u32,
+    give_up_after: crate::client::GiveUpAfter,
 }
 
 impl CreateTestRuntime {
@@ -238,6 +239,13 @@ impl CreateTestRuntime {
     /// bound of the workflow policy of a worker).
     pub fn wake_up_crash_limit(mut self, limit: u32) -> CreateTestRuntime {
         self.wake_up_crash_limit = limit;
+        self
+    }
+
+    /// Sets the `give_up_after` of the runtime's client. Default:
+    /// [`GiveUpAfter::default`](crate::client::GiveUpAfter::default).
+    pub fn give_up_after(mut self, bound: crate::client::GiveUpAfter) -> CreateTestRuntime {
+        self.give_up_after = bound;
         self
     }
 }
@@ -306,7 +314,11 @@ pub struct TestRuntime {
 
 /// The configuration of a test runtime's client on `url`: no worker, no
 /// scheduler and no app database.
-fn client_config_of(url: &str, codec: AppCodec) -> ClientConfigData {
+fn client_config_of(
+    url: &str,
+    codec: AppCodec,
+    give_up_after: crate::client::GiveUpAfter,
+) -> ClientConfigData {
     ClientConfigData {
         database: crate::client::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url(url),
@@ -323,7 +335,7 @@ fn client_config_of(url: &str, codec: AppCodec) -> ClientConfigData {
         codec,
         sends_and_starts: SendsAndStarts::Allowed,
         process_exit: crate::process_exit::ProcessExit::default(),
-        give_up_after: crate::client::GiveUpAfter::default(),
+        give_up_after,
     }
 }
 
@@ -357,6 +369,7 @@ impl TestRuntime {
             inputs,
             url: url.to_owned(),
             wake_up_crash_limit: DEFAULT_WAKE_UP_CRASH_LIMIT,
+            give_up_after: crate::client::GiveUpAfter::default(),
         }
     }
 
@@ -365,6 +378,7 @@ impl TestRuntime {
             inputs,
             url,
             wake_up_crash_limit,
+            give_up_after,
         } = request;
         let limit = i16::try_from(wake_up_crash_limit)
             .ok()
@@ -375,7 +389,7 @@ impl TestRuntime {
                 limit: wake_up_crash_limit,
             })?;
         let stand_ins = StandIns::new();
-        let checked_inputs = checked_inputs_of(inputs, &url, &stand_ins)?;
+        let checked_inputs = checked_inputs_of(inputs, &url, &stand_ins, give_up_after)?;
         let CheckedInputs {
             checked,
             kit,
@@ -728,6 +742,7 @@ fn checked_inputs_of(
     inputs: TestRuntimeInputs,
     url: &str,
     stand_ins: &StandIns,
+    give_up_after: crate::client::GiveUpAfter,
 ) -> Result<CheckedInputs, TestRuntimeError> {
     let TestRuntimeInputs {
         family,
@@ -742,7 +757,7 @@ fn checked_inputs_of(
     let workflows = code.workflows.clone();
     let checked = check_client(ClientInputs {
         family,
-        config: client_config_of(url, code.codec.clone()),
+        config: client_config_of(url, code.codec.clone(), give_up_after),
         definitions,
         code: AppCode::new(code),
         host_problems,

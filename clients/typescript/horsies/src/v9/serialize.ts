@@ -55,6 +55,7 @@ export interface SerializedDefinitions {
   readonly bundleJson: string;
   readonly codeManifestJson: string;
   readonly registeredTaskNames: readonly string[];
+  readonly registeredBlockingTaskNames: readonly string[];
   readonly registeredDbStepNames: readonly string[];
   readonly registeredDurableKeys: readonly string[];
   readonly registeredGraphKeys: readonly string[];
@@ -290,12 +291,21 @@ function serializeHookTarget(hook: EndHookInternal<unknown>): unknown {
   return { kind: "WORKFLOW_VERSION", workflow_name: hook._workflowName, version: hook._workflowVersion };
 }
 
-function serializeWaitTarget(target: { readonly kind: string; readonly name: string }): unknown {
-  return target.kind === "TASK" ||
-    target.kind === "DATABASE_STEP_TASK" ||
-    target.kind === "DATABASE_STEP"
-    ? { kind: "TASK", name: target.name }
-    : { kind: "WORKFLOW", name: target.name };
+export function serializeWaitTarget(target: { readonly kind: string; readonly name: string }): unknown {
+  switch (target.kind) {
+    case "TASK":
+    case "DATABASE_STEP_TASK":
+    case "DATABASE_STEP":
+      return { kind: "TASK", name: target.name };
+    case "DURABLE_FUNCTION":
+    case "GRAPH":
+      return { kind: "WORKFLOW", name: target.name };
+    default:
+      throw new HorsiesDefect(
+        "WaitTarget",
+        `the wait target kind ${JSON.stringify(target.kind)} is not a task or workflow definition`,
+      );
+  }
 }
 
 function serializeClusterSettings(cluster: Cluster | undefined): unknown {
@@ -357,6 +367,7 @@ export function serializeDefinitions(
   const codeSchedulesDto: unknown[] = [];
 
   const registeredTaskNames: string[] = [];
+  const registeredBlockingTaskNames: string[] = [];
   const registeredDbStepNames: string[] = [];
   const registeredDurableKeys: string[] = [];
   const registeredGraphKeys: string[] = [];
@@ -448,6 +459,11 @@ export function serializeDefinitions(
       const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
 
       registeredTaskNames.push(def.name);
+
+      if (def._execution._mode === "SHARED_THREAD") {
+        registeredBlockingTaskNames.push(def.name);
+      }
+
       addQueue(def._execution._queue);
       addRetention("TASK", def._retention ?? defs._defaultRetention);
       addRunLimit(def._runLimit);
@@ -883,6 +899,7 @@ export function serializeDefinitions(
 
   const codeManifestDto = {
     tasks: registeredTaskNames,
+    blocking_tasks: registeredBlockingTaskNames,
     database_steps: registeredDbStepNames,
     durable_workflows: durableManifestEntries,
     graph_workflows: graphManifestEntries,
@@ -895,6 +912,7 @@ export function serializeDefinitions(
     bundleJson: JSON.stringify(bundleDto, notFiniteAsText),
     codeManifestJson: JSON.stringify(codeManifestDto, notFiniteAsText),
     registeredTaskNames,
+    registeredBlockingTaskNames,
     registeredDbStepNames,
     registeredDurableKeys,
     registeredGraphKeys,

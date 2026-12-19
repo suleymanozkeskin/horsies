@@ -162,9 +162,9 @@ function reasonOf(end: Record<string, unknown>): { readonly code: string; readon
 }
 
 describe("the end of a task body", () => {
-  test("a body that throws an Error ends UNHANDLED_EXCEPTION with the message in the detail", async () => {
+  test("a body that throws an Error ends UNHANDLED_EXCEPTION with `Name: message` in the detail (the Python form)", async () => {
     await withRuntime("oldbody1", async (runtime) => {
-      assert.deepEqual(reasonOf(await endOf(runtime, Throws, 1)), { code: "UNHANDLED_EXCEPTION", detail: "boom" });
+      assert.deepEqual(reasonOf(await endOf(runtime, Throws, 1)), { code: "UNHANDLED_EXCEPTION", detail: "Error: boom" });
     });
   });
 

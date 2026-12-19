@@ -2,8 +2,9 @@
 //
 // - Importing this module loads nothing. The first load of a process loads the addon; every later
 //   call gives the outcome of that first load.
-// - Only the main thread of a process loads the addon. In a `worker_threads` isolate, a load
-//   answers `outsideMainThread` and loads nothing.
+// - The addon is context-aware: the main thread and each `worker_threads` isolate load it in
+//   their own Node-API environment. A worker-thread isolate loads it for the pure functions of a
+//   seat task body; the core runs in the process of the main thread.
 // - The package loads the addon from the platform package `@horsies/native-<platform>` of the host
 //   (`loadAddon`). No environment variable chooses the file. The checks before the open (main thread,
 //   platform, C library) are in this module. The open step comes from the import
@@ -15,7 +16,6 @@
 //   published package.
 
 import { closeSync, openSync, readSync } from "node:fs";
-import { isMainThread, threadId } from "node:worker_threads";
 
 import { openPlatformPackage } from "#native/platform-open";
 
@@ -68,17 +68,17 @@ export function loadAddon(): AddonLoad {
 }
 
 /**
- * The outcome of the first load of this module instance. At the first call on the main thread it
- * runs `firstLoad` and keeps its outcome; in a `worker_threads` isolate it keeps `outsideMainThread`
- * and runs nothing. Every later call gives the kept outcome and runs nothing, whatever `firstLoad` it
- * passes. `loadAddon` passes the platform package load; the dev-only entry passes its own.
+ * The outcome of the first load of this module instance. At the first call it runs `firstLoad`
+ * and keeps its outcome, on the main thread or in a `worker_threads` isolate. Every later call
+ * gives the kept outcome and runs nothing, whatever `firstLoad` it passes. `loadAddon` passes the
+ * platform package load; the dev-only entry passes its own.
  */
 export function keptLoad(firstLoad: () => AddonLoad): AddonLoad {
   switch (loadSlot.kind) {
     case "filled":
       return loadSlot.load;
     case "empty": {
-      const load: AddonLoad = isMainThread ? firstLoad() : { kind: "outsideMainThread", threadId };
+      const load: AddonLoad = firstLoad();
 
       loadSlot = { kind: "filled", load };
 

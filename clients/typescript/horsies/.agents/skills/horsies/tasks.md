@@ -90,13 +90,13 @@ List the implementation of every task in `Definitions` (see `configs.md`). A sen
 
 ## Execution modes
 
-`execution` is one required word. A TypeScript body is always `async`, so the word names the seat too.
+`execution` is one required word. A TypeScript body is always `async`, so the word names the seat too. A workflow that declares `execution: "SHARED_THREAD"` is refused (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`).
 
 | `execution` | Where it runs |
 |---|---|
 | `"SHARED_ASYNC"` | An async seat of a shared child process. Many runs share one event loop. |
 | `"ISOLATED"` | Alone in its own child process. |
-| `"SHARED_THREAD"` | Not available. The client runs no thread seat (`SUPPORTED_EXECUTION_KINDS` is `ISOLATED` and `SHARED_ASYNC`). `check` refuses it (`EXECUTION_MODE_BODY_KIND_MISMATCH`). |
+| `"SHARED_THREAD"` | A worker-thread seat of a shared child process. A thread cannot be cancelled: it takes no `cancelGrace` or `onStopRequest`. |
 
 The worker profile must have a seat group for each mode that its tasks use (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
 See `configs.md`, `Worker and execution modes`.
@@ -125,6 +125,7 @@ const renderReportBody = implement(renderReport, async (_attempt, input) => ok(i
 ```
 
 - Shared async: do not block the event loop. A body that blocks it ends with `TASK_BLOCKED_EVENT_LOOP`, and its neighbours may be lost (`NEIGHBOUR_BLOCKED_LOOP`).
+- Shared thread: the body runs on a worker thread of a shared child process. A body that blocks its thread holds only its seat. A thread cannot be cancelled: the run ends when the body returns, at its deadline, and it takes no `cancelGrace` or `onStopRequest`.
 - Isolated: the process is the boundary. After a stop request it is killed after `cancelGrace` (`"KILL_AFTER_GRACE"`, the default),
   or it is left to the body (`"LEAVE_TO_BODY"`): the body checks `attempt.stopRequest()`. Only an isolated task names `onStopRequest`.
 - A shared child that dies without a known culprit: each attempt that ran in it runs again alone in an isolated child, to find the culprit.

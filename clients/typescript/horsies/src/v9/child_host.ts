@@ -7,7 +7,10 @@ import { installDetachedFailureHandlers } from "./detached_failures.ts";
 import { createHostCallbacks } from "./app.ts";
 import { withChildStartHook } from "./child_start_hook.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
+import { runBlockingTaskInSeat } from "./seat_pool.ts";
+import { loopMarksOn, runtimeCulpritMethod } from "./loop_marks.ts";
 import type { NativeNoticeAnswer, NativeNoticeInvocation } from "./bridge.ts";
+import { HorsiesDefect } from "./results.ts";
 import { serializeDefinitions } from "./serialize.ts";
 import { decodeFeedEventJson } from "./subsurfaces.ts";
 import type { Definitions, FeedEvent, ValueCodec } from "./types.ts";
@@ -35,6 +38,23 @@ function extractWorkerPidFromArgv(argv: readonly string[], socketFd: number): nu
   return undefined;
 }
 
+/** The child mode that the native bridge names. An unknown mode is a defect. */
+export function parseChildMode(rawMode: string): "WORKER" | "CHILD" | "BAD_ARGUMENTS" {
+  switch (rawMode) {
+    case "WORKER":
+      return "WORKER";
+    case "CHILD":
+      return "CHILD";
+    case "BAD_ARGUMENTS":
+      return "BAD_ARGUMENTS";
+    default:
+      throw new HorsiesDefect(
+        "childMode",
+        `core fact unknown: the native child mode ${JSON.stringify(rawMode)} is not WORKER, CHILD or BAD_ARGUMENTS`,
+      );
+  }
+}
+
 /**
  * Inspect argv (defaults to `process.argv`) to check whether this process was
  * launched by a horsies worker parent as a child host. Pure; starts nothing.
@@ -51,13 +71,7 @@ export function checkChildMode(argv?: readonly string[]): {
   // The core reads the flag as the first argument after the program name; the entry point and module come before it.
   const coreArgs = flagIndex === undefined ? args : [args[0] ?? "horsies", ...args.slice(flagIndex)];
   const raw = unwrapSync("childMode", () => getAddon().childMode(coreArgs));
-
-  const mode: "WORKER" | "CHILD" | "BAD_ARGUMENTS" =
-    raw.mode === "CHILD"
-      ? "CHILD"
-      : raw.mode === "BAD_ARGUMENTS"
-        ? "BAD_ARGUMENTS"
-        : "WORKER";
+  const mode = parseChildMode(raw.mode);
 
   const socketFd = raw.socketFd !== null && raw.socketFd !== undefined ? raw.socketFd : undefined;
 
@@ -105,7 +119,16 @@ export async function serveChildProcess(options: {
       ? serialized.codeManifestJson
       : withChildStartHook(serialized.codeManifestJson);
 
-  const callbacks = createHostCallbacks(options.definitions, options.valueCodec, options.childProcessStart);
+  // The serve below makes the loop of this process before any body runs, so the run marks are on.
+  const loopMarks = loopMarksOn(addon, runtimeCulpritMethod());
+
+  const callbacks = createHostCallbacks(
+    options.definitions,
+    loopMarks,
+    options.valueCodec,
+    options.childProcessStart,
+    runBlockingTaskInSeat,
+  );
 
   const noticeHandlerNames: string[] =
     options.noticeHandlers !== undefined ? [...options.noticeHandlers.keys()] : [];

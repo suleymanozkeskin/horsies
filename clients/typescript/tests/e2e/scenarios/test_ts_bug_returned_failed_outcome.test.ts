@@ -1,8 +1,6 @@
-// Smallest reproduction of the TypeScript product finding that CMP-03 (child d_failed) and DUR-01 (order D) hit:
-// a durable body that returns the NOT_COMPLETED outcome of one of its calls is encoded as RAISED
-// (`HorsiesFailedOutcome: FAILED_OUTCOME_RETURNED: the body returned NOT_COMPLETED of STEP`,
-// `horsies/src/v9/app.ts` encodeDurableResultToNativeAnswer), so the engine quarantines the run with
-// WORKFLOW_CODE_RAISED instead of ending it FAILED with FAILED_OUTCOME_RETURNED.
+// Regression test of the TypeScript defect that CMP-03 (child d_failed) and DUR-01 (order D) found: a durable body that
+// returns the NOT_COMPLETED outcome of one of its calls ends the run FAILED with FAILED_OUTCOME_RETURNED (the bridge
+// answer `FAILED_OUTCOME_RETURNED`, as the Python bridge has), never a quarantine with WORKFLOW_CODE_RAISED.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -62,7 +60,7 @@ const DEFINITIONS = Definitions({
 });
 
 describe("TypeScript product finding: a returned failed outcome of a durable body", () => {
-  test.failing("smallest reproduction: the durable run ends FAILED with FAILED_OUTCOME_RETURNED", async () => {
+  test("smallest reproduction: the durable run ends FAILED with FAILED_OUTCOME_RETURNED", async () => {
     await withTempDatabase("returned_failed_outcome", async (url) => {
       const created = await TestRuntime.create(DEFINITIONS, { url });
 

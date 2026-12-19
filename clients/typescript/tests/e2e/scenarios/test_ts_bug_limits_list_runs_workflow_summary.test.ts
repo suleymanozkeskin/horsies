@@ -1,9 +1,6 @@
-// Smallest reproduction of the TypeScript product finding that LIM-02 hits: `app.limits.listRuns` decodes its run
-// summaries with `workflowFormLookup(definitions)`, but `createHorsiesApp` calls `createLimits(client)` with no
-// definitions (`horsies/src/v9/app.ts` line 2695). A run summary of a workflow run (a durable function or a graph that
-// holds or waits for a limit place) therefore throws
-// `HorsiesDefect: ops.listRuns: core fact missing: the core listed a run of workflow <name>, which this build does not
-// register, so its form is unknown` instead of returning the Found page.
+// Regression test of the TypeScript defect that LIM-02 found: `app.limits.listRuns` reads the run summary of a workflow
+// run that holds a limit place (the app gives its limits the definitions that name each workflow's form), and never
+// throws `HorsiesDefect: core fact missing` for it.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -47,7 +44,7 @@ const DEFINITIONS: DefinitionsType = Definitions({
 });
 
 describe("TypeScript product finding: limits.listRuns of a workflow run summary", () => {
-  test.failing("smallest reproduction: limits.listRuns returns the holding workflow run", async () => {
+  test("smallest reproduction: limits.listRuns returns the holding workflow run", async () => {
     await withTempDatabase("limits_workflow_summary", async (url) => {
       const created = await TestRuntime.create(DEFINITIONS, { url });
 

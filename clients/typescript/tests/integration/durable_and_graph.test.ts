@@ -681,7 +681,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           return ok({
             finalCount: input.count,
             patched,
-            nowIso: now.toISOString(),
+            nowIso: now.toJSON(),
             genId,
             recordedTag,
             openStepsRefusal: refusalKind,
@@ -707,7 +707,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         return ok({
           finalCount: input.count,
           patched,
-          nowIso: now.toISOString(),
+          nowIso: now.toJSON(),
           genId,
           recordedTag,
           openStepsRefusal: "NONE",

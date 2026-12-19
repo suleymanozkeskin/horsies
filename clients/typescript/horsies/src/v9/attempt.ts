@@ -85,8 +85,8 @@ function judgeProgressRefusal(call: ProgressFailure["call"], refusal: WireRefusa
  * The retention class of the claim of the attempt. A core attempt that names none is a defect: the client does not
  * try classes to find one.
  */
-function requireRetentionClass(retentionClassId: number, subject: string): number {
-  if (retentionClassId < 1) {
+function requireRetentionClass(retentionClassId: number | null | undefined, subject: string): number {
+  if (retentionClassId === null || retentionClassId === undefined || retentionClassId < 1) {
     throw new HorsiesDefect(subject, "core fact missing: this attempt names no retention class of its claim");
   }
 
@@ -106,13 +106,13 @@ class AttemptOutputWriter implements OutputWriter {
   readonly #native: NativeCoreAttempt;
   readonly #taskRunUuid: string;
   readonly #failures: ProgressFailure[];
-  readonly #retentionClassId: number;
+  readonly #retentionClassId: number | null;
   #nextSeq = 1;
 
   constructor(
     nativeAttempt: NativeCoreAttempt,
     taskRunUuid: string,
-    retentionClassId: number,
+    retentionClassId: number | null,
     failures: ProgressFailure[],
   ) {
     this.#native = nativeAttempt;
@@ -138,14 +138,13 @@ class AttemptOutputWriter implements OutputWriter {
   }
 }
 
+/** The `StopCause` of the stop cause name that the bridge gives (`cancel_cause_name`: one name per cause of the core). */
 function mapStopCause(raw: string): StopCause {
   switch (raw) {
-    case "TIMEOUT":
+    case "DEADLINE":
       return "TIMEOUT_PASSED";
-    case "CANCELLED":
+    case "OPERATOR":
       return "TASK_RUN_CANCEL";
-    case "WORKER_SHUTDOWN":
-      return "WORKER_DRAINING";
     case "TASK_RUN_CANCEL":
     case "TASK_RUN_CANCEL_BY_RUN":
     case "WORKFLOW_RUN_ENDING":
@@ -171,8 +170,6 @@ class TaskAttemptRuntime implements Attempt {
   readonly run: TaskRunId;
   readonly number: number;
   readonly worker: WorkerId | RanOnTestRuntime;
-  readonly origin: Origin;
-  readonly rootOrigin: Origin;
   /** The failures of `publish` and `output.write` of this attempt, in order. */
   readonly progressFailures: ProgressFailure[] = [];
 
@@ -180,7 +177,9 @@ class TaskAttemptRuntime implements Attempt {
   readonly #taskRunUuid: string;
   readonly #valueCodec: ValueCodec | undefined;
   readonly #ledger: LedgerSlot;
-  readonly #retentionClassId: number;
+  readonly #retentionClassId: number | null;
+  readonly #origin: Origin | null;
+  readonly #rootOrigin: Origin | null;
 
   constructor(
     nativeAttempt: NativeCoreAttempt,
@@ -202,16 +201,34 @@ class TaskAttemptRuntime implements Attempt {
     this.fencingToken = requiredFencingToken(meta.fencingToken);
     this.number = meta.attempt;
     this.worker = meta.workerId === null || meta.workerId === undefined ? RAN_ON_TEST_RUNTIME : makeWorkerId(meta.workerId);
-    this.origin = parseOriginJson(meta.originJson);
-    this.rootOrigin = parseOriginJson(meta.rootOriginJson);
-    this.#retentionClassId = meta.retentionClassId;
+    this.#origin =
+      typeof meta.originJson === "string" ? parseOriginJson(meta.originJson) : null;
+    this.#rootOrigin =
+      typeof meta.rootOriginJson === "string" ? parseOriginJson(meta.rootOriginJson) : null;
+    this.#retentionClassId = meta.retentionClassId ?? null;
     this.output = new AttemptOutputWriter(
       nativeAttempt,
       this.#taskRunUuid,
-      meta.retentionClassId,
+      this.#retentionClassId,
       this.progressFailures,
     );
     this.app = noWaitAppFactory(nativeAttempt, ledger, { definitions, valueCodec });
+  }
+
+  get origin(): Origin {
+    if (this.#origin === null) {
+      throw new HorsiesDefect("attempt.origin", "core fact missing: this attempt names no origin");
+    }
+
+    return this.#origin;
+  }
+
+  get rootOrigin(): Origin {
+    if (this.#rootOrigin === null) {
+      throw new HorsiesDefect("attempt.rootOrigin", "core fact missing: this attempt names no root origin");
+    }
+
+    return this.#rootOrigin;
   }
 
   stopRequest(): StopRequested | NoStopRequest {
@@ -219,6 +236,10 @@ class TaskAttemptRuntime implements Attempt {
 
     if (raw === null || raw === undefined) {
       return makeOutcome("NO_STOP_REQUEST", {}, this.#ledger, "attempt.stopRequest");
+    }
+
+    if (raw.cause === null || raw.cause === undefined || raw.requestedAtUs === null || raw.requestedAtUs === undefined) {
+      throw new HorsiesDefect("attempt.stopRequest", "core fact missing: a stop request that names no cause or no time");
     }
 
     return makeOutcome(

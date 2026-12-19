@@ -1,0 +1,253 @@
+// Scenario DUR-06 (durable): every built-in end of a step body reaches the durable body typed, and none leaves a run
+// running.
+//
+// The failing steps that run today are one run of the durable; the four whose return value fails type or size checks
+// are one run each, in a test beside it. The TypeScript client has the modes isolated and shared_async (no shared_thread
+// seat, so the thread-only TASK_STUCK outcome of times_out is omitted).
+
+import assert from "node:assert/strict";
+import { describe, test } from "bun:test";
+
+import * as H from "../../../horsies/src/index.ts";
+
+import * as helpers from "./helpers.ts";
+import * as harness from "./harness.ts";
+import * as invariants from "./invariants.ts";
+import * as mix from "./mix.ts";
+import { MODES } from "./programs/common.ts";
+import {
+  EXHAUST_ATTEMPTS,
+  describe as describeOutcome,
+  program,
+  type Catalogue,
+  type CatalogueIn,
+  type StepOutcomeSummary,
+  type Program,
+} from "./programs/failures.ts";
+
+// The specification of DUR-06 (the catalog entry): the end of each step, by step name. A declared error that exhausts
+// its attempts, or whose retry the deadline blocks, comes back as the declared error.
+const EXPECTED_ENDS: Readonly<Record<string, string>> = {
+  raises: "UNHANDLED_EXCEPTION",
+  wrong_type: "RETURN_TYPE_MISMATCH",
+  unencodable: "RETURN_TYPE_MISMATCH",
+  returns_none: "RETURN_NOT_A_TASK_RESULT",
+  times_out: "TASK_TIMEOUT",
+  too_large: "RESULT_TOO_LARGE",
+  drops_refusal: "UNHANDLED_FAILED_OUTCOME",
+  returns_refusal: "FAILED_OUTCOME_RETURNED",
+  exhausts: "FLAKY",
+  blocked_by_deadline: "LATE",
+};
+
+// The timeout and the too-large result are not in the retry list of their tasks, so each has one attempt; the retry of
+// `blocked_by_deadline` is refused by its deadline.
+const EXPECTED_ATTEMPTS: Readonly<Record<string, number>> = {
+  raises: 1,
+  wrong_type: 1,
+  unencodable: 1,
+  returns_none: 1,
+  times_out: 1,
+  too_large: 1,
+  drops_refusal: 1,
+  returns_refusal: 1,
+  exhausts: EXHAUST_ATTEMPTS,
+  blocked_by_deadline: 1,
+};
+
+const WORKING_STEPS = [
+  "raises",
+  "times_out",
+  "drops_refusal",
+  "returns_refusal",
+  "exhausts",
+  "blocked_by_deadline",
+] as const;
+
+const TYPE_STEPS = ["wrong_type", "unencodable", "returns_none", "too_large"] as const;
+
+function expectedEnd(name: string): string {
+  const expected = EXPECTED_ENDS[name];
+
+  assert.ok(expected !== undefined, `no expected end for ${name}`);
+
+  return expected;
+}
+
+async function runNames(
+  app: H.Horsies,
+  prog: Program,
+  names: readonly string[],
+  options: { readonly bound: H.Duration },
+): Promise<{ readonly run: H.DurableRunRef<CatalogueIn, Catalogue, never>; readonly end: unknown }> {
+  const started = await harness.whenRangeOpen(() =>
+    app.start(prog.failureCatalogue, { names })
+  );
+
+  assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+  if (started.kind !== "STARTED") {
+    throw new Error(JSON.stringify(started));
+  }
+
+  const end = await helpers.waitForEnd(app, started.run, { bound: options.bound });
+
+  return { run: started.run, end };
+}
+
+async function checkSteps(
+  app: H.Horsies,
+  prog: Program,
+  run: H.DurableRunRef<CatalogueIn, Catalogue, never>,
+  names: readonly string[],
+): Promise<Record<string, number>> {
+  /** The attempts and the step reads of each step of `run`; gives the body starts that the steps make. */
+  const taskNumbers = (await invariants.steps(app, run))
+    .filter((step) => step.kind === "TASK")
+    .map((step) => step.number);
+
+  assert.equal(taskNumbers.length, names.length, JSON.stringify(taskNumbers));
+
+  const starts: Record<string, number> = {};
+
+  for (let index = 0; index < names.length; index += 1) {
+    const name = names[index];
+    const number = taskNumbers[index];
+
+    assert.ok(name !== undefined, `missing name at ${String(index)}`);
+    assert.ok(number !== undefined, `missing step number at ${String(index)}`);
+    const definition = prog.tasks[name];
+
+    assert.ok(definition !== undefined, `missing task definition of ${name}`);
+    const ref = await mix.taskStepRun(app, run, number, definition);
+    const attempts = await invariants.attempts(app, ref);
+    const expectedAttempts = EXPECTED_ATTEMPTS[name];
+
+    assert.ok(expectedAttempts !== undefined, `missing expected attempts of ${name}`);
+    assert.equal(attempts.length, expectedAttempts, `${name}: ${JSON.stringify(attempts)}`);
+    assert.ok(attempts.every((attempt) => attempt.kind === "ENDED"), `${name}: ${JSON.stringify(attempts)}`);
+    const endCode = expectedEnd(name);
+
+    for (const attempt of attempts) {
+      assert.equal(attempt.kind, "ENDED", `${name}: ${JSON.stringify(attempt)}`);
+
+      if (attempt.kind !== "ENDED") {
+        continue;
+      }
+
+      if (name === "exhausts" || name === "blocked_by_deadline") {
+        assert.equal(attempt.end.kind, "ATTEMPT_FAILED", `${name}: ${JSON.stringify(attempt)}`);
+
+        if (attempt.end.kind === "ATTEMPT_FAILED") {
+          assert.equal(attempt.end.error.code, `DUR06_${endCode}`, `${name}: ${JSON.stringify(attempt)}`);
+        }
+      } else {
+        assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${name}: ${JSON.stringify(attempt)}`);
+
+        if (attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+          assert.equal(attempt.end.code, endCode, `${name}: ${JSON.stringify(attempt)}`);
+        }
+      }
+    }
+
+    starts[invariants.pairKey(name, "step")] = expectedAttempts;
+
+    const found = await app.step(run, number, definition);
+
+    assert.equal(found.kind, "FOUND", `${name}: ${JSON.stringify(found)}`);
+
+    if (found.kind !== "FOUND") {
+      continue;
+    }
+
+    assert.equal(found.value.facts.state, "ENDED", `${name}: ${JSON.stringify(found.value.facts)}`);
+    assert.equal(
+      describeOutcome(found.value.outcome as unknown as StepOutcomeSummary),
+      expectedEnd(name),
+      `${name}: ${JSON.stringify(found.value.outcome)}`,
+    );
+  }
+
+  return starts;
+}
+
+describe("DUR-06 every built-in end of a step body reaches the durable body typed", () => {
+  for (const mode of MODES) {
+    // drops_refusal ends UNHANDLED_FAILED_OUTCOME and returns_refusal ends FAILED_OUTCOME_RETURNED (regression test of
+    // the task failed outcome: test_ts_bug_task_failed_outcome.test.ts).
+    test(`dur_06_every_built_in_end_of_a_step_body_reaches_the_durable_body_typed [${mode}]`, async () => {
+      await harness.withScenario(`dur06_failures_${mode}`, async ({ url, workers }) => {
+        const prog = program(mode);
+        const worker = workers.start(`failures:${mode}`, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await harness.liveWorkerId(app, worker.pid);
+
+          const { run, end } = await runNames(app, prog, WORKING_STEPS, {
+            bound: H.Duration.microseconds(harness.STEP_BOUND.microseconds * 2),
+          });
+
+          const expected: Catalogue = { ends: WORKING_STEPS.map(expectedEnd) };
+
+          assert.deepEqual(
+            end,
+            { kind: "COMPLETED", value: expected },
+            `${JSON.stringify(end)}: ${await helpers.describeRun(app, run)}`,
+          );
+
+          // outcome_everywhere: wait, state, history end event, a fresh app.
+          await invariants.checkWorkflowEnd(app, run, "COMPLETED", end);
+          await helpers.checkFreshAppReads(prog.definitions, url, [[run, end]]);
+
+          // bodies_bounded and history_matches_effects: the attempts of each step run and its step read equal the
+          // specification, and no body applied an effect.
+          const starts = await checkSteps(app, prog, run, WORKING_STEPS);
+
+          await invariants.checkEffectsOnce(url, {});
+          await invariants.checkBodyStarts(url, starts);
+          await invariants.checkOrigin(app, run, { kind: "SENT_BY_CALLER" });
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 360_000);
+
+    test(`dur_06_type_failures_of_a_return_value_reach_the_durable_body_typed [${mode}]`, async () => {
+      // BUG_TYPES (Python xfail): a wrong return type, an unencodable return value, a returned None, and a result over
+      // the stored-value limit. The TypeScript client checks each of them and passes this test.
+      await harness.withScenario(`dur06_types_${mode}`, async ({ url, workers }) => {
+        const prog = program(mode);
+        const worker = workers.start(`failures:${mode}`, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await harness.liveWorkerId(app, worker.pid);
+          const problems: string[] = [];
+
+          for (const name of TYPE_STEPS) {
+            try {
+              const { run, end } = await runNames(app, prog, [name], { bound: harness.STEP_BOUND });
+
+              const value = end as {
+                readonly kind: string;
+                readonly value?: { readonly ends?: readonly string[] };
+              };
+
+              const ends = value.value?.ends ?? [];
+              const expected = expectedEnd(name);
+
+              if (value.kind !== "COMPLETED" || ends.length !== 1 || ends[0] !== expected) {
+                problems.push(`${name}: ${JSON.stringify(end)}: ${await helpers.describeRun(app, run)}`);
+              }
+            } catch (failure) {
+              const message = failure instanceof Error ? failure.message : String(failure);
+
+              problems.push(`${name}: ${message.slice(0, 400)}`);
+            }
+          }
+
+          assert.deepEqual(problems, [], JSON.stringify(problems));
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 360_000);
+  }
+});

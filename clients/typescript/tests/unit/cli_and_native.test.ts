@@ -134,7 +134,7 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
     assert.match(missingModule.stderr, /Usage:/);
   });
 
-  it("exits 0 on `check` for a valid definitions module, 1 for invalid definitions, and 2 if export missing", () => {
+  it("exits 0 on `check` for a valid definitions module, 2 for invalid definitions, and 5 if the export is missing (the table of the Python command)", () => {
     const tmpDir = mkdtempSync(path.join(os.tmpdir(), "horsies-cli-test-"));
 
     try {
@@ -195,12 +195,12 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
 
       const invalidRes = runCli(["check", invalidMod]);
 
-      assert.equal(invalidRes.status, 1, invalidRes.stdout);
-      assert.match(invalidRes.stderr, /NAME_INVALID/);
+      assert.equal(invalidRes.status, 2, invalidRes.stdout);
+      assert.match(invalidRes.stderr, /^\[PROBLEM\] NAME_INVALID \(.*\): /mu);
 
       const missingExportRes = runCli(["check", emptyMod]);
 
-      assert.equal(missingExportRes.status, 2);
+      assert.equal(missingExportRes.status, 5);
       assert.match(missingExportRes.stderr, /no 'definitions' export found/);
 
       const unknownCmdRes = runCli(["bogus", validMod]);

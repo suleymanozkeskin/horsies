@@ -67,8 +67,25 @@ function findExport<T>(mod: Record<string, unknown>, names: readonly string[]): 
 /** The exit status of a command that was called wrong (`USAGE_INVALID`): `EX_USAGE` of `sysexits.h`. */
 const USAGE_EXIT_STATUS = 64;
 
-/** The exit status of a check that found problems, and of a `horsies worker` refused for its configuration. */
+/** The exit status of a `horsies worker` refused for its configuration (`CONFIG_INVALID`). */
 const CONFIG_INVALID_EXIT_STATUS = 1;
+
+/** The exit statuses of `horsies check`: the table of the Python command (`horsies/core/cli.py`). No problem 0;
+ * findings only 1; a problem, or a live check that the deployment refused, 2; a live check that did not run for a
+ * transient cause 3; an app module that raised on import, or that has no export to check, 5. A command line called
+ * wrong is `USAGE_EXIT_STATUS`. */
+const CHECK_EXIT_STATUS = Object.freeze({
+  PASSED: 0,
+  FINDINGS: 1,
+  PROBLEMS: 2,
+  TRANSIENT: 3,
+  APP_IMPORT_RAISED: 5,
+});
+
+/** The line of one problem of a check: the form of the Python command, `[SEVERITY] CODE (subject): detail`. */
+function problemLine(problem: { readonly severity: string; readonly code: string; readonly subject: { readonly text: string }; readonly detail: string }): string {
+  return `[${problem.severity}] ${problem.code} (${problem.subject.text}): ${problem.detail}\n`;
+}
 
 /** The exit status of `horsies worker` when importing the module of the app raised (`MODULE_IMPORT_FAILED`). */
 const MODULE_IMPORT_FAILED_EXIT_STATUS = 6;
@@ -77,9 +94,6 @@ const MODULE_IMPORT_FAILED_EXIT_STATUS = 6;
 const WORKER_CONFIG_MISSING_EXIT_STATUS = 2;
 const DEPLOYMENT_PROBLEM_EXIT_STATUS = 3;
 const DATABASE_UNREACHABLE_EXIT_STATUS = 4;
-
-/** The exit status of a live check that did not run for a transient cause (as the Python command). */
-const LIVE_CHECK_TRANSIENT_EXIT_STATUS = 3;
 
 type CommandArguments =
   | { readonly kind: "PARSED"; readonly modulePath: string | undefined; readonly flags: readonly string[] }
@@ -138,17 +152,19 @@ async function runLiveCheck(mod: Record<string, unknown>, modulePath: string): P
       case "LIVE_CHECK_PASSED":
         process.stdout.write("horsies live check passed\n");
 
-        return 0;
+        return CHECK_EXIT_STATUS.PASSED;
       case "LIVE_CHECK_FOUND_PROBLEMS":
         for (const problem of outcome.problems) {
-          process.stderr.write(`[${problem.severity}] [${problem.code}] ${problem.subject.text}: ${problem.detail}\n`);
+          process.stderr.write(problemLine(problem));
         }
 
-        return outcome.problems.some((problem) => problem.severity === "PROBLEM") ? CONFIG_INVALID_EXIT_STATUS : 0;
+        return outcome.problems.some((problem) => problem.severity === "PROBLEM")
+          ? CHECK_EXIT_STATUS.PROBLEMS
+          : CHECK_EXIT_STATUS.FINDINGS;
       case "NOT_CHECKED":
         process.stderr.write(`horsies live check did not run [${outcome.reason.code}]: ${outcome.reason.detail}\n`);
 
-        return outcome.reason.kind === "TRANSIENT_ERROR" ? LIVE_CHECK_TRANSIENT_EXIT_STATUS : CONFIG_INVALID_EXIT_STATUS;
+        return outcome.reason.kind === "TRANSIENT_ERROR" ? CHECK_EXIT_STATUS.TRANSIENT : CHECK_EXIT_STATUS.PROBLEMS;
       default:
         return outcome satisfies never;
     }
@@ -227,10 +243,10 @@ async function run(): Promise<number> {
   try {
     mod = await importUserModule(modulePath);
   } catch (error) {
-    // The stack names the error and the place where the module of the app raised it.
-    process.stderr.write(`APP_IMPORT_RAISED: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`);
+    // The Python command writes the text of the exception (`APP_IMPORT_RAISED: <message>`), without a traceback.
+    process.stderr.write(`APP_IMPORT_RAISED: ${error instanceof Error ? error.message : String(error)}\n`);
 
-    return command === "worker" ? MODULE_IMPORT_FAILED_EXIT_STATUS : CONFIG_INVALID_EXIT_STATUS;
+    return command === "worker" ? MODULE_IMPORT_FAILED_EXIT_STATUS : CHECK_EXIT_STATUS.APP_IMPORT_RAISED;
   }
 
   if (command === "check") {
@@ -240,7 +256,7 @@ async function run(): Promise<number> {
     if (definitions === undefined) {
       process.stderr.write(`horsies check: no 'definitions' export found in ${modulePath}\n`);
 
-      return 2;
+      return CHECK_EXIT_STATUS.APP_IMPORT_RAISED;
     }
 
     const result = check(definitions);
@@ -248,16 +264,24 @@ async function run(): Promise<number> {
     switch (result.kind) {
       case "ERR":
         for (const problem of result.error.problems) {
-          process.stderr.write(`[${problem.severity}] [${problem.code}] ${problem.subject.text}: ${problem.detail}\n`);
+          process.stderr.write(problemLine(problem));
         }
 
-        return 1;
+        return CHECK_EXIT_STATUS.PROBLEMS;
       case "OK":
+        for (const finding of result.value.findings) {
+          process.stderr.write(problemLine(finding));
+        }
+
         process.stdout.write(
           `horsies check passed (${result.value.definitions} definitions, ${result.value.buildersRun} builders run)\n`,
         );
 
-        return live ? await runLiveCheck(mod, modulePath) : 0;
+        if (live) {
+          return await runLiveCheck(mod, modulePath);
+        }
+
+        return result.value.findings.length > 0 ? CHECK_EXIT_STATUS.FINDINGS : CHECK_EXIT_STATUS.PASSED;
       default:
         return result satisfies never;
     }

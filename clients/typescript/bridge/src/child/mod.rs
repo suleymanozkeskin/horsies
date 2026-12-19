@@ -27,8 +27,9 @@ use crate::call::operation::resolve;
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::child::exit::{child_process_exit, hold_socket, spawn_host_thread, FlushBound};
 use crate::child::loop_watch::make_host_loop;
-use crate::logging::bridge::child_log_setup;
-use crate::process_core::runtime::{core_for_call, task_child_core_state};
+use crate::logging::bridge::{child_log_setup, started_log};
+use crate::process_core::panic_rule::{fix_panic_rule, install_panic_hook};
+use crate::process_core::runtime::task_child_core_state;
 
 #[napi(object)]
 pub struct NativeChildMode {
@@ -159,7 +160,12 @@ pub fn serve_child<'env>(
             }
         };
 
-    let _core = core_for_call();
+    // The child host shapes the process runtime with the shape of its kind when it reads the init frame; a core call
+    // before that (if module-level code made one) starts the child shape marked by the preloaded launcher. Only the
+    // log bridge, the panic rule and the panic hook are fixed here, on the JavaScript thread.
+    let _log = started_log();
+    install_panic_hook();
+    let _rule_in_force = fix_panic_rule();
 
     let host_fn = move || {
         let facts = ChildHostFacts {

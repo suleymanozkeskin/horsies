@@ -64,11 +64,14 @@ export interface UnlookedOutcome {
  */
 export class OutcomeLedger {
   readonly #open = new Map<object, { readonly kind: string; readonly subject: string }>();
+  /** The call of each failed outcome that this ledger registered, looked at or not. */
+  readonly #calls = new WeakMap<object, string>();
 
   /** Registers `outcome` when its kind is a failure. A success is not registered. */
   register(outcome: object, kind: string, subject: string): void {
     if (FAILED_OUTCOME_KINDS.has(kind)) {
       this.#open.set(outcome, { kind, subject });
+      this.#calls.set(outcome, subject);
     }
   }
 
@@ -76,6 +79,12 @@ export class OutcomeLedger {
    * whatever its code. */
   registerDeclaredError(outcome: object, kind: string, subject: string): void {
     this.#open.set(outcome, { kind, subject });
+    this.#calls.set(outcome, subject);
+  }
+
+  /** The call that made `outcome`, when this ledger registered it as a failed outcome; else `undefined`. */
+  callOf(outcome: object): string | undefined {
+    return this.#calls.get(outcome);
   }
 
   /** Marks `outcome` as looked at. */

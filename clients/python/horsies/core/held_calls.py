@@ -233,9 +233,17 @@ def _runs_of_wire(definition: Any, subject: str) -> RunsOf:
         case 'Task':
             return TaskRunsOf(definition.task_name)
         case 'Workflow':
-            form: Literal['GRAPH', 'DURABLE_FUNCTION'] = (
-                'GRAPH' if type(definition.form).__name__.endswith('Graph') else 'DURABLE_FUNCTION'
-            )
+            form_name = type(definition.form).__name__
+            match form_name:
+                case name if name.endswith('Graph'):
+                    form: Literal['GRAPH', 'DURABLE_FUNCTION'] = 'GRAPH'
+                case name if name.endswith('DurableFunction'):
+                    form = 'DURABLE_FUNCTION'
+                case _:
+                    raise HorsiesDefect(
+                        subject,
+                        f'the core named the workflow form {definition.form!r}, which is neither GRAPH nor DURABLE_FUNCTION',
+                    )
             return WorkflowRunsOf(definition.workflow_name, definition.version, form)
         case 'SignalTarget':
             return SignalTargetRunsOf()
@@ -449,9 +457,16 @@ def _workflow_ref_made(
     run: uuid.UUID, name: str, version: int, form: Literal['GRAPH', 'DURABLE_FUNCTION'], definition: WorkflowDefinition | None
 ) -> DurableRunRef[Any, Any, Any] | GraphRunRef[Any, Any]:
     run_id = WorkflowRunId._from_uuid(run)
-    if form == 'GRAPH':
-        return GraphRunRef[Any, Any](run_id, name, version, definition)
-    return DurableRunRef[Any, Any, Any](run_id, name, version, definition)
+    match form:
+        case 'GRAPH':
+            return GraphRunRef[Any, Any](run_id, name, version, definition)
+        case 'DURABLE_FUNCTION':
+            return DurableRunRef[Any, Any, Any](run_id, name, version, definition)
+        case _:
+            raise HorsiesDefect(
+                'call_answer',
+                f'the core named the workflow form {form!r}, which is neither GRAPH nor DURABLE_FUNCTION',
+            )
 
 
 def _encoded_ref_maker(

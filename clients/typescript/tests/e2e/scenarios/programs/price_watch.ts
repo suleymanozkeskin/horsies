@@ -114,9 +114,8 @@ export interface Watch {
   readonly peer: PeerOut;
 }
 
-/** The ledger key that names the values one try of `persist` received. */
-/** The TypeScript client has no microsecond `now` read: `ctx.now()` gives a JS `Date` with millisecond precision.
- * Python's `datetime` keeps microseconds, so this recorded time and key have coarser resolution by that client limit. */
+/** The ledger key that names the values one try of `persist` received. `t0` keeps the microseconds of the recorded
+ * time (`ctx.now()` gives an `Instant`), as Python's `datetime` does. */
 export function argsKey(value: PersistIn): string {
   return `${value.t0.toJSON()}|${value.ref}|${String(value.band)}`;
 }
@@ -235,9 +234,7 @@ export function program(mode: Mode): Program {
   });
 
   const priceWatchBody = implement(priceWatch, async (ctx, value) => {
-    // `ctx.now()` gives a JS `Date` (millisecond precision); the client has no microsecond now read. Python's
-    // `datetime` keeps microseconds. This is the cause of the coarser recorded time and ordering check.
-    const t0 = Instant.fromDate(await ctx.now());
+    const t0 = await ctx.now();
     const ref = await ctx.newId();
     const recorded = await ctx.record(h.int(), () => BAND_BASE + value.sku.length);
 

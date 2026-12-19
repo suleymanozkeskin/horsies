@@ -114,6 +114,30 @@ export function assertSameIds(
   }
 }
 
+/** Whether two ID lists hold the same typed IDs, each matched once, in any order. */
+export function sameIdSet(left: Iterable<{ toText(): string }>, right: Iterable<{ toText(): string }>): boolean {
+  const first = [...left];
+  const second = [...right];
+
+  if (first.length !== second.length) {
+    return false;
+  }
+
+  const used = new Set<number>();
+
+  for (const item of first) {
+    const index = second.findIndex((other, position) => !used.has(position) && isSameId(item, other));
+
+    if (index < 0) {
+      return false;
+    }
+
+    used.add(index);
+  }
+
+  return true;
+}
+
 /** The key of a pair of texts (a body and its key, an effect and its key) as a map key that cannot collide. */
 export function pairKey(first: string, second: string): string {
   return JSON.stringify([first, second]);
@@ -297,7 +321,34 @@ export async function checkEffectsOnce(
   assert.deepEqual(repeats, [], `effects applied a second time: ${JSON.stringify(repeats)}`);
 }
 
-export async function checkBodyStarts(url: string, expected: Readonly<Record<string, number>>): Promise<void> {
+/** One expected body-start count, as a list item (the record form keys the same count by `pairKey(body, key)`). */
+export interface ExpectedBodyStart {
+  readonly body: string;
+  readonly key: string;
+  readonly count: number;
+}
+
+function bodyStartRecord(expected: readonly ExpectedBodyStart[]): Record<string, number> {
+  const wanted: Record<string, number> = {};
+
+  for (const item of expected) {
+    const label = pairKey(item.body, item.key);
+
+    assert.ok(!(label in wanted), `two expected counts for ${item.body} ${item.key}`);
+    wanted[label] = item.count;
+  }
+
+  return wanted;
+}
+
+export async function checkBodyStarts(
+  url: string,
+  expectedStarts: Readonly<Record<string, number>> | readonly ExpectedBodyStart[],
+): Promise<void> {
+  const expected = Array.isArray(expectedStarts)
+    ? bodyStartRecord(expectedStarts as readonly ExpectedBodyStart[])
+    : expectedStarts as Readonly<Record<string, number>>;
+
   const counted = new Map<string, number>();
 
   for (const start of await ledger.bodyStarts(url)) {
@@ -805,20 +856,21 @@ export function attemptCodeForWakeUp(code: H.WakeUpEndCode): H.BuiltInCode | und
       return "NEIGHBOUR_STUCK";
     case "LOST_IN_REUSED_CHILD_PROCESS":
       return "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED";
-    case "SUSPENDED":
-    case "RE_ARMED":
-    case "YIELDED":
-    case "WORKFLOW_RUN_ENDED":
-    case "QUARANTINED_WORKFLOW_RUN":
-    case "NEW_SEGMENT":
-    case "WORKER_SHUTDOWN_DRAIN_BOUND":
+    // The other ends lose no attempt of an inline step with the wake-up (Python `attempt_code_for_wake_up`: None).
     case "END_NOT_RECORDED":
     case "KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT":
+    case "NEW_SEGMENT":
+    case "QUARANTINED_WORKFLOW_RUN":
+    case "RE_ARMED":
     case "SEAT_DEFECT":
     case "SEAT_OCCUPANT_LEASE_EXPIRED":
+    case "SUSPENDED":
     case "TIME_LIMIT_ALONE_IN_OWN_CODE":
     case "TIME_LIMIT_IN_DATABASE_CALL":
     case "TIME_LIMIT_ON_SHARED_SEAT":
+    case "WORKER_SHUTDOWN_DRAIN_BOUND":
+    case "WORKFLOW_RUN_ENDED":
+    case "YIELDED":
       return undefined;
     default: {
       const unreachable: never = code;
@@ -1080,6 +1132,8 @@ export async function checkBodyStartsAfterCrash(
   options: {
     readonly lostByLabel: ReadonlyMap<string, ReadonlySet<number>>;
     readonly mayStartFewer?: ReadonlySet<string>;
+    /** Bodies whose ledger rows carry one fixed attempt number (a database step body has no attempt facts). */
+    readonly fixedAttemptBodies?: ReadonlySet<string>;
   },
 ): Promise<number> {
   const starts = await ledger.bodyStarts(url);
@@ -1105,18 +1159,24 @@ export async function checkBodyStartsAfterCrash(
     const startsHere = starts.filter((start) => start.body === body && start.key === name);
     const attempts = startsHere.map((start) => start.attempt);
 
-    assert.equal(
-      new Set(attempts).size,
-      attempts.length,
-      `${label}: body started twice in one attempt: ${JSON.stringify(startsHere)}`,
-    );
+    const fixedAttempt = options.fixedAttemptBodies?.has(body) === true;
+
+    if (!fixedAttempt) {
+      assert.equal(
+        new Set(attempts).size,
+        attempts.length,
+        `${label}: body started twice in one attempt: ${JSON.stringify(startsHere)}`,
+      );
+    }
 
     const lowest = options.mayStartFewer?.has(label) === true ? count - 1 : count;
     const actual = counted.get(label) ?? 0;
 
     assert.ok(actual >= lowest, `${label}: ${String(actual)} starts, at least ${String(lowest)} expected`);
 
-    if (actual > count) {
+    if (actual > count && fixedAttempt) {
+      extra += actual - count;
+    } else if (actual > count) {
       const explained = sortedNumber([...lost].filter((number) => attempts.includes(number)));
 
       assert.equal(
@@ -1127,12 +1187,14 @@ export async function checkBodyStartsAfterCrash(
       extra += actual - count;
     }
 
-    for (const lostNumber of sortedNumber(lost)) {
-      if (attempts.includes(lostNumber)) {
-        assert.ok(
-          attempts.includes(lostNumber + 1),
-          `${label}: attempt ${String(lostNumber)} started its body and was lost, but attempt ${String(lostNumber + 1)} has no body start: ${JSON.stringify(startsHere)}`,
-        );
+    if (!fixedAttempt) {
+      for (const lostNumber of sortedNumber(lost)) {
+        if (attempts.includes(lostNumber)) {
+          assert.ok(
+            attempts.includes(lostNumber + 1),
+            `${label}: attempt ${String(lostNumber)} started its body and was lost, but attempt ${String(lostNumber + 1)} has no body start: ${JSON.stringify(startsHere)}`,
+          );
+        }
       }
     }
   }

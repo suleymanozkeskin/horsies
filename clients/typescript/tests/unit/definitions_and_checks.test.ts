@@ -107,7 +107,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       execTasks.map((task) => task.kind),
       ["TASK", "TASK", "TASK"],
     );
-    assert.deepEqual([...SUPPORTED_EXECUTION_KINDS].sort(), ["ISOLATED", "SHARED_ASYNC"]);
+    assert.deepEqual([...SUPPORTED_EXECUTION_KINDS].sort(), ["ISOLATED", "SHARED_ASYNC", "SHARED_THREAD"]);
 
     assert.ok(Object.isFrozen(Retry.none()));
     assert.ok(
@@ -751,7 +751,7 @@ describe("check(definitions) static verification", () => {
     assert.ok(res.error.problems.some((p) => p.code === "RETRY_CODE_NOT_DECLARED_BY_TASK"));
   });
 
-  it("rejects an invalid schedule cron expression and empty schedule timezone", () => {
+  it("rejects an invalid schedule cron expression, a fractional interval and an unknown schedule time zone", () => {
     const { def, impl } = makeBaseTask("sched_target");
 
     const badCron = Schedule({
@@ -771,6 +771,20 @@ describe("check(definitions) static verification", () => {
       [["CRON_EXPRESSION_MALFORMED", "schedule bad_cron_sched"]],
     );
 
+    const badInterval = Schedule({
+      name: "bad_interval_sched",
+      target: def,
+      input: { id: "x" },
+      pattern: SchedulePattern.interval(Duration.milliseconds(500)),
+      timezone: "UTC",
+      catchUp: 1,
+    });
+
+    const resInterval = check(Definitions({ tasks: [impl], schedules: [badInterval] }));
+
+    assert.equal(resInterval.kind, "ERR");
+    assert.ok(resInterval.error.problems.some((p) => p.code === "DURATION_NOT_WHOLE_SECONDS" && p.subject.text === "schedule bad_interval_sched"));
+
     const emptyTz = Schedule({
       name: "empty_tz_sched",
       target: def,
@@ -787,6 +801,20 @@ describe("check(definitions) static verification", () => {
       resTz.error.problems.map((p) => [p.code, p.subject.text]),
       [["TIME_ZONE_UNKNOWN", "schedule empty_tz_sched"]],
     );
+
+    const unknownTz = Schedule({
+      name: "unknown_tz_sched",
+      target: def,
+      input: { id: "x" },
+      pattern: SchedulePattern.daily({ hour: 1, minute: 0 }),
+      timezone: "Mars/Olympus_Mons",
+      catchUp: 1,
+    });
+
+    const resUnknownTz = check(Definitions({ tasks: [impl], schedules: [unknownTz] }));
+
+    assert.equal(resUnknownTz.kind, "ERR");
+    assert.ok(resUnknownTz.error.problems.some((p) => p.code === "TIME_ZONE_UNKNOWN" && p.subject.text === "schedule unknown_tz_sched"));
   });
 
   it("reports GRAPH_BUILDER_RAISED_ON_CHECK_INPUT when graph build throws on checkInputs", () => {
@@ -916,7 +944,7 @@ describe("check(definitions) static verification", () => {
     assert.ok(res.error.problems.some((p) => p.code === "LIMITED_WORKFLOW_WITHOUT_DEADLINE"));
   });
 
-  it("reports EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT for WorkflowExecution.sharedThread and EXECUTION_MODE_BODY_KIND_MISMATCH for Execution.sharedThread", () => {
+  it("reports EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT for WorkflowExecution.sharedThread and accepts a SHARED_THREAD task", () => {
     const threadWf = defineDurableFunction({
       name: "thread_wf",
       version: 1,
@@ -942,8 +970,88 @@ describe("check(definitions) static verification", () => {
 
     const resTask = check(Definitions({ tasks: [implement(threadTask, async () => ok(null))] }));
 
-    assert.equal(resTask.kind, "ERR");
-    assert.ok(resTask.error.problems.some((p) => p.code === "EXECUTION_MODE_BODY_KIND_MISMATCH"));
+    assert.equal(resTask.kind, "OK");
+  });
+
+  it("refuses a task timeout outside 1 second to 49.7 days with VALUE_OUT_OF_BOUND at check", () => {
+    const timeoutTask = (name: string, timeout: Duration) =>
+      defineTask({
+        name,
+        input: h.none(),
+        output: h.none(),
+        execution: "SHARED_ASYNC",
+        queue: defaultQueue,
+        timeout,
+        retry: Retry.none(),
+        retention: Retention.days(7),
+      });
+
+    const within = (name: string, timeout: Duration) =>
+      check(Definitions({ tasks: [implement(timeoutTask(name, timeout), async () => ok(null))] }));
+
+    for (const [name, timeout] of [
+      ["timeout_at_least", Duration.microseconds(1_000_000)],
+      ["timeout_at_most", Duration.microseconds(4_294_967_295_000)],
+    ] as const) {
+      const res = within(name, timeout);
+      assert.equal(res.kind, "OK", res.kind === "OK" ? "" : JSON.stringify(res.error.problems));
+    }
+
+    for (const [name, timeout] of [
+      ["timeout_below", Duration.microseconds(999_999)],
+      ["timeout_above", Duration.microseconds(4_294_967_295_001)],
+    ] as const) {
+      const res = within(name, timeout);
+
+      assert.equal(res.kind, "ERR");
+      assert.ok(
+        res.kind === "ERR" &&
+          res.error.problems.some((problem) => problem.code === "VALUE_OUT_OF_BOUND" && problem.subject.text === `task ${name}`),
+      );
+    }
+  });
+
+  it("reports a graph node id with a lone surrogate as a builder refusal naming the surrogate", () => {
+    const { def: taskDef, impl: taskImpl } = makeBaseTask("graph_surrogate_step");
+
+    const graph = defineGraph({
+      name: "surrogate_node_graph",
+      version: 1,
+      input: h.object({ id: h.string() }),
+      output: h.object({ done: h.bool() }),
+      execution: "SHARED_ASYNC",
+      queue: defaultQueue,
+      deadline: Duration.minutes(5),
+      retention: Retention.days(7),
+    });
+
+    const res = check(
+      Definitions({
+        tasks: [taskImpl],
+        workflows: [
+          implement(graph, {
+            checkInputs: [{ id: "ok" }],
+            build(g, input) {
+              const node = g.task("a\ud800", taskDef, input);
+
+              return g.end({ output: node, completesWhen: AllOf([node]) });
+            },
+          }),
+        ],
+      }),
+    );
+
+    assert.equal(res.kind, "ERR", res.kind === "OK" ? "" : JSON.stringify(res.error.problems));
+
+    if (res.kind !== "ERR") {
+      return;
+    }
+
+    const raised = res.error.problems.filter((problem) => problem.code === "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT");
+
+    assert.equal(raised.length, 1, JSON.stringify(res.error.problems));
+    assert.equal(raised[0]?.subject.text, "workflow surrogate_node_graph version 1 check input 0");
+    assert.match(raised[0]?.detail ?? "", /surrogates not allowed/u);
   });
 
   it("reports SCHEDULE_NAME_REPEATED when two schedules have the same name", () => {

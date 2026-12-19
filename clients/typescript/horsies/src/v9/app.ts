@@ -2,6 +2,7 @@
 // `createHorsiesApp`, and `Horsies.create`.
 
 import { withChildStartHook } from "./child_start_hook.ts";
+import { readSeatMarker } from "./seat_marker.ts";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { CHILD_MODE_FLAG } from "./child_flag.ts";
@@ -11,8 +12,9 @@ import { firstSendOptionRefusal } from "./send_option_checks.ts";
 import { runLimitWireOf } from "./run_limit_key.ts";
 import { whileRunning } from "./detached_failures.ts";
 import { definitionTextProblems } from "./definition_texts.ts";
-import { problemsOfRefusedCheck } from "./native_problems.ts";
+import { configProblemOf, problemsOfRefusedCheck } from "./native_problems.ts";
 import { schedulePatternProblems } from "./schedule_checks.ts";
+import { deadlineFact, onceFact, retentionFact } from "./definitions.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import {
   decodeCallAnswerAnswer,
@@ -119,7 +121,9 @@ import type {
   WaitTaskRunAnsEndedEnd,
   WaitWorkflowRunAnsEndedDetail,
 } from "../_catalog/wire_ops.ts";
-import { failureTextOf, judgeBodyEnd, unhandledMaybeOutcomeAnswer } from "./body_end.ts";
+import { bodyOutcomeEndAnswer, judgeBodyEnd, thrownEndText } from "./body_end.ts";
+import { LOOP_MARKS_OFF } from "./loop_marks.ts";
+import type { LoopMarks } from "./loop_marks.ts";
 import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type {
@@ -127,6 +131,7 @@ import type {
   NativeChildHookInvocation,
   NativeCodecAnswer,
   NativeCodecArg,
+  NativeCoreAttempt,
   NativeCoreClient,
   NativeDbStepInvocation,
   NativeDurableAnswer,
@@ -146,11 +151,9 @@ import {
 import { createWorkflowContext, HorsiesSuspendSignal } from "./context.ts";
 import type {
   DatabaseStepTaskDefinitionInternal,
-  DeadlineInternal,
   DefinitionsInternal,
   DurableFunctionDefinitionInternal,
   GraphDefinitionInternal,
-  OnceInternal,
   PublishedValueInternal,
   RetentionInternal,
   RunLimitInternal,
@@ -159,10 +162,10 @@ import type {
   TaskImplementationInternal,
   WorkflowImplementationInternal,
 } from "./definitions.ts";
-import { DEFAULT_RETENTION_DAYS } from "./definitions.ts";
 import { buildGraphBlueprintJson } from "./graph.ts";
 import {
   makeChangeToken,
+  makeEncodedValue,
   makePageCursor,
   makeQuarantineIdFromParts,
   makeTaskRunIdFromUuid,
@@ -207,6 +210,7 @@ import type { WireRefusal } from "./results.ts";
 import {
   checkSchemaBytes,
   completed,
+  decodeEncodedValue,
   decodeSchemaBytes,
   encodeSchemaBytes,
   endReason,
@@ -359,27 +363,26 @@ interface SignalAwaitingReplyInternal<R> extends SignalAwaitingReply<R> {
 }
 
 
-function makeEncodedValueV9(bytes: Uint8Array): EncodedValue {
-  let text: string;
-
-  try {
-    text = UTF8_DECODER.decode(bytes);
-  } catch {
-    text = "";
-  }
-
+function encodedErrorV9(code: string, data: EncodedValue | undefined): EncodedError {
   return Object.freeze({
-    text,
-    sizeBytes: bytes.byteLength,
+    kind: "ENCODED_ERROR" as const,
+    code,
+    ...(data !== undefined ? { data } : {}),
   });
 }
 
 function makeEncodedErrorV9(code: string, dataBytes: Uint8Array | null): EncodedError {
-  return Object.freeze({
-    kind: "ENCODED_ERROR" as const,
-    code,
-    ...(dataBytes !== null && dataBytes.byteLength > 0 ? { data: makeEncodedValueV9(dataBytes) } : {}),
-  });
+  return encodedErrorV9(code, dataBytes !== null && dataBytes.byteLength > 0 ? makeEncodedValue(dataBytes) : undefined);
+}
+
+function decodedEncodedErrorV9(code: string, dataBytes: Uint8Array | null): SchemaResult<EncodedError> {
+  if (dataBytes === null || dataBytes.byteLength === 0) {
+    return schemaOk(encodedErrorV9(code, undefined));
+  }
+
+  const decoded = decodeEncodedValue(dataBytes);
+
+  return decoded.ok ? schemaOk(encodedErrorV9(code, decoded.value)) : decoded;
 }
 
 function makeValueErased(call: CallName): ValueErased {
@@ -510,6 +513,7 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
     getAddon().checkDefinitionsStatic(
       serialized.bundleJson,
       serialized.registeredTaskNames,
+      serialized.registeredBlockingTaskNames,
       serialized.registeredDbStepNames,
       serialized.registeredDurableKeys,
       serialized.registeredGraphKeys,
@@ -517,13 +521,18 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
   );
 
   if (outcome.ok) {
-    if (outcome.definitions === undefined || outcome.definitions === null || outcome.buildersRun === undefined || outcome.buildersRun === null) {
-      throw new HorsiesDefect("app.check", "core fact missing: a passed check names no definition count or builder count");
+    if (
+      outcome.definitions === undefined || outcome.definitions === null
+      || outcome.buildersRun === undefined || outcome.buildersRun === null
+      || outcome.findings === undefined || outcome.findings === null
+    ) {
+      throw new HorsiesDefect("app.check", "core fact missing: a passed check names no definition count, builder count or findings");
     }
 
     return ok({
       definitions: outcome.definitions,
       buildersRun: outcome.buildersRun,
+      findings: outcome.findings.map((finding) => configProblemOf(finding, "app.check")),
     });
   }
 
@@ -629,12 +638,8 @@ export function encodeTaskResultToNativeAnswer(
 ): NativeTaskAnswer {
   const verdict = judgeBodyEnd(result, ledger);
 
-  if (verdict.kind === "UNLOOKED_MAYBE_OUTCOME") {
-    return unhandledMaybeOutcomeAnswer(verdict);
-  }
-
   if (verdict.kind !== "CLEAN") {
-    return { kind: "UNHANDLED", message: failureTextOf(verdict) };
+    return bodyOutcomeEndAnswer(verdict);
   }
 
   if (result === null || typeof result !== "object") {
@@ -678,7 +683,7 @@ export function encodeTaskResultToNativeAnswer(
   return returnNotATaskResultAnswer("task body returned an invalid TaskResult");
 }
 
-function encodeDurableResultToNativeAnswer(
+export function encodeDurableResultToNativeAnswer(
   result: unknown,
   outputSchema: Schema<unknown>,
   declaredErrors: readonly AnyErrorDefinition[],
@@ -686,12 +691,8 @@ function encodeDurableResultToNativeAnswer(
 ): NativeDurableAnswer {
   const verdict = judgeBodyEnd(result, ledger);
 
-  if (verdict.kind === "UNLOOKED_MAYBE_OUTCOME") {
-    return unhandledMaybeOutcomeAnswer(verdict);
-  }
-
   if (verdict.kind !== "CLEAN") {
-    return { kind: "RAISED", errorType: "HorsiesFailedOutcome", message: failureTextOf(verdict) };
+    return bodyOutcomeEndAnswer(verdict);
   }
 
   if (result === null || typeof result !== "object") {
@@ -706,25 +707,35 @@ function encodeDurableResultToNativeAnswer(
   const rec = result as Record<string | symbol, unknown>;
 
   if (rec[brand] === "NewSegment" || rec["kind"] === "NEW_SEGMENT") {
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    const carry = (rec["_carry"] ?? rec["carry"]) as Uint8Array | undefined;
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    const targetVersion = (rec["_targetVersion"] ?? rec["targetVersion"]) as number | null | undefined;
+    const carry = rec["_carry"] ?? rec["carry"];
+
+    if (!(carry instanceof Uint8Array)) {
+      throw new HorsiesDefect("durable body", "core fact missing: a NewSegment body result names no carry bytes");
+    }
+
+    const rawTargetVersion = rec["_targetVersion"] ?? rec["targetVersion"];
+
+    if (rawTargetVersion !== undefined && rawTargetVersion !== null && typeof rawTargetVersion !== "number") {
+      throw new HorsiesDefect("durable body", "core fact broken: a NewSegment body result names a target version that is not a number");
+    }
 
     return {
       kind: "NEW_SEGMENT",
-      carry: carry ?? new Uint8Array(0),
-      ...(targetVersion !== null && targetVersion !== undefined ? { targetVersion } : {}),
+      carry,
+      ...(typeof rawTargetVersion === "number" ? { targetVersion: rawTargetVersion } : {}),
     };
   }
 
   if (rec[brand] === "EndRunCancelled" || rec["kind"] === "END_RUN_CANCELLED") {
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    const commandId = (rec["_commandId"] ?? rec["commandId"]) as string | undefined;
+    const commandId = rec["_commandId"] ?? rec["commandId"];
+
+    if (typeof commandId !== "string") {
+      throw new HorsiesDefect("durable body", "core fact missing: an EndRunCancelled body result names no command id");
+    }
 
     return {
       kind: "CANCELLED_BY_END_REQUEST",
-      commandId: commandId ?? "",
+      commandId,
     };
   }
 
@@ -795,14 +806,91 @@ function parseCodecRootText(rootText: string): CodecRoot {
 // =============================================================================
 
 /** Build all native host callbacks wiring JS task/db-step/durable/graph/codec/type-check handlers. */
-export function createHostCallbacks(
-  definitions: Definitions,
-  valueCodec?: ValueCodec,
-  childStartHook?: () => Promise<void>,
-): NativeHostCallbacks {
+/** Calls a task body with its run held by the host-loop marks when the process has a loop. Gives what `call` gives. */
+function heldBodyCall<T>(loopMarks: LoopMarks, taskRunId: string, sharedAsync: boolean, call: () => T): T {
+  switch (loopMarks.kind) {
+    case "OFF":
+      return call();
+    case "ON":
+      return loopMarks.heldCall(taskRunId, sharedAsync, call);
+  }
+}
+
+/** The task implementations of `definitions`, by task name. */
+export function taskImplementationsOf(definitions: Definitions): Map<string, TaskImplementationInternal> {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const defs = definitions as unknown as DefinitionsInternal;
   const taskMap = new Map<string, TaskImplementationInternal>();
+
+  for (const impl of defs._tasks) {
+    if (impl._kind === "TASK") {
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
+      const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
+
+      taskMap.set(def.name, impl);
+    }
+  }
+
+  return taskMap;
+}
+
+/** Run the body of task `impl` for `nativeAttempt` and the stored input `input`, and encode its answer for the bridge.
+ * The body is called with the ledger and `loopMarks` of the thread that runs it. */
+export async function runTaskBodyAttempt(options: {
+  readonly impl: TaskImplementationInternal;
+  readonly definitions: Definitions;
+  readonly valueCodec: ValueCodec | undefined;
+  readonly nativeAttempt: NativeCoreAttempt;
+  readonly input: Uint8Array;
+  readonly loopMarks: LoopMarks;
+}): Promise<NativeTaskAnswer> {
+  const { impl, definitions, valueCodec, nativeAttempt, input, loopMarks } = options;
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
+  const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
+  const ledger = new OutcomeLedger();
+  const attempt = createAttempt(nativeAttempt, { valueCodec, ledger, definitions });
+  const taskRunId = unwrapSync("attemptMetadata", () => nativeAttempt.metadata()).taskRunId;
+
+  try {
+    const decodedInput = decodeSchemaBytes(def._signature.input, input);
+
+    if (!decodedInput.ok) {
+      return storedInputUnreadableAnswer(decodedInput.error);
+    }
+
+    const sharedAsync = def._execution._mode === "SHARED_ASYNC";
+
+    const result = await whileRunning(taskRunId, () =>
+      heldBodyCall(loopMarks, taskRunId, sharedAsync, () => impl._body(attempt, decodedInput.value)),
+    );
+
+    return encodeTaskResultToNativeAnswer(
+      result,
+      def._signature.output,
+      def._signature.errors ?? [],
+      ledger,
+    );
+  } catch (err) {
+    return {
+      kind: "UNHANDLED",
+      message: thrownEndText(err),
+    };
+  }
+}
+
+/** The callbacks of the app code for the core. `loopMarks`: the run marks of the host-loop watch (`ON` in a served
+ * child, `OFF` where the process has no loop). `seatRunner`: runs a `SHARED_THREAD` task body in a worker-thread seat
+ * of a served child; without one (the test runtime) the body runs on the JavaScript thread. */
+export function createHostCallbacks(
+  definitions: Definitions,
+  loopMarks: LoopMarks,
+  valueCodec?: ValueCodec,
+  childStartHook?: () => Promise<void>,
+  seatRunner?: (inv: NativeTaskInvocation) => Promise<NativeTaskAnswer>,
+): NativeHostCallbacks {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
+  const defs = definitions as unknown as DefinitionsInternal;
+  const taskMap = taskImplementationsOf(definitions);
   const dbStepMap = new Map<string, TaskImplementationInternal>();
   const durableMap = new Map<string, WorkflowImplementationInternal>();
   const graphMap = new Map<string, WorkflowImplementationInternal>();
@@ -813,7 +901,6 @@ export function createHostCallbacks(
       // SAFETY: public branded handle was constructed by this package with its internal metadata.
       const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
 
-      taskMap.set(def.name, impl);
       schemaMap.set(`task_input:${def.name}`, def._signature.input);
       schemaMap.set(`task_outcome:${def.name}`, def._signature.output);
     } else {
@@ -854,32 +941,19 @@ export function createHostCallbacks(
 
           // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
-          const ledger = new OutcomeLedger();
-          const attempt = createAttempt(inv.attempt, { valueCodec, ledger, definitions });
 
-          const taskRunId = unwrapSync("attemptMetadata", () => inv.attempt.metadata()).taskRunId;
-
-          try {
-            const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
-
-            if (!decodedInput.ok) {
-              return storedInputUnreadableAnswer(decodedInput.error);
-            }
-
-            const result = await whileRunning(taskRunId, () => impl._body(attempt, decodedInput.value));
-
-            return encodeTaskResultToNativeAnswer(
-              result,
-              def._signature.output,
-              def._signature.errors ?? [],
-              ledger,
-            );
-          } catch (err) {
-            return {
-              kind: "UNHANDLED",
-              message: err instanceof Error ? err.message : String(err),
-            };
+          if (def._execution._mode === "SHARED_THREAD" && seatRunner !== undefined) {
+            return seatRunner(inv);
           }
+
+          return runTaskBodyAttempt({
+            impl,
+            definitions,
+            valueCodec,
+            nativeAttempt: inv.attempt,
+            input: inv.input,
+            loopMarks,
+          });
         })
       : null;
 
@@ -918,7 +992,7 @@ export function createHostCallbacks(
           } catch (err) {
             return {
               kind: "UNHANDLED",
-              message: err instanceof Error ? err.message : String(err),
+              message: thrownEndText(err),
             };
           }
         })
@@ -1162,18 +1236,19 @@ function getWorkflowRefMeta(ref: WorkflowRunRef<unknown, unknown, unknown>): {
   };
 }
 
-function encodeRetentionOption(
+export function encodeRetentionOption(
   retention: Retention | undefined,
   fallback: RetentionInternal | undefined,
 ): SendTaskReqItemRetention {
-  // Stopgap until the sends read the `defaultRetention` of `Definitions`: a definition with no retention keeps 7 days.
-  const ret = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ retention as unknown as RetentionInternal | undefined) ?? fallback ?? { _kind: "PERIOD", _days: DEFAULT_RETENTION_DAYS };
+  const chosen = retention ?? fallback;
 
-  if (ret._kind === "FOREVER") {
-    return { kind: "forever" };
+  if (chosen === undefined) {
+    throw new HorsiesDefect("Retention", "a send names no retention and no definition retention");
   }
 
-  return { kind: "days", days: ret._days ?? 1 };
+  const fact = retentionFact(chosen);
+
+  return fact.kind === "FOREVER" ? { kind: "forever" } : { kind: "days", days: fact.days };
 }
 
 function encodeDueOption(delay: Duration | Date | undefined): SendTaskReqItemDue {
@@ -1188,36 +1263,19 @@ function encodeDueOption(delay: Duration | Date | undefined): SendTaskReqItemDue
   return { kind: "after", delay: durationToMicros(delay, "delay") };
 }
 
-function encodeTaskDeadlineOption(deadline: Deadline | undefined): SendTaskReqItemDeadline | null {
+export function encodeTaskDeadlineOption(deadline: Deadline | undefined): SendTaskReqItemDeadline | null {
   if (deadline === undefined) {
     return null;
   }
 
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const d = deadline as unknown as Partial<DeadlineInternal> & {
-    readonly _startBy?: Duration | Date | undefined;
-  };
+  const fact = deadlineFact(deadline);
+  const scope = fact.scope === "BEFORE_EVERY_ATTEMPT" ? "every_attempt" : "first_attempt";
 
-  const scope: "first_attempt" | "every_attempt" =
-    d._scope === "BEFORE_EVERY_ATTEMPT" ? "every_attempt" : "first_attempt";
-
-  if (d._kind === "AT" && d._instant !== undefined) {
-    return { kind: "at", at: dateToMicros(d._instant), scope };
+  if (fact.kind === "AT") {
+    return { kind: "at", at: dateToMicros(fact.instant), scope };
   }
 
-  if (d._kind === "AFTER" && d._duration !== undefined) {
-    return { kind: "after_due", after: durationToMicros(d._duration, "deadline"), scope };
-  }
-
-  if (d._startBy instanceof Date) {
-    return { kind: "at", at: dateToMicros(d._startBy), scope };
-  }
-
-  if (d._startBy !== undefined) {
-    return { kind: "after_due", after: durationToMicros(d._startBy, "deadline"), scope };
-  }
-
-  return null;
+  return { kind: "after_due", after: durationToMicros(fact.duration, "deadline"), scope };
 }
 
 function encodeWorkflowDeadlineOption(
@@ -1234,25 +1292,16 @@ function encodeWorkflowDeadlineOption(
   return { kind: "after_due", after: durationToMicros(deadline, "deadline") };
 }
 
-function encodeOnceOption(key: Once | undefined): SendTaskReqItemKey | null {
+export function encodeOnceOption(key: Once | undefined): SendTaskReqItemKey | null {
   if (key === undefined) {
     return null;
   }
 
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const o = key as unknown as OnceInternal;
+  const fact = onceFact(key);
 
-  if (o._windowKind === "FOREVER") {
-    return { key: o._key, keep: { kind: "forever" } };
-  }
-
-  return {
-    key: o._key,
-    keep: {
-      kind: "window",
-      keep: o._window !== undefined ? durationToMicros(o._window, "key.window") : 0,
-    },
-  };
+  return fact.keep.kind === "FOREVER"
+    ? { key: fact.key, keep: { kind: "forever" } }
+    : { key: fact.key, keep: { kind: "window", keep: durationToMicros(fact.keep.duration, "key.window") } };
 }
 
 function encodeRunLimitOption(
@@ -1506,7 +1555,7 @@ function decodeDeclaredOrSystemErrorOutcome(
   ledger: LedgerSlot,
 ): SchemaResult<unknown> {
   if (isUntyped) {
-    return schemaOk(makeEncodedErrorV9(code, dataBytes));
+    return decodedEncodedErrorV9(code, dataBytes);
   }
 
   return reviveDeclaredOrSystemError(code, message ?? undefined, parseErrorData(dataBytes), declaredErrors, endedAt, ledger, call);
@@ -1554,7 +1603,7 @@ function decodeTaskWaitEnd(
     const raw = end.result !== null && end.result.kind === "decoded" ? end.result.value : UTF8_ENCODER.encode("null");
 
     if (isUntyped || outputSchema === undefined) {
-      return completed(makeEncodedValueV9(raw));
+      return completedOrUnreadable(decodeEncodedValue(raw), "WAIT", ledger);
     }
 
     return completedOrUnreadable(decodeSchemaBytes(outputSchema, raw), "WAIT", ledger);
@@ -1619,7 +1668,7 @@ function decodeWorkflowWaitEnd(
       const raw = end.value !== null && end.value.kind === "decoded" ? end.value.value : UTF8_ENCODER.encode("null");
 
       if (isUntyped || outputSchema === undefined) {
-        return completed(makeEncodedValueV9(raw));
+        return completedOrUnreadable(decodeEncodedValue(raw), "WAIT", ledger);
       }
 
       return completedOrUnreadable(decodeSchemaBytes(outputSchema, raw), "WAIT", ledger);
@@ -2622,10 +2671,10 @@ export function createHorsiesApp(
 ): HorsiesApp {
   const ledger: LedgerSlot = options.ledger;
   const noticeHandlers = new Map<string, (event: FeedEvent) => void>();
-  const schedules = createSchedules(client, { valueCodec: options.valueCodec });
-  const queues = createQueues(client);
-  const limits = createLimits(client);
-  const feed = createFeed(client);
+  const schedules = createSchedules(client, { valueCodec: options.valueCodec }, ledger);
+  const queues = createQueues(client, ledger);
+  const limits = createLimits(client, definitions, ledger);
+  const feed = createFeed(client, ledger);
 
   const ops = createOps(client, definitions, {
     webUiHost: options.webUiHost,
@@ -2634,7 +2683,7 @@ export function createHorsiesApp(
     onNoticeRegister: (name, handler) => {
       noticeHandlers.set(name, handler);
     },
-  });
+  }, ledger);
 
   // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const defaultRetention = (definitions as unknown as DefinitionsInternal)._defaultRetention;
@@ -3776,7 +3825,7 @@ export function createHorsiesApp(
         const decodedReply =
           internal._replySchema !== undefined
             ? decodeSchemaBytes(internal._replySchema, ans.value)
-            : schemaOk<unknown>(makeEncodedValueV9(ans.value));
+            : decodeEncodedValue(ans.value);
 
         if (!decodedReply.ok) {
           // SAFETY: the answer is the `NOT_READ` outcome of the call.
@@ -3938,7 +3987,7 @@ export function createHorsiesApp(
 
         const decodedInput =
           meta.isUntyped || meta.inputSchema === undefined
-            ? schemaOk<unknown>(makeEncodedValueV9(raw))
+            ? decodeEncodedValue(raw)
             : decodeSchemaBytes(meta.inputSchema, raw);
 
         if (!decodedInput.ok) {
@@ -3965,7 +4014,7 @@ export function createHorsiesApp(
 
       const decodedInput =
         meta.isUntyped || meta.inputSchema === undefined
-          ? schemaOk<unknown>(makeEncodedValueV9(raw))
+          ? decodeEncodedValue(raw)
           : decodeSchemaBytes(meta.inputSchema, raw);
 
       if (!decodedInput.ok) {
@@ -4436,6 +4485,16 @@ export function createHorsiesApp(
     },
 
     async serve() {
+      const seatMarker = readSeatMarker();
+
+      if (seatMarker !== undefined) {
+        // A worker-thread seat of a shared child runs the program again: its `serve` is the seat protocol, never a
+        // new worker.
+        const { serveSeatWorker } = await import("./seat_worker.ts");
+
+        return serveSeatWorker({ definitions, valueCodec: options.valueCodec });
+      }
+
       const childState = readChildProcessState();
 
       if (childState !== undefined) {
@@ -4578,8 +4637,10 @@ export const Horsies: HorsiesApi = Object.freeze({
       return makeErr(invalidConfigOfFractionalDuration(configJson.message, "CREATE"), undefined, "Horsies.create");
     }
 
+    // The worker process runs no body and has no host loop: the marks are off.
     const callbacks = createHostCallbacks(
       definitions,
+      LOOP_MARKS_OFF,
       config.valueCodec,
       config.worker?.childProcessStart?.run,
     );

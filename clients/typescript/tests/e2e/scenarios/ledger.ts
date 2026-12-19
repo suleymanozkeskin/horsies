@@ -313,3 +313,89 @@ export async function waitGateOrStop(
     return { kind: "GATE_TIMED_OUT", gate };
   });
 }
+
+function isConnectionFailure(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+
+  const code = (error as { readonly code?: unknown }).code;
+
+  const codeSaysConnection =
+    typeof code === "string"
+    && (
+      code.startsWith("08")
+      || code === "57P01"
+      || code === "57P02"
+      || code === "57P03"
+      || code === "55000"
+      || code.startsWith("ECONN")
+      || code === "EPIPE"
+      || code === "ETIMEDOUT"
+      || code === "ENOTFOUND"
+    );
+
+  const message = error.message;
+
+  return (
+    codeSaysConnection
+    || message.includes("Connection terminated")
+    || message.includes("not queryable")
+    || message.includes("timeout expired")
+  );
+}
+
+export async function waitGateThroughOutages(gate: string): Promise<GateTimedOut | undefined> {
+  const started = process.hrtime.bigint();
+  const deadlineMs = GATE_BOUND_MS;
+  let client: Client | undefined;
+
+  try {
+    for (;;) {
+      const elapsedMs = Number(process.hrtime.bigint() - started) / 1_000_000;
+
+      if (elapsedMs >= deadlineMs) {
+        return { kind: "GATE_TIMED_OUT", gate };
+      }
+
+      try {
+        if (client === undefined) {
+          const next = new Client({ connectionString: databaseUrl() });
+
+          await next.connect();
+          client = next;
+        }
+
+        const found = await client.query("SELECT 1 FROM e2e_gates WHERE gate = $1", [gate]);
+
+        if (found.rows.length > 0) {
+          return undefined;
+        }
+      } catch (error) {
+        if (!isConnectionFailure(error)) {
+          throw error;
+        }
+
+        if (client !== undefined) {
+          try {
+            await client.end();
+          } catch {
+            // The connection failed already.
+          }
+
+          client = undefined;
+        }
+      }
+
+      await new Promise<void>((resolve) => setTimeout(resolve, GATE_POLL_MS));
+    }
+  } finally {
+    if (client !== undefined) {
+      try {
+        await client.end();
+      } catch {
+        // The connection failed already.
+      }
+    }
+  }
+}

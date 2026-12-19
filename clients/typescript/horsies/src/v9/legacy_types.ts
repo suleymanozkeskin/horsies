@@ -877,6 +877,10 @@ export interface TestRuntimeNamespace {
    * run parallel tests on separate test databases. */
   create(
     definitions: Definitions,
-    options: { readonly url: string; readonly wakeUpCrashLimit?: number | undefined },
+    options: {
+      readonly url: string;
+      readonly wakeUpCrashLimit?: number | undefined;
+      readonly giveUpAfter?: Duration | undefined;
+    },
   ): Promise<Ok<TestRuntime> | InvalidConfig | InvalidCall | DeployError | TransientError>;
 }
