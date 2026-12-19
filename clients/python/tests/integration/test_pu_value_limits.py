@@ -312,17 +312,21 @@ async def test_a_stored_input_that_names_a_field_by_its_old_name_reads_through_t
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_a_stored_input_with_a_field_that_the_model_no_longer_has_reads_and_the_old_field_is_ignored_by_a_model_and_by_a_dataclass(
+async def test_a_stored_input_with_a_field_that_its_type_no_longer_names_is_unreadable_and_names_the_field_for_a_model_and_a_dataclass(
     db_url: str,
 ) -> None:
+    """The strict-records rule: a key that the input type does not name would be dropped, so the stored input does not
+    read (`register_year` is a validation alias of the model, so the model names it; `km` it does not)."""
     model_end = await _run_with_stored_input(
         db_url, _vehicle, Vehicle(registration_year=1), '{"registration_year":2005,"register_year":1,"km":10}'
     )
     plain_end = await _run_with_stored_input(
         db_url, _plain, Plain(model='A', km=1), '{"model":"A1","km":10,"register_year":1999}'
     )
-    assert model_end == horsies.Completed(Vehicle(registration_year=2005, label='unknown'))
-    assert plain_end == horsies.Completed(Plain(model='A1', km=10))
+    for end, member in ((model_end, 'km'), (plain_end, 'register_year')):
+        assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.SystemFailure), end
+        assert end.reason.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE, end
+        assert end.reason.detail is not None and f'{member}: the member is not named by its type' in end.reason.detail, end
 
 
 # --- the nesting bound of an input ----------------------------------------------------------------------------------
@@ -506,6 +510,11 @@ async def test_a_list_of_records_with_an_infinite_float_in_the_second_fails_the_
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_a_result_of_a_subclass_is_stored_as_the_declared_base_type(db_url: str) -> None:
+async def test_a_result_of_a_subclass_with_a_member_that_the_declared_type_does_not_name_fails_naming_the_member(
+    db_url: str,
+) -> None:
+    """The strict-records rule: storing the declared base type would drop `extra`, so the return does not fit."""
     ended = await _make(db_url, _BASES, 7)
-    assert ended == horsies.Completed([VariantA(x=1)])
+    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
+    assert ended.reason.code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH, ended
+    assert ended.reason.detail is not None and 'extra: the member is not named by its type' in ended.reason.detail, ended
