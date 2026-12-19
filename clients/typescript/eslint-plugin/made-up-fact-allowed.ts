@@ -14,9 +14,6 @@ const API_DEFAULT =
 const LOCAL_DETAIL =
   "The client's own message for an `InvalidCall` that it builds when the core gives none. The message is the client's text, not a fact of the core.";
 
-const ARRAY_INDEX =
-  "The index of a fixed array of 16 bytes (a UUID being made). It is always in range; `noUncheckedIndexedAccess` types the read as `number | undefined`. No fact of the core is read.";
-
 const NO_ERRORS =
   "A definition that declares no errors has no `errors` list. The empty list is its true value, not a fact that the core did not give.";
 
@@ -28,8 +25,6 @@ export const MADE_UP_FACT_ALLOWED: Readonly<Record<string, readonly AllowedMadeU
   "v9/context.ts": [
     { text: "def?.name ?? \"\"", reason: DEFINITION_FACT },
     { text: "def?.version ?? 1", reason: DEFINITION_FACT },
-    { text: "bytes[6] ?? 0", reason: ARRAY_INDEX },
-    { text: "bytes[8] ?? 0", reason: ARRAY_INDEX },
     { text: "def._signature.errors ?? []", reason: NO_ERRORS },
     { text: "def?._signature?.errors ?? []", reason: NO_ERRORS },
     { text: "options.runningSteps ?? \"STOP_RUNNING_STEPS\"", reason: API_DEFAULT },
