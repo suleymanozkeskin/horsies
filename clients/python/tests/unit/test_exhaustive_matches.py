@@ -42,10 +42,6 @@ ALLOWED: dict[Key, str] = {
         'The subject is the class name text of a core refusal. The arm looks the name up in the table of refusals with no '
         'payload and hands every other name to `_decode_payload_refusal`, which raises `WireDecodeError` for an unknown name.'
     ),
-    ('core/wire_reads.py', 'decode_fn(meta, values)', 'return AlreadyInTargetState()'): (
-        'The answers of the command verbs are generated classes of one shape: `...AnsApplied` has `applied_at` and '
-        '`...AnsAlreadyInTargetState` has no member. The arm is the second class.'
-    ),
     ('core/worker/rerun_entry.py', 'entry', 'if not os.path.exists(path):\n    return NotRerunnableEntry(EntryNotRerunnable.SCRIPT_PATH_NOT_FOUND, path)'): (
         'The subject is the first word of the command line of the worker, a text. After the named words (`""`, `-c`, `-`, '
         '`-m`) every other text is a script path: the arm checks that the path exists.'

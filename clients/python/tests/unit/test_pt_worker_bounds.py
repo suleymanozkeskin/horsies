@@ -268,11 +268,12 @@ def test_a_child_is_started_with_the_interpreter_of_the_parent_and_the_child_mod
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv('HORSIES_APP_LOCATOR', 'package.module:app')
+    monkeypatch.setattr(sys, 'orig_argv', [sys.executable, '-X', 'dev', '-W', 'default', '-m', 'pytest'])
     launch = compile_mod._default_child_launch()
     assert launch == {
         'command': {
             'program': sys.executable,
-            'args': ['-m', 'horsies.core.worker.child_main', '--app', 'package.module:app'],
+            'args': ['-X', 'dev', '-W', 'default', '-m', 'horsies.core.worker.child_main', '--app', 'package.module:app'],
         },
         'preload': None,
         'log_level': 'INFO',

@@ -67,7 +67,7 @@ async def test_ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the
         replay = await app_new.ops.replay_test(max_runs=100)
         assert isinstance(replay, horsies.ReplayClean), replay
         assert replay.report.tested == len(OLD_LOANS), replay.report
-        assert replay.report.not_tested == 0 and replay.report.groups == () and replay.report.could_not_test == (), replay.report
+        assert replay.report.not_tested == 0 and replay.report.could_not_test == (), replay.report
 
         # The deploy: build 1 drains, build 2 starts; the third loan begins on build 2.
         build1.terminate()

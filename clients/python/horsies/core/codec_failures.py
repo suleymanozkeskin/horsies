@@ -123,6 +123,18 @@ class BytesNotJson:
 
 @final
 @dataclass(frozen=True, slots=True)
+class TextNotUtf8:
+    """The bytes are not valid UTF-8 text; `offset` is the first byte that does not start a valid sequence."""
+
+    offset: int
+
+    @property
+    def message(self) -> str:
+        return f'stored text is not UTF-8: byte {self.offset} does not start a valid sequence'
+
+
+@final
+@dataclass(frozen=True, slots=True)
 class WrongJsonKind:
     """The JSON value has another kind than the target type needs."""
 
@@ -173,7 +185,7 @@ class NoUnionBranch:
         return f'no union branch matched {self.found}: {"; ".join(self.tried)}'
 
 
-type DecodeFailure = BytesNotJson | WrongJsonKind | MemberMissing | ValueRefused | NoUnionBranch | MemberNotInType
+type DecodeFailure = BytesNotJson | TextNotUtf8 | WrongJsonKind | MemberMissing | ValueRefused | NoUnionBranch | MemberNotInType
 
 
 def decode_failure_of_encode(failure: EncodeFailure) -> ValueRefused:

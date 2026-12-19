@@ -4,6 +4,7 @@ two notice handlers, every list filter, and ids that no run has."""
 
 from __future__ import annotations
 
+import dataclasses
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any, Final
@@ -101,8 +102,8 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         runs_in_feed = check_one_start_and_one_end_per_run(whole)
         assert len(runs_in_feed) == 7 + 17, f'{len(runs_in_feed)} runs in the feed'
         for e in whole:
-            text = repr(e.event)
-            assert 'b1' not in text and 'ops' not in text, f'an event carries a payload: {text}'
+            texts = _event_texts(e.event)
+            assert all('b1' not in text and 'ops' not in text for text in texts), f'an event carries a payload: {texts}'
 
         # Notices: the handler that raises did not stop the handler that records, and the worker went on. Each run that
         # the worker ended has its ended event in the notices, and no notice is an event that the feed lacks.
@@ -225,6 +226,23 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         effects['pack'] = effects['pack'] | {f'{EXTRA_ORDER.order_id}:x'}
         inv.check_effects_once(url, effects)
         await inv.check_no_stuck_run(app)
+
+
+def _event_texts(value: object) -> list[str]:
+    """Every text field of an event and of its nested records (no id, whose random text is no payload)."""
+    if isinstance(value, str):
+        return [value]
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        out: list[str] = []
+        for field in dataclasses.fields(value):
+            out.extend(_event_texts(getattr(value, field.name)))
+        return out
+    if isinstance(value, (tuple, list)):
+        out = []
+        for item in value:
+            out.extend(_event_texts(item))
+        return out
+    return []
 
 
 async def read_in_pages(app: horsies.AsyncHorsies, name: str, start: horsies.FeedPosition) -> list[Any]:

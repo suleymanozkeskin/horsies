@@ -467,7 +467,22 @@ def _attempt_code_for_wake_up(code: horsies.WakeUpEndCode) -> horsies.BuiltInCod
             return horsies.BuiltInCode.NEIGHBOUR_STUCK
         case horsies.WakeUpEndCode.LOST_IN_REUSED_CHILD_PROCESS:
             return horsies.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED
-        case _:
+        case (
+            horsies.WakeUpEndCode.SUSPENDED
+            | horsies.WakeUpEndCode.RE_ARMED
+            | horsies.WakeUpEndCode.YIELDED
+            | horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED
+            | horsies.WakeUpEndCode.QUARANTINED_WORKFLOW_RUN
+            | horsies.WakeUpEndCode.NEW_SEGMENT
+            | horsies.WakeUpEndCode.WORKER_SHUTDOWN_DRAIN_BOUND
+            | horsies.WakeUpEndCode.TIME_LIMIT_ALONE_IN_OWN_CODE
+            | horsies.WakeUpEndCode.END_NOT_RECORDED
+            | horsies.WakeUpEndCode.TIME_LIMIT_ON_SHARED_SEAT
+            | horsies.WakeUpEndCode.TIME_LIMIT_IN_DATABASE_CALL
+            | horsies.WakeUpEndCode.KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT
+            | horsies.WakeUpEndCode.SEAT_OCCUPANT_LEASE_EXPIRED
+            | horsies.WakeUpEndCode.SEAT_DEFECT
+        ):
             return None
 
 

@@ -23,7 +23,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use chrono::DateTime;
 use horsies_core::check::CheckText;
 use horsies_core::client::{AttemptHandle, ClientFamily};
 use horsies_core::definitions::SegmentStepLimit;
@@ -35,7 +34,7 @@ use horsies_core::host::{
     with_host_callback_mark, AppCodeParts, AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure,
     ChildStartFacts, ChildStartFuture, ChildStartHook, CustomCode, DatabaseStepBody,
     DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture,
-    DurableBodyResult, DurableContextHandle, EndRequested, EventHandlerRefused, EventHandlerSet,
+    DurableBodyResult, DurableContextHandle, EndRunCancelled, EventHandlerRefused, EventHandlerSet,
     GraphBuildContext, GraphBuildUserError, GraphTextBuilder, GraphTextFuture, HandlerError,
     HostBodyEnd, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks,
     ReturnedFailedOutcome, RunStopRequest, StoredValueOwner, StoredValueTypeCheck, TaskError,
@@ -546,8 +545,9 @@ impl AsyncTaskFn for PyAsyncTask {
     fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         let input = args.to_vec();
         Box::pin(async move {
-            let Ok(attempt_handle) = current_attempt() else {
-                return task_unhandled("no AttemptHandle in task scope");
+            let attempt_handle = match current_attempt() {
+                Ok(handle) => handle,
+                Err(err) => panic!("client defect: no AttemptHandle in task scope: {err}"),
             };
             let scope = run_task_attempt().ok();
             let held_run = scope.as_ref().map(|attempt| attempt.task_id());
@@ -603,8 +603,9 @@ struct PyBlockingTask {
 
 impl BlockingTaskFn for PyBlockingTask {
     fn execute(&self, args: &[u8]) -> RawTaskResult {
-        let Ok(attempt_handle) = current_attempt() else {
-            return task_unhandled("no AttemptHandle in blocking task scope");
+        let attempt_handle = match current_attempt() {
+            Ok(handle) => handle,
+            Err(err) => panic!("client defect: no AttemptHandle in blocking task scope: {err}"),
         };
         let scope = run_task_attempt().ok();
         let cancel_signal = run_cancel_signal().ok();
@@ -800,7 +801,14 @@ impl GraphTextBuilder for PyGraphTextBuilder {
             let Some(callable) = callable else {
                 return Err(GraphBuildUserError::new("Python interpreter shutting down"));
             };
-            let plain_bytes = plain_input.unwrap_or_default();
+            let plain_bytes = match plain_input {
+                Some(input) => input,
+                None => {
+                    return Err(GraphBuildUserError::new(
+                        "graph build has no plain input: the stored input is opaque",
+                    ))
+                }
+            };
             let joined = tokio::task::spawn_blocking(move || {
                 Python::try_attach(|py| -> Result<String, String> {
                     let py_input = PyBytes::new(py, &plain_bytes);
@@ -1124,30 +1132,99 @@ impl BodyOutcomeEnd {
     }
 }
 
+/// A required text of a Python body answer. A missing member is a client defect, not an empty text.
+fn required_text(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> String {
+    match req_str(d, key) {
+        Ok(text) => text,
+        Err(err) => panic!("client defect: {subject} names no {key} ({err})"),
+    }
+}
+
+/// A required bytes member of a Python body answer. A missing member is a client defect, not empty bytes.
+fn required_bytes(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> Vec<u8> {
+    match d.get_item(key) {
+        Ok(Some(value)) if !value.is_none() => match value.cast::<PyBytes>() {
+            Ok(bytes) => bytes.as_bytes().to_vec(),
+            Err(err) => panic!("client defect: {subject}.{key} is not bytes: {err}"),
+        },
+        Ok(_) => panic!("client defect: {subject} names no {key}"),
+        Err(err) => panic!("client defect: cannot read {subject}.{key}: {err}"),
+    }
+}
+
+/// An optional bytes member of a Python body answer: absent or `None` is none; another type is a defect.
+fn optional_bytes(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> Option<Vec<u8>> {
+    match d.get_item(key) {
+        Ok(None) => None,
+        Ok(Some(value)) if value.is_none() => None,
+        Ok(Some(value)) => match value.cast::<PyBytes>() {
+            Ok(bytes) => Some(bytes.as_bytes().to_vec()),
+            Err(err) => panic!("client defect: {subject}.{key} is not bytes: {err}"),
+        },
+        Err(err) => panic!("client defect: cannot read {subject}.{key}: {err}"),
+    }
+}
+
+/// An optional text member of a Python body answer: absent or `None` is none; another type is a defect.
+fn optional_text(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> Option<String> {
+    match d.get_item(key) {
+        Ok(None) => None,
+        Ok(Some(value)) if value.is_none() => None,
+        Ok(Some(value)) => match value.extract::<String>() {
+            Ok(text) => Some(text),
+            Err(err) => panic!("client defect: {subject}.{key} is not text: {err}"),
+        },
+        Err(err) => panic!("client defect: cannot read {subject}.{key}: {err}"),
+    }
+}
+
+/// An optional `i16` member of a Python body answer: absent or `None` is none; another type or a value outside
+/// `i16` is a defect.
+fn optional_i16(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> Option<i16> {
+    match d.get_item(key) {
+        Ok(None) => None,
+        Ok(Some(value)) if value.is_none() => None,
+        Ok(Some(value)) => match value.extract::<i16>() {
+            Ok(number) => Some(number),
+            Err(err) => panic!("client defect: {subject}.{key} is not an i16: {err}"),
+        },
+        Err(err) => panic!("client defect: cannot read {subject}.{key}: {err}"),
+    }
+}
+
+/// The declared-error data of a task answer as strict JSON text. Malformed bytes or JSON are a client defect.
+fn declared_error_data(d: &Bound<'_, PyDict>, subject: &str) -> Option<JsonText> {
+    let bytes = optional_bytes(d, "error_data", subject)?;
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => panic!("client defect: the error_data of {subject} is not UTF-8: {err}"),
+    };
+    match JsonText::parse(&text) {
+        Ok(parsed) => Some(parsed),
+        Err(err) => panic!("client defect: the error_data of {subject} is not JSON: {err}"),
+    }
+}
+
 /// Reads the dict of a body end of kind `UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME`, or
 /// `FAILED_OUTCOME_RETURNED`. A name that the core refuses (empty, over the bound) and any other
 /// kind are an `Err` with the reason as text.
 fn parse_body_outcome_end(kind: &str, d: &Bound<'_, PyDict>) -> Result<BodyOutcomeEnd, String> {
+    let subject = format!("body outcome end {kind}");
+    let call = required_text(d, "call", &subject);
+    let outcome = required_text(d, "outcome", &subject);
     match kind {
-        "UNHANDLED_FAILED_OUTCOME" => UnhandledFailedOutcome::new(
-            &req_str(d, "call").unwrap_or_default(),
-            &req_str(d, "outcome").unwrap_or_default(),
-        )
-        .map(BodyOutcomeEnd::NeverLookedAt)
-        .map_err(|refused| refused.to_string()),
-        "UNHANDLED_MAYBE_OUTCOME" => UnhandledMaybeOutcome::new(
-            &req_str(d, "call").unwrap_or_default(),
-            &req_str(d, "outcome").unwrap_or_default(),
-        )
-        .map(BodyOutcomeEnd::MaybeNeverLookedAt)
-        .map_err(|refused| refused.to_string()),
-        "FAILED_OUTCOME_RETURNED" => ReturnedFailedOutcome::new(
-            &req_str(d, "call").unwrap_or_default(),
-            &req_str(d, "outcome").unwrap_or_default(),
-            &req_str(d, "reason_code").unwrap_or_default(),
-        )
-        .map(BodyOutcomeEnd::Returned)
-        .map_err(|refused| refused.to_string()),
+        "UNHANDLED_FAILED_OUTCOME" => UnhandledFailedOutcome::new(&call, &outcome)
+            .map(BodyOutcomeEnd::NeverLookedAt)
+            .map_err(|refused| refused.to_string()),
+        "UNHANDLED_MAYBE_OUTCOME" => UnhandledMaybeOutcome::new(&call, &outcome)
+            .map(BodyOutcomeEnd::MaybeNeverLookedAt)
+            .map_err(|refused| refused.to_string()),
+        "FAILED_OUTCOME_RETURNED" => {
+            let reason_code = required_text(d, "reason_code", &subject);
+            ReturnedFailedOutcome::new(&call, &outcome, &reason_code)
+                .map(BodyOutcomeEnd::Returned)
+                .map_err(|refused| refused.to_string())
+        }
         other => Err(format!("{other:?} is not the kind of a body outcome end")),
     }
 }
@@ -1169,20 +1246,10 @@ fn decode_raw_task_result(py: Python<'_>, obj: &Py<PyAny>) -> RawTaskResult {
             None => task_unhandled("task runner OK missing 'output'"),
         },
         "DECLARED_ERROR" => {
-            let code = req_str(d, "error_code").unwrap_or_default();
-            let message = d
-                .get_item("error_message")
-                .ok()
-                .flatten()
-                .and_then(|v| v.extract::<Option<String>>().ok())
-                .flatten();
-            let data = d
-                .get_item("error_data")
-                .ok()
-                .flatten()
-                .and_then(|v| v.cast::<PyBytes>().ok().map(|b| b.as_bytes().to_vec()))
-                .and_then(|bytes| String::from_utf8(bytes).ok())
-                .and_then(|s| JsonText::parse(&s).ok());
+            let subject = "task runner result DECLARED_ERROR";
+            let code = required_text(d, "error_code", subject);
+            let message = optional_text(d, "error_message", subject);
+            let data = declared_error_data(d, subject);
             if let Some(built_in) = horsies_core::catalog::BuiltInCode::from_str_code(&code) {
                 return body_built_in_end(built_in, message);
             }
@@ -1194,7 +1261,9 @@ fn decode_raw_task_result(py: Python<'_>, obj: &Py<PyAny>) -> RawTaskResult {
                     message,
                     kind: TaskErrorKind::Plain,
                 }),
-                Err(refused) => task_unhandled(&format!("invalid custom error code: {refused}")),
+                Err(refused) => panic!(
+                    "client defect: task runner result DECLARED_ERROR has an invalid error code: {refused}"
+                ),
             }
         }
         "UNHANDLED" => {
@@ -1228,18 +1297,9 @@ fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
             None => stand_in_unhandled("stand-in OK missing 'output'"),
         },
         "DECLARED_ERROR" => StandInResult::Failed(StandInFailure {
-            error_code: req_str(d, "error_code").unwrap_or_default(),
-            error_message: d
-                .get_item("error_message")
-                .ok()
-                .flatten()
-                .and_then(|v| v.extract::<Option<String>>().ok())
-                .flatten(),
-            error_data: d
-                .get_item("error_data")
-                .ok()
-                .flatten()
-                .and_then(|v| v.cast::<PyBytes>().ok().map(|b| b.as_bytes().to_vec())),
+            error_code: required_text(d, "error_code", "stand-in result DECLARED_ERROR"),
+            error_message: optional_text(d, "error_message", "stand-in result DECLARED_ERROR"),
+            error_data: optional_bytes(d, "error_data", "stand-in result DECLARED_ERROR"),
         }),
         "UNHANDLED" => {
             let msg = req_str(d, "message").unwrap_or_else(|_| "unhandled exception".to_owned());
@@ -1287,18 +1347,9 @@ fn decode_db_step_result(
             )),
         },
         "DECLARED_ERROR" => Err(DatabaseStepBodyError::Declared {
-            error_code: req_str(d, "error_code").unwrap_or_default(),
-            error_message: d
-                .get_item("error_message")
-                .ok()
-                .flatten()
-                .and_then(|v| v.extract::<Option<String>>().ok())
-                .flatten(),
-            error_data: d
-                .get_item("error_data")
-                .ok()
-                .flatten()
-                .and_then(|v| v.cast::<PyBytes>().ok().map(|b| b.as_bytes().to_vec())),
+            error_code: required_text(d, "error_code", "database step result DECLARED_ERROR"),
+            error_message: optional_text(d, "error_message", "database step result DECLARED_ERROR"),
+            error_data: optional_bytes(d, "error_data", "database step result DECLARED_ERROR"),
         }),
         "UNHANDLED" => Err(DatabaseStepBodyError::Unhandled(
             req_str(d, "message").unwrap_or_else(|_| "database step raised".to_owned()),
@@ -1319,40 +1370,26 @@ fn decode_db_step_result(
     }
 }
 
-fn opt_py_bytes(d: &Bound<'_, PyDict>, key: &str) -> Option<Vec<u8>> {
-    d.get_item(key)
-        .ok()
-        .flatten()
-        .and_then(|v| v.cast::<PyBytes>().ok().map(|b| b.as_bytes().to_vec()))
-}
-
 fn decode_durable_returned(kind: &str, d: &Bound<'_, PyDict>) -> HostBodyEnd {
     match kind {
-        "COMPLETED" => HostBodyEnd::Returned(DurableBodyResult::Completed(
-            opt_py_bytes(d, "output").unwrap_or_default(),
-        )),
+        "COMPLETED" => HostBodyEnd::Returned(DurableBodyResult::Completed(required_bytes(
+            d,
+            "output",
+            "durable body result COMPLETED",
+        ))),
         "FAILED" => {
-            let error_code = req_str(d, "error_code").unwrap_or_default();
-            let error_message = d
-                .get_item("error_message")
-                .ok()
-                .flatten()
-                .and_then(|v| v.extract::<Option<String>>().ok())
-                .flatten();
+            let subject = "durable body result FAILED";
+            let error_code = required_text(d, "error_code", subject);
+            let error_message = optional_text(d, "error_message", subject);
             HostBodyEnd::Returned(DurableBodyResult::Failed {
                 error_code,
                 error_message,
-                error_data: opt_py_bytes(d, "error_data"),
+                error_data: optional_bytes(d, "error_data", subject),
             })
         }
         "NEW_SEGMENT" => {
-            let carry_bytes = opt_py_bytes(d, "carry").unwrap_or_default();
-            let target_version = d
-                .get_item("target_version")
-                .ok()
-                .flatten()
-                .and_then(|v| v.extract::<Option<i16>>().ok())
-                .flatten();
+            let carry_bytes = required_bytes(d, "carry", "durable body result NEW_SEGMENT");
+            let target_version = optional_i16(d, "target_version", "durable body result NEW_SEGMENT");
             HostBodyEnd::Returned(DurableBodyResult::NewSegment {
                 carry_bytes,
                 target_version,
@@ -1369,16 +1406,14 @@ fn decode_durable_returned(kind: &str, d: &Bound<'_, PyDict>) -> HostBodyEnd {
         },
         "YIELD" => HostBodyEnd::Returned(DurableBodyResult::Yield),
         "CANCELLED_BY_END_REQUEST" => {
-            let command_id_str = req_str(d, "command_id").unwrap_or_default();
+            let command_id_str = required_text(
+                d,
+                "command_id",
+                "durable body result CANCELLED_BY_END_REQUEST",
+            );
             match Uuid::parse_str(&command_id_str) {
                 Ok(command_id) => {
-                    let cancelled = EndRequested {
-                        requested_at: DateTime::UNIX_EPOCH,
-                        window_ends_at: DateTime::UNIX_EPOCH,
-                        command_id,
-                        reason: String::new(),
-                    }
-                    .end_run_cancelled();
+                    let cancelled = EndRunCancelled::of_command_id(command_id);
                     HostBodyEnd::Returned(DurableBodyResult::CancelledByEndRequest(cancelled))
                 }
                 Err(e) => HostBodyEnd::Raised {
@@ -1411,29 +1446,25 @@ fn decode_durable_body_end(py: Python<'_>, obj: &Py<PyAny>) -> HostBodyEnd {
     match kind.as_str() {
         "SUSPENDED" => HostBodyEnd::Suspended,
         "RAISED" => HostBodyEnd::Raised {
-            error_type: BoundedText::new(
-                &req_str(d, "error_type").unwrap_or_else(|_| "Exception".to_owned()),
-            ),
-            message: BoundedText::new(&req_str(d, "message").unwrap_or_default()),
+            error_type: BoundedText::new(&required_text(d, "error_type", "durable body result RAISED")),
+            message: BoundedText::new(&required_text(d, "message", "durable body result RAISED")),
         },
         other => decode_durable_returned(other, d),
     }
 }
 
 fn classify_durable_py_err(py: Python<'_>, err: &PyErr) -> HostBodyEnd {
-    let ty_name = err
-        .get_type(py)
-        .name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "Exception".to_owned());
+    let ty_name = match err.get_type(py).name() {
+        Ok(name) => name.to_string_lossy().into_owned(),
+        Err(read_error) => format!("<unreadable error type: {read_error}>"),
+    };
     if ty_name == "_HorsiesSuspend" {
         return HostBodyEnd::Suspended;
     }
-    let msg = err
-        .value(py)
-        .str()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let msg = match err.value(py).str() {
+        Ok(message) => message.to_string_lossy().into_owned(),
+        Err(read_error) => format!("<unreadable error message: {read_error}>"),
+    };
     HostBodyEnd::Raised {
         error_type: BoundedText::new(&ty_name),
         message: BoundedText::new(&msg),
@@ -1477,15 +1508,12 @@ fn stand_in_unhandled(message: &str) -> StandInResult {
 }
 
 fn format_py_err(py: Python<'_>, err: &PyErr) -> String {
-    let ty = err
-        .get_type(py)
-        .name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "Exception".to_owned());
-    let msg = err
-        .value(py)
-        .str()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    format!("{ty}: {msg}")
+    let msg = match err.value(py).str() {
+        Ok(message) => message.to_string_lossy().into_owned(),
+        Err(read_error) => read_error.to_string(),
+    };
+    match err.get_type(py).name() {
+        Ok(name) => format!("{}: {msg}", name.to_string_lossy()),
+        Err(read_error) => format!("{msg} ({read_error})"),
+    }
 }

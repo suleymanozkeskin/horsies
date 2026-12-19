@@ -107,41 +107,63 @@ def convert_state_change_cause(cause: WorkflowStateChangeCause) -> StateChangeCa
     return StateChangeCause(cause.value)
 
 
+def _origin_text(raw: BridgeDict, key: str) -> str:
+    value = required_field(raw, key, 'origin.decode')
+    if not isinstance(value, str):
+        raise HorsiesDefect('origin.decode', f'core fact broken: the origin member {key!r} is {value!r}, not text')
+    return value
+
+
+def _origin_uuid(raw: BridgeDict, key: str) -> uuid.UUID:
+    text = _origin_text(raw, key)
+    try:
+        return uuid.UUID(text)
+    except ValueError as err:
+        raise HorsiesDefect('origin.decode', f'core fact broken: the origin member {key!r} is {text!r}, not a UUID') from err
+
+
+def _origin_step(raw: BridgeDict) -> int | None:
+    value = required_field(raw, 'step', 'origin.decode')
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise HorsiesDefect('origin.decode', f'core fact broken: the origin member step is {value!r}, not an integer or null')
+    return value
+
+
+def _origin_run_kind(raw: BridgeDict, key: str, subject: str) -> TaskRunId | WorkflowRunId:
+    text = _origin_text(raw, key)
+    match text:
+        case 'TASK':
+            return TaskRunId._from_uuid(_origin_uuid(raw, 'run_id' if key == 'run_kind' else 'source_id'))
+        case 'WORKFLOW':
+            return WorkflowRunId._from_uuid(_origin_uuid(raw, 'run_id' if key == 'run_kind' else 'source_id'))
+        case other:
+            raise HorsiesDefect(subject, f'core fact broken: the origin member {key!r} is {other!r}, not TASK or WORKFLOW')
+
+
 def decode_origin_dict(raw: BridgeDict) -> Origin:
     """Decode a bridge origin dict (`CoreAttempt` / `CoreDurableContext`) into a v9 `Origin`."""
-    kind = str(required_field(raw, 'kind', 'origin.decode'))
+    kind = _origin_text(raw, 'kind')
     match kind:
-        case 'SENT_BY_CALLER' | 'NO_LONGER_STORED':
+        case 'SENT_BY_CALLER':
             return SentByCaller()
+        case 'NO_LONGER_STORED':
+            raise HorsiesDefect('origin.decode', 'the core gave the origin kind NO_LONGER_STORED, which this client has no Origin form for')
         case 'SCHEDULED_FIRE':
             fire_us = required_field(raw, 'fire_time_us', 'origin.decode')
-            if not isinstance(fire_us, int):
+            if not isinstance(fire_us, int) or isinstance(fire_us, bool):
                 raise HorsiesDefect('origin.decode', f'core fact missing: the fire time of a scheduled fire is {fire_us!r}')
             return ScheduledFire(
-                schedule=str(required_field(raw, 'schedule', 'origin.decode')),
+                schedule=_origin_text(raw, 'schedule'),
                 fire_time=_EPOCH + timedelta(microseconds=fire_us),
             )
         case 'SENT_BY_RUN':
-            run_id_str = str(raw['run_id'])
-            run_kind = required_field(raw, 'run_kind', 'origin.decode')
-            uid = uuid.UUID(run_id_str)
-            run_id: WorkflowRunId | TaskRunId = (
-                TaskRunId._from_uuid(uid) if run_kind == 'TASK' else WorkflowRunId._from_uuid(uid)
-            )
-            step = raw.get('step')
-            return SentByRun(run=run_id, step=step if isinstance(step, int) else None)
+            return SentByRun(run=_origin_run_kind(raw, 'run_kind', 'origin.decode'), step=_origin_step(raw))
         case 'RERUN_OF':
-            src_str = str(raw['source_id'])
-            src_kind = required_field(raw, 'source_kind', 'origin.decode')
-            uid = uuid.UUID(src_str)
-            src_id: TaskRunId | WorkflowRunId = (
-                TaskRunId._from_uuid(uid) if src_kind == 'TASK' else WorkflowRunId._from_uuid(uid)
-            )
-            return RerunOf(source=src_id)
+            return RerunOf(source=_origin_run_kind(raw, 'source_kind', 'origin.decode'))
         case 'END_HOOK_OF':
-            uid = uuid.UUID(str(raw['run_id']))
-            step = raw.get('step')
-            return EndHookOf(run=WorkflowRunId._from_uuid(uid), step=step if isinstance(step, int) else None)
+            return EndHookOf(run=WorkflowRunId._from_uuid(_origin_uuid(raw, 'run_id')), step=_origin_step(raw))
         case _:
             raise HorsiesDefect('origin.decode', f'unknown origin kind {kind!r}')
 

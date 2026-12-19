@@ -42,7 +42,7 @@ def graph_problem_variants() -> tuple[str, ...]:
 def graph_problem_codes() -> dict[str, str]:
     """The start code of each variant (`GraphValidationProblem::code()`)."""
     source = GRAPH_RUNTIME.read_text()
-    arms = source.split('pub const fn code(&self) -> &\'static str {', 1)[1].split('\n    }\n', 1)[0]
+    arms = source.split("pub const fn code(&self) -> &'static str {", 1)[1].split('\n    }\n', 1)[0]
     return {variant: code for variant, code in CODE_ARM.findall(arms)}
 
 
@@ -146,7 +146,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     'WORKFLOW_NAME_REPEATED': PYTHON_CANNOT + 'the client merges the versions of one name into one declaration; a name under two forms gives `WORKFLOW_FORM_MISMATCH`',
     'APP_IMPORT_RAISED': 'raised by `horsies check <locator>` when the import of the app module raises; it needs a module file, not a definitions object',
     'BODY_SCAN_BOUND_REACHED': NOT_BUILT + '; a body above the scan bounds of the client',
-    'CHILD_NESTING_CANNOT_END': NOT_BUILT + '; a durable function that runs itself as a child with the input of its own run (the palette passes computed child inputs)',
+    'CHILD_NESTING_CANNOT_END': NOT_BUILT + '; a chain of graph child nodes that names itself without a `waits_for` (the palette builds finite graphs)',
     'DURABLE_BODY_READS_FILE': NOT_BUILT + '; `open()` or `Path.read_text()` in a durable body (the Python client gives the code)',
     **{
         code: NOT_BUILT + '; a schedule pattern that the core cannot read (the palette schedules are daily patterns in UTC)'

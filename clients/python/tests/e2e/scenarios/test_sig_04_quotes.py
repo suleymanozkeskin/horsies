@@ -122,6 +122,7 @@ async def test_sig_04_replies_across_a_crash_with_no_reply_for_a_signal_nobody_t
         assert isinstance(full_end.reason, horsies.Cancelled), full_end
         assert full_end.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR, full_end
         ledger.open_gate(url, f'hold:{FULL}')
+        await inv.check_workflow_end(app, full, horsies.RunEndKind.CANCELLED, full_end)
 
         # The crash seller takes a second Quote and ends with no reply to it; every seller that ran to its end completed.
         second_quote = await app.signal(crash_seller, Quote(item=CRASH))
@@ -134,15 +135,15 @@ async def test_sig_04_replies_across_a_crash_with_no_reply_for_a_signal_nobody_t
             completed_ends.append((run, end))
             state = await app.state(run)
             assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(end=horsies.RunEndKind.COMPLETED)
-            if item != UNASKED:  # (the history of a run that ends with an unconsumed reply signal is the bug test below)
-                await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+            await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
             await inv.check_origin(app, run, horsies.SentByCaller())
         await check_fresh_app_reads(prog.definitions, url, completed_ends)
 
-        # signals_once for the three sellers whose history is readable; unasked stays in the history bug test.
+        # signals_once for every seller, including the signal that is never consumed and the two buffered ones.
         await inv.check_signals_once(app, crash_seller, [horsies.SignalDelivery.BUFFERED, horsies.SignalDelivery.DELIVERED])
         await inv.check_signals_once(app, two, [horsies.SignalDelivery.BUFFERED, horsies.SignalDelivery.DELIVERED])
-        # full's history is blocked by the untaken reply-signal history defect (the strict xfail test below).
+        await inv.check_signals_once(app, unasked, [horsies.SignalDelivery.BUFFERED])
+        await inv.check_signals_once(app, full, [horsies.SignalDelivery.BUFFERED, horsies.SignalDelivery.BUFFERED])
 
         # The held and priced task runs each have one completed attempt.
         for run, step, definition in ((two, 2, prog.price), (unasked, 1, prog.hold)):
@@ -195,7 +196,7 @@ async def test_sig_04_a_durable_body_starts_a_seller_with_a_signal_and_waits_for
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-async def test_sig_04_bug_the_history_of_a_run_that_ends_with_an_untaken_reply_signal_is_readable(
+async def test_sig_04_the_history_of_a_run_that_ends_with_an_untaken_reply_signal_is_readable(
     scenario: Scenario,
 ) -> None:
     mode = Mode.SHARED_ASYNC

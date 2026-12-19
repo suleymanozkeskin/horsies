@@ -184,7 +184,7 @@ def test_a_graph_name_with_a_lone_surrogate_is_a_check_problem_and_not_a_raised_
     assert isinstance(result, horsies.Err), result
     assert isinstance(result.error, horsies.InvalidConfig), result
     problems = [(p.code, p.subject.text) for p in result.error.problems]
-    assert problems == [(horsies.CheckProblemCode.NAME_INVALID, 'workflow pgap_surrogate_name\ud800')]
+    assert problems == [(horsies.CheckProblemCode.TEXT_NOT_UTF8, 'workflow name')]
 
 
 def test_a_schedule_name_with_a_lone_surrogate_is_a_check_problem_and_not_a_raised_error() -> None:
@@ -208,4 +208,4 @@ def test_a_schedule_name_with_a_lone_surrogate_is_a_check_problem_and_not_a_rais
     assert isinstance(result, horsies.Err), result
     assert isinstance(result.error, horsies.InvalidConfig), result
     problems = [(p.code, p.subject.text) for p in result.error.problems]
-    assert problems == [(horsies.CheckProblemCode.NAME_INVALID, 'schedule pgap_schedule\ud800')]
+    assert problems == [(horsies.CheckProblemCode.TEXT_NOT_UTF8, 'schedule name')]

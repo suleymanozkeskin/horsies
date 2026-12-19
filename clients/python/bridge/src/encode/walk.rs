@@ -305,20 +305,25 @@ pub(super) fn str_keyed_entries(dict: &Bound<'_, PyDict>, rule: KeyRule) -> Opti
 /// position (one more than a step shows, so a longer key is known to be cut).
 /// Only the head is converted, so a long key is not copied whole.
 fn key_label(key: &Bound<'_, PyString>) -> String {
-    let length = key.len().unwrap_or(0).min(MAX_SEGMENT_CHARS + 1);
-    let Ok(count) = ssize(length) else {
-        return String::new();
+    let length = match key.len() {
+        Ok(length) => length.min(MAX_SEGMENT_CHARS + 1),
+        Err(err) => panic!("client defect: cannot read the length of a dict key: {err}"),
+    };
+    let count = match ssize(length) {
+        Ok(count) => count,
+        Err(err) => panic!("client defect: the length {length} of a dict key does not fit isize: {err}"),
     };
     // SAFETY: `key` is a live `str`; the range is inside it. The call
     // returns a new reference, or null with an exception set.
     let raw = unsafe { ffi::PyUnicode_Substring(key.as_ptr(), 0, count) };
     // SAFETY: `raw` is a new reference or null, as above.
-    match unsafe { Bound::from_owned_ptr_or_err(key.py(), raw) } {
-        Ok(head) => match head.cast_into::<PyString>() {
-            Ok(head) => head.to_string_lossy().into_owned(),
-            Err(_) => String::new(),
-        },
-        Err(_) => String::new(),
+    let head = match unsafe { Bound::from_owned_ptr_or_err(key.py(), raw) } {
+        Ok(head) => head,
+        Err(err) => panic!("client defect: cannot read the head of a dict key: {err}"),
+    };
+    match head.cast_into::<PyString>() {
+        Ok(head) => head.to_string_lossy().into_owned(),
+        Err(err) => panic!("client defect: the head of a dict key is not text: {err}"),
     }
 }
 

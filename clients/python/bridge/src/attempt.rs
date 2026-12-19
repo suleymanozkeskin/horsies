@@ -82,17 +82,24 @@ impl StopSlot {
 
 #[derive(Clone)]
 struct AttemptMeta {
-    task_run_id: String,
+    task_run_id: Option<String>,
     task_name: String,
-    attempt: i32,
-    max_attempts: i32,
-    operation_key: String,
+    attempt: Option<i32>,
+    max_attempts: Option<i32>,
+    operation_key: Option<String>,
     workflow_run_id: Option<String>,
     worker_id: Option<i32>,
-    retention_class_id: i16,
+    retention_class_id: Option<i16>,
     fencing_token: Option<i64>,
     origin: Option<AttemptOrigin>,
     root_origin: Option<RootOrigin>,
+}
+
+fn required_i32(value: u64, what: &str) -> i32 {
+    match i32::try_from(value) {
+        Ok(number) => number,
+        Err(err) => panic!("client defect: the attempt meta {what} {value} does not fit i32: {err}"),
+    }
 }
 
 /// Attempt metadata and handle passed to a Python task body or stand-in.
@@ -116,11 +123,11 @@ impl CoreAttempt {
         let meta = match scope {
             Some(facts) => {
                 let (worker_id, retention_class_id) = match facts.place() {
-                    AttemptPlace::Claimed(p) => (Some(p.worker_id), p.retention_class_id),
+                    AttemptPlace::Claimed(p) => (Some(p.worker_id), Some(p.retention_class_id)),
                     AttemptPlace::TestRun(TestRunPlace::OfRuntimeRun { retention_class_id }) => {
-                        (None, retention_class_id)
+                        (None, Some(retention_class_id))
                     }
-                    AttemptPlace::TestRun(TestRunPlace::NoDatabase) => (None, 0),
+                    AttemptPlace::TestRun(TestRunPlace::NoDatabase) => (None, None),
                 };
                 let workflow_run_id = match facts.origin() {
                     AttemptOrigin::SentByRun { run, .. } | AttemptOrigin::EndHookOf { run, .. } => {
@@ -130,17 +137,28 @@ impl CoreAttempt {
                     | AttemptOrigin::ScheduledFire { .. }
                     | AttemptOrigin::RerunOf { .. } => None,
                 };
+                let attempt = required_i32(u64::from(facts.attempt().get()), "attempt");
+                let max_attempts = required_i32(
+                    u64::from(facts.max_retries().get().saturating_add(1)),
+                    "max_attempts",
+                );
+                let fencing_token = match i64::try_from(facts.fencing_token().value()) {
+                    Ok(token) => token,
+                    Err(err) => panic!(
+                        "client defect: the attempt meta fencing token {} does not fit i64: {err}",
+                        facts.fencing_token().value()
+                    ),
+                };
                 AttemptMeta {
-                    task_run_id: facts.task_id().to_string(),
+                    task_run_id: Some(facts.task_id().to_string()),
                     task_name,
-                    attempt: i32::try_from(facts.attempt().get()).unwrap_or(1),
-                    max_attempts: i32::try_from(facts.max_retries().get().saturating_add(1))
-                        .unwrap_or(1),
-                    operation_key: facts.operation_key(),
+                    attempt: Some(attempt),
+                    max_attempts: Some(max_attempts),
+                    operation_key: Some(facts.operation_key()),
                     workflow_run_id,
                     worker_id,
                     retention_class_id,
-                    fencing_token: Some(i64::try_from(facts.fencing_token().value()).unwrap_or(0)),
+                    fencing_token: Some(fencing_token),
                     origin: Some(facts.origin().clone()),
                     root_origin: Some(facts.root_origin().clone()),
                 }
@@ -160,14 +178,14 @@ impl CoreAttempt {
         Self {
             handle,
             meta: AttemptMeta {
-                task_run_id: view.task_run_id.to_string(),
+                task_run_id: Some(view.task_run_id.to_string()),
                 task_name: view.task_name.clone(),
-                attempt: i32::from(view.attempt),
-                max_attempts: i32::from(view.max_attempts),
-                operation_key: view.operation_key.to_string(),
+                attempt: Some(i32::from(view.attempt)),
+                max_attempts: Some(i32::from(view.max_attempts)),
+                operation_key: Some(view.operation_key.to_string()),
                 workflow_run_id: view.workflow_run_id.map(|u| u.to_string()),
                 worker_id: None,
-                retention_class_id: view.retention_class_id,
+                retention_class_id: (view.retention_class_id != 0).then_some(view.retention_class_id),
                 fencing_token: Some(i64::from(view.attempt)),
                 origin: Some(view.origin.clone()),
                 root_origin: Some(view.root_origin.clone()),
@@ -181,40 +199,40 @@ impl CoreAttempt {
 fn meta_from_fence(handle: &AttemptHandle, task_name: String) -> AttemptMeta {
     match handle.fence() {
         HeldFence::Here(CallOrigin::Attempt(queued)) => AttemptMeta {
-            task_run_id: queued.fence.task_run_id.to_string(),
+            task_run_id: Some(queued.fence.task_run_id.to_string()),
             task_name,
-            attempt: i32::from(queued.fence.attempt),
-            max_attempts: i32::from(queued.fence.attempt),
-            operation_key: queued.tree_root.to_string(),
+            attempt: Some(i32::from(queued.fence.attempt)),
+            max_attempts: None,
+            operation_key: Some(queued.tree_root.to_string()),
             workflow_run_id: None,
             worker_id: Some(queued.fence.worker_id),
-            retention_class_id: 0,
+            retention_class_id: None,
             fencing_token: Some(queued.fence.claim_generation),
-            origin: Some(AttemptOrigin::SentByCaller),
-            root_origin: Some(RootOrigin::Known(AttemptOrigin::SentByCaller)),
+            origin: None,
+            root_origin: None,
         },
         HeldFence::Here(CallOrigin::InlineStep(inline)) => AttemptMeta {
-            task_run_id: inline.step_task_run.uuid().to_string(),
+            task_run_id: Some(inline.step_task_run.uuid().to_string()),
             task_name,
-            attempt: 1,
-            max_attempts: 1,
-            operation_key: inline.step_task_run.uuid().to_string(),
+            attempt: None,
+            max_attempts: None,
+            operation_key: Some(inline.step_task_run.uuid().to_string()),
             workflow_run_id: Some(inline.workflow_run.uuid().to_string()),
             worker_id: None,
-            retention_class_id: 0,
-            fencing_token: Some(1),
-            origin: Some(AttemptOrigin::SentByCaller),
-            root_origin: Some(RootOrigin::Known(AttemptOrigin::SentByCaller)),
+            retention_class_id: None,
+            fencing_token: None,
+            origin: None,
+            root_origin: None,
         },
         HeldFence::Here(CallOrigin::App) | HeldFence::InWorkerParent => AttemptMeta {
-            task_run_id: String::new(),
+            task_run_id: None,
             task_name,
-            attempt: 1,
-            max_attempts: 1,
-            operation_key: String::new(),
+            attempt: None,
+            max_attempts: None,
+            operation_key: None,
             workflow_run_id: None,
             worker_id: None,
-            retention_class_id: 0,
+            retention_class_id: None,
             fencing_token: None,
             origin: None,
             root_origin: None,
@@ -225,8 +243,8 @@ fn meta_from_fence(handle: &AttemptHandle, task_name: String) -> AttemptMeta {
 #[pymethods]
 impl CoreAttempt {
     #[getter]
-    fn task_run_id(&self) -> &str {
-        &self.meta.task_run_id
+    fn task_run_id(&self) -> Option<&str> {
+        self.meta.task_run_id.as_deref()
     }
 
     #[getter]
@@ -235,18 +253,18 @@ impl CoreAttempt {
     }
 
     #[getter]
-    fn attempt(&self) -> i32 {
+    fn attempt(&self) -> Option<i32> {
         self.meta.attempt
     }
 
     #[getter]
-    fn max_attempts(&self) -> i32 {
+    fn max_attempts(&self) -> Option<i32> {
         self.meta.max_attempts
     }
 
     #[getter]
-    fn operation_key(&self) -> &str {
-        &self.meta.operation_key
+    fn operation_key(&self) -> Option<&str> {
+        self.meta.operation_key.as_deref()
     }
 
     #[getter]
@@ -260,7 +278,7 @@ impl CoreAttempt {
     }
 
     #[getter]
-    fn retention_class_id(&self) -> i16 {
+    fn retention_class_id(&self) -> Option<i16> {
         self.meta.retention_class_id
     }
 

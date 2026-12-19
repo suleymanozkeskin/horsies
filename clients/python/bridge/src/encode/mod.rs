@@ -282,12 +282,12 @@ fn encode_ok_value(
 }
 
 /// Maximum JSON nesting depth allowed for user values.
-const MAX_USER_VALUE_DEPTH: usize = 300;
+const MAX_USER_VALUE_DEPTH: usize = 200;
 
 /// Encode a JSON-native Python value into strict canonical UTF-8 JSON bytes
 /// matching Python `json.dumps(..., ensure_ascii=False, separators=(',', ':'),
 /// allow_nan=False)`. Rejects NaN, Infinity, lone surrogates, unsupported types,
-/// nesting above 300, and sizes above `STORED_VALUE_MAXIMUM`.
+/// nesting above 200, and sizes above `STORED_VALUE_MAXIMUM`.
 #[pyfunction]
 fn encode_user_value<'py>(
     py: Python<'py>,

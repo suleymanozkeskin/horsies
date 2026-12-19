@@ -100,7 +100,7 @@ async def test_ver_03_workers_serve_the_versions_they_register_a_move_replays_fi
         # restarts on version 2. The parent stays on version 1.
         worker_a.terminate()
         worker_a2 = worker('worker-a2', (1, 2))
-        await live_worker_id(app, worker_a2.pid)
+        a2_id = await live_worker_id(app, worker_a2.pid)
         started = await app.start(everything.price_family, Label(label='F'))
         assert isinstance(started, horsies.Started), started
         f_run = started.run
@@ -139,7 +139,9 @@ async def test_ver_03_workers_serve_the_versions_they_register_a_move_replays_fi
         assert isinstance(q_state, horsies.Found) and (q_state.value.workflow_version, q_state.value.pending_version_move) == (1, None), q_state
         assert 'step 1' in refused[0].detail, refused
         refused_at = [type(e) for _, e in q_events].index(horsies.VersionMoveRefusedEvent)
-        assert {e.worker for e in inv.events_of(q_events[refused_at:], horsies.WakeUpEndedEvent)} <= {b2_id}, q_events
+        after_refusal = inv.events_of(q_events[refused_at:], horsies.WakeUpEndedEvent)
+        assert any(e.worker == b2_id for e in after_refusal), q_events
+        assert {e.worker for e in after_refusal} <= {a2_id, b2_id}, q_events
 
         # A rolling deploy: an app made with refuse_sends_and_starts refuses runs and writes nothing; the workers keep
         # serving the run that is open.

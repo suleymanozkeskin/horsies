@@ -40,7 +40,7 @@ use crate::bridge::{guard, guarded_into_result, wire_call_kind, CallKind};
 use crate::caller_tx::{
     run_blocking_statement_on_thread, AsyncPyCallerTransaction, BlockingPyCallerTransaction,
 };
-use crate::defect::catch_defect;
+use crate::defect::{catch_defect, custom_defect_py_err};
 use crate::errors::refusal_error;
 use crate::parse_config::{parse_client_config, req_dict, req_list};
 use crate::parse_definitions::{
@@ -154,7 +154,13 @@ impl<'py> IntoPyObject<'py> for PyServeOutcome {
             Err(refusal) => {
                 d.set_item("ok", false)?;
                 let rec = refusal_record(&refusal, ClientFamily::Python);
-                let bytes = serde_json::to_vec(&rec).unwrap_or_default();
+                let bytes = serde_json::to_vec(&rec).map_err(|err| {
+                    custom_defect_py_err(
+                        py,
+                        "CoreClient.serve",
+                        &format!("the refusal record cannot be serialized: {err}"),
+                    )
+                })?;
                 d.set_item("refusal_meta", PyBytes::new(py, &bytes))?;
             }
         }

@@ -99,9 +99,12 @@ def _task_ref(run: uuid.UUID, task_name: str) -> TaskRunRef[Any, Any, Any]:
 
 def _workflow_ref(run: uuid.UUID, runs: _core.LostWorkflowRuns) -> DurableRunRef[Any, Any, Any] | GraphRunRef[Any, Any]:
     run_id = WorkflowRunId._from_uuid(run)
-    if runs['form'] == 'GRAPH':
+    form = cast('str', runs['form'])
+    if form == 'GRAPH':
         return GraphRunRef(run_id, runs['workflow_name'], runs['version'], None)
-    return DurableRunRef(run_id, runs['workflow_name'], runs['version'], None)
+    if form == 'DURABLE_FUNCTION':
+        return DurableRunRef(run_id, runs['workflow_name'], runs['version'], None)
+    raise HorsiesDefect('lost_call_runs', f'the lost call names the workflow form {form!r}, which this client does not know')
 
 
 def _task_runs(runs: _LostRuns, subtag: str) -> _core.LostTaskRuns:

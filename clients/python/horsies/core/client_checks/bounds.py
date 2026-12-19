@@ -119,7 +119,7 @@ def _queue_problems(queue: Queue) -> list[ConfigProblem]:
     limit = queue._cap._limit
     if limit is not None and not QUEUE_CAP_MINIMUM <= limit <= QUEUE_CAP_MAXIMUM:
         problems.append(_out_of_bound(subject, f'cap is {limit}; it is {QUEUE_CAP_MINIMUM} to {QUEUE_CAP_MAXIMUM}'))
-    problems.extend(_name_problems(subject, queue._name))
+    problems.extend(_name_problems(subject, queue._name, 'queue name'))
     return problems
 
 
@@ -132,22 +132,30 @@ def is_unencodable_text(text: str) -> bool:
     return False
 
 
-def _name_problems(subject: str, name: str) -> list[ConfigProblem]:
-    return [_unencodable_name(subject)] if is_unencodable_text(name) else []
+def _name_problems(subject: str, name: str, what: str = 'name') -> list[ConfigProblem]:
+    if not is_unencodable_text(name):
+        return []
+    owner = what if is_unencodable_text(subject) else f'{subject} {what}'
+    return [_unencodable_problem(owner, what)]
 
 
-def _unencodable_name(subject: str) -> ConfigProblem:
-    return _problem(CheckProblemCode.NAME_INVALID, subject, 'the name has a lone surrogate that UTF-8 cannot encode')
+def _unencodable_problem(subject: str, what: str) -> ConfigProblem:
+    return _problem(
+        CheckProblemCode.TEXT_NOT_UTF8,
+        subject,
+        f'the {what} has a lone surrogate that UTF-8 cannot encode',
+    )
 
 
 def _name_out_of_bounds(name: str) -> bool:
     return name == '' or len(name.encode('utf-8')) > REGISTRY_NAME_MAX_BYTES
 
 
-def _definition_name_problems(subject: str, name: str) -> list[ConfigProblem]:
-    """`NAME_INVALID` for a definition name that the bridge cannot read: empty, above the byte bound, or unencodable."""
+def _definition_name_problems(subject: str, name: str, what: str) -> list[ConfigProblem]:
+    """`NAME_INVALID` for a definition name that the bridge cannot read (empty or above the byte bound), or
+    `TEXT_NOT_UTF8` when UTF-8 cannot encode it."""
     if is_unencodable_text(name):
-        return [_unencodable_name(subject)]
+        return [_unencodable_problem(what, what)]
     if _name_out_of_bounds(name):
         size = len(name.encode('utf-8'))
         return [
@@ -188,7 +196,7 @@ def _workflow_value_problems(workflow: AnyWorkflow) -> list[ConfigProblem]:
 
 def _task_problems(task: Task[object, object, object]) -> list[ConfigProblem]:
     subject = f'task {task.name}'
-    problems = _definition_name_problems(subject, task.name)
+    problems = _definition_name_problems(subject, task.name, 'task name')
     problems.extend(_timeout_problems(subject, task._timeout))
     problems.extend(_retry_problems(subject, task._retry))
     problems.extend(_error_code_problems(subject, task._err_type))
@@ -200,7 +208,7 @@ def _task_problems(task: Task[object, object, object]) -> list[ConfigProblem]:
 
 def _database_step_problems(step: DatabaseStepTask[object, object, object]) -> list[ConfigProblem]:
     subject = f'task {step.name}'
-    problems = _definition_name_problems(subject, step.name)
+    problems = _definition_name_problems(subject, step.name, 'task name')
     problems.extend(_timeout_problems(subject, step._timeout))
     problems.extend(_error_code_problems(subject, step._err_type))
     if step._retry is not None:
@@ -245,7 +253,7 @@ def definition_bounds(definitions: Definitions, *, queues_checked_by_core: bool 
     for workflow in definitions._workflows:
         if isinstance(workflow, (DurableFunction, Graph)):
             typed_workflow = cast('DurableFunction[object, object, object] | Graph[object, object]', workflow)
-            found.extend(_definition_name_problems(f'workflow {workflow.name}', workflow.name))
+            found.extend(_definition_name_problems(f'workflow {workflow.name}', workflow.name, 'workflow name'))
             found.extend(_workflow_value_problems(typed_workflow))
             found.extend(_error_code_problems(f'workflow {workflow.name}', typed_workflow._err_type))
             queues.append(typed_workflow._execution._queue)
@@ -258,9 +266,13 @@ def definition_bounds(definitions: Definitions, *, queues_checked_by_core: bool 
             ):
                 core_unreadable = True
     for schedule in definitions._schedules:
-        found.extend(_name_problems(f'schedule {schedule._name}', schedule._name))
+        found.extend(_name_problems(f'schedule {schedule._name}', schedule._name, 'schedule name'))
         if is_unencodable_text(schedule._name):
             core_unreadable = True
+    extra_text_problems = _extra_definition_text_problems(definitions)
+    if extra_text_problems:
+        found.extend(extra_text_problems)
+        core_unreadable = True
     seen: set[tuple[str, int, int | None]] = set()
     priority_refused = False
     for queue in queues:
@@ -278,6 +290,104 @@ def definition_bounds(definitions: Definitions, *, queues_checked_by_core: bool 
     return DefinitionBounds(problems=tuple(found), core_can_read=not (core_unreadable or priority_refused))
 
 
+def _field_text_problem(owner: str, what: str, text: str) -> ConfigProblem | None:
+    """`TEXT_NOT_UTF8` for a text of an owner that UTF-8 cannot encode; the subject names the owner and the field."""
+    if not is_unencodable_text(text):
+        return None
+    subject = what if is_unencodable_text(owner) else f'{owner} {what}'
+    return _unencodable_problem(subject, what)
+
+
+def _run_limit_text_problems(run_limit: object) -> list[ConfigProblem]:
+    from horsies._definitions import KeyedRunLimit, RunLimit
+
+    if run_limit is None:
+        return []
+    if isinstance(run_limit, RunLimit):
+        problem = _field_text_problem(f'run limit {run_limit._name}', 'run limit name', run_limit._name)
+        return [] if problem is None else [problem]
+    if isinstance(run_limit, KeyedRunLimit):
+        owner = f'run limit {run_limit._limit._name}'
+        problems: list[ConfigProblem] = []
+        name_problem = _field_text_problem(owner, 'run limit name', run_limit._limit._name)
+        if name_problem is not None:
+            problems.append(name_problem)
+        if run_limit._field is not None:
+            field_problem = _field_text_problem(owner, 'key field', run_limit._field)
+            if field_problem is not None:
+                problems.append(field_problem)
+        return problems
+    return []
+
+
+def _retry_text_problems(retry: object) -> list[ConfigProblem]:
+    from horsies._definitions import Retry
+    from horsies.core.retry_wire import retry_code_strings
+
+    if not isinstance(retry, Retry) or retry._kind == 'NONE':
+        return []
+    problems: list[ConfigProblem] = []
+    for code in retry_code_strings(retry):
+        problem = _field_text_problem('error code text', 'error code text', code)
+        if problem is not None:
+            problems.append(problem)
+    return problems
+
+
+def _extra_definition_text_problems(definitions: Definitions) -> list[ConfigProblem]:
+    """`TEXT_NOT_UTF8` problems of definition texts that the bridge reads as Rust text and the other checks do not
+    cover: published value names, signal names, run limit names and key fields, retry code texts, wait and end hook
+    target names, schedule target names and time zones. The task, workflow, queue, schedule and error-code name
+    checks report their texts in `definition_bounds`. Pure."""
+    from horsies._class_markers import signal_name_of
+    from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task
+
+    problems: list[ConfigProblem] = []
+    for task in definitions._tasks:
+        if isinstance(task, Task):
+            owner = f'task {task.name}'
+            for value in task._published:
+                problem = _field_text_problem(owner, 'published value name', value.name)
+                if problem is not None:
+                    problems.append(problem)
+            problems.extend(_run_limit_text_problems(task._run_limit))
+            problems.extend(_retry_text_problems(task._retry))
+        elif isinstance(task, DatabaseStepTask):
+            problems.extend(_retry_text_problems(task._retry))
+    for workflow in definitions._workflows:
+        if isinstance(workflow, (DurableFunction, Graph)):
+            owner = f'workflow {workflow.name}'
+            version_owner = f'{owner} version {workflow.version}'
+            for signal_cls in workflow._signals:
+                name = signal_name_of(signal_cls)
+                if name is not None:
+                    problem = _field_text_problem(owner, 'signal name', name)
+                    if problem is not None:
+                        problems.append(problem)
+            for value in workflow._published:
+                problem = _field_text_problem(owner, 'published value name', value.name)
+                if problem is not None:
+                    problems.append(problem)
+            problems.extend(_run_limit_text_problems(workflow._run_limit))
+            for target in workflow._waits_on:
+                problem = _field_text_problem(version_owner, 'wait target name', target.name)
+                if problem is not None:
+                    problems.append(problem)
+            for hook in workflow._end_hooks:
+                problem = _field_text_problem(version_owner, 'end hook target name', hook._target.name)
+                if problem is not None:
+                    problems.append(problem)
+    for schedule in definitions._schedules:
+        owner = f'schedule {schedule._name}'
+        problem = _field_text_problem(owner, 'schedule target name', schedule._target.name)
+        if problem is not None:
+            problems.append(problem)
+        timezone_problem = _field_text_problem(owner, 'time zone', schedule._timezone.key)
+        if timezone_problem is not None:
+            problems.append(timezone_problem)
+    return problems
+
+
 def _error_code_problems(subject: str, error_type: object) -> list[ConfigProblem]:
     problems: list[ConfigProblem] = []
     for cls in declared_error_classes(error_type):
@@ -293,16 +403,37 @@ def _error_code_problems(subject: str, error_type: object) -> list[ConfigProblem
                     f'{subject}: the code of the declared error {cls.__name__} is {code!r}; a code is text',
                 )
             )
+        elif is_unencodable_text(code):
+            problems.append(_unencodable_problem('error code text', 'error code text'))
     return problems
+
+
+def _is_duration_micros_field(path: str) -> bool:
+    """`True` when the compiled settings field at `path` holds microseconds of a duration."""
+    key = path.rsplit('.', 1)[-1]
+    return key.endswith('_us') or key == 'every_micros'
 
 
 def _integer_problems(path: str, value: object, found: list[ConfigProblem]) -> None:
     """A whole number of the compiled settings below 0 or above `WIRE_INTEGER_MAXIMUM`, and the same in a nested list
-    or mapping. A boolean is not a number here."""
+    or mapping. A duration in microseconds below zero is `DURATION_NOT_ABOVE_ZERO`. A boolean is not a number here."""
     if isinstance(value, bool):
         return
     if isinstance(value, int):
-        if not 0 <= value <= WIRE_INTEGER_MAXIMUM:
+        if value < 0:
+            if _is_duration_micros_field(path):
+                found.append(
+                    _problem(
+                        CheckProblemCode.DURATION_NOT_ABOVE_ZERO,
+                        f'config {path}',
+                        f'{path} is {value}; a duration is above zero',
+                    )
+                )
+            else:
+                found.append(
+                    _out_of_bound(f'config {path}', f'{path} is {value}; it is 0 to {WIRE_INTEGER_MAXIMUM}')
+                )
+        elif value > WIRE_INTEGER_MAXIMUM:
             found.append(_out_of_bound(f'config {path}', f'{path} is {value}; it is 0 to {WIRE_INTEGER_MAXIMUM}'))
         return
     if isinstance(value, Mapping):
@@ -330,18 +461,29 @@ def _worker_without_queue_priorities(worker: object) -> object:
 
 
 def config_bound_problems(
-    config: Mapping[str, object], cluster_settings: Mapping[str, object]
+    config: Mapping[str, object],
+    cluster_settings: Mapping[str, object],
+    duplicate_app_databases: tuple[str, ...] = (),
 ) -> list[ConfigProblem]:
     """The bound problems of the compiled settings (`compile_client_config`) and of the compiled cluster settings: a
-    number outside the width of its field, a metrics port outside 1 to 65535, a scheduler interval that is not whole
-    seconds from 1 to 60, and a name or a url that UTF-8 cannot encode."""
+    number outside the width of its field, a duration below zero (`DURATION_NOT_ABOVE_ZERO`), a metrics port outside
+    1 to 65535, a scheduler interval that is not whole seconds from 1 to 60, an application database name listed
+    twice (`APP_DATABASE_NAME_REPEATED`), and a name or a url that UTF-8 cannot encode."""
     from horsies._app import LogFormat
 
     found: list[ConfigProblem] = []
-    for key in ('database', 'scheduler', 'app_databases'):
+    for key in ('database', 'app_databases'):
         _integer_problems(key, config.get(key), found)
     _integer_problems('worker', _worker_without_queue_priorities(config.get('worker')), found)
     _integer_problems('cluster', cluster_settings, found)
+    for name in duplicate_app_databases:
+        found.append(
+            _problem(
+                CheckProblemCode.APP_DATABASE_NAME_REPEATED,
+                f'config app_databases.{name}',
+                f'app database `{name}` is listed twice; each app database has one entry',
+            )
+        )
     telemetry = cast('Mapping[str, object]', config['telemetry'])
     logs = telemetry['logs']
     if logs not in {log_format.value for log_format in LogFormat}:
@@ -361,10 +503,25 @@ def config_bound_problems(
     scheduler = config.get('scheduler')
     if isinstance(scheduler, Mapping):
         interval_us = cast('int', cast('Mapping[str, object]', scheduler)['check_interval_us'])
-        whole = interval_us % _MICROSECONDS_PER_SECOND == 0
         low = SCHEDULER_INTERVAL_MINIMUM // timedelta(microseconds=1)
         high = SCHEDULER_INTERVAL_MAXIMUM // timedelta(microseconds=1)
-        if not whole or not low <= interval_us <= high:
+        if interval_us <= 0:
+            found.append(
+                _problem(
+                    CheckProblemCode.DURATION_NOT_ABOVE_ZERO,
+                    'config scheduler.check_interval',
+                    f'check_interval is {timedelta(microseconds=interval_us)}; a duration is above zero',
+                )
+            )
+        elif interval_us % _MICROSECONDS_PER_SECOND != 0:
+            found.append(
+                _problem(
+                    CheckProblemCode.DURATION_NOT_WHOLE_SECONDS,
+                    'config scheduler.check_interval',
+                    f'check_interval is {timedelta(microseconds=interval_us)}; it is whole seconds from 1 to 60',
+                )
+            )
+        elif not low <= interval_us <= high:
             found.append(
                 _out_of_bound(
                     'config scheduler.check_interval',
@@ -383,5 +540,5 @@ def config_bound_problems(
     if isinstance(worker, Mapping):
         name = cast('Mapping[str, object]', worker)['name']
         if isinstance(name, str) and is_unencodable_text(name):
-            found.append(_unencodable_name('config worker.name'))
+            found.append(_unencodable_problem('config worker.name', 'worker name'))
     return found

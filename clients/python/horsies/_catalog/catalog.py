@@ -1279,6 +1279,12 @@ class CheckProblemCode(Enum):
     DURATION_NOT_WHOLE_SECONDS = 'DURATION_NOT_WHOLE_SECONDS'
     """A duration is not a whole number of seconds (the interval of a schedule fires at whole seconds)."""
 
+    TEXT_NOT_UTF8 = 'TEXT_NOT_UTF8'
+    """A text of the configuration or the definitions has a lone surrogate that UTF-8 cannot encode."""
+
+    APP_DATABASE_NAME_REPEATED = 'APP_DATABASE_NAME_REPEATED'
+    """An application database name is listed more than once."""
+
 
 class ClientFamily(Enum):
     """The client library that installed a database."""

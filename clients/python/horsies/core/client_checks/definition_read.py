@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast, get_origin
 
 from horsies._catalog.catalog import CheckProblemCode
+from horsies._reasons import HorsiesDefect
 from horsies.core.client_checks.subject import HostProblem, HostSubject, host_problem, workflow_subject
 from horsies._outcomes import Err
 from horsies.core.codec import check_wire_type, decode_bytes, encode_value, unwrap_type
@@ -30,7 +31,9 @@ def _check_run_limit_key(subject: HostSubject, run_limit: RunLimit | KeyedRunLim
 
     if not isinstance(run_limit, KeyedRunLimit) or run_limit._scope != 'INPUT_FIELD':
         return
-    field = run_limit._field or ''
+    field = run_limit._field
+    if field is None:
+        raise HorsiesDefect('check.run_limit', 'core fact missing: a run limit keyed by input field names no field')
     u = unwrap_type(input_type)
     if isinstance(u, type) and dataclasses.is_dataclass(u):
         names = {f.name for f in dataclasses.fields(u)}

@@ -213,7 +213,12 @@ impl<'py> IntoPyObject<'py> for PyStepOutcome {
     }
 }
 
-struct PyStepCallerReply(Option<WireReply>);
+enum StepCallerWireFailure {
+    Closed,
+    Dropped,
+}
+
+struct PyStepCallerReply(Result<WireReply, StepCallerWireFailure>);
 
 impl<'py> IntoPyObject<'py> for PyStepCallerReply {
     type Target = PyTuple;
@@ -222,11 +227,16 @@ impl<'py> IntoPyObject<'py> for PyStepCallerReply {
 
     fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         match self.0 {
-            Some(reply) => PyWireReply(reply).into_pyobject(py),
-            None => Err(custom_defect_py_err(
+            Ok(reply) => PyWireReply(reply).into_pyobject(py),
+            Err(StepCallerWireFailure::Closed) => Err(custom_defect_py_err(
                 py,
                 "DatabaseStepTask.tx",
                 "no open database step transaction",
+            )),
+            Err(StepCallerWireFailure::Dropped) => Err(custom_defect_py_err(
+                py,
+                "DatabaseStepTask.tx",
+                "the step caller wire channel closed before it answered",
             )),
         }
     }
@@ -333,24 +343,27 @@ async fn send_step_stmt(
     {
         return StepStatementOutcome::Refused(StepStatementRefusal::NoOpenStep);
     }
-    rx.await.unwrap_or(StepStatementOutcome::Refused(
-        StepStatementRefusal::NoOpenStep,
-    ))
+    match rx.await {
+        Ok(outcome) => outcome,
+        Err(_) => StepStatementOutcome::Failed(StepStatementFailure::OutcomeUnknown {
+            message: "the step statement channel closed before it answered".to_owned(),
+        }),
+    }
 }
 
 async fn send_step_caller_wire(
     sender: &mpsc::Sender<StepTxMsg>,
     call: WireCall,
-) -> Option<WireReply> {
+) -> Result<WireReply, StepCallerWireFailure> {
     let (reply, rx) = oneshot::channel();
     if sender
         .send(StepTxMsg::CallerWire { call, reply })
         .await
         .is_err()
     {
-        return None;
+        return Err(StepCallerWireFailure::Closed);
     }
-    rx.await.ok()
+    rx.await.map_err(|_| StepCallerWireFailure::Dropped)
 }
 
 fn parse_step_params(list: &Bound<'_, PyList>) -> PyResult<Vec<StepParam>> {
@@ -454,4 +467,55 @@ fn step_rows_to_py<'py>(py: Python<'py>, rows: Vec<StepRow>) -> PyResult<Bound<'
         out.append(py_row)?;
     }
     Ok(out)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use horsies_core::host::step_statements::StepStatementFailure;
+    use horsies_core::host::StepStatementRefusal;
+
+    #[tokio::test]
+    async fn a_dropped_step_statement_reply_is_outcome_unknown_not_no_open_step() {
+        let (sender, mut receiver) = CoreStepTx::pair();
+        let holder = tokio::spawn(async move {
+            let message = receiver.recv().await.expect("the statement message");
+            match message {
+                StepTxMsg::Statement { statement: _, reply } => drop(reply),
+                StepTxMsg::CallerWire { .. } => unreachable!("the test sends a statement"),
+            }
+        });
+        let outcome = send_step_stmt(
+            &sender.sender,
+            StepStatement {
+                sql: "SELECT 1".to_owned(),
+                params: Vec::new(),
+            },
+        )
+        .await;
+        holder.await.expect("the test holder ends");
+        assert!(matches!(
+            outcome,
+            StepStatementOutcome::Failed(StepStatementFailure::OutcomeUnknown { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_closed_step_channel_is_no_open_step() {
+        let (sender, receiver) = CoreStepTx::pair();
+        drop(receiver);
+        let outcome = send_step_stmt(
+            &sender.sender,
+            StepStatement {
+                sql: "SELECT 1".to_owned(),
+                params: Vec::new(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            outcome,
+            StepStatementOutcome::Refused(StepStatementRefusal::NoOpenStep)
+        ));
+    }
 }
