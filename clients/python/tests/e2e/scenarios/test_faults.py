@@ -88,8 +88,6 @@ BUG_DATABASE_STEP_CRASH: Final = (
 )
 
 APPROVER: Final = 'ops'
-MAX_EXTRA_ATTEMPTS_PER_CRASH: Final = 1
-"""The catalog entry: at most one extra attempt per crash point, with a loss code."""
 
 BATCH: Final = Batch(
     batch_id='b1',
@@ -298,17 +296,7 @@ async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_th
         replaced = await live_worker_ids(rt.app) != workers_before
         assert replaced == effect.worker_replaced, f'{point.name}: worker replaced {replaced}, expected {effect.worker_replaced}'
 
-        # effects_once, bodies_bounded: the specified effects once; only the attempt that the crash ended may repeat.
-        repeats = inv.check_effects_once_after_crash(scenario.url, EXPECTED_EFFECTS, max_repeats=MAX_EXTRA_ATTEMPTS_PER_CRASH)
-        extra = inv.check_body_starts_after_crash(
-            scenario.url, NORMAL_STARTS, max_extra=MAX_EXTRA_ATTEMPTS_PER_CRASH + effect.extra_database_steps,
-            may_start_fewer=frozenset({('price', 'b1')}),
-        )
-        db_extra = sum(count - 1 for count in Counter(s.key for s in ledger.body_starts(scenario.url, 'dbstep')).values())
-        assert db_extra == effect.extra_database_steps, f'{point.name}: {db_extra} extra database step starts'
-        assert repeats <= extra, f'{repeats} repeated effects but {extra} extra body starts'
-
-        # history_matches_effects: the attempts that a loss ended, and the wake-ups that WORKER_LOST ended.
+        # history_matches_effects: the attempts that a loss ended.
         runs = await task_runs_of(rt.app, prog, root)
         expected_loss_code = (
             horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
@@ -319,6 +307,19 @@ async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_th
             rt.app, runs, expected_code=expected_loss_code, expected_ended_by=expected_ended_by
         )
         assert lost == effect.lost_attempts, f'{point.name}: {lost} lost attempts, expected {effect.lost_attempts}'
+
+        # effects_once, bodies_bounded: the specified effects once; each repeated effect and each extra body start
+        # belongs to a lost attempt of its own key.
+        repeats = inv.check_effects_once_after_crash(scenario.url, EXPECTED_EFFECTS, lost_by_label=lost_by_label)
+        extra = inv.check_body_starts_after_crash(
+            scenario.url, NORMAL_STARTS, lost_by_label=lost_by_label,
+            may_start_fewer=frozenset({('price', 'b1')}),
+        )
+        db_extra = sum(count - 1 for count in Counter(s.key for s in ledger.body_starts(scenario.url, 'dbstep')).values())
+        assert db_extra == effect.extra_database_steps, f'{point.name}: {db_extra} extra database step starts'
+        assert repeats <= extra, f'{repeats} repeated effects but {extra} extra body starts'
+
+        # The workers of the lost attempts.
         assert extra - db_extra <= lost, f'{extra - db_extra} extra task body starts but {lost} lost attempts'
         for label, run in runs.items():
             for attempt in (await inv.attempts(rt.app, run))[:-1]:
@@ -374,6 +375,8 @@ async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_th
             assert original.attempt == repeat.attempt - 1, (
                 f'{point.name}: repeat of {label} in attempt {repeat.attempt}, first apply in attempt {original.attempt}'
             )
+
+        # The wake-ups that WORKER_LOST ended.
         lost_wake_ups = 0
         for run in await workflow_runs_of(rt.app, prog, root):
             wake_ups = inv.events_of(await inv.history(rt.app, run), horsies.WakeUpEndedEvent)

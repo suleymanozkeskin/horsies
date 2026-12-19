@@ -125,14 +125,14 @@ async def test_grf_02_join_edge_cases_skip_fail_and_complete_as_the_joins_say(sc
         await wait_until(after_skipped, bound=STEP_BOUND, what='the quorum node skipped before its third parent ended')
         assert any(s.key == f'{QUORUM}:p3' for s in ledger.body_starts(scenario.url, 'slow')), 'p3 is not at its gate'
         assert not any(e.effect == 'slow' for e in ledger.effects(scenario.url)), 'p3 ended before the skip'
-        still_open = await app.wait(quorum_run, max_wait=timedelta(0))
-        assert isinstance(still_open, horsies.StillOpen), still_open
-        assert still_open.state in (horsies.WorkflowRunStateCode.ACTIVE, horsies.WorkflowRunStateCode.ENDING), still_open
         quorum_end = await wait_for_end(app, quorum_run, bound=STEP_BOUND)
         assert is_end_join_not_met(quorum_end), quorum_end
+        await check_node_skipped(app, quorum_run, 'after', prog.ok_node)
         for node_id in ('p1', 'p2'):
             assert is_unhandled_exception((await node(app, quorum_run, node_id, prog.boom_node)).outcome), node_id
-        # The ending graph stops the running parent: p3 reads cancelled by the ending workflow, and its body applied nothing.
+        # The ending graph starts only after the join skipped, and stops the running parent: p3 reads cancelled by
+        # the ending workflow and applied nothing. A live open read can miss that window because the run can end
+        # before the read; the cancelled-by-ending outcome keeps the order as a durable fact.
         stopped = (await node(app, quorum_run, 'p3', prog.slow_node)).outcome
         assert isinstance(stopped, horsies.NotCompleted) and isinstance(stopped.reason, horsies.Cancelled), stopped
         assert stopped.reason.code is horsies.CancelCause.CANCELLED_BY_WORKFLOW_ENDING, stopped
