@@ -336,15 +336,9 @@ async def test_a_task_input_with_a_field_named_transaction_is_sent_in_a_caller_t
 # --- held calls: the answer of a keyed call in a caller transaction
 
 
-HELD_REASON = (
-    'a keyed call in a caller transaction is held; the client raises a defect "the answer of a held call carries no '
-    'pre-assigned run id yet (the core does not give one)" instead of giving SendHeld'
-)
-
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, reason=f'held keyed send: {HELD_REASON}')
 async def test_a_keyed_send_in_a_caller_transaction_is_held_and_after_the_commit_the_answer_is_the_first_run_or_a_key_conflict(
     db_url: str,
 ) -> None:
@@ -356,13 +350,16 @@ async def test_a_keyed_send_in_a_caller_transaction_is_held_and_after_the_commit
                 first = await tx.send_keyed(_double, 1, key=key)
                 second = await tx.send_keyed(_double, 2, key=key)
         assert isinstance(first, horsies.SendHeld) and isinstance(second, horsies.SendHeld), (first, second)
-        answers = [await rt.app.call_answer(held.call) for held in (first, second)]
-    assert isinstance(answers[0], horsies.Found) and isinstance(answers[1], horsies.Found), answers
+        await _idle(rt)
+        first_answer = await rt.app.call_answer(first.call)
+        second_answer = await rt.app.call_answer(second.call)
+    assert isinstance(first_answer, horsies.Sent) and not first_answer.already_sent, first_answer
+    assert first_answer.run.id == first.run.id, first_answer
+    assert isinstance(second_answer, horsies.KeyConflict) and second_answer.run.id == first.run.id, second_answer
 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, reason=f'held keyed rerun: {HELD_REASON}')
 async def test_a_keyed_rerun_in_a_caller_transaction_is_held_and_its_call_text_parses_back_to_the_same_call(
     db_url: str,
 ) -> None:
