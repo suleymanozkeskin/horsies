@@ -1,6 +1,6 @@
-# The sets of generated cases (design 6.1). `sets.py` reads this file; the `[generated]` block of the catalog
-# (roadmap/durable-execution/redesign/e2e/catalog.toml) holds the same seed counts, the measured time per case and the
-# budgets, and `check_catalog.py` fails when the two differ or a set does not fit its budget.
+# The sets of generated cases. `sets.py` reads this file; the `[generated]` block of the scenario catalog holds the same
+# seed counts, the measured time per case and the budgets, and the catalog check fails when the two differ or a set does
+# not fit its budget.
 #
 # Every set runs the corpus (`corpus/`) besides its seeds. `corpus_reserved` is the number of corpus entries that the
 # budget keeps room for (a test fails when the corpus has more).

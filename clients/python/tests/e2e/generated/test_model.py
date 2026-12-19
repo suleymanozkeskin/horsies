@@ -1,4 +1,4 @@
-"""Package 2 checks: the reference model (design section 8, row 2).
+"""Checks of the reference model.
 
 Golden cases: each expected result below is derived by hand from the promise it cites, then compared with the model. The
 reasoning is written beside the case. The model is never the source of an expected value.
@@ -180,7 +180,7 @@ def test_g03_a_declared_error_is_retried_and_the_second_attempt_applies_the_effe
 
 def test_g04_exhausted_retries_and_return_err_fail_the_run_with_the_declared_error() -> None:
     """3 attempts, all declared errors: the step ends Failed(ERR_B). `OnFailReturnErr(ERR_C)` makes the body return Err(ERR_C):
-    the run ends FAILED with that error (D36)."""
+    the run ends FAILED with that error."""
     script = (declared('ERR_B'), declared('ERR_B'), declared('ERR_B'))
     step = run_step('r.s0', 'gen_task_declared', *script, on_fail=OnFailReturnErr('ERR_C'))
     found = result(case_of(durable('r', step)))

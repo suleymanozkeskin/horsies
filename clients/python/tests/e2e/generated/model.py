@@ -97,7 +97,7 @@ def loss_code_of_crash_point(point: str, mode: str) -> str | None:
     Promises R10 (the loss codes are separate codes) and catalog `CMP` crash entries (line 1218: isolated, the attempt of a
     dead child ends `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`; shared seats, the occupants of a dead child end
     `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`). A process that dies before the end of its attempt is written
-    (worker death, engine crash) ends the attempt `ATTEMPT_LOST_WITH_WORKER` (D05).
+    (worker death, engine crash) ends the attempt `ATTEMPT_LOST_WITH_WORKER`.
 
     A child that dies in its body with ONE occupant (what the test runtime runs: one attempt per child) is blamed alone, in
     every mode: the core code `LostWithSharedChildProcess` needs two or more occupants. The code of a shared child with
@@ -113,7 +113,7 @@ def loss_code_of_crash_point(point: str, mode: str) -> str | None:
         case 'AFTER_BEGIN_COMMIT' | 'BEFORE_END_COMMIT':
             return LOST_WITH_WORKER
         case 'AFTER_WAKE_UP_BEGIN_COMMIT' | 'BEFORE_WAKE_UP_SLICE_COMMIT' | 'AFTER_FRONTIER_COMMIT':
-            return LOST_WITH_WORKER  # an inline attempt lost with its wake-up (D07)
+            return LOST_WITH_WORKER  # an inline attempt lost with its wake-up
         case (
             'AFTER_SEND_COMMIT'
             | 'AFTER_CLAIM_COMMIT'

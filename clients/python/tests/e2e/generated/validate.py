@@ -313,7 +313,7 @@ def _check_work(work: Work, kind: str, mode: Mode, in_list: bool, found: list[Vi
     if work.palette_task not in allowed:
         found.append(Violation('step_kind', work.path, f'{work.palette_task} does not fit step kind {kind}'))
     if kind == 'inline' and mode != 'shared_async':
-        found.append(Violation('step_kind', work.path, 'an inline step needs the mode shared_async (D06)'))
+        found.append(Violation('step_kind', work.path, 'an inline step needs the mode shared_async'))
     if not 1 <= len(work.script) <= MAX_ATTEMPTS:
         found.append(Violation('script', work.path, f'script length {len(work.script)} is outside 1..{MAX_ATTEMPTS}'))
     for behaviour in work.script:

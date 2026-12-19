@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Final
 
-# Engine limit: the depth limit of a run tree (core/src/core/defaults.rs, `DEPTH_LIMIT` of the design, section 1.3).
+# Engine limit: the depth limit of a run tree (core/src/core/defaults.rs `WORKFLOW_TREE_DEPTH_MAXIMUM`).
 ENGINE_RUN_DEPTH_LIMIT: Final[int] = 32
 
 # Source: design 1.4. The hand-written scenarios reach depth 3 (CMP-02); one level more. The depth-limit chain covers 32.

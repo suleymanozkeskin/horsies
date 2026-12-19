@@ -1,4 +1,4 @@
-"""Package 1 checks: the case text, the stream and the generator (design section 8, row 1)."""
+"""Checks of the case text, the stream and the generator."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Package 5 checks: the checker (design section 8, row 5).
+"""Checks of the checker.
 
 The base of each test is an observation of a real case on the test runtime, stored in `fixtures/` with its case text (the
 case text is in the file, so a change of the generator does not change the fixture). Each fixture passes every invariant.
