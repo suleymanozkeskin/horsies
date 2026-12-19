@@ -46,6 +46,34 @@ function unhandledAnswer(message: string): NativeTaskAnswer {
   return { kind: "UNHANDLED", message };
 }
 
+/** Writes a defect text to the stop cell. When the text is longer than the cell, the cell gets the defect that
+ * refuses it, so the seat reads which defect limits the text. */
+function reportStopDefect(cell: SeatStopCell, message: string): void {
+  try {
+    writeSeatStopDefect(cell, message);
+  } catch (cause) {
+    if (!(cause instanceof HorsiesDefect)) {
+      throw cause;
+    }
+
+    writeSeatStopDefect(cell, cause.message);
+  }
+}
+
+/** Writes the stop request to the cell. When the cause is longer than the cell, the cell gets the defect that refuses
+ * it, so the seat reads a defect instead of no stop request. */
+function reportStopRequested(cell: SeatStopCell, cause: string, requestedAtUs: bigint): void {
+  try {
+    writeSeatStopRequested(cell, cause, requestedAtUs);
+  } catch (error) {
+    if (!(error instanceof HorsiesDefect)) {
+      throw error;
+    }
+
+    writeSeatStopDefect(cell, error.message);
+  }
+}
+
 interface ActiveJob {
   readonly id: number;
   readonly inv: NativeTaskInvocation;
@@ -241,14 +269,14 @@ class SeatPool {
     try {
       envelope = job.inv.attempt.stopRequest();
     } catch (cause) {
-      writeSeatStopDefect(slot.stopCell, seatFailureText(cause));
+      reportStopDefect(slot.stopCell, seatFailureText(cause));
 
       return;
     }
 
     switch (envelope.kind) {
       case "thrown":
-        writeSeatStopDefect(slot.stopCell, `the stop request failed: ${JSON.stringify(envelope.thrown)}`);
+        reportStopDefect(slot.stopCell, `the stop request failed: ${JSON.stringify(envelope.thrown)}`);
 
         return;
       case "value": {
@@ -264,18 +292,18 @@ class SeatPool {
         const requestedAtUs = request.requestedAtUs;
 
         if (typeof cause !== "string" || cause.length === 0 || requestedAtUs === null || requestedAtUs === undefined) {
-          writeSeatStopDefect(slot.stopCell, "a stop request of the attempt names no cause or no time");
+          reportStopDefect(slot.stopCell, "a stop request of the attempt names no cause or no time");
 
           return;
         }
 
-        writeSeatStopRequested(slot.stopCell, cause, requestedAtUs);
+        reportStopRequested(slot.stopCell, cause, requestedAtUs);
 
         return;
       }
 
       default:
-        writeSeatStopDefect(slot.stopCell, "the stop request envelope has an unknown kind");
+        reportStopDefect(slot.stopCell, "the stop request envelope has an unknown kind");
     }
   }
 

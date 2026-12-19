@@ -221,12 +221,13 @@ fn parse_test_runtime_inputs(
 #[pymethods]
 impl CoreTestRuntime {
     #[staticmethod]
-    #[pyo3(signature = (inputs, url, wake_up_crash_limit=None))]
+    #[pyo3(signature = (inputs, url, wake_up_crash_limit=None, give_up_after_micros=None))]
     fn create_async<'py>(
         py: Python<'py>,
         inputs: &Bound<'py, PyDict>,
         url: String,
         wake_up_crash_limit: Option<u32>,
+        give_up_after_micros: Option<u64>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let loop_slot = EventLoopSlot::default();
         loop_slot.capture_running(py);
@@ -241,6 +242,10 @@ impl CoreTestRuntime {
                 let mut builder = TestRuntime::create(rt_inputs, &url);
                 if let Some(limit) = wake_up_crash_limit {
                     builder = builder.wake_up_crash_limit(limit);
+                }
+                if let Some(micros) = give_up_after_micros {
+                    builder = builder
+                        .give_up_after(horsies_core::client::GiveUpAfter::from_micros(micros));
                 }
                 let result = Box::pin(std::future::IntoFuture::into_future(builder)).await;
                 PyCreateOutcome { result, loop_slot }
