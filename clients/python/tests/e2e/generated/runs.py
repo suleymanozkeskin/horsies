@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final, Literal, cast
 
 import horsies
 from tests.e2e.generated.bounds import MAX_RUNS
@@ -168,7 +168,97 @@ async def _index_pass(app: horsies.AsyncHorsies, pal: Palette) -> dict[str, RunH
             found[started.child_path] = RunHandle(
                 handle.path, handle.kind, handle.name, handle.workflow_ref, handle.task_ref, started.sender
             )
+    for hook in pal.hook_log.records():
+        found.setdefault(hook.path, RunHandle(hook.path, 'task', 'gen_hook_task', None, hook.run, hook.subject))
+    for maker, ref in makers:
+        discovered = await _discover_hook_runs(app, pal, maker, ref)
+        if isinstance(discovered, EngineFailure):
+            return discovered
+        for path, handle in discovered.items():
+            found.setdefault(path, handle)
     return found
+
+
+def _first_path(value: object) -> str | None:
+    if isinstance(value, dict):
+        record = cast('dict[str, object]', value)
+        path = record.get('path')
+        if isinstance(path, str):
+            return path
+        for item in record.values():
+            found_item = _first_path(item)
+            if found_item is not None:
+                return found_item
+    elif isinstance(value, list):
+        for item in cast('list[object]', value):
+            found_item = _first_path(item)
+            if found_item is not None:
+                return found_item
+    return None
+
+
+async def _discover_hook_runs(
+    app: horsies.AsyncHorsies,
+    pal: Palette,
+    maker: str,
+    ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
+) -> dict[str, RunHandle] | EngineFailure:
+    """The hook task runs of one workflow run, read through `app.end_hooks` for its steps (test runtime and live)."""
+    found: dict[str, RunHandle] = {}
+    steps = await _steps_of(app, ref)
+    if isinstance(steps, EngineFailure):
+        return steps
+    for number, node in steps:
+        probe: int | str = node if isinstance(node, str) else number
+        try:
+            answer = await app.end_hooks(ref, step=probe)
+        except (horsies.HorsiesDefect, TypeError, ValueError):
+            continue
+        if not isinstance(answer, horsies.Found):
+            continue
+        for hook_id in answer.value.runs:
+            if not isinstance(hook_id, horsies.TaskRunId):
+                continue
+            task_ref = horsies.TaskRunRef.of_id(hook_id)
+            read = await app.input(task_ref)
+            if not isinstance(read, horsies.Found):
+                continue
+            encoded = read.value
+            if not isinstance(encoded, horsies.EncodedValue):
+                continue
+            try:
+                data = json.loads(encoded.text)
+            except json.JSONDecodeError:
+                continue
+            subject = _first_path(data)
+            if subject is None:
+                continue
+            path = f'{subject}.hook'
+            found[path] = RunHandle(path, 'task', 'gen_hook_task', None, task_ref, subject)
+    return found
+
+
+async def _steps_of(
+    app: horsies.AsyncHorsies,
+    ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
+) -> list[tuple[int | None, str | None]] | EngineFailure:
+    listed: list[tuple[int | None, str | None]] = []
+    after: horsies.PageCursor | None = None
+    for _ in range(PAGE_BOUND):
+        answer = await app.steps(ref, page_size=PAGE_SIZE, after=after)
+        if isinstance(answer, horsies.NotRead):
+            return listed
+        if not isinstance(answer, horsies.Found):
+            return EngineFailure('app.steps', repr(answer))
+        for step in answer.value.items:
+            number = getattr(step, 'number', None)
+            node = getattr(step, 'node', None)
+            if isinstance(number, int) or isinstance(node, str):
+                listed.append((number if isinstance(number, int) else None, node if isinstance(node, str) else None))
+        after = answer.value.next_page
+        if after is None:
+            return listed
+    return EngineFailure('app.steps', f'more than {PAGE_BOUND} pages')
 
 
 async def _mark_children(

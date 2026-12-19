@@ -398,11 +398,11 @@ def test_g25_a_signal_to_an_ended_run_is_refused() -> None:
 
 def test_g55_a_known_dedup_key_gives_duplicate_even_after_the_run_ended() -> None:
     """R14 (a dedup key that was accepted gives Duplicate): the run ends in window 0, the same send comes again in window 1.
-    The engine answers `duplicate` for the known key (landing seed 125); the model lists `Q-DUPLICATE-AFTER-RUN-END`."""
+    The lead decided a known dedup key answers `duplicate` (or a conflict) before `RunEnded`."""
     send = dict(dedup='d', key=None)
     found = result(case_of(durable('r'), signal(0, 'r', 'GenNote', 'p0', **send), signal(1, 'r', 'GenNote', 'p0', **send)))
     assert [f.outcome for f in found.signals['r']] == ['buffered', 'duplicate']
-    assert 'Q-DUPLICATE-AFTER-RUN-END' in found.assumptions
+    assert found.assumptions == frozenset()
     fresh = result(case_of(durable('r'), signal(1, 'r', 'GenNote', 'p0', dedup='d')))
     assert [f.outcome for f in fresh.signals['r']] == ['run_ended']
 
@@ -419,19 +419,16 @@ def test_g26_a_signal_with_another_match_key_stays_buffered() -> None:
     assert found.left_buffered == {'r': (0,)}
 
 
-def test_g27_a_signal_and_a_timeout_in_one_window_are_a_pick_point_with_one_outcome() -> None:
-    """G04: a signal and a timeout at the same moment give exactly one outcome. The wait opens in window 0 with `until` 2;
-    the send is in window 2. Both are allowed; a timeout first turns the delivery into a buffered signal."""
+def test_g27_a_signal_and_a_timeout_in_one_window_give_the_timer_and_buffer_the_signal() -> None:
+    """G04 and the lead decision on question 11: a timer wins a tie with a signal; the signal stays buffered."""
     case = case_of(durable('r', WaitFirst((ArrivalMember('L1', 'GenNote', None),), 2)), signal(2, 'r', 'GenNote', 'p0'))
-    key = 'wait_first:r:0'
-    by_signal = result(case, Choices(picks={key: 'L1'}))
-    assert entries(by_signal)[0]['winner'] == 'L1'
-    assert [f.outcome for f in by_signal.signals['r']] == ['delivered']
-    by_timer = result(case, Choices(picks={key: TIME_REACHED}))
+    by_timer = result(case, Choices(picks={'wait_first:r:0': TIME_REACHED}))
     assert entries(by_timer)[0] == {'i': 0, 's': 'wait_first', 'winner': TIME_REACHED}
-    assert [(f.outcome, f.consumed_by) for f in by_timer.signals['r']] == [('buffered', None)]
+    assert [(f.outcome, f.consumed_by) for f in by_timer.signals['r']] == [('delivered', None)]
     assert by_timer.left_buffered == {'r': (0,)}
-    assert by_signal.choice_points[0] == PickChoice(key, frozenset({'L1', TIME_REACHED}), 'L1', False)
+    point = next(p for p in by_timer.choice_points if isinstance(p, PickChoice))
+    assert point.allowed == frozenset({'L1', TIME_REACHED})
+    assert by_timer.assumptions == frozenset()
 
 
 def test_g28_two_members_ready_in_one_window_are_a_pick_point() -> None:

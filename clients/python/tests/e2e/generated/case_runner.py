@@ -65,6 +65,7 @@ async def run_case(case: Case) -> CaseObserved | CaseNotObserved:
     pal.read_log.clear()
     pal.send_log.clear()
     pal.start_log.clear()
+    pal.hook_log.clear()
     started = time.monotonic()
     admin_url, name, url = create_temp_database()
     try:

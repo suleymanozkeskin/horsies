@@ -49,15 +49,13 @@ REFERENCE_SEED_1234567: Final[tuple[int, ...]] = (
 # Pinned hashes of seeds 1 to 5: a change of the generator shows here. Bump `GEN_VERSION` and these together.
 # The values come from the first complete run of this generator (a tripwire, not an oracle).
 EXPECTED_HASHES: Final[tuple[str, ...]] = (
-    '35e19148468cd671',
-    '049d33b2918b807d',
-    '884c3b34ecb7b0ea',
-    '5e6d5be081299fd1',
-    'ade3159eaeb450f5',
+    '794ab53c009abff6',
+    '7135c0d6577fe922',
+    '7416ffc49f73453e',
+    '2815efa1f0eab123',
+    'd41e3a8507ddceb9',
 )
-"""Generator version 7. Seeds 1, 2, 3 and 5 have a plain start of the root: the text of each, with the version set to 6 and no
-`root_start`, hashes to the version-6 pin (`1aaf7a038fc7a488`, `1524602d581260c1`, `06752e4775539273`, `03c5b2b1e4b14c6c`): the draws
-of the start are the last of a case, so no earlier draw moved. Seed 4 has a keyed start with a repeat, so its text differs."""
+"""Generator version 8. Pinned hashes of seeds 1 to 5."""
 
 
 def test_splitmix64_matches_the_reference_vectors() -> None:
@@ -140,7 +138,7 @@ def _walk(value: object, counts: Counter[str]) -> None:
         counts[type(value).__name__] += 1
         for field in dataclasses.fields(value):
             _walk(getattr(value, field.name), counts)
-            if field.name in ('palette_task', 'kind', 'point', 'signal', 'at_parent_end', 'limit', 'mode', 'keep'):
+            if field.name in ('palette_task', 'kind', 'point', 'signal', 'at_parent_end', 'limit', 'mode', 'keep', 'hook'):
                 counts[f'{field.name}={getattr(value, field.name)}'] += 1
     elif isinstance(value, tuple):
         items: tuple[object, ...] = typing.cast('tuple[object, ...]', value)
@@ -196,7 +194,8 @@ def test_every_production_is_reachable_and_counts_are_printed() -> None:
         'kind=queued', 'kind=inline', 'kind=database', 'at_parent_end=CANCEL', 'at_parent_end=KEEP_RUNNING',
         'limit=per_creating_run', 'limit=none', 'keep=forever', 'keep=long', 'signal=GenNote', 'signal=GenTight', 'signal=GenAsk',
         'mode=isolated', 'mode=shared_async', 'mode=shared_thread', 'mode=mixed',
-        *(f'palette_task={task}' for task in ALL_PALETTE_TASKS),
+        'MoveToVersion', 'NewSegment', 'KeyedSendRoot', 'hook=True',
+        *(f'palette_task={task}' for task in ALL_PALETTE_TASKS if task != 'gen_hook_task'),
         *(f'point={point}' for point in CRASH_POINTS),
     ]
     missing = [name for name in wanted if counts[name] == 0]

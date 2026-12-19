@@ -111,6 +111,31 @@ class StartLog:
         return tuple(self._records)
 
 
+@dataclass(frozen=True, slots=True)
+class HookRecord:
+    """One end hook task run that a palette body started: its path (`<subject>.hook`), the subject work path and its ref."""
+
+    path: str
+    subject: str
+    run: horsies.TaskRunRef[object, object, object]
+
+
+class HookLog:
+    """The end hook task runs of one case (test runtime only); the runner clears it before each case."""
+
+    def __init__(self) -> None:
+        self._records: list[HookRecord] = []
+
+    def append(self, record: HookRecord) -> None:
+        self._records.append(record)
+
+    def clear(self) -> None:
+        self._records.clear()
+
+    def records(self) -> tuple[HookRecord, ...]:
+        return tuple(self._records)
+
+
 @dataclass(slots=True)
 class RunState:
     """What one execution of a durable body has made so far: the handles by label and the summary entries."""

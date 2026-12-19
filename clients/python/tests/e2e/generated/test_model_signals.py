@@ -66,7 +66,7 @@ def test_g58_a_dedup_key_with_another_payload_after_the_run_ended_is_a_conflict(
     events = (signal(0, 'r', 'GenNote', 'p0', dedup='d'), signal(1, 'r', 'GenNote', 'p1', dedup='d'))
     found = result(case_of(Durable('r', 1, (), ReturnOk()), *events))
     assert [f.outcome for f in found.signals['r']] == ['buffered', 'conflict']
-    assert 'Q-DUPLICATE-AFTER-RUN-END' in found.assumptions
+    assert found.assumptions == frozenset()
 
 
 def _siblings() -> Graph:
@@ -201,7 +201,7 @@ def test_g72_the_cancel_policy_does_not_change_the_result_when_no_attempt_is_run
     one = result(case_of(_sleeper(), _cancel(1, 'r', 'LET_RUNNING_STEPS_FINISH')))
     other = result(case_of(_sleeper(), _cancel(1, 'r', 'STOP_RUNNING_STEPS')))
     assert one.runs == other.runs
-    assert 'Q-OPERATOR-CANCEL-RUNNING-STEPS-POLICY-NO-OPEN-ATTEMPT' in one.assumptions
+    assert one.assumptions == frozenset()
 
 
 def test_g73_a_cancel_of_the_parent_cancels_a_cancel_child_and_not_a_keep_running_child() -> None:
@@ -239,18 +239,14 @@ def test_g75_a_cancel_of_a_slow_retry_that_is_due_stops_the_attempt_that_never_r
     assert found.works['r.s0'].effect == 'absent'
 
 
-def test_g76_a_cancel_of_an_ended_run_is_refused_as_ended_and_a_cancelled_run_has_a_pick() -> None:
-    """R38 (typed refusal `RunAlreadyEnded` of a command on an ended run), Q-CANCEL-OF-AN-ENDED-RUN-ANSWER: a cancel after the run
-    completed is `run_already_ended`. A cancel of a run that ended cancelled has two allowed words; the pick decides."""
+def test_g76_a_cancel_of_an_ended_run_is_refused_as_ended_cancelled_runs_included() -> None:
+    """R38 and the lead decision on question 14: every cancel of an ended run answers `run_already_ended` with the end
+    kind and time; never `already_in_target_state`."""
     late = result(case_of(Durable('r', 1, (), ReturnOk()), _cancel(1, 'r')))
     assert [f.outcome for f in late.signals['r']] == ['run_already_ended']
-    assert 'Q-CANCEL-OF-AN-ENDED-RUN-ANSWER' in late.assumptions
-    picks = {'cancel_answer:1': 'already_in_target_state'}
-    twice = result(case_of(_sleeper(), _cancel(1, 'r'), _cancel(2, 'r')), Choices(picks=picks))
-    assert [f.outcome for f in twice.signals['r']] == ['applied', 'already_in_target_state']
-    other = result(case_of(_sleeper(), _cancel(1, 'r'), _cancel(2, 'r')), Choices(picks={'cancel_answer:1': 'run_already_ended'}))
-    assert [f.outcome for f in other.signals['r']] == ['applied', 'run_already_ended']
-
+    assert late.assumptions == frozenset()
+    twice = result(case_of(_sleeper(), _cancel(1, 'r'), _cancel(2, 'r')))
+    assert [f.outcome for f in twice.signals['r']] == ['applied', 'run_already_ended']
 
 def test_g77_a_cancel_of_a_run_that_never_existed_is_not_sent() -> None:
     """R14 and R38 (a command to an id with no run: `RunNotFound`, the driver word `not_sent`): the child was made in the cancel
@@ -259,7 +255,7 @@ def test_g77_a_cancel_of_a_run_that_never_existed_is_not_sent() -> None:
     program = Durable('r', 1, (StartChild('L1', child, 'CANCEL'),), ReturnOk())
     case = case_of(program, _cancel(1, 'r.s0'))
     assert [f.outcome for f in result(case, Choices(picks={'run_exists:r.s0': 'never_existed'})).signals['r.s0']] == ['not_sent']
-    exists = result(case, Choices(picks={'run_exists:r.s0': 'exists', 'cancel_answer:0': 'run_already_ended'}))
+    exists = result(case, Choices(picks={'run_exists:r.s0': 'exists'}))
     assert [f.outcome for f in exists.signals['r.s0']] == ['run_already_ended']
 
 

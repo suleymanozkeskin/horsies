@@ -31,7 +31,7 @@ from tests.e2e.generated.choices import choices_of
 from tests.e2e.generated.generate import generate
 from tests.e2e.generated.listing import listing
 from tests.e2e.generated.live_filter import LivePlan, NotLive, plan_live
-from tests.e2e.generated.model import ChoiceRefused, Choices, PickChoice, Q_LOST_START_REPLY, expect
+from tests.e2e.generated.model import ChoiceRefused, Choices, PickChoice, expect
 from tests.e2e.generated.moves import candidates, case_size
 from tests.e2e.generated.test_checks import assert_only
 from tests.e2e.generated.test_model import case_of, durable, result, work
@@ -51,13 +51,13 @@ def keyed(start: KeyedStart, *events: Event, mode: Mode = 'isolated') -> Case:
 def test_a_plain_start_answers_started() -> None:
     found = result(case_of(durable('r', STEP)))
     assert found.start_answer == 'started'
-    assert Q_LOST_START_REPLY not in found.assumptions
+    assert not [p for p in found.choice_points if isinstance(p, PickChoice) and p.key.startswith('start_answer:')]
 
 
 def test_a_keyed_start_with_no_lost_reply_answers_started() -> None:
     found = result(keyed(KeyedStart(False)))
     assert found.start_answer == 'started'
-    assert Q_LOST_START_REPLY not in found.assumptions
+    assert found.assumptions == frozenset()
 
 
 @pytest.mark.parametrize('same_input,word', [(True, 'replayed'), (False, 'key_conflict')])
@@ -72,18 +72,19 @@ def test_a_repeat_after_the_run_ended_is_still_answered_by_the_key() -> None:
     assert found.signals['r'][0].outcome == 'replayed'
 
 
-@pytest.mark.parametrize('taken', ['started', 'replayed'])
-def test_a_lost_reply_leaves_the_answer_of_the_first_call_to_the_engine(taken: str) -> None:
+def test_a_lost_reply_answers_started_with_already_started_false() -> None:
+    """Question 5, decided by the lead: a repaired lost-reply start returns Started with already_started false; the engine
+    answers true today (core item 62). The model has no pick here."""
     case = keyed(KeyedStart(True))
-    found = result(case, Choices(picks={'start_answer:r': taken}))
-    assert found.start_answer == taken
-    assert Q_LOST_START_REPLY in found.assumptions
-    point = next(p for p in found.choice_points if isinstance(p, PickChoice) and p.key == 'start_answer:r')
-    assert point.allowed == frozenset({'started', 'replayed'}) and point.taken == taken and not point.defaulted
+    found = result(case, Choices(picks={'start_answer:r': 'replayed'}))
+    assert found.start_answer == 'started'
+    assert found.assumptions == frozenset()
+    assert not [p for p in found.choice_points if isinstance(p, PickChoice) and p.key == 'start_answer:r']
 
 
-def test_a_pick_outside_the_two_answers_of_a_lost_reply_is_refused() -> None:
-    refused = expect(keyed(KeyedStart(True)), Choices(picks={'start_answer:r': 'key_conflict'}))
+def test_a_pick_outside_the_answers_of_a_crash_and_a_lost_reply_is_refused() -> None:
+    case = dataclasses.replace(keyed(KeyedStart(True)), faults=(Fault(0, 'AFTER_SEND_COMMIT'),))
+    refused = expect(case, Choices(picks={'start_answer:r': 'replayed'}))
     assert isinstance(refused, ChoiceRefused)
 
 
@@ -159,14 +160,15 @@ async def test_a_keyed_start_repeated_with_both_inputs_passes_every_invariant(mo
 
 
 @pytest.mark.asyncio
-async def test_a_lost_reply_of_the_start_is_repaired_inside_the_call_and_the_repeat_is_replayed() -> None:
+async def test_a_lost_reply_of_the_start_is_judged_against_the_decided_started_answer() -> None:
     case = keyed(KeyedStart(True), Event(1, RepeatStart('r', True)))
     seen = await observed(case)
     assert seen.driven.started_how == 'replayed'
     assert [e.outcome for e in seen.driven.events] == ['replayed']
-    assert choices_of(case, seen.observation).picks['start_answer:r'] == 'replayed'
     report = judge(case, seen.observation)
-    assert report.passed, format_report(report)
+    assert report.broken == ('signals_once',), format_report(report)
+    first = report.first
+    assert first is not None and first.subject == 'the answer of the root start'
 
 
 @pytest.mark.asyncio
@@ -200,10 +202,10 @@ def test_a_crash_armed_before_the_first_call_gives_maybe_started() -> None:
     assert result(dataclasses.replace(case_of(durable('r', STEP)), faults=(CRASH,))).start_answer == 'maybe_started'
 
 
-def test_a_crash_and_a_lost_reply_on_the_first_call_leave_three_answers_to_the_engine() -> None:
+def test_a_crash_and_a_lost_reply_on_the_first_call_leave_two_answers_to_the_engine() -> None:
     found = result(dataclasses.replace(keyed(KeyedStart(True)), faults=(CRASH,)))
     point = next(p for p in found.choice_points if isinstance(p, PickChoice) and p.key == 'start_answer:r')
-    assert point.allowed == frozenset({'started', 'replayed', 'maybe_started'})
+    assert point.allowed == frozenset({'started', 'maybe_started'})
 
 
 def test_a_crash_armed_after_the_first_call_may_take_a_repeat() -> None:

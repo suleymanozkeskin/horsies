@@ -1,0 +1,61 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 10,
+    "mode": "isolated",
+    "program": {
+      "body": [],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "root_send": {
+      "key": {
+        "keep": "long",
+        "t": "SendKey",
+        "text": "gen-send-0000000000000263"
+      },
+      "lose_first_reply": true,
+      "t": "KeyedSendRoot",
+      "work": {
+        "hook": false,
+        "palette_task": "gen_task_none",
+        "path": "q",
+        "script": [
+          {
+            "t": "ScriptOk"
+          }
+        ],
+        "t": "Work"
+      }
+    },
+    "root_start": {
+      "t": "PlainStart"
+    },
+    "runtime": "test_runtime",
+    "seed": "0000000000000263",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "signals_once",
+      "subject_kind": "the answer of the root send"
+    }
+  ],
+  "name": "lost_send_reply_answers_replayed",
+  "reason": "core item 62: a lost-reply repair answers what the first call caused (already_sent false for the task run this call sent); the engine answers replayed today",
+  "saved_on": "2026-12-19",
+  "status": "open",
+  "target": {
+    "difference": null,
+    "engine_code": null,
+    "invariant": "signals_once",
+    "subject_kind": "the answer of the root send"
+  }
+}

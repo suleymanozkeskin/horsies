@@ -2,7 +2,7 @@
   "case": {
     "events": [],
     "faults": [],
-    "gen_version": 7,
+    "gen_version": 10,
     "mode": "shared_async",
     "program": {
       "body": [
@@ -13,6 +13,7 @@
           },
           "t": "RunStep",
           "work": {
+            "hook": false,
             "palette_task": "gen_task_declared",
             "path": "r.s2",
             "script": [
@@ -35,6 +36,7 @@
       "t": "Durable",
       "version": 1
     },
+    "root_send": null,
     "root_start": {
       "t": "PlainStart"
     },

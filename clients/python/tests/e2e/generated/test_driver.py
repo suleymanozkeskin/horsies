@@ -104,7 +104,7 @@ async def test_a_fault_is_armed_before_its_step_and_reported() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('seed', [2, 19, 20, 21])
+@pytest.mark.parametrize('seed', [2, 20, 21, 24])
 async def test_one_seed_gives_one_observation_when_no_two_siblings_race(seed: int) -> None:
     case = generate(seed)
     assert not _has_siblings(case), 'a case with siblings races: the order of their begins is the engine pick'

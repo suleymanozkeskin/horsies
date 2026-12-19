@@ -48,7 +48,7 @@ from tests.e2e.generated.model import (
     loss_codes_of_mode,
     view_json,
 )
-from tests.e2e.generated.validate import iter_runs
+from tests.e2e.generated.validate import durable_bodies, iter_runs
 from tests.e2e.generated.views import JsonObject
 
 InvariantName = Literal[
@@ -303,6 +303,7 @@ def model_end(expectation: Expectation, observation: JsonObject) -> list[Finding
         observed, expected = _object(_object(seen)['end']), end_json(run.end)
         if observed.get('end') != 'UNREADABLE' and _loosen(observed) != _loosen(expected):
             found.append(Finding('model_end', path, expected, observed, run.end_window))
+        found.extend(_version_findings(path, run, _object(seen)))
         found.extend(_published_findings(run, _object(seen)))
     for path, run in runs.items():
         if path not in expectation.runs and path not in expectation.open_runs:
@@ -323,6 +324,14 @@ def model_end(expectation: Expectation, observation: JsonObject) -> list[Finding
         if path not in expectation.works:
             found.append(Finding('model_end', path, 'no such task run', _object(work)['view'], None))
     return found
+
+
+def _version_findings(path: str, run: RunExpectation, seen: JsonObject) -> list[Finding]:
+    """D40: a run keeps its version unless a version move or a new segment moves it; the observed run version equals the
+    model's."""
+    if seen.get('version') != run.version:
+        return [Finding('model_end', f'{path} version', run.version, seen.get('version'), run.end_window)]
+    return []
 
 
 def _published_findings(run: RunExpectation, seen: JsonObject) -> list[Finding]:
@@ -382,8 +391,12 @@ def _recorded_views(case: Case, observation: JsonObject) -> list[Finding]:
         run = runs.get(spec.path)
         if not isinstance(spec, Durable) or run is None:
             continue
+        last_body = durable_bodies(spec)[-1]
         for entry in entries_of(_object(run)):
-            statement = spec.body[int(entry['i'])]
+            index = int(entry['i'])
+            if not 0 <= index < len(last_body):
+                continue
+            statement = last_body[index]
             match statement:
                 case RunStep(work=work):
                     other = works.get(work.path)
@@ -514,6 +527,7 @@ def history_matches_effects(expectation: Expectation, observation: JsonObject) -
     fired = _fired_count(observation)
     loss_budget = {
         'queued': fired[EXTRA_START_POINT],
+        'hook': fired[EXTRA_START_POINT],
         'inline': sum(fired[point] for point in WAKE_UP_LOSS_POINTS),
         'database': 0,
     }
@@ -599,7 +613,21 @@ def history_consistent(expectation: Expectation, observation: JsonObject) -> lis
             found.append(Finding('history_consistent', f'{path}: {what}', wanted, seen, window))
         if path in expectation.runs:
             found.extend(_quarantine_findings(path, expectation.runs[path].quarantine, events, window))
+            found.extend(_segment_findings(path, expectation.runs[path].segments, events, window))
     return found
+
+
+def _segment_findings(path: str, segments: int, events: list[JsonObject], window: int | None) -> list[Finding]:
+    """D45: each new segment seals the old one with a wake-up that ended `NEW_SEGMENT`; a run makes exactly
+    `segments - 1` new segments."""
+    seen = sum(
+        1
+        for e in events
+        if e['event'] == 'WakeUpEnded' and e.get('ended_how') == 'NEW_SEGMENT'
+    )
+    if seen != segments - 1:
+        return [Finding('history_consistent', f'{path}: new segment wake-ups', segments - 1, seen, window)]
+    return []
 
 
 def _quarantine_findings(path: str, wanted: QuarantineExpectation, events: list[JsonObject], window: int | None) -> list[Finding]:
@@ -661,7 +689,7 @@ def _record_texts(case: Case) -> dict[tuple[str, int], str]:
         (spec.path, position): statement.text
         for spec, _ in iter_runs(case.program)
         if isinstance(spec, Durable)
-        for position, statement in enumerate(spec.body)
+        for position, statement in enumerate(durable_bodies(spec)[-1])
         if isinstance(statement, Record)
     }
 
@@ -679,8 +707,20 @@ def signals_once(case: Case, expectation: Expectation, observation: JsonObject) 
     started = _object(observation['drive'])['started_how']
     if started != expectation.start_answer:
         found.append(Finding('signals_once', 'the answer of the root start', expectation.start_answer, started, 0))
+    found.extend(_send_answer_findings(expectation, observation))
     found.extend(_crashed_start_calls(case, observation))
     return found
+
+
+def _send_answer_findings(expectation: Expectation, observation: JsonObject) -> list[Finding]:
+    """The answer of the outside keyed send root equals the model's (question 5, core item 62: a repaired lost reply answers
+    `sent`)."""
+    if expectation.send_answer is None:
+        return []
+    sent = _object(observation['drive']).get('send_started_how')
+    if sent != expectation.send_answer:
+        return [Finding('signals_once', 'the answer of the root send', expectation.send_answer, sent, 0)]
+    return []
 
 
 def _crashed_start_calls(case: Case, observation: JsonObject) -> list[Finding]:
@@ -747,7 +787,8 @@ def choice_allowed(refusal: ChoiceRefused | None, expectation: Expectation | Non
         return [Finding('choice_allowed', refusal.subject, 'an allowed choice', refusal.cause, None)]
     if expectation is None:
         return []
-    held = set(_runs(observation)) | set(_works(observation))
+    runs = _runs(observation)
+    held = set(runs) | set(_works(observation))
     found: list[Finding] = []
     for point in expectation.choice_points:
         if not isinstance(point, PickChoice) or not point.defaulted:
@@ -755,6 +796,8 @@ def choice_allowed(refusal: ChoiceRefused | None, expectation: Expectation | Non
         subject = point.key.split(':')[1]
         if subject not in held:
             continue
+        if subject in runs and not entries_of(_object(runs[subject])):
+            continue  # a run that ended without a summary (cancelled, failed system) shows no entry of a pick
         found.append(Finding('choice_allowed', point.key, 'a choice read from the observation', f'defaulted to {point.taken}', None))
     return found
 

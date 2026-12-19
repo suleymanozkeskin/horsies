@@ -32,6 +32,7 @@ import horsies
 import psycopg
 from tests.e2e.generated.bounds import GEN_VERSION
 from tests.e2e.generated.case import Case, Durable, Run, StartStep, StopSteps
+from tests.e2e.generated.validate import durable_bodies
 from tests.e2e.generated.driver import Driven
 from tests.e2e.generated.palette import Palette
 from tests.e2e.generated.interpreter_support import ReadRecord
@@ -335,10 +336,12 @@ def _stop_views(case: Case, runs: dict[str, JsonObject], works: dict[str, JsonOb
             continue
         value = end['value']
         assert isinstance(value, dict)
-        label_to_path = {s.label: s.work.path for s in spec.body if isinstance(s, StartStep)}
+        last_body = durable_bodies(spec)[-1]
+        label_to_path = {s.label: s.work.path for s in last_body if isinstance(s, StartStep)}
         for entry in value['entries']:
             assert isinstance(entry, dict)
-            stmt = spec.body[int(entry['i'])]
+            index = int(entry['i'])
+            stmt = last_body[index] if index < len(last_body) else None
             if isinstance(stmt, StopSteps):
                 entry['views'] = [works[label_to_path[label]]['view'] for label in stmt.labels]
 
@@ -385,6 +388,7 @@ async def observe(
         'runtime': case.runtime,
         'drive': {
             'started_how': driven.started_how,
+            'send_started_how': driven.send_started_how,
             'steps': driven.steps,
             'ended_all': driven.ended_all,
             'windows': [

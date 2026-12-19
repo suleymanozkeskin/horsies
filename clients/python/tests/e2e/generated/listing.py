@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from tests.e2e.generated.case import (
     KeyedStart,
+    MoveToVersion,
+    NewSegment,
     PlainStart,
     RepeatStart,
     AllOf,
@@ -39,6 +41,8 @@ from tests.e2e.generated.case import (
     ScriptOk,
     ScriptRaises,
     CancelRun,
+    PauseRun,
+    ResumeRun,
     EventKind,
     SendSignal,
     SignalWaitNode,
@@ -77,7 +81,8 @@ def behaviour_text(behaviour: Behaviour) -> str:
 
 def work_text(work: Work) -> str:
     script = ', '.join(behaviour_text(b) for b in work.script)
-    return f'{work.palette_task} {work.path} script [{script}]'
+    hook = '; step end hook' if work.hook else ''
+    return f'{work.palette_task} {work.path} script [{script}]{hook}'
 
 
 def on_fail_text(on_fail: OnFail) -> str:
@@ -188,6 +193,17 @@ def run_lines(run: Run, depth: int) -> list[str]:
                     lines.append(f'{pad}{INDENT}ends: return ok')
                 case ReturnErr(code=code):
                     lines.append(f'{pad}{INDENT}ends: return err {code}')
+                case NewSegment(version=next_version, body=next_body, ending=next_ending):
+                    lines.append(f'{pad}{INDENT}ends: a new segment of version {next_version}:')
+                    for next_index, next_stmt in enumerate(next_body):
+                        lines.extend(stmt_lines(next_index, next_stmt, depth + 2))
+                    match next_ending:
+                        case ReturnOk():
+                            lines.append(f'{pad}{INDENT}{INDENT}next ends: return ok')
+                        case ReturnErr(code=code):
+                            lines.append(f'{pad}{INDENT}{INDENT}next ends: return err {code}')
+                        case _:
+                            lines.append(f'{pad}{INDENT}{INDENT}next ends: the body raises')
                 case BodyRaises():
                     lines.append(f'{pad}{INDENT}ends: the body raises (the run is blocked until an outside cancel)')
             return lines
@@ -206,6 +222,12 @@ def event_text(window: int, event: EventKind) -> str:
             return f'window {window}: send {event.signal} to {event.path} (payload {event.payload}, {key_text(event.match_key)}, {dedup})'
         case CancelRun(path=path, running_steps=running_steps):
             return f'window {window}: cancel {path} ({running_steps})'
+        case PauseRun(path=path):
+            return f'window {window}: pause {path}'
+        case ResumeRun(path=path):
+            return f'window {window}: resume {path}'
+        case MoveToVersion(path=path, version=version):
+            return f'window {window}: move {path} to version {version}'
         case RepeatStart(path=path, same_input=same_input):
             return f'window {window}: start {path} again with its key and ' + ('the same input' if same_input else 'another input')
 
@@ -219,6 +241,12 @@ def listing(case: Case) -> str:
             pass
         case KeyedStart(lose_first_reply=lose):
             lines.append('root start: keyed' + (', the reply of the first call is lost once' if lose else ''))
+    if case.root_send is not None:
+        root_send = case.root_send
+        lines.append(
+            f'root send: keyed {work_text(root_send.work)}; key {root_send.key.text} (keep {root_send.key.keep})'
+            + (', the reply of the first call is lost once' if root_send.lose_first_reply else '')
+        )
     lines.append('events:' + ('' if case.events else ' none'))
     lines.extend(f'{INDENT}{event_text(e.window, e.kind)}' for e in case.events)
     lines.append('faults:' + ('' if case.faults else ' none'))

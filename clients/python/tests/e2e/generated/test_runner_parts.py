@@ -8,7 +8,7 @@ import json
 import pathlib
 
 import pytest
-from tests.e2e.generated.case import CancelRun, RepeatStart, SendSignal, canonical_json, parse_case
+from tests.e2e.generated.case import CancelRun, MoveToVersion, PauseRun, RepeatStart, ResumeRun, SendSignal, canonical_json, parse_case
 from tests.e2e.generated.checks import Finding
 from tests.e2e.generated.corpus import (
     CorpusEntry,
@@ -197,6 +197,12 @@ def test_the_listing_shows_every_run_and_event_and_fault_of_one_hundred_cases() 
                     word = f'send {signal} to'
                 case CancelRun():
                     word = 'cancel'
+                case PauseRun():
+                    word = 'pause'
+                case ResumeRun():
+                    word = 'resume'
+                case MoveToVersion():
+                    word = 'move'
                 case RepeatStart():
                     word = 'start'
             assert f'{word} {event.kind.path}' in text

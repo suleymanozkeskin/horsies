@@ -21,6 +21,7 @@ PaletteTask = Literal[
     'gen_task_wait',
     'gen_db_step',
     'gen_db_step_retry',
+    'gen_hook_task',
 ]
 RetryTrigger = Literal['DECLARED', 'LOSS']
 SignalName = Literal['GenNote', 'GenTight', 'GenAsk']
@@ -60,6 +61,7 @@ RETRY_SPECS: Final[dict[PaletteTask, RetrySpec]] = {
     'gen_task_wait': RetrySpec(2, 1, DECLARED_ONLY),
     'gen_db_step': RetrySpec(1, 0, NO_TRIGGER),
     'gen_db_step_retry': RetrySpec(2, 0, DECLARED_ONLY),
+    'gen_hook_task': RetrySpec(1, 0, NO_TRIGGER),
 }
 
 # Which palette tasks each step kind may call.

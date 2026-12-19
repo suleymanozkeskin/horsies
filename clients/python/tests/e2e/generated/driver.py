@@ -34,15 +34,20 @@ from tests.e2e.generated.case import (
     Fault,
     CancelRun,
     KeyedStart,
+    MoveToVersion,
+    PauseRun,
     PlainStart,
+    ResumeRun,
     RepeatStart,
     RunningStepsName,
+    SendKey,
     SendSignal,
 )
 from tests.e2e.generated.model import DeliveryOutcome
+from tests.e2e.generated.interpreter_support import SendRecord
 from tests.e2e.generated.palette import Palette
 from tests.e2e.generated.palette_types import GenAsk, GenNote, GenTight, RunIn
-from tests.e2e.generated.program_text import run_input
+from tests.e2e.generated.program_text import run_input, work_input
 from tests.e2e.generated.runs import EngineFailure, RunHandle, index_runs, open_run_count
 
 SETTLE_STEP: Final = timedelta(seconds=SETTLE_STEP_SECONDS)
@@ -91,6 +96,8 @@ class WindowReport:
 
 StartedHow = Literal['started', 'replayed', 'maybe_started']
 """How the first call of the root start answered: `started` and `replayed` are `Started` with `already_started` false and true."""
+SendStartedHow = Literal['sent', 'replayed', 'maybe_started']
+"""How the outside keyed send root answered."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +106,7 @@ class Driven:
 
     root: RunHandle
     started_how: StartedHow
+    send_started_how: SendStartedHow | None
     steps: int
     windows: tuple[WindowReport, ...]
     faults: tuple[FaultReport, ...]
@@ -222,6 +230,18 @@ def _command_word(answer: object) -> DeliveryOutcome:
             raise AssertionError(f'a command answer that the driver has no word for: {answer!r}')
 
 
+def _move_word(answer: object) -> DeliveryOutcome:
+    match answer:
+        case horsies.VersionMoveRecorded():
+            return 'move_recorded'
+        case horsies.NotApplied(reason=horsies.CommandNotAllowedInState()):
+            return 'not_allowed_in_state'
+        case horsies.NotApplied(reason=horsies.RunAlreadyEnded()):
+            return 'run_already_ended'
+        case _:
+            raise AssertionError(f'a move-to-version answer that the driver has no word for: {answer!r}')
+
+
 async def send_event(
     app: horsies.AsyncHorsies, pal: Palette, index: int, event: Event
 ) -> EventReport | EngineFailure:
@@ -245,6 +265,17 @@ async def send_event(
                 target.workflow_ref, running_steps=_running_steps(running_steps), reason='generated case'
             )
             return EventReport(index, event.window, _command_word(answer), type(answer).__name__)
+        case PauseRun():
+            answer = await app.pause(target.workflow_ref, reason='generated case')
+            return EventReport(index, event.window, _command_word(answer), type(answer).__name__)
+        case ResumeRun():
+            answer = await app.resume(target.workflow_ref, reason='generated case')
+            return EventReport(index, event.window, _command_word(answer), type(answer).__name__)
+        case MoveToVersion(version=version):
+            ref = target.workflow_ref
+            assert isinstance(ref, horsies.DurableRunRef), f'a version move of a non-durable run {event.kind.path}'
+            answer = await app.move_to_version(ref, version=version, reason='generated case')
+            return EventReport(index, event.window, _move_word(answer), type(answer).__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -372,7 +403,13 @@ def root_key(case: Case) -> horsies.Once:
 
 def root_workflow(case: Case, pal: Palette) -> Any:
     """The workflow definition of the root run."""
-    return pal.workflows.durable_v1 if isinstance(case.program, Durable) else pal.workflows.graph
+    match case.program:
+        case Durable(version=1):
+            return pal.workflows.durable_v1
+        case Durable(version=2):
+            return pal.workflows.durable_v2
+        case _:
+            return pal.workflows.graph
 
 
 async def call_root_start(app: horsies.AsyncHorsies, pal: Palette, case: Case) -> object:
@@ -423,6 +460,57 @@ async def repeat_start(app: horsies.AsyncHorsies, pal: Palette, case: Case, inde
     return EventReport(index, event.window, _repeat_word(answer), type(answer).__name__)
 
 
+def _task_of(pal: Palette, name: str) -> object:
+    match name:
+        case 'gen_task_none':
+            return pal.tasks.gen_task_none
+        case 'gen_task_declared':
+            return pal.tasks.gen_task_declared
+        case 'gen_task_loss':
+            return pal.tasks.gen_task_loss
+        case 'gen_task_exponential':
+            return pal.tasks.gen_task_exponential
+        case 'gen_task_slow':
+            return pal.tasks.gen_task_slow
+        case 'gen_task_fanout':
+            return pal.tasks.gen_task_fanout
+        case 'gen_task_refuse':
+            return pal.tasks.gen_task_refuse
+        case 'gen_task_wait':
+            return pal.tasks.gen_task_wait
+        case _:
+            raise AssertionError(f'unknown palette task {name}')
+
+
+def _once_of(key: SendKey) -> horsies.Once:
+    match key.keep:
+        case 'forever':
+            return horsies.Once.forever(key.text)
+        case 'long':
+            return horsies.Once(key.text, keep=TIME_UNIT * KEY_KEEP_LONG_UNITS)
+
+
+async def start_root_send(
+    case: Case, pal: Palette, runtime: horsies.TestRuntime
+) -> SendStartedHow | None | EngineFailure:
+    """Starts the outside keyed send root when the case has one; loses its reply once when the case says so."""
+    root = case.root_send
+    if root is None:
+        return None
+    if root.lose_first_reply:
+        runtime.lose_next_reply(horsies.CallName.SEND)
+    task = _task_of(pal, root.work.palette_task)
+    answer = await runtime.app.send_keyed(task, work_input(root.work, 'queued'), key=_once_of(root.key))  # type: ignore[arg-type]
+    match answer:
+        case horsies.Sent(already_sent=already_sent, run=run):
+            pal.send_log.append(SendRecord('caller', root.work.path, root.work.palette_task, run))
+            return 'replayed' if already_sent else 'sent'
+        case horsies.MaybeSent():
+            return 'maybe_started'
+        case _:
+            return EngineFailure('app.send_keyed', repr(answer))
+
+
 async def drive(case: Case, pal: Palette, runtime: horsies.TestRuntime) -> DriveResult:
     """Runs `case` on `runtime` window by window. The ledger tables and the database-step table exist already."""
     counter = _Counter(case.faults)
@@ -442,7 +530,10 @@ async def drive(case: Case, pal: Palette, runtime: horsies.TestRuntime) -> Drive
             started_how = 'maybe_started'
         case _:
             return EngineFailure('app.start', repr(started))
-    return await _windows(case, pal, runtime, counter, base.value, started.run, started_how)
+    send_how = await start_root_send(case, pal, runtime)
+    if isinstance(send_how, EngineFailure):
+        return send_how
+    return await _windows(case, pal, runtime, counter, base.value, started.run, started_how, send_how)
 
 
 async def _windows(
@@ -453,6 +544,7 @@ async def _windows(
     base: datetime,
     root_ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
     started_how: StartedHow,
+    send_started_how: SendStartedHow | None,
 ) -> DriveResult:
     reports: list[WindowReport] = []
     events: list[EventReport] = []
@@ -491,6 +583,7 @@ async def _windows(
     return Driven(
         root=root,
         started_how=started_how,
+        send_started_how=send_started_how,
         steps=counter.steps,
         windows=tuple(reports),
         faults=_fault_reports(case.faults, counter),

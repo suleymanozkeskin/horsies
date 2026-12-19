@@ -67,6 +67,8 @@ NotLiveReason = Literal[
     'sent_or_started_run_log',
     'fault_without_live_form',
     'fault_without_target',
+    'root_send',
+    'end_hooks',
 ]
 
 
@@ -199,7 +201,9 @@ def _target_candidates(case: Case, expectation: Expectation, form: KillForm) -> 
     plan = plan_of(case.mode)
     found: list[str] = []
     for path, expected in sorted(expectation.works.items()):
-        work = works[path]
+        work = works.get(path)
+        if work is None:
+            continue
         if expected.effect_key[0] != 'queued' or expected.attempts_min < 1:
             continue
         match form:
@@ -249,6 +253,11 @@ def _fault_plan(case: Case, expectation: Expectation) -> tuple[LiveFault, ...] |
 def plan_live(case: Case) -> LiveVerdict:
     """The live plan of `case`, or the first reason that a live run cannot judge it. The model runs without the faults'
     effects: a fault takes an attempt, and the checker reads which attempt from the engine after the run."""
+    if case.root_send is not None:
+        return NotLive('root_send', case.root_send.work.path)
+    hooked = next((work.path for run, _depth in iter_runs(case.program) for work in works_of(run) if work.hook), None)
+    if hooked is not None:
+        return NotLive('end_hooks', hooked)
     if case.root_start == KeyedStart(lose_first_reply=True):
         return NotLive('lost_start_reply', 'a live caller cannot lose the reply of a start: only the test runtime can')
     sleeping = _statement_or_node_that_sleeps(case)

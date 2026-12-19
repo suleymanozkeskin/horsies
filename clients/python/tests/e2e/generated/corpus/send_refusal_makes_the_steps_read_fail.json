@@ -2,7 +2,7 @@
   "case": {
     "events": [],
     "faults": [],
-    "gen_version": 7,
+    "gen_version": 10,
     "mode": "isolated",
     "program": {
       "body": [
@@ -10,6 +10,7 @@
           "key": null,
           "t": "Send",
           "work": {
+            "hook": false,
             "palette_task": "gen_task_refuse",
             "path": "r.s0",
             "script": [
@@ -24,6 +25,7 @@
           "key": null,
           "t": "Send",
           "work": {
+            "hook": false,
             "palette_task": "gen_task_refuse",
             "path": "r.s1",
             "script": [
@@ -42,6 +44,7 @@
       "t": "Durable",
       "version": 1
     },
+    "root_send": null,
     "root_start": {
       "t": "PlainStart"
     },

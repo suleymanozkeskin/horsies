@@ -7,9 +7,10 @@ crashes with the seed.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Final, get_args
+from typing import Final, Literal, get_args
 
 from tests.e2e.generated.bounds import (
     DEPTH_CHAIN_ONE_IN,
@@ -43,7 +44,10 @@ from tests.e2e.generated.case import (
     Ending,
     Event,
     Fault,
+    KeyedSendRoot,
     KeyedStart,
+    MoveToVersion,
+    NewSegment,
     PlainStart,
     RepeatStart,
     RootStart,
@@ -141,6 +145,9 @@ SWARM_GROUPS: Final[tuple[str, ...]] = (
     'keys',
     'limits',
     'quarantine',
+    'hooks',
+    'segments',
+    'versions',
 )
 
 # Every decision site and its weights. Generator tuning: a weight changes the share of a shape, never a verdict.
@@ -179,7 +186,7 @@ WEIGHTS: Final[Mapping[str, Mapping[str, int]]] = {
     },
     'send_key': {'none': 2, 'fresh': 3, 'replay': 2, 'conflict': 1},
     'key_keep': {'forever': 1, 'long': 1},
-    'read_kind': {'now': 2, 'new_id': 2, 'origin': 1, 'root_origin': 1, 'segment_steps_left': 2},
+    'read_kind': {'now': 2, 'new_id': 2, 'origin': 1, 'root_origin': 1, 'segment_steps_left': 2, 'patch_applies': 1},
     'step_kind': {'queued': 6, 'inline': 2, 'database': 2},
     'queued_task': {
         'gen_task_none': 3,
@@ -207,6 +214,7 @@ WEIGHTS: Final[Mapping[str, Mapping[str, int]]] = {
     'dedup': {'fresh': 4, 'none': 2, 'duplicate': 1, 'conflict': 1},
     'cancel_count': {'one': 3, 'two': 1},
     'root_start': {'plain': 6, 'keyed': 2, 'keyed_lost': 2},
+    'hook': {'off': 4, 'on': 1},
     'repeat_input': {'same': 1, 'other': 1},
     'cancel_target': {'root': 2, 'any': 3},
     'running_steps': {'LET_RUNNING_STEPS_FINISH': 1, 'STOP_RUNNING_STEPS': 1},
@@ -273,6 +281,16 @@ class _Generator:
     def _key(self) -> str:
         return f'k{self.rng.between("key_number", 1, 2)}'
 
+    def _hook(self) -> bool:
+        if not self.groups['hooks']:
+            return False
+        return self.rng.pick_text('hook', WEIGHTS['hook']) == 'on'
+
+    def _first_version(self) -> Literal[1, 2]:
+        if self.groups['versions'] and self.rng.pick_text('first_version', {'v1': 1, 'v2': 1}) == 'v2':
+            return 2
+        return 1
+
     # --- works -----------------------------------------------------------------------------------------------
 
     def _behaviour(self) -> Behaviour:
@@ -334,6 +352,20 @@ class _Generator:
 
     # --- durable ---------------------------------------------------------------------------------------------
 
+    def segment_root(self, path: str, time_left: int) -> Durable:
+        """A durable run that rolls into a new segment (D45, D46): a short first body without open handles, then a new
+        segment with one step in the next version."""
+        first_version = self._first_version()
+        next_version: Literal[1, 2] = 2 if first_version == 1 else 1
+        body: list[Stmt] = []
+        if time_left >= 1:
+            body.append(Sleep(1))
+        next_path = f'{path}.next.s0'
+        self.runs_left -= 1
+        next_work = Work(next_path, 'gen_task_none', (ScriptOk(),))
+        next_body: tuple[Stmt, ...] = (RunStep('queued', next_work, OnFailContinue()),)
+        return Durable(path, first_version, tuple(body), NewSegment(next_version, next_body, ReturnOk()))
+
     def durable(self, path: str, depth: int, time_left: int) -> Durable:
         """A durable run whose worst length is at most `time_left` units."""
         scope = _Scope(path=path)
@@ -356,7 +388,8 @@ class _Generator:
                 ending = BodyRaises()
             case _:
                 ending = ReturnOk()
-        return Durable(path, 1, tuple(body), ending)
+        version = self._first_version()
+        return Durable(path, version, tuple(body), ending)
 
     def _statement(
         self, path: str, index: int, depth: int, time_left: int, body: tuple[Stmt, ...], scope: _Scope
@@ -415,12 +448,18 @@ class _Generator:
             case 'run_step':
                 step_kind = self._step_kind()
                 self.runs_left -= 1
-                return RunStep(step_kind, self._work(where, step_kind, False, room), self._on_fail())
+                work = self._work(where, step_kind, False, room)
+                if work.palette_task != 'gen_db_step_retry' and self._hook():
+                    work = dataclasses.replace(work, hook=True)
+                return RunStep(step_kind, work, self._on_fail())
             case 'start_step':
                 self.runs_left -= 1
                 label = self._label(scope)
                 scope.open_steps.append(label)
-                return StartStep(label, self._work(where, 'queued', False, room))
+                work = self._work(where, 'queued', False, room)
+                if self._hook():
+                    work = dataclasses.replace(work, hook=True)
+                return StartStep(label, work)
             case 'start_step_list':
                 return self._list(where, room, scope)
             case 'run_child':
@@ -656,6 +695,8 @@ class _Generator:
             case 'task':
                 self.runs_left -= 1
                 work = self._work(where, 'queued', False, room)
+                if self._hook():
+                    work = dataclasses.replace(work, hook=True)
                 return TaskNode(node_id, work, waits_for, self._bind(waits_for, earlier))
             case 'child':
                 return ChildNode(node_id, self.run(where, depth + 1, room, can_be_graph=self.groups['graphs']), waits_for)
@@ -752,7 +793,24 @@ class _Generator:
         cancels = (*(e for e in cancels if e.window not in {c.window for c in closing}), *closing)
         taken = {e.window for e in cancels}
         kept = tuple(e for e in signals if e.window not in taken)[: MAX_EVENTS - len(cancels)]
-        return tuple(sorted((*kept, *cancels), key=lambda event: event.window))
+        taken_all = {e.window for e in (*kept, *cancels)}
+        moves = self.version_events(program, taken_all)[: MAX_EVENTS - len(kept) - len(cancels)]
+        return tuple(sorted((*kept, *cancels, *moves), key=lambda event: event.window))
+
+    def version_events(self, program: Run, taken: set[int]) -> tuple[Event, ...]:
+        """One outside version move of a durable run (D38, D44)."""
+        if not self.groups['versions']:
+            return ()
+        durable = [run for run, _ in iter_runs(program) if isinstance(run, Durable)]
+        if not durable or self.rng.below('move_roll', 3) != 0:
+            return ()
+        target = durable[self.rng.choose_index('move_run', len(durable))]
+        version: Literal[1, 2] = 2 if target.version == 1 else 1
+        horizon = min(LAST_WINDOW, worst_length(program) + 1)
+        window = self.rng.below('move_window', horizon + 1)
+        if window in taken:
+            return ()
+        return (Event(window, MoveToVersion(target.path, version)),)
 
     def start_plan(self, program: Run, events: tuple[Event, ...]) -> tuple[RootStart, tuple[Event, ...]]:
         """How the root is started and the repeats of that start. Drawn after every other part of the case, so no earlier draw
@@ -776,6 +834,17 @@ class _Generator:
             per_window[window] = per_window.get(window, 0) + 1
             repeats.append(Event(window, RepeatStart(program.path, same_input)))
         return start, tuple(sorted((*events, *repeats), key=lambda event: event.window))
+
+    def send_plan(self, seed: int, faults: tuple[Fault, ...]) -> KeyedSendRoot | None:
+        """An outside keyed send root (a second root task run) with a kept or lost reply, drawn last so no earlier draw moves."""
+        if not self.groups['sends'] or self.rng.below('root_send_roll', 6) != 0:
+            return None
+        task = QUEUED_TASKS[self.rng.choose_index('root_send_task', len(QUEUED_TASKS))]
+        length = self.rng.between('root_send_script_len', 1, RETRY_SPECS[task].max_attempts)
+        script = tuple(self._behaviour() for _ in range(length))
+        lose = self.rng.pick_text('root_send_reply', {'kept': 1, 'lost': 1}) == 'lost'
+        work = Work('q', task, script)
+        return KeyedSendRoot(work, SendKey(f'gen-send-{seed_text(seed)}', 'long'), lose)
 
     def cancel_events(self, program: Run, signals: tuple[Event, ...]) -> tuple[Event, ...]:
         """One or two outside cancels, each alone in its window (a signal in that window is dropped: the order of a cancel and
@@ -929,12 +998,19 @@ def generate(seed: int) -> Case:
     else:
         can_be_graph = gen.groups['graphs']
         form = rng.pick_text('root_form', {'durable': 1, 'graph': 1 if can_be_graph else 0})
-        gen.runs_left -= 1
-        program = gen.graph('r', 1, time_left) if form == 'graph' else gen.durable('r', 1, time_left)
+        if form == 'durable' and gen.groups['segments'] and rng.below('segment_case', 6) == 0:
+            gen.runs_left -= 1
+            program = gen.segment_root('r', time_left)
+        else:
+            gen.runs_left -= 1
+            program = gen.graph('r', 1, time_left) if form == 'graph' else gen.durable('r', 1, time_left)
         events = gen.events(program)
     faults = gen.faults(program)
     root_start, events = gen.start_plan(program, events)
-    case = Case(GEN_VERSION, seed_text(seed), 'test_runtime', gen.mode, program, events, faults, root_start)
+    root_send = gen.send_plan(seed, faults)
+    if root_send is not None and count_runs(Case(GEN_VERSION, seed_text(seed), 'test_runtime', gen.mode, program, events, faults, root_start, root_send)) > MAX_RUNS:
+        root_send = None
+    case = Case(GEN_VERSION, seed_text(seed), 'test_runtime', gen.mode, program, events, faults, root_start, root_send)
     problems = validate(case)
     if problems:
         raise GeneratorDefect(case.seed, problems)
@@ -948,4 +1024,4 @@ def generate_from_text(seed: str) -> Case:
 
 def count_runs(case: Case) -> int:
     """Workflow runs plus task runs of the case (the quantity MAX_RUNS bounds)."""
-    return sum(1 + len(works_of(run)) for run, _ in iter_runs(case.program))
+    return sum(1 + len(works_of(run)) for run, _ in iter_runs(case.program)) + (1 if case.root_send is not None else 0)

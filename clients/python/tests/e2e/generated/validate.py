@@ -58,11 +58,16 @@ from tests.e2e.generated.case import (
     StartChild,
     StartStep,
     StartStepList,
+    Stmt,
     StopSteps,
     Sleep,
     SendKey,
     CancelRun,
     KeyedStart,
+    MoveToVersion,
+    NewSegment,
+    PauseRun,
+    ResumeRun,
     Publish,
     Read,
     Record,
@@ -142,19 +147,30 @@ def child_runs(run: Run) -> tuple[Run, ...]:
     """The runs below `run`: its children and the runs that its body starts. A `StartRun` that repeats an earlier keyed start
     names the same run, so it is listed once."""
     match run:
-        case Durable(body=body):
+        case Durable():
             found: list[Run] = []
-            for s in body:
-                match s:
-                    case RunChild(child=child) | StartChild(child=child):
-                        found.append(child)
-                    case StartRun(child=child) if child not in found:
-                        found.append(child)
-                    case _:
-                        pass
+            for body in durable_bodies(run):
+                for s in body:
+                    match s:
+                        case RunChild(child=child) | StartChild(child=child):
+                            found.append(child)
+                        case StartRun(child=child) if child not in found:
+                            found.append(child)
+                        case _:
+                            pass
             return tuple(found)
         case Graph(nodes=nodes):
             return tuple(n.child for n in nodes if isinstance(n, ChildNode))
+
+
+def durable_bodies(run: Durable) -> tuple[tuple[Stmt, ...], ...]:
+    """The statement bodies of a durable run: its first segment and the next segment of a `NewSegment` ending."""
+    bodies: list[tuple[Stmt, ...]] = [run.body]
+    ending = run.ending
+    while isinstance(ending, NewSegment):
+        bodies.append(ending.body)
+        ending = ending.ending
+    return tuple(bodies)
 
 
 def works_of(run: Run) -> tuple[Work, ...]:
@@ -162,17 +178,18 @@ def works_of(run: Run) -> tuple[Work, ...]:
     new work: its work is the earlier one (`sent_works` lists each work once)."""
     found: list[Work] = []
     match run:
-        case Durable(body=body):
-            for stmt in body:
-                match stmt:
-                    case RunStep(work=work) | StartStep(work=work):
-                        found.append(work)
-                    case StartStepList(works=works):
-                        found.extend(works)
-                    case Send(work=work) if work not in found:
-                        found.append(work)
-                    case _:
-                        pass
+        case Durable():
+            for body in durable_bodies(run):
+                for stmt in body:
+                    match stmt:
+                        case RunStep(work=work) | StartStep(work=work):
+                            found.append(work)
+                        case StartStepList(works=works):
+                            found.extend(works)
+                        case Send(work=work) if work not in found:
+                            found.append(work)
+                        case _:
+                            pass
         case Graph(nodes=nodes):
             found.extend(n.work for n in nodes if isinstance(n, TaskNode))
     return tuple(found)
@@ -194,10 +211,11 @@ def consumers_of(run: Run) -> list[tuple[str, str | None]]:
     """The (signal, match_key) pairs that a run's waits consume."""
     pairs: list[tuple[str, str | None]] = []
     match run:
-        case Durable(body=body):
-            for stmt in body:
-                if isinstance(stmt, WaitFirst):
-                    pairs.extend((m.signal, m.match_key) for m in stmt.members if isinstance(m, ArrivalMember))
+        case Durable():
+            for body in durable_bodies(run):
+                for stmt in body:
+                    if isinstance(stmt, WaitFirst):
+                        pairs.extend((m.signal, m.match_key) for m in stmt.members if isinstance(m, ArrivalMember))
         case Graph(nodes=nodes):
             pairs.extend((n.signal, n.match_key) for n in nodes if isinstance(n, SignalWaitNode))
     return pairs
@@ -212,8 +230,11 @@ def work_duration(work: Work) -> int:
 def worst_length(run: Run) -> int:
     """Upper bound of the units from the start of `run` to its end. Every wait has a bound, so this always holds."""
     match run:
-        case Durable(body=body):
-            return _durable_worst(body)
+        case Durable():
+            total = 0
+            for body in durable_bodies(run):
+                total += _durable_worst(body)
+            return total
         case Graph(nodes=nodes):
             return _graph_worst(nodes)
 
@@ -316,14 +337,19 @@ def _check_tree(case: Case, found: list[Violation]) -> None:
     for path, count in every.items():
         if count > 1:
             found.append(Violation('path', path, f'used {count} times'))
-    if len(paths) + len(work_paths) > MAX_RUNS:
-        found.append(Violation('bound', 'runs', f'{len(paths) + len(work_paths)} runs exceed MAX_RUNS {MAX_RUNS}'))
+    total_runs = len(paths) + len(work_paths) + (1 if case.root_send is not None else 0)
+    if total_runs > MAX_RUNS:
+        found.append(Violation('bound', 'runs', f'{total_runs} runs exceed MAX_RUNS {MAX_RUNS}'))
     deepest = max(depth for _, depth in runs)
     chain = _is_chain(case.program)
     if deepest > (ENGINE_RUN_DEPTH_LIMIT if chain else MAX_RUN_DEPTH):
         found.append(Violation('bound', 'depth', f'depth {deepest} exceeds the limit for this shape'))
-    if worst_length(case.program) > LAST_WINDOW:
+    worst = worst_length(case.program)
+    if case.root_send is not None:
+        worst = max(worst, work_duration(case.root_send.work))
+    if worst > LAST_WINDOW:
         found.append(Violation('time', case.program.path, 'worst end is after the last window'))
+    _check_root_send(case, paths + work_paths, found)
     _check_send_scopes(runs, found)
     for run, _ in runs:
         match run:
@@ -337,6 +363,23 @@ def _check_tree(case: Case, found: list[Violation]) -> None:
         for child in child_runs(run):
             if not child.path.startswith(run.path + '.'):
                 found.append(Violation('path', child.path, f'is not below {run.path}'))
+
+
+def _check_root_send(case: Case, used_paths: list[str], found: list[Violation]) -> None:
+    """The outside keyed send root: one queued palette task at a fresh path with a valid key."""
+    root = case.root_send
+    if root is None:
+        return
+    if root.work.path in used_paths:
+        found.append(Violation('path', root.work.path, 'the root send path is used twice'))
+    if root.work.palette_task not in QUEUED_TASKS:
+        found.append(Violation('step_kind', root.work.path, f'{root.work.palette_task} cannot be the root send'))
+    if not 1 <= len(root.work.script) <= MAX_ATTEMPTS:
+        found.append(Violation('script', root.work.path, f'script length {len(root.work.script)} is outside 1..{MAX_ATTEMPTS}'))
+    for behaviour in root.work.script:
+        if isinstance(behaviour, ScriptDeclaredError) and behaviour.code not in ERROR_CODES:
+            found.append(Violation('script', root.work.path, f'unknown error code {behaviour.code}'))
+    _check_key_text(root.key, 'root_send', found)
 
 
 def _check_send_scopes(runs: list[tuple[Run, int]], found: list[Violation]) -> None:
@@ -391,60 +434,81 @@ def _check_code(code: str, subject: str, found: list[Violation]) -> None:
 
 
 def _check_durable(run: Durable, mode: Mode, found: list[Violation]) -> None:
-    if not 0 <= len(run.body) <= MAX_STATEMENTS:
-        found.append(Violation('bound', run.path, f'{len(run.body)} statements exceed MAX_STATEMENTS {MAX_STATEMENTS}'))
-    kinds: dict[str, str] = {}
-    used: set[str] = set()
-    for index, stmt in enumerate(run.body):
-        where = f'{run.path}.stmt{index}'
-        match stmt:
-            case RunStep(kind=kind, work=work, on_fail=on_fail):
-                _check_work(work, kind, mode, False, found)
-                _check_on_fail(on_fail, where, found)
-            case RunChild(on_fail=on_fail):
-                _check_on_fail(on_fail, where, found)
-            case StartStep(label=label, work=work):
-                _check_work(work, 'queued', mode, False, found)
-                _new_label(label, 'step', kinds, where, found)
-            case StartStepList(label=label, works=works, limit=limit):
-                _new_label(label, 'list', kinds, where, found)
-                if not 1 <= len(works) <= MAX_FANOUT:
-                    found.append(Violation('bound', where, f'{len(works)} list members outside 1..{MAX_FANOUT}'))
-                for work in works:
-                    _check_work(work, 'queued', mode, True, found)
-                    if limit == 'per_creating_run' and work.palette_task != FANOUT_TASK:
-                        found.append(Violation('step_kind', work.path, 'a limited list uses gen_task_fanout'))
-                    if limit == 'none' and work.palette_task == FANOUT_TASK:
-                        found.append(Violation('step_kind', work.path, 'gen_task_fanout needs the per-run limit'))
-            case StartChild(label=label):
-                _new_label(label, 'child', kinds, where, found)
-            case WaitFirst(members=members, until=until):
-                _check_wait_first(members, until, kinds, used, where, found)
-            case WaitAll(labels=labels):
-                _use_labels(labels, ('step', 'child'), kinds, used, where, found)
-                if not 1 <= len(labels) <= MAX_WAIT_MEMBERS:
-                    found.append(Violation('wait', where, f'{len(labels)} labels outside 1..{MAX_WAIT_MEMBERS}'))
-            case WaitAllList(label=label):
-                _use_labels((label,), ('list',), kinds, used, where, found)
-            case StopSteps(labels=labels):
-                _use_labels(labels, ('step',), kinds, used, where, found)
-                if not 1 <= len(labels) <= MAX_WAIT_MEMBERS:
-                    found.append(Violation('wait', where, f'{len(labels)} labels outside 1..{MAX_WAIT_MEMBERS}'))
-            case Sleep(units=units):
-                _check_units(units, where, found)
-            case Publish(text=text) | Record(text=text):
-                _check_statement_text(text, where, found)
-            case Read():
+    if run.version not in (1, 2):
+        found.append(Violation('header', run.path, f'version {run.version} is not 1 or 2'))
+    bodies = durable_bodies(run)
+    for index_body, body in enumerate(bodies):
+        if not 0 <= len(body) <= MAX_STATEMENTS:
+            found.append(Violation('bound', run.path, f'{len(body)} statements exceed MAX_STATEMENTS {MAX_STATEMENTS}'))
+        kinds: dict[str, str] = {}
+        used: set[str] = set()
+        current_ending = run.ending
+        for _ in range(index_body):
+            current_ending = current_ending.ending if isinstance(current_ending, NewSegment) else current_ending
+        for index, stmt in enumerate(body):
+            where = f'{run.path}.stmt{index}'
+            match stmt:
+                case RunStep(kind=kind, work=work, on_fail=on_fail):
+                    _check_work(work, kind, mode, False, found)
+                    _check_on_fail(on_fail, where, found)
+                case RunChild(on_fail=on_fail):
+                    _check_on_fail(on_fail, where, found)
+                case StartStep(label=label, work=work):
+                    _check_work(work, 'queued', mode, False, found)
+                    _new_label(label, 'step', kinds, where, found)
+                case StartStepList(label=label, works=works, limit=limit):
+                    _new_label(label, 'list', kinds, where, found)
+                    if not 1 <= len(works) <= MAX_FANOUT:
+                        found.append(Violation('bound', where, f'{len(works)} list members outside 1..{MAX_FANOUT}'))
+                    for work in works:
+                        _check_work(work, 'queued', mode, True, found)
+                        if limit == 'per_creating_run' and work.palette_task != FANOUT_TASK:
+                            found.append(Violation('step_kind', work.path, 'a limited list uses gen_task_fanout'))
+                        if limit == 'none' and work.palette_task == FANOUT_TASK:
+                            found.append(Violation('step_kind', work.path, 'gen_task_fanout needs the per-run limit'))
+                case StartChild(label=label):
+                    _new_label(label, 'child', kinds, where, found)
+                case WaitFirst(members=members, until=until):
+                    _check_wait_first(members, until, kinds, used, where, found)
+                case WaitAll(labels=labels):
+                    _use_labels(labels, ('step', 'child'), kinds, used, where, found)
+                    if not 1 <= len(labels) <= MAX_WAIT_MEMBERS:
+                        found.append(Violation('wait', where, f'{len(labels)} labels outside 1..{MAX_WAIT_MEMBERS}'))
+                case WaitAllList(label=label):
+                    _use_labels((label,), ('list',), kinds, used, where, found)
+                case StopSteps(labels=labels):
+                    _use_labels(labels, ('step',), kinds, used, where, found)
+                    if not 1 <= len(labels) <= MAX_WAIT_MEMBERS:
+                        found.append(Violation('wait', where, f'{len(labels)} labels outside 1..{MAX_WAIT_MEMBERS}'))
+                case Sleep(units=units):
+                    _check_units(units, where, found)
+                case Publish(text=text) | Record(text=text):
+                    _check_statement_text(text, where, found)
+                case Read():
+                    pass
+                case Send(work=work, key=key):
+                    _check_send(work, key, where, found)
+                case StartRun(key=key):
+                    _check_key_text(key, where, found)
+        if isinstance(current_ending, NewSegment):
+            if not 0 <= len(body) <= MAX_STATEMENTS:
                 pass
-            case Send(work=work, key=key):
-                _check_send(work, key, where, found)
-            case StartRun(key=key):
-                _check_key_text(key, where, found)
-    match run.ending:
-        case ReturnErr(code=code):
-            _check_code(code, run.path, found)
-        case ReturnOk() | BodyRaises():
-            pass
+            leftover = sorted(set(kinds) - used)
+            if leftover:
+                found.append(Violation('wait', run.path, f'new segment with open handles {leftover}'))
+        match current_ending:
+            case ReturnErr(code=code):
+                _check_code(code, run.path, found)
+            case NewSegment(version=version, ending=next_ending):
+                if version not in (1, 2):
+                    found.append(Violation('header', run.path, f'new segment version {version} is not 1 or 2'))
+                match next_ending:
+                    case ReturnErr(code=code):
+                        _check_code(code, run.path, found)
+                    case ReturnOk() | BodyRaises():
+                        pass
+            case ReturnOk() | BodyRaises():
+                pass
 
 
 def _check_send(work: Work, key: SendKey | None, where: str, found: list[Violation]) -> None:
@@ -704,6 +768,14 @@ def _check_events(case: Case, found: list[Violation]) -> None:
                 _check_signal_event(sent, run, subject, key_scope, found)
             case CancelRun():
                 pass
+            case PauseRun(path=path) | ResumeRun(path=path):
+                if not isinstance(run, Durable):
+                    found.append(Violation('event', subject, f'a pause or resume of {path} needs a durable run'))
+            case MoveToVersion(path=path, version=version):
+                if not isinstance(run, Durable):
+                    found.append(Violation('event', subject, f'a version move of {path} needs a durable run'))
+                if version not in (1, 2):
+                    found.append(Violation('event', subject, f'version {version} is not 1 or 2'))
             case RepeatStart(path=repeated):
                 if not isinstance(case.root_start, KeyedStart):
                     found.append(Violation('event', subject, 'a repeat of the root start needs a keyed root start'))

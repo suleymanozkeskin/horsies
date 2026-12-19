@@ -10,11 +10,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Final
+from typing import Any, Final
 
 import horsies
 from tests.e2e.generated.bounds import RUN_LIMIT_PLACES
 from tests.e2e.generated.live_hold import PlantedBug, body_timeout, hold_async, hold_blocking, planted_bug
+from tests.e2e.generated.interpreter_support import HookLog, HookRecord
 from tests.e2e.generated.palette_plan import ModePlan, Placement
 from tests.e2e.generated.palette_spec import (
     DATABASE_TASKS,
@@ -210,9 +211,40 @@ class TaskSet:
     gen_task_wait: horsies.Task[WorkIn, WorkOut, GenError]
     gen_db_step: horsies.DatabaseStepTask[WorkIn, WorkOut, GenError]
     gen_db_step_retry: horsies.DatabaseStepTask[WorkIn, WorkOut, GenError]
+    gen_hook_task: horsies.Task[horsies.StepEndHookInput[WorkIn, WorkOut, GenError], WorkOut, GenError]
 
 
-def build_tasks(plan: ModePlan) -> TaskSet:
+def define_hook_task(placement: Placement, hook_log: HookLog) -> horsies.Task[horsies.StepEndHookInput[WorkIn, WorkOut, GenError], WorkOut, GenError]:
+    """The one end hook task (R56): a step end hook records its start and effect under `<subject>.hook`."""
+    decorator = horsies.task('gen_hook_task', execution=placement.execution, timeout=body_timeout(), retry=horsies.Retry.none())
+    if placement.blocking:
+
+        @decorator
+        def blocking_hook(attempt: horsies.Attempt, value: horsies.StepEndHookInput[WorkIn, WorkOut, GenError]) -> horsies.TaskResult[WorkOut, GenError]:
+            subject = value.input.path
+            path = f'{subject}.hook'
+            hook_log.append(HookRecord(path, subject, horsies.TaskRunRef.of_id(attempt.run)))
+            facts = facts_of(attempt)
+            ledger.record_start('hook', path, facts, task_run_id=str(attempt.run), input_digest=None)
+            ledger.apply_effect('hook', path, facts)
+            return horsies.Ok(WorkOut(path=path))
+
+        return blocking_hook
+
+    @decorator
+    async def async_hook(attempt: horsies.AsyncAttempt, value: horsies.StepEndHookInput[WorkIn, WorkOut, GenError]) -> horsies.TaskResult[WorkOut, GenError]:
+        subject = value.input.path
+        path = f'{subject}.hook'
+        hook_log.append(HookRecord(path, subject, horsies.TaskRunRef.of_id(attempt.run)))
+        facts = facts_of(attempt)
+        await ledger.record_start_async('hook', path, facts, task_run_id=str(attempt.run), input_digest=None)
+        await ledger.apply_effect_async('hook', path, facts)
+        return horsies.Ok(WorkOut(path=path))
+
+    return async_hook
+
+
+def build_tasks(plan: ModePlan, hook_log: HookLog) -> TaskSet:
     """The tasks of a mode plan."""
     return TaskSet(
         gen_task_none=define_task('gen_task_none', plan.tasks['gen_task_none']),
@@ -225,4 +257,5 @@ def build_tasks(plan: ModePlan) -> TaskSet:
         gen_task_wait=define_task('gen_task_wait', plan.tasks['gen_task_wait']),
         gen_db_step=define_database_task('gen_db_step', plan.tasks['gen_db_step']),
         gen_db_step_retry=define_database_task('gen_db_step_retry', plan.tasks['gen_db_step_retry']),
+        gen_hook_task=define_hook_task(plan.tasks['gen_hook_task'], hook_log),
     )

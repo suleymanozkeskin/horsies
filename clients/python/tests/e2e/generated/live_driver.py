@@ -321,6 +321,7 @@ async def _drive(
     return Driven(
         root=root,
         started_how='started',
+        send_started_how=None,
         steps=0,
         windows=tuple(reports),
         faults=tuple(faults.reports[index] for index in sorted(faults.reports)),

@@ -2,7 +2,7 @@
   "case": {
     "events": [],
     "faults": [],
-    "gen_version": 7,
+    "gen_version": 10,
     "mode": "isolated",
     "program": {
       "body": [
@@ -14,6 +14,7 @@
           },
           "t": "RunStep",
           "work": {
+            "hook": false,
             "palette_task": "gen_db_step_retry",
             "path": "r.s6",
             "script": [
@@ -35,6 +36,7 @@
           },
           "t": "RunStep",
           "work": {
+            "hook": false,
             "palette_task": "gen_task_none",
             "path": "r.s7",
             "script": [
@@ -53,6 +55,7 @@
       "t": "Durable",
       "version": 1
     },
+    "root_send": null,
     "root_start": {
       "t": "PlainStart"
     },

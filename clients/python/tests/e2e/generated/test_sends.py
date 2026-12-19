@@ -36,7 +36,6 @@ from tests.e2e.generated.model import (
     Choices,
     EndCompleted,
     PickChoice,
-    Q_KEY_BEFORE_LIMIT,
     ViewCompleted,
 )
 from tests.e2e.generated.test_checks import assert_only
@@ -147,7 +146,7 @@ def test_g88_a_key_that_names_a_run_answers_before_the_limit_is_asked() -> None:
     keyed = Send(work('r.s0', 'gen_task_refuse'), KEY)
     found = result(case_of(durable('r', keyed, keyed)))
     assert answers(found) == ['sent', 'replayed']
-    assert Q_KEY_BEFORE_LIMIT in found.assumptions
+    assert found.assumptions == frozenset()
 
 
 def test_g89_a_cancelled_sender_leaves_its_sent_run_running() -> None:

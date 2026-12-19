@@ -29,6 +29,7 @@ PaletteTaskName = Literal[
     'gen_task_wait',
     'gen_db_step',
     'gen_db_step_retry',
+    'gen_hook_task',
 ]
 StepKindName = Literal['queued', 'inline', 'database']
 SignalNameText = Literal['GenNote', 'GenTight', 'GenAsk']
@@ -36,7 +37,7 @@ ListLimit = Literal['per_creating_run', 'none']
 AtParentEnd = Literal['CANCEL', 'KEEP_RUNNING']
 RunningStepsName = Literal['LET_RUNNING_STEPS_FINISH', 'STOP_RUNNING_STEPS']
 KeepName = Literal['forever', 'long']
-ReadKindName = Literal['now', 'new_id', 'origin', 'root_origin', 'segment_steps_left']
+ReadKindName = Literal['now', 'new_id', 'origin', 'root_origin', 'segment_steps_left', 'patch_applies']
 """The context reads that the model cannot give an answer for. Their answer must be the same on every execution of the body
 at the same position (D29, DUR-16, DUR-18, DUR-25)."""
 
@@ -65,11 +66,13 @@ Behaviour: TypeAlias = ScriptOk | ScriptDeclaredError | ScriptRaises
 
 @dataclass(frozen=True, slots=True)
 class Work:
-    """One task run. Attempt n runs `script[min(n, len(script)) - 1]`."""
+    """One task run. Attempt n runs `script[min(n, len(script)) - 1]`. `hook=True`: one task end hook starts when a step or
+    graph node of this work ends (R18, R56)."""
 
     path: str
     palette_task: PaletteTaskName
     script: tuple[Behaviour, ...]
+    hook: bool = False
 
 
 # --- Durable statements ----------------------------------------------------------------------------------------
@@ -282,7 +285,20 @@ class BodyRaises:
     window after the body can have raised, and no signal to the root."""
 
 
-Ending: TypeAlias = ReturnOk | ReturnErr | BodyRaises
+FinalEnding: TypeAlias = ReturnOk | ReturnErr | BodyRaises
+
+
+@dataclass(frozen=True, slots=True)
+class NewSegment:
+    """Return `ctx.new_segment(workflow, input)`: the segment is sealed and the run goes on at line 1 of the new segment with
+    `body` and `ending`, at `version` (D45, D46)."""
+
+    version: Literal[1, 2]
+    body: tuple[Stmt, ...]
+    ending: FinalEnding
+
+
+Ending: TypeAlias = ReturnOk | ReturnErr | BodyRaises | NewSegment
 
 
 @dataclass(frozen=True, slots=True)
@@ -290,7 +306,7 @@ class Durable:
     """A durable run."""
 
     path: str
-    version: Literal[1]
+    version: Literal[1, 2]
     body: tuple[Stmt, ...]
     ending: Ending
 
@@ -423,6 +439,30 @@ class CancelRun:
 
 
 @dataclass(frozen=True, slots=True)
+class PauseRun:
+    """An outside pause of the durable run at `path` (R34, CMD-3). A run that already ended refuses it with RunAlreadyEnded;
+    one already paused answers AlreadyInTargetState."""
+
+    path: str
+
+
+@dataclass(frozen=True, slots=True)
+class ResumeRun:
+    """An outside resume of the durable run at `path` (R34, CMD-4). A run that already ended refuses it with RunAlreadyEnded;
+    one not paused answers AlreadyInTargetState."""
+
+    path: str
+
+
+@dataclass(frozen=True, slots=True)
+class MoveToVersion:
+    """An outside `move_to_version` of the durable run at `path` to `version` (D38, D44)."""
+
+    path: str
+    version: Literal[1, 2]
+
+
+@dataclass(frozen=True, slots=True)
 class RepeatStart:
     """An outside repeat of the keyed start of the root run (`Case.root_start` is `KeyedStart`): the same key again. With the
     same input the engine answers with the run of the first start (`replayed`); with another input it answers `key_conflict`
@@ -432,7 +472,7 @@ class RepeatStart:
     same_input: bool
 
 
-EventKind: TypeAlias = SendSignal | CancelRun | RepeatStart
+EventKind: TypeAlias = SendSignal | CancelRun | PauseRun | ResumeRun | MoveToVersion | RepeatStart
 
 
 @dataclass(frozen=True, slots=True)
@@ -468,6 +508,16 @@ RootStart: TypeAlias = PlainStart | KeyedStart
 
 
 @dataclass(frozen=True, slots=True)
+class KeyedSendRoot:
+    """A task run sent from outside the program tree with a key (a second root). `lose_first_reply`: the reply of the
+    committed send is lost once; the library repeats the call inside the call, so the caller sees the run of the first copy."""
+
+    work: Work
+    key: SendKey
+    lose_first_reply: bool
+
+
+@dataclass(frozen=True, slots=True)
 class Case:
     """One generated case. `seed` is 16 lowercase hex digits."""
 
@@ -479,6 +529,7 @@ class Case:
     events: tuple[Event, ...]
     faults: tuple[Fault, ...]
     root_start: RootStart = PlainStart()
+    root_send: KeyedSendRoot | None = None
 
 
 # --- Canonical JSON --------------------------------------------------------------------------------------------

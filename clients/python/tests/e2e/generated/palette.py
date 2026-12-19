@@ -19,7 +19,7 @@ from tests.e2e.generated import workflows_async, workflows_blocking
 from tests.e2e.generated.case import Mode
 from tests.e2e.generated.palette_plan import inline_allowed, plan_of
 from tests.e2e.generated.tasks import TaskSet, build_tasks
-from tests.e2e.generated.interpreter_support import ReadLog, SendLog, StartLog, WorkflowSet
+from tests.e2e.generated.interpreter_support import HookLog, ReadLog, SendLog, StartLog, WorkflowSet
 
 MODES: Final[tuple[str, ...]] = get_args(Mode)
 
@@ -35,17 +35,19 @@ class Palette:
     read_log: ReadLog
     send_log: SendLog
     start_log: StartLog
+    hook_log: HookLog
 
 
 @functools.cache
 def palette(mode: Mode) -> Palette:
     """The palette of a case mode (one object per mode in a process)."""
     plan = plan_of(mode)
-    tasks = build_tasks(plan)
-    build = workflows_blocking.build_workflows if plan.durable.blocking else workflows_async.build_workflows
     read_log = ReadLog()
     send_log = SendLog()
     start_log = StartLog()
+    hook_log = HookLog()
+    tasks = build_tasks(plan, hook_log)
+    build = workflows_blocking.build_workflows if plan.durable.blocking else workflows_async.build_workflows
     workflows = build(tasks, plan.durable, plan.graph, inline_allowed(plan), read_log, send_log, start_log)
     definitions = horsies.Definitions(
         tasks=(
@@ -59,10 +61,11 @@ def palette(mode: Mode) -> Palette:
             tasks.gen_task_wait,
             tasks.gen_db_step,
             tasks.gen_db_step_retry,
+            tasks.gen_hook_task,
         ),
         workflows=(workflows.durable_v1, workflows.durable_v2, workflows.graph),
     )
-    return Palette(mode=mode, definitions=definitions, tasks=tasks, workflows=workflows, read_log=read_log, send_log=send_log, start_log=start_log)
+    return Palette(mode=mode, definitions=definitions, tasks=tasks, workflows=workflows, read_log=read_log, send_log=send_log, start_log=start_log, hook_log=hook_log)
 
 
 def __getattr__(name: str) -> horsies.Definitions:

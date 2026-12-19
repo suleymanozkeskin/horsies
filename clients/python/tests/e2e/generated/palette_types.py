@@ -85,6 +85,9 @@ class GenPublished:
 GEN_PUBLISHED: Final = horsies.PublishedValue('gen_published', GenPublished)
 """The one published value of the palette. The durable definitions declare it (DEF-12, DEF-18)."""
 
+GEN_PATCH: Final = horsies.Patch('gen_patch')
+"""The one patch of the palette (D43): `ctx.patch_applies(GEN_PATCH)` reads True."""
+
 
 @dataclass(frozen=True)
 class RunSummary:

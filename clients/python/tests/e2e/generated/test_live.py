@@ -34,20 +34,19 @@ from tests.e2e.generated.runner import KnownFindings, classify
 from tests.e2e.generated.signature import signatures_of
 
 LIVE_SEEDS: Final[dict[Mode, tuple[int, ...]]] = {
-    'isolated': (212, 787, 873),
-    'shared_async': (17, 26, 31),
-    'shared_thread': (50, 63, 72),
-    'mixed': (3, 23, 37),
+    'isolated': (1322, 48, 119),
+    'shared_async': (12, 32, 93),
+    'shared_thread': (1523, 1949, 63),
+    'mixed': (2400, 34, 41),
 }
 """The pinned live sample: 3 seeds per mode, chosen by `live_night 1 1000` (cases that pass the live filter and the test runtime;
-a kill form that no chosen case reaches yet first, then the live-only value count, then the lowest seed). Seeds 212, 787 and
-873 carry a worker-tree kill before the effect, a worker-tree kill after it and a child kill."""
+a kill form that no chosen case reaches yet first, then the live-only value count, then the lowest seed). Seeds 1949, 1523 and 1322 carry a worker-tree kill before the effect, a worker-tree kill after it and a child kill."""
 
-LIVE_SAMPLE_GENERATOR_VERSION: Final[int] = 7
+LIVE_SAMPLE_GENERATOR_VERSION: Final[int] = 10
 """The generator version (`bounds.GEN_VERSION`) under which `LIVE_SEEDS` were chosen. A seed gives another case when the version
 changes, so the pins must be chosen again (`live_night FIRST LAST --pin` prints the new pins)."""
 
-LIVE_SAMPLE_DIGEST: Final[str] = '372d8977f7d95543'
+LIVE_SAMPLE_DIGEST: Final[str] = '095352f4485c730d'
 """The digest of the pinned cases (`live_night.sample_digest`): it changes when any pinned seed gives another case, also when
 the version was not bumped."""
 
@@ -137,7 +136,7 @@ async def test_a_live_case_does_not_read_the_logs_that_an_earlier_test_runtime_c
     observed = await run_case(earlier)
     assert isinstance(observed, CaseObserved), observed
     assert observed.observation['reads'], 'the earlier case must leave a read in the log'
-    case = live_case(212)
+    case = live_case(LIVE_SEEDS['isolated'][0])
     assert case.mode == 'isolated'
     judged(case, await run_live_case(live_plan(case)))
 

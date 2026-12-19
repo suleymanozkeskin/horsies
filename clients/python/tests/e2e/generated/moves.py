@@ -24,13 +24,19 @@ from tests.e2e.generated.case import (
     AllOf,
     AnyOf,
     ArrivalMember,
+    BodyRaises,
     Case,
     ChildNode,
     Durable,
+    Ending,
     Event,
     Fault,
     Graph,
     KeyedStart,
+    MoveToVersion,
+    NewSegment,
+    PauseRun,
+    ResumeRun,
     PlainStart,
     RepeatStart,
     GraphEnd,
@@ -40,6 +46,7 @@ from tests.e2e.generated.case import (
     OnFailContinue,
     PendingMember,
     QuorumOf,
+    ReturnErr,
     ReturnOk,
     Run,
     RunChild,
@@ -87,6 +94,7 @@ def work_size(work: Work, kind: str = 'queued') -> int:
         + sum(0 if isinstance(b, ScriptOk) else 1 for b in work.script)
         + (0 if work.palette_task == SIMPLEST_TASK else 1)
         + (0 if kind == 'queued' else 1)
+        + (1 if work.hook else 0)
     )
 
 
@@ -136,10 +144,20 @@ def join_size(join: Join | None) -> int:
     return 0 if join is None else len(join.refs)
 
 
+def ending_size(ending: Ending) -> int:
+    match ending:
+        case ReturnOk():
+            return 0
+        case ReturnErr() | BodyRaises():
+            return 1
+        case NewSegment(body=body, ending=next_ending, version=version):
+            return 1 + sum(stmt_size(s) for s in body) + ending_size(next_ending) + (0 if version == 1 else 1)
+
+
 def run_size(run: Run) -> int:
     match run:
         case Durable(body=body, ending=ending):
-            return RUN_UNITS + sum(stmt_size(s) for s in body) + (0 if isinstance(ending, ReturnOk) else 1)
+            return RUN_UNITS + sum(stmt_size(s) for s in body) + ending_size(ending)
         case Graph(nodes=nodes, end=end):
             return RUN_UNITS + sum(node_size(n) for n in nodes) + join_size(end.completes_when)
 
@@ -149,6 +167,10 @@ def event_size(event: Event) -> int:
         case SendSignal(match_key=match_key, dedup_key=dedup_key):
             return ELEMENT_UNITS + event.window + (0 if match_key is None else 1) + (0 if dedup_key is None else 1)
         case CancelRun():
+            return ELEMENT_UNITS + event.window
+        case PauseRun() | ResumeRun():
+            return ELEMENT_UNITS + event.window
+        case MoveToVersion():
             return ELEMENT_UNITS + event.window
         case RepeatStart(same_input=same_input):
             return ELEMENT_UNITS + event.window + (0 if same_input else 1)
@@ -161,9 +183,12 @@ def fault_size(fault: Fault) -> int:
 def start_size(case: Case) -> int:
     match case.root_start:
         case PlainStart():
-            return 0
+            base = 0
         case KeyedStart(lose_first_reply=lose):
-            return 1 + (1 if lose else 0)
+            base = 1 + (1 if lose else 0)
+    if case.root_send is not None:
+        base += ELEMENT_UNITS + work_size(case.root_send.work) + 1 + (1 if case.root_send.lose_first_reply else 0)
+    return base
 
 
 def case_size(case: Case) -> int:
@@ -398,7 +423,9 @@ def hoist_edits(run: Run) -> Iterator[Run]:
 
 
 def work_edits(work: Work) -> Iterator[Work]:
-    """The smaller versions of one work: the script, then the palette task."""
+    """The smaller versions of one work: the hook, the script, then the palette task."""
+    if work.hook:
+        yield dataclasses.replace(work, hook=False)
     if work.script != (ScriptOk(),):
         yield dataclasses.replace(work, script=(ScriptOk(),))
     if len(work.script) > 1:
@@ -530,7 +557,12 @@ def event_moves(case: Case) -> Iterator[Case]:
 
 
 def start_moves(case: Case) -> Iterator[Case]:
-    """A lost reply becomes a kept one; a keyed start with no repeat becomes a plain start."""
+    """A lost reply becomes a kept one; a keyed start with no repeat becomes a plain start; the root send goes, or its lost
+    reply becomes kept."""
+    if case.root_send is not None:
+        yield dataclasses.replace(case, root_send=None)
+        if case.root_send.lose_first_reply:
+            yield dataclasses.replace(case, root_send=dataclasses.replace(case.root_send, lose_first_reply=False))
     match case.root_start:
         case PlainStart():
             return

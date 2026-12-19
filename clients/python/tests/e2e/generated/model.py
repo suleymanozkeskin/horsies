@@ -47,12 +47,17 @@ from tests.e2e.generated.case import (
     OnFailReturnErr,
     OnFailReturnOutcome,
     OutcomeOf,
+    KeyedSendRoot,
     KeyedStart,
+    MoveToVersion,
+    NewSegment,
+    PauseRun,
     PendingMember,
     QuorumOf,
     RepeatStart,
     ReturnErr,
     ReturnOk,
+    ResumeRun,
     Run,
     RunChild,
     RunStep,
@@ -66,6 +71,8 @@ from tests.e2e.generated.case import (
     Record,
     Send,
     SendKey,
+    Ending,
+    Stmt,
     Sleep,
     SleepNode,
     StartChild,
@@ -386,6 +393,7 @@ class ChoiceRefused:
 
 EffectExpectation = Literal['required', 'possible', 'absent']
 StartAnswer = Literal['started', 'replayed', 'maybe_started']
+SendAnswer = Literal['sent', 'replayed', 'maybe_started']
 DeliveryOutcome = Literal[
     'delivered',
     'buffered',
@@ -402,6 +410,10 @@ DeliveryOutcome = Literal[
     'replayed',
     'key_conflict',
     'maybe_started',
+    'move_recorded',
+    'version_not_registered',
+    'version_move_changes_run_limit',
+    'version_move_drops_buffered_signal',
 ]
 """What an outside event got. The first eight words are for a signal, the next four for a command (`CancelRun`), the last two for a
 repeat of the keyed start of the root (`RepeatStart`: `replayed` is `Started` with `already_started` true and the run of the first
@@ -471,6 +483,8 @@ class RunExpectation:
     published: PublishedExpectation
     reads: tuple[tuple[int, str], ...]
     quarantine: QuarantineExpectation
+    version: int = 1
+    segments: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -518,6 +532,8 @@ class Expectation:
     """What the first call of the root start gave: `started` (`already_started` false) or `replayed` (`already_started` true)."""
     timer_decided: frozenset[str]
     """The paths of runs where a deadline (`until`) answered a wait: a live run has no clock jump, so such a run cannot be judged live."""
+    send_answer: SendAnswer | None = None
+    """The answer of the outside keyed send root (`Case.root_send`): `sent`, or `None` when the case has none."""
 
     def effects_required(self) -> frozenset[tuple[str, str]]:
         """The ledger effects that must exist."""
@@ -529,52 +545,6 @@ class Expectation:
 
 
 ModelResult: TypeAlias = Expectation | ChoiceRefused
-
-# Open questions the model met (ids are used in the report).
-Q_LOSER_HANDLE: Final[str] = 'Q-WAIT-LOSER-CANCELLED-AT-RETURN'
-Q_CANCEL_CODE: Final[str] = 'Q-CANCEL-BY-PARENT-END-CODE'
-Q_DEDUP_REFUSED: Final[str] = 'Q-DEDUP-AFTER-REFUSED-SEND'
-Q_DUPLICATE_AFTER_END: Final[str] = 'Q-DUPLICATE-AFTER-RUN-END'
-"""A send whose dedup key was accepted before, to a run that has ended since: the engine answers `duplicate` (the key is
-known), not `run_ended`. Found by landing seed 125; no promise orders the two answers."""
-Q_LOST_START_REPLY: Final[str] = 'Q-LOST-START-REPLY-ANSWER'
-"""The reply of a keyed start is lost once and the library repeats the call inside the call (`TestRuntime.lose_next_reply`): the
-caller sees the run of the first copy, and no promise says whether `already_started` is true (the key named an earlier equal start)
-or false (the caller's call made the run). The model takes the engine's word as a pick; a repeat after it is `replayed` either way."""
-Q_DELIVERED_LOSES_TO_MEMBER: Final[str] = 'Q-DELIVERED-SIGNAL-LOSES-TO-ENDED-MEMBER'
-"""A signal that an event delivered to an open wait, and a member of that wait that ends in the same window: the engine answers a
-wait with an ended member before any signal (`answered_first`), so the signal may stay unconsumed although the caller was told
-`delivered`. No promise says which comes first."""
-Q_START_ORDER_ACROSS_KINDS: Final[str] = 'Q-GRAPH-START-ORDER-ACROSS-NODE-KINDS'
-"""One wake-up of a graph makes ready nodes of more than one kind (a task node and a child, a sleep or a signal wait). The model
-begins the non-task nodes in node order and then the task nodes in the engine's order (`start_ranks`); no promise orders a task
-node against a child, a sleep or a signal wait. The order of sibling task nodes and of sibling children is read from the engine
-(a pick), the order across kinds is the model's."""
-Q_WAIT_RESOLUTION_ORDER: Final[str] = 'Q-WAIT-RESOLUTION-ORDER-OF-NESTED-RUNS'
-"""A parent's wait and the wait of its descendant are both ready in one window. The model answers the descendant first, so that
-the parent's members have reached their end of window; no promise orders the two answers."""
-Q_MATCH_KEY: Final[str] = 'Q-MATCH-KEY-EXACT-EQUALITY'
-Q_LIST_LIMIT: Final[str] = 'Q-LIST-LIMIT-CHANGES-NO-OUTCOME'
-Q_TIE_BUFFER: Final[str] = 'Q-SIGNAL-LOSES-TIE-TO-TIMER-IS-BUFFERED'
-Q_SLOW_RETRY_ON: Final[str] = 'Q-SLOW-TASK-RETRY-ON-DECLARED'
-Q_GEN_ASK_LIMIT: Final[str] = 'Q-GENASK-BUFFER-LIMIT'
-Q_CANCEL_ENDED_RUN: Final[str] = 'Q-CANCEL-OF-AN-ENDED-RUN-ANSWER'
-"""A cancel of a run that has ended. R38 gives `RunAlreadyEnded` for pause and resume of an ended run; no promise names the
-answer of a cancel. A run that completed or failed: `run_already_ended` (the R38 word). A run that ended cancelled: a pick
-between `run_already_ended` and `already_in_target_state` (the answer type `WorkflowCommandOutcome` has both words)."""
-Q_KEY_BEFORE_LIMIT: Final[str] = 'Q-KEY-ANSWER-BEFORE-RUN-LIMIT'
-"""A keyed send of a limited task whose key already names a run: the key answers (`replayed` or `key_conflict`) and the limit is
-not asked. No promise orders the two checks."""
-Q_WAIT_TASK_RETRY: Final[str] = 'Q-WAIT-LIMIT-TASK-RETRY'
-"""Design 1.2 lists no retry policy for `gen_task_wait`; the palette gives it two attempts, one unit apart, on the declared error,
-so that a waiter waits across a window. The place stays held across the retry (durable-reach-design.md, run limits)."""
-Q_OPEN_HANDLES_OF_BLOCKED_RUN: Final[str] = 'Q-OPEN-HANDLES-OF-A-BLOCKED-RUN'
-"""A body that raises blocks its run (D34). No promise says whether the steps and `CANCEL` children that the body had started and
-not waited for are cancelled at the block (as at a return, D16) or go on. The model applies D16."""
-Q_OPERATOR_CANCEL_POLICY: Final[str] = 'Q-OPERATOR-CANCEL-RUNNING-STEPS-POLICY-NO-OPEN-ATTEMPT'
-"""R31 gives two policies for the steps that are running at a cancel. A cancel is sent at the start of a window, when no
-attempt of the test runtime is running (every attempt ends inside the window that starts it): both policies give one result."""
-
 
 class ModelRefusal(Exception):
     """Internal: a choice does not fit. Caught in `expect` and returned as `ChoiceRefused`."""
@@ -620,12 +590,15 @@ class _Step:
     attempts: list[_Attempt]
     natural_view: View
     end_window: int
-    owner: _Run
+    owner: _Run | None
+    maker_override: str | None = None
     view: View = field(default_factory=ViewCompleted)
     uncertain_from: int | None = None
     possible: bool = False
     stopped_attempt: bool = False
     stop_may_apply: bool = False
+    held_open: bool = False
+    start_wakes: int = 0
 
 
 @dataclass(slots=True)
@@ -759,6 +732,14 @@ class _Run:
     published: list[str] = field(default_factory=lambda: [])
     published_windows: list[int] = field(default_factory=lambda: [])
     quarantined: bool = False
+    paused: bool = False
+    body: tuple[Stmt, ...] = ()
+    current_ending: Ending | None = None
+    segment: int = 1
+    segments: int = 1
+    moves: int = 0
+    current_version: int = 1
+    pending_version: int | None = None
     reads: list[tuple[int, str]] = field(default_factory=lambda: [])
     children_started: list[_Run] = field(default_factory=lambda: [])
     steps: list[_Step] = field(default_factory=lambda: [])
@@ -819,8 +800,9 @@ def _simulate_step(
     start_window: int,
     start_pass: int,
     lost: Mapping[int, str],
-    owner: _Run,
+    owner: _Run | None,
     next_rank: Callable[[], int],
+    first_rank: int | None = None,
 ) -> _Step:
     """The attempts of one task run: its retry policy, its script and the attempts that a fault took (D05, D07, O08).
 
@@ -835,7 +817,7 @@ def _simulate_step(
     if kind == 'database' and lost:
         raise ModelRefusal(work.path, 'a database step has no lost attempt: its transaction rolls back (O11)')
     attempts: list[_Attempt] = []
-    key: Key = (start_window, start_pass, next_rank())
+    key: Key = (start_window, start_pass, next_rank() if first_rank is None else first_rank)
     for number in range(1, spec.max_attempts + 1):
         attempt = _attempt(work, number, key, lost)
         attempts.append(attempt)
@@ -850,7 +832,7 @@ def _simulate_step(
     if extra:
         raise ModelRefusal(work.path, f'lost attempts {sorted(extra)} were never run: only {len(attempts)} attempts ran')
     last = attempts[-1]
-    return _Step(work, kind, start_window, attempts, _view_of(last), last.window, owner, _view_of(last))
+    return _Step(work, kind, start_window, attempts, _view_of(last), last.window, owner, view=_view_of(last))
 
 
 def _attempt(work: Work, number: int, key: Key, lost: Mapping[int, str]) -> _Attempt:
@@ -920,6 +902,10 @@ class _World:
         self.rank = 0
         self.sent: list[_Sent] = []
         self.keys: dict[str, Work | Run] = {}
+        self.hook_steps: list[_Step] = []
+        self.hooks_made: set[str] = set()
+        self.send_step: _Step | None = None
+        self.send_answer: SendAnswer | None = None
 
     def next_rank(self) -> int:
         """The next rank of a queued attempt or dispatch: one counter for the whole case, so ranks of runs compare."""
@@ -950,6 +936,10 @@ class _World:
         own tree that no end of the starter reaches."""
         run = _Run(spec, parent, self.window, keep_running, starter=starter)
         run.start_key = (self.window, start_pass, self.next_rank())
+        if isinstance(spec, Durable):
+            run.body = spec.body
+            run.current_ending = spec.ending
+            run.current_version = spec.version
         self.runs.append(run)
         self.by_path[spec.path] = run
         if parent is not None:
@@ -958,23 +948,24 @@ class _World:
             run.nodes = {n.id: _Node(i, 'waiting') for i, n in enumerate(spec.nodes)}
         return run
 
-    def start_step(self, run: _Run, work: Work, kind: StepKindName, start_pass: int = 0) -> _Step:
-        step = self.simulate_work(run, work, kind, self.window, start_pass)
+    def start_step(
+        self, run: _Run, work: Work, kind: StepKindName, start_pass: int = 0, first_rank: int | None = None
+    ) -> _Step:
+        step = self.simulate_work(run, work, kind, self.window, start_pass, first_rank)
+        step.start_wakes = run.wakes
         run.steps.append(step)
         return step
 
-    def simulate_work(self, run: _Run, work: Work, kind: StepKindName, start_window: int, start_pass: int) -> _Step:
+    def simulate_work(
+        self, run: _Run | None, work: Work, kind: StepKindName, start_window: int, start_pass: int, first_rank: int | None = None
+    ) -> _Step:
         """The attempts of one task run whose first attempt is in `start_window`, with the attempts that a fault took."""
-        if work.palette_task == 'gen_task_slow':
-            self.assumptions.add(Q_SLOW_RETRY_ON)
-        if work.palette_task == 'gen_task_wait':
-            self.assumptions.add(Q_WAIT_TASK_RETRY)
         lost = self.choices.lost_attempts.get(work.path, {})
         allowed = loss_codes_of_mode(self.case.mode, CRASH_POINTS, self.case.runtime)
         for number, code in sorted(lost.items()):
             if code not in allowed:
                 raise ModelRefusal(work.path, f'attempt {number} ended {code}: no crash point gives it in mode {self.case.mode}')
-        return _simulate_step(work, kind, start_window, start_pass, lost, run, self.next_rank)
+        return _simulate_step(work, kind, start_window, start_pass, lost, run, self.next_rank, first_rank)
 
     # --- sends: task runs that a body does not wait for --------------------------------------------------------
 
@@ -983,8 +974,6 @@ class _World:
         refused send makes no run and records no key."""
         limit = LIMIT_OF_TASK.get(work.palette_task)
         if key is not None and key.text in self.keys:
-            if limit is not None:
-                self.assumptions.add(Q_KEY_BEFORE_LIMIT)
             return 'replayed' if self.keys[key.text] == work else 'key_conflict'
         start_window = self.window
         match limit:
@@ -1051,22 +1040,12 @@ class _World:
         A lost reply (Q-LOST-START-REPLY-ANSWER) is repaired inside the call; with both, the engine's word is a pick."""
         crash = any(f.step_index == 0 and f.point == 'AFTER_SEND_COMMIT' for f in self.case.faults)
         lost = isinstance(self.case.root_start, KeyedStart) and self.case.root_start.lose_first_reply
-        if lost:
-            self.assumptions.add(Q_LOST_START_REPLY)
-        allowed = {
-            (False, False): frozenset({'started'}),
-            (False, True): frozenset({'started', 'replayed'}),
-            (True, False): frozenset({'maybe_started'}),
-            (True, True): frozenset({'started', 'replayed', 'maybe_started'}),
-        }[(crash, lost)]
-        taken = self.pick(f'start_answer:{self.case.program.path}', allowed)
-        match taken:
-            case 'replayed':
-                return 'replayed'
-            case 'maybe_started':
-                return 'maybe_started'
-            case _:
-                return 'started'
+        if crash and lost:
+            taken = self.pick(f'start_answer:{self.case.program.path}', frozenset({'started', 'maybe_started'}))
+            return 'maybe_started' if taken == 'maybe_started' else 'started'
+        if crash:
+            return 'maybe_started'
+        return 'started'
 
     def repeat_may_meet_a_crash(self) -> bool:
         """Whether a repeat of the start can take a fault of the case at `AFTER_SEND_COMMIT`: such a fault armed after the
@@ -1083,8 +1062,20 @@ class _World:
             word = 'maybe_started' if taken == 'maybe_started' else word
         self.facts[index] = _Fact(index, word)
 
+    def simulate_root_send(self, root: KeyedSendRoot) -> SendAnswer:
+        """A keyed send from outside the program tree: a second root task run. The lead decision on question 5 makes a repaired
+        lost reply answer what the first call caused: `sent` (already_sent false); the engine answers `replayed` today (core
+        item 62). The task starts in window 0."""
+        self.window = 0
+        step = self.simulate_work(None, root.work, 'queued', 0, 0)
+        step.maker_override = 'caller'
+        self.send_step = step
+        return 'sent'
+
     def simulate(self) -> None:
         self.start_answer = self.resolve_start_answer()
+        if self.case.root_send is not None:
+            self.send_answer = self.simulate_root_send(self.case.root_send)
         self.start_run(self.case.program, None, False)
         last_event = max((e.window for e in self.case.events), default=0)
         for window in range(MAX_WINDOWS):
@@ -1151,6 +1142,12 @@ class _World:
                 self.apply_signal(index, kind)
             case CancelRun():
                 self.apply_cancel(index, kind)
+            case PauseRun():
+                self.apply_pause(index, kind)
+            case ResumeRun():
+                self.apply_resume(index, kind)
+            case MoveToVersion():
+                self.apply_move(index, kind)
             case RepeatStart():
                 self.apply_repeat_start(index, kind)
 
@@ -1161,32 +1158,95 @@ class _World:
         self.facts[index] = fact
         if run is None or self.never_existed(run):
             return
-        self.assumptions.add(Q_OPERATOR_CANCEL_POLICY)
         if run.end is not None:
-            self.assumptions.add(Q_CANCEL_ENDED_RUN)
             fact.outcome = 'run_already_ended'
-            if isinstance(run.end, EndCancelled):
-                taken = self.pick(f'cancel_answer:{index}', frozenset({'run_already_ended', 'already_in_target_state'}))
-                fact.outcome = 'already_in_target_state' if taken == 'already_in_target_state' else 'run_already_ended'
             return
         fact.outcome = 'applied'
         self.cancel_run_now(run, 'operator')
+
+    def apply_move(self, index: int, kind: MoveToVersion) -> None:
+        """D38, D44: an outside version move of a durable run to a registered version. The move is recorded and applies at the
+        next wake-up; a move to the current version clears a pending move. A graph run, an ended run and a quarantined run are
+        refused."""
+        run = self.by_path.get(kind.path)
+        fact = _Fact(index, 'not_sent')
+        self.facts[index] = fact
+        if run is None or self.never_existed(run):
+            return
+        if not isinstance(run.spec, Durable):
+            fact.outcome = 'not_allowed_in_state'
+            return
+        if run.end is not None:
+            fact.outcome = 'run_already_ended'
+            return
+        if kind.version not in (1, 2):
+            fact.outcome = 'version_not_registered'
+            return
+        fact.outcome = 'move_recorded'
+        if kind.version == run.current_version:
+            run.pending_version = None
+        elif run.pending_version != kind.version:
+            run.pending_version = kind.version
+
+    def set_paused(self, run: _Run, paused: bool) -> None:
+        run.paused = paused
+        for child in run.children_started:
+            if child.end is None:
+                self.set_paused(child, paused)
+
+    def apply_pause(self, index: int, kind: PauseRun) -> None:
+        """R34, question 19: a pause applies to an active durable run and cascades to its open children; a run already paused
+        answers `already_in_target_state`; an ended run `run_already_ended`; a quarantined run `not_allowed_in_state`."""
+        run = self.by_path.get(kind.path)
+        fact = _Fact(index, 'not_sent')
+        self.facts[index] = fact
+        if run is None or self.never_existed(run):
+            return
+        if run.end is not None:
+            fact.outcome = 'run_already_ended'
+            return
+        if run.quarantined:
+            fact.outcome = 'not_allowed_in_state'
+            return
+        if run.paused:
+            fact.outcome = 'already_in_target_state'
+            return
+        fact.outcome = 'applied'
+        self.set_paused(run, True)
+
+    def apply_resume(self, index: int, kind: ResumeRun) -> None:
+        run = self.by_path.get(kind.path)
+        fact = _Fact(index, 'not_sent')
+        self.facts[index] = fact
+        if run is None or self.never_existed(run):
+            return
+        if run.end is not None:
+            fact.outcome = 'run_already_ended'
+            return
+        if run.quarantined:
+            fact.outcome = 'not_allowed_in_state'
+            return
+        if not run.paused:
+            fact.outcome = 'already_in_target_state'
+            return
+        fact.outcome = 'applied'
+        self.set_paused(run, False)
 
     def cancel_run_now(self, run: _Run, cause: Literal['parent_ended', 'operator']) -> None:
         """Ends `run` cancelled at the start of this window, before any of its work of this window runs. Its steps that have not
         ended stop with the attempts of this window and later never made (R18: the ending cancels them in the one write). A
         `CANCEL` child gets the cancel as every cascade does (R32): at the end of the window, so work that is due in the
         window may have run first (the pick `cancel_race`). `KEEP_RUNNING` children go on."""
-        self.assumptions.add(Q_CANCEL_CODE)
         run.end = EndCancelled(cause)
         run.end_window = self.window
         run.block = None
         run.consumers = []
         for step in run.steps:
-            if step.end_window >= self.window and not isinstance(step.view, ViewCancelled):
+            if (step.end_window >= self.window or step.held_open) and not isinstance(step.view, ViewCancelled):
                 step.attempts = [a for a in step.attempts if a.window < self.window]
                 step.view = step.natural_view = ViewCancelled('parent_ended')
                 step.end_window = self.window
+                step.held_open = False
         for child in run.children_started:
             if child.end is None and not child.keep_running:
                 self.cancel_queue.append(_CancelRun(child))  # a cascade is not atomic with the cancel: the window-end race
@@ -1206,17 +1266,11 @@ class _World:
             return  # the start was refused in a cancel window: no run existed, so nothing ended and nothing can be signalled
         scope = kind.dedup_key
         if scope is not None and scope in run.dedup_seen:
-            if run.end is not None:
-                self.assumptions.add(Q_DUPLICATE_AFTER_END)
             fact.outcome = 'duplicate' if run.dedup_seen[scope] == _content_of(kind) else 'conflict'
             return
         if run.end is not None:
             fact.outcome = 'run_ended'
             return
-        if kind.signal == 'GenAsk':
-            self.assumptions.add(Q_GEN_ASK_LIMIT)
-        if scope is not None and scope in run.refused_dedup:
-            self.assumptions.add(Q_DEDUP_REFUSED)
         consumer = self.open_consumer(run, kind)
         if consumer is not None:
             consumer.delivered_event = index
@@ -1236,7 +1290,6 @@ class _World:
                 continue
             if consumer.key == kind.match_key:
                 return consumer
-            self.assumptions.add(Q_MATCH_KEY)
         return None
 
     def buffer_event(self, run: _Run, index: int, kind: SendSignal, fact: _Fact, scope: str | None) -> None:
@@ -1277,6 +1330,11 @@ class _World:
 
     def advance_durable(self, run: _Run, spec: Durable) -> bool:
         progressed = False
+        if run.pending_version is not None and not run.paused and not run.quarantined:
+            run.current_version = run.pending_version
+            run.pending_version = None
+            run.moves += 1
+            run.wakes += 1
         while run.end is None:
             block = run.block
             match block:
@@ -1293,31 +1351,69 @@ class _World:
                         return progressed
                     self.resume_handles(run, block)
                 case None:
-                    if run.pc >= len(spec.body):
+                    if run.pc >= len(run.body):
                         self.finish_durable(run, spec)
+                    elif run.paused and self.starts_new_work(run.body[run.pc]):
+                        return progressed
                     else:
-                        self.execute(run, spec.body[run.pc], spec)
+                        self.execute(run, run.body[run.pc], spec)
             progressed = True
         return progressed
+
+    def starts_new_work(self, stmt: object) -> bool:
+        """R34, question 19: the calls that start a new run or attempt suspend the body while paused; waits, reads, publishes,
+        records, stops and sleeps keep resolving."""
+        match stmt:
+            case RunStep() | StartStep() | StartStepList() | RunChild() | StartChild() | Send() | StartRun():
+                return True
+            case WaitFirst() | WaitAll() | WaitAllList() | StopSteps() | Sleep() | Publish() | Read() | Record():
+                return False
+            case _:
+                raise AssertionError(f'unknown statement {stmt!r}')
 
     def handles_ready(self, handles: list[_Handle]) -> bool:
         return all((end := h.end_window()) is not None and end <= self.window for h in handles)
 
     def finish_durable(self, run: _Run, spec: Durable) -> None:
-        match spec.ending:
+        ending_spec = run.current_ending
+        assert ending_spec is not None, f'{run.path}: a durable run with no ending'
+        match ending_spec:
             case ReturnOk():
                 self.finish(run, EndCompleted(None))
             case ReturnErr(code=code):
                 self.finish(run, EndFailed(ViewDeclared(code)))
+            case NewSegment(version=version, body=body, ending=next_ending):
+                assert not run.handles or all(h.consumed or h.stopped for h in run.handles.values()), \
+                    f'{run.path}: a new segment with an open handle'
+                run.segment += 1
+                run.segments += 1
+                run.current_version = version
+                run.body = body
+                run.current_ending = next_ending
+                run.pc = 0
+                run.handles = {}
+                run.entries = []
+                run.pending_version = None
+                run.wakes += 1
             case BodyRaises():
-                # D34: the run blocks and has no end. No promise says what happens to its open steps and `CANCEL` children
-                # (Q-OPEN-HANDLES-OF-A-BLOCKED-RUN); the model applies the rule of a return (D16): they are cancelled in this
-                # window, `KEEP_RUNNING` children go on.
-                self.assumptions.add(Q_OPEN_HANDLES_OF_BLOCKED_RUN)
+                # D34: the run blocks and has no end. Its open steps and children keep their state and go on; only a
+                # later cancel ends them by its policy (the lead decision on question 17). A task step that the same
+                # body execution started and that the engine had not claimed before the body raised stays waiting.
                 run.block = _QuarantineBlock(self.window)
                 run.quarantined = True
                 run.consumers = []
-                self.cancel_open_handles(run)
+                for handle in run.handles.values():
+                    if handle.consumed or handle.stopped or handle.kind not in ('step', 'list'):
+                        continue
+                    for step in handle.steps:
+                        if (
+                            step.start == self.window
+                            and step.end_window >= self.window
+                            and run.wakes == step.start_wakes
+                            and not isinstance(step.view, ViewCancelled)
+                        ):
+                            step.held_open = True
+                            step.attempts = []
 
     def finish(self, run: _Run, end: RunEnd) -> None:
         """Ends `run` in this window. Its open handles are cancelled at the window's end (D16, D18, R32)."""
@@ -1332,8 +1428,6 @@ class _World:
         for handle in run.handles.values():
             if handle.consumed or handle.stopped:
                 continue
-            if handle.used_in_wait:
-                self.assumptions.add(Q_LOSER_HANDLE)
             self.queue_handle_cancel(handle, 'parent_ended', respect_keep=True)
 
     def queue_handle_cancel(self, handle: _Handle, cause: Literal['parent_ended', 'stopped'], respect_keep: bool) -> None:
@@ -1367,9 +1461,7 @@ class _World:
             case StartStep(label=label, work=work):
                 run.handles[label] = _Handle('step', [self.start_step(run, work, 'queued')], None, False)
                 run.pc += 1
-            case StartStepList(label=label, works=works, limit=limit):
-                if limit == 'per_creating_run':
-                    self.assumptions.add(Q_LIST_LIMIT)
+            case StartStepList(label=label, works=works):
                 steps = [self.start_step(run, w, 'queued') for w in works]
                 run.handles[label] = _Handle('list', steps, None, False)
                 run.pc += 1
@@ -1489,26 +1581,29 @@ class _World:
         run.block = _WaitBlock(stmt, self.window, consumers, entry, self.next_group)
 
     def wait_allowed(self, run: _Run, block: _WaitBlock) -> frozenset[str]:
-        """Members that can answer the wait now: every member ready by the end of this window, and the signal that an event
-        delivered to the wait (design 2.4). The engine matches a signal to the wait when it is accepted, and answers the wait
-        with an ended member first when one is unconsumed at the wake-up (`answered_first`): so a delivered signal and a member
-        that ends later in the window are both candidates (`Q-DELIVERED-SIGNAL-LOSES-TO-ENDED-MEMBER`)."""
+        """Members that can answer the wait now: every member ready by the end of this window, the signal that an event
+        delivered to the wait, and the timer. A member end wins over a delivered signal in the same window, and a timer wins
+        a tie with a delivered signal; the signal stays buffered."""
         w = self.window
         due = w >= block.opened_at + block.stmt.until
+        pending: set[str] = set()
         ready: set[str] = set()
-        delivered = [c.label for c in block.consumers.values() if c.delivered_event is not None]
-        ready.update(delivered[:1])
         for member in block.stmt.members:
             match member:
                 case PendingMember(label=label):
                     end = run.handles[label].end_window()
                     if end is not None and end <= w:
-                        ready.add(label)
+                        pending.add(label)
                 case ArrivalMember(label=label, signal=signal, match_key=key):
                     if self.peek_buffered(run, signal, key) is not None:
                         ready.add(label)
+        ready.update(pending)
         if due:
             ready.add(TIME_REACHED)
+        if not pending:
+            delivered = [c.label for c in block.consumers.values() if c.delivered_event is not None]
+            if delivered:
+                ready.add(delivered[0])
         return frozenset(ready)
 
     def resolve_waits(self) -> bool:
@@ -1523,7 +1618,6 @@ class _World:
         resolved = False
         for run, allowed in candidates:
             if any(_is_descendant(other, run) for other in runs_waiting):
-                self.assumptions.add(Q_WAIT_RESOLUTION_ORDER)
                 continue
             self.resolve_wait(run, allowed)
             resolved = True
@@ -1572,7 +1666,6 @@ class _World:
         unconsumed and waits in the buffer for a later wait. The caller's answer (`delivered`) was given when the signal was
         accepted, so the fact keeps its word."""
         assert consumer.delivered_event is not None
-        self.assumptions.add(Q_DELIVERED_LOSES_TO_MEMBER)
         index = consumer.delivered_event
         fact = self.facts[index]
         kind = self.signal_event(index)
@@ -1580,19 +1673,14 @@ class _World:
         run.buffer.setdefault(kind.signal, []).append(_Buffered(index, kind.payload, kind.match_key))
 
     def demote_delivery(self, run: _Run, consumer: _Consumer) -> None:
-        """A timer that fires first turns a delivered signal into a buffered one (open question)."""
+        """A timer that wins the wait leaves the delivered signal unconsumed and buffered for a later wait; the sender's
+        answer stays `delivered` (the signal reached the open wait when it was accepted)."""
         assert consumer.delivered_event is not None
-        self.assumptions.add(Q_TIE_BUFFER)
         index = consumer.delivered_event
         fact = self.facts[index]
         kind = self.signal_event(index)
         fact.consumed_by = None
-        queue = run.buffer.setdefault(kind.signal, [])
-        if len(queue) >= SIGNAL_BUFFER_LIMITS[kind.signal]:
-            fact.outcome = 'buffer_full'
-        else:
-            fact.outcome = 'buffered'
-            queue.append(_Buffered(index, kind.payload, kind.match_key))
+        run.buffer.setdefault(kind.signal, []).append(_Buffered(index, kind.payload, kind.match_key))
 
     # --- graph runs ------------------------------------------------------------------------------------------
     #
@@ -1764,13 +1852,12 @@ class _World:
         ready = [node for node in spec.nodes if run.nodes[node.id].state == 'ready']
         ended_at_once = False
         tasks = [node for node in ready if isinstance(node, TaskNode)]
-        if len({type(node) for node in ready}) > 1:
-            self.assumptions.add(Q_START_ORDER_ACROSS_KINDS)
+        task_ranks = {node.id: self.next_rank() for node in self.order_batch(run, tasks)}
         for node in ready:
             state = run.nodes[node.id]
             match node:
                 case TaskNode():
-                    pass
+                    self.start_task_node(run, node, state, at, task_ranks[node.id])
                 case ChildNode(child=child):
                     state.child = self.start_run(child, run, False, at[1])
                     state.child.dispatch_key = at
@@ -1782,8 +1869,6 @@ class _World:
                     ended_at_once = self.start_signal_node(run, node, state, at) or ended_at_once
                 case JoinNode():
                     raise AssertionError('a join node completes when its join holds')
-        for node in self.order_batch(run, tasks):
-            self.start_task_node(run, node, run.nodes[node.id], at)
         return ended_at_once
 
     def order_batch(self, run: _Run, tasks: list[TaskNode]) -> list[TaskNode]:
@@ -1807,8 +1892,8 @@ class _World:
         )
         return ordered
 
-    def start_task_node(self, run: _Run, node: TaskNode, state: _Node, at: Key) -> None:
-        step = self.start_step(run, node.work, 'queued', at[1])
+    def start_task_node(self, run: _Run, node: TaskNode, state: _Node, at: Key, first_rank: int | None = None) -> None:
+        step = self.start_step(run, node.work, 'queued', at[1], first_rank)
         state.step = step
         state.view = step.view
         state.state = 'running'
@@ -1951,17 +2036,35 @@ class _World:
                     self.cancel_step(item, window)
                 case _CancelRun(run=run):
                     self.cancel_run(run, window)
+        self.make_hooks(window)
         for snapshot in self.snapshots:
             self.record_snapshot(snapshot, window)
         self.snapshots = []
+
+    def make_hooks(self, window: int) -> None:
+        """R18, R56: a step end hook starts a task run when a step with `hook=True` ends, in the end window of the step."""
+        for run in self.runs:
+            for step in list(run.steps):
+                if not step.work.hook or step.work.path in self.hooks_made or step.end_window > window or step.held_open:
+                    continue
+                self.hooks_made.add(step.work.path)
+                hook_work = Work(f'{step.work.path}.hook', 'gen_hook_task', (ScriptOk(),))
+                hook = self.simulate_work(run, hook_work, 'queued', step.end_window, 0)
+                hook.maker_override = step.work.path
+                hook.possible = step.possible
+                self.hook_steps.append(hook)
 
     def cancel_step(self, item: _CancelStep, window: int) -> None:
         """A cancel at the end of `window`. A step that ended earlier is untouched; one that ends in this window may have
         run before the cancel (a pick point); a later one is stopped."""
         step = item.step
+        was_held = step.held_open
+        if step.held_open:
+            step.end_window = window
+            step.held_open = False
         if step.end_window < window or isinstance(step.view, ViewCancelled):
             return
-        if step.end_window == window:
+        if step.end_window == window and not was_held:
             taken = self.pick(f'cancel_race:{step.work.path}', frozenset({'natural', 'cancelled'}))
             if taken == 'natural':
                 return
@@ -1982,7 +2085,6 @@ class _World:
             taken = self.pick(f'cancel_race:{run.path}', frozenset({'natural', 'cancelled'}))
             if taken == 'natural':
                 return
-        self.assumptions.add(Q_CANCEL_CODE)
         run.end = EndCancelled()
         run.end_window = window
         run.block = None
@@ -2109,11 +2211,17 @@ class _World:
                 self.published_of(run, end),
                 tuple(run.reads),
                 QuarantinedByRaisedBody() if run.quarantined else NeverQuarantined(),
+                run.current_version if isinstance(run.spec, Durable) else 1,
+                run.segments,
             )
             for step in run.steps:
                 works[step.work.path] = self.work_expectation(step)
         for sent in self.sent:
             works[sent.step.work.path] = self.work_expectation(sent.step)
+        for hook_step in self.hook_steps:
+            works[hook_step.work.path] = self.work_expectation(hook_step)
+        if self.send_step is not None:
+            works[self.send_step.work.path] = self.work_expectation(self.send_step)
         self.check_lost_attempts_used(works)
         return Expectation(
             runs=runs,
@@ -2126,6 +2234,7 @@ class _World:
             open_runs=frozenset(open_runs),
             start_answer=self.start_answer,
             timer_decided=frozenset(self.timer_decided),
+            send_answer=self.send_answer,
         )
 
     def published_of(self, run: _Run, end: RunEnd) -> PublishedExpectation:
@@ -2155,7 +2264,7 @@ class _World:
         own = len(run.steps) + len(run.children_started) + signals + cancels
         match run.spec:
             case Durable():
-                return run.wakes + own
+                return run.wakes + own + run.moves + (run.segments - 1)
             case Graph():
                 return 1 + 2 * len(run.nodes) + own
 
@@ -2199,14 +2308,19 @@ class _World:
             effect = 'possible' if effect == 'required' else effect
         if step.stop_may_apply:
             effect = 'possible'
+        maker = step.maker_override
+        if maker is None:
+            assert step.owner is not None, f'{step.work.path}: a step without an owner'
+            maker = step.owner.path
+        effect_kind = 'hook' if step.work.palette_task == 'gen_hook_task' else step.kind
         return WorkExpectation(
             step.work.path,
-            (step.kind, step.work.path),
+            (effect_kind, step.work.path),
             step.view,
             low,
             high,
             effect,
-            step.owner.path,
+            maker,
             step.start,
             1 if step.stopped_attempt else 0,
             step.possible,

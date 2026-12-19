@@ -31,7 +31,7 @@ from tests.e2e.generated.case import (
 )
 from tests.e2e.generated.case_runner import CaseObserved, run_case
 from tests.e2e.generated.checks import CheckReport, format_report, judge
-from tests.e2e.generated.model import Q_OPEN_HANDLES_OF_BLOCKED_RUN, end_json
+from tests.e2e.generated.model import end_json
 from tests.e2e.generated.test_model import durable, result
 from tests.e2e.generated.validate import closing_window, validate
 from tests.e2e.generated.views import JsonObject
@@ -57,15 +57,15 @@ def test_g90_a_blocked_root_has_no_end_until_the_cancel_and_ends_cancelled_by_th
     assert found.open_runs == frozenset()
 
 
-def test_g91_a_blocked_root_cancels_the_children_that_it_had_started_as_a_return_does() -> None:
-    """D34 and no promise for the open handles (`Q-OPEN-HANDLES-OF-A-BLOCKED-RUN`): the model applies D16, as at a return. The
-    `CANCEL` child (a sleep of 3 units) is cancelled in the window of the raise, 0."""
+def test_g91_a_blocked_root_keeps_its_cancel_child_until_the_cancel_closes_it() -> None:
+    """D34 and the lead decision on question 17: a quarantined run keeps its open steps and children; only a later cancel
+    ends them by its policy."""
     child = durable('r.s0', Sleep(3))
     case = blocked_root(StartChild('L1', child, 'CANCEL'))
     found = result(case)
     assert end_json(found.runs['r.s0'].end) == {'end': 'CANCELLED', 'cause': 'parent_ended'}
-    assert found.runs['r.s0'].end_window == 0
-    assert Q_OPEN_HANDLES_OF_BLOCKED_RUN in found.assumptions
+    assert found.runs['r.s0'].end_window == 1
+    assert found.assumptions == frozenset()
 
 
 def test_g92_a_kept_child_goes_on_while_the_root_is_blocked() -> None:

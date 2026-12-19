@@ -40,6 +40,7 @@ MIXED_TASK_PLACEMENTS: Final[dict[str, Placement]] = {
     'gen_task_wait': ISOLATED_BLOCKING,
     'gen_db_step': SHARED_ASYNC,
     'gen_db_step_retry': SHARED_THREAD,
+    'gen_hook_task': ISOLATED_ASYNC,
 }
 
 
