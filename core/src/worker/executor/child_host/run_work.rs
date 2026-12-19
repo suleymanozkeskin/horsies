@@ -497,16 +497,7 @@ pub enum RunStopRequest {
 /// body. Pure read.
 pub fn run_stop_request() -> RunStopRequest {
     match run_cancel_signal() {
-        Ok(signal) => match (signal.state(), signal.requested_at()) {
-            (SignalState::Fired { cause }, Some(requested_at)) => RunStopRequest::Requested {
-                cause,
-                requested_at,
-            },
-            (SignalState::Fired { cause: _ }, None) => {
-                unreachable!("a signal that fired holds the time of its stop")
-            }
-            (SignalState::NotFired | SignalState::EndPath, _) => RunStopRequest::NotRequested,
-        },
+        Ok(signal) => signal.stop_request(),
         Err(RunSignalRefused::NotInARun) => RunStopRequest::NotInARun,
     }
 }
@@ -695,6 +686,20 @@ impl RunCancelSignal {
                     }),
                 )
             }
+        }
+    }
+
+    /// The stop request that fired this signal: its first cause and the time it reached the run. Pure read.
+    pub fn stop_request(&self) -> RunStopRequest {
+        match (self.state(), self.requested_at()) {
+            (SignalState::Fired { cause }, Some(requested_at)) => RunStopRequest::Requested {
+                cause,
+                requested_at,
+            },
+            (SignalState::Fired { cause: _ }, None) => {
+                unreachable!("a signal that fired holds the time of its stop")
+            }
+            (SignalState::NotFired | SignalState::EndPath, _) => RunStopRequest::NotRequested,
         }
     }
 

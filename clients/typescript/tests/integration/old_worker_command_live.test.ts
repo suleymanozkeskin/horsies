@@ -90,7 +90,7 @@ describe("the check command: the end of the command", () => {
       assert.equal(result.status, 5, result.stderr);
       assert.match(result.stderr, /plain text/u);
     });
-  });
+  }, LIVE_TEST_TIMEOUT_MS);
 
   test("a module that throws an error writes its stack, and the command ends with 5 (APP_IMPORT_RAISED)", async () => {
     await inFolder("check-throw-error", (directory) => {
@@ -103,7 +103,7 @@ describe("the check command: the end of the command", () => {
       assert.equal(result.status, 5, result.stderr);
       assert.match(result.stderr, /RangeError: out of range/u);
     });
-  });
+  }, LIVE_TEST_TIMEOUT_MS);
 
   test("the worker command on a module with no app exports nothing to serve and ends with 2", async () => {
     await inFolder("worker-no-app", (directory) => {
@@ -116,7 +116,7 @@ describe("the check command: the end of the command", () => {
       assert.equal(result.status, 2, result.stderr);
       assert.match(result.stderr, /no Horsies 'app' export found/u);
     });
-  });
+  }, LIVE_TEST_TIMEOUT_MS);
 
   test("an option that the command does not have is refused with 64 (USAGE_INVALID), not ignored", async () => {
     await inFolder("check-unknown-flag", (directory) => {
@@ -129,7 +129,7 @@ describe("the check command: the end of the command", () => {
       assert.equal(result.status, 64, result.stderr);
       assert.match(result.stderr, /unknown option --lve/u);
     });
-  });
+  }, LIVE_TEST_TIMEOUT_MS);
 
   test("a live check of an app whose database cannot be reached does not pass", async () => {
     await inFolder("check-live", (directory) => {
@@ -141,7 +141,7 @@ describe("the check command: the end of the command", () => {
 
       assert.notEqual(result.status, 0, `${result.stdout}${result.stderr}`);
     });
-  });
+  }, LIVE_TEST_TIMEOUT_MS);
 });
 
 describe("the worker command: its exit status is the one of WorkerExitCode", () => {

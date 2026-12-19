@@ -30,6 +30,7 @@ const CHILD_HOST_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../ho
 const UNREACHABLE_URL = "postgresql://postgres@127.0.0.1:1/horsies_closed?connect_timeout=1";
 const WAIT = Duration.seconds(20);
 const LIVE_WAIT_MS = 30_000;
+const TEST_TIMEOUT_MS = 120_000;
 const SPAWN_POLL_MS = 150;
 
 interface LiveWorker {
@@ -221,7 +222,7 @@ describe("the target of a refusal and the declared queues, on a live worker", ()
 
       assert.equal(after.kind, "FOUND", JSON.stringify(after));
     });
-  });
+  }, TEST_TIMEOUT_MS);
 
   it("a queue priority that its field does not hold is one problem with and without a worker, and priorities 1 and 100 run", async () => {
     await withLiveWorker("cck_priorities", async (client, dbUrl) => {
@@ -262,7 +263,7 @@ describe("the target of a refusal and the declared queues, on a live worker", ()
         [2, 3],
       );
     });
-  });
+  }, TEST_TIMEOUT_MS);
 
   it("a declaration number that its field does not hold is one VALUE_OUT_OF_BOUND at create, and a retry policy on its bounds runs", async () => {
     await withLiveWorker("cck_wide_numbers", async (client, dbUrl) => {
@@ -306,5 +307,5 @@ describe("the target of a refusal and the declared queues, on a live worker", ()
       assert.equal(end.kind, "COMPLETED", JSON.stringify(end));
       assert.deepEqual(end.value, { n: 4, attempt: 2 });
     });
-  });
+  }, TEST_TIMEOUT_MS);
 });

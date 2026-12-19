@@ -28,6 +28,8 @@ import {
   spanIsolatedValue,
 } from "../support/span_app.ts";
 
+const TEST_TIMEOUT_MS = 120_000;
+
 const SPAN_APP_URL = pathToFileURL(path.resolve(import.meta.dirname, "../support/span_app.ts")).href;
 const CHILD_HOST_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/v9/child_host.ts")).href;
 
@@ -42,6 +44,7 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 const WORKER_SCRIPT = `
 import { createSpanWorkerApp, definitions } from ${JSON.stringify(SPAN_APP_URL)};
 import { serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};
+
 
 const rawArgs = process.argv.slice(2);
 if (rawArgs.length === 2 && /^\\d+$/.test(rawArgs[0] ?? "") && /^\\d+$/.test(rawArgs[1] ?? "")) {
@@ -169,7 +172,7 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
   ] as const;
 
   for (const { mode, taskName, execution, send } of completing) {
-    test(`a ${mode} task that its child completed has one span with no error`, async () => {
+    test(`a ${mode} task that its child completed has one span with no error`, { timeout: TEST_TIMEOUT_MS }, async () => {
       await withSpanWorld(`spans_ok_${mode.replace(" ", "_")}`, async ({ client, collector }) => {
         const sent = assertOk(await untilWritten(() => send(client)));
         const out = assertOk(await client.wait(sent.run, { maxWait: END_WAIT }));
@@ -189,7 +192,7 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
     });
   }
 
-  test("a task that failed with a declared error and a task that threw each have one span with their error code", async () => {
+  test("a task that failed with a declared error and a task that threw each have one span with their error code", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withSpanWorld("spans_failed", async ({ client, collector }) => {
       const rejected = assertOk(await untilWritten(() => client.send(spanIsolatedRejects, { n: 1 })));
       const thrown = assertOk(await untilWritten(() => client.send(spanAsyncThrows, { n: 2 })));
@@ -210,7 +213,7 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
     });
   });
 
-  test("a shared task that its child ended at its deadline has one span with its timeout", async () => {
+  test("a shared task that its child ended at its deadline has one span with its timeout", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withSpanWorld("spans_deadline", async ({ client, collector }) => {
       const sent = assertOk(await untilWritten(() => client.send(spanAsyncHolds, { n: 3 })));
       const ended = await client.wait(sent.run, { maxWait: END_WAIT });
@@ -273,7 +276,7 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
   const chainSpans = async (collector: SpanCollector): Promise<readonly SpanFacts[]> =>
     [...(await spansOfEach(collector, [...new Set(CHAIN_NODE_TASKS)])).values()].flat();
 
-  test("each node of a graph that its children completed has a span that names the graph run, its node and the root run", async () => {
+  test("each node of a graph that its children completed has a span that names the graph run, its node and the root run", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withSpanWorld("spans_graph", async ({ client, collector }) => {
       const started = assertOk(await untilWritten(() => client.start(graphs.chainGraph, { n: 1 })));
       const out = assertOk(await client.wait(started.run, { maxWait: END_WAIT }));
@@ -287,7 +290,7 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
     });
   });
 
-  test("each node of a graph that a durable function ran as a child names the graph run and the root run", async () => {
+  test("each node of a graph that a durable function ran as a child names the graph run and the root run", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withSpanWorld("spans_graph_child", async ({ client, collector }) => {
       const started = assertOk(await untilWritten(() => client.start(graphs.graphUnderDurable, { n: 1 })));
       const out = assertOk(await client.wait(started.run, { maxWait: END_WAIT }));

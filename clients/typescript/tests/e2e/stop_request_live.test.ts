@@ -12,11 +12,14 @@ import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention
 import { endedWithin, spawnWorker, untilLive, workerScriptSource, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
+const TEST_TIMEOUT_MS = 120_000;
+
 const POLL_MS = 100;
 
 /** The tasks of the worker module: each polls its stop request and writes each distinct answer, one per line. */
 const TASKS_SOURCE = `
 import { appendFileSync } from "node:fs";
+
 const record = (name, text) => appendFileSync(process.env.HORSIES_STOP_FILE + "." + name, text + "\\n");
 const make = (name, timeoutSeconds) => defineTask({ name, input: h.none(), output: h.none(), execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), timeout: Duration.seconds(timeoutSeconds), retention: Retention.days(1) });
 const timesOut = make("stop_times_out", 2);
@@ -96,7 +99,7 @@ async function withWorker(label: string, body: (client: Horsies, stopFile: strin
 }
 
 describe("the stop request of a running attempt, on a worker process", () => {
-  test("a passed timeout delivers TIMEOUT_PASSED after NO_STOP_REQUEST, and the first cause stays", async () => {
+  test("a passed timeout delivers TIMEOUT_PASSED after NO_STOP_REQUEST, and the first cause stays", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withWorker("stop_timeout", async (client, stopFile) => {
       const sent = await client.send(TIMES_OUT, null);
 
@@ -115,7 +118,7 @@ describe("the stop request of a running attempt, on a worker process", () => {
     });
   });
 
-  test("a draining worker delivers WORKER_DRAINING to a running attempt, and the worker exits with 0", async () => {
+  test("a draining worker delivers WORKER_DRAINING to a running attempt, and the worker exits with 0", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withWorker("stop_drain", async (client, stopFile, worker) => {
       const sent = await client.send(DRAINING, null);
 

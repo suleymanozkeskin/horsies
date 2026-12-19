@@ -376,7 +376,17 @@ def workflow_status_of(
 # SAFETY: `detail` is the workflow state record of one of several answers; the core gives each answer its own generated class (`wire_ops`), and the classes of the answers that this function serves have the same attributes; the function reads only attributes that the generated classes declare.
 def decode_wf_state_record(detail: Any, call: CallName) -> WorkflowRunState:
     run = detail.run
-    form = RunForm.GRAPH if run.form == 'GRAPH' else RunForm.DURABLE_FUNCTION
+    form_value = run.form
+    match form_value:
+        case 'GRAPH':
+            form = RunForm.GRAPH
+        case 'DURABLE_FUNCTION':
+            form = RunForm.DURABLE_FUNCTION
+        case _:
+            raise HorsiesDefect(
+                call.value,
+                f'the core named the workflow form {form_value!r}, which is neither GRAPH nor DURABLE_FUNCTION',
+            )
     return WorkflowRunState(
         state=workflow_status_of(
             WorkflowRunStateCode(run.state_code),

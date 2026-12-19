@@ -234,19 +234,19 @@ impl CoreAttempt {
         sync_call("CoreAttempt.stop_request", || {
             let slot = self.stop_slot.get();
             let request = run_stop_request();
-            let signal_cancelled = self
-                .cancel_signal
-                .as_ref()
-                .is_some_and(|signal| signal.is_cancelled());
-            let signal_at = self
-                .cancel_signal
-                .as_ref()
-                .and_then(|signal| signal.requested_at())
-                .map(|at| at.timestamp_micros());
-            match stop_request_of(slot, signal_cancelled, signal_at, &request) {
+            let signal_request = self.cancel_signal.as_ref().and_then(|signal| {
+                match signal.stop_request() {
+                    RunStopRequest::Requested {
+                        cause,
+                        requested_at,
+                    } => Some((cause, requested_at.timestamp_micros())),
+                    RunStopRequest::NotRequested | RunStopRequest::NotInARun => None,
+                }
+            });
+            match stop_request_of(slot, signal_request, &request) {
                 Some((cause, requested_at_us)) => Envelope::Value(Some(NativeStopRequested {
-                    cause: cause.map(str::to_owned),
-                    requested_at_us: requested_at_us.map(bigint_of_i64),
+                    cause: Some(cause.to_owned()),
+                    requested_at_us: Some(bigint_of_i64(requested_at_us)),
                 })),
                 None => Envelope::Value(None),
             }
@@ -274,15 +274,14 @@ impl CoreAttempt {
     }
 }
 
-/// The stop request of an attempt as its parts: whether a stop was requested, and its cause and time when the core
-/// names them. A fired cancel signal gives its own time; a cause comes from the recorded slot or from the run stop
-/// request, and none is invented when neither names one. Pure.
+/// The stop request of an attempt as its parts: its cause name and time, when a stop was requested. The recorded
+/// slot comes first, then the fired cancel signal, then the run stop request; none is invented when none names
+/// one. Pure.
 fn stop_request_of(
     slot: Option<(CancelCause, i64)>,
-    signal_cancelled: bool,
-    signal_at: Option<i64>,
+    signal: Option<(CancelCause, i64)>,
     request: &RunStopRequest,
-) -> Option<(Option<&'static str>, Option<i64>)> {
+) -> Option<(&'static str, i64)> {
     let requested = match request {
         RunStopRequest::Requested {
             cause,
@@ -290,17 +289,8 @@ fn stop_request_of(
         } => Some((*cause, requested_at.timestamp_micros())),
         RunStopRequest::NotRequested | RunStopRequest::NotInARun => None,
     };
-    if slot.is_none() && !signal_cancelled && requested.is_none() {
-        return None;
-    }
-    let cause = slot
-        .map(|(cause, _)| cause)
-        .or_else(|| requested.map(|(cause, _)| cause));
-    let time = slot
-        .map(|(_, at)| at)
-        .or(signal_at)
-        .or_else(|| requested.map(|(_, at)| at));
-    Some((cause.map(cancel_cause_name), time))
+    let (cause, requested_at) = slot.or(signal).or(requested)?;
+    Some((cancel_cause_name(cause), requested_at))
 }
 
 /// The name of a stop cause, one per cause (the names of the Python bridge): the package maps
@@ -379,10 +369,14 @@ mod tests {
     }
 
     #[test]
-    fn a_fired_cancel_signal_gives_its_time_and_invents_no_cause() {
+    fn a_fired_cancel_signal_gives_its_cause_and_time() {
         assert_eq!(
-            stop_request_of(None, true, Some(123), &RunStopRequest::NotRequested),
-            Some((None, Some(123)))
+            stop_request_of(
+                None,
+                Some((CancelCause::Operator, 123)),
+                &RunStopRequest::NotRequested
+            ),
+            Some(("OPERATOR", 123))
         );
     }
 
@@ -393,8 +387,8 @@ mod tests {
             requested_at: chrono::Utc.timestamp_micros(456).single().expect("a time"),
         };
         assert_eq!(
-            stop_request_of(None, false, None, &request),
-            Some((Some("OPERATOR"), Some(456)))
+            stop_request_of(None, None, &request),
+            Some(("OPERATOR", 456))
         );
     }
 
@@ -403,18 +397,17 @@ mod tests {
         assert_eq!(
             stop_request_of(
                 Some((CancelCause::Deadline, 789)),
-                true,
-                Some(123),
+                Some((CancelCause::Operator, 123)),
                 &RunStopRequest::NotRequested
             ),
-            Some((Some("DEADLINE"), Some(789)))
+            Some(("DEADLINE", 789))
         );
     }
 
     #[test]
     fn an_attempt_with_no_stop_has_no_stop_request() {
         assert_eq!(
-            stop_request_of(None, false, None, &RunStopRequest::NotRequested),
+            stop_request_of(None, None, &RunStopRequest::NotRequested),
             None
         );
     }

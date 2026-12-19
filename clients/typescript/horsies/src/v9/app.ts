@@ -2,6 +2,7 @@
 // `createHorsiesApp`, and `Horsies.create`.
 
 import { withChildStartHook } from "./child_start_hook.ts";
+import { readSeatMarker } from "./seat_marker.ts";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { CHILD_MODE_FLAG } from "./child_flag.ts";
@@ -130,6 +131,7 @@ import type {
   NativeChildHookInvocation,
   NativeCodecAnswer,
   NativeCodecArg,
+  NativeCoreAttempt,
   NativeCoreClient,
   NativeDbStepInvocation,
   NativeDurableAnswer,
@@ -163,6 +165,7 @@ import type {
 import { buildGraphBlueprintJson } from "./graph.ts";
 import {
   makeChangeToken,
+  makeEncodedValue,
   makePageCursor,
   makeQuarantineIdFromParts,
   makeTaskRunIdFromUuid,
@@ -359,26 +362,11 @@ interface SignalAwaitingReplyInternal<R> extends SignalAwaitingReply<R> {
 }
 
 
-function makeEncodedValueV9(bytes: Uint8Array): EncodedValue {
-  let text: string;
-
-  try {
-    text = UTF8_DECODER.decode(bytes);
-  } catch {
-    text = "";
-  }
-
-  return Object.freeze({
-    text,
-    sizeBytes: bytes.byteLength,
-  });
-}
-
 function makeEncodedErrorV9(code: string, dataBytes: Uint8Array | null): EncodedError {
   return Object.freeze({
     kind: "ENCODED_ERROR" as const,
     code,
-    ...(dataBytes !== null && dataBytes.byteLength > 0 ? { data: makeEncodedValueV9(dataBytes) } : {}),
+    ...(dataBytes !== null && dataBytes.byteLength > 0 ? { data: makeEncodedValue(dataBytes) } : {}),
   });
 }
 
@@ -522,6 +510,7 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
     getAddon().checkDefinitionsStatic(
       serialized.bundleJson,
       serialized.registeredTaskNames,
+      serialized.registeredBlockingTaskNames,
       serialized.registeredDbStepNames,
       serialized.registeredDurableKeys,
       serialized.registeredGraphKeys,
@@ -824,17 +813,81 @@ function heldBodyCall<T>(loopMarks: LoopMarks, taskRunId: string, sharedAsync: b
   }
 }
 
+/** The task implementations of `definitions`, by task name. */
+export function taskImplementationsOf(definitions: Definitions): Map<string, TaskImplementationInternal> {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
+  const defs = definitions as unknown as DefinitionsInternal;
+  const taskMap = new Map<string, TaskImplementationInternal>();
+
+  for (const impl of defs._tasks) {
+    if (impl._kind === "TASK") {
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
+      const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
+
+      taskMap.set(def.name, impl);
+    }
+  }
+
+  return taskMap;
+}
+
+/** Run the body of task `impl` for `nativeAttempt` and the stored input `input`, and encode its answer for the bridge.
+ * The body is called with the ledger and `loopMarks` of the thread that runs it. */
+export async function runTaskBodyAttempt(options: {
+  readonly impl: TaskImplementationInternal;
+  readonly definitions: Definitions;
+  readonly valueCodec: ValueCodec | undefined;
+  readonly nativeAttempt: NativeCoreAttempt;
+  readonly input: Uint8Array;
+  readonly loopMarks: LoopMarks;
+}): Promise<NativeTaskAnswer> {
+  const { impl, definitions, valueCodec, nativeAttempt, input, loopMarks } = options;
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
+  const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
+  const ledger = new OutcomeLedger();
+  const attempt = createAttempt(nativeAttempt, { valueCodec, ledger, definitions });
+  const taskRunId = unwrapSync("attemptMetadata", () => nativeAttempt.metadata()).taskRunId;
+
+  try {
+    const decodedInput = decodeSchemaBytes(def._signature.input, input);
+
+    if (!decodedInput.ok) {
+      return storedInputUnreadableAnswer(decodedInput.error);
+    }
+
+    const sharedAsync = def._execution._mode === "SHARED_ASYNC";
+
+    const result = await whileRunning(taskRunId, () =>
+      heldBodyCall(loopMarks, taskRunId, sharedAsync, () => impl._body(attempt, decodedInput.value)),
+    );
+
+    return encodeTaskResultToNativeAnswer(
+      result,
+      def._signature.output,
+      def._signature.errors ?? [],
+      ledger,
+    );
+  } catch (err) {
+    return {
+      kind: "UNHANDLED",
+      message: thrownEndText(err),
+    };
+  }
+}
+
 /** The callbacks of the app code for the core. `loopMarks`: the run marks of the host-loop watch (`ON` in a served
- * child, `OFF` where the process has no loop). */
+ * child, `OFF` where the process has no loop). `seatRunner`: runs a `SHARED_THREAD` task body in a worker-thread seat
+ * of a served child; without one (the test runtime) the body runs on the JavaScript thread. */
 export function createHostCallbacks(
   definitions: Definitions,
   loopMarks: LoopMarks,
   valueCodec?: ValueCodec,
   childStartHook?: () => Promise<void>,
+  seatRunner?: (inv: NativeTaskInvocation) => Promise<NativeTaskAnswer>,
 ): NativeHostCallbacks {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const defs = definitions as unknown as DefinitionsInternal;
-  const taskMap = new Map<string, TaskImplementationInternal>();
+  const taskMap = taskImplementationsOf(definitions);
   const dbStepMap = new Map<string, TaskImplementationInternal>();
   const durableMap = new Map<string, WorkflowImplementationInternal>();
   const graphMap = new Map<string, WorkflowImplementationInternal>();
@@ -845,7 +898,6 @@ export function createHostCallbacks(
       // SAFETY: public branded handle was constructed by this package with its internal metadata.
       const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
 
-      taskMap.set(def.name, impl);
       schemaMap.set(`task_input:${def.name}`, def._signature.input);
       schemaMap.set(`task_outcome:${def.name}`, def._signature.output);
     } else {
@@ -886,36 +938,19 @@ export function createHostCallbacks(
 
           // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
-          const ledger = new OutcomeLedger();
-          const attempt = createAttempt(inv.attempt, { valueCodec, ledger, definitions });
 
-          const taskRunId = unwrapSync("attemptMetadata", () => inv.attempt.metadata()).taskRunId;
-
-          try {
-            const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
-
-            if (!decodedInput.ok) {
-              return storedInputUnreadableAnswer(decodedInput.error);
-            }
-
-            const sharedAsync = def._execution._mode === "SHARED_ASYNC";
-
-            const result = await whileRunning(taskRunId, () =>
-              heldBodyCall(loopMarks, taskRunId, sharedAsync, () => impl._body(attempt, decodedInput.value)),
-            );
-
-            return encodeTaskResultToNativeAnswer(
-              result,
-              def._signature.output,
-              def._signature.errors ?? [],
-              ledger,
-            );
-          } catch (err) {
-            return {
-              kind: "UNHANDLED",
-              message: thrownEndText(err),
-            };
+          if (def._execution._mode === "SHARED_THREAD" && seatRunner !== undefined) {
+            return seatRunner(inv);
           }
+
+          return runTaskBodyAttempt({
+            impl,
+            definitions,
+            valueCodec,
+            nativeAttempt: inv.attempt,
+            input: inv.input,
+            loopMarks,
+          });
         })
       : null;
 
@@ -1565,7 +1600,7 @@ function decodeTaskWaitEnd(
     const raw = end.result !== null && end.result.kind === "decoded" ? end.result.value : UTF8_ENCODER.encode("null");
 
     if (isUntyped || outputSchema === undefined) {
-      return completed(makeEncodedValueV9(raw));
+      return completed(makeEncodedValue(raw));
     }
 
     return completedOrUnreadable(decodeSchemaBytes(outputSchema, raw), "WAIT", ledger);
@@ -1630,7 +1665,7 @@ function decodeWorkflowWaitEnd(
       const raw = end.value !== null && end.value.kind === "decoded" ? end.value.value : UTF8_ENCODER.encode("null");
 
       if (isUntyped || outputSchema === undefined) {
-        return completed(makeEncodedValueV9(raw));
+        return completed(makeEncodedValue(raw));
       }
 
       return completedOrUnreadable(decodeSchemaBytes(outputSchema, raw), "WAIT", ledger);
@@ -3787,7 +3822,7 @@ export function createHorsiesApp(
         const decodedReply =
           internal._replySchema !== undefined
             ? decodeSchemaBytes(internal._replySchema, ans.value)
-            : schemaOk<unknown>(makeEncodedValueV9(ans.value));
+            : schemaOk<unknown>(makeEncodedValue(ans.value));
 
         if (!decodedReply.ok) {
           // SAFETY: the answer is the `NOT_READ` outcome of the call.
@@ -3949,7 +3984,7 @@ export function createHorsiesApp(
 
         const decodedInput =
           meta.isUntyped || meta.inputSchema === undefined
-            ? schemaOk<unknown>(makeEncodedValueV9(raw))
+            ? schemaOk<unknown>(makeEncodedValue(raw))
             : decodeSchemaBytes(meta.inputSchema, raw);
 
         if (!decodedInput.ok) {
@@ -3976,7 +4011,7 @@ export function createHorsiesApp(
 
       const decodedInput =
         meta.isUntyped || meta.inputSchema === undefined
-          ? schemaOk<unknown>(makeEncodedValueV9(raw))
+          ? schemaOk<unknown>(makeEncodedValue(raw))
           : decodeSchemaBytes(meta.inputSchema, raw);
 
       if (!decodedInput.ok) {
@@ -4447,6 +4482,16 @@ export function createHorsiesApp(
     },
 
     async serve() {
+      const seatMarker = readSeatMarker();
+
+      if (seatMarker !== undefined) {
+        // A worker-thread seat of a shared child runs the program again: its `serve` is the seat protocol, never a
+        // new worker.
+        const { serveSeatWorker } = await import("./seat_worker.ts");
+
+        return serveSeatWorker({ definitions, valueCodec: options.valueCodec });
+      }
+
       const childState = readChildProcessState();
 
       if (childState !== undefined) {

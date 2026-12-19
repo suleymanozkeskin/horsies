@@ -1,6 +1,6 @@
 ---
 title: Execution Modes
-summary: Choose the execution mode of a task or workflow (SHARED_ASYNC, ISOLATED), see how a worker places a mode, what a crash or a timeout does in each mode, and why the TypeScript client refuses SHARED_THREAD.
+summary: Choose the execution mode of a task or workflow (SHARED_ASYNC, SHARED_THREAD, ISOLATED), see how a worker places a mode, and what a crash or a timeout does in each mode.
 related: [worker-setup, ../tasks/defining-tasks, ../configuration/app-config, ../../workers/execution-modes, ../../workers/heartbeats-recovery]
 tags: [typescript, execution, SHARED_ASYNC, SHARED_THREAD, ISOLATED, seats, child process]
 ---
@@ -14,19 +14,20 @@ A task and a workflow declare `execution:` with one word. The word sets which ch
 | `execution` | A seat is | Child process group | Runs in this client |
 |-------------|-----------|---------------------|---------------------|
 | `"SHARED_ASYNC"` | One async body on the event loop of a shared child process. | `sharedAsync` | Yes |
-| `"SHARED_THREAD"` | One worker thread of a shared child process. | `sharedThread` | No |
+| `"SHARED_THREAD"` | One worker thread of a shared child process. | `sharedThread` | Yes |
 | `"ISOLATED"` | One child process for one run. | `isolated` | Yes |
 
 - A shared child serves `seatsPerProcess` runs at the same time. The runs share the memory of the process.
 - An isolated child serves one run at a time. A new run reuses the child until `recycleAfterCount` or `recycleAboveMemoryBytes` retires it.
-- Every TypeScript body is `async`. A graph or a durable function declares `execution` too. Its wake-ups take seats of that mode, like a task attempt.
-- `SHARED_ASYNC` takes `cancelGrace` (the default is 5 seconds). `ISOLATED` takes `cancelGrace` and `onStopRequest` (`"KILL_AFTER_GRACE"` or `"LEAVE_TO_BODY"`).
+- Every TypeScript body is `async`. A `"SHARED_THREAD"` task runs its body on a worker thread of a shared child process; blocking that thread holds only its seat.
+- A graph or a durable function declares `execution` too. Its wake-ups take seats of that mode, like a task attempt. A TypeScript workflow with `execution: "SHARED_THREAD"` is refused (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`).
+- `SHARED_ASYNC` takes `cancelGrace` (the default is 5 seconds). `ISOLATED` takes `cancelGrace` and `onStopRequest` (`"KILL_AFTER_GRACE"` or `"LEAVE_TO_BODY"`). `SHARED_THREAD` takes neither: a thread cannot be cancelled.
 
-`SUPPORTED_EXECUTION_KINDS` lists the kinds that this client runs: `ISOLATED` and `SHARED_ASYNC`.
+`SUPPORTED_EXECUTION_KINDS` lists the kinds that this client runs: `ISOLATED`, `SHARED_ASYNC` and `SHARED_THREAD`.
 
-## `SHARED_THREAD` Is Refused
+## `SHARED_THREAD` on a Worker Thread
 
-The type `ExecutionKind` has `"SHARED_THREAD"`. The TypeScript client does not run it. `horsies check` and `Horsies.create` refuse a definition that declares it.
+A task with `execution: "SHARED_THREAD"` runs on a worker thread of a shared child process. `horsies check` and `Horsies.create` accept it; the worker profile needs a `sharedThread` group, or an `isolated` group to run it with more isolation. The worker thread loads the native addon in its own context: a body can call the pure functions of the package. A workflow that declares `"SHARED_THREAD"` is refused with `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`.
 
 `thread.ts`:
 
@@ -53,34 +54,31 @@ const threadFlow = defineDurableFunction({
   deadline: Duration.minutes(5),
 });
 
-const refused = [
-  check(Definitions({ tasks: [implement(onThread, async () => ok(null))] })),
-  check(Definitions({ workflows: [implement(threadFlow, async () => ok(null))] })),
-];
-for (const result of refused) {
-  if (result.kind === "ERR") {
-    for (const problem of result.error.problems) {
-      console.log(`${problem.code} (${problem.subject.text}): ${problem.detail}`);
-    }
+const taskResult = check(Definitions({ tasks: [implement(onThread, async () => ok(null))] }));
+console.log("task on_thread:", taskResult.kind);
+const flowResult = check(Definitions({ workflows: [implement(threadFlow, async () => ok(null))] }));
+if (flowResult.kind === "ERR") {
+  for (const problem of flowResult.error.problems) {
+    console.log(`${problem.code} (${problem.subject.text}): ${problem.detail}`);
   }
 }
 ```
 
 ```text
-supported: ISOLATED, SHARED_ASYNC
-EXECUTION_MODE_BODY_KIND_MISMATCH (task on_thread): a shared thread definition needs a blocking body
+supported: ISOLATED, SHARED_ASYNC, SHARED_THREAD
+task on_thread: OK
 EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT (workflow thread_flow version 1): the TYPESCRIPT client does not run SharedThread wake-ups
 EXECUTION_MODE_BODY_KIND_MISMATCH (workflow thread_flow version 1): a shared thread definition needs a blocking body
 ```
 
-A body that blocks the event loop with a synchronous call holds the whole child process. Run such work as `"ISOLATED"`.
+A body on a `"SHARED_ASYNC"` seat that blocks the event loop with a synchronous call holds the whole child process. Run such work as `"SHARED_THREAD"` for a worker thread of a shared child, or as `"ISOLATED"` for a child process of its own.
 
 ## Choose by the Work
 
 | The work | Mode |
 |----------|------|
 | Waits on the network or a database | `"SHARED_ASYNC"` |
-| CPU work | `"ISOLATED"` |
+| CPU work or synchronous blocking calls | `"SHARED_THREAD"` |
 | Work that needs a process of its own: a native library with global state, a memory spike, code that may crash the process | `"ISOLATED"` |
 
 ## How a Worker Places a Mode That It Has No Group For
@@ -249,6 +247,7 @@ slow_fetch: TASK_TIMEOUT
 | A shared child that already ran work dies with one run in it | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. A retry of the run runs in a fresh child process. |
 | A shared child dies with two or more runs in it | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` for every run | The culprit is unknown. Each run is a suspect. A retry of a suspect waits for an isolated seat and runs alone. |
 | An async body is still running at its timeout | `TASK_TIMEOUT` | The worker cancels the body after `timeout`. |
+| A thread body is still running at its timeout | `TASK_TIMEOUT` or `TASK_STUCK` | A thread cannot be cancelled: the run ends after its body returns, or when the worker kills the child. |
 
 A retry of a lost run needs the code in the `on` list of its `Retry`. See [Retry Policy](/horsies/tasks/retry-policy/).
 

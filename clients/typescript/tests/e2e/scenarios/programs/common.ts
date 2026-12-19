@@ -16,8 +16,8 @@ import {
 import type { AttemptFacts } from "../ledger.ts";
 import * as ledger from "../ledger.ts";
 
-/** The TypeScript client supports ISOLATED and SHARED_ASYNC seats. It has no SHARED_THREAD seat
- * (`SUPPORTED_EXECUTION_KINDS` has those two kinds). */
+/** The TypeScript scenario port runs ISOLATED and SHARED_ASYNC seats. The shared thread seat scenarios are not ported
+ * yet. */
 export type Mode = "isolated" | "shared_async";
 
 export const MODES: readonly Mode[] = ["isolated", "shared_async"];
@@ -26,8 +26,8 @@ export function executionOf(mode: Mode): ExecutionKind {
   return mode === "isolated" ? "ISOLATED" : "SHARED_ASYNC";
 }
 
-/** The execution of a task declared on a shared seat (an inline step is never isolated). The TypeScript client has no
- * thread seat, so a shared-seat task on every mode uses the shared async seat. */
+/** The execution of a task declared on a shared seat (an inline step is never isolated). The scenario port has no thread
+ * seats, so a shared-seat task on every mode uses the shared async seat. */
 export function sharedExecutionOf(_mode: Mode): ExecutionKind {
   return "SHARED_ASYNC";
 }

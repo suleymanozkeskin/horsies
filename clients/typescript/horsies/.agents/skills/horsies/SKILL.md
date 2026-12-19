@@ -11,8 +11,7 @@ horsies is a task queue and a workflow engine on PostgreSQL. It has three parts 
 - Graphs: a DAG of tasks and child workflows that a builder makes from the input of a run.
 - Durable functions: code that calls steps, waits for signals and sleeps. A replay rebuilds its state from the record.
 
-A task runs in one of two execution modes in this client: an async seat of a shared child process (`"SHARED_ASYNC"`), or an isolated child process (`"ISOLATED"`).
-A thread seat (`"SHARED_THREAD"`) is not available: every TypeScript body is async.
+A task runs in one of three execution modes: an async seat of a shared child process (`"SHARED_ASYNC"`), a worker-thread seat of a shared child process (`"SHARED_THREAD"`), or an isolated child process (`"ISOLATED"`).
 Graphs and durable functions call each other in both directions.
 
 The package has one entry point: `import { ... } from "horsies"`. It is an ES module. It runs on Node 26 and later and on Bun 1.4 and later, and it loads the core as a native addon.

@@ -51,6 +51,7 @@ export interface SerializedDefinitions {
   readonly bundleJson: string;
   readonly codeManifestJson: string;
   readonly registeredTaskNames: readonly string[];
+  readonly registeredBlockingTaskNames: readonly string[];
   readonly registeredDbStepNames: readonly string[];
   readonly registeredDurableKeys: readonly string[];
   readonly registeredGraphKeys: readonly string[];
@@ -302,6 +303,7 @@ export function serializeDefinitions(
   const codeSchedulesDto: unknown[] = [];
 
   const registeredTaskNames: string[] = [];
+  const registeredBlockingTaskNames: string[] = [];
   const registeredDbStepNames: string[] = [];
   const registeredDurableKeys: string[] = [];
   const registeredGraphKeys: string[] = [];
@@ -384,6 +386,11 @@ export function serializeDefinitions(
       const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
 
       registeredTaskNames.push(def.name);
+
+      if (def._execution._mode === "SHARED_THREAD") {
+        registeredBlockingTaskNames.push(def.name);
+      }
+
       addQueue(def._execution._queue);
       addRetention("TASK", def._retention ?? defs._defaultRetention);
       addRunLimit(def._runLimit);
@@ -829,6 +836,7 @@ export function serializeDefinitions(
 
   const codeManifestDto = {
     tasks: registeredTaskNames,
+    blocking_tasks: registeredBlockingTaskNames,
     database_steps: registeredDbStepNames,
     durable_workflows: durableManifestEntries,
     graph_workflows: graphManifestEntries,
@@ -841,6 +849,7 @@ export function serializeDefinitions(
     bundleJson: JSON.stringify(bundleDto, notFiniteAsText),
     codeManifestJson: JSON.stringify(codeManifestDto, notFiniteAsText),
     registeredTaskNames,
+    registeredBlockingTaskNames,
     registeredDbStepNames,
     registeredDurableKeys,
     registeredGraphKeys,

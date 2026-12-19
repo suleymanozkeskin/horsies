@@ -11,6 +11,7 @@ import { durationToMicros } from "./units.ts";
 import type { RunLimitInternal } from "./definitions.ts";
 import { limitKeyJsonText } from "./run_limit_key.ts";
 import { deadlineFact } from "./definitions.ts";
+import { hasLoneSurrogate } from "./text_utf8.ts";
 import { brand } from "./types.ts";
 import type {
   Deadline,
@@ -589,6 +590,10 @@ export function buildGraphBlueprintJson<I, O>(
   let nextStepSeq = 1;
 
   function makeNodeBase(id: string, stepSeq: number): NodeInternal {
+    if (hasLoneSurrogate(id)) {
+      throw new HorsiesDefect("GraphBuilder", "a node id holds a lone surrogate: surrogates not allowed");
+    }
+
     return {
       [brand]: "Node",
       id,

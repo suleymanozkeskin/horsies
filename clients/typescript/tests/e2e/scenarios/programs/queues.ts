@@ -1,9 +1,9 @@
 // Scenario QUE-01: shared infrastructure queues.
 //
 // Queues: `que01_urgent` (priority 1), `que01_reports` (priority 5), `que01_bulk` (priority 9, `Cap.atMost(2)`); the
-// cluster cap is 3. The workflow wake-ups run on the seat kind that the tasks do not use (the TypeScript client has no
-// thread seat, so the durable functions and the graph use the other supported kind: SHARED_ASYNC when the tasks are
-// ISOLATED, ISOLATED when the tasks are SHARED_ASYNC), and the worker has THREAD_SEATS wake-up seats of that kind.
+// cluster cap is 3. The workflow wake-ups run on the seat kind that the tasks do not use (the TypeScript scenario port
+// runs no thread seat, so the durable functions and the graph use the other supported kind: SHARED_ASYNC when the tasks
+// are ISOLATED, ISOLATED when the tasks are SHARED_ASYNC), and the worker has THREAD_SEATS wake-up seats of that kind.
 // The tasks run on the seat kind of the mode, so a worker with one seat of that kind runs the steps one at a time while
 // the wake-ups still have seats.
 //
@@ -71,7 +71,7 @@ export const WORKFLOW_DEADLINE = Duration.minutes(10);
 export const MANY_ISOLATED = 10;
 export const MANY_SEATS = 10;
 export const THREAD_SEATS = 12;
-/** Wake-up seats for the durable functions and the graph, in every profile. The TypeScript client has no thread seat;
+/** Wake-up seats for the durable functions and the graph, in every profile. The scenario port runs no thread seat;
  * these seats are on the kind that the tasks do not use. */
 
 export const URGENT = Queue("que01_urgent", { priority: 1 });

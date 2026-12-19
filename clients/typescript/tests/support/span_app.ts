@@ -1,4 +1,5 @@
-// The app of the attempt-span live tests: tasks in each execution mode of the TypeScript client (isolated and shared async: a body is async, so it has no thread seat) that complete, fail or outlive their deadline, a
+// The app of the attempt-span live tests: tasks on isolated and shared async seats that complete, fail or outlive
+// their deadline, a
 // graph of three nodes across the modes, and a durable function that runs that graph as a child. The test process and
 // the worker process (and its children) import this one module, so they hold the same definitions.
 

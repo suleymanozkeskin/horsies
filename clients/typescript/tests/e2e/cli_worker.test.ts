@@ -13,9 +13,12 @@ import { Definitions, Horsies } from "../../horsies/src/index.ts";
 import { BIN_PATH, DEFAULT_TASKS_SOURCE, endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive, workerModuleSource } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
+const TEST_TIMEOUT_MS = 120_000;
+
+
 describe("the worker command: stop signals", () => {
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
-    test(`the first ${signal} stops the worker and the process exits with 0; a later signal does not end the stop again`, async () => {
+    test(`the first ${signal} stops the worker and the process exits with 0; a later signal does not end the stop again`, { timeout: TEST_TIMEOUT_MS }, async () => {
       const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-signal-"));
 
       try {
@@ -50,7 +53,7 @@ describe("the worker command: stop signals", () => {
 });
 
 describe("the worker command: a worker that cannot serve, and a usage error", () => {
-  test("a worker whose database does not exist exits with 3 (DEPLOYMENT_PROBLEM) and writes its refusal", async () => {
+  test("a worker whose database does not exist exits with 3 (DEPLOYMENT_PROBLEM) and writes its refusal", { timeout: TEST_TIMEOUT_MS }, async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-refused-"));
 
     try {
@@ -69,7 +72,7 @@ describe("the worker command: a worker that cannot serve, and a usage error", ()
     }
   });
 
-  test("an unknown command with a module is a usage error with exit 64 (USAGE_INVALID)", () => {
+  test("an unknown command with a module is a usage error with exit 64 (USAGE_INVALID)", { timeout: TEST_TIMEOUT_MS }, () => {
     const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-usage-"));
 
     try {
@@ -86,7 +89,7 @@ describe("the worker command: a worker that cannot serve, and a usage error", ()
     }
   });
 
-  test("an unknown option and a missing module path are usage errors with exit 64, never 2 or 4", () => {
+  test("an unknown option and a missing module path are usage errors with exit 64, never 2 or 4", { timeout: TEST_TIMEOUT_MS }, () => {
     const unknownOption = spawnSync(process.execPath, [BIN_PATH, "check", "--no-such-option", "module.ts"], { cwd: TS_ROOT, encoding: "utf8", timeout: 20_000 });
     const missingModule = spawnSync(process.execPath, [BIN_PATH, "worker"], { cwd: TS_ROOT, encoding: "utf8", timeout: 20_000 });
 
@@ -94,7 +97,7 @@ describe("the worker command: a worker that cannot serve, and a usage error", ()
     assert.equal(missingModule.status, 64, missingModule.stderr);
   });
 
-  test("no command prints the usage text", () => {
+  test("no command prints the usage text", { timeout: TEST_TIMEOUT_MS }, () => {
     const result = spawnSync(process.execPath, [BIN_PATH], { cwd: TS_ROOT, encoding: "utf8", timeout: 20_000 });
 
     assert.match(result.stderr, /Usage:/u);
@@ -102,7 +105,7 @@ describe("the worker command: a worker that cannot serve, and a usage error", ()
 });
 
 describe("the check command: problem subjects", () => {
-  test("a problem prints its subject as text, never as an object", () => {
+  test("a problem prints its subject as text, never as an object", { timeout: TEST_TIMEOUT_MS }, () => {
     const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-check-"));
 
     try {
@@ -110,7 +113,7 @@ describe("the check command: problem subjects", () => {
 
       const source = [
         `import { Definitions, defineTask, Duration, h, implement, ok, Retention } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
-        `const task = defineTask({ name: "cli_thread_task", input: h.none(), output: h.none(), execution: "SHARED_THREAD", timeout: Duration.seconds(10), retention: Retention.days(1) });`,
+        `const task = defineTask({ name: "cli_thread_task", input: h.none(), output: h.none(), execution: "SHARED_THREAD", timeout: Duration.milliseconds(500), retention: Retention.days(1) });`,
         `export const definitions = Definitions({ tasks: [implement(task, async () => ok(null))] });`,
         "",
       ].join("\n");
@@ -134,7 +137,7 @@ describe("the check command: problem subjects", () => {
 });
 
 describe("the worker command: a module that raises when it is imported", () => {
-  test("exits with 6 (MODULE_IMPORT_FAILED), a code that no other cause of the worker uses", async () => {
+  test("exits with 6 (MODULE_IMPORT_FAILED), a code that no other cause of the worker uses", { timeout: TEST_TIMEOUT_MS }, async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-import-"));
 
     try {

@@ -17,9 +17,9 @@ A task declares where it runs with `execution`.
 |-------------|--------------|-----------------------------------|
 | `"SHARED_ASYNC"` | an async seat in a shared child process | `sharedAsync: { count, seatsPerProcess, maxDrainTime }` |
 | `"ISOLATED"` | a child process of its own, for this run only | `isolated: { count }` |
-| `"SHARED_THREAD"` | a thread seat in a shared child process | `sharedThread`, not served by this client |
+| `"SHARED_THREAD"` | a thread seat in a shared child process | `sharedThread: { count, seatsPerProcess, maxDrainTime }` |
 
-The TypeScript client runs `"SHARED_ASYNC"` and `"ISOLATED"` bodies. `SUPPORTED_EXECUTION_KINDS` lists them. A task with `"SHARED_THREAD"` is refused by `horsies check` and by `Horsies.create` with `EXECUTION_MODE_BODY_KIND_MISMATCH`. A workflow with `"SHARED_THREAD"` is refused with `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`. Every TypeScript body is async, so a body cannot ask for a thread seat.
+The TypeScript client runs `"SHARED_ASYNC"`, `"SHARED_THREAD"` and `"ISOLATED"` task bodies on Node and Bun. `SUPPORTED_EXECUTION_KINDS` lists them. A workflow with `"SHARED_THREAD"` is refused with `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`. A thread seat takes no `cancelGrace` or `onStopRequest`: a thread cannot be cancelled.
 
 A worker has one or more groups. A worker with no group is refused with `WORKER_HAS_NO_CHILD_PROCESSES`. A worker with no group for the kind of a task is refused with `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, unless the worker has an isolated group. An isolated child serves a task of any kind.
 

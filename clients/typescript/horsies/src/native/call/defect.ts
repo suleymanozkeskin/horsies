@@ -7,9 +7,9 @@
 // 3. `abortForDefect` sends the records still in the channel to stderr, drains, and aborts.
 // Under `STOP_CORE` the defect is thrown. No step here throws: a step that fails leaves the throw.
 //
-// A thread with no addon (a `worker_threads` isolate) has no rule of its own. A seat isolate of a `SHARED_THREAD`
-// child sends each defect to the main thread of its child, which applies this rule (in a worker process it aborts);
-// the seat registers that report (`reportDefectsToMainThread`). Another worker thread throws the defect.
+// A thread that loads the addon (a `worker_threads` isolate, such as the seat of a `SHARED_THREAD` child) applies the
+// rule in its own Node-API environment. A thread with no addon has no rule of its own: it throws the defect, or sends
+// it to the main thread of the process when it registered a report (`reportDefectsToMainThread`).
 
 import { HorsiesDefect } from "../../defect.ts";
 import type { CoreDefect } from "../../thrown-errors.ts";

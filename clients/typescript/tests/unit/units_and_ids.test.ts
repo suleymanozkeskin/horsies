@@ -26,6 +26,7 @@ import {
   GraphRunRef,
 } from "../../horsies/src/index.ts";
 import { getAddon, unwrapSync } from "../../horsies/src/v9/bridge.ts";
+import { makeEncodedValue } from "../../horsies/src/v9/ids.ts";
 import {
   durationFromMicros,
   durationToMicros,
@@ -121,6 +122,16 @@ describe("Duration unit constructors and validation", () => {
 
     assert.equal(negMs.microseconds, -1_000);
     assert.equal(negSec.microseconds, -5_000_000);
+  });
+});
+
+describe("encoded-value text without a lossless UTF-8 form", () => {
+  it("decodes bytes that are not UTF-8 with the replacement character, never an empty text", () => {
+    const value = makeEncodedValue(new Uint8Array([0xff, 0x41]));
+
+    assert.equal(value.text, "\uFFFDA");
+    assert.notEqual(value.text, "");
+    assert.equal(value.sizeBytes, 2);
   });
 });
 

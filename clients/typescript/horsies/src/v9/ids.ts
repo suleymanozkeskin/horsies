@@ -49,6 +49,7 @@ import type {
 } from "./types.ts";
 
 const UTF8_DECODER: TextDecoder = new TextDecoder("utf-8", { fatal: true });
+const UTF8_REPLACE_DECODER: TextDecoder = new TextDecoder("utf-8");
 const UTF8_ENCODER: TextEncoder = new TextEncoder();
 
 interface TextBrandedInternal {
@@ -405,16 +406,8 @@ export function makePageCursor(text: string): PageCursorType {
 }
 
 export function makeEncodedValue(bytes: Uint8Array): EncodedValue {
-  let text: string;
-
-  try {
-    text = UTF8_DECODER.decode(bytes);
-  } catch {
-    text = "";
-  }
-
   return Object.freeze({
-    text,
+    text: UTF8_REPLACE_DECODER.decode(bytes),
     sizeBytes: bytes.byteLength,
   });
 }

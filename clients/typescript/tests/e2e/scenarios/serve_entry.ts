@@ -1,6 +1,6 @@
 // The user program of the scenario workers: `horsies worker` imports this module and serves the app of the locator in
-// HORSIES_SCENARIO_APP (`<program>:<mode>`). The TypeScript client supports the seat modes `isolated` and
-// `shared_async`; it has no `shared_thread` seat.
+// HORSIES_SCENARIO_APP (`<program>:<mode>`). The TypeScript scenario port supports the seat modes `isolated` and
+// `shared_async`; it has no `shared_thread` mode yet.
 
 import { Horsies, type Definitions, type Scheduler, type Telemetry, type Worker } from "../../../horsies/src/index.ts";
 
