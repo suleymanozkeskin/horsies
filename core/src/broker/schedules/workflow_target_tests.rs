@@ -256,7 +256,18 @@ async fn a_durable_function_schedule_fires_one_root_run_per_fire_time_that_decod
         }
         WorkflowReadOutcome::Absent(reason) => panic!("the run is absent: {reason:?}"),
     }
+    assert_a_repeat_of_the_durable_fire_is_already_fired(&h, schedule, fire_time, run).await;
+    h.teardown().await;
+}
 
+/// A fire by hand of the fire time that the schedule of `nightly.durable` fired already answers `AlreadyFired` with
+/// that run and its durable-function target.
+async fn assert_a_repeat_of_the_durable_fire_is_already_fired(
+    h: &GraphTestHarness,
+    schedule: i32,
+    fire_time: DateTime<Utc>,
+    run: Uuid,
+) {
     let again = FireScheduleNowRequest {
         name: "nightly.durable".to_owned(),
         fire_time: whole(fire_time),
@@ -279,7 +290,6 @@ async fn a_durable_function_schedule_fires_one_root_run_per_fire_time_that_decod
             },
         }
     );
-    h.teardown().await;
 }
 
 async fn fire_graph_now_id(h: &GraphTestHarness, request: &FireScheduleNowRequest) -> Uuid {
