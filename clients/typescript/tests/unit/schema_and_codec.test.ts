@@ -531,6 +531,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       end_hook_input: 2,
       subject: "RUN_END",
       run_id: SAMPLE_WF_UUID,
+      form: "DURABLE_FUNCTION",
       workflow_name: "order_wf",
       workflow_version: 1,
       input: { orderId: "ord-99" },
