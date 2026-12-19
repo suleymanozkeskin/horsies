@@ -38,9 +38,6 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `NEIGHBOUR_BLOCKED_LOOP` | Another task held the event loop of the shared async child process, and the child was killed with this run in it. |
 | `NEIGHBOUR_STUCK` | The child process was killed at `max_drain_time` because another run was stuck. This run is not blamed. |
 | `TASK_BLOCKED_EVENT_LOOP` | The body held the event loop of its shared async child process for too long. The task is blamed. |
-| `DEADLINE_PASSED_BEFORE_ATTEMPT` | The deadline passed before an attempt began. |
-| `DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE` | The deadline passed while the run waited for a place of its run limit. |
-| `DEADLINE_PASSED_WHILE_QUEUE_PAUSED` | The deadline passed while the queue was paused. |
 | `STEP_INPUT_REFUSED` | The input of a workflow step was refused at the call: over the size limit of a stored value, or not readable back. |
 | `RUN_LIMIT_FULL` | A run limit refused the run when it arrived. |
 | `CHILD_DEPTH_LIMIT_REACHED` | A child workflow was not started: its nesting depth would pass 32. |
