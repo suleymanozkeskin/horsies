@@ -1209,6 +1209,25 @@ pub(crate) async fn persist_durable_publish_in_tx(
     }
 }
 
+/// The time of the stored event that records a signal taken out of the signal
+/// table (consumed, or left not consumed at the end of the run).
+///
+/// History orders a stored event before a signal accepted at the same time
+/// (`HistorySource` order). A wait or end transaction can start before the
+/// signal row arrived (`horsies_now()` is earlier than `arrived_at`), so the
+/// resolved event takes the next microsecond after the arrival when its
+/// transaction time is at or before it. Any later transaction time is kept.
+pub(crate) fn resolved_signal_event_at(
+    transaction_at: DateTime<Utc>,
+    arrived_at: DateTime<Utc>,
+) -> DateTime<Utc> {
+    if transaction_at > arrived_at {
+        transaction_at
+    } else {
+        arrived_at + chrono::TimeDelta::microseconds(1)
+    }
+}
+
 /// One workflow run event that a durable path writes: its kind, code, step,
 /// data and, for a state change, the stored state that the run has after it.
 #[derive(Debug, Clone, Copy)]

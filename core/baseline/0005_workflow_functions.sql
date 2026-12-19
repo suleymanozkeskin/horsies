@@ -2103,7 +2103,8 @@ BEGIN
                     workflow_run_id, seq, at, step_seq, kind, code,
                     retention_class_id, data, operator_reason
                 )
-                SELECT s.workflow_run_id, nextval(''horsies_workflow_run_event_seq''), $3, NULL,
+                SELECT s.workflow_run_id, nextval(''horsies_workflow_run_event_seq''),
+                       greatest($3, s.arrived_at + interval ''1 microsecond''), NULL,
                        4::smallint, NULL, $2,
                        int4send(s.signal_name_id) || int8send(s.signal_seq) || uuid_send(s.dedup_digest),
                        NULL
