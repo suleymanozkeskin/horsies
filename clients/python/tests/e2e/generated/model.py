@@ -358,6 +358,7 @@ class RunExpectation:
     end_window: int
     possible: bool
     wake_causes: int
+    maker: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -370,6 +371,8 @@ class WorkExpectation:
     attempts_min: int
     attempts_max: int
     effect: EffectExpectation
+    maker: str
+    start_window: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -1091,7 +1094,7 @@ class _World:
         block = run.block
         assert isinstance(block, _WaitBlock)
         key = f'wait_first:{run.path}:{run.pc}'
-        winner = self.pick(key, allowed) if len(allowed) > 1 else next(iter(allowed))
+        winner = self.pick(key, allowed)
         entry = block.entry
         entry['winner'] = winner
         delivered = [c for c in block.consumers.values() if c.delivered_event is not None]
@@ -1409,7 +1412,7 @@ class _World:
         state = run.nodes[node_id]
         consumer = state.consumer
         assert consumer is not None
-        taken = self.pick(f'signal_wait:{run.path}.{node_id}', allowed) if len(allowed) > 1 else next(iter(allowed))
+        taken = self.pick(f'signal_wait:{run.path}.{node_id}', allowed)
         run.consumers = [c for c in run.consumers if c is not consumer]
         match taken:
             case 'signal':
@@ -1565,9 +1568,10 @@ class _World:
             end = run.end
             if isinstance(end, EndCompleted):
                 end = EndCompleted(self.run_value(run))
-            wakes = run.wakes if isinstance(run.spec, Durable) else 1 + 2 * len(run.nodes)
+            wakes = self.wake_causes(run)
             form: Literal['durable', 'graph'] = 'durable' if isinstance(run.spec, Durable) else 'graph'
-            runs[run.path] = RunExpectation(run.path, form, run.start, end, run.end_window, run.possible, wakes)
+            maker = None if run.parent is None else run.parent.path
+            runs[run.path] = RunExpectation(run.path, form, run.start, end, run.end_window, run.possible, wakes, maker)
             for step in run.steps:
                 works[step.work.path] = self.work_expectation(step)
         self.check_lost_attempts_used(works)
@@ -1582,6 +1586,22 @@ class _World:
             open_runs=frozenset(open_runs),
         )
 
+    def wake_causes(self, run: _Run) -> int:
+        """The causes that wake `run` (G18: the end of a step, a child or an outside signal writes its inbox item and its
+        wake-up in one transaction, so each wakes the run whether or not a wait uses it): the first wake, each resolved
+        wait or timer, each step and child that the run made, each outside signal that the run accepted."""
+        signals = sum(
+            1
+            for fact in self.facts.values()
+            if fact.outcome in ('delivered', 'buffered', 'duplicate') and self.case.events[fact.event_index].kind.path == run.path
+        )
+        own = len(run.steps) + len(run.children_started) + signals
+        match run.spec:
+            case Durable():
+                return run.wakes + own
+            case Graph():
+                return 1 + 2 * len(run.nodes) + own
+
     def check_lost_attempts_used(self, works: dict[str, WorkExpectation]) -> None:
         for path in self.choices.lost_attempts:
             if path not in works and self.choices.lost_attempts[path]:
@@ -1590,23 +1610,24 @@ class _World:
     def work_expectation(self, step: _Step) -> WorkExpectation:
         natural_ok = isinstance(step.natural_view, ViewCompleted)
         total = len(step.attempts)
+        body_may_have_run = any(a.result == 'lost' for a in step.attempts)
         cancel = step.uncertain_from
         if cancel is None:
-            effect: EffectExpectation = 'required' if natural_ok else 'absent'
+            effect: EffectExpectation = 'required' if natural_ok else ('possible' if body_may_have_run else 'absent')
             low = high = total
         else:
             before = sum(1 for a in step.attempts if a.window < cancel)
             upto = sum(1 for a in step.attempts if a.window <= cancel)
             low, high = before, upto
             if not natural_ok or step.end_window > cancel:
-                effect = 'absent'
+                effect = 'possible' if body_may_have_run else 'absent'
             else:
                 effect = 'required' if step.end_window < cancel else 'possible'
         if step.possible:
             low = 0
             effect = 'possible' if effect == 'required' else effect
         return WorkExpectation(
-            step.work.path, (step.kind, step.work.path), step.view, low, high, effect
+            step.work.path, (step.kind, step.work.path), step.view, low, high, effect, step.owner.path, step.start
         )
 
     def signal_facts(self) -> dict[str, tuple[SignalFact, ...]]:

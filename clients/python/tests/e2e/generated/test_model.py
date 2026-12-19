@@ -211,7 +211,7 @@ def test_g07_a_lost_attempt_without_a_retry_ends_the_step_and_a_returned_outcome
     found = result(case, Choices(lost_attempts={'r.s0': {1: LOST_WITH_WORKER}}))
     lost = ViewSystem(LOST_WITH_WORKER)
     assert found.works['r.s0'].view == lost
-    assert found.works['r.s0'].effect == 'absent'
+    assert found.works['r.s0'].effect == 'possible'  # the body of the lost attempt may have applied it (g52)
     assert found.runs['r'].end == EndFailed(ViewOutcomeReturned(lost))
 
 
@@ -715,6 +715,29 @@ def test_g51_a_loss_code_that_no_crash_point_gives_is_refused() -> None:
     assert isinstance(refused, ChoiceRefused) and refused.subject == 'r.s0'
 
 
+def test_g52_the_effect_of_a_lost_attempt_is_possible() -> None:
+    """D05, design 3.5 (`BEFORE_END_COMMIT`): the body of a lost attempt may have run and applied its effect before the end
+    was written, whatever the step then shows. A step that ends in the lost attempt has a possible effect, not an absent one;
+    a step that a later attempt completes has a required effect."""
+    lost_end = case_of(durable('r', run_step('r.s0', 'gen_task_none', OK, on_fail=OnFailReturnOutcome())))
+    found = result(lost_end, Choices(lost_attempts={'r.s0': {1: LOST_WITH_WORKER}}))
+    assert found.works['r.s0'].effect == 'possible'
+    retried = case_of(durable('r', run_step('r.s0', 'gen_task_loss', OK)))
+    found = result(retried, Choices(lost_attempts={'r.s0': {1: LOST_WITH_WORKER}}))
+    assert found.works['r.s0'].effect == 'required'
+
+
+def test_g53_every_inbox_item_is_a_wake_cause_whether_or_not_a_wait_uses_it() -> None:
+    """G18: a step end, a child end and an outside signal each write an inbox item and a wake-up. The body starts three
+    steps and never waits for them, then sleeps: wake causes are the first wake, the timer, and the three step ends."""
+    body = (
+        StartStepList('L1', (work('r.m0'), work('r.m1'), work('r.m2')), 'none'),
+        Sleep(1),
+    )
+    found = result(case_of(durable('r', *body)))
+    assert found.runs['r'].wake_causes == 1 + 1 + 3
+
+
 # --- refusals (the model never guesses) -------------------------------------------------------------------------
 
 
@@ -728,6 +751,14 @@ def test_g41_choices_that_break_a_rule_are_refused_with_subject_and_cause() -> N
     body = (StartStep('L1', work('r.s0')), StartStep('L2', work('r.s1')), WaitFirst((PendingMember('L1'), PendingMember('L2')), 1))
     outside = expect(case_of(durable('r', *body)), Choices(picks={'wait_first:r:2': 'L9'}))
     assert isinstance(outside, ChoiceRefused) and outside.subject == 'wait_first:r:2'
+
+
+def test_g54_a_pick_outside_the_allowed_set_is_refused_even_when_one_option_is_allowed() -> None:
+    """A wait whose only ready member is `L1` allows one answer; an engine that answered `L9` broke the rule. The model refuses
+    the pick with the key as subject (the checker reports it as `choice_allowed`)."""
+    body = (StartStep('L1', work('r.s0')), WaitFirst((PendingMember('L1'),), 1))
+    refused = expect(case_of(durable('r', *body)), Choices(picks={'wait_first:r:1': 'L9'}))
+    assert isinstance(refused, ChoiceRefused) and refused.subject == 'wait_first:r:1'
 
 
 # --- independence and totality ----------------------------------------------------------------------------------

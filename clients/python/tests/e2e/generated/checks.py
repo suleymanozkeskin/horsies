@@ -1,0 +1,668 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""The checker of the generated programs (design 4): the invariants over `(case, observation, expectation)`.
+
+Every invariant is a pure function of its three inputs. None reads a database, a clock or the product. `judge` is the one
+entry that a runner calls: it reads the engine's picks from the observation (`choices.choices_of`), asks the model
+(`model.expect`) and runs every invariant. `check` runs the invariants when the expectation is already known.
+
+The report lists every broken invariant in the order of design 4; the first one is the headline. It carries the case text
+(the canonical JSON, enough to rerun the case), the smallest window in which the first broken invariant can have broken,
+and the assumptions and picks of the model.
+
+Invariants that the observation of package 4 cannot show are named in `UNCHECKED_INVARIANTS` with the surface that they
+need; a report never calls them green.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from dataclasses import dataclass
+from typing import Any, Final, Literal, TypeAlias, get_args
+
+from tests.e2e.generated.case import Case, Durable, RunChild, RunStep, canonical_json
+from tests.e2e.generated.choices import choices_of, entries_of
+from tests.e2e.generated.model import (
+    CRASHED_ITS_CHILD_PROCESS,
+    LOST_WITH_SHARED_CHILD_PROCESS,
+    LOST_WITH_WORKER,
+    ChoiceRefused,
+    ChoicePoint,
+    Expectation,
+    end_json,
+    expect,
+    loss_code_of_crash_point,
+    view_json,
+)
+from tests.e2e.generated.validate import iter_runs
+from tests.e2e.generated.views import JsonObject
+
+InvariantName = Literal[
+    'engine_clean',
+    'faults_fired',
+    'model_end',
+    'outcome_everywhere',
+    'effects_once',
+    'bodies_bounded',
+    'history_matches_effects',
+    'history_consistent',
+    'signals_once',
+    'choice_allowed',
+    'wake_ups_bounded',
+    'no_stuck_run',
+    'crash_traceable',
+    'lineage',
+]
+
+CHECKED_INVARIANTS: Final[tuple[InvariantName, ...]] = get_args(InvariantName)
+"""The invariants that run, in the order of design 4 (the report order)."""
+
+UNCHECKED_INVARIANTS: Final[dict[str, str]] = {
+    'replay_stable_reads': 'needs the read log of the interpreter; the grammar of this stage has no context read',
+    'no_overlap': 'needs the fencing token of each attempt; the observation does not carry it',
+    'causal_order': 'needs the time of each effect and each start; the observation keeps no time',
+}
+"""Invariants of design 4 that the observation cannot show yet, with the missing surface."""
+
+PROCESS_LOSS_CODES: Final[frozenset[str]] = frozenset(
+    {LOST_WITH_WORKER, CRASHED_ITS_CHILD_PROCESS, LOST_WITH_SHARED_CHILD_PROCESS}
+)
+"""The end codes of an attempt that a process loss ended (the codes that `model.loss_code_of_crash_point` gives)."""
+
+LOST_END_TEXT: Final[str] = 'ended_by_horsies'
+"""The `end` word of an attempt that the engine ended (a loss, a raise, a cancel): the observation's `_attempt_json`."""
+
+CRASH_AT_BODY_POINT: Final[str] = 'CHILD_PROCESS_DIES_IN_BODY'
+"""The point whose firing the driver cannot see; the attempts show it."""
+
+EXTRA_START_POINT: Final[str] = 'BEFORE_END_COMMIT'
+"""Design 3.5: a fired fault at this point allows one extra body start of its step."""
+
+EXTRA_DATABASE_START_POINT: Final[str] = 'BEFORE_DATABASE_STEP_COMMIT'
+"""Design 3.5: a fired fault at this point allows one extra database-step start."""
+
+WAKE_UP_FACTOR: Final[int] = 2
+"""Design 4 `wake_ups_bounded`: wake-ups of a run are at most twice the model's wake causes."""
+
+AFTER_END_EVENTS: Final[frozenset[str]] = frozenset(
+    {'WakeUpEnded', 'ChildStepReleased', 'SignalNotConsumedAtEnd', 'DuplicateInboxItemDropped'}
+)
+"""The history events that may follow the end event of a run (design 4 `history_consistent`: only end-of-run events)."""
+
+Eventish: TypeAlias = 'dict[str, Any]'
+
+
+@dataclass(frozen=True, slots=True)
+class Finding:
+    """One broken invariant at one subject. `window` is the smallest window in which it can have broken, if the model knows."""
+
+    invariant: InvariantName
+    subject: str
+    expected: object
+    observed: object
+    window: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class CheckReport:
+    """The verdict of one case. `findings` are in invariant order; `faults_not_reached` and `unchecked` are report lines."""
+
+    seed: str
+    mode: str
+    case_text: str
+    findings: tuple[Finding, ...]
+    faults_not_reached: tuple[str, ...]
+    unchecked: tuple[str, ...]
+    choice_points: tuple[ChoicePoint, ...]
+    assumptions: frozenset[str]
+
+    @property
+    def passed(self) -> bool:
+        return not self.findings
+
+    @property
+    def first(self) -> Finding | None:
+        return self.findings[0] if self.findings else None
+
+    @property
+    def broken(self) -> tuple[InvariantName, ...]:
+        """The distinct broken invariants, in report order."""
+        return tuple(dict.fromkeys(f.invariant for f in self.findings))
+
+    @property
+    def smallest_window(self) -> int | None:
+        """The smallest window among the findings of the first broken invariant; `None` if the model gave none."""
+        first = self.first
+        if first is None:
+            return None
+        windows = [f.window for f in self.findings if f.invariant == first.invariant and f.window is not None]
+        return min(windows) if windows else None
+
+    def verdict(self) -> tuple[InvariantName, ...]:
+        """What two runs of one seed must agree on: the broken invariants."""
+        return self.broken
+
+
+# --- small readers of the observation ---------------------------------------------------------------------------
+
+
+def _object(value: object) -> JsonObject:
+    assert isinstance(value, dict), value
+    return value
+
+
+def _list(value: object) -> list[Any]:
+    assert isinstance(value, list), value
+    return value
+
+
+def _runs(observation: JsonObject) -> JsonObject:
+    return _object(observation['runs'])
+
+
+def _works(observation: JsonObject) -> JsonObject:
+    return _object(observation['works'])
+
+
+def _attempts(work: object) -> list[JsonObject] | None:
+    """The attempts of a task run, or `None` when the read failed (the defect is in `read_defects`)."""
+    attempts = _object(work)['attempts']
+    return None if attempts is None else [_object(a) for a in _list(attempts)]
+
+
+def _history(run: object) -> list[JsonObject] | None:
+    history = _object(run)['history']
+    return None if history is None else [_object(e) for e in _list(history)]
+
+
+def _end_word(end: object) -> str:
+    return str(_object(end).get('end'))
+
+
+def _loosen(value: Any) -> Any:
+    """The cause inside an `outcome_returned` view is read from the text of an end detail, which names the class only."""
+    if isinstance(value, dict):
+        loosened = {key: _loosen(item) for key, item in value.items()}
+        if loosened.get('class') == 'outcome_returned' and isinstance(loosened.get('cause'), dict):
+            loosened['cause'] = {'class': loosened['cause'].get('class')}
+        return loosened
+    if isinstance(value, list):
+        return [_loosen(item) for item in value]
+    return value
+
+
+def _signal_word(name: str) -> str:
+    """The history writes a signal name in snake case (`gen_note`); the case writes its type name (`GenNote`)."""
+    return re.sub(r'(?<!^)(?=[A-Z])', '_', name).lower()
+
+
+def _fired_faults(observation: JsonObject) -> list[JsonObject]:
+    """The faults that fired. A fault at `CHILD_PROCESS_DIES_IN_BODY` leaves no mark in the driver: it fired as often as
+    attempts ended `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, up to the number of such faults that were armed."""
+    faults = [_object(f) for f in _list(observation['faults'])]
+    fired = [f for f in faults if f['fired_at_step'] is not None]
+    crashed = sum(
+        1
+        for work in _works(observation).values()
+        for a in (_attempts(work) or [])
+        if a['end'] == LOST_END_TEXT and a['code'] == CRASHED_ITS_CHILD_PROCESS
+    )
+    armed_child = [f for f in faults if f['point'] == CRASH_AT_BODY_POINT and f['armed_at_step'] is not None]
+    fired.extend(armed_child[:crashed])
+    return fired
+
+
+# --- the invariants ---------------------------------------------------------------------------------------------
+
+
+def engine_clean(observation: JsonObject) -> list[Finding]:
+    """No read raised a `HorsiesDefect` (a worker log has none in the test runtime: it runs in the test process)."""
+    return [
+        Finding('engine_clean', f'{d["call"]} {d["subject"]}', 'no HorsiesDefect', d['text'], None)
+        for d in map(_object, _list(observation['read_defects']))
+    ]
+
+
+def faults_not_reached(observation: JsonObject) -> list[str]:
+    """Report lines: each armed fault that did not fire, and each fault that was never armed. Not a failure."""
+    fired = {id(f) for f in _fired_faults(observation)}
+    lines: list[str] = []
+    for fault in map(_object, _list(observation['faults'])):
+        if id(fault) in fired:
+            continue
+        reason = 'superseded by a later fault' if fault['superseded'] else (
+            'armed, never reached' if fault['armed_at_step'] is not None else 'its step was never reached'
+        )
+        lines.append(f'{fault["point"]} at step {fault["step_index"]}: {reason}')
+    return lines
+
+
+def faults_fired(observation: JsonObject) -> list[Finding]:
+    """A fault report is self consistent: a fired fault was armed, before it fired, and was not superseded."""
+    found: list[Finding] = []
+    for fault in map(_object, _list(observation['faults'])):
+        armed, fired = fault['armed_at_step'], fault['fired_at_step']
+        subject = f'{fault["point"]} at step {fault["step_index"]}'
+        if fired is not None and armed is None:
+            found.append(Finding('faults_fired', subject, 'a fired fault was armed', 'fired, never armed', None))
+        elif fired is not None and armed is not None and fired < armed:
+            found.append(Finding('faults_fired', subject, f'fired at or after step {armed}', f'fired at step {fired}', None))
+        elif fired is not None and fault['superseded']:
+            found.append(Finding('faults_fired', subject, 'a superseded fault does not fire', 'fired', None))
+    return found
+
+
+def model_end(expectation: Expectation, observation: JsonObject) -> list[Finding]:
+    """Each run's end kind and outcome equal the model's; each task run's view equals the model's; the set of runs agrees."""
+    runs, works = _runs(observation), _works(observation)
+    found: list[Finding] = []
+    for path, run in expectation.runs.items():
+        seen = runs.get(path)
+        if seen is None:
+            if not run.possible:
+                found.append(Finding('model_end', path, end_json(run.end), 'no such run', run.started_window))
+            continue
+        observed, expected = _object(_object(seen)['end']), end_json(run.end)
+        if observed.get('end') != 'UNREADABLE' and _loosen(observed) != _loosen(expected):
+            found.append(Finding('model_end', path, expected, observed, run.end_window))
+    for path, run in runs.items():
+        if path not in expectation.runs and path not in expectation.open_runs:
+            found.append(Finding('model_end', path, 'no such run', _object(_object(run)['end']), None))
+    for path in expectation.open_runs:
+        seen = runs.get(path)
+        if seen is not None and _end_word(_object(seen)['end']) != 'OPEN':
+            found.append(Finding('model_end', path, {'end': 'OPEN'}, _object(_object(seen)['end']), None))
+    for path, work in expectation.works.items():
+        seen = works.get(path)
+        if seen is None:
+            if work.effect != 'possible' and work.attempts_min > 0:
+                found.append(Finding('model_end', path, view_json(work.view), 'no such task run', work.start_window))
+            continue
+        if _object(seen)['view'].get('class') != 'unreadable' and _loosen(_object(seen)['view']) != _loosen(view_json(work.view)):
+            found.append(Finding('model_end', path, view_json(work.view), _object(seen)['view'], work.start_window))
+    for path, work in works.items():
+        if path not in expectation.works:
+            found.append(Finding('model_end', path, 'no such task run', _object(work)['view'], None))
+    return found
+
+
+def _view_of_end(end: JsonObject) -> JsonObject:
+    """How the maker of a run reads its end (the model's `end_view`, in JSON)."""
+    match end.get('end'):
+        case 'COMPLETED':
+            return {'class': 'completed'}
+        case 'CANCELLED':
+            return {'class': 'cancelled', 'cause': 'parent_ended'}
+        case _:
+            return _object(end['view'])
+
+
+def _surface_ends(path: str, run: JsonObject, is_task: bool) -> list[Finding]:
+    """The answer of `app.wait`, the state read and the history end event name one end."""
+    wait = _end_word(run['end'])
+    found: list[Finding] = []
+    if wait == 'UNREADABLE':
+        return found  # the read raised a defect: `engine_clean` reports it
+    state = run.get('state')
+    if isinstance(state, dict) and 'end' in state and state['end'] != wait:
+        found.append(Finding('outcome_everywhere', path, f'app.state end {wait}', state['end'], None))
+    history = None if is_task else _history(run)
+    for event in history or []:
+        if event['event'] == 'WorkflowRunEnded' and event['end'] != wait:
+            found.append(Finding('outcome_everywhere', path, f'history end {wait}', event['end'], None))
+    return found
+
+
+def _recorded_views(case: Case, observation: JsonObject) -> list[Finding]:
+    """The view that a durable body recorded for a step or a child equals what the step or the child shows."""
+    runs, works = _runs(observation), _works(observation)
+    found: list[Finding] = []
+    for spec, _ in iter_runs(case.program):
+        run = runs.get(spec.path)
+        if not isinstance(spec, Durable) or run is None:
+            continue
+        for entry in entries_of(_object(run)):
+            statement = spec.body[int(entry['i'])]
+            match statement:
+                case RunStep(work=work):
+                    other = works.get(work.path)
+                    shown = None if other is None else _object(other)['view']
+                case RunChild(child=child):
+                    other = runs.get(child.path)
+                    shown = None if other is None else _view_of_end(_object(_object(other)['end']))
+                case _:
+                    continue
+            if shown is not None and _loosen(entry.get('view')) != _loosen(shown):
+                found.append(Finding('outcome_everywhere', f'{spec.path} entry {entry["i"]}', shown, entry.get('view'), None))
+    return found
+
+
+def outcome_everywhere(case: Case, observation: JsonObject) -> list[Finding]:
+    """Every surface that shows an end agrees: `app.wait`, `app.state`, the history end event, and the maker's record."""
+    found: list[Finding] = []
+    for path, run in _runs(observation).items():
+        found.extend(_surface_ends(path, _object(run), is_task=False))
+    for path, work in _works(observation).items():
+        found.extend(_surface_ends(path, _object(work), is_task=True))
+    found.extend(_recorded_views(case, observation))
+    return found
+
+
+def _effect_operations(observation: JsonObject) -> dict[tuple[str, str], int]:
+    ledger = _object(observation['ledger'])
+    return {(e['step_kind'], e['path']): e['operation'] for e in map(_object, _list(ledger['effects']))}
+
+
+def effects_once(expectation: Expectation, observation: JsonObject) -> list[Finding]:
+    """The ledger holds exactly the expected effects; a repeat has the operation key of its first apply, within the allowance."""
+    ledger = _object(observation['ledger'])
+    effects = [_object(e) for e in _list(ledger['effects'])]
+    db_rows = _object(ledger['db_rows'])
+    counts = Counter((e['step_kind'], e['path']) for e in effects)
+    applied = set(counts) | {('database', path) for path in db_rows}
+    found: list[Finding] = []
+    for key in sorted(expectation.effects_required() - applied):
+        found.append(Finding('effects_once', f'{key[0]} {key[1]}', 'applied once', 'absent', _window_of(expectation, key[1])))
+    for key in sorted(applied - expectation.effects_possible()):
+        found.append(Finding('effects_once', f'{key[0]} {key[1]}', 'absent', 'applied', _window_of(expectation, key[1])))
+    for key, count in sorted(counts.items()):
+        if count > 1:
+            found.append(Finding('effects_once', f'{key[0]} {key[1]}', 'applied once', f'applied {count} times', _window_of(expectation, key[1])))
+    for path, rows in sorted(db_rows.items()):
+        if rows != 1:
+            found.append(Finding('effects_once', f'database {path}', 'one row', f'{rows} rows', _window_of(expectation, path)))
+    found.extend(_repeats(expectation, observation, effects))
+    return found
+
+
+def _window_of(expectation: Expectation, path: str) -> int | None:
+    work = expectation.works.get(path)
+    return None if work is None else work.start_window
+
+
+def _repeats(expectation: Expectation, observation: JsonObject, effects: list[JsonObject]) -> list[Finding]:
+    ledger = _object(observation['ledger'])
+    repeats = [_object(r) for r in _list(ledger['repeats'])]
+    original = _effect_operations(observation)
+    found: list[Finding] = []
+    for repeat in repeats:
+        key = (repeat['step_kind'], repeat['path'])
+        if original.get(key) != repeat['operation']:
+            found.append(
+                Finding('effects_once', f'{key[0]} {key[1]}', f'repeat with operation {original.get(key)}', repeat['operation'], _window_of(expectation, key[1]))
+            )
+    allowed = sum(1 for f in _fired_faults(observation) if f['point'] == EXTRA_START_POINT)
+    if len(repeats) > allowed:
+        found.append(Finding('effects_once', 'repeated effects', f'at most {allowed} (fired {EXTRA_START_POINT})', len(repeats), None))
+    return found
+
+
+def bodies_bounded(expectation: Expectation, observation: JsonObject) -> list[Finding]:
+    """Attempts of each task run are within the model's range; body starts equal the attempts that ran a body, plus the
+    allowance of the fired faults (design 3.5)."""
+    works = _works(observation)
+    starts = Counter(str(s['path']) for s in map(_object, _list(_object(observation['ledger'])['starts'])))
+    fired = _fired_faults(observation)
+    extra = sum(1 for f in fired if f['point'] in (EXTRA_START_POINT, EXTRA_DATABASE_START_POINT))
+    found: list[Finding] = []
+    for path, work in expectation.works.items():
+        seen = works.get(path)
+        attempts = None if seen is None else _attempts(seen)
+        if attempts is None:
+            continue
+        if not work.attempts_min <= len(attempts) <= work.attempts_max:
+            found.append(Finding('bodies_bounded', path, [work.attempts_min, work.attempts_max], len(attempts), work.start_window))
+        lost = sum(1 for a in attempts if a['end'] == LOST_END_TEXT and a['code'] in PROCESS_LOSS_CODES)
+        if starts[path] > len(attempts) + extra or starts[path] < len(attempts) - lost:
+            found.append(
+                Finding('bodies_bounded', path, f'{len(attempts) - lost} to {len(attempts) + extra} body starts', starts[path], work.start_window)
+            )
+    return found
+
+
+def history_matches_effects(expectation: Expectation, observation: JsonObject) -> list[Finding]:
+    """Each effect has an attempt of its step that ran the body to its end: a completed one, or one that a process loss took
+    after the body (design 3.5 `BEFORE_END_COMMIT`); each attempt that the engine ended carries its code."""
+    works = _works(observation)
+    ledger = _object(observation['ledger'])
+    paths = {e['path'] for e in map(_object, _list(ledger['effects']))} | set(_object(ledger['db_rows']))
+    found: list[Finding] = []
+    for path in sorted(paths):
+        seen = works.get(path)
+        attempts = None if seen is None else _attempts(seen)
+        ran_body = [a for a in attempts or [] if a['end'] == 'completed' or (a['end'] == LOST_END_TEXT and a['code'] in PROCESS_LOSS_CODES)]
+        if attempts is not None and not ran_body:
+            found.append(
+                Finding(
+                    'history_matches_effects',
+                    path,
+                    'a completed attempt, or one lost after its body ran, for the effect',
+                    [a['end'] for a in attempts],
+                    _window_of(expectation, path),
+                )
+            )
+    for path, work in works.items():
+        for attempt in _attempts(work) or []:
+            if attempt['end'] == LOST_END_TEXT and not attempt.get('code'):
+                found.append(Finding('history_matches_effects', f'{path} attempt {attempt["n"]}', 'an end code', None, _window_of(expectation, path)))
+    return found
+
+
+def _history_problems(events: list[JsonObject], ended: bool) -> list[tuple[str, object, object]]:
+    """The breaks of the order automaton in one run's events: `(what, expected, observed)`."""
+    problems: list[tuple[str, object, object]] = []
+    kinds = [str(e['event']) for e in events]
+    if not kinds or kinds[0] != 'WorkflowRunStarted':
+        problems.append(('first event', 'WorkflowRunStarted', kinds[:1]))
+    if kinds.count('WorkflowRunStarted') > 1:
+        problems.append(('started events', 1, kinds.count('WorkflowRunStarted')))
+    ends = [i for i, kind in enumerate(kinds) if kind == 'WorkflowRunEnded']
+    if len(ends) != (1 if ended else 0):
+        problems.append(('end events', 1 if ended else 0, len(ends)))
+    if ends:
+        late = sorted({kind for kind in kinds[ends[0] + 1 :] if kind not in AFTER_END_EVENTS})
+        if late:
+            problems.append(('events after the end', 'only end-of-run events', late))
+    generations = [e['generation'] for e in events if e['event'] == 'WakeUpEnded']
+    if generations != sorted(set(generations)):
+        problems.append(('wake-up generations', 'strictly growing', generations))
+    return problems
+
+
+def _signal_order_problems(events: list[JsonObject]) -> list[tuple[str, object, object]]:
+    accepted: Counter[str] = Counter()
+    problems: list[tuple[str, object, object]] = []
+    for event in events:
+        match event['event']:
+            case 'SignalAccepted' if event['delivery'] != 'DUPLICATE':
+                accepted[event['signal']] += 1
+            case 'SignalConsumed':
+                if accepted[event['signal']] <= 0:
+                    problems.append(('signal consumed', 'accepted before', event['signal']))
+                accepted[event['signal']] -= 1
+            case _:
+                pass
+    return problems
+
+
+def history_consistent(expectation: Expectation, observation: JsonObject) -> list[Finding]:
+    """Each run's events follow one order automaton: started first; one end event, after which only end-of-run events;
+    growing wake-up generations; each consumed signal accepted before."""
+    found: list[Finding] = []
+    for path, run in _runs(observation).items():
+        events = _history(run)
+        if events is None:
+            continue
+        ended = _end_word(_object(run)['end']) != 'OPEN'
+        window = expectation.runs[path].end_window if path in expectation.runs else None
+        for what, wanted, seen in _history_problems(events, ended) + _signal_order_problems(events):
+            found.append(Finding('history_consistent', f'{path}: {what}', wanted, seen, window))
+    return found
+
+
+def signals_once(case: Case, expectation: Expectation, observation: JsonObject) -> list[Finding]:
+    """Each outside signal got the delivery word that the model gives; each accepted signal is consumed once or left."""
+    found: list[Finding] = []
+    seen = {int(e['index']): e['outcome'] for e in map(_object, _list(observation['events']))}
+    for facts in expectation.signals.values():
+        for fact in facts:
+            if seen.get(fact.event_index) != fact.outcome:
+                window = case.events[fact.event_index].window
+                found.append(Finding('signals_once', f'event {fact.event_index}', fact.outcome, seen.get(fact.event_index), window))
+    found.extend(_signal_counts(case, expectation, observation))
+    return found
+
+
+def _signal_counts(case: Case, expectation: Expectation, observation: JsonObject) -> list[Finding]:
+    """Per run and signal: the consumed and left counts of the history equal the model's."""
+    found: list[Finding] = []
+    left_by_run = expectation.left_buffered
+    for path, run in _runs(observation).items():
+        events = _history(run)
+        if events is None or path not in expectation.runs:
+            continue
+        consumed = Counter(_signal_word(str(e['signal'])) for e in events if e['event'] == 'SignalConsumed')
+        left = Counter(_signal_word(str(e['signal'])) for e in events if e['event'] == 'SignalNotConsumedAtEnd')
+        want_consumed: Counter[str] = Counter()
+        for fact in expectation.signals.get(path, ()):
+            if fact.consumed_by is not None:
+                want_consumed[_signal_word(case.events[fact.event_index].kind.signal)] += 1
+        want_left = Counter(_signal_word(case.events[i].kind.signal) for i in left_by_run.get(path, ()))
+        for label, want, got in (('consumed', want_consumed, consumed), ('left at the end', want_left, left)):
+            if want != got:
+                found.append(Finding('signals_once', f'{path}: signals {label}', dict(want), dict(got), expectation.runs[path].end_window))
+    return found
+
+
+def choice_allowed(refusal: ChoiceRefused | None) -> list[Finding]:
+    """Each choice read from the run is in the model's allowed set."""
+    if refusal is None:
+        return []
+    return [Finding('choice_allowed', refusal.subject, 'an allowed choice', refusal.cause, None)]
+
+
+def wake_ups_bounded(expectation: Expectation, observation: JsonObject) -> list[Finding]:
+    """Wake-ups per run: at most twice the model's wake causes, one more for each fired fault, one for the end."""
+    fired = len(_fired_faults(observation))
+    found: list[Finding] = []
+    for path, run in _runs(observation).items():
+        events = _history(run)
+        if events is None or path not in expectation.runs:
+            continue
+        wake_ups = sum(1 for e in events if e['event'] == 'WakeUpEnded')
+        bound = WAKE_UP_FACTOR * expectation.runs[path].wake_causes + fired + 1
+        if wake_ups > bound:
+            found.append(Finding('wake_ups_bounded', path, f'at most {bound} wake-ups', wake_ups, expectation.runs[path].end_window))
+    return found
+
+
+def no_stuck_run(expectation: Expectation, observation: JsonObject) -> list[Finding]:
+    """No run or task run is open, unless the model expects it."""
+    found: list[Finding] = []
+    for kind, surface in (('run', _runs(observation)), ('task run', _works(observation))):
+        for path, item in surface.items():
+            if _end_word(_object(item)['end']) == 'OPEN' and path not in expectation.open_runs:
+                found.append(Finding('no_stuck_run', f'{kind} {path}', 'ended', 'still open', None))
+    for path in observation['open_runs']:
+        if path not in expectation.open_runs and not any(f.subject.endswith(path) for f in found):
+            found.append(Finding('no_stuck_run', f'open {path}', 'ended', 'listed open', None))
+    return found
+
+
+def crash_traceable(case: Case, observation: JsonObject) -> list[Finding]:
+    """Each attempt that a process loss ended carries the code of a fault that fired (the code depends on the point and the
+    mode); no fault takes more than one attempt (design 3.5)."""
+    fired = _fired_faults(observation)
+    allowed = Counter(loss_code_of_crash_point(str(f['point']), case.mode) for f in fired)
+    lost: Counter[str] = Counter()
+    for work in _works(observation).values():
+        for attempt in _attempts(work) or []:
+            if attempt['end'] == LOST_END_TEXT and attempt['code'] in PROCESS_LOSS_CODES:
+                lost[str(attempt['code'])] += 1
+    found: list[Finding] = []
+    for code, count in sorted(lost.items()):
+        if count > allowed[code]:
+            found.append(Finding('crash_traceable', f'attempts ended {code}', f'at most {allowed[code]} (fired faults that give it)', count, None))
+    return found
+
+
+def lineage(expectation: Expectation, observation: JsonObject) -> list[Finding]:
+    """Each run and task run names the model's maker."""
+    found: list[Finding] = []
+    for path, run in expectation.runs.items():
+        seen = _runs(observation).get(path)
+        if seen is not None and _object(seen)['maker'] != run.maker:
+            found.append(Finding('lineage', path, run.maker, _object(seen)['maker'], run.started_window))
+    for path, work in expectation.works.items():
+        seen = _works(observation).get(path)
+        if seen is not None and _object(seen)['maker'] != work.maker:
+            found.append(Finding('lineage', path, work.maker, _object(seen)['maker'], work.start_window))
+    return found
+
+
+# --- the entries ------------------------------------------------------------------------------------------------
+
+_ORDER: Final[dict[str, int]] = {name: index for index, name in enumerate(CHECKED_INVARIANTS)}
+
+
+def check(case: Case, observation: JsonObject, expectation: Expectation | ChoiceRefused) -> CheckReport:
+    """Every invariant over `(case, observation, expectation)`. A refused choice breaks `choice_allowed`; the invariants
+    that compare with the model then have nothing to compare with and are left out of that report."""
+    found: list[Finding] = []
+    found.extend(engine_clean(observation))
+    found.extend(faults_fired(observation))
+    points: tuple[ChoicePoint, ...] = ()
+    assumptions: frozenset[str] = frozenset()
+    if isinstance(expectation, Expectation):
+        points, assumptions = expectation.choice_points, expectation.assumptions
+        found.extend(model_end(expectation, observation))
+    found.extend(outcome_everywhere(case, observation))
+    if isinstance(expectation, Expectation):
+        found.extend(effects_once(expectation, observation))
+        found.extend(bodies_bounded(expectation, observation))
+        found.extend(history_matches_effects(expectation, observation))
+        found.extend(history_consistent(expectation, observation))
+        found.extend(signals_once(case, expectation, observation))
+        found.extend(wake_ups_bounded(expectation, observation))
+        found.extend(no_stuck_run(expectation, observation))
+    found.extend(choice_allowed(expectation if isinstance(expectation, ChoiceRefused) else None))
+    found.extend(crash_traceable(case, observation))
+    if isinstance(expectation, Expectation):
+        found.extend(lineage(expectation, observation))
+    ordered = tuple(sorted(found, key=lambda f: _ORDER[f.invariant]))
+    return CheckReport(
+        seed=case.seed,
+        mode=case.mode,
+        case_text=canonical_json(case),
+        findings=ordered,
+        faults_not_reached=tuple(faults_not_reached(observation)),
+        unchecked=tuple(f'{name}: {reason}' for name, reason in UNCHECKED_INVARIANTS.items()),
+        choice_points=points,
+        assumptions=assumptions,
+    )
+
+
+def judge(case: Case, observation: JsonObject) -> CheckReport:
+    """The verdict on one observed case: read the engine's picks, ask the model, run the invariants."""
+    return check(case, observation, expect(case, choices_of(case, observation)))
+
+
+def format_report(report: CheckReport) -> str:
+    """The failure report (design 4): seed, case text, first broken invariant with the smallest window, then the rest."""
+    if report.first is None:
+        return f'GENERATED CASE PASSED  seed {report.seed}  mode {report.mode}'
+    first = report.first
+    lines = [
+        f'GENERATED CASE FAILED  seed {report.seed}  mode {report.mode}',
+        f'first broken invariant: {first.invariant}',
+        f'  subject: {first.subject}',
+        f'  expected: {first.expected!r}',
+        f'  observed: {first.observed!r}',
+        f'  smallest window: {report.smallest_window if report.smallest_window is not None else "not known"}',
+        f'also broken: {", ".join(i for i in report.broken if i != first.invariant) or "none"}',
+    ]
+    lines.extend(f'  {f.invariant} {f.subject}: expected {f.expected!r} observed {f.observed!r}' for f in report.findings[1:6])
+    if report.faults_not_reached:
+        lines.append('faults not reached: ' + '; '.join(report.faults_not_reached))
+    lines.append(f'case: {report.case_text}')
+    return '\n'.join(lines)

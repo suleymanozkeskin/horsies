@@ -23,9 +23,10 @@ from tests.e2e.generated.case import (
     WaitFirst,
 )
 from tests.e2e.generated.case_runner import CaseObserved, run_case
-from tests.e2e.generated.compare import compare
+from tests.e2e.generated.checks import format_report, judge
 from tests.e2e.generated.generate import generate
 from tests.e2e.generated.observe import observation_text
+from tests.e2e.generated.views import JsonObject
 
 
 def _durable_case(body: tuple[object, ...], events: tuple[Event, ...] = (), faults: tuple[Fault, ...] = ()) -> Case:
@@ -49,7 +50,7 @@ async def test_a_timer_of_k_units_made_in_the_first_window_fires_in_window_k(uni
     observed = await _observed(_durable_case((Sleep(units=units),)))
     assert observed.observation['runs']['r']['end']['end'] == 'COMPLETED'
     assert [w.window for w in observed.driven.windows] == list(range(units + 1))
-    assert compare(_durable_case((Sleep(units=units),)), observed.observation) == []
+    _assert_judged(_durable_case((Sleep(units=units),)), observed.observation)
 
 
 @pytest.mark.asyncio
@@ -57,7 +58,7 @@ async def test_a_timer_made_in_a_later_window_fires_k_windows_after_it() -> None
     case = _durable_case((Sleep(units=2), Sleep(units=3)))
     observed = await _observed(case)
     assert [w.window for w in observed.driven.windows] == list(range(6))
-    assert compare(case, observed.observation) == []
+    _assert_judged(case, observed.observation)
 
 
 @pytest.mark.asyncio
@@ -69,7 +70,7 @@ async def test_a_step_ledger_effect_and_a_run_by_path_are_observed() -> None:
     assert observation['works']['r.s0']['attempts'] == [{'n': 1, 'end': 'completed'}]
     assert [(e['step_kind'], e['path']) for e in observation['ledger']['effects']] == [('queued', 'r.s0')]
     assert observation['read_defects'] == []
-    assert compare(case, observation) == []
+    _assert_judged(case, observation)
 
 
 @pytest.mark.asyncio
@@ -79,7 +80,7 @@ async def test_an_outside_signal_is_sent_at_its_window_and_answered_in_the_model
     case = _durable_case((wait,), events=(event,))
     observed = await _observed(case)
     assert [(e.index, e.window, e.outcome) for e in observed.driven.events] == [(0, 1, 'delivered')]
-    assert compare(case, observed.observation) == []
+    _assert_judged(case, observed.observation)
 
 
 @pytest.mark.asyncio
@@ -99,6 +100,11 @@ async def test_one_seed_gives_one_observation_when_no_two_siblings_race(seed: in
     case = generate(seed)
     first, second = await _observed(case), await _observed(case)
     assert observation_text(first.observation) == observation_text(second.observation)
+
+
+def _assert_judged(case: Case, observation: JsonObject) -> None:
+    report = judge(case, observation)
+    assert report.passed, format_report(report)
 
 
 def test_the_observation_of_a_case_text_does_not_depend_on_the_case_object_identity() -> None:
