@@ -379,6 +379,9 @@ pub async fn wait_for_charge(app: &Client, run: &TaskRunRef<ChargeInput, Receipt
         Err(WaitError::Failed(ChargeError::CardDeclined { decline_code })) => format!("declined {decline_code}"),
         Err(WaitError::NotCompleted(failure)) => match failure.reason {
             TaskRunEndReason::SystemFailure(failed) => format!("horsies ended it: {}", failed.code()),
+            TaskRunEndReason::FailedOutcomeReturned(returned) => {
+                format!("returned a failed outcome: {}", returned.code())
+            }
             TaskRunEndReason::Cancelled(cancelled) => format!("cancelled: {}", cancelled.code()),
             TaskRunEndReason::DeadlinePassed(passed) => format!("deadline passed: {}", passed.code()),
         },

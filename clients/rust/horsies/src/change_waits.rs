@@ -19,7 +19,7 @@ use horsies_core::values::{
 use serde::de::DeserializeOwned;
 
 use crate::code_sets::*;
-use crate::definitions::{BuiltInCode, Value};
+use crate::definitions::Value;
 use crate::error_codec::EndReasonWire;
 use crate::error_codec::EndWire;
 use crate::outcomes::{ReplyNotComing, ReplyNotComingCause, StepError};
@@ -613,19 +613,26 @@ fn failed_read(
         horsies_core::host::FailureMessage::NotGiven => String::new(),
     };
     if failure.code == "FAILED_OUTCOME_RETURNED" {
-        let detail = match stored {
+        return match stored {
             Some(stored) => match plain_of(codec, &stored, root, CoreCodecRole::ErrorData) {
-                Ok(plain) => crate::error_codec::enriched_returned_detail(Some(&message), &plain),
-                Err(()) => message,
+                Ok(plain) => match crate::error_codec::returned_outcome_from_bytes(&plain) {
+                    Ok(cause) => EndRead::Other(EndWire::FailedOutcomeReturned {
+                        cause,
+                        detail: message,
+                        ended_at,
+                    }),
+                    Err(cause) => crate::link::defect(
+                        call.to_owned(),
+                        format!("the returned failed outcome has no valid cause envelope: {cause}"),
+                    ),
+                },
+                Err(()) => EndRead::Erased,
             },
-            None => message,
+            None => crate::link::defect(
+                call.to_owned(),
+                "a FAILED_OUTCOME_RETURNED end holds no cause envelope".to_owned(),
+            ),
         };
-        return EndRead::Other(EndWire::SystemFailure {
-            cause: crate::error_codec::failure_cause_from_str(&failure.code)
-                .unwrap_or(FailureCause::from(BuiltInCode::FailedOutcomeReturned)),
-            detail,
-            ended_at,
-        });
     }
     match stored {
         Some(stored) => match plain_of(codec, &stored, root, CoreCodecRole::ErrorData) {

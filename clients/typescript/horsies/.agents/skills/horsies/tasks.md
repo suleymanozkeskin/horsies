@@ -318,6 +318,8 @@ async function waitForCharge(app: Horsies, run: RunRefOf<typeof chargeCard>): Pr
           return `cancelled: ${outcome.reason.code}`;
         case "DEADLINE_PASSED":
           return `deadline passed: ${outcome.reason.code}`;
+        case "FAILED_OUTCOME_RETURNED":
+          return `returned a failed outcome: ${outcome.reason.code}`;
         default:
           return outcome.reason satisfies never;
       }

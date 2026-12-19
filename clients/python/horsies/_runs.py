@@ -33,6 +33,7 @@ from horsies._reasons import (
     ChildStepReleased,
     DeadlinePassed,
     EndJoinNotMet,
+    FailedOutcomeReturned,
     NodeSkipped,
     SystemFailure,
     QuarantineReason as QuarantineReason,
@@ -1182,12 +1183,12 @@ type StepFacts = StepOpen | StepEnded | StepSkipped | StepReleased
 """One step of a workflow run: open, ended, skipped or released."""
 
 type TaskStepReadEnd = (
-    NotCompleted[SystemFailure[NodeEndFailure]] | NotCompleted[Cancelled[NodeEndCancel]]
+    NotCompleted[SystemFailure[NodeEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[NodeEndCancel]]
     | NotCompleted[DeadlinePassed[NodeEndDeadline]] | NotCompleted[NodeSkipped]
 )
 """The ends of a task step or a graph node of a task that `app.step` reads (the codes of the profile `node_end`)."""
 type DurableFunctionStepReadEnd = (
-    NotCompleted[SystemFailure[ChildEndFailure]] | NotCompleted[Cancelled[ChildEndCancel]]
+    NotCompleted[SystemFailure[ChildEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[ChildEndCancel]]
     | NotCompleted[DeadlinePassed[ChildEndDeadline]] | NotCompleted[NodeSkipped] | NotCompleted[ChildStepReleased]
 )
 """The ends of a durable-function child that `app.step` reads (the codes of the profile `child_end`)."""

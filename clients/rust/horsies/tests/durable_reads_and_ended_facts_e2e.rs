@@ -139,6 +139,9 @@ fn ended_at_of(reason: &horsies::DurableRunEndReason) -> bool {
         horsies::DurableRunEndReason::Cancelled(cancelled) => cancelled.ended_at.timestamp() > 0,
         horsies::DurableRunEndReason::DeadlinePassed(passed) => passed.ended_at.timestamp() > 0,
         horsies::DurableRunEndReason::SystemFailure(failure) => failure.ended_at.timestamp() > 0,
+        horsies::DurableRunEndReason::FailedOutcomeReturned(returned) => {
+            returned.ended_at.timestamp() > 0
+        }
     }
 }
 

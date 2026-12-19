@@ -494,11 +494,22 @@ fn stand_in_result_of<T: serde::Serialize, E: HorsiesError>(
                 None,
             ),
         },
-        Err(AttemptStop::CallFailed(failure)) => stand_in_failure(
-            BuiltInCode::FailedOutcomeReturned.text(),
-            format!("the stand-in returned a failed outcome of one of its calls: {failure:?}"),
-            None,
-        ),
+        Err(AttemptStop::CallFailed(failure)) => {
+            let reason = match &failure {
+                crate::context::AttemptCallFailure::Not { reason, .. }
+                | crate::context::AttemptCallFailure::Maybe { reason, .. } => reason,
+            };
+            let cause = ReturnedOutcome::FailedOutcome(FailedOutcome {
+                code: reason.code,
+                detail: Some(reason.detail.clone()),
+            });
+            let data = crate::error_codec::returned_outcome_envelope_bytes(&cause);
+            stand_in_failure(
+                BuiltInCode::FailedOutcomeReturned.text(),
+                format!("the stand-in returned a failed outcome of one of its calls: {failure:?}"),
+                Some(data),
+            )
+        }
         Err(AttemptStop::Stopped(requested)) => crate::link::defect(
             "AttemptStop::Stopped".to_owned(),
             format!(

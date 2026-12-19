@@ -198,6 +198,11 @@ pub enum EndWire {
         detail: String,
         ended_at: Timestampz,
     },
+    FailedOutcomeReturned {
+        cause: ReturnedOutcome,
+        detail: String,
+        ended_at: Timestampz,
+    },
     Cancelled {
         cause: CancelCause,
         ended_at: Timestampz,
@@ -222,70 +227,132 @@ pub enum EndWire {
 
 type Timestampz = DateTime<Utc>;
 
-/// The marker between the core message and the canonical cause JSON of a
-/// returned failed outcome that this client wrote in a detail.
-pub(crate) const RETURNED_FAILED_OUTCOME_CAUSE_MARKER: &str = "\n[cause] ";
-
-/// Splits a detail written by a client into its core message and cause JSON.
-pub(crate) fn split_returned_detail(detail: &str) -> (&str, Option<serde_json::Value>) {
-    let Some(at) = detail.rfind(RETURNED_FAILED_OUTCOME_CAUSE_MARKER) else {
-        return (detail, None);
-    };
-    let suffix = &detail[at + RETURNED_FAILED_OUTCOME_CAUSE_MARKER.len()..];
-    match serde_json::from_str::<serde_json::Value>(suffix) {
-        Ok(value) if value.is_object() => (&detail[..at], Some(value)),
-        _ => (detail, None),
+/// The canonical `error_data` envelope object of a returned failed outcome.
+pub(crate) fn returned_outcome_envelope(cause: &ReturnedOutcome) -> serde_json::Value {
+    match cause {
+        ReturnedOutcome::DeclaredError(error) => serde_json::json!({
+            "v": 1,
+            "kind": "DECLARED_ERROR",
+            "outcome": "DeclaredError",
+            "code": error.code,
+            "message": serde_json::Value::Null,
+            "data_text": error.data.text,
+            "ended_at_micros": serde_json::Value::Null,
+            "cause": serde_json::Value::Null,
+        }),
+        ReturnedOutcome::FailedOutcome(outcome) => serde_json::json!({
+            "v": 1,
+            "kind": "FAILED_OUTCOME",
+            "outcome": "FailedOutcome",
+            "code": outcome.code.text(),
+            "message": outcome.detail,
+            "data_text": serde_json::Value::Null,
+            "ended_at_micros": serde_json::Value::Null,
+            "cause": serde_json::Value::Null,
+        }),
+        ReturnedOutcome::FailedOutcomeWithCause(outcome) => serde_json::json!({
+            "v": 1,
+            "kind": "FAILED_OUTCOME",
+            "outcome": "FailedOutcomeWithCause",
+            "code": "FAILED_OUTCOME_RETURNED",
+            "message": outcome.detail,
+            "data_text": serde_json::Value::Null,
+            "ended_at_micros": serde_json::Value::Null,
+            "cause": returned_outcome_envelope(&outcome.cause),
+        }),
     }
 }
 
-/// The detail of a returned failed outcome end: the core message and the
-/// canonical cause JSON read from the stored error data.
-pub(crate) fn enriched_returned_detail(message: Option<&str>, data: &[u8]) -> String {
-    match serde_json::from_slice::<serde_json::Value>(data) {
-        Ok(value) if value.is_object() => {
-            let text = serde_json::to_string(&value).unwrap_or_default();
-            format!(
-                "{}{}{text}",
-                message.unwrap_or(""),
-                RETURNED_FAILED_OUTCOME_CAUSE_MARKER
-            )
-        }
-        _ => message.unwrap_or("").to_owned(),
-    }
+/// The canonical `error_data` JSON bytes of a returned failed outcome.
+pub(crate) fn returned_outcome_envelope_bytes(cause: &ReturnedOutcome) -> Vec<u8> {
+    serde_json::to_vec(&returned_outcome_envelope(cause)).unwrap_or_default()
 }
 
-/// The detail enriched from a cause value that the wire already parsed.
-pub(crate) fn enriched_returned_detail_value(
-    message: Option<&str>,
+/// Reads a returned failed outcome from its canonical `error_data` envelope value.
+pub(crate) fn returned_outcome_from_value(
     value: &serde_json::Value,
-) -> String {
-    let text = serde_json::to_string(value).unwrap_or_default();
-    format!(
-        "{}{}{text}",
-        message.unwrap_or(""),
-        RETURNED_FAILED_OUTCOME_CAUSE_MARKER
-    )
+) -> Result<ReturnedOutcome, String> {
+    let Some(envelope) = value.as_object() else {
+        return Err("the returned failed outcome envelope is not an object".to_owned());
+    };
+    let Some(kind) = envelope.get("kind").and_then(serde_json::Value::as_str) else {
+        return Err("the returned failed outcome envelope has no kind".to_owned());
+    };
+    let Some(code) = envelope.get("code").and_then(serde_json::Value::as_str) else {
+        return Err("the returned failed outcome envelope has no code".to_owned());
+    };
+    if envelope.get("v").and_then(serde_json::Value::as_u64) != Some(1) {
+        return Err("the returned failed outcome envelope has no v=1".to_owned());
+    }
+    let message = envelope
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let data_text = match envelope.get("data_text") {
+        Some(serde_json::Value::String(text)) => {
+            serde_json::from_str::<serde_json::Value>(text)
+                .map_err(|cause| format!("the returned outcome data_text is not JSON: {cause}"))?;
+            text.clone()
+        }
+        Some(serde_json::Value::Null) | None => "null".to_owned(),
+        Some(_) => return Err("the returned outcome data_text is not text".to_owned()),
+    };
+    match kind {
+        "DECLARED_ERROR" => {
+            let size_bytes = u64::try_from(data_text.len()).unwrap_or(u64::MAX);
+            Ok(ReturnedOutcome::DeclaredError(DeclaredError {
+                code: code.to_owned(),
+                data: crate::runs::EncodedValue {
+                    text: data_text,
+                    size_bytes,
+                },
+            }))
+        }
+        "FAILED_OUTCOME" if code == "FAILED_OUTCOME_RETURNED" => {
+            let Some(cause) = envelope.get("cause") else {
+                return Err("the nested returned outcome cause is missing".to_owned());
+            };
+            let nested = returned_outcome_from_value(cause)?;
+            Ok(ReturnedOutcome::FailedOutcomeWithCause(
+                FailedOutcomeWithCause {
+                    detail: message,
+                    cause: Box::new(nested),
+                },
+            ))
+        }
+        "FAILED_OUTCOME" => {
+            let reason_code = reason_code_of_text(code)
+                .ok_or_else(|| format!("{code} is not a reason code of a returned outcome"))?;
+            Ok(ReturnedOutcome::FailedOutcome(FailedOutcome {
+                code: reason_code,
+                detail: message,
+            }))
+        }
+        other => Err(format!("unknown returned failed outcome kind `{other}`")),
+    }
 }
 
-/// The canonical `error_data` JSON of a returned failed outcome.
-pub(crate) fn returned_failed_outcome_envelope(
-    outcome: &str,
-    code: &str,
-    detail: &str,
-    ended_at: Option<DateTime<Utc>>,
-) -> Vec<u8> {
-    let (message, cause) = split_returned_detail(detail);
-    let envelope = serde_json::json!({
-        "v": 1,
-        "kind": "FAILED_OUTCOME",
-        "outcome": outcome,
-        "code": code,
-        "message": message,
-        "data_text": serde_json::Value::Null,
-        "ended_at_micros": ended_at.map(|at| at.timestamp_micros()),
-        "cause": if code == "FAILED_OUTCOME_RETURNED" { cause.unwrap_or(serde_json::Value::Null) } else { serde_json::Value::Null },
-    });
-    serde_json::to_vec(&envelope).unwrap_or_default()
+/// Reads a returned failed outcome from its canonical `error_data` JSON bytes.
+pub(crate) fn returned_outcome_from_bytes(bytes: &[u8]) -> Result<ReturnedOutcome, String> {
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|cause| format!("not JSON: {cause}"))?;
+    returned_outcome_from_value(&value)
+}
+
+/// The returned outcome value of a reason: a `FailedOutcomeWithCause` for a `FailedOutcomeReturned` reason, or a
+/// `FailedOutcome` of its code and text for every other reason.
+pub(crate) fn returned_outcome_of_reason<R: Reason>(reason: &R) -> ReturnedOutcome {
+    if let Some(cause) = reason.returned_outcome() {
+        ReturnedOutcome::FailedOutcomeWithCause(FailedOutcomeWithCause {
+            detail: Some(reason.detail().to_owned()),
+            cause: Box::new(cause),
+        })
+    } else {
+        ReturnedOutcome::FailedOutcome(FailedOutcome {
+            code: reason.code(),
+            detail: Some(reason.detail().to_owned()),
+        })
+    }
 }
 
 /// The subject of an end reason that was read from the wire: no call read it yet, so it names the step read.
@@ -320,6 +387,13 @@ macro_rules! end_arm_to_wire {
     (SystemFailure, $v:expr) => {
         $crate::error_codec::EndWire::SystemFailure {
             cause: $v.code.into(),
+            detail: $v.detail.clone(),
+            ended_at: $v.ended_at,
+        }
+    };
+    (FailedOutcomeReturned, $v:expr) => {
+        $crate::error_codec::EndWire::FailedOutcomeReturned {
+            cause: $v.cause.clone(),
             detail: $v.detail.clone(),
             ended_at: $v.ended_at,
         }
@@ -367,6 +441,21 @@ macro_rules! end_arm_from_wire {
             let cause = $crate::error_codec::narrow_code(cause)?;
             return Ok($set::SystemFailure(SystemFailure {
                 code: cause,
+                ended_at,
+                subject: $crate::error_codec::wire_subject(),
+                detail,
+            }));
+        }
+    };
+    ($set:ident, FailedOutcomeReturned, $w:expr) => {
+        if let $crate::error_codec::EndWire::FailedOutcomeReturned {
+            cause,
+            detail,
+            ended_at,
+        } = $w
+        {
+            return Ok($set::FailedOutcomeReturned(FailedOutcomeReturned {
+                cause,
                 ended_at,
                 subject: $crate::error_codec::wire_subject(),
                 detail,
@@ -483,6 +572,17 @@ fn end_wire_json(wire: &EndWire) -> serde_json::Value {
             "code": ReasonCode::from(*cause).text(),
             "message": detail,
             "data": serde_json::Value::Null,
+            "ended_at": micros(ended_at),
+        }),
+        EndWire::FailedOutcomeReturned {
+            cause,
+            detail,
+            ended_at,
+        } => serde_json::json!({
+            "kind": "err",
+            "code": "FAILED_OUTCOME_RETURNED",
+            "message": detail,
+            "data": returned_outcome_envelope(cause),
             "ended_at": micros(ended_at),
         }),
         EndWire::Cancelled { cause, ended_at } => serde_json::json!({
@@ -686,20 +786,19 @@ pub(crate) fn end_wire_of_err<Er: de::Error>(
             ended_at: need(ended_at, "ended_at")?,
         });
     }
+    if code == "FAILED_OUTCOME_RETURNED" {
+        let data = need(data, "FAILED_OUTCOME_RETURNED cause")?;
+        let cause = returned_outcome_from_value(data).map_err(Er::custom)?;
+        return Ok(EndWire::FailedOutcomeReturned {
+            cause,
+            detail: message.unwrap_or_default(),
+            ended_at: need(ended_at, "ended_at")?,
+        });
+    }
     if let Some(cause) = failure_cause_from_str(code) {
-        let detail = if code == "FAILED_OUTCOME_RETURNED" {
-            match data {
-                Some(value) if value.is_object() => {
-                    enriched_returned_detail_value(message.as_deref(), value)
-                }
-                _ => message.unwrap_or_default(),
-            }
-        } else {
-            message.unwrap_or_default()
-        };
         return Ok(EndWire::SystemFailure {
             cause,
-            detail,
+            detail: message.unwrap_or_default(),
             ended_at: need(ended_at, "ended_at")?,
         });
     }
@@ -820,6 +919,21 @@ fn hook_fields_of_end(
     let none = serde_json::json!({ "kind": "NONE" });
     let stored_error = serde_json::json!({ "kind": "STORED_ERROR" });
     match wire {
+        EndWire::FailedOutcomeReturned {
+            cause,
+            detail,
+            ended_at,
+        } => Ok((
+            "FAILED",
+            stored_error,
+            serde_json::json!({
+                "kind": "ERROR",
+                "code": "FAILED_OUTCOME_RETURNED",
+                "message": detail,
+                "data": returned_outcome_envelope(cause),
+            }),
+            *ended_at,
+        )),
         EndWire::SystemFailure {
             cause,
             detail,
@@ -1710,15 +1824,52 @@ mod tests {
         );
     }
     #[test]
-    fn a_returned_failed_outcome_detail_keeps_the_core_message_and_the_canonical_cause() {
-        let envelope =
-            returned_failed_outcome_envelope("NotCompleted", "UNHANDLED_EXCEPTION", "boom", None);
-        let detail =
-            enriched_returned_detail(Some("the code returned the failed outcome"), &envelope);
-        let (message, cause) = split_returned_detail(&detail);
-        assert_eq!(message, "the code returned the failed outcome");
-        let cause = cause.expect("the cause JSON");
-        assert_eq!(cause["kind"], "FAILED_OUTCOME");
-        assert_eq!(cause["code"], "UNHANDLED_EXCEPTION");
+    fn a_returned_failed_outcome_envelope_round_trips_its_typed_cause() {
+        let cause = ReturnedOutcome::FailedOutcome(FailedOutcome {
+            code: ReasonCode::UnhandledException,
+            detail: Some("boom".to_owned()),
+        });
+        let envelope = returned_outcome_envelope(&cause);
+        assert_eq!(envelope["v"], 1);
+        assert_eq!(envelope["kind"], "FAILED_OUTCOME");
+        assert_eq!(envelope["code"], "UNHANDLED_EXCEPTION");
+        let decoded = returned_outcome_from_bytes(&returned_outcome_envelope_bytes(&cause))
+            .expect("the envelope reads back");
+        assert_eq!(decoded, cause);
+    }
+
+    #[test]
+    fn a_returned_failed_outcome_reader_decodes_a_nested_cause_into_the_typed_value() {
+        let nested = ReturnedOutcome::FailedOutcomeWithCause(FailedOutcomeWithCause {
+            detail: Some("outer text".to_owned()),
+            cause: Box::new(ReturnedOutcome::FailedOutcomeWithCause(
+                FailedOutcomeWithCause {
+                    detail: Some("inner text".to_owned()),
+                    cause: Box::new(ReturnedOutcome::DeclaredError(DeclaredError {
+                        code: "WHY".to_owned(),
+                        data: crate::runs::EncodedValue {
+                            text: r#"{"reason":"nested"}"#.to_owned(),
+                            size_bytes: 19,
+                        },
+                    })),
+                },
+            )),
+        });
+        let envelope = returned_outcome_envelope(&nested);
+        assert_eq!(envelope["code"], "FAILED_OUTCOME_RETURNED");
+        let decoded = returned_outcome_from_value(&envelope).expect("the nested envelope decodes");
+        let ReturnedOutcome::FailedOutcomeWithCause(outer) = decoded else {
+            panic!("not a nested failed outcome: {decoded:?}");
+        };
+        assert_eq!(outer.detail.as_deref(), Some("outer text"));
+        let ReturnedOutcome::FailedOutcomeWithCause(inner) = *outer.cause else {
+            panic!("the outer cause is not nested");
+        };
+        assert_eq!(inner.detail.as_deref(), Some("inner text"));
+        let ReturnedOutcome::DeclaredError(declared) = *inner.cause else {
+            panic!("the inner cause is not a declared error");
+        };
+        assert_eq!(declared.code, "WHY");
+        assert_eq!(declared.data.text, r#"{"reason":"nested"}"#);
     }
 }

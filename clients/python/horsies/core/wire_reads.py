@@ -947,7 +947,7 @@ def _decode_task_wait_end(
                     CallName.WAIT,
                 )
             if isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseBuiltIn):
-                if end.cause.code == BuiltInCode.FAILED_OUTCOME_RETURNED.value and data_bytes is not None:
+                if end.cause.code == BuiltInCode.FAILED_OUTCOME_RETURNED.value:
                     return _outcome_or_unreadable(
                         decode_error_outcome(
                             end.cause.code,

@@ -296,6 +296,26 @@ fn end_wire_of_failed(
             ended_at: need_ended_at(subject, ended_at),
         };
     }
+    if error_code == "FAILED_OUTCOME_RETURNED" {
+        let Some(error_data) = error_data else {
+            crate::link::defect(
+                subject.to_owned(),
+                "a FAILED_OUTCOME_RETURNED end holds no cause envelope".to_owned(),
+            );
+        };
+        let cause = match crate::error_codec::returned_outcome_from_bytes(error_data) {
+            Ok(cause) => cause,
+            Err(cause) => crate::link::defect(
+                subject.to_owned(),
+                format!("the returned failed outcome has no valid cause envelope: {cause}"),
+            ),
+        };
+        return EndWire::FailedOutcomeReturned {
+            cause,
+            detail: error_message.unwrap_or_default(),
+            ended_at: need_ended_at(subject, ended_at),
+        };
+    }
     match crate::error_codec::failure_cause_from_str(error_code) {
         Some(cause) => EndWire::SystemFailure {
             cause,

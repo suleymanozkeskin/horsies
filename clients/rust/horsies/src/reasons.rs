@@ -12,7 +12,8 @@ use std::fmt;
 
 use crate::code_sets::*;
 use crate::runs::{
-    FeedPosition, QuarantineId, RunEndKind, RunStateCode, TaskRunId, Timestamp, WorkflowRunId,
+    EncodedValue, FeedPosition, QuarantineId, RunEndKind, RunStateCode, TaskRunId, Timestamp,
+    WorkflowRunId,
 };
 
 /// What must change before a second try of the same call can work. Each value has one meaning. A `match` on it has
@@ -480,7 +481,7 @@ fn screaming_snake(camel: &str) -> String {
 }
 
 /// The flat code of a wire text. A text that no code has is refused with the text.
-fn reason_code_of_text(text: &str) -> Option<ReasonCode> {
+pub(crate) fn reason_code_of_text(text: &str) -> Option<ReasonCode> {
     ReasonCode::ALL
         .iter()
         .copied()
@@ -597,6 +598,10 @@ pub trait Reason: fmt::Debug + fmt::Display {
     fn retry(&self) -> RetryCondition;
     fn subject(&self) -> &ReasonSubject;
     fn detail(&self) -> &str;
+    /// The typed returned outcome of a `FailedOutcomeReturned` reason; `None` for every other reason.
+    fn returned_outcome(&self) -> Option<ReturnedOutcome> {
+        None
+    }
 }
 
 /// A closed set of codes of one coded reason class: a catalog (`TransientCode`) or the exact codes that one call can
@@ -1228,6 +1233,208 @@ end_reasons! {
     /// (child workflow step) The parent run ended and released the child run (`ChildAtParentEnd::KeepRunning`), which
     /// keeps running.
     ChildStepReleased { child: WorkflowRunId, released_at: Timestamp } => Never;
+}
+
+/// The outcome that a body returned in a `FAILED_OUTCOME_RETURNED` end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReturnedOutcome {
+    DeclaredError(DeclaredError),
+    FailedOutcome(FailedOutcome),
+    FailedOutcomeWithCause(FailedOutcomeWithCause),
+}
+
+/// A declared error that a body returned, left encoded: its code and its encoded data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DeclaredError {
+    pub code: String,
+    pub data: EncodedValue,
+}
+
+/// A failed outcome that a body returned: the reason code of the failed outcome (never `FAILED_OUTCOME_RETURNED`) and
+/// the text of the reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FailedOutcome {
+    pub code: ReasonCode,
+    pub detail: Option<String>,
+}
+
+/// A failed outcome whose own code is `FAILED_OUTCOME_RETURNED`: its text and the nested returned outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FailedOutcomeWithCause {
+    pub detail: Option<String>,
+    pub cause: Box<ReturnedOutcome>,
+}
+
+impl serde::Serialize for ReturnedOutcome {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(serde::Serialize)]
+        #[serde(tag = "kind")]
+        enum Wire<'a> {
+            #[serde(rename = "DECLARED_ERROR")]
+            DeclaredError {
+                code: &'a str,
+                data: &'a EncodedValue,
+            },
+            #[serde(rename = "FAILED_OUTCOME")]
+            FailedOutcome {
+                code: &'static str,
+                detail: &'a Option<String>,
+            },
+            #[serde(rename = "FAILED_OUTCOME_RETURNED")]
+            FailedOutcomeWithCause {
+                detail: &'a Option<String>,
+                cause: &'a ReturnedOutcome,
+            },
+        }
+        match self {
+            ReturnedOutcome::DeclaredError(error) => Wire::DeclaredError {
+                code: &error.code,
+                data: &error.data,
+            },
+            ReturnedOutcome::FailedOutcome(outcome) => Wire::FailedOutcome {
+                code: outcome.code.text(),
+                detail: &outcome.detail,
+            },
+            ReturnedOutcome::FailedOutcomeWithCause(outcome) => Wire::FailedOutcomeWithCause {
+                detail: &outcome.detail,
+                cause: &outcome.cause,
+            },
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ReturnedOutcome {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "kind")]
+        enum Wire {
+            #[serde(rename = "DECLARED_ERROR")]
+            DeclaredError { code: String, data: EncodedValue },
+            #[serde(rename = "FAILED_OUTCOME")]
+            FailedOutcome {
+                code: String,
+                #[serde(default)]
+                detail: Option<String>,
+            },
+            #[serde(rename = "FAILED_OUTCOME_RETURNED")]
+            FailedOutcomeWithCause {
+                #[serde(default)]
+                detail: Option<String>,
+                cause: Box<ReturnedOutcome>,
+            },
+        }
+        Ok(
+            match <Wire as serde::Deserialize>::deserialize(deserializer)? {
+                Wire::DeclaredError { code, data } => {
+                    ReturnedOutcome::DeclaredError(DeclaredError { code, data })
+                }
+                Wire::FailedOutcome { code, detail } => {
+                    let code = reason_code_of_text(&code).ok_or_else(|| {
+                        serde::de::Error::custom(format!("{code} is not a reason code"))
+                    })?;
+                    ReturnedOutcome::FailedOutcome(FailedOutcome { code, detail })
+                }
+                Wire::FailedOutcomeWithCause { detail, cause } => {
+                    ReturnedOutcome::FailedOutcomeWithCause(FailedOutcomeWithCause {
+                        detail,
+                        cause,
+                    })
+                }
+            },
+        )
+    }
+}
+
+/// The body returned the failed outcome of one of its calls. Its fixed code is `FAILED_OUTCOME_RETURNED` and
+/// `cause` is the typed returned outcome. No other reason has this field.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct FailedOutcomeReturned {
+    pub cause: ReturnedOutcome,
+    pub ended_at: Timestamp,
+    pub subject: ReasonSubject,
+    pub detail: String,
+}
+
+impl Reason for FailedOutcomeReturned {
+    fn code(&self) -> ReasonCode {
+        ReasonCode::FailedOutcomeReturned
+    }
+    fn retry(&self) -> RetryCondition {
+        RetryCondition::Never
+    }
+    fn subject(&self) -> &ReasonSubject {
+        &self.subject
+    }
+    fn detail(&self) -> &str {
+        &self.detail
+    }
+    fn returned_outcome(&self) -> Option<ReturnedOutcome> {
+        Some(self.cause.clone())
+    }
+}
+
+impl fmt::Display for FailedOutcomeReturned {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", ReasonCode::FailedOutcomeReturned, self.detail)
+    }
+}
+
+impl std::error::Error for FailedOutcomeReturned {}
+
+impl serde::Serialize for FailedOutcomeReturned {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(serde::Serialize)]
+        struct Wire<'a> {
+            code: &'static str,
+            retry: &'static str,
+            subject: &'a ReasonSubject,
+            detail: &'a str,
+            cause: &'a ReturnedOutcome,
+            ended_at: &'a Timestamp,
+        }
+        Wire {
+            code: ReasonCode::FailedOutcomeReturned.text(),
+            retry: RetryCondition::Never.text(),
+            subject: &self.subject,
+            detail: &self.detail,
+            cause: &self.cause,
+            ended_at: &self.ended_at,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FailedOutcomeReturned {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Wire {
+            code: String,
+            retry: String,
+            subject: ReasonSubject,
+            detail: String,
+            cause: ReturnedOutcome,
+            ended_at: Timestamp,
+        }
+        let wire = <Wire as serde::Deserialize>::deserialize(deserializer)?;
+        check_reason_texts(
+            &wire.code,
+            &wire.retry,
+            ReasonCode::FailedOutcomeReturned,
+            RetryCondition::Never.text(),
+        )
+        .map_err(serde::de::Error::custom)?;
+        Ok(FailedOutcomeReturned {
+            cause: wire.cause,
+            ended_at: wire.ended_at,
+            subject: wire.subject,
+            detail: wire.detail,
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

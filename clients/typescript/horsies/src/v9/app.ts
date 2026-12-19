@@ -667,6 +667,7 @@ export function encodeTaskResultToNativeAnswer(
 
   if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
     const errorData = encodeReturnedFailedOutcomeCause(result);
+
     return {
       kind: "FAILED_OUTCOME_RETURNED",
       call: verdict.call,
@@ -735,6 +736,7 @@ function encodeDurableResultToNativeAnswer(
 
   if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
     const errorData = encodeReturnedFailedOutcomeCause(result);
+
     return {
       kind: "FAILED_OUTCOME_RETURNED",
       call: verdict.call,
@@ -1606,8 +1608,11 @@ function endedWithSystemFailure(
   call: CallName,
   ledger: LedgerSlot,
 ): unknown {
-  // SAFETY: the core writes only catalog codes for a failure that is not declared.
-  return notCompleted(endReason("SYSTEM_FAILURE", code as BuiltInCode | WorkflowFailureCause, detail, endedAt, call), ledger);
+  // SAFETY: the core writes only catalog codes for a failure that is not declared, and FAILED_OUTCOME_RETURNED is read as a FailedOutcomeReturned reason.
+  return notCompleted(
+    endReason("SYSTEM_FAILURE", code as Exclude<BuiltInCode, "FAILED_OUTCOME_RETURNED"> | WorkflowFailureCause, detail, endedAt, call),
+    ledger,
+  );
 }
 
 function decodeTaskWaitEnd(
@@ -1664,13 +1669,14 @@ function decodeTaskWaitEnd(
   }
 
   if (end.cause.kind === "built_in") {
-    if (end.cause.code === "FAILED_OUTCOME_RETURNED" && dataBytes !== null) {
+    if (end.cause.code === "FAILED_OUTCOME_RETURNED") {
       return outcomeOrUnreadable(
         reviveDeclaredOrSystemError(end.cause.code, end.errorMessage ?? undefined, parseErrorData(dataBytes), declaredErrors, endedAt, ledger, "WAIT"),
         "WAIT",
         ledger,
       );
     }
+
     return endedWithSystemFailure(end.cause.code, end.errorMessage ?? undefined, endedAt, "WAIT", ledger);
   }
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -606,6 +607,58 @@ def test_codec_decode_error_outcome_variants(
     if isinstance(reason, EndJoinNotMet):
         assert reason.not_completed == ('n2',)
         assert reason.total == 3
+
+
+def test_codec_decodes_a_nested_returned_failed_outcome_cause_into_the_typed_reason() -> None:
+    envelope = {
+        'v': 1,
+        'kind': 'FAILED_OUTCOME',
+        'outcome': 'FailedOutcomeReturned',
+        'code': BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+        'message': 'outer text',
+        'data_text': None,
+        'ended_at_micros': None,
+        'cause': {
+            'v': 1,
+            'kind': 'FAILED_OUTCOME',
+            'outcome': 'FailedOutcomeWithCause',
+            'code': BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+            'message': 'inner text',
+            'data_text': None,
+            'ended_at_micros': None,
+            'cause': {
+                'v': 1,
+                'kind': 'DECLARED_ERROR',
+                'outcome': 'DeclaredError',
+                'code': 'WHY',
+                'message': None,
+                'data_text': json.dumps({'reason': 'nested'}),
+                'ended_at_micros': None,
+                'cause': None,
+            },
+        },
+    }
+    outcome = _outcome(
+        BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+        'outer text',
+        json.dumps(envelope).encode(),
+        {},
+        ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+    )
+    assert isinstance(outcome, NotCompleted)
+    reason = outcome.reason
+    assert isinstance(reason, horsies.FailedOutcomeReturned)
+    assert reason.detail == 'outer text'
+    nested = reason.cause
+    assert isinstance(nested, horsies.FailedOutcomeWithCause)
+    assert nested.detail == 'outer text'
+    middle = nested.cause
+    assert isinstance(middle, horsies.FailedOutcomeWithCause)
+    assert middle.detail == 'inner text'
+    innermost = middle.cause
+    assert isinstance(innermost, horsies.DeclaredError)
+    assert innermost.code == 'WHY'
+    assert innermost.data.text == json.dumps({'reason': 'nested'})
 
 
 @pytest.mark.parametrize(

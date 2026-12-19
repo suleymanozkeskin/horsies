@@ -883,7 +883,7 @@ reason = "The largest value of one byte."
 [[structural]]
 language = "python"
 file = "clients/python/horsies/core/codec.py"
-scopes = ["to_json_native"]
+scopes = ["to_json_native", "_reason_extra_data_text", "encode_failed_outcome_error_data", "_decode_returned_outcome_envelope"]
 values = [86400, 1000000]
 reason = "Unit factors: seconds per day, microseconds per second."
 

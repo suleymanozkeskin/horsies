@@ -38,7 +38,7 @@ use crate::definitions::{
     DurableFunction, Graph, HorsiesError, Task,
 };
 use crate::durable_calls::SuspendMode;
-use crate::reasons::{Reason, ReasonSubject};
+use crate::reasons::{FailedOutcome, Reason, ReasonSubject, ReturnedOutcome};
 use crate::registry::CallSpecs;
 use crate::runs::{TaskRunId, WorkflowRunId};
 
@@ -78,10 +78,9 @@ fn returned_failed_outcome(
     call: &ReasonSubject,
     kind: &str,
     reason_code: &str,
-    detail: &str,
+    cause: &ReturnedOutcome,
 ) -> ReturnedFailedOutcome {
-    let error_data =
-        crate::error_codec::returned_failed_outcome_envelope(kind, reason_code, detail, None);
+    let error_data = crate::error_codec::returned_outcome_envelope_bytes(cause);
     match ReturnedFailedOutcome::new(&format!("{:?}", call.call), kind, reason_code) {
         Ok(returned) => returned.with_error_data(error_data),
         Err(refused) => crate::link::defect(
@@ -102,11 +101,15 @@ fn failed_outcome_returned_error(failure: &AttemptCallFailure) -> TaskError {
             outcome, reason, ..
         } => (outcome, reason),
     };
+    let cause = ReturnedOutcome::FailedOutcome(FailedOutcome {
+        code: reason.code,
+        detail: Some(reason.detail.clone()),
+    });
     returned_failed_outcome(
         &reason.subject,
         &format!("{outcome:?}"),
         reason.code.text(),
-        &reason.detail,
+        &cause,
     )
     .into_task_error()
 }
@@ -490,11 +493,12 @@ where
 /// The end of a durable run whose body returned the failed outcome of one of its calls: the built-in code
 /// `FailedOutcomeReturned`, with the message that the core makes.
 fn call_failure_result(failure: &CallFailure) -> DurableBodyResult {
+    let cause = crate::error_codec::returned_outcome_of_reason(failure);
     returned_failed_outcome(
         failure.subject(),
         failure.kind_name(),
         failure.code().text(),
-        failure.detail(),
+        &cause,
     )
     .into_body_result()
 }
@@ -502,27 +506,27 @@ fn call_failure_result(failure: &CallFailure) -> DurableBodyResult {
 /// The end of a durable run whose body returned a step or child that did not complete: the built-in code
 /// `FailedOutcomeReturned`, with the message that the core makes. The kind names the three places of the step.
 fn step_not_completed_result(not_completed: &StepNotCompleted) -> DurableBodyResult {
-    let (kind, subject, code, detail) = match not_completed {
+    let (kind, subject, code, cause) = match not_completed {
         StepNotCompleted::Step(step) => (
             "StepNotCompleted",
             step.reason.subject(),
             step.reason.code(),
-            step.reason.detail(),
+            crate::error_codec::returned_outcome_of_reason(&step.reason),
         ),
         StepNotCompleted::DurableChild(child) => (
             "DurableChildNotCompleted",
             child.reason.subject(),
             child.reason.code(),
-            child.reason.detail(),
+            crate::error_codec::returned_outcome_of_reason(&child.reason),
         ),
         StepNotCompleted::GraphChild(child) => (
             "GraphChildNotCompleted",
             child.reason.subject(),
             child.reason.code(),
-            child.reason.detail(),
+            crate::error_codec::returned_outcome_of_reason(&child.reason),
         ),
     };
-    returned_failed_outcome(subject, kind, code.text(), detail).into_body_result()
+    returned_failed_outcome(subject, kind, code.text(), &cause).into_body_result()
 }
 
 /// The end of a durable run, from the stop or the output of its body.

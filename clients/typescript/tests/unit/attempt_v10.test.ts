@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 
 import { ignoreOutcome, makeDeclaredError, makeOutcome, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
 import { encodeReturnedFailedOutcomeCause, failureTextOf, judgeBodyEnd } from "../../horsies/src/v9/body_end.ts";
+import { reviveDeclaredOrSystemError } from "../../horsies/src/v9/schema.ts";
 
 const REASON = {
   kind: "TRANSIENT_ERROR",
@@ -76,32 +77,116 @@ describe("end of body", () => {
 
   it("a returned failed outcome carries its reason code and canonical cause in error_data", () => {
     const ledger = new OutcomeLedger();
+
     const outcome = makeOutcome(
       "NOT_COMPLETED",
       {
         reason: {
-          kind: "SYSTEM_FAILURE",
+          kind: "FAILED_OUTCOME_RETURNED",
           code: "FAILED_OUTCOME_RETURNED",
           retry: "NEVER",
           subject: { call: "RUN_CHILD" },
-          detail: 'the code returned the failed outcome NotCompleted (UNHANDLED_EXCEPTION) of the call RUN_STEP\n[cause] {"v":1,"kind":"FAILED_OUTCOME","code":"UNHANDLED_EXCEPTION"}',
+          detail: "the code returned the failed outcome NotCompleted (UNHANDLED_EXCEPTION) of the call RUN_STEP",
           endedAt: new Date(0),
+          cause: { kind: "FAILED_OUTCOME", code: "UNHANDLED_EXCEPTION" },
         },
       },
       ledger,
       "ctx.run_child",
     );
+
     const data = encodeReturnedFailedOutcomeCause(outcome);
+
     assert.ok(data !== null);
+
     const envelope = JSON.parse(new TextDecoder().decode(data)) as Record<string, unknown>;
+
     assert.equal(envelope["v"], 1);
     assert.equal(envelope["kind"], "FAILED_OUTCOME");
     assert.equal(envelope["code"], "FAILED_OUTCOME_RETURNED");
     assert.deepEqual(envelope["cause"], {
       v: 1,
       kind: "FAILED_OUTCOME",
+      outcome: "FailedOutcome",
       code: "UNHANDLED_EXCEPTION",
+      message: null,
+      data_text: null,
+      ended_at_micros: null,
+      cause: null,
     });
+  });
+
+  it("a reader decodes a nested returned failed outcome cause into the typed reason", () => {
+    const ledger = new OutcomeLedger();
+
+    const outcome = makeOutcome(
+      "NOT_COMPLETED",
+      {
+        reason: {
+          kind: "FAILED_OUTCOME_RETURNED",
+          code: "FAILED_OUTCOME_RETURNED",
+          retry: "NEVER",
+          subject: { call: "RUN_CHILD" },
+          detail: "outer text",
+          endedAt: new Date(0),
+          cause: {
+            kind: "FAILED_OUTCOME_RETURNED",
+            detail: "inner text",
+            cause: {
+              kind: "DECLARED_ERROR",
+              code: "WHY",
+              data: { text: JSON.stringify({ reason: "nested" }), sizeBytes: JSON.stringify({ reason: "nested" }).length },
+            },
+          },
+        },
+      },
+      ledger,
+      "ctx.run_child",
+    );
+
+    const data = encodeReturnedFailedOutcomeCause(outcome);
+
+    assert.ok(data !== null);
+
+    const revived = reviveDeclaredOrSystemError(
+      "FAILED_OUTCOME_RETURNED",
+      "core message",
+      JSON.parse(new TextDecoder().decode(data)),
+      [],
+      new Date(0),
+    );
+
+    assert.equal(revived.ok, true);
+
+    if (!revived.ok) {
+      return;
+    }
+
+    const revivedOutcome = revived.value as {
+      readonly kind: string;
+      readonly reason: {
+        readonly kind: string;
+        readonly cause: {
+          readonly kind: string;
+          readonly detail: string;
+          readonly cause: {
+            readonly kind: string;
+            readonly detail: string;
+            readonly cause: { readonly kind: string; readonly code: string; readonly data: { readonly text: string } };
+          };
+        };
+      };
+    };
+
+    assert.equal(revivedOutcome.kind, "NOT_COMPLETED");
+    assert.equal(revivedOutcome.reason.kind, "FAILED_OUTCOME_RETURNED");
+    assert.equal(revivedOutcome.reason.cause.kind, "FAILED_OUTCOME_RETURNED");
+    assert.equal(revivedOutcome.reason.cause.detail, "outer text");
+    assert.equal(revivedOutcome.reason.cause.cause.kind, "FAILED_OUTCOME_RETURNED");
+    assert.equal(revivedOutcome.reason.cause.cause.detail, "inner text");
+    assert.equal(revivedOutcome.reason.cause.cause.cause.kind, "DECLARED_ERROR");
+    assert.equal(revivedOutcome.reason.cause.cause.cause.code, "WHY");
+    assert.equal(revivedOutcome.reason.cause.cause.cause.data.text, JSON.stringify({ reason: "nested" }));
   });
 
   it("a returned failed outcome wins over an unlooked one", () => {

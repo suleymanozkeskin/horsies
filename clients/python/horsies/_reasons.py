@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from enum import Enum, StrEnum
     from typing import Literal, final
     from ._codes import ApplyRefusedDeploy, ApplyRefusedInvalid
-    from ._runs import FeedPosition, QuarantineId, RunEndKind, TaskRunId, TaskRunStateCode, WorkflowRunId, WorkflowRunStateCode
+    from ._runs import EncodedValue, FeedPosition, QuarantineId, RunEndKind, TaskRunId, TaskRunStateCode, WorkflowRunId, WorkflowRunStateCode
 
 class HorsiesDefect(Exception):
     """A defect of the code or an unrecoverable failure: it raises at once and is never a reason. Examples: a second
@@ -1358,8 +1358,34 @@ class StepLimitReached(_RetryAfterCallChange):
         return self._steps
 
 @final
+@dataclass(frozen=True)
+class DeclaredError:
+    """A declared error that a body returned, left encoded: its code and its encoded data."""
+    code: str
+    data: EncodedValue
+
+@final
+@dataclass(frozen=True)
+class FailedOutcome:
+    """A failed outcome that a body returned: the reason code of the failed outcome (never FAILED_OUTCOME_RETURNED)
+    and the text of the reason."""
+    code: AnyCode
+    detail: str | None
+
+@final
+@dataclass(frozen=True)
+class FailedOutcomeWithCause:
+    """A failed outcome whose own code is FAILED_OUTCOME_RETURNED: its text and the nested returned outcome."""
+    detail: str | None
+    cause: ReturnedOutcome
+
+type ReturnedOutcome = DeclaredError | FailedOutcome | FailedOutcomeWithCause
+"""The outcome that a body returned in a FAILED_OUTCOME_RETURNED end."""
+
+@final
 class SystemFailure[C: BuiltInCode | WorkflowFailureCause = BuiltInCode | WorkflowFailureCause](_RetryNeverNoMessage):
-    """The run failed with a horsies cause (a built-in code, or a workflow failure cause)."""
+    """The run failed with a horsies cause (a built-in code, or a workflow failure cause). Its code is never
+    `FAILED_OUTCOME_RETURNED`: that code is `FailedOutcomeReturned`."""
 
     __slots__ = ('_ended_at',)
     def __init__(self, *, code: C, ended_at: datetime, subject: ReasonSubject, detail: str | None) -> None:
@@ -1374,6 +1400,29 @@ class SystemFailure[C: BuiltInCode | WorkflowFailureCause = BuiltInCode | Workfl
     @property
     def ended_at(self) -> datetime:
         return self._ended_at
+
+@final
+class FailedOutcomeReturned(_RetryNeverNoMessage):
+    """The body returned the failed outcome of one of its calls. Its fixed code is `FAILED_OUTCOME_RETURNED` and
+    `cause` is the typed returned outcome. No other reason has this field."""
+
+    __slots__ = ('_ended_at', '_cause')
+    def __init__(self, *, cause: ReturnedOutcome, ended_at: datetime, subject: ReasonSubject, detail: str | None) -> None:
+        super().__init__(code=BuiltInCode.FAILED_OUTCOME_RETURNED, subject=subject, detail=detail)
+        self._ended_at = ended_at
+        self._cause = cause
+
+    @property
+    def code(self) -> Literal[BuiltInCode.FAILED_OUTCOME_RETURNED]:
+        return BuiltInCode.FAILED_OUTCOME_RETURNED
+
+    @property
+    def ended_at(self) -> datetime:
+        return self._ended_at
+
+    @property
+    def cause(self) -> ReturnedOutcome:
+        return self._cause
 
 @final
 class Cancelled[C: CancelCause = CancelCause](_RetryNever):
@@ -1479,7 +1528,7 @@ class ChildStepReleased(_RetryNever):
     def released_at(self) -> datetime:
         return self._released_at
 
-type RunEndReason = SystemFailure | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepReleased
+type RunEndReason = SystemFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepReleased
 
 'The reasons that `NotCompleted` can carry.'
 

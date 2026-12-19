@@ -2,9 +2,8 @@
 // stored-value codec header handling (0x00 plain / 0x01 encoded), and StoredValueTypeCheck.
 
 import { makeDeclaredError, makeOutcome } from "../api/outcomes.ts";
-import { RETURNED_FAILED_OUTCOME_CAUSE_MARKER } from "./returned_failed_outcome.ts";
 import type { OutcomeLedger } from "../api/outcomes.ts";
-import { makeWorkflowRunIdFromWire, makeWorkflowRunRef, UTF8_DECODER, UTF8_ENCODER } from "./ids.ts";
+import { makeEncodedValue, makeWorkflowRunIdFromWire, makeWorkflowRunRef, UTF8_DECODER, UTF8_ENCODER } from "./ids.ts";
 import { IntegralFloat, defineKeyOrder, defineMember, keysInTextOrder, parseJsonText, writeJsonText } from "./json_text.ts";
 import type { WireValue } from "./json_text.ts";
 import { HorsiesDefect } from "./results.ts";
@@ -29,12 +28,15 @@ import {
 } from "./value_kinds.ts";
 import type {
   AnyErrorDefinition,
+  AnyReasonCode,
   CallName,
   BuiltInCode,
   Completed,
+  FailedOutcomeReturned,
   NodeSkipped,
   NotCompleted,
   ReasonSubject,
+  ReturnedOutcome,
   RunEndReason,
   Cancelled,
   ChildStepEndReason,
@@ -765,6 +767,81 @@ export function completed<T>(value: T): Completed<T> {
   return makeOutcome("COMPLETED", { value }, undefined, "completed");
 }
 
+function returnedOutcomeFailure(message: string): SchemaResult<ReturnedOutcome> {
+  return schemaFailed({ kind: "VALUE_DOES_NOT_FIT", path: "error_data", expected: "a returned failed outcome envelope", message });
+}
+
+function decodeReturnedOutcomeEnvelope(raw: unknown): SchemaResult<ReturnedOutcome> {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return returnedOutcomeFailure("the returned failed outcome envelope is not an object");
+  }
+
+  // SAFETY: the non-null, non-array object check above narrows the value to an object with string keys.
+  const envelope = raw as Record<string, unknown>;
+  const kind = envelope["kind"];
+  const code = envelope["code"];
+
+  if (envelope["v"] !== 1 || typeof kind !== "string" || typeof code !== "string") {
+    return returnedOutcomeFailure("the returned failed outcome envelope has no v=1, kind and code");
+  }
+
+  const rawMessage = envelope["message"];
+  const message = typeof rawMessage === "string" ? rawMessage : undefined;
+  const rawDataText = envelope["data_text"];
+  let encodedText = "null";
+
+  if (typeof rawDataText === "string") {
+    const parsed = parseJsonText(rawDataText);
+
+    if (!parsed.ok) {
+      return schemaFailed({ kind: "BYTES_NOT_JSON", message: `the returned outcome data is not JSON: ${parsed.message}` });
+    }
+
+    encodedText = rawDataText;
+  } else if (rawDataText !== null && rawDataText !== undefined) {
+    return returnedOutcomeFailure("the returned outcome data_text is not text");
+  }
+
+  if (kind === "DECLARED_ERROR") {
+    return schemaOk({
+      kind: "DECLARED_ERROR",
+      code,
+      data: makeEncodedValue(UTF8_ENCODER.encode(encodedText)),
+    });
+  }
+
+  if (kind !== "FAILED_OUTCOME") {
+    return returnedOutcomeFailure(`unknown returned failed outcome kind ${kind}`);
+  }
+
+  if (code === "FAILED_OUTCOME_RETURNED") {
+    const rawCause = envelope["cause"];
+
+    if (rawCause === null || typeof rawCause !== "object" || Array.isArray(rawCause)) {
+      return returnedOutcomeFailure("the nested returned outcome cause is not an object");
+    }
+
+    const nested = decodeReturnedOutcomeEnvelope(rawCause);
+
+    if (!nested.ok) {
+      return nested;
+    }
+
+    return schemaOk({
+      kind: "FAILED_OUTCOME_RETURNED",
+      ...(message !== undefined ? { detail: message } : {}),
+      cause: nested.value,
+    });
+  }
+
+  // SAFETY: the envelope code is a reason code written by the core in the closed reason catalog.
+  return schemaOk({
+    kind: "FAILED_OUTCOME",
+    code: code as AnyReasonCode,
+    ...(message !== undefined ? { detail: message } : {}),
+  });
+}
+
 /**
  * Revive a declared error, or a built-in failure, from its wire representation. A declared error is a flat object
  * (`kind` is its code). Any other code gives `NOT_COMPLETED` with a `SYSTEM_FAILURE` of that code that ended at
@@ -779,20 +856,28 @@ export function reviveDeclaredOrSystemError(
   ledger?: OutcomeLedger,
   call: CallName = "STEP",
 ): SchemaResult<unknown> {
-  if (
-    code === "FAILED_OUTCOME_RETURNED" &&
-    rawData !== null &&
-    typeof rawData === "object" &&
-    !Array.isArray(rawData) &&
-    (rawData as Record<string, unknown>)["v"] === 1 &&
-    ((rawData as Record<string, unknown>)["kind"] === "DECLARED_ERROR" || (rawData as Record<string, unknown>)["kind"] === "FAILED_OUTCOME") &&
-    typeof (rawData as Record<string, unknown>)["code"] === "string"
-  ) {
+  if (code === "FAILED_OUTCOME_RETURNED") {
     if (endedAt === undefined) {
       throw new HorsiesDefect("reviveDeclaredOrSystemError", `core gave no ended_at for the failure ${code} (${message})`);
     }
-    const detail = `${message ?? ""}${RETURNED_FAILED_OUTCOME_CAUSE_MARKER}${JSON.stringify(rawData)}`;
-    return schemaOk(notCompleted(endReason("SYSTEM_FAILURE", code as BuiltInCode, detail, endedAt, call), ledger));
+
+    const cause = decodeReturnedOutcomeEnvelope(rawData);
+
+    if (!cause.ok) {
+      return cause;
+    }
+
+    const reason: FailedOutcomeReturned = {
+      kind: "FAILED_OUTCOME_RETURNED",
+      code: "FAILED_OUTCOME_RETURNED",
+      retry: "NEVER",
+      subject: endReasonSubject(call),
+      ...(message !== undefined ? { detail: message } : {}),
+      endedAt,
+      cause: cause.value,
+    };
+
+    return schemaOk(notCompleted(reason, ledger));
   }
 
   for (const errDef of declaredErrors) {
@@ -820,8 +905,13 @@ export function reviveDeclaredOrSystemError(
     throw new HorsiesDefect("reviveDeclaredOrSystemError", `core gave no ended_at for the failure ${code} (${message})`);
   }
 
-  // SAFETY: the core writes only catalog codes for a failure that is not declared.
-  return schemaOk(notCompleted(endReason("SYSTEM_FAILURE", code as BuiltInCode | WorkflowFailureCause, message, endedAt, call), ledger));
+  // SAFETY: the core writes only catalog codes for a failure that is not declared, and FAILED_OUTCOME_RETURNED was handled above.
+  return schemaOk(
+    notCompleted(
+      endReason("SYSTEM_FAILURE", code as Exclude<BuiltInCode, "FAILED_OUTCOME_RETURNED"> | WorkflowFailureCause, message, endedAt, call),
+      ledger,
+    ),
+  );
 }
 
 /** Ended facts of a failed or cancelled step, as the core gives them (each can be absent). */
@@ -876,7 +966,7 @@ export function reviveFailedStep(
   facts: EndedFacts,
   ledger?: OutcomeLedger,
 ): SchemaResult<unknown> {
-  if (declaredErrors.some((errDef) => errDef.code === code)) {
+  if (code === "FAILED_OUTCOME_RETURNED" || declaredErrors.some((errDef) => errDef.code === code)) {
     return reviveDeclaredOrSystemError(code, message, rawData, declaredErrors, facts.endedAt, ledger);
   }
 
@@ -884,8 +974,13 @@ export function reviveFailedStep(
     return schemaOk(reviveCancelledStep(site, facts, ledger));
   }
 
-  // SAFETY: the core writes only catalog codes for a failure that is not declared.
-  const failure = endReason("SYSTEM_FAILURE", code as BuiltInCode | WorkflowFailureCause, message, requireEndedAt(site, `a failed step (${code})`, facts));
+  // SAFETY: the core writes only catalog codes for a failure that is not declared, and FAILED_OUTCOME_RETURNED was handled above.
+  const failure = endReason(
+    "SYSTEM_FAILURE",
+    code as Exclude<BuiltInCode, "FAILED_OUTCOME_RETURNED"> | WorkflowFailureCause,
+    message,
+    requireEndedAt(site, `a failed step (${code})`, facts),
+  );
 
   return schemaOk(notCompleted(failure, ledger));
 }

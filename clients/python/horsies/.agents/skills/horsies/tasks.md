@@ -265,7 +265,7 @@ The outcome is `BatchSent(answers)` with one `Sent` per item, in input order, or
 ## Wait and read
 
 ```python
-from horsies import Cancelled, Completed, DeadlinePassed, NotCompleted, NotRead, StillOpen, SystemFailure, TaskRunRef
+from horsies import Cancelled, Completed, DeadlinePassed, FailedOutcomeReturned, NotCompleted, NotRead, StillOpen, SystemFailure, TaskRunRef
 
 
 async def wait_for_charge(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Receipt, CardDeclined]) -> str:
@@ -280,6 +280,8 @@ async def wait_for_charge(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Receip
             return f'cancelled: {code}'
         case NotCompleted(DeadlinePassed(code=code)):
             return f'deadline passed: {code}'
+        case NotCompleted(FailedOutcomeReturned()):
+            return 'returned a failed outcome'
         case StillOpen(state):
             return f'still open: {state}'
         case NotRead(reason):
