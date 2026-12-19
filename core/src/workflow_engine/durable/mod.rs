@@ -48,6 +48,8 @@ pub mod replay;
 #[cfg(test)]
 mod replay_test_op_tests;
 #[cfg(test)]
+mod return_settle_tests;
+#[cfg(test)]
 mod run_end_tests;
 pub mod segments;
 #[cfg(test)]
@@ -101,7 +103,7 @@ pub(crate) use frontier::{
 };
 pub use frontier::{
     DurableChildRequest, DurableSleepRequest, DurableTaskRequest, DurableWakeUpReport, RecordBegun,
-    RecordComputed, RecordSlot,
+    RecordComputed, RecordSlot, SegmentLoad,
 };
 pub(crate) use inline_step::{execute_inline_step, reconcile_lost_inline_steps_in_tx};
 pub use inline_step::{

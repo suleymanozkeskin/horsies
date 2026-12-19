@@ -87,7 +87,7 @@ use crate::workflow_engine::quarantine::{
     self, quarantine_run_in, CodePlace, DetailProblem, DetailText, QuarantineDetail,
     QuarantineRequest, QuarantineWrite, StepCallKind, UnreadableRecord, WakeUpFence,
 };
-use crate::workflow_engine::run_ending::{ending_command_policy, EndingFacts};
+use crate::workflow_engine::run_ending::{ending_command_policy, EndingFacts, EnterEndingAnswer};
 use crate::workflow_engine::step_events::{
     events_leaf_of, record_duplicate_inbox_item_in, DroppedInboxKind, StepEventScope,
 };
@@ -2343,7 +2343,12 @@ async fn execute_stage1_slice_in(
                     if matches!(run.state, 1 | 2)
                         || (run.state == 4 && pol == 2 && run.ending_task_policy == Some(1))
                     {
-                        let _ = query_in(
+                        // The slice holds the run row locked: its state decides the answer.
+                        let expected = match run.state == 4 {
+                            true => EnterEndingAnswer::PolicyWidened,
+                            false => EnterEndingAnswer::Entered,
+                        };
+                        let rows = query_in(
                             tx,
                             log,
                             &CALL_ENTER_WORKFLOW_ENDING
@@ -2360,6 +2365,16 @@ async fn execute_stage1_slice_in(
                             deadline,
                         )
                         .await?;
+                        EnterEndingAnswer::of_rows(
+                            rows,
+                            &CALL_ENTER_WORKFLOW_ENDING,
+                            begun.workflow_run_id,
+                        )?
+                        .require(
+                            expected,
+                            CALL_ENTER_WORKFLOW_ENDING.name(),
+                            begun.workflow_run_id,
+                        )?;
                         run.state = 4;
                         // `horsies_enter_workflow_ending` keeps the end of a run that is
                         // already ending and only widens its policy.
@@ -2871,7 +2886,8 @@ async fn advance_graph_state_in(
             if end_eval == JoinEval::Impossible {
                 let fail_env = build_graph_failure_envelope(shape, steps, outcomes);
                 if run.open_steps > 0 {
-                    let _ = query_in(
+                    // The slice holds the run row locked, active: the run enters its ending.
+                    let rows = query_in(
                         tx,
                         log,
                         &CALL_ENTER_WORKFLOW_ENDING
@@ -2888,6 +2904,16 @@ async fn advance_graph_state_in(
                         deadline,
                     )
                     .await?;
+                    EnterEndingAnswer::of_rows(
+                        rows,
+                        &CALL_ENTER_WORKFLOW_ENDING,
+                        begun.workflow_run_id,
+                    )?
+                    .require(
+                        EnterEndingAnswer::Entered,
+                        CALL_ENTER_WORKFLOW_ENDING.name(),
+                        begun.workflow_run_id,
+                    )?;
                     run.state = 4;
                     run.intended_end = Some(8);
                     run.ending_task_policy = Some(2);

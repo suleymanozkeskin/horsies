@@ -189,10 +189,7 @@ async fn load_phase1(
         retention_class_id: begun.retention_class_id,
     };
     lock_open_wait_targets_in_phase1(tx, log, leaves, own_location, deadline).await?;
-    if run.wake_up_state != 2
-        || run.wake_up_worker_id != Some(begun.worker_id)
-        || run.wake_up_generation != Some(begun.claim_generation)
-    {
+    if !run.is_claimed_by(begun) {
         return Ok(Phase1Load::Ended(Phase1Result::LostClaim));
     }
     let (db_now, stored_value_limit) = read_clock_and_limit_in(tx, log, deadline).await?;
@@ -1182,7 +1179,12 @@ async fn enter_ending_by_command(
     if matches!(run.state, 1 | 2)
         || (run.state == 4 && pol == 2 && run.ending_task_policy == Some(1))
     {
-        let _ = query_in(
+        // Phase 1 holds the run row locked: its state decides the answer.
+        let expected = match run.state == 4 {
+            true => EnterEndingAnswer::PolicyWidened,
+            false => EnterEndingAnswer::Entered,
+        };
+        let rows = query_in(
             tx,
             cx.log,
             &CALL_ENTER_WORKFLOW_ENDING
@@ -1199,6 +1201,12 @@ async fn enter_ending_by_command(
             cx.deadline,
         )
         .await?;
+        EnterEndingAnswer::of_rows(rows, &CALL_ENTER_WORKFLOW_ENDING, cx.begun.workflow_run_id)?
+            .require(
+                expected,
+                CALL_ENTER_WORKFLOW_ENDING.name(),
+                cx.begun.workflow_run_id,
+            )?;
         run.state = 4;
         // `horsies_enter_workflow_ending` keeps the end of a run that is
         // already ending and only widens its policy.
@@ -1271,7 +1279,9 @@ async fn enter_ending_at_end_window(
 ) -> Result<(), BrokerError> {
     let intended_end = WorkflowRunState::Cancelled;
     let cause = WorkflowStateChangeCause::EndingByEndWindow;
-    let _ending_status = query_in(
+    // Phase 1 holds the run row locked, active or paused (`end_window_is_due`):
+    // the run enters its ending.
+    let rows = query_in(
         tx,
         cx.log,
         &CALL_ENTER_WORKFLOW_ENDING
@@ -1288,6 +1298,12 @@ async fn enter_ending_at_end_window(
         cx.deadline,
     )
     .await?;
+    EnterEndingAnswer::of_rows(rows, &CALL_ENTER_WORKFLOW_ENDING, cx.begun.workflow_run_id)?
+        .require(
+            EnterEndingAnswer::Entered,
+            CALL_ENTER_WORKFLOW_ENDING.name(),
+            cx.begun.workflow_run_id,
+        )?;
     state.run.state = WorkflowRunState::Ending.to_db_code();
     state.run.intended_end = Some(intended_end.to_db_code());
     state.run.ending_task_policy = Some(EndingTaskPolicy::IncludeRunning.to_db_code());

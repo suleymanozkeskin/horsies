@@ -133,7 +133,7 @@ use crate::workflow_engine::quarantine::{
     self, quarantine_run_in, CodePlace, DetailTarget, QuarantineDetail, QuarantineRequest,
     QuarantineWrite, StepCallKind, StepDefinitionMiss, UnreadableRecord, WakeUpFence,
 };
-use crate::workflow_engine::run_ending::{ending_command_policy, EndingFacts};
+use crate::workflow_engine::run_ending::{ending_command_policy, EndingFacts, EnterEndingAnswer};
 use crate::workflow_engine::start::WorkflowStartDeadline;
 use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
 use crate::workflow_engine::steps::child_entry_deadline;
@@ -206,10 +206,18 @@ static LOAD_VERSION_META: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
+/// The claim time of the wake-up entry of a run, when the entry is claimed by
+/// the worker and the generation of the begun wake-up (`claimed_at` is
+/// present in state 2: CHECK `horsies_wake_up_queue_claimed_at_by_state`).
 static READ_WAKE_UP_CLAIMED_AT: TypedStatement = TypedStatement::new(
     "durable_frontier_read_wake_up_claimed_at",
-    "SELECT claimed_at FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
-    &[ParameterType::Uuid],
+    "SELECT claimed_at FROM horsies.horsies_wake_up_queue \
+     WHERE workflow_run_id = $1 AND state = 2 AND worker_id = $2 AND claim_generation = $3",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int4,
+        ParameterType::Int8,
+    ],
 );
 
 /// Whether the run has accepted a stop that its wake-up has not applied: a
@@ -891,11 +899,27 @@ pub enum RecordComputed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DurableWakeUpReport {
     pub outcome: DurableTurnOutcome,
-    /// Number of active-segment steps loaded from PostgreSQL at the start of
-    /// this wake-up (`step_seq > segment_first_seq`).
-    pub loaded_segment_steps: usize,
-    pub segment: i32,
-    pub segment_first_seq: i32,
+    /// The active segment that the wake-up loaded at its start. A new
+    /// segment that the turn began is in [`DurableTurnOutcome::NewSegment`].
+    pub segment: SegmentLoad,
+}
+
+/// The active segment that a wake-up loaded at its start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentLoad {
+    /// Phase 1 loaded the run's active segment.
+    Loaded {
+        /// The number of the segment.
+        segment: i32,
+        /// The step number below the segment's first step: the segment holds
+        /// the steps above it (`step_seq > first_seq`).
+        first_seq: i32,
+        /// The steps of the segment that phase 1 read from PostgreSQL.
+        loaded_steps: usize,
+    },
+    /// The wake-up ended before it loaded a segment: the retention class of
+    /// the run, the run or the wake-up's claim was gone.
+    NotLoaded,
 }
 
 /// Who owes the last transaction of a durable turn, with the host's
@@ -1014,6 +1038,14 @@ pub(super) struct DurableRunRow {
 }
 
 impl DurableRunRow {
+    /// Whether the run's wake-up is the claimed and begun wake-up `begun`:
+    /// the fence of every write of a wake-up. Pure.
+    pub(super) fn is_claimed_by(&self, begun: &BegunWakeUp) -> bool {
+        self.wake_up_state == 2
+            && self.wake_up_worker_id == Some(begun.worker_id)
+            && self.wake_up_generation == Some(begun.claim_generation)
+    }
+
     /// The origin of the run, from its row. Pure.
     fn run_origin(&self) -> WorkflowRunOrigin {
         OriginFacts {
@@ -4954,9 +4986,7 @@ where
     let Some(&class_meta) = classes.get(&begun.retention_class_id) else {
         return Ok(DurableWakeUpReport {
             outcome: DurableTurnOutcome::RunAbsent,
-            loaded_segment_steps: 0,
-            segment: 1,
-            segment_first_seq: 0,
+            segment: SegmentLoad::NotLoaded,
         });
     };
 
@@ -5023,25 +5053,29 @@ where
         class_meta,
     )?;
 
-    // Read wake_up_claimed_at from horsies_wake_up_queue (for inline/DB step attempt rows).
+    // The claim time of the wake-up's entry (for inline and database step
+    // attempt rows). No claimed entry of this wake-up: its claim is gone, and
+    // the wake-up writes nothing.
     let q_rows = query_on(
         &mut conn,
         log,
         &READ_WAKE_UP_CLAIMED_AT
             .bind()
             .value(&begun.workflow_run_id)
+            .value(&begun.worker_id)
+            .value(&begun.claim_generation)
             .finish(),
         deadline,
     )
     .await?;
-    let wake_up_claimed_at: DateTime<Utc> = q_rows
-        .first()
-        .and_then(|r| {
-            column::<Option<DateTime<Utc>>>(r, &READ_WAKE_UP_CLAIMED_AT, "claimed_at")
-                .ok()
-                .flatten()
-        })
-        .unwrap_or(begun.began_at);
+    let Some(claimed_row) = first_row(q_rows) else {
+        return Ok(DurableWakeUpReport {
+            outcome: DurableTurnOutcome::LostClaim,
+            segment: SegmentLoad::NotLoaded,
+        });
+    };
+    let wake_up_claimed_at: DateTime<Utc> =
+        column(&claimed_row, &READ_WAKE_UP_CLAIMED_AT, "claimed_at")?;
 
     // Phase 1: atomic reconciliation of inbox, due timers, stop_steps, and lost inline attempts.
     let phase1 = {
@@ -5096,17 +5130,13 @@ where
         Phase1Result::LostClaim => {
             return Ok(DurableWakeUpReport {
                 outcome: DurableTurnOutcome::LostClaim,
-                loaded_segment_steps: 0,
-                segment: 1,
-                segment_first_seq: 0,
+                segment: SegmentLoad::NotLoaded,
             });
         }
         Phase1Result::RunAbsent => {
             return Ok(DurableWakeUpReport {
                 outcome: DurableTurnOutcome::RunAbsent,
-                loaded_segment_steps: 0,
-                segment: 1,
-                segment_first_seq: 0,
+                segment: SegmentLoad::NotLoaded,
             });
         }
     };
@@ -5141,15 +5171,17 @@ where
         NoticePump::poke(&options.notice_pump);
     }
 
-    let loaded_segment_steps = steps.len();
+    let loaded_segment = SegmentLoad::Loaded {
+        segment: run.segment,
+        first_seq: run.segment_first_seq,
+        loaded_steps: steps.len(),
+    };
     let end_window_ends_at = run.end_window_ends_at;
     let open_wait_due = steps
         .iter()
         .filter(|step| !step.state.is_ended())
         .filter_map(|step| step.due_at)
         .min();
-    let active_segment = run.segment;
-    let active_segment_first_seq = run.segment_first_seq;
 
     // Quarantine immediately if Phase 1 detected an unrecorded older wake-up defect (code 15).
     if let Some(detail) = quarantine_defect {
@@ -5167,9 +5199,7 @@ where
                 reason: detail.reason(),
                 steps_recorded: phase1_steps_recorded,
             },
-            loaded_segment_steps,
-            segment: active_segment,
-            segment_first_seq: active_segment_first_seq,
+            segment: loaded_segment,
         });
     }
 
@@ -5199,9 +5229,7 @@ where
         )?;
         return Ok(DurableWakeUpReport {
             outcome,
-            loaded_segment_steps,
-            segment: active_segment,
-            segment_first_seq: active_segment_first_seq,
+            segment: loaded_segment,
         });
     }
 
@@ -5212,7 +5240,6 @@ where
             log,
             &leaves,
             begun,
-            &run,
             &steps,
             options.codec.as_ref(),
             phase1_steps_recorded,
@@ -5221,9 +5248,7 @@ where
         .await?;
         return Ok(DurableWakeUpReport {
             outcome,
-            loaded_segment_steps,
-            segment: active_segment,
-            segment_first_seq: active_segment_first_seq,
+            segment: loaded_segment,
         });
     }
 
@@ -5250,9 +5275,7 @@ where
                     reason,
                     steps_recorded: phase1_steps_recorded,
                 },
-                loaded_segment_steps,
-                segment: active_segment,
-                segment_first_seq: active_segment_first_seq,
+                segment: loaded_segment,
             });
         }
     };
@@ -5340,9 +5363,7 @@ where
                 },
             )
             .await?,
-            loaded_segment_steps,
-            segment: active_segment,
-            segment_first_seq: active_segment_first_seq,
+            segment: loaded_segment,
         }),
         Err(DurableBodyError::Quarantine(detail)) => {
             quarantine_durable_run(
@@ -5359,18 +5380,14 @@ where
                     reason: detail.reason(),
                     steps_recorded: total_steps_recorded,
                 },
-                loaded_segment_steps,
-                segment: active_segment,
-                segment_first_seq: active_segment_first_seq,
+                segment: loaded_segment,
             })
         }
         Err(DurableBodyError::WakeUpTimeLimit { .. }) => Ok(DurableWakeUpReport {
             outcome: DurableTurnOutcome::WakeUpTimeLimit {
                 steps_recorded: total_steps_recorded,
             },
-            loaded_segment_steps,
-            segment: active_segment,
-            segment_first_seq: active_segment_first_seq,
+            segment: loaded_segment,
         }),
         Err(DurableBodyError::CallDeferred { .. }) => {
             // Nothing of the call is recorded: the wake-up yields, and the
@@ -5396,16 +5413,12 @@ where
                         steps_recorded: total_steps_recorded,
                     },
                 )?,
-                loaded_segment_steps,
-                segment: active_segment,
-                segment_first_seq: active_segment_first_seq,
+                segment: loaded_segment,
             })
         }
         Err(DurableBodyError::LostClaim) => Ok(DurableWakeUpReport {
             outcome: DurableTurnOutcome::LostClaim,
-            loaded_segment_steps,
-            segment: active_segment,
-            segment_first_seq: active_segment_first_seq,
+            segment: loaded_segment,
         }),
         Err(DurableBodyError::VersionMoveRefused(difference)) => Ok(DurableWakeUpReport {
             outcome: end_wake_up_of_unsettled_move(
@@ -5414,9 +5427,7 @@ where
                 total_steps_recorded,
             )
             .await?,
-            loaded_segment_steps,
-            segment: active_segment,
-            segment_first_seq: active_segment_first_seq,
+            segment: loaded_segment,
         }),
         Err(DurableBodyError::VersionMoveSuperseded) => Ok(DurableWakeUpReport {
             outcome: end_wake_up_of_unsettled_move(
@@ -5425,15 +5436,11 @@ where
                 total_steps_recorded,
             )
             .await?,
-            loaded_segment_steps,
-            segment: active_segment,
-            segment_first_seq: active_segment_first_seq,
+            segment: loaded_segment,
         }),
         Err(DurableBodyError::RunAbsent) => Ok(DurableWakeUpReport {
             outcome: DurableTurnOutcome::RunAbsent,
-            loaded_segment_steps,
-            segment: active_segment,
-            segment_first_seq: active_segment_first_seq,
+            segment: loaded_segment,
         }),
         Err(DurableBodyError::Broker(err)) => Err(err),
         Err(DurableBodyError::NewSegment(err)) => {
@@ -5457,9 +5464,7 @@ where
                     reason,
                     steps_recorded: total_steps_recorded,
                 },
-                loaded_segment_steps,
-                segment: active_segment,
-                segment_first_seq: active_segment_first_seq,
+                segment: loaded_segment,
             })
         }
         Err(DurableBodyError::InvalidCall(cause)) => {
@@ -5480,9 +5485,7 @@ where
                     reason,
                     steps_recorded: total_steps_recorded,
                 },
-                loaded_segment_steps,
-                segment: active_segment,
-                segment_first_seq: active_segment_first_seq,
+                segment: loaded_segment,
             })
         }
         // The reply of a database failure that a body saw is returned with an
@@ -5506,9 +5509,7 @@ where
                     reason,
                     steps_recorded: total_steps_recorded,
                 },
-                loaded_segment_steps,
-                segment: active_segment,
-                segment_first_seq: active_segment_first_seq,
+                segment: loaded_segment,
             })
         }
         Err(DurableBodyError::WorkflowFailed {
@@ -5532,9 +5533,7 @@ where
                         reason: mismatch.reason(),
                         steps_recorded: total_steps_recorded,
                     },
-                    loaded_segment_steps,
-                    segment: active_segment,
-                    segment_first_seq: active_segment_first_seq,
+                    segment: loaded_segment,
                 });
             }
             let outcome = settle_durable_terminal_return(
@@ -5556,9 +5555,7 @@ where
             .await?;
             Ok(DurableWakeUpReport {
                 outcome,
-                loaded_segment_steps,
-                segment: active_segment,
-                segment_first_seq: active_segment_first_seq,
+                segment: loaded_segment,
             })
         }
         Ok(body_val) => {
@@ -5579,9 +5576,7 @@ where
                         reason: mismatch.reason(),
                         steps_recorded: total_steps_recorded,
                     },
-                    loaded_segment_steps,
-                    segment: active_segment,
-                    segment_first_seq: active_segment_first_seq,
+                    segment: loaded_segment,
                 });
             }
 
@@ -5615,9 +5610,7 @@ where
                     .await?;
                     Ok(DurableWakeUpReport {
                         outcome,
-                        loaded_segment_steps,
-                        segment: active_segment,
-                        segment_first_seq: active_segment_first_seq,
+                        segment: loaded_segment,
                     })
                 }
                 DurableBodyResult::Failed {
@@ -5644,9 +5637,7 @@ where
                     .await?;
                     Ok(DurableWakeUpReport {
                         outcome,
-                        loaded_segment_steps,
-                        segment: active_segment,
-                        segment_first_seq: active_segment_first_seq,
+                        segment: loaded_segment,
                     })
                 }
                 DurableBodyResult::NewSegment {
@@ -5687,9 +5678,7 @@ where
                                 new_segment_first_seq,
                                 steps_recorded: total_steps_recorded,
                             },
-                            loaded_segment_steps,
-                            segment: new_segment,
-                            segment_first_seq: new_segment_first_seq,
+                            segment: loaded_segment,
                         }),
                         Ok(SegmentTransitionOutcome::QuarantinedVersionNotRegistered {
                             ..
@@ -5698,35 +5687,25 @@ where
                                 reason: QuarantineReason::NewSegmentVersionNotRegistered,
                                 steps_recorded: total_steps_recorded,
                             },
-                            loaded_segment_steps,
-                            segment: active_segment,
-                            segment_first_seq: active_segment_first_seq,
+                            segment: loaded_segment,
                         }),
                         Ok(SegmentTransitionOutcome::LostClaim) => Ok(DurableWakeUpReport {
                             outcome: DurableTurnOutcome::LostClaim,
-                            loaded_segment_steps,
-                            segment: active_segment,
-                            segment_first_seq: active_segment_first_seq,
+                            segment: loaded_segment,
                         }),
                         Ok(SegmentTransitionOutcome::WakeUpAbsent) => Ok(DurableWakeUpReport {
                             outcome: DurableTurnOutcome::WakeUpAbsent,
-                            loaded_segment_steps,
-                            segment: active_segment,
-                            segment_first_seq: active_segment_first_seq,
+                            segment: loaded_segment,
                         }),
                         Ok(SegmentTransitionOutcome::RunEndedAtRelease) => {
                             Ok(DurableWakeUpReport {
                                 outcome: DurableTurnOutcome::RunEndedAtRelease,
-                                loaded_segment_steps,
-                                segment: active_segment,
-                                segment_first_seq: active_segment_first_seq,
+                                segment: loaded_segment,
                             })
                         }
                         Ok(SegmentTransitionOutcome::RunAbsent) => Ok(DurableWakeUpReport {
                             outcome: DurableTurnOutcome::RunAbsent,
-                            loaded_segment_steps,
-                            segment: active_segment,
-                            segment_first_seq: active_segment_first_seq,
+                            segment: loaded_segment,
                         }),
                         Err(NewSegmentError::Broker(err)) => Err(err),
                         Err(other) => {
@@ -5749,9 +5728,7 @@ where
                                     reason,
                                     steps_recorded: total_steps_recorded,
                                 },
-                                loaded_segment_steps,
-                                segment: active_segment,
-                                segment_first_seq: active_segment_first_seq,
+                                segment: loaded_segment,
                             })
                         }
                     }
@@ -5772,9 +5749,7 @@ where
                     .await?;
                     Ok(DurableWakeUpReport {
                         outcome,
-                        loaded_segment_steps,
-                        segment: active_segment,
-                        segment_first_seq: active_segment_first_seq,
+                        segment: loaded_segment,
                     })
                 }
                 DurableBodyResult::Yield => {
@@ -5799,9 +5774,7 @@ where
                                 steps_recorded: total_steps_recorded,
                             },
                         )?,
-                        loaded_segment_steps,
-                        segment: active_segment,
-                        segment_first_seq: active_segment_first_seq,
+                        segment: loaded_segment,
                     })
                 }
             }
@@ -5904,87 +5877,191 @@ async fn settle_durable_terminal_return(
     };
 
     let return_cause = return_end_cause(intended_end).to_db_code();
-    // If no open steps remain, call `horsies_end_workflow_run` directly!
-    if ctx.open_steps <= 0 {
-        return finish_end_durable_run(
-            pool,
-            log,
-            begun,
-            intended_end,
-            payload.as_deref(),
-            None,
-            return_cause,
-            steps_recorded,
-            notice_pump,
-        )
-        .await;
-    }
-
-    // Open steps/children remain: transition to ENDING (`state = 4`), then immediately drain.
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let _ = query_in(
-        &mut tx,
-        log,
-        &CALL_ENTER_WORKFLOW_ENDING
-            .bind()
-            .value(&begun.workflow_run_id)
-            .value(&begun.retention_class_id)
-            .value(&intended_end)
-            .value(&EndingTaskPolicy::IncludeRunning.to_db_code())
-            .value(&return_cause)
-            .value(&payload)
-            .value(&None::<String>)
-            .value(&None::<Vec<u8>>)
-            .finish(),
-        deadline,
-    )
-    .await?;
+    let meets = match return_meets_in(&mut tx, log, leaves, begun, deadline).await {
+        Ok(meets) => meets,
+        Err(err) => {
+            let _ = roll_back(tx, deadline).await;
+            return Err(err);
+        }
+    };
+    let steps_vec: Vec<RecordedStepRow> = ctx.cursor.steps().cloned().collect();
+    match meets {
+        ReturnMeets::RunAbsent => {
+            roll_back(tx, deadline).await?;
+            Ok(DurableTurnOutcome::RunAbsent)
+        }
+        ReturnMeets::LostClaim => {
+            roll_back(tx, deadline).await?;
+            Ok(DurableTurnOutcome::LostClaim)
+        }
+        // A command (an operator's cancel or fail) moved the run into its
+        // ending while the body ran. An ending keeps its first end: the return
+        // is dropped, and the ending drains with its own end and result.
+        ReturnMeets::RunInItsEnding => {
+            roll_back(tx, deadline).await?;
+            drop(conn);
+            drive_ending_drain(
+                pool,
+                log,
+                leaves,
+                begun,
+                &steps_vec,
+                ctx.codec.as_ref(),
+                steps_recorded,
+                notice_pump,
+            )
+            .await
+        }
+        // No open step: the return ends the run in the transaction that
+        // holds the run row since its state was read.
+        ReturnMeets::OpenRun if ctx.open_steps <= 0 => {
+            let end = durable_run_end(
+                begun,
+                intended_end,
+                payload.as_deref(),
+                None,
+                return_cause,
+                steps_recorded,
+            );
+            commit_durable_run_end(tx, log, &end, notice_pump, deadline).await
+        }
+        // Open steps remain: the run enters its ending (`state = 4`) with the
+        // return's end and result, then drains.
+        ReturnMeets::OpenRun => {
+            let entered = query_in(
+                &mut tx,
+                log,
+                &CALL_ENTER_WORKFLOW_ENDING
+                    .bind()
+                    .value(&begun.workflow_run_id)
+                    .value(&begun.retention_class_id)
+                    .value(&intended_end)
+                    .value(&EndingTaskPolicy::IncludeRunning.to_db_code())
+                    .value(&return_cause)
+                    .value(&payload)
+                    .value(&None::<String>)
+                    .value(&None::<Vec<u8>>)
+                    .finish(),
+                deadline,
+            )
+            .await
+            .map_err(BrokerError::from)
+            .and_then(|rows| {
+                EnterEndingAnswer::of_rows(rows, &CALL_ENTER_WORKFLOW_ENDING, begun.workflow_run_id)
+            })
+            .and_then(|answer| {
+                answer.require(
+                    EnterEndingAnswer::Entered,
+                    CALL_ENTER_WORKFLOW_ENDING.name(),
+                    begun.workflow_run_id,
+                )
+            });
+            if let Err(err) = entered {
+                let _ = roll_back(tx, deadline).await;
+                return Err(err);
+            }
+            tx.commit(deadline).await.map_err(BrokerError::from)?;
+            drop(conn);
+            drive_ending_drain(
+                pool,
+                log,
+                leaves,
+                begun,
+                &steps_vec,
+                ctx.codec.as_ref(),
+                steps_recorded,
+                notice_pump,
+            )
+            .await
+        }
+    }
+}
 
-    let updated_run = load_durable_run_row_in(
-        &mut tx,
+/// The run of a wake-up whose body returned, as the locked run row shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReturnMeets {
+    /// The run has no row.
+    RunAbsent,
+    /// The run's wake-up is no longer the claim of this wake-up.
+    LostClaim,
+    /// The run is active or paused: the return ends it.
+    OpenRun,
+    /// The run entered its ending by a command while the body ran.
+    RunInItsEnding,
+}
+
+/// Locks the run row of `begun` (`FOR UPDATE`, the first lock of the
+/// engine's order) in `tx` and reads what the return of its body meets.
+/// It writes nothing.
+///
+/// Errors: [`BrokerError`] for a statement that failed or a row that does
+/// not decode; [`BrokerError::ClaimContract`] naming the run, the
+/// generation and the state for a run that this wake-up holds claimed
+/// while it is quarantined or ended: every writer of these states ends or
+/// replaces the claim in the same transaction.
+async fn return_meets_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &LeafNames,
+    begun: &BegunWakeUp,
+    deadline: WorkDeadline,
+) -> Result<ReturnMeets, BrokerError> {
+    let Some(run) = load_durable_run_row_in(
+        tx,
         log,
         &leaves.run_leaf,
         begun.workflow_run_id,
         begun.retention_class_id,
-        false,
+        true,
         deadline,
     )
-    .await?;
-    tx.commit(deadline).await.map_err(BrokerError::from)?;
-    drop(conn);
-
-    let Some(mut run_row) = updated_run else {
-        return Ok(DurableTurnOutcome::RunAbsent);
+    .await?
+    else {
+        return Ok(ReturnMeets::RunAbsent);
     };
-    run_row.result_or_error = payload;
-    let steps_vec: Vec<RecordedStepRow> = ctx.cursor.steps().cloned().collect();
-
-    drive_ending_drain(
-        pool,
-        log,
-        leaves,
-        begun,
-        &run_row,
-        &steps_vec,
-        ctx.codec.as_ref(),
-        steps_recorded,
-        notice_pump,
-    )
-    .await
+    if !run.is_claimed_by(begun) {
+        return Ok(ReturnMeets::LostClaim);
+    }
+    match WorkflowRunState::from_db_code(run.state) {
+        Some(WorkflowRunState::Active | WorkflowRunState::Paused) => Ok(ReturnMeets::OpenRun),
+        Some(WorkflowRunState::Ending) => Ok(ReturnMeets::RunInItsEnding),
+        Some(
+            WorkflowRunState::Quarantined
+            | WorkflowRunState::QuarantinedWhilePaused
+            | WorkflowRunState::QuarantinedWhileEnding
+            | WorkflowRunState::Completed
+            | WorkflowRunState::Failed
+            | WorkflowRunState::Cancelled
+            | WorkflowRunState::Expired,
+        )
+        | None => Err(BrokerError::ClaimContract(format!(
+            "durable run {} is in state {} while its wake-up of generation {} holds the claim: \
+             the writer of that state ends or replaces the claim",
+            begun.workflow_run_id, run.state, begun.claim_generation
+        ))),
+    }
 }
 
+/// Drains the ending of the run of `begun`: ends or stops its open steps
+/// by the ending's task policy, and ends the run with the ending's end and
+/// stored result once no step is open; else suspends the wake-up. The end,
+/// the policy and the result are the facts of the locked run row, never of a
+/// copy that the turn read earlier.
+///
+/// A run that is gone answers `RunAbsent` and a wake-up that lost its claim
+/// answers `LostClaim`; both write nothing.
 #[allow(clippy::too_many_arguments)]
 async fn drive_ending_drain(
     pool: &CorePool,
     log: StatementLog,
     leaves: &LeafNames,
     begun: &BegunWakeUp,
-    run_snapshot: &DurableRunRow,
     steps_snapshot: &[RecordedStepRow],
     codec: &dyn ValueCodec,
     steps_recorded: i32,
@@ -6011,8 +6088,11 @@ async fn drive_ending_drain(
             )
             .await?
             else {
-                return Ok::<_, BrokerError>(None);
+                return Ok::<_, BrokerError>(DrainLock::RunAbsent);
             };
+            if !run.is_claimed_by(begun) {
+                return Ok(DrainLock::LostClaim);
+            }
             let _ = query_in(
                 &mut tx,
                 log,
@@ -6438,28 +6518,29 @@ async fn drive_ending_drain(
                 .await?;
 
             let end_state = ending.intended_end().to_db_code();
-            let payload = run
-                .result_or_error
-                .or_else(|| run_snapshot.result_or_error.clone());
-            Ok(Some((
+            Ok(DrainLock::Drained((
                 run.open_steps,
                 cascades,
                 emitted_notices,
                 end_state,
                 pol,
-                payload,
+                run.result_or_error,
             )))
         }
         .await;
 
         match res {
-            Ok(Some(tuple)) => {
+            Ok(DrainLock::Drained(tuple)) => {
                 tx.commit(deadline).await.map_err(BrokerError::from)?;
                 tuple
             }
-            Ok(None) => {
-                let _ = roll_back(tx, deadline).await;
+            Ok(DrainLock::RunAbsent) => {
+                roll_back(tx, deadline).await?;
                 return Ok(DurableTurnOutcome::RunAbsent);
+            }
+            Ok(DrainLock::LostClaim) => {
+                roll_back(tx, deadline).await?;
+                return Ok(DurableTurnOutcome::LostClaim);
             }
             Err(err) => {
                 let _ = roll_back(tx, deadline).await;
@@ -6530,6 +6611,14 @@ async fn drive_ending_drain(
     )
 }
 
+/// What the locked part of an ending drain found: the run gone, the claim
+/// lost (nothing written in either), or the drain's facts for the end.
+enum DrainLock<T> {
+    RunAbsent,
+    LostClaim,
+    Drained(T),
+}
+
 /// The outcome of the turn of `begun` after its clean release answered
 /// `released`: `applied` when the release applied its end. Pure.
 ///
@@ -6563,13 +6652,56 @@ async fn finish_end_durable_run(
     steps_recorded: i32,
     notice_pump: Option<&Arc<OpenPools>>,
 ) -> Result<DurableTurnOutcome, BrokerError> {
-    let Some(state) = WorkflowRunState::from_db_code(end_state) else {
-        panic!(
-            "durable run {}: the engine ends it with state code {end_state}, which is no state",
+    let end = durable_run_end(
+        begun,
+        end_state,
+        result_or_error,
+        ending_task_policy,
+        cause,
+        steps_recorded,
+    );
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &CALL_END_WORKFLOW_RUN, deadline).await?;
+    let tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    commit_durable_run_end(tx, log, &end, notice_pump, deadline).await
+}
+
+/// The end that the wake-up `begun` writes for its run with
+/// `horsies_end_workflow_run`, under the wake-up's claim. Pure.
+///
+/// Panics (a defect of the caller): `end_state` is no end state (7 to 10).
+fn durable_run_end(
+    begun: &BegunWakeUp,
+    end_state: i16,
+    result_or_error: Option<&[u8]>,
+    ending_task_policy: Option<i16>,
+    cause: i16,
+    steps_recorded: i32,
+) -> WorkflowRunEnd {
+    let state = match WorkflowRunState::from_db_code(end_state) {
+        Some(
+            state @ (WorkflowRunState::Completed
+            | WorkflowRunState::Failed
+            | WorkflowRunState::Cancelled
+            | WorkflowRunState::Expired),
+        ) => state,
+        Some(
+            WorkflowRunState::Active
+            | WorkflowRunState::Paused
+            | WorkflowRunState::Quarantined
+            | WorkflowRunState::Ending
+            | WorkflowRunState::QuarantinedWhileEnding
+            | WorkflowRunState::QuarantinedWhilePaused,
+        )
+        | None => panic!(
+            "durable run {}: the engine ends it with state code {end_state}, which is no end state",
             begun.workflow_run_id
-        );
+        ),
     };
-    let end = WorkflowRunEnd {
+    WorkflowRunEnd {
         run: WorkflowRunLocation {
             workflow_run_id: begun.workflow_run_id,
             retention_class_id: begun.retention_class_id,
@@ -6586,14 +6718,23 @@ async fn finish_end_durable_run(
         operator_reason: None,
         event_data: None,
         limit_locks: EndLimitLocks::TakenByTheEnd,
-    };
-    let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &CALL_END_WORKFLOW_RUN, deadline).await?;
-    let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
-        .await
-        .map_err(BrokerError::from)?;
-    let written = match end_workflow_run_in(&mut tx, log, &end, deadline).await {
+    }
+}
+
+/// Writes `end` in `tx`, commits it, and pokes the notice pump. It answers
+/// the turn's outcome by what the end wrote.
+///
+/// Errors: [`BrokerError`] for a statement that failed or a commit that
+/// failed; the transaction is rolled back (or, after a failed statement,
+/// dropped) and nothing of the end stays.
+async fn commit_durable_run_end(
+    mut tx: Transaction<'_>,
+    log: StatementLog,
+    end: &WorkflowRunEnd,
+    notice_pump: Option<&Arc<OpenPools>>,
+    deadline: WorkDeadline,
+) -> Result<DurableTurnOutcome, BrokerError> {
+    let written = match end_workflow_run_in(&mut tx, log, end, deadline).await {
         Ok(written) => written,
         // The statement failed: the transaction is aborted and is dropped, not rolled back.
         Err(err @ BrokerError::EndingCauseMissing { .. }) => return Err(err),
@@ -6607,25 +6748,26 @@ async fn finish_end_durable_run(
     if let Some(open_pools) = notice_pump {
         NoticePump::poke(open_pools);
     }
+    let steps_recorded = end.steps_recorded;
     match written {
         WorkflowRunEndWrite::Ended { .. }
-        | WorkflowRunEndWrite::AlreadyEnded { same_state: true } => {
-            Ok(match state {
-                WorkflowRunState::Completed => DurableTurnOutcome::Completed { steps_recorded },
-                WorkflowRunState::Cancelled => DurableTurnOutcome::Cancelled { steps_recorded },
-                // Failed and expired ends report a failed turn.
-                WorkflowRunState::Failed
-                | WorkflowRunState::Expired
-                | WorkflowRunState::Active
-                | WorkflowRunState::Paused
-                | WorkflowRunState::Quarantined
-                | WorkflowRunState::Ending
-                | WorkflowRunState::QuarantinedWhileEnding
-                | WorkflowRunState::QuarantinedWhilePaused => {
-                    DurableTurnOutcome::Failed { steps_recorded }
-                }
-            })
-        }
+        | WorkflowRunEndWrite::AlreadyEnded { same_state: true } => Ok(match end.end_state {
+            WorkflowRunState::Completed => DurableTurnOutcome::Completed { steps_recorded },
+            WorkflowRunState::Cancelled => DurableTurnOutcome::Cancelled { steps_recorded },
+            // Failed and expired ends report a failed turn.
+            WorkflowRunState::Failed | WorkflowRunState::Expired => {
+                DurableTurnOutcome::Failed { steps_recorded }
+            }
+            WorkflowRunState::Active
+            | WorkflowRunState::Paused
+            | WorkflowRunState::Quarantined
+            | WorkflowRunState::Ending
+            | WorkflowRunState::QuarantinedWhileEnding
+            | WorkflowRunState::QuarantinedWhilePaused => panic!(
+                "durable run {}: the end wrote the state {:?}, which is no end state",
+                end.run.workflow_run_id, end.end_state
+            ),
+        }),
         WorkflowRunEndWrite::RunAbsent => Ok(DurableTurnOutcome::RunAbsent),
         WorkflowRunEndWrite::AlreadyEnded { same_state: false }
         | WorkflowRunEndWrite::LostClaim => Ok(DurableTurnOutcome::LostClaim),

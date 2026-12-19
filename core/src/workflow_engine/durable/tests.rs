@@ -1178,7 +1178,12 @@ async fn durable_segments_open_step_refusal_o_segment_replay_and_segment_full() 
     .await
     .unwrap();
     assert_eq!(
-        r2.loaded_segment_steps, 2,
+        r2.segment,
+        SegmentLoad::Loaded {
+            segment: 1,
+            first_seq: 0,
+            loaded_steps: 2,
+        },
         "the step and the record of the refused call"
     );
     assert!(matches!(
@@ -1232,7 +1237,14 @@ async fn durable_segments_open_step_refusal_o_segment_replay_and_segment_full() 
     )
     .await
     .unwrap();
-    assert_eq!(r3.loaded_segment_steps, 0);
+    assert_eq!(
+        r3.segment,
+        SegmentLoad::Loaded {
+            segment: 2,
+            first_seq: 2,
+            loaded_steps: 0,
+        }
+    );
     assert!(matches!(r3.outcome, DurableTurnOutcome::Completed { .. }));
 
     // Segment overflow (`SEGMENT_FULL` reason 6): cap segment to 2 steps, attempt 3rd!

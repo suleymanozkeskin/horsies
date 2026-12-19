@@ -147,3 +147,90 @@ fn an_ending_command_policy_outside_its_check_is_a_defect() {
         shape_reason(ending_command_policy(STATEMENT, run(), 7, Some(0)).expect_err("no policy"));
     assert!(reason.contains("ending_task_policy 0"), "{reason}");
 }
+
+/// The baseline that holds `horsies_enter_workflow_ending`.
+const WORKFLOW_FUNCTIONS_SQL: &str = include_str!("../../baseline/0005_workflow_functions.sql");
+
+/// The status texts that `horsies_enter_workflow_ending` returns, read from
+/// its body in the baseline: the source of truth of its answers.
+fn enter_ending_statuses() -> std::collections::BTreeSet<String> {
+    let start = WORKFLOW_FUNCTIONS_SQL
+        .find("CREATE FUNCTION horsies_enter_workflow_ending(")
+        .expect("the baseline defines horsies_enter_workflow_ending");
+    let body = &WORKFLOW_FUNCTIONS_SQL[start..];
+    let end = body
+        .find("$horsies$;")
+        .expect("the function body ends with its dollar quote");
+    body[..end]
+        .split("RETURN '")
+        .skip(1)
+        .map(|rest| {
+            let close = rest.find('\'').expect("a status text ends with a quote");
+            rest[..close].to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn every_answer_of_the_enter_ending_function_reads_as_its_own_variant() {
+    let statuses = enter_ending_statuses();
+    assert_eq!(statuses.len(), 5, "the function answers {statuses:?}");
+    let mut answers = std::collections::BTreeSet::new();
+    for status in &statuses {
+        let answer = EnterEndingAnswer::of_status(STATEMENT, run(), status)
+            .unwrap_or_else(|error| panic!("{status}: {error}"));
+        assert!(
+            answers.insert(format!("{answer:?}")),
+            "{status} reads as {answer:?}, which another status gives too"
+        );
+    }
+    assert_eq!(
+        EnterEndingAnswer::of_status(STATEMENT, run(), "ENDING").ok(),
+        Some(EnterEndingAnswer::Entered)
+    );
+    assert_eq!(
+        EnterEndingAnswer::of_status(STATEMENT, run(), "POLICY_WIDENED").ok(),
+        Some(EnterEndingAnswer::PolicyWidened)
+    );
+    assert_eq!(
+        EnterEndingAnswer::of_status(STATEMENT, run(), "ALREADY_ENDING").ok(),
+        Some(EnterEndingAnswer::AlreadyEnding)
+    );
+}
+
+#[test]
+fn an_enter_ending_answer_outside_the_function_is_a_contract_defect() {
+    let error = EnterEndingAnswer::of_status(STATEMENT, run(), "ENDED")
+        .expect_err("ENDED is no answer of the function");
+    let BrokerError::TerminalizationContract(text) = &error else {
+        panic!("expected a terminalization contract error, got {error}");
+    };
+    assert!(text.contains(STATEMENT), "{text}");
+    assert!(text.contains(&run().to_string()), "{text}");
+    assert!(text.contains("\"ENDED\""), "{text}");
+}
+
+#[test]
+fn an_answer_that_the_locked_row_does_not_give_is_a_contract_defect() {
+    for (answer, expected) in [
+        (EnterEndingAnswer::AlreadyEnding, EnterEndingAnswer::Entered),
+        (EnterEndingAnswer::AlreadyEnded, EnterEndingAnswer::Entered),
+        (EnterEndingAnswer::RunAbsent, EnterEndingAnswer::Entered),
+        (
+            EnterEndingAnswer::AlreadyEnding,
+            EnterEndingAnswer::PolicyWidened,
+        ),
+        (EnterEndingAnswer::Entered, EnterEndingAnswer::PolicyWidened),
+    ] {
+        let refused = answer.require(expected, STATEMENT, run());
+        let Err(BrokerError::TerminalizationContract(text)) = &refused else {
+            panic!("{answer:?} where {expected:?} is due: got {refused:?}");
+        };
+        assert!(text.contains(&format!("{answer:?}")), "{text}");
+        assert!(text.contains(&format!("{expected:?}")), "{text}");
+        assert!(text.contains(&run().to_string()), "{text}");
+    }
+    for expected in [EnterEndingAnswer::Entered, EnterEndingAnswer::PolicyWidened] {
+        assert!(expected.require(expected, STATEMENT, run()).is_ok());
+    }
+}
