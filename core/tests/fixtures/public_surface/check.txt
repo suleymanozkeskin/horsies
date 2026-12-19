@@ -33,6 +33,7 @@ use DeclaredClusterCap
 use DeclaredClusterSettings
 use DeclaredCodeSchedule
 use DeclaredDefinitions
+use DeclaredHookDeadline
 use DeclaredHookTarget
 use DeclaredMaxDelayMicros
 use DeclaredNumber
@@ -40,6 +41,7 @@ use DeclaredQueue
 use DeclaredQueueCap
 use DeclaredRetention
 use DeclaredRetentionClass
+use DeclaredRunDeadline
 use DeclaredRunLimit
 use DeclaredScheduleTarget
 use DeclaredSignal

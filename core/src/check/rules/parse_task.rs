@@ -2,11 +2,13 @@
 //! then the stored options that the worker reads.
 //!
 //! The check owns every refusal of the declared options. This parse reports
-//! the numbers outside their bounds and the shape of a retry policy; the
-//! retry codes have their own rules (`RETRY_POLICY_HAS_NO_CODES`,
-//! `RETRY_CODE_NOT_DECLARED_BY_TASK`, `ERROR_CODE_TEXT_INVALID`), and a
-//! cancel grace on a blocking shared task is the client's
-//! `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK` (only the client sees the body).
+//! the numbers and durations outside their bounds, the count of the waits of
+//! a fixed retry policy (`RETRY_WAIT_COUNT_MISMATCH`) and a cancel grace on a
+//! blocking shared task (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`), each before
+//! the stored-options constructor runs and each whatever the other fields
+//! are; the retry codes have their own rules (`RETRY_POLICY_HAS_NO_CODES`,
+//! `RETRY_CODE_NOT_DECLARED_BY_TASK`, `ERROR_CODE_TEXT_INVALID`). So every
+//! refusal of the constructor has a rule that reported it.
 
 #![deny(
     clippy::too_many_lines,
@@ -20,23 +22,22 @@
 use std::time::Duration;
 
 use super::found::Found;
-use super::parse::bounded;
-use crate::broker::registries::{TaskDeclaration, TaskOptionsSpec, TaskPlacement};
+use super::parse::{bounded, bounded_duration, DurationUnit};
+use crate::broker::registries::{ExecutionMode, TaskDeclaration, TaskOptionsSpec, TaskPlacement};
 use crate::check::declared::{
     DeclaredBackoff, DeclaredCancelGrace, DeclaredMaxDelayMicros, DeclaredTask,
     DeclaredTaskPlacement, DeclaredTaskRetry,
 };
 use crate::check::{CheckProblemCode, RetryCodeDeclaration};
 use crate::core::task::declared_options::{
-    DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredOptionRefusal,
-    DeclaredRetry, DeclaredTaskOptions, RetryCodeScope,
+    DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
+    DeclaredTaskOptions, RetryCodeScope,
 };
 use crate::core::task::execution::{MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
 use crate::core::task::options::{
     MAX_JITTER_PERCENT, MAX_RETRY_DURATION_MICROS, MIN_RETRY_INTERVAL_MICROS,
     RETRY_POLICY_ATTEMPTS_MAXIMUM, RETRY_POLICY_ATTEMPTS_MINIMUM,
 };
-use crate::core::task::RetryPolicyError;
 use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 
 /// The bound of a timeout in microseconds: 1 second to the most milliseconds
@@ -58,31 +59,35 @@ const RETRY_WAIT_BOUND: (i64, i64) = (
     MAX_RETRY_DURATION_MICROS as i64,
 );
 
-/// Who reports one refusal of the stored-options constructor.
-enum RefusalOwner {
-    /// This parse: the shape of a retry policy, with this text.
-    ThisParse(String),
-    /// The bound of a number that this parse read before the constructor.
-    NumberBound,
-    /// The rules of the retry codes of a task.
-    RetryCodeRules,
-    /// The client's check of a cancel grace on a blocking shared task.
-    ClientGraceCheck,
+/// The timeout bound of `task` by its placement. Pure.
+const fn timeout_bound(task: &DeclaredTask) -> (i64, i64) {
+    match task.placement {
+        DeclaredTaskPlacement::Queued { .. } => TIMEOUT_BOUND,
+        DeclaredTaskPlacement::DatabaseStep => DATABASE_STEP_TIMEOUT_BOUND,
+    }
+}
+
+/// The timeout of `task` when it is inside its bound, with no problem: the
+/// parse of the task reports a timeout outside it. Pure.
+pub(super) fn timeout_inside_bound(task: &DeclaredTask) -> Option<Duration> {
+    let (minimum, maximum) = timeout_bound(task);
+    task.timeout_micros
+        .whole()
+        .filter(|micros| (minimum..=maximum).contains(micros))
+        .and_then(|micros| u64::try_from(micros).ok())
+        .map(Duration::from_micros)
 }
 
 /// The task that registration reads, or none when an option is refused.
 /// Each refusal that this parse owns is a problem in `found`.
 pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<TaskDeclaration> {
     let owner = format!("task {}", task.name);
-    let timeout_bound = match task.placement {
-        DeclaredTaskPlacement::Queued { .. } => TIMEOUT_BOUND,
-        DeclaredTaskPlacement::DatabaseStep => DATABASE_STEP_TIMEOUT_BOUND,
-    };
-    let timeout: Option<u64> = bounded(
+    let timeout: Option<u64> = bounded_duration(
         found,
         (&owner, "timeout_micros"),
         &task.timeout_micros,
-        timeout_bound,
+        DurationUnit::Microseconds,
+        timeout_bound(task),
     );
     let retry = checked_retry(found, &owner, &task.retry);
     let (placement, options) = match &task.placement {
@@ -92,7 +97,7 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
             run_limit,
             cancel_grace,
         } => {
-            let grace = checked_grace(found, &owner, cancel_grace);
+            let grace = checked_grace(found, &owner, *execution_mode, cancel_grace);
             let declared = DeclaredTaskOptions {
                 task_name: task.name.clone(),
                 queue: queue_name.clone(),
@@ -120,12 +125,12 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
             (TaskPlacement::DatabaseStep, options)
         }
     };
-    let options = match options {
-        Ok(options) => options,
-        Err(refusals) => {
-            constructor_problems(found, &owner, refusals);
-            return None;
-        }
+    // Each refusal of the constructor was reported before by a rule of the
+    // check (see the module text); a refusal that no rule reported leaves the
+    // check with no problem and no definitions, which `definition_problems`
+    // refuses as a defect.
+    let Ok(options) = options else {
+        return None;
     };
     Some(TaskDeclaration {
         name: task.name.clone(),
@@ -135,61 +140,41 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
     })
 }
 
-/// The problems of the refusals of the stored-options constructor that this
-/// parse owns; the other refusals have their own rules.
-fn constructor_problems(found: &mut Found, owner: &str, refusals: Vec<DeclaredOptionRefusal>) {
-    for refusal in refusals {
-        match owner_of(refusal) {
-            RefusalOwner::ThisParse(detail) => {
-                found.add(CheckProblemCode::ValueOutOfBound, owner, &detail);
-            }
-            RefusalOwner::NumberBound
-            | RefusalOwner::RetryCodeRules
-            | RefusalOwner::ClientGraceCheck => {}
-        }
-    }
-}
-
-/// Who reports `refusal`. Pure.
-fn owner_of(refusal: DeclaredOptionRefusal) -> RefusalOwner {
-    match refusal {
-        DeclaredOptionRefusal::RetryPolicy(cause) => match cause {
-            RetryPolicyError::EmptyIntervals
-            | RetryPolicyError::FixedIntervalsMismatch { .. }
-            | RetryPolicyError::ExponentialMultipleIntervals(_) => {
-                RefusalOwner::ThisParse(cause.to_string())
-            }
-            RetryPolicyError::MaxRetriesOutOfRange(_)
-            | RetryPolicyError::MaxAttemptsOutOfRange(_)
-            | RetryPolicyError::IntervalBelowMinimum(_)
-            | RetryPolicyError::SubMicrosecondDuration
-            | RetryPolicyError::DurationTooLarge
-            | RetryPolicyError::JitterOutOfRange(_)
-            | RetryPolicyError::NonPositiveMaxDelay => RefusalOwner::NumberBound,
-        },
-        DeclaredOptionRefusal::NoRetryCode
-        | DeclaredOptionRefusal::RetryCodeText { .. }
-        | DeclaredOptionRefusal::RetryCodeNotCustomCode { .. }
-        | DeclaredOptionRefusal::RetryCodeNotDeclared { .. } => RefusalOwner::RetryCodeRules,
-        DeclaredOptionRefusal::TimeoutBelowMinimum
-        | DeclaredOptionRefusal::TimeoutAboveMaximum
-        | DeclaredOptionRefusal::SharedClassWithoutTimeout { .. }
-        | DeclaredOptionRefusal::GraceOutOfRange { .. } => RefusalOwner::NumberBound,
-        DeclaredOptionRefusal::GraceNotTaken { .. } => RefusalOwner::ClientGraceCheck,
-    }
-}
-
+/// The cancel grace of a queued task of `mode`: `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`
+/// for a grace on a blocking shared task (a thread seat cannot be
+/// cancelled), and the bound of the grace otherwise.
 fn checked_grace(
     found: &mut Found,
     owner: &str,
+    mode: ExecutionMode,
     grace: &DeclaredCancelGrace,
 ) -> Option<DeclaredMicroseconds> {
-    match grace {
-        DeclaredCancelGrace::NotSet => Some(DeclaredMicroseconds::NotSet),
-        DeclaredCancelGrace::Microseconds(micros) => {
+    match (grace, mode) {
+        (DeclaredCancelGrace::NotSet, _) => Some(DeclaredMicroseconds::NotSet),
+        (DeclaredCancelGrace::Microseconds(micros), ExecutionMode::SharedThread) => {
+            found.add(
+                CheckProblemCode::CancelGraceOnBlockingSharedTask,
+                owner,
+                &format!(
+                    "`cancel_grace_micros` is {micros}; a blocking task of the shared mode runs on a \
+                     thread seat, which cannot be cancelled, and takes no cancel grace"
+                ),
+            );
+            None
+        }
+        (
+            DeclaredCancelGrace::Microseconds(micros),
+            ExecutionMode::Isolated | ExecutionMode::SharedAsync,
+        ) => {
             let bound = (MIN_CANCEL_GRACE_MICROS, MAX_CANCEL_GRACE_MICROS);
-            bounded(found, (owner, "cancel_grace_micros"), micros, bound)
-                .map(DeclaredMicroseconds::Set)
+            bounded_duration(
+                found,
+                (owner, "cancel_grace_micros"),
+                micros,
+                DurationUnit::Microseconds,
+                bound,
+            )
+            .map(DeclaredMicroseconds::Set)
         }
     }
 }
@@ -228,6 +213,8 @@ fn checked_retry(
                 .map(|interval| retry_wait(found, owner, "interval_micros", interval))
                 .collect();
             let intervals: Option<Vec<Duration>> = intervals.into_iter().collect();
+            let counted = checked_wait_count(found, owner, intervals_micros.len(), max_attempts);
+            counted?;
             Some(DeclaredRetry::Fixed {
                 intervals: intervals?,
                 max_attempts: max_attempts?,
@@ -252,13 +239,51 @@ fn checked_retry(
     }
 }
 
+/// `RETRY_WAIT_COUNT_MISMATCH` for a fixed policy of `waits` waits that is
+/// neither 1 wait nor one wait for each retry, and none then. With a count
+/// of attempts outside its bound only no wait at all is refused here (the
+/// bound of the attempts names that cause). Pure of everything but `found`.
+fn checked_wait_count(
+    found: &mut Found,
+    owner: &str,
+    waits: usize,
+    max_attempts: Option<i64>,
+) -> Option<()> {
+    let retries = max_attempts.map(|attempts| attempts - 1);
+    let fits = match (waits, retries) {
+        (0, _) => false,
+        (1, _) | (_, None) => true,
+        (waits, Some(retries)) => i64::try_from(waits).is_ok_and(|waits| waits == retries),
+    };
+    if fits {
+        return Some(());
+    }
+    let retries_text =
+        retries.map_or_else(String::new, |retries| format!(" for {retries} retries"));
+    found.add(
+        CheckProblemCode::RetryWaitCountMismatch,
+        owner,
+        &format!(
+            "the fixed retry policy lists {waits} waits{retries_text}; it lists 1 wait, or one wait for each retry"
+        ),
+    );
+    None
+}
+
 fn retry_wait(
     found: &mut Found,
     owner: &str,
     field: &str,
     micros: &crate::check::declared::DeclaredNumber,
 ) -> Option<Duration> {
-    bounded(found, (owner, field), micros, RETRY_WAIT_BOUND).map(Duration::from_micros)
+    bounded_duration(
+        found,
+        (owner, field),
+        micros,
+        DurationUnit::Microseconds,
+        RETRY_WAIT_BOUND,
+    )
+    .map(Duration::from_micros)
 }
 
 fn checked_max_delay(
@@ -270,8 +295,14 @@ fn checked_max_delay(
         DeclaredMaxDelayMicros::NoCap => Some(DeclaredMaxDelay::NoCap),
         DeclaredMaxDelayMicros::AtMost(micros) => {
             let bound = (1, MAX_RETRY_DURATION_MICROS as i64);
-            bounded(found, (owner, "max_delay_micros"), micros, bound)
-                .map(|micros: u64| DeclaredMaxDelay::Duration(Duration::from_micros(micros)))
+            bounded_duration(
+                found,
+                (owner, "max_delay_micros"),
+                micros,
+                DurationUnit::Microseconds,
+                bound,
+            )
+            .map(|micros: u64| DeclaredMaxDelay::Duration(Duration::from_micros(micros)))
         }
     }
 }

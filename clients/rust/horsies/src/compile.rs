@@ -13,17 +13,16 @@ use horsies_core::check::{
     BuiltBlueprint, CHECK_INPUT_LIST_MAXIMUM, CheckProblem, CheckProblemCode as CoreCheckCode,
     CheckSeverity as CoreSeverity, CheckSubject, ClientCheckCode, ClientCheckProblem,
     DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings,
-    DeclaredCodeSchedule, DeclaredDefinitions, DeclaredHookTarget, DeclaredMaxDelayMicros,
-    DeclaredNumber, DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
-    DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes, DeclaredTask,
-    DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
-    DeclaredWorkflowVersion, RetryCodeDeclaration,
+    DeclaredCodeSchedule, DeclaredDefinitions, DeclaredHookDeadline, DeclaredHookTarget,
+    DeclaredMaxDelayMicros, DeclaredNumber, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
+    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
+    DeclaredSignal, DeclaredStripes, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
+    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion, RetryCodeDeclaration,
 };
 use horsies_core::definitions::{
     DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
-    DeclaredTaskOptions, EndHookDeadline, ExecutionMode, RetentionFamily, RetryCodeScope,
-    RunLimitBinding, RunLimitScope, RunLimitWhenFull, SegmentStepLimit, TaskOptionsSpec,
-    WaitTarget, WorkflowForm, WorkflowRunDeadline,
+    DeclaredTaskOptions, ExecutionMode, RetentionFamily, RetryCodeScope, RunLimitBinding,
+    RunLimitScope, RunLimitWhenFull, SegmentStepLimit, TaskOptionsSpec, WaitTarget, WorkflowForm,
 };
 use horsies_core::host::{
     AppCodeParts, DatabaseStepBody, GraphNodeKind, StoredValueOwner, StoredValueTypeCheck,
@@ -451,7 +450,7 @@ fn collect_run_limit(
     let declaration = DeclaredRunLimit {
         name: limit.name.to_owned(),
         initial_max_open: DeclaredNumber::from(limit.initial_max_open),
-        place_reuse_after: limit.place_reuse_delay,
+        place_reuse_after_micros: limit.place_reuse_delay.map(DeclaredNumber::microseconds_of),
         when_full: match limit.when_full {
             WhenFull::Wait => RunLimitWhenFull::Wait,
             WhenFull::Refuse => RunLimitWhenFull::Refuse,
@@ -542,8 +541,10 @@ fn hook_target_of(hook: &EndHookTargetData) -> DeclaredHookTarget {
         EndHookTargetData::Task { name, deadline } => DeclaredHookTarget::Task {
             task_name: (*name).to_owned(),
             deadline: match deadline {
-                Some(duration) => EndHookDeadline::AfterEnd(*duration),
-                None => EndHookDeadline::NoDeadline,
+                Some(duration) => {
+                    DeclaredHookDeadline::AfterEndMicros(DeclaredNumber::microseconds_of(*duration))
+                }
+                None => DeclaredHookDeadline::NoDeadline,
             },
         },
         EndHookTargetData::Workflow { name, version } => DeclaredHookTarget::WorkflowVersion {
@@ -927,8 +928,10 @@ fn declared_workflow_version(
         execution_mode: execution_mode_of(execution.kind),
         run_limit: entry.run_limit().map(binding_of),
         run_deadline: match entry.deadline() {
-            Some(duration) => WorkflowRunDeadline::AfterDue(duration),
-            None => WorkflowRunDeadline::NoDeadline,
+            Some(duration) => {
+                DeclaredRunDeadline::AfterDueMicros(DeclaredNumber::microseconds_of(duration))
+            }
+            None => DeclaredRunDeadline::NoDeadline,
         },
         body,
         run_hooks: entry.end_hooks().iter().map(hook_target_of).collect(),
@@ -981,7 +984,7 @@ fn declared_schedule_target(
             DeclaredScheduleTarget::Task {
                 task_name: entry.target.name.to_owned(),
                 priority: entry.priority.map(DeclaredNumber::from),
-                deadline_after: entry.deadline_after,
+                deadline_after_micros: entry.deadline_after.map(DeclaredNumber::microseconds_of),
                 retention: declared_retention(retention),
             }
         }

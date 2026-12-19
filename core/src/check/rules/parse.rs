@@ -16,22 +16,25 @@
     clippy::unused_result_ok
 )]
 
+use std::time::Duration;
+
 use super::found::Found;
 use super::parse_task::checked_task;
 use crate::broker::registries::{
-    ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration, HookTargetSpec,
-    QueueDeclaration, RetentionClassDeclaration, RetentionKind, RunLimitDeclaration,
-    ScheduleTargetSpec, SegmentStepLimit, SignalDeclaration, WorkflowDeclaration,
-    WorkflowVersionBody, WorkflowVersionDeclaration, BATCHES_AT_ONCE_MAXIMUM,
-    MAX_CLUSTER_WINDOW_DAYS, MAX_PERMIT_STRIPES, MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT,
-    MIN_PRIORITY, RETENTION_PERIOD_MAXIMUM, RUN_LIMIT_MAXIMUM, STORED_VALUE_MAXIMUM,
-    STORED_VALUE_MIN_BYTES,
+    ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration, EndHookDeadline,
+    HookTargetSpec, QueueDeclaration, RetentionClassDeclaration, RetentionKind,
+    RunLimitDeclaration, ScheduleTargetSpec, SegmentStepLimit, SignalDeclaration,
+    WorkflowDeclaration, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+    BATCHES_AT_ONCE_MAXIMUM, DEADLINE_LENGTH_MAXIMUM, MAX_CLUSTER_WINDOW_DAYS, MAX_PERMIT_STRIPES,
+    MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY, RETENTION_PERIOD_MAXIMUM,
+    RUN_LIMIT_MAXIMUM, STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
 };
 use crate::check::declared::{
     DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions,
-    DeclaredHookTarget, DeclaredNumber, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
-    DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes, DeclaredVersionBody,
-    DeclaredWorkflow, DeclaredWorkflowVersion,
+    DeclaredHookDeadline, DeclaredHookTarget, DeclaredNumber, DeclaredQueue, DeclaredQueueCap,
+    DeclaredRetention, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
+    DeclaredSignal, DeclaredStripes, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion,
 };
 use crate::check::CheckProblemCode;
 use crate::core::defaults::MAX_STEPS_PER_SEGMENT_MAXIMUM;
@@ -51,6 +54,36 @@ const CAP_BOUND: (i64, i64) = (1, i32::MAX as i64);
 /// The bound of the missed fires of a schedule that one pass fires: 1 to the
 /// `integer` that stores it.
 const CATCH_UP_BOUND: (i64, i64) = (1, i32::MAX as i64);
+
+/// The bound of a deadline length and of the reuse delay of a run limit place
+/// in microseconds: 1 to [`DEADLINE_LENGTH_MAXIMUM`] (the stored length).
+const DEADLINE_LENGTH_BOUND: (i64, i64) = (1, DEADLINE_LENGTH_MAXIMUM.as_micros() as i64);
+
+/// The length of `field` of `owner` in microseconds when it is inside
+/// [`DEADLINE_LENGTH_BOUND`]; otherwise its problem in `found` and none.
+fn deadline_length(
+    found: &mut Found,
+    (owner, field): (&str, &str),
+    micros: &DeclaredNumber,
+) -> Option<Duration> {
+    bounded_duration(
+        found,
+        (owner, field),
+        micros,
+        DurationUnit::Microseconds,
+        DEADLINE_LENGTH_BOUND,
+    )
+    .map(Duration::from_micros)
+}
+
+/// The microseconds of a deadline length when they are inside
+/// [`DEADLINE_LENGTH_BOUND`], with no problem: the parse of the declaration
+/// that holds the length reports a length outside it. Pure.
+pub(crate) fn deadline_length_micros(micros: &DeclaredNumber) -> Option<i64> {
+    micros
+        .whole()
+        .filter(|value| (DEADLINE_LENGTH_BOUND.0..=DEADLINE_LENGTH_BOUND.1).contains(value))
+}
 
 /// The number of `field` of `owner` when it is whole and inside
 /// `minimum..=maximum`, in the narrow type `T` of the field; otherwise
@@ -83,6 +116,97 @@ pub(super) fn bounded<T: TryFrom<i64>>(
             panic!("the bound {minimum}..={maximum} of `{field}` is inside the type that stores it")
         }
     }
+}
+
+/// The unit of a declared duration: the fraction of it that a duration
+/// cannot hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DurationUnit {
+    /// A whole number of microseconds.
+    Microseconds,
+    /// A whole number of days.
+    Days,
+}
+
+/// Why a declared duration number has no form in its field.
+enum DurationRefusal {
+    /// The number is zero or below.
+    NotAboveZero,
+    /// The number is above zero and has a fraction of its unit.
+    NotWhole(DurationUnit),
+    /// The number is not inside the bound of its field (a whole number
+    /// above zero outside it, or a text that names no number).
+    OutsideBound,
+}
+
+/// Why `number`, a duration above zero in `unit`, is refused by
+/// `minimum..=maximum`; none when it is inside. Pure.
+fn duration_refusal(
+    number: &DeclaredNumber,
+    unit: DurationUnit,
+    (minimum, maximum): (i64, i64),
+) -> Option<DurationRefusal> {
+    match number {
+        DeclaredNumber::Whole(value) if *value <= 0 => Some(DurationRefusal::NotAboveZero),
+        DeclaredNumber::Whole(value) => {
+            (!(minimum..=maximum).contains(value)).then_some(DurationRefusal::OutsideBound)
+        }
+        DeclaredNumber::WholeOutside64Bits { text } => match text.starts_with('-') {
+            true => Some(DurationRefusal::NotAboveZero),
+            false => Some(DurationRefusal::OutsideBound),
+        },
+        DeclaredNumber::NotWhole { text } => match text.parse::<f64>() {
+            Ok(value) if value <= 0.0 => Some(DurationRefusal::NotAboveZero),
+            Ok(value) if value.is_finite() => Some(DurationRefusal::NotWhole(unit)),
+            Ok(_) | Err(_) => Some(DurationRefusal::OutsideBound),
+        },
+    }
+}
+
+/// The duration of `field` of `owner` in `unit` when it is whole and inside
+/// `minimum..=maximum` (a minimum of 1 or more), in the narrow type `T` of the
+/// field; otherwise its problem in `found` and none: zero or below is
+/// `DURATION_NOT_ABOVE_ZERO`, a fraction of the unit is
+/// `DURATION_NOT_WHOLE_MICROSECONDS` or `DURATION_NOT_WHOLE_DAYS`, and the
+/// rest is `VALUE_OUT_OF_BOUND`.
+///
+/// # Panics
+///
+/// When the bound is not inside `T`, or its minimum is not above zero.
+pub(super) fn bounded_duration<T: TryFrom<i64>>(
+    found: &mut Found,
+    (owner, field): (&str, &str),
+    number: &DeclaredNumber,
+    unit: DurationUnit,
+    bound: (i64, i64),
+) -> Option<T> {
+    assert!(
+        bound.0 >= 1,
+        "the bound of the duration `{field}` starts above zero"
+    );
+    let Some(refusal) = duration_refusal(number, unit, bound) else {
+        return bounded(found, (owner, field), number, bound);
+    };
+    let (code, rule) = match refusal {
+        DurationRefusal::NotAboveZero => (
+            CheckProblemCode::DurationNotAboveZero,
+            "a duration is above zero".to_owned(),
+        ),
+        DurationRefusal::NotWhole(DurationUnit::Microseconds) => (
+            CheckProblemCode::DurationNotWholeMicroseconds,
+            "a duration is a whole number of microseconds".to_owned(),
+        ),
+        DurationRefusal::NotWhole(DurationUnit::Days) => (
+            CheckProblemCode::DurationNotWholeDays,
+            "a duration is a whole number of days".to_owned(),
+        ),
+        DurationRefusal::OutsideBound => (
+            CheckProblemCode::ValueOutOfBound,
+            format!("the bound is {}..={}", bound.0, bound.1),
+        ),
+    };
+    found.add(code, owner, &format!("`{field}` is {number}; {rule}"));
+    None
 }
 
 /// The version number of a declared version when it is inside its bound,
@@ -209,16 +333,24 @@ fn checked_cap(
         DeclaredClusterCap::Unlimited => return Some(None),
         DeclaredClusterCap::AtMost { limit, stripes } => (limit, stripes),
     };
-    let limit: i32 = bounded(found, (owner, field), limit, CAP_BOUND)?;
+    let limit: Option<i32> = bounded(found, (owner, field), limit, CAP_BOUND);
+    // The stripes are judged also when the limit is refused: their bound
+    // 1..=64 does not depend on it; with a limit, the top is
+    // `min(64, limit)`.
+    let top = limit.map_or(i64::from(MAX_PERMIT_STRIPES), |limit| {
+        i64::from(MAX_PERMIT_STRIPES).min(i64::from(limit))
+    });
     let stripes = match stripes {
-        DeclaredStripes::Default => None,
+        DeclaredStripes::Default => Some(None),
         DeclaredStripes::Count(count) => {
-            let top = i64::from(MAX_PERMIT_STRIPES).min(i64::from(limit));
             let field = format!("{field}_stripes");
-            Some(bounded(found, (owner, &field), count, (1, top))?)
+            bounded(found, (owner, &field), count, (1, top)).map(Some)
         }
     };
-    Some(Some(ClusterCapDeclaration { limit, stripes }))
+    Some(Some(ClusterCapDeclaration {
+        limit: limit?,
+        stripes: stripes?,
+    }))
 }
 
 fn checked_retention(
@@ -230,8 +362,14 @@ fn checked_retention(
         DeclaredRetention::Forever => Some(RetentionKind::Forever),
         DeclaredRetention::Days(days) => {
             let bound = (1, i64::from(RETENTION_PERIOD_MAXIMUM));
-            bounded(found, (owner, "retention days"), days, bound)
-                .map(|days| RetentionKind::Period { days })
+            bounded_duration(
+                found,
+                (owner, "retention days"),
+                days,
+                DurationUnit::Days,
+                bound,
+            )
+            .map(|days| RetentionKind::Period { days })
         }
     }
 }
@@ -244,11 +382,15 @@ fn checked_run_limit(limit: &DeclaredRunLimit, found: &mut Found) -> Option<RunL
         (&owner, "initial_max_open"),
         &limit.initial_max_open,
         bound,
-    )?;
+    );
+    let place_reuse_after = match &limit.place_reuse_after_micros {
+        None => Some(None),
+        Some(micros) => deadline_length(found, (&owner, "place_reuse_after"), micros).map(Some),
+    };
     Some(RunLimitDeclaration {
         name: limit.name.clone(),
-        initial_max_open,
-        place_reuse_after: limit.place_reuse_after,
+        initial_max_open: initial_max_open?,
+        place_reuse_after: place_reuse_after?,
         when_full: limit.when_full,
         key_field: limit.key_field.clone(),
         scope: limit.scope,
@@ -299,6 +441,13 @@ fn checked_version(
         PRIORITY_BOUND,
     );
     let body = checked_body(found, &owner, &version.body);
+    let run_deadline = match &version.run_deadline {
+        DeclaredRunDeadline::NoDeadline => Some(WorkflowRunDeadline::NoDeadline),
+        DeclaredRunDeadline::AfterDueMicros(micros) => {
+            deadline_length(found, (&owner, "run_deadline"), micros)
+                .map(WorkflowRunDeadline::AfterDue)
+        }
+    };
     let hooks = all(version
         .run_hooks
         .iter()
@@ -310,7 +459,7 @@ fn checked_version(
         wake_up_priority: priority?,
         execution_mode: version.execution_mode,
         run_limit: version.run_limit.clone(),
-        run_deadline: version.run_deadline,
+        run_deadline: run_deadline?,
         body: body?,
         run_hooks: hooks?,
         step_definitions: version.step_definitions.clone(),
@@ -361,10 +510,19 @@ fn checked_hook(
         DeclaredHookTarget::Task {
             task_name,
             deadline,
-        } => Some(HookTargetSpec::Task {
-            task_name: task_name.clone(),
-            deadline: *deadline,
-        }),
+        } => {
+            let deadline = match deadline {
+                DeclaredHookDeadline::NoDeadline => Some(EndHookDeadline::NoDeadline),
+                DeclaredHookDeadline::AfterEndMicros(micros) => {
+                    let field = format!("hook {task_name} deadline");
+                    deadline_length(found, (owner, &field), micros).map(EndHookDeadline::AfterEnd)
+                }
+            };
+            Some(HookTargetSpec::Task {
+                task_name: task_name.clone(),
+                deadline: deadline?,
+            })
+        }
         DeclaredHookTarget::WorkflowVersion {
             workflow_name,
             version,
@@ -410,7 +568,7 @@ fn checked_schedule_target(
         DeclaredScheduleTarget::Task {
             task_name,
             priority,
-            deadline_after,
+            deadline_after_micros,
             retention,
         } => {
             let priority = match priority {
@@ -419,11 +577,15 @@ fn checked_schedule_target(
                     bounded(found, (owner, "priority"), priority, PRIORITY_BOUND).map(Some)
                 }
             };
+            let deadline_after = match deadline_after_micros {
+                None => Some(None),
+                Some(micros) => deadline_length(found, (owner, "deadline_after"), micros).map(Some),
+            };
             let retention = checked_retention(found, owner, retention);
             Some(ScheduleTargetSpec::Task {
                 task_name: task_name.clone(),
                 priority: priority?,
-                deadline_after: *deadline_after,
+                deadline_after: deadline_after?,
                 retention: retention?,
             })
         }
@@ -457,24 +619,12 @@ pub(crate) fn checked_cluster_settings(
         (STORED_VALUE_MIN_BYTES, STORED_VALUE_MAXIMUM),
     );
     let days = (1, i64::from(MAX_CLUSTER_WINDOW_DAYS));
-    let snapshot = bounded(
-        found,
-        (owner, "worker_snapshot_days"),
-        &cluster.worker_snapshot_days,
-        days,
-    );
-    let incident = bounded(
-        found,
-        (owner, "incident_record_days"),
-        &cluster.incident_record_days,
-        days,
-    );
-    let request = bounded(
-        found,
-        (owner, "request_record_days"),
-        &cluster.request_record_days,
-        days,
-    );
+    let window = |found: &mut Found, field: &str, number: &DeclaredNumber| {
+        bounded_duration(found, (owner, field), number, DurationUnit::Days, days)
+    };
+    let snapshot = window(found, "worker_snapshot_days", &cluster.worker_snapshot_days);
+    let incident = window(found, "incident_record_days", &cluster.incident_record_days);
+    let request = window(found, "request_record_days", &cluster.request_record_days);
     let batches_bound = (0, i64::from(BATCHES_AT_ONCE_MAXIMUM));
     let batches = bounded(
         found,

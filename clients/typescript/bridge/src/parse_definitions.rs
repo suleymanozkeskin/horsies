@@ -10,21 +10,20 @@
 //! A bundle that is not of its form is a defect of the package
 //! ([`BundleRefused`]).
 
-use std::time::Duration;
-
 use horsies_core::catalog::BuiltInCode;
 use horsies_core::check::{
     BodyKind, BuiltBlueprint, CheckSubject, ClientCheckCode, ClientCheckCodeRefused,
     ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
-    DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredHookTarget,
-    DeclaredMaxDelayMicros, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
-    DeclaredRetentionClass, DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSignal,
-    DeclaredStripes, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody,
-    DeclaredWorkflow, DeclaredWorkflowVersion, DurableBodyScan, RetryCodeDeclaration,
+    DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredHookDeadline,
+    DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
+    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
+    DeclaredSignal, DeclaredStripes, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
+    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion, DurableBodyScan,
+    RetryCodeDeclaration,
 };
 use horsies_core::definitions::{
-    parse_schedule_pattern, EndHookDeadline, ExecutionMode, RetentionFamily, RunLimitBinding,
-    RunLimitScope, RunLimitWhenFull, WaitTarget, WorkflowForm, WorkflowRunDeadline,
+    parse_schedule_pattern, ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope,
+    RunLimitWhenFull, WaitTarget, WorkflowForm,
 };
 use horsies_core::host::parse_graph_blueprint_data;
 use serde::Deserialize;
@@ -149,7 +148,7 @@ pub struct RetentionClassDto {
 pub struct RunLimitDto {
     pub name: String,
     pub initial_max_open: WideNumber,
-    pub place_reuse_after_us: Option<u64>,
+    pub place_reuse_after_us: Option<WideNumber>,
     pub when_full: String,
     pub key_field: Option<String>,
     pub scope: String,
@@ -264,7 +263,7 @@ pub struct WorkflowVersionDto {
     pub wake_up_priority: WideNumber,
     pub execution_mode: String,
     pub run_limit: Option<RunLimitBindingDto>,
-    pub run_deadline_us: Option<u64>,
+    pub run_deadline_us: Option<WideNumber>,
     pub body: VersionBodyDto,
     pub run_hooks: Vec<HookTargetDto>,
     pub step_definitions: Vec<WaitTargetDto>,
@@ -286,7 +285,7 @@ pub enum HookTargetDto {
     #[serde(rename = "TASK")]
     Task {
         task_name: String,
-        deadline_us: Option<u64>,
+        deadline_us: Option<WideNumber>,
     },
     #[serde(rename = "WORKFLOW_VERSION")]
     WorkflowVersion {
@@ -315,7 +314,7 @@ pub enum ScheduleTargetDto {
     Task {
         task_name: String,
         priority: Option<WideNumber>,
-        deadline_after_us: Option<u64>,
+        deadline_after_us: Option<WideNumber>,
         retention: RetentionDto,
     },
     #[serde(rename = "WORKFLOW")]
@@ -523,7 +522,7 @@ fn convert_run_limit(dto: RunLimitDto) -> Result<DeclaredRunLimit, String> {
     Ok(DeclaredRunLimit {
         name: dto.name,
         initial_max_open: dto.initial_max_open.declared(),
-        place_reuse_after: dto.place_reuse_after_us.map(Duration::from_micros),
+        place_reuse_after_micros: dto.place_reuse_after_us.map(WideNumber::declared),
         when_full,
         key_field: dto.key_field,
         scope,
@@ -666,8 +665,8 @@ fn parse_workflow_form(text: &str) -> Result<WorkflowForm, String> {
 
 fn convert_workflow_version(dto: WorkflowVersionDto) -> Result<DeclaredWorkflowVersion, String> {
     let run_deadline = match dto.run_deadline_us {
-        Some(us) => WorkflowRunDeadline::AfterDue(Duration::from_micros(us)),
-        None => WorkflowRunDeadline::NoDeadline,
+        Some(micros) => DeclaredRunDeadline::AfterDueMicros(micros.declared()),
+        None => DeclaredRunDeadline::NoDeadline,
     };
     let body = match dto.body {
         VersionBodyDto::Graph => DeclaredVersionBody::Graph,
@@ -715,8 +714,8 @@ fn convert_hook_target(dto: HookTargetDto) -> DeclaredHookTarget {
         } => DeclaredHookTarget::Task {
             task_name,
             deadline: match deadline_us {
-                Some(us) => EndHookDeadline::AfterEnd(Duration::from_micros(us)),
-                None => EndHookDeadline::NoDeadline,
+                Some(micros) => DeclaredHookDeadline::AfterEndMicros(micros.declared()),
+                None => DeclaredHookDeadline::NoDeadline,
             },
         },
         HookTargetDto::WorkflowVersion {
@@ -741,7 +740,7 @@ fn convert_code_schedule(dto: CodeScheduleDto) -> Result<DeclaredCodeSchedule, S
         } => DeclaredScheduleTarget::Task {
             task_name,
             priority: priority.map(WideNumber::declared),
-            deadline_after: deadline_after_us.map(Duration::from_micros),
+            deadline_after_micros: deadline_after_us.map(WideNumber::declared),
             retention: convert_retention(retention),
         },
         ScheduleTargetDto::Workflow {

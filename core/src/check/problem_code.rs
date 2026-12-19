@@ -303,4 +303,12 @@ pub enum CheckProblemCode {
     OutputNodeHasNoValue,
     /// A node input reads the value (`node.value()` or `values_of(...)`) of a node that gives no value (a sleep or a join).
     NodeValueOfNodeWithoutValue,
+    /// A fixed retry policy lists no wait, or a number of waits that is neither 1 nor its number of retries (its attempts minus 1).
+    RetryWaitCountMismatch,
+    /// A duration in days is not a whole number of days (a window of the cluster settings).
+    DurationNotWholeDays,
+    /// A schedule names an option that its target does not take: an option of the target call (a schedule takes none), or a task-only option (`priority`, `deadline_after`) on a workflow target.
+    ScheduleOptionNotForTarget,
+    /// A part of the launch or the preload command of the worker is not UTF-8 text.
+    CommandNotUtf8,
 }

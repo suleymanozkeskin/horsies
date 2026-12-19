@@ -23,7 +23,7 @@ use std::time::Duration;
 use crate::broker::registries::{
     wait_edges_of, EndHookDeadline, ExecutionMode, HookTargetSpec, RetentionFamily,
     RunLimitBinding, RunLimitScope, RunLimitWhenFull, TaskKind, WaitEdgeSpec, WaitTarget,
-    WorkflowForm, WorkflowRunDeadline,
+    WorkflowForm,
 };
 use crate::check::RetryCodeDeclaration;
 use crate::core::config::schedule::SchedulePattern;
@@ -58,6 +58,27 @@ impl DeclaredNumber {
         match self {
             Self::Whole(whole) => *whole == value,
             Self::WholeOutside64Bits { .. } | Self::NotWhole { .. } => false,
+        }
+    }
+}
+
+impl DeclaredNumber {
+    /// The microseconds of `duration` as a declared number: whole when the
+    /// duration is a whole number of microseconds that fits 64 bits, and
+    /// otherwise the text of its microseconds (with the fraction of a
+    /// microsecond as three more digits). A client whose durations hold
+    /// nanoseconds builds its declared durations with it. Pure.
+    pub fn microseconds_of(duration: Duration) -> Self {
+        let micros = duration.as_micros();
+        let nanos_below_a_micro = duration.subsec_nanos() % 1_000;
+        match (nanos_below_a_micro, i64::try_from(micros)) {
+            (0, Ok(whole)) => Self::Whole(whole),
+            (0, Err(_)) => Self::WholeOutside64Bits {
+                text: micros.to_string(),
+            },
+            (fraction, Ok(_) | Err(_)) => Self::NotWhole {
+                text: format!("{micros}.{fraction:03}"),
+            },
         }
     }
 }
@@ -157,7 +178,9 @@ pub struct DeclaredRunLimit {
     pub name: String,
     /// The open places of a new limit: 1 to `RUN_LIMIT_MAXIMUM`.
     pub initial_max_open: DeclaredNumber,
-    pub place_reuse_after: Option<Duration>,
+    /// How long a freed place waits before a run takes it, in microseconds:
+    /// above 0, at most `DEADLINE_LENGTH_MAXIMUM`; none: at once.
+    pub place_reuse_after_micros: Option<DeclaredNumber>,
     pub when_full: RunLimitWhenFull,
     /// The top-level input field that keys the limit; `Some` exactly when
     /// `scope` is [`RunLimitScope::InputField`].
@@ -322,13 +345,45 @@ impl DeclaredVersionBody {
     }
 }
 
+/// The deadline of the run of an end hook's task.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DeclaredHookDeadline {
+    /// The end time of the subject plus this many microseconds: above 0, at
+    /// most `DEADLINE_LENGTH_MAXIMUM`.
+    AfterEndMicros(DeclaredNumber),
+    /// The run has no deadline.
+    NoDeadline,
+}
+
+impl From<EndHookDeadline> for DeclaredHookDeadline {
+    /// The declared form of a narrow deadline (a hook of a graph node).
+    fn from(deadline: EndHookDeadline) -> Self {
+        match deadline {
+            EndHookDeadline::AfterEnd(length) => {
+                Self::AfterEndMicros(DeclaredNumber::microseconds_of(length))
+            }
+            EndHookDeadline::NoDeadline => Self::NoDeadline,
+        }
+    }
+}
+
+/// The deadline of a run of a workflow version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredRunDeadline {
+    /// The due time of the run plus this many microseconds: above 0, at most
+    /// `DEADLINE_LENGTH_MAXIMUM`.
+    AfterDueMicros(DeclaredNumber),
+    /// The run has no deadline.
+    NoDeadline,
+}
+
 /// The target of one end hook of a workflow version.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DeclaredHookTarget {
     /// A queued task with the deadline of its run.
     Task {
         task_name: String,
-        deadline: EndHookDeadline,
+        deadline: DeclaredHookDeadline,
     },
     /// A workflow version.
     WorkflowVersion {
@@ -347,7 +402,7 @@ impl From<&HookTargetSpec> for DeclaredHookTarget {
                 deadline,
             } => Self::Task {
                 task_name: task_name.clone(),
-                deadline: *deadline,
+                deadline: DeclaredHookDeadline::from(*deadline),
             },
             HookTargetSpec::WorkflowVersion {
                 workflow_name,
@@ -371,7 +426,7 @@ pub struct DeclaredWorkflowVersion {
     pub wake_up_priority: DeclaredNumber,
     pub execution_mode: ExecutionMode,
     pub run_limit: Option<RunLimitBinding>,
-    pub run_deadline: WorkflowRunDeadline,
+    pub run_deadline: DeclaredRunDeadline,
     pub body: DeclaredVersionBody,
     pub run_hooks: Vec<DeclaredHookTarget>,
     pub step_definitions: Vec<WaitTarget>,
@@ -416,7 +471,10 @@ pub enum DeclaredScheduleTarget {
         task_name: String,
         /// 1 to 100; none for the priority of the task's queue.
         priority: Option<DeclaredNumber>,
-        deadline_after: Option<Duration>,
+        /// The deadline of each fired run after its fire time, in
+        /// microseconds: above 0, at most `DEADLINE_LENGTH_MAXIMUM`; none:
+        /// no deadline.
+        deadline_after_micros: Option<DeclaredNumber>,
         retention: DeclaredRetention,
     },
     Workflow {
@@ -592,7 +650,14 @@ mod widened_for_tests {
             wake_up_priority: version.wake_up_priority.into(),
             execution_mode: version.execution_mode,
             run_limit: version.run_limit.clone(),
-            run_deadline: version.run_deadline,
+            run_deadline: match version.run_deadline {
+                crate::broker::registries::WorkflowRunDeadline::AfterDue(length) => {
+                    DeclaredRunDeadline::AfterDueMicros(DeclaredNumber::microseconds_of(length))
+                }
+                crate::broker::registries::WorkflowRunDeadline::NoDeadline => {
+                    DeclaredRunDeadline::NoDeadline
+                }
+            },
             body,
             run_hooks: version
                 .run_hooks
@@ -616,7 +681,7 @@ mod widened_for_tests {
             } => DeclaredScheduleTarget::Task {
                 task_name: task_name.clone(),
                 priority: priority.map(DeclaredNumber::from),
-                deadline_after: *deadline_after,
+                deadline_after_micros: deadline_after.map(DeclaredNumber::microseconds_of),
                 retention: retention_of(*retention),
             },
             ScheduleTargetSpec::Workflow {
@@ -675,7 +740,9 @@ mod widened_for_tests {
                     .map(|limit| DeclaredRunLimit {
                         name: limit.name.clone(),
                         initial_max_open: limit.initial_max_open.into(),
-                        place_reuse_after: limit.place_reuse_after,
+                        place_reuse_after_micros: limit
+                            .place_reuse_after
+                            .map(DeclaredNumber::microseconds_of),
                         when_full: limit.when_full,
                         key_field: limit.key_field.clone(),
                         scope: limit.scope,

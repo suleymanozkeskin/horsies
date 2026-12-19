@@ -10,30 +10,32 @@
     clippy::unused_result_ok
 )]
 
-use super::found::{repeated, Found};
-use super::names::name_in_bounds;
-use crate::broker::registries::QUEUE_NAME_MAX_BYTES;
+use super::found::Found;
 use crate::broker::PoolProfile;
 use crate::check::declared::DeclaredDefinitions;
 use crate::check::CheckProblemCode;
-use crate::client::config::CheckedWorker;
+use crate::client::config::{CheckedWorker, DurationSettingRefused};
 use crate::client::{ClientConfigData, ConnectInputs, ConnectInputsRefused, WorkerChoice};
 use crate::core::PostgresConfigError;
 use crate::worker_manifest::{
-    ClusterWideCap, CustomQueueManifest, Isolated, Queues, SharedAsync, SharedThread,
-    WakeUpCrashLimitChoice, WorkerManifest, WorkerManifestParts, WorkerProfileManifest,
+    ClaimSection, ClusterWideCap, CustomQueueManifest, Isolated, Queues, RecoveryManifest,
+    SharedAsync, SharedThread, WakeUpCrashLimitChoice, WorkerClaimManifest, WorkerManifest,
+    WorkerManifestParts, WorkerProfileManifest, WorkerSections, WorkerSettingCause,
 };
 
 /// The code of a refusal of the database settings. A URL that cannot be parsed
 /// has `DATABASE_URL_MALFORMED`; a session URL that is the database URL has
-/// `POOLER_SESSION_URL_EQUALS_DATABASE_URL`; a setting outside its bound has
-/// `VALUE_OUT_OF_BOUND`. Pure.
+/// `POOLER_SESSION_URL_EQUALS_DATABASE_URL`; a length with a part below a
+/// microsecond has `DURATION_NOT_WHOLE_MICROSECONDS`; a setting outside its
+/// bound has `VALUE_OUT_OF_BOUND`. Pure.
 pub(crate) fn database_problem_code(refusal: &ConnectInputsRefused) -> CheckProblemCode {
     match refusal {
         ConnectInputsRefused::Url { .. } => CheckProblemCode::DatabaseUrlMalformed,
-        ConnectInputsRefused::Sizing { .. } | ConnectInputsRefused::Duration { .. } => {
-            CheckProblemCode::ValueOutOfBound
-        }
+        ConnectInputsRefused::Duration { cause, .. } => match cause {
+            DurationSettingRefused::NotWholeUnits => CheckProblemCode::DurationNotWholeMicroseconds,
+            DurationSettingRefused::AboveMaximum { .. } => CheckProblemCode::ValueOutOfBound,
+        },
+        ConnectInputsRefused::Sizing { .. } => CheckProblemCode::ValueOutOfBound,
         ConnectInputsRefused::Config(cause) => match cause {
             PostgresConfigError::InvalidUrlScheme(_)
             | PostgresConfigError::InvalidSessionUrlScheme(_) => {
@@ -69,19 +71,36 @@ pub(crate) fn database_problems(
     }
 }
 
+/// The code of the refusal of a worker setting, by its cause. Pure.
+const fn worker_setting_code(cause: WorkerSettingCause) -> CheckProblemCode {
+    match cause {
+        WorkerSettingCause::OutsideBound { .. } => CheckProblemCode::ValueOutOfBound,
+        WorkerSettingCause::NotAboveZero => CheckProblemCode::DurationNotAboveZero,
+        WorkerSettingCause::NotWholeMicroseconds => CheckProblemCode::DurationNotWholeMicroseconds,
+        WorkerSettingCause::NotWholeSeconds => CheckProblemCode::DurationNotWholeSeconds,
+        WorkerSettingCause::NotUtf8 => CheckProblemCode::CommandNotUtf8,
+    }
+}
+
 /// The worker of the config with the manifest that its settings give, and
-/// the problems of that manifest. A process with no worker has none: the
+/// the problems of its settings. A process with no worker has none: the
 /// definitions are shared by every process of an app.
 ///
-/// `connect` is the database settings of the config, parsed. A setting
-/// that has no form in the manifest is `VALUE_OUT_OF_BOUND`, and the worker
-/// is none. The worker serves the queues of the definitions. With queues or
-/// cluster settings that the definitions rules refuse, the manifest (which
-/// reads them) is not built and the worker is none: those rules report the
-/// cause.
+/// Every section of the settings is built on its own and its rules run on
+/// it, so a refused section, refused database settings (`connect` is none)
+/// or refused queues or cluster settings of the definitions hide no problem
+/// of another section. The worker serves the queues of the definitions; the
+/// definitions rules report a refusal of those queues and of the cluster
+/// settings, which this rule only reads. The worker is none when anything
+/// that its manifest reads is refused.
+///
+/// # Panics
+///
+/// When every section is built and the manifest of the same settings is
+/// refused: the sections and the manifest are built by the same functions.
 pub(crate) fn worker_problems(
     config: &ClientConfigData,
-    connect: &ConnectInputs,
+    connect: Option<&ConnectInputs>,
     defs: &DeclaredDefinitions,
     found: &mut Found,
 ) -> Option<CheckedWorker> {
@@ -97,40 +116,64 @@ pub(crate) fn worker_problems(
         &defs.cluster_settings,
         &mut reported_by_the_definitions_rules,
     );
-    let (queues, cluster) = (queues?, cluster?);
+    let definitions = queues.as_deref().zip(cluster.as_ref());
+    let sections = WorkerSections::of(settings, &config.scheduler, definitions);
+    let refusals = sections.refusals();
+    for refused in &refusals {
+        found.add(
+            worker_setting_code(refused.cause),
+            "worker",
+            &refused.to_string(),
+        );
+    }
+    section_problems(&settings.name, &sections, defs, found);
+    let (Some(connect), Some((queues, cluster)), true) =
+        (connect, definitions, refusals.is_empty())
+    else {
+        return None;
+    };
     let parts = WorkerManifestParts {
         worker: settings,
-        queues: &queues,
+        queues,
         database: &config.database,
         connect: connect.config(),
         app_databases: &config.app_databases,
         scheduler: &config.scheduler,
         telemetry: &config.telemetry,
-        cluster: &cluster,
+        cluster,
     };
     match WorkerManifest::of_settings(&parts) {
-        Ok(manifest) => {
-            recovery_problems(&manifest, defs, found);
-            claim_problems(&manifest, found);
-            super::modes::mode_problems(&manifest, defs, found);
-            for (name, profile) in &manifest.profiles {
-                profile_problems(name, profile, found);
-            }
-            Some(CheckedWorker::Worker(Box::new(manifest)))
-        }
-        Err(refused) => {
-            found.add(
-                CheckProblemCode::ValueOutOfBound,
-                "worker",
-                &refused.to_string(),
-            );
-            None
-        }
+        Ok(manifest) => Some(CheckedWorker::Worker(Box::new(manifest))),
+        Err(refused) => panic!(
+            "the worker manifest builds when each of its sections builds; it refused {refused}"
+        ),
     }
 }
 
-fn recovery_problems(manifest: &WorkerManifest, defs: &DeclaredDefinitions, found: &mut Found) {
-    let recovery = &manifest.recovery;
+/// The rules of the worker that read its sections, each on the sections that
+/// were built: the recovery, the claim, the profile, and the execution modes
+/// (which read the profile and the served queues).
+fn section_problems(
+    profile_name: &str,
+    sections: &WorkerSections,
+    defs: &DeclaredDefinitions,
+    found: &mut Found,
+) {
+    if let Ok(recovery) = &sections.recovery {
+        recovery_problems(recovery, defs, found);
+    }
+    if let ClaimSection::Built(claim) = &sections.claim {
+        claim_problems(claim, found);
+    }
+    if let Ok(profile) = &sections.profile {
+        profile_problems(profile_name, profile, found);
+    }
+    if let (Ok(profile), ClaimSection::Built(claim)) = (&sections.profile, &sections.claim) {
+        super::modes::mode_problems(profile_name, profile, &claim.queues, defs, found);
+    }
+}
+
+fn recovery_problems(recovery: &RecoveryManifest, defs: &DeclaredDefinitions, found: &mut Found) {
     let beat = recovery.beat_interval_micros.0.get();
     let self_stop = recovery.self_stop_after_micros.0.get();
     if self_stop <= beat {
@@ -167,8 +210,7 @@ fn recovery_problems(manifest: &WorkerManifest, defs: &DeclaredDefinitions, foun
     }
 }
 
-fn claim_problems(manifest: &WorkerManifest, found: &mut Found) {
-    let claim = &manifest.claim;
+fn claim_problems(claim: &WorkerClaimManifest, found: &mut Found) {
     if claim.prefetch_buffer.0.get() > 0
         && matches!(claim.cluster_wide_cap, ClusterWideCap::Tasks { .. })
     {
@@ -183,9 +225,9 @@ fn claim_problems(manifest: &WorkerManifest, found: &mut Found) {
     }
 }
 
-/// The problems of the queues that the worker serves: no queue, a name
-/// outside its bound, and a name declared twice. The parse of the
-/// definitions owns the bounds of a priority and a cap.
+/// `WORKER_SERVES_NO_QUEUE` for a worker that serves no queue. The worker
+/// serves the queues of the definitions, whose rules own a queue name, a
+/// name declared twice, a priority and a cap.
 fn served_queue_problems(queues: &[CustomQueueManifest], found: &mut Found) {
     if queues.is_empty() {
         found.add(
@@ -193,17 +235,6 @@ fn served_queue_problems(queues: &[CustomQueueManifest], found: &mut Found) {
             "worker",
             "the worker lists no queue; a worker serves at least one",
         );
-    }
-    for name in repeated(queues.iter().map(|queue| queue.name.as_str())) {
-        found.add(
-            CheckProblemCode::QueueNameRepeated,
-            "queues",
-            &format!("the queue `{name}` is declared more than once"),
-        );
-    }
-    for queue in queues {
-        let owner = format!("queue {}", queue.name);
-        name_in_bounds(found, &owner, &queue.name, QUEUE_NAME_MAX_BYTES);
     }
 }
 

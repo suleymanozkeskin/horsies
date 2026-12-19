@@ -23,15 +23,15 @@ use horsies_core::check::{
     BodyKind, BuiltBlueprint, CheckProblem, CheckSeverity, CheckSubject, ClientCheckCode,
     ClientCheckCodeRefused, ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace,
     DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions,
-    DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber, DeclaredQueue, DeclaredQueueCap,
-    DeclaredRetention, DeclaredRetentionClass, DeclaredRunLimit, DeclaredScheduleTarget,
-    DeclaredSignal, DeclaredStripes, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
-    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion, DurableBodyScan,
-    RetryCodeDeclaration,
+    DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber,
+    DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
+    DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes,
+    DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion, DurableBodyScan, RetryCodeDeclaration,
 };
 use horsies_core::definitions::{
-    parse_schedule_pattern, EndHookDeadline, ExecutionMode, RetentionFamily, RunLimitBinding,
-    RunLimitScope, RunLimitWhenFull, WaitTarget, WorkflowForm, WorkflowRunDeadline,
+    parse_schedule_pattern, ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope,
+    RunLimitWhenFull, WaitTarget, WorkflowForm,
 };
 use horsies_core::host::parse_graph_blueprint_data;
 use horsies_core::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect, WirePath};
@@ -40,9 +40,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyInt, PyList};
 
 use crate::defect::defect_py_err;
-use crate::parse_config::{
-    micros_duration, opt_dict, opt_str, opt_u64, req_dict, req_item, req_list, req_str, req_u32,
-};
+use crate::parse_config::{opt_dict, opt_str, req_dict, req_item, req_list, req_str, req_u32};
 
 /// The declared definitions of the Python dict `dict`, the form that
 /// `compile_app_definitions` builds.
@@ -388,7 +386,7 @@ fn parse_run_limit(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredRunLimit> {
     Ok(DeclaredRunLimit {
         name: req_str(dict, "name")?,
         initial_max_open: req_number(dict, "initial_max_open")?,
-        place_reuse_after: opt_u64(dict, "place_reuse_after_us")?.map(micros_duration),
+        place_reuse_after_micros: opt_number(dict, "place_reuse_after_us")?,
         when_full,
         key_field: opt_str(dict, "key_field")?,
         scope: parse_run_limit_scope(&req_str(dict, "scope")?)?,
@@ -473,7 +471,10 @@ fn parse_retry(dict: Option<&Bound<'_, PyDict>>) -> PyResult<DeclaredTaskRetry> 
 fn parse_backoff(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredBackoff> {
     match req_str(dict, "kind")?.as_str() {
         "FIXED" => Ok(DeclaredBackoff::Fixed {
-            intervals_micros: number_list(&req_list(dict, "intervals_micros")?, "intervals_micros")?,
+            intervals_micros: number_list(
+                &req_list(dict, "intervals_micros")?,
+                "intervals_micros",
+            )?,
         }),
         "EXPONENTIAL" => Ok(DeclaredBackoff::Exponential {
             base_micros: req_number(dict, "base_micros")?,
@@ -527,9 +528,9 @@ fn parse_version_body(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredVersionBody>
 }
 
 fn parse_workflow_version(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredWorkflowVersion> {
-    let run_deadline = match opt_u64(dict, "run_deadline_us")? {
-        Some(us) => WorkflowRunDeadline::AfterDue(micros_duration(us)),
-        None => WorkflowRunDeadline::NoDeadline,
+    let run_deadline = match opt_number(dict, "run_deadline_us")? {
+        Some(micros) => DeclaredRunDeadline::AfterDueMicros(micros),
+        None => DeclaredRunDeadline::NoDeadline,
     };
     Ok(DeclaredWorkflowVersion {
         workflow_name: req_str(dict, "workflow_name")?,
@@ -540,7 +541,11 @@ fn parse_workflow_version(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredWorkflow
         run_limit: parse_run_limit_binding(opt_dict(dict, "run_limit")?.as_ref())?,
         run_deadline,
         body: parse_version_body(dict)?,
-        run_hooks: each_dict(&req_list(dict, "run_hooks")?, "hook target", parse_hook_target)?,
+        run_hooks: each_dict(
+            &req_list(dict, "run_hooks")?,
+            "hook target",
+            parse_hook_target,
+        )?,
         step_definitions: parse_wait_targets(&req_list(dict, "step_definitions")?)?,
         signals: extract_str_list(&req_list(dict, "signals")?)?,
     })
@@ -549,9 +554,9 @@ fn parse_workflow_version(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredWorkflow
 fn parse_hook_target(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredHookTarget> {
     match req_str(dict, "kind")?.as_str() {
         "TASK" => {
-            let deadline = match opt_u64(dict, "deadline_us")? {
-                Some(us) => EndHookDeadline::AfterEnd(micros_duration(us)),
-                None => EndHookDeadline::NoDeadline,
+            let deadline = match opt_number(dict, "deadline_us")? {
+                Some(micros) => DeclaredHookDeadline::AfterEndMicros(micros),
+                None => DeclaredHookDeadline::NoDeadline,
             };
             Ok(DeclaredHookTarget::Task {
                 task_name: req_str(dict, "task_name")?,
@@ -569,12 +574,14 @@ fn parse_hook_target(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredHookTarget> {
 }
 
 fn parse_wait_targets(list: &Bound<'_, PyList>) -> PyResult<Vec<WaitTarget>> {
-    each_dict(list, "wait target", |d| match req_str(d, "kind")?.as_str() {
-        "TASK" => Ok(WaitTarget::Task(req_str(d, "name")?)),
-        "WORKFLOW" => Ok(WaitTarget::Workflow(req_str(d, "name")?)),
-        other => Err(PyValueError::new_err(format!(
-            "unknown wait target kind {other:?}"
-        ))),
+    each_dict(list, "wait target", |d| {
+        match req_str(d, "kind")?.as_str() {
+            "TASK" => Ok(WaitTarget::Task(req_str(d, "name")?)),
+            "WORKFLOW" => Ok(WaitTarget::Workflow(req_str(d, "name")?)),
+            other => Err(PyValueError::new_err(format!(
+                "unknown wait target kind {other:?}"
+            ))),
+        }
     })
 }
 
@@ -599,7 +606,7 @@ fn parse_schedule_target(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredScheduleT
         "TASK" => Ok(DeclaredScheduleTarget::Task {
             task_name: req_str(dict, "task_name")?,
             priority: opt_number(dict, "priority")?,
-            deadline_after: opt_u64(dict, "deadline_after_us")?.map(micros_duration),
+            deadline_after_micros: opt_number(dict, "deadline_after_us")?,
             retention,
         }),
         "WORKFLOW" => Ok(DeclaredScheduleTarget::Workflow {

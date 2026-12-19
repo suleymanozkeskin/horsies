@@ -170,7 +170,9 @@ pub use sections::{
     WakeUpCrashLimitChoice, WakeUpLingerMicros, WakeUpTimeLimitMicros, WakeUpTimeSliceMicros,
     MAX_PAYLOAD_BYTES,
 };
-pub(crate) use settings::{WorkerManifestParts, WorkerSettingRefused};
+pub(crate) use settings::{
+    ClaimSection, WorkerManifestParts, WorkerSections, WorkerSettingCause, WorkerSettingRefused,
+};
 
 /// The manifest version. Only the parser constructs it, and it accepts only
 /// [`WORKER_MANIFEST_VERSION`].

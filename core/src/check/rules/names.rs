@@ -15,16 +15,20 @@ use std::collections::{HashMap, HashSet};
 
 use super::found::{repeated, Found};
 use crate::broker::registries::{
-    WorkflowForm, QUEUE_NAME_MAX_BYTES, REGISTRY_NAME_MAX_BYTES, SCHEDULE_TIME_ZONE_MAX_BYTES,
-    WORKFLOW_DEFINITION_LIST_MAXIMUM,
+    WorkflowForm, QUEUE_NAME_MAX_BYTES, REGISTRY_NAME_MAX_BYTES, WORKFLOW_DEFINITION_LIST_MAXIMUM,
 };
 use crate::check::declared::{DeclaredDefinitions, DeclaredScheduleTarget, DeclaredWorkflow};
 use crate::check::CheckProblemCode;
 use crate::core::task::error::{CustomCode, CustomCodeRefused};
 
+/// `true` when `name` is 1 to `maximum` bytes. Pure.
+pub(super) const fn name_is_in_bounds(name: &str, maximum: usize) -> bool {
+    !name.is_empty() && name.len() <= maximum
+}
+
 /// Adds `NAME_INVALID` when `name` is empty or above `maximum` bytes.
 pub(super) fn name_in_bounds(found: &mut Found, owner: &str, name: &str, maximum: usize) {
-    if name.is_empty() || name.len() > maximum {
+    if !name_is_in_bounds(name, maximum) {
         found.add(
             CheckProblemCode::NameInvalid,
             owner,
@@ -38,12 +42,15 @@ pub(super) fn name_in_bounds(found: &mut Found, owner: &str, name: &str, maximum
 
 /// `NAME_INVALID` for each name of the definitions that is outside its bound.
 pub(crate) fn name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
+    // A queue name is judged once, on the queue that the definitions
+    // declare: every queue that a task or a version names is declared.
+    for queue in &defs.queues {
+        let owner = format!("queue {}", queue.name);
+        name_in_bounds(found, &owner, &queue.name, QUEUE_NAME_MAX_BYTES);
+    }
     for task in &defs.tasks {
         let owner = format!("task {}", task.name);
         name_in_bounds(found, &owner, &task.name, REGISTRY_NAME_MAX_BYTES);
-        if let Some(queue) = task.queue_name() {
-            name_in_bounds(found, &owner, queue, QUEUE_NAME_MAX_BYTES);
-        }
         for value in &task.published_value_names {
             name_in_bounds(found, &owner, value, REGISTRY_NAME_MAX_BYTES);
         }
@@ -63,7 +70,6 @@ pub(crate) fn name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
             "workflow {} version {}",
             version.workflow_name, version.version
         );
-        name_in_bounds(found, &owner, &version.wake_up_queue, QUEUE_NAME_MAX_BYTES);
         for signal in &version.signals {
             name_in_bounds(found, &owner, signal, REGISTRY_NAME_MAX_BYTES);
         }
@@ -94,12 +100,9 @@ fn schedule_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
             Ok(pattern) => name_in_bounds(found, &owner, &pattern, REGISTRY_NAME_MAX_BYTES),
             Err(cause) => found.add(cause.check_code(), &owner, &cause.to_string()),
         }
-        name_in_bounds(
-            found,
-            &owner,
-            &schedule.time_zone,
-            SCHEDULE_TIME_ZONE_MAX_BYTES,
-        );
+        // The time zone is not a name of the registry: `TIME_ZONE_UNKNOWN`
+        // (the rule of the values) owns every text that is not an IANA name,
+        // the empty text and a text above its bytes too.
         match &schedule.target {
             DeclaredScheduleTarget::Task { task_name, .. } => {
                 name_in_bounds(found, &owner, task_name, REGISTRY_NAME_MAX_BYTES);
@@ -115,8 +118,9 @@ fn repeat_problem(found: &mut Found, code: CheckProblemCode, owner: &str, name: 
     found.add(code, owner, &format!("`{name}` is declared more than once"));
 }
 
-/// The `*_REPEATED` codes: a task, a workflow, a workflow version, a run limit,
-/// a schedule, a signal and a published value name is declared once.
+/// The `*_REPEATED` codes: a task, a workflow, a workflow version, a queue, a
+/// run limit, a schedule, a signal and a published value name is declared
+/// once.
 pub(crate) fn repeated_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     workflow_name_problems(defs, found);
     for name in repeated(defs.tasks.iter().map(|task| task.name.as_str())) {
@@ -134,6 +138,12 @@ pub(crate) fn repeated_name_problems(defs: &DeclaredDefinitions, found: &mut Fou
             "workflow versions",
             &format!("{name} version {version}"),
         );
+    }
+    // A client lists each queue and each run limit of its definitions once
+    // for each distinct declaration, so a name listed twice has two
+    // declarations with different settings.
+    for name in repeated(defs.queues.iter().map(|queue| queue.name.as_str())) {
+        repeat_problem(found, CheckProblemCode::QueueNameRepeated, "queues", name);
     }
     for name in repeated(defs.run_limits.iter().map(|limit| limit.name.as_str())) {
         repeat_problem(

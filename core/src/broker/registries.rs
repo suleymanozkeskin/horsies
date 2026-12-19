@@ -86,11 +86,9 @@ pub const MAX_PERMIT_STRIPES: i16 = 64;
 
 pub use crate::core::defaults::QUEUE_NAME_MAX_BYTES;
 
-/// Maximum UTF-8 byte length of general registry names.
-pub const REGISTRY_NAME_MAX_BYTES: usize = 255;
-
-/// Maximum UTF-8 byte length of a schedule IANA time-zone name.
-pub const SCHEDULE_TIME_ZONE_MAX_BYTES: usize = 64;
+/// Maximum UTF-8 byte length of general registry names: the bound of a
+/// definition name.
+pub const REGISTRY_NAME_MAX_BYTES: usize = crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
 
 /// Upper bound on `horsies_signal_names.buffer_limit`.
 pub const MAX_SIGNAL_BUFFER_LIMIT: i32 = 10_000;
@@ -1809,7 +1807,7 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
         validate_non_empty_text(
             "schedule time_zone",
             &sched.time_zone,
-            SCHEDULE_TIME_ZONE_MAX_BYTES,
+            crate::worker::scheduler::calculator::SCHEDULE_TIMEZONE_MAX_BYTES,
         )?;
         parse_timezone(&sched.time_zone).map_err(|err| {
             RegistrationError::InvalidDeclaration(format!(

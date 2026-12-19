@@ -2299,10 +2299,10 @@ fn a_discarded_outcome_is_a_finding_and_does_not_stop_create() {
 }
 
 #[test]
-fn the_two_python_only_client_codes_that_block_are_listed_with_their_subject() {
+fn the_client_codes_that_block_are_listed_with_their_subject() {
     for code in [
         crate::check::ClientCheckCode::DeclaredErrorIsFinal,
-        crate::check::ClientCheckCode::CancelGraceOnBlockingSharedTask,
+        crate::check::ClientCheckCode::ScheduleOptionNotForTarget,
     ] {
         let mut fixture = Fixture::clean();
         fixture.host_problems = vec![crate::check::ClientCheckProblem::new(
@@ -2504,17 +2504,53 @@ fn retryable_codes() -> Vec<RetryCodeDeclaration> {
     )]
 }
 
+/// The unit of a field of [`definition_number_fields`] and
+/// [`task_option_number_fields`] that holds a duration; none for a count.
+fn duration_unit_of(label: &str) -> Option<&'static str> {
+    match label {
+        "retention days" | "worker snapshot days" => Some("days"),
+        "timeout" | "cancel grace" | "retry interval" | "retry base" | "retry cap" => {
+            Some("microseconds")
+        }
+        _ => None,
+    }
+}
+
+/// The code of the spec for `number` in a field of `unit` (none for a
+/// count): a duration not above zero is `DURATION_NOT_ABOVE_ZERO`, a
+/// duration with a fraction of its unit is `DURATION_NOT_WHOLE_*`, and every
+/// other number outside its bound is `VALUE_OUT_OF_BOUND`.
+fn expected_code_of(number: &DeclaredNumber, unit: Option<&str>) -> CheckProblemCode {
+    let negative = number.to_string().starts_with('-');
+    match (unit, number, negative) {
+        (None, _, _) => CheckProblemCode::ValueOutOfBound,
+        (Some(_), _, true) => CheckProblemCode::DurationNotAboveZero,
+        (Some("days"), DeclaredNumber::NotWhole { .. }, false) => {
+            CheckProblemCode::DurationNotWholeDays
+        }
+        (Some(_), DeclaredNumber::NotWhole { .. }, false) => {
+            CheckProblemCode::DurationNotWholeMicroseconds
+        }
+        (Some(_), DeclaredNumber::Whole(_) | DeclaredNumber::WholeOutside64Bits { .. }, false) => {
+            CheckProblemCode::ValueOutOfBound
+        }
+    }
+}
+
 /// A declared number outside the width of its narrow field (beyond 16, 32 or
 /// 64 bits, or with a fraction) reaches the check, which refuses it with one
-/// `VALUE_OUT_OF_BOUND`: the bridges read every number wide and the parse of
-/// the check owns each bound.
+/// problem: `VALUE_OUT_OF_BOUND` for a count, and for a duration the code of
+/// its cause (not above zero, not whole units, outside the bound). The
+/// bridges read every number wide and the parse of the check owns each
+/// bound.
 #[test]
-fn every_declared_number_outside_its_bound_is_one_value_out_of_bound() {
+fn every_declared_number_outside_its_bound_is_one_problem_of_its_cause() {
     let fields = definition_number_fields()
         .into_iter()
         .chain(task_option_number_fields());
     for (label, edit) in fields {
         for number in numbers_outside_every_bound() {
+            let expected = expected_code_of(&number, duration_unit_of(label));
             let shown = number.to_string();
             let mut fixture = Fixture::clean();
             fixture
@@ -2526,11 +2562,7 @@ fn every_declared_number_outside_its_bound_is_one_value_out_of_bound() {
             };
             let problems = invalid.problems.problems();
             assert_eq!(problems.len(), 1, "{label} {shown}: {problems:?}");
-            assert_eq!(
-                problems[0].code,
-                CheckProblemCode::ValueOutOfBound,
-                "{label} {shown}"
-            );
+            assert_eq!(problems[0].code, expected, "{label} {shown}");
             assert!(
                 problems[0].detail.as_str().contains(&shown),
                 "{label}: the detail names the number as declared: {}",
@@ -2559,11 +2591,6 @@ fn a_task_option_outside_its_rule_is_one_value_out_of_bound_of_the_task() {
             DeclaredNumber::Whole(4_294_967_295_001),
         ),
         (
-            "cancel grace of 0",
-            task_option_edit("cancel grace"),
-            DeclaredNumber::Whole(0),
-        ),
-        (
             "one attempt",
             task_option_edit("retry attempts"),
             DeclaredNumber::Whole(1),
@@ -2583,11 +2610,6 @@ fn a_task_option_outside_its_rule_is_one_value_out_of_bound_of_the_task() {
             task_option_edit("retry base"),
             below_one_second,
         ),
-        (
-            "cap of 0",
-            task_option_edit("retry cap"),
-            DeclaredNumber::Whole(0),
-        ),
     ];
     for (label, edit, number) in cases {
         let mut fixture = Fixture::clean();
@@ -2605,6 +2627,49 @@ fn a_task_option_outside_its_rule_is_one_value_out_of_bound_of_the_task() {
             "{label}"
         );
         assert_eq!(problems[0].subject.as_str(), "task t.a", "{label}");
+    }
+}
+
+/// A duration option of a task that is zero is one `DURATION_NOT_ABOVE_ZERO`
+/// of the task (the spec's code for a duration not above zero, the same as
+/// for the durations of the run limits, deadlines and hooks); a fraction of a
+/// microsecond is one `DURATION_NOT_WHOLE_MICROSECONDS`.
+#[test]
+fn a_task_duration_of_zero_or_a_fraction_is_one_problem_of_its_cause() {
+    let labels = [
+        "timeout",
+        "cancel grace",
+        "retry interval",
+        "retry base",
+        "retry cap",
+    ];
+    let cases = [
+        (
+            DeclaredNumber::Whole(0),
+            CheckProblemCode::DurationNotAboveZero,
+        ),
+        (
+            DeclaredNumber::NotWhole {
+                text: "1000000.5".to_owned(),
+            },
+            CheckProblemCode::DurationNotWholeMicroseconds,
+        ),
+    ];
+    for label in labels {
+        for (number, expected) in cases.clone() {
+            let edit = task_option_edit(label);
+            let mut fixture = Fixture::clean();
+            fixture
+                .declared_edits
+                .push(Box::new(move |d| edit(d, number)));
+            let Err(invalid) = fixture.checked() else {
+                panic!("{label}: the check refuses the duration");
+            };
+            let problems = invalid.problems.problems();
+            assert_eq!(problems.len(), 1, "{label}: {problems:?}");
+            assert_eq!(problems[0].code, expected, "{label}");
+            assert_eq!(problems[0].subject.as_str(), "task t.a", "{label}");
+        }
     }
 }
 
@@ -2719,8 +2784,13 @@ fn the_worker_serves_the_queues_of_the_definitions() {
 }
 
 #[test]
-fn a_cluster_record_window_outside_1_to_1825_days_is_value_out_of_bound() {
-    for days in [0_i16, -1, 1_826] {
+fn a_cluster_record_window_outside_1_to_1825_days_is_refused_with_the_code_of_its_cause() {
+    let cases = [
+        (0_i16, CheckProblemCode::DurationNotAboveZero),
+        (-1, CheckProblemCode::DurationNotAboveZero),
+        (1_826, CheckProblemCode::ValueOutOfBound),
+    ];
+    for (days, expected) in cases {
         for field in [
             "worker_snapshot_days",
             "incident_record_days",
@@ -2733,12 +2803,7 @@ fn a_cluster_record_window_outside_1_to_1825_days_is_value_out_of_bound() {
                 "incident_record_days" => settings.incident_record_days = days,
                 _ => settings.request_record_days = days,
             }
-            assert!(
-                fixture
-                    .problems()
-                    .contains(&CheckProblemCode::ValueOutOfBound),
-                "{field} {days}"
-            );
+            assert!(fixture.problems().contains(&expected), "{field} {days}");
         }
     }
 }
@@ -2756,4 +2821,413 @@ fn a_scheduler_check_interval_outside_1_to_60_whole_seconds_is_refused_by_the_ch
         };
         assert!(!fixture.problems().is_empty(), "{interval:?}");
     }
+}
+
+// --- one cause, one problem; every problem reported (independent review of the check) ---
+
+/// The codes of the problems of `fixture`, in the order of the check.
+fn codes_of(fixture: Fixture) -> Vec<CheckProblemCode> {
+    fixture.problems()
+}
+
+/// A fixture with one schedule `s` of the task `t.b` and a scheduler.
+fn with_one_schedule() -> Fixture {
+    let mut fixture = Fixture::clean();
+    fixture.defs.code_schedules = vec![schedule("s", Vec::new())];
+    fixture.scheduler = SchedulerSettings::RunScheduler {
+        check_interval: Duration::from_secs(5),
+    };
+    fixture
+}
+
+/// A time zone of no bytes or above 64 bytes is not an IANA name: one
+/// `TIME_ZONE_UNKNOWN`, not a `NAME_INVALID` beside it.
+#[test]
+fn a_time_zone_outside_1_to_64_bytes_is_one_time_zone_unknown() {
+    for time_zone in [String::new(), "A".repeat(65)] {
+        let mut fixture = with_one_schedule();
+        fixture.defs.code_schedules[0].time_zone = time_zone.clone();
+        assert_eq!(
+            codes_of(fixture),
+            vec![CheckProblemCode::TimeZoneUnknown],
+            "time zone of {} bytes",
+            time_zone.len()
+        );
+    }
+}
+
+/// A fixed retry policy whose waits are neither 1 nor one for each retry is
+/// one `RETRY_WAIT_COUNT_MISMATCH`: a shape of the policy, no number out of
+/// its bound.
+#[test]
+fn a_fixed_policy_with_a_wrong_count_of_waits_is_one_retry_wait_count_mismatch() {
+    for waits in [0_usize, 2, 4] {
+        let mut fixture = Fixture::clean();
+        fixture.declared_edits.push(Box::new(move |d| {
+            d.tasks[0].retry = DeclaredTaskRetry::RetryOn {
+                codes: retryable_codes(),
+                max_attempts: 4.into(),
+                jitter_percent: 0.into(),
+                backoff: DeclaredBackoff::Fixed {
+                    intervals_micros: vec![60_000_000.into(); waits],
+                },
+            };
+        }));
+        assert_eq!(
+            codes_of(fixture),
+            vec![CheckProblemCode::RetryWaitCountMismatch],
+            "{waits} waits for 3 retries"
+        );
+    }
+}
+
+/// A refused number of a task does not hide the shape of its retry policy:
+/// each is reported. With attempts outside their bound only no wait at all
+/// is a shape problem (the count of retries is not known).
+#[test]
+fn a_refused_number_of_a_task_does_not_hide_the_count_of_its_waits() {
+    let cases: [(DeclaredNumber, DeclaredNumber, usize, Vec<CheckProblemCode>); 3] = [
+        (
+            0.into(),
+            4.into(),
+            0,
+            vec![
+                CheckProblemCode::DurationNotAboveZero,
+                CheckProblemCode::RetryWaitCountMismatch,
+            ],
+        ),
+        (
+            30_000_000.into(),
+            40_000.into(),
+            0,
+            vec![
+                CheckProblemCode::ValueOutOfBound,
+                CheckProblemCode::RetryWaitCountMismatch,
+            ],
+        ),
+        (
+            30_000_000.into(),
+            40_000.into(),
+            2,
+            vec![CheckProblemCode::ValueOutOfBound],
+        ),
+    ];
+    for (timeout, attempts, waits, expected) in cases {
+        let shown = format!("timeout {timeout}, attempts {attempts}, {waits} waits");
+        let mut fixture = Fixture::clean();
+        fixture.declared_edits.push(Box::new(move |d| {
+            d.tasks[0].timeout_micros = timeout;
+            d.tasks[0].retry = DeclaredTaskRetry::RetryOn {
+                codes: retryable_codes(),
+                max_attempts: attempts,
+                jitter_percent: 0.into(),
+                backoff: DeclaredBackoff::Fixed {
+                    intervals_micros: vec![60_000_000.into(); waits],
+                },
+            };
+        }));
+        assert_eq!(codes_of(fixture), expected, "{shown}");
+    }
+}
+
+/// A timeout above its bound on a task that a durable body runs inline is
+/// the one `VALUE_OUT_OF_BOUND` of the parse: the inline rule does not
+/// compare a refused timeout with the wake-up time limit.
+#[test]
+fn an_inline_step_timeout_above_its_bound_is_one_value_out_of_bound() {
+    let mut fixture = Fixture::clean();
+    scan_of(&mut fixture).inline_step_tasks = vec!["t.a".to_owned()];
+    fixture.declared_edits.push(Box::new(|d| {
+        d.tasks[0].timeout_micros = DeclaredNumber::Whole(5_000_000_000_000);
+    }));
+    assert_eq!(codes_of(fixture), vec![CheckProblemCode::ValueOutOfBound]);
+}
+
+/// The declared durations of a run limit, a run deadline, an end hook and a
+/// schedule target reach the check wide: zero or below is
+/// `DURATION_NOT_ABOVE_ZERO`, a fraction of a microsecond is
+/// `DURATION_NOT_WHOLE_MICROSECONDS`, above the stored length is
+/// `VALUE_OUT_OF_BOUND`; one problem each.
+#[test]
+fn every_declared_deadline_length_is_one_problem_of_its_cause() {
+    let edits: [(&str, NumberEdit); 4] = [
+        ("place reuse", |d, n| {
+            d.run_limits.push(DeclaredRunLimit {
+                name: "lim".to_owned(),
+                initial_max_open: 2.into(),
+                place_reuse_after_micros: Some(n),
+                when_full: RunLimitWhenFull::Refuse,
+                key_field: None,
+                scope: RunLimitScope::WholeLimit,
+            });
+        }),
+        ("run deadline", |d, n| {
+            d.workflow_versions[0].run_deadline = DeclaredRunDeadline::AfterDueMicros(n);
+        }),
+        ("hook deadline", |d, n| {
+            d.workflow_versions[0].run_hooks.push(
+                crate::check::declared::DeclaredHookTarget::Task {
+                    task_name: "t.b".to_owned(),
+                    deadline: DeclaredHookDeadline::AfterEndMicros(n),
+                },
+            );
+        }),
+        ("schedule deadline", |d, n| {
+            if let DeclaredScheduleTarget::Task {
+                deadline_after_micros,
+                ..
+            } = &mut d.code_schedules[0].target
+            {
+                *deadline_after_micros = Some(n);
+            }
+        }),
+    ];
+    let cases = [
+        (
+            DeclaredNumber::Whole(0),
+            CheckProblemCode::DurationNotAboveZero,
+        ),
+        (
+            DeclaredNumber::Whole(-1),
+            CheckProblemCode::DurationNotAboveZero,
+        ),
+        (
+            DeclaredNumber::WholeOutside64Bits {
+                text: "-18446744073709551616".to_owned(),
+            },
+            CheckProblemCode::DurationNotAboveZero,
+        ),
+        (
+            DeclaredNumber::NotWhole {
+                text: "1.5".to_owned(),
+            },
+            CheckProblemCode::DurationNotWholeMicroseconds,
+        ),
+        (
+            DeclaredNumber::Whole(i64::MAX),
+            CheckProblemCode::ValueOutOfBound,
+        ),
+    ];
+    for (label, edit) in edits {
+        for (number, expected) in cases.clone() {
+            let shown = format!("{label} {number}");
+            let mut fixture = with_one_schedule();
+            fixture
+                .declared_edits
+                .push(Box::new(move |d| edit(d, number)));
+            assert_eq!(codes_of(fixture), vec![expected], "{shown}");
+        }
+    }
+}
+
+/// A cap whose limit and stripes are both refused gives a problem for each:
+/// the bound 1..=64 of the stripes does not depend on the limit.
+#[test]
+fn a_refused_cap_limit_does_not_hide_its_refused_stripes() {
+    let mut fixture = Fixture::clean();
+    fixture.declared_edits.push(Box::new(|d| {
+        d.queues[0].cap = DeclaredQueueCap::AtMost {
+            limit: 0.into(),
+            stripes: DeclaredStripes::Count(0.into()),
+        };
+    }));
+    let Err(invalid) = fixture.checked() else {
+        panic!("the check refuses the cap");
+    };
+    let details: Vec<&str> = invalid
+        .problems
+        .problems()
+        .iter()
+        .map(|problem| problem.detail.as_str())
+        .collect();
+    assert_eq!(details.len(), 2, "{details:?}");
+    assert!(details
+        .iter()
+        .any(|detail| detail.starts_with("`cap` is 0")));
+    assert!(details
+        .iter()
+        .any(|detail| detail.starts_with("`cap_stripes` is 0")));
+}
+
+/// A worker with no child process is reported also when the queues of the
+/// definitions or the database settings are refused.
+#[test]
+fn refused_queues_or_database_settings_do_not_hide_a_worker_problem() {
+    let no_children = |fixture: &mut Fixture| {
+        fixture.worker.isolated = IsolatedProcessesSettings::NoProcesses;
+        fixture.worker.shared_async = SharedProcessesSettings::NoProcesses;
+    };
+    let mut refused_queue = Fixture::clean();
+    no_children(&mut refused_queue);
+    refused_queue.defs.queues[0].priority = 0;
+    let codes = codes_of(refused_queue);
+    assert!(
+        codes.contains(&CheckProblemCode::ValueOutOfBound)
+            && codes.contains(&CheckProblemCode::WorkerHasNoChildProcesses),
+        "{codes:?}"
+    );
+    let mut refused_url = Fixture::clean();
+    no_children(&mut refused_url);
+    refused_url.database_url = "mysql://nope".to_owned();
+    let codes = codes_of(refused_url);
+    assert!(
+        codes.contains(&CheckProblemCode::DatabaseUrlMalformed)
+            && codes.contains(&CheckProblemCode::WorkerHasNoChildProcesses),
+        "{codes:?}"
+    );
+}
+
+/// The refused settings of two sections of a worker are both reported, each
+/// with the code of its cause.
+#[test]
+fn every_refused_worker_section_is_reported_with_the_code_of_its_cause() {
+    let mut fixture = Fixture::clean();
+    fixture.worker.beat_interval = Duration::ZERO;
+    fixture.scheduler = SchedulerSettings::RunScheduler {
+        check_interval: Duration::from_millis(1_500),
+    };
+    assert_eq!(
+        codes_of(fixture),
+        vec![
+            CheckProblemCode::DurationNotAboveZero,
+            CheckProblemCode::DurationNotWholeSeconds,
+        ]
+    );
+}
+
+/// A part of the launch command that is not UTF-8 text is
+/// `COMMAND_NOT_UTF8`, not a number out of its bound.
+#[test]
+fn a_command_part_that_is_not_utf8_is_command_not_utf8() {
+    use std::os::unix::ffi::OsStringExt;
+    let mut fixture = Fixture::clean();
+    fixture.worker.launch.command.args = vec![std::ffi::OsString::from_vec(vec![0xff, 0xfe])];
+    assert_eq!(codes_of(fixture), vec![CheckProblemCode::CommandNotUtf8]);
+}
+
+/// A length of the database settings with a part below a microsecond is
+/// `DURATION_NOT_WHOLE_MICROSECONDS`.
+#[test]
+fn a_database_length_with_a_part_below_a_microsecond_is_duration_not_whole_microseconds() {
+    let refusal = crate::client::ConnectInputsRefused::Duration {
+        field: crate::client::config::DatabaseDurationField::AcquireTimeout,
+        cause: crate::client::DurationSettingRefused::NotWholeUnits,
+    };
+    assert_eq!(
+        super::rules::database_problem_code_for_test(&refusal),
+        CheckProblemCode::DurationNotWholeMicroseconds
+    );
+}
+
+/// A cancel grace on a blocking task of the shared mode is the core's
+/// `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`, from both entries of the check:
+/// the core reads the mode and the grace, so no client has to report it.
+#[test]
+fn a_grace_on_a_blocking_shared_task_is_refused_by_the_core_in_both_entries() {
+    let thread_task_with_grace = |d: &mut DeclaredDefinitions| {
+        if let DeclaredTaskPlacement::Queued {
+            execution_mode,
+            cancel_grace,
+            ..
+        } = &mut d.tasks[0].placement
+        {
+            *execution_mode = ExecutionMode::SharedThread;
+            *cancel_grace = DeclaredCancelGrace::Microseconds(1_000_000.into());
+        }
+    };
+    let mut fixture = Fixture::clean();
+    // A blocking body, so that the mode of the task and its body agree.
+    fixture.defs.tasks[0] = task("t.a", ExecutionMode::SharedThread);
+    fixture
+        .declared_edits
+        .push(Box::new(thread_task_with_grace));
+    assert_eq!(
+        codes_of(fixture),
+        vec![CheckProblemCode::CancelGraceOnBlockingSharedTask]
+    );
+    let mut defs = clean_definitions();
+    defs.tasks[0] = task("t.a", ExecutionMode::SharedThread);
+    let mut declared = DeclaredDefinitions::widened_for_test(&defs);
+    thread_task_with_grace(&mut declared);
+    let code = code_of(&defs);
+    let inputs = crate::check::DefinitionInputs {
+        family: ClientFamily::Python,
+        definitions: &declared,
+        code: &code,
+        blueprints: &[],
+        body_scans: &[],
+        host_problems: &[],
+    };
+    let Err(invalid) = crate::check::check_definitions(&inputs) else {
+        panic!("check_definitions refuses the grace");
+    };
+    let codes: Vec<CheckProblemCode> = invalid
+        .problems
+        .problems()
+        .iter()
+        .map(|problem| problem.code)
+        .collect();
+    assert!(
+        codes.contains(&CheckProblemCode::CancelGraceOnBlockingSharedTask),
+        "{codes:?}"
+    );
+}
+
+/// A task whose name the names rule refuses has no body in the code of any
+/// client, so it is one `NAME_INVALID`, with no `IMPLEMENTATION_NOT_LISTED`
+/// beside it.
+#[test]
+fn a_task_with_a_refused_name_is_one_name_invalid() {
+    for (name, database_step) in [
+        (String::new(), false),
+        ("t".repeat(300), false),
+        ("t".repeat(300), true),
+    ] {
+        let mut fixture = Fixture::clean();
+        let task_name = name.clone();
+        fixture.declared_edits.push(Box::new(move |d| {
+            let mut extra = d.tasks[1].clone();
+            extra.name = task_name;
+            if database_step {
+                extra.placement = DeclaredTaskPlacement::DatabaseStep;
+            }
+            d.tasks.push(extra);
+        }));
+        assert_eq!(
+            codes_of(fixture),
+            vec![CheckProblemCode::NameInvalid],
+            "a name of {} bytes, database step {database_step}",
+            name.len()
+        );
+    }
+}
+
+/// Two declarations of one queue name in the definitions are one
+/// `QUEUE_NAME_REPEATED`, also when the client starts no worker.
+#[test]
+fn a_queue_declared_twice_is_repeated_in_the_definitions_alone() {
+    let defs = clean_definitions();
+    let mut declared = DeclaredDefinitions::widened_for_test(&defs);
+    let mut second = declared.queues[0].clone();
+    second.priority = 7.into();
+    declared.queues.push(second);
+    let code = code_of(&defs);
+    let inputs = crate::check::DefinitionInputs {
+        family: ClientFamily::Python,
+        definitions: &declared,
+        code: &code,
+        blueprints: &[],
+        body_scans: &[],
+        host_problems: &[],
+    };
+    let Err(invalid) = crate::check::check_definitions(&inputs) else {
+        panic!("check_definitions refuses the repeated queue");
+    };
+    let codes: Vec<CheckProblemCode> = invalid
+        .problems
+        .problems()
+        .iter()
+        .map(|problem| problem.code)
+        .collect();
+    assert_eq!(codes, vec![CheckProblemCode::QueueNameRepeated]);
 }

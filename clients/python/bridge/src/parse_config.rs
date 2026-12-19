@@ -19,9 +19,9 @@ use horsies_core::client::{
     ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat, MetricsPort,
     OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports, PreloadSettings,
     ProcessExit, RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
-    RelayWakeManifest, SchedulerSettings, SendsAndStarts,
-    SessionConnection, SharedProcessSettings, SharedProcessesSettings, TelemetrySettings,
-    WorkerChoice, WorkerSettings, WorkflowPolicySettings,
+    RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection, SharedProcessSettings,
+    SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
+    WorkflowPolicySettings,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::core_database_url;

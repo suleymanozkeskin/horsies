@@ -190,7 +190,7 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 174] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 143] = [
+pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 147] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_VALUE_USED_OUTSIDE_INPUT",
@@ -334,6 +334,10 @@ pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 143] = [
     "GRAPH_JOIN_MEMBER_REPEATED",
     "OUTPUT_NODE_HAS_NO_VALUE",
     "NODE_VALUE_OF_NODE_WITHOUT_VALUE",
+    "RETRY_WAIT_COUNT_MISMATCH",
+    "DURATION_NOT_WHOLE_DAYS",
+    "SCHEDULE_OPTION_NOT_FOR_TARGET",
+    "COMMAND_NOT_UTF8",
 ];
 
 /// The members of the v9 `CallName`, in the order of the stub.

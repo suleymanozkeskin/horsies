@@ -360,17 +360,19 @@ fn the_scheduler_check_interval_is_whole_seconds_from_one_to_sixty() {
         assert_eq!(u64::from(check_interval_seconds.0.get()), seconds);
     }
     let field = WorkerSettingField::SchedulerCheckInterval;
-    for outside in [Duration::ZERO, Duration::from_secs(61)] {
-        let refused = at(outside).expect_err("outside 1 to 60 seconds");
-        assert_eq!(refused.field, field);
-        assert_eq!(
-            refused.cause,
-            WorkerSettingCause::OutsideBound {
-                minimum: 1,
-                maximum: 60
-            }
-        );
-    }
+    let refused = at(Duration::from_secs(61)).expect_err("above 60 seconds");
+    assert_eq!(refused.field, field);
+    assert_eq!(
+        refused.cause,
+        WorkerSettingCause::OutsideBound {
+            minimum: 1,
+            maximum: 60
+        }
+    );
+    // A length of zero is not above zero: its own cause, not a bound.
+    let refused = at(Duration::ZERO).expect_err("a zero interval");
+    assert_eq!(refused.field, field);
+    assert_eq!(refused.cause, WorkerSettingCause::NotAboveZero);
     let refused = at(Duration::from_millis(1_500)).expect_err("a part below a second");
     assert_eq!(refused.field, field);
     assert_eq!(refused.cause, WorkerSettingCause::NotWholeSeconds);

@@ -54,7 +54,7 @@ pub enum ClientCheckCode {
     AppImportRaised,
     OutcomeDiscardedWithoutIgnore,
     DeclaredErrorIsFinal,
-    CancelGraceOnBlockingSharedTask,
+    ScheduleOptionNotForTarget,
 }
 
 /// Why a code is not a client check code.
@@ -101,7 +101,7 @@ impl ClientCheckCode {
         ClientCheckCode::AppImportRaised,
         ClientCheckCode::OutcomeDiscardedWithoutIgnore,
         ClientCheckCode::DeclaredErrorIsFinal,
-        ClientCheckCode::CancelGraceOnBlockingSharedTask,
+        ClientCheckCode::ScheduleOptionNotForTarget,
     ];
 
     /// The member of the closed catalog of check problem codes. Pure.
@@ -163,8 +163,8 @@ impl ClientCheckCode {
                 CheckProblemCode::OutcomeDiscardedWithoutIgnore
             }
             ClientCheckCode::DeclaredErrorIsFinal => CheckProblemCode::DeclaredErrorIsFinal,
-            ClientCheckCode::CancelGraceOnBlockingSharedTask => {
-                CheckProblemCode::CancelGraceOnBlockingSharedTask
+            ClientCheckCode::ScheduleOptionNotForTarget => {
+                CheckProblemCode::ScheduleOptionNotForTarget
             }
         }
     }
@@ -205,7 +205,7 @@ impl ClientCheckCode {
             | ClientCheckCode::NewSegmentOfAnotherWorkflow
             | ClientCheckCode::AppImportRaised
             | ClientCheckCode::DeclaredErrorIsFinal
-            | ClientCheckCode::CancelGraceOnBlockingSharedTask => CheckSeverity::Problem,
+            | ClientCheckCode::ScheduleOptionNotForTarget => CheckSeverity::Problem,
         }
     }
 

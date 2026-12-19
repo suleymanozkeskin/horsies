@@ -216,11 +216,7 @@ fn timeout_problem(
     let WakeUpTimeLimit::OfWorker(limit) = wake_up_time_limit else {
         return;
     };
-    let timeout = task
-        .timeout_micros
-        .whole()
-        .and_then(|micros| u64::try_from(micros).ok())
-        .map(std::time::Duration::from_micros);
+    let timeout = super::parse_task::timeout_inside_bound(task);
     if let Some(timeout) = timeout.filter(|timeout| *timeout >= limit) {
         found.add(
             CheckProblemCode::InlineStepTimeoutNotBelowWakeUpTimeLimit,

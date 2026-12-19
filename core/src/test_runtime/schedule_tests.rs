@@ -32,7 +32,7 @@ fn every_minute_schedule() -> DeclaredCodeSchedule {
         target: DeclaredScheduleTarget::Task {
             task_name: ECHO.to_owned(),
             priority: None,
-            deadline_after: None,
+            deadline_after_micros: None,
             retention: DeclaredRetention::Days(14.into()),
         },
         pattern: SchedulePattern::Interval(IntervalSchedule { every: ONE_MINUTE }),

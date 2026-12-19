@@ -15,7 +15,8 @@ use super::found::Found;
 use super::parse::version_number;
 use super::references::NodeHookRules;
 use super::values::{length_code, usable_stored_value_limit};
-use crate::broker::registries::{WaitTarget, WorkflowRunDeadline};
+use crate::broker::registries::WaitTarget;
+use crate::check::declared::DeclaredRunDeadline;
 use crate::check::declared::{
     DeclaredDefinitions, DeclaredHookTarget, DeclaredWorkflow, DeclaredWorkflowVersion,
 };
@@ -209,7 +210,7 @@ fn node_problems(
                 );
             }
             GraphNodeKind::Sleep(spec) => {
-                sleep_against_deadline(found, &node_owner, spec.target, version.run_deadline);
+                sleep_against_deadline(found, &node_owner, spec.target, &version.run_deadline);
             }
             GraphNodeKind::SignalWait(spec) => {
                 if !workflow
@@ -331,14 +332,20 @@ fn sleep_against_deadline(
     found: &mut Found,
     owner: &str,
     target: GraphTimerTarget,
-    deadline: WorkflowRunDeadline,
+    deadline: &DeclaredRunDeadline,
 ) {
-    let (GraphTimerTarget::AfterDuration { duration_micros }, WorkflowRunDeadline::AfterDue(limit)) =
-        (target, deadline)
+    let (
+        GraphTimerTarget::AfterDuration { duration_micros },
+        DeclaredRunDeadline::AfterDueMicros(limit),
+    ) = (target, deadline)
     else {
         return;
     };
-    let limit_micros = i64::try_from(limit.as_micros()).unwrap_or(i64::MAX);
+    // A deadline outside its bound is the parse's problem, and is not
+    // compared.
+    let Some(limit_micros) = super::parse::deadline_length_micros(limit) else {
+        return;
+    };
     if duration_micros > limit_micros {
         found.add(
             CheckProblemCode::SleepLongerThanDeadline,

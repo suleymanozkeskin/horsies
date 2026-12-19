@@ -1,5 +1,5 @@
-//! The static rules about values: numbers inside their bounds, durations above
-//! zero, sizes, and the counts of hooks.
+//! The static rules about values: time zones, sizes, and the counts of hooks.
+//! The parse of the declared definitions owns every number and duration.
 
 #![deny(
     clippy::too_many_lines,
@@ -12,10 +12,10 @@
 
 use super::found::Found;
 use crate::broker::registries::{
-    RunLimitWhenFull, StoredLengthError, WorkflowRunDeadline, HOOKS_PER_SUBJECT_MAXIMUM,
-    STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
+    RunLimitWhenFull, StoredLengthError, HOOKS_PER_SUBJECT_MAXIMUM, STORED_VALUE_MAXIMUM,
+    STORED_VALUE_MIN_BYTES,
 };
-use crate::check::declared::{DeclaredDefinitions, DeclaredHookTarget, DeclaredScheduleTarget};
+use crate::check::declared::{DeclaredDefinitions, DeclaredRunDeadline};
 use crate::check::{CheckProblem, CheckProblemCode};
 use crate::worker::scheduler::calculator::{
     parse_schedule_pattern, parse_timezone, SCHEDULE_TIMEZONE_MAX_BYTES,
@@ -31,14 +31,6 @@ pub(super) fn length_code(cause: StoredLengthError) -> CheckProblemCode {
         StoredLengthError::NotWholeMicroseconds => CheckProblemCode::DurationNotWholeMicroseconds,
         StoredLengthError::AboveMaximum { .. } => CheckProblemCode::ValueOutOfBound,
     }
-}
-
-/// The problem of a length that cannot be stored, when there is one.
-fn length_problem(found: &mut Found, owner: &str, field: &str, refusal: Option<StoredLengthError>) {
-    let Some(cause) = refusal else {
-        return;
-    };
-    found.add(length_code(cause), owner, &format!("`{field}`: {cause}"));
 }
 
 /// The problems of the pattern texts of code schedules, one list entry for
@@ -82,50 +74,6 @@ pub(crate) fn time_zone_problems(defs: &DeclaredDefinitions, found: &mut Found) 
     for schedule in &defs.code_schedules {
         let owner = format!("schedule {}", schedule.name);
         schedule_time_zone_problem(found, &owner, &schedule.time_zone);
-    }
-}
-
-/// The durations of the definitions: each is above zero, a whole number of
-/// microseconds and at most its maximum.
-pub(crate) fn duration_problems(defs: &DeclaredDefinitions, found: &mut Found) {
-    for limit in &defs.run_limits {
-        let owner = format!("run limit {}", limit.name);
-        if let Some(reuse) = limit.place_reuse_after {
-            let maximum = crate::broker::registries::DEADLINE_LENGTH_MAXIMUM;
-            let stored = crate::broker::registries::stored_length_micros(reuse, maximum);
-            length_problem(found, &owner, "place_reuse_after", stored.err());
-        }
-    }
-    for version in &defs.workflow_versions {
-        let owner = format!(
-            "workflow {} version {}",
-            version.workflow_name, version.version
-        );
-        if let WorkflowRunDeadline::AfterDue(_) = version.run_deadline {
-            length_problem(
-                found,
-                &owner,
-                "run_deadline",
-                version.run_deadline.stored().err(),
-            );
-        }
-        for hook in &version.run_hooks {
-            if let DeclaredHookTarget::Task { deadline, .. } = hook {
-                length_problem(found, &owner, "hook deadline", deadline.stored().err());
-            }
-        }
-    }
-    for schedule in &defs.code_schedules {
-        let owner = format!("schedule {}", schedule.name);
-        if let DeclaredScheduleTarget::Task {
-            deadline_after: Some(after),
-            ..
-        } = &schedule.target
-        {
-            let maximum = crate::broker::registries::DEADLINE_LENGTH_MAXIMUM;
-            let stored = crate::broker::registries::stored_length_micros(*after, maximum);
-            length_problem(found, &owner, "deadline_after", stored.err());
-        }
     }
 }
 
@@ -179,8 +127,8 @@ pub(crate) fn size_and_count_problems(defs: &DeclaredDefinitions, found: &mut Fo
                 limit.name == binding.limit_name && limit.when_full == RunLimitWhenFull::Wait
             })
         });
-        if let (Some(binding), WorkflowRunDeadline::NoDeadline) =
-            (waiting_limit, version.run_deadline)
+        if let (Some(binding), DeclaredRunDeadline::NoDeadline) =
+            (waiting_limit, &version.run_deadline)
         {
             found.add(
                 CheckProblemCode::LimitedWorkflowWithoutDeadline,

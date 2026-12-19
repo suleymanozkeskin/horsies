@@ -22,7 +22,8 @@ use std::sync::Arc;
 
 use horsies_core::check::{
     DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredDefinitions,
-    DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass, DeclaredTask,
+    DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
+    DeclaredRunDeadline, DeclaredTask,
     DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
     DeclaredWorkflowVersion,
 };
@@ -34,7 +35,7 @@ use horsies_core::client::{
 };
 use horsies_core::definitions::{
     ExecutionMode, RetentionFamily, SegmentStepLimit, SegmentStepLimitOutOfRange, WaitTarget,
-    WorkflowForm, WorkflowRunDeadline,
+    WorkflowForm,
 };
 use horsies_core::host::{
     AppCode, AppCodeParts, AppCodec, AsyncTaskFn, BodyScopeSource, ChildApp, ChildCommand,
@@ -343,7 +344,7 @@ fn version_declaration(
         wake_up_priority: WAKE_UP_PRIORITY.into(),
         execution_mode: ExecutionMode::Isolated,
         run_limit: None,
-        run_deadline: WorkflowRunDeadline::NoDeadline,
+        run_deadline: DeclaredRunDeadline::NoDeadline,
         body,
         run_hooks: Vec::new(),
         step_definitions: vec![WaitTarget::Task(step_task.to_owned())],

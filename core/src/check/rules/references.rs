@@ -14,12 +14,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::found::Found;
+use super::names::name_is_in_bounds;
 use super::parse::{segment_limit, version_number};
 use super::scans::body_kind_mismatch;
 use crate::broker::client_family::ClientFamily;
 use crate::broker::registries::{
     ExecutionMode, RunLimitBinding, RunLimitScope, TaskKind, WaitTarget, WorkflowForm,
-    RESERVED_END_REQUEST_SIGNAL,
+    REGISTRY_NAME_MAX_BYTES, RESERVED_END_REQUEST_SIGNAL,
 };
 use crate::check::declared::{
     DeclaredDefinitions, DeclaredHookTarget, DeclaredNumber, DeclaredScheduleTarget,
@@ -574,6 +575,11 @@ pub(crate) fn implementation_problems(
     found: &mut Found,
 ) {
     for task in &defs.tasks {
+        // A client registers no body under a name that the names rule
+        // refuses (`NAME_INVALID`), so such a task is not compared.
+        if !name_is_in_bounds(&task.name, REGISTRY_NAME_MAX_BYTES) {
+            continue;
+        }
         let has_body = match task.kind() {
             TaskKind::Queued => code.tasks().contains(&task.name),
             TaskKind::DatabaseStep => RegisteredName::new(task.name.clone())

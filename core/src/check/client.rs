@@ -107,7 +107,8 @@ fn count_of(len: usize) -> u32 {
 ///
 /// # Panics
 ///
-/// When a blueprint has a structure that no builder of a client makes.
+/// When a blueprint has a structure that no builder of a client makes, and
+/// when a declaration that no rule refuses cannot be built.
 pub fn check_definitions(input: &DefinitionInputs<'_>) -> Result<CheckPassed, InvalidConfig> {
     let core = definition_problems(&DefinitionsUnderCheck {
         family: input.family,
@@ -146,8 +147,8 @@ pub fn check_definitions(input: &DefinitionInputs<'_>) -> Result<CheckPassed, In
 /// # Panics
 ///
 /// When a blueprint has a structure that no builder of a client makes, and
-/// when a declaration that no rule refuses cannot be built (two rules of the
-/// check disagree, or a client left out the host problem that owns a cause).
+/// when a declaration that no rule refuses cannot be built (a refusal of the
+/// stored-options constructor that no rule of the check reports).
 pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig> {
     let ClientInputs {
         family,
@@ -177,8 +178,8 @@ pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig
     };
     let Some(checked_definitions) = defined.checked else {
         panic!(
-            "the declared definitions build when the check found no problem: a refusal of a \
-             task option has an owner rule that reported nothing"
+            "the declared definitions build when the check found no problem: \
+             definition_problems refuses a declaration only with a problem"
         );
     };
     let checked = ClientConfig::of_checked(config, connect, worker);
