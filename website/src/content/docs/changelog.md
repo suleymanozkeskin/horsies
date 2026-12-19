@@ -65,6 +65,23 @@ deployment.
   functions in the test process, on a real PostgreSQL test database, with a
   clock that the test moves. It runs retries, timers, signals, child runs,
   lost workers and lost replies without a worker process.
+- **An unhandled `Maybe...` outcome.** A body that never looks at a
+  `Maybe...` outcome ends with `UNHANDLED_MAYBE_OUTCOME`. A task body returns
+  no unkeyed `Maybe`. `check` refuses a retry policy that names this code
+  with the problem `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`.
+- **An unhandled failed outcome.** A body that never looks at a failed
+  outcome ends with `UNHANDLED_FAILED_OUTCOME`.
+- **A returned failed outcome.** A body that returns a failed outcome ends
+  with `FAILED_OUTCOME_RETURNED`.
+- **Progress writes give no outcome.** An attempt output write, an attempt
+  publish and a durable publish give no outcome. A failure is recorded and
+  the call answers success. A code defect still raises.
+- **End states.** A run, node or step end is one of `COMPLETED`, a declared
+  error, or `NOT_COMPLETED` with a run-end reason.
+- **Repeat and call answers after retention.** When retention removed the
+  record of the first call, `app.repeat` and `app.callAnswer` answer a
+  `Maybe` with reason `OUTCOME_UNKNOWABLE`. `runIds` lists the ids that the
+  call may have made. `runIds` is empty for a call that names no run.
 
 ### Breaking changes and their migration
 
@@ -143,6 +160,89 @@ deployment.
   read errors are replaced by graphs and outcomes. Migration: the
   docs have the pages of the three clients, and each client ships agent
   skill files with a working example for every call.
+- **`horsies worker` exit codes.** The command also exits 6 when a module
+  fails to import, 7 when it stops itself because the schema is newer than
+  the build, and 64 for a wrong command line. Migration: update a supervisor
+  that reads these exits.
+- **Exit codes of `horsies check`.** Python `horsies check` exits 0 when
+  clean, 1 when it finds only findings, 2 for problems, 3 for a transient
+  failure, 5 when the app import raises, and 64 for bad arguments. The
+  TypeScript command exits 0 when clean, 1 for problems or an app import
+  failure, 3 for a transient live failure, and 64 for bad arguments.
+  Migration: update a script that reads these exit codes.
+- **Queue priority.** The default queue priority is 50 (was 100). A queue
+  priority is 1 to 100. Migration: set an explicit priority where a queue
+  used the default.
+- **Queue name length.** A queue name is at most 255 bytes. Migration:
+  shorten a queue name above this bound.
+- **Declared error codes.** `check` and `create` refuse a declared error
+  code unless it is 1 to 64 bytes of `A-Z`, `0-9` and `_`. Migration: rename
+  an error code that these rules refuse.
+- **Whole microseconds.** Every duration in storage and on the wire is a
+  whole number of microseconds. A part below one microsecond is refused with
+  `TIME_NOT_WHOLE_MICROSECONDS` or `DURATION_NOT_WHOLE_MICROSECONDS`.
+  Migration: round each duration to whole microseconds before you send it.
+- **Retry delays and jitter.** Retry delays are stored in whole microseconds.
+  A retry policy has symmetric jitter from 0 to 100 percent around each
+  delay. Migration: review a retry policy that relies on the earlier delay
+  and jitter rules.
+- **Cancel grace.** A cancel grace is a 64-bit count of microseconds above
+  0. It has no maximum below the stored width; the 100 to 10,000 ms bounds
+  are removed. Migration: set a grace in microseconds.
+- **Graph workflow step numbers start at 1.** Migration: a reader that
+  expects the first step number to be 0 must start at 1.
+- **Worker-child protocol version 18.** The worker-child protocol is version
+  18. A worker and a child of different versions refuse each other.
+  Migration: run the same version in the worker and its children.
+- **Event contract version 24.** The event contract is version 24. Each feed
+  event has its own position. Incidents carry suspect groups. Step change
+  events carry the step kind. The history sidecar is removed. Migration: a
+  reader of feed events uses each event position and the new event fields.
+- **Output chunk size.** An output chunk holds 65,536 bytes. Each stored
+  chunk adds the codec header byte. Migration: a reader of stored output
+  accounts for the header byte of each chunk.
+- **Removed commands and flags.** The commands `horsies scheduler`,
+  `horsies web`, `horsies metrics` and `horsies upgrade`, and the flags
+  `--profile` and `--log-level`, are removed. The scheduler runs in the
+  worker. Mount the web UI with `app.ops.web_ui`. Migration: remove these
+  commands and flags from scripts, let the worker run the scheduler, and
+  mount the web UI in your app.
+- **Child process start hook.** `Worker(child_process_start=ChildProcessStart(function,
+  max_duration=))` replaces `@app.on_child_start`. Migration: pass a
+  `ChildProcessStart` to `Worker` in place of the decorator.
+- **TypeScript date and object text.** A TypeScript date text needs an
+  offset. `-0` reads as 0. An absent optional member has no key. A number is
+  not a stored date. An array hole is refused. Migration: write date texts
+  with an offset and omit optional members that have no value.
+- **Python extra record members.** A Python record with a member its type
+  does not name is refused at encode with the member path. Migration: remove
+  the member from the record or add it to the type.
+- **Python send input type.** A Python send uses the declared input type. A
+  `TypedDict` key that the type does not name is refused. Migration: remove
+  the key or add it to the `TypedDict`.
+- **TypeScript `h.object` extra members.** A TypeScript `h.object` value
+  with a member the schema does not name does not fit its type. Migration:
+  remove the member or add it to the schema.
+- **Non-UTF-8 text.** A key or name text that UTF-8 cannot encode is refused
+  with `InvalidCall(TEXT_NOT_UTF8)` before the call is built. Migration: use
+  text that UTF-8 can encode for keys and names.
+- **Duration range.** A duration that does not fit the wire is refused as
+  `DURATION_OUT_OF_RANGE`. Migration: keep each duration within the wire
+  range.
+- **Instant before the Unix epoch.** An instant before the Unix epoch is
+  refused as `TIME_BEFORE_MINIMUM`. Migration: use an instant at or after
+  the Unix epoch.
+- **Schedule input checks.** A schedule refuses an unknown IANA time zone
+  (`TIME_ZONE_UNKNOWN`), a malformed five-field cron expression
+  (`CRON_EXPRESSION_MALFORMED`), an interval that is not a whole number of
+  seconds (`DURATION_NOT_WHOLE_SECONDS`), and a time without a zone
+  (`TIME_ZONE_MISSING`). Migration: correct the time zone, cron expression or
+  interval of each schedule.
+- **Signal to an ended run.** A signal to an ended run is refused with
+  `RUN_ALREADY_ENDED`, with the end and its time.
+  `SIGNAL_REFUSED_WORKFLOW_RUN_ENDED` and the refusal run key are removed.
+  Migration: stop a signal to a run that ended, and read `RUN_ALREADY_ENDED`
+  for the end.
 
 ### Added
 
@@ -189,6 +289,54 @@ deployment.
   definitions from a module (`horsies check <module>`); Rust calls
   `horsies::check(&definitions)`. The check scans each durable body for
   calls that a replay cannot repeat.
+- **Deadline on a graph node or child workflow call.** A graph node or child
+  workflow call accepts a deadline.
+- **Closed check problem codes.** `horsies check` and `horsies create` report
+  a closed `CheckProblemCode` catalog. It includes the builder and graph
+  codes `NODE_OF_ANOTHER_BUILDER`, `NODE_VALUE_USED_OUTSIDE_INPUT`,
+  `CHILD_NESTING_CANNOT_END`, `GRAPH_BUILDER_READS_CLOCK`,
+  `GRAPH_JOIN_TREE_TOO_DEEP`, `GRAPH_JOIN_TREE_TOO_LARGE` and
+  `GRAPH_TOO_LARGE`.
+- **Client-only check findings.** The Python and TypeScript checks report
+  client-only findings for durable bodies and workers. The findings include
+  `OUTCOME_DISCARDED_WITHOUT_IGNORE`,
+  `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`,
+  `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, `BODY_SOURCE_NOT_AVAILABLE` and
+  `BODY_SCAN_BOUND_REACHED`.
+- **Notices and the event feed.** Register a notice handler with
+  `app.ops.on_notice(handler)` in place of `@app.on_event(EventType)`.
+  `app.feed` reads the ordered event feed.
+- **TypeScript `Instant.toJSON()`.** `Instant.toJSON()` writes the stored
+  text form.
+- **Refused graph build.** A graph builder that throws or returns an invalid
+  graph ends the run with `GRAPH_BUILD_REFUSED`. A refused blueprint text is
+  quarantined as `GRAPH_BUILD_REFUSED`.
+- **Run limit refusal cause.** A run that a run limit refuses records the
+  state change cause `REFUSED_BY_RUN_LIMIT`.
+- **Forever key on an ended run.** `signal_or_start` with `Once.forever` on
+  an ended run is refused as `KEY_RUN_ENDED_KEY_KEPT_FOREVER`.
+- **Unmet end join.** A workflow run end that failed its end join carries
+  the failure cause `END_JOIN_NOT_MET` on its end event.
+- **Large durable function result.** A durable function whose result is
+  above the bound ends failed with `RESULT_TOO_LARGE`.
+- **Web UI on a test runtime app.** The web UI of a test runtime app refuses
+  each request with status 501 and `WEB_UI_NOT_ON_TEST_RUNTIME`.
+- **Caller transaction after its end.** A caller transaction call after its
+  commit or rollback answers `CALLER_TRANSACTION_NOT_OPEN` and writes
+  nothing.
+- **Caller transaction aborted.** A call on an aborted caller transaction
+  answers `CallerTransactionFailed` with cause `TRANSACTION_ALREADY_ABORTED`.
+- **Worker start refusal codes.** A worker start refusal caused by
+  deployment has its own deploy code among 38 new codes (for example
+  `DATABASE_CONNECTION_SETTINGS_UNREADABLE`). `serve` answers each start
+  refusal with its code in place of one generic refusal.
+- **Schema refusal.** A `horsies` schema that is not the chain of this build,
+  is newer than the client, or has an edited migration text is refused with
+  `DATABASE_SCHEMA_NOT_OWN_CHAIN`, `DATABASE_SCHEMA_NEWER_THAN_CLIENT` or
+  `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT`.
+- **Migration blocked by older workers.** A migration that needs a newer
+  minimum build waits while older workers are live and refuses with
+  `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`.
 
 ### Fixed
 
@@ -203,6 +351,15 @@ deployment.
 - **A graph node input is written by the schema of the node** in the
   TypeScript client. Before, a static member that is an instant or a
   `bigint` was written without its schema.
+- **`AFTER_SEND_COMMIT` after `signal_or_start` and after a rerun.** A
+  notice with kind `AFTER_SEND_COMMIT` also fires after `signal_or_start`
+  and after a rerun.
+- **TypeScript worker child start hook, notices and codec.** The TypeScript
+  worker child receives the start hook, the notice handlers and the value
+  codec of the exported app.
+- **Python `KeyboardInterrupt`.** A Python body that raises `KeyboardInterrupt`
+  ends the attempt as `UNHANDLED_EXCEPTION` with the type named, and the
+  child process stays alive.
 
 ## Unreleased
 
@@ -265,180 +422,6 @@ deployment.
   `RUNNING` and gain `ACTIVE`. `handle.status()` follows. An exhaustive
   `switch` on `WorkflowStatus` needs the new arm.
 
-- **Breaking: a task row stores its origin in place of a boolean
-  (migration 1037).** The column `is_workflow_task` of `horsies_tasks` and
-  `horsies_task_history` is `task_origin`, a text: `PLAIN` (was false) or
-  `GRAPH_NODE` (was true); the CHECK of the live table also admits
-  `RUN_ACTION`, `RUN_REACTION`, `DURABLE_TURN` and `QUEUED_STEP`, and the
-  CHECK of the history table admits the same values except `DURABLE_TURN`.
-  The column `workflow_id` of `horsies_task_history` is `run_id`. New
-  columns of `horsies_tasks`: `run_id` (the run of a task of these four
-  origins, with a foreign key to `horsies_runs` that refuses the delete of
-  a run that a live task names), and the pair `schedule_name` and
-  `scheduled_for` (both set or both NULL). `input` is NULL exactly on a
-  `DURABLE_TURN` row. The send fingerprint is set exactly on a `PLAIN` row,
-  and a history row keeps a rerun input only on `PLAIN` and `RUN_REACTION`
-  (the core writes no `RUN_REACTION` row yet). The terminalization
-  kinds `PAUSE_ABANDON_WORKFLOW`, `WORKFLOW_CANCEL_CLAIM`,
-  `WORKFLOW_CANCEL_CLAIM_BATCH` and `WORKFLOW_CANCEL_WORKFLOW` are
-  `PAUSE_ABANDON_SWEEP`, `RUN_CANCEL_CLAIM`, `RUN_CANCEL_CLAIM_BATCH` and
-  `RUN_CANCEL_SWEEP`, in every history row and every `TASK_MOVED` event;
-  the history kind CHECK also admits `RUN_CANCEL_RUNNING`. The answer
-  `WORKFLOW_TASK` of a refused rerun or cancel is `NOT_A_PLAIN_TASK`, also
-  in every stored rerun answer. Client names: Python
-  `NotEligibleReason.NOT_A_PLAIN_TASK`, `GuardKind.NOT_A_PLAIN_TASK`, the
-  four `TerminalizationKind` members, and `task_origin` (`'PLAIN'` or
-  `'GRAPH_NODE'`) on `TaskSummary`, `TaskDetail` and `ClaimedRowRecord` in
-  place of `is_workflow_task`; Rust `horsies_core::TaskOrigin` (`Plain`,
-  `GraphNode`), `UnknownTaskOrigin`, `NotEligibleReason::NotAPlainTask`,
-  `GuardKind::NotAPlainTask` and the four `TerminalizationKind` variants;
-  TypeScript `TaskOrigin`, `taskOrigin` on the task summary and detail in
-  place of `isWorkflowTask`, and `"NOT_A_PLAIN_TASK"` in
-  `RerunNotEligibleReason`. The monitoring routes answer `task_origin` in
-  place of `is_workflow_task`. The migration is `Exclusive`: it rewrites
-  `horsies_tasks` and every history leaf under an ACCESS EXCLUSIVE lock,
-  and it runs in the advance to release line 3, with migrations 1035 and
-  1036. In the same pass it writes the new text of each of the 14 renamed
-  built-in codes stored in the task tables: the code objects of a live
-  task input and of a history result, each `retry_for` element of the live
-  task options and of a stored rerun input, the code of each attempt row
-  and of each attempt in a history attempt archive, and the history
-  `error_code`. A digest of a rewritten value is the digest of the new
-  value, and a phase-2 pending record that named a rewritten history
-  result takes its new digest; a digest that did not match its value
-  stays as it was. A stored value that holds an old code in a form that no
-  writer writes stops the migration (SQLSTATE 22000) with the task and the
-  place. After the codes, the same pass writes the new stored keys of a
-  live task input and of a history result (the engine keys of a graph node
-  task input and the keys in them, the keys of a child failure, and the
-  keys and values of the error data of an engine code), with the digests as
-  for the codes. So a graph node task that 0.8.2 enqueued is read with its
-  context by a worker of this build. Before the first write, a value that
-  must change and is not in the compact form that horsies writes stops the
-  migration (SQLSTATE 22000) with each place and its row count; after the
-  rewrite, an old engine key that the rewrite leaves stops it (SQLSTATE
-  22000) with the task and the place. A rerun of a history row of origin
-  `RUN_ACTION`, `RUN_REACTION` or `QUEUED_STEP` answers not eligible with
-  `NOT_A_PLAIN_TASK`, as a `GRAPH_NODE` row does. **Breaking:**
-  the error code of the two orphan cancels
-  (`CANCEL_ORPHAN`, `CANCEL_ORPHAN_SWEEP`) is `RUN_CHECK_FAILED` (was
-  `WORKFLOW_CHECK_FAILED`), in new rows and in the history rows of these
-  two kinds; the same text on another kind is a custom code and stays.
-
-- **Breaking: the keys that the engine writes into stored values take run
-  names, and the advance to release line 3 rewrites them (Python, Rust,
-  TypeScript).** The engine keys of a graph node task input:
-  `__h_workflow_ctx__` is `__h_graph_context__` and `__h_workflow_meta__`
-  is `__h_graph_meta__`; in their values `workflow_id` is `run_id` and
-  `task_index` is `node_index`. The keys of a child failure
-  (`CHILD_RUN_FAILED`): `sub_workflow_id` is `child_run_id` and
-  `sub_workflow_summary` is `child_run_summary`. In the error data that the
-  engine writes (`RUN_OUTPUT_SKIPPED`, `RESULT_DESERIALIZATION_ERROR` of a
-  child result, `CHILD_GRAPH_DEPTH_LIMIT_REACHED`, `RUN_ENQUEUE_FAILED`,
-  `WORKER_SERIALIZATION_ERROR` of a child start,
-  `RUN_RECOVERY_LIMIT_REACHED`, `RUN_START_INCOMPLETE`), `workflow_id` is
-  `run_id`, `task_index` is `node_index` and `output_task_index` is
-  `output_node_index`. The `policy` of a `RUN_EXPIRED` error is
-  `paused_run_cancel_after`. The recovery cases
-  `ready_subworkflow_not_started` and `terminal_workflow_running` are
-  `ready_child_graph_not_started` and `all_nodes_terminal_run_active`, in
-  the `case` of a `RUN_RECOVERY_LIMIT_REACHED` error and in the stored
-  recovery failures. These do not change: the Python fields
-  `SubWorkflowFailure.sub_workflow_id` and `sub_workflow_summary`, the
-  `workflow_context` member that a task reads (`workflow_id`,
-  `task_index`), the config field `paused_workflow_cancel_after`, and the
-  message texts. A user key that starts with `__h_` stays refused. Upgrade:
-  the run-table migration writes the new keys and values of a run result, a
-  run error, a node result and a phase-2 quarantine record (with the
-  digests, as for the codes), and the new case of each recovery failure. It
-  changes a data key only in the data of a built-in code that the engine
-  writes with that key, when the data has the members of the engine's
-  form in their order; an `ok` value and the data of a custom code keep
-  their keys. A user value under a built-in engine code, in the engine data
-  form, takes the new keys too: the rewrite cannot tell it from engine
-  data. A value that must change and is not in the compact form that
-  horsies writes makes the migration roll back before it writes anything.
-  Breaking: code that reads these keys or values from a stored value reads
-  the new texts.
-
-- **Breaking: 14 built-in error codes that name the workflow take new
-  names, and the advance to release line 3 rewrites the stored codes
-  (Python, Rust, TypeScript).** The new texts: `WORKFLOW_ENQUEUE_FAILED` is
-  `RUN_ENQUEUE_FAILED`, `SUBWORKFLOW_LOAD_FAILED` is
-  `CHILD_GRAPH_LOAD_FAILED`, `WORKFLOW_RECOVERY_LIMIT_REACHED` is
-  `RUN_RECOVERY_LIMIT_REACHED`, `SUBWORKFLOW_DEPTH_LIMIT_REACHED` is
-  `CHILD_GRAPH_DEPTH_LIMIT_REACHED`, `WORKFLOW_START_INCOMPLETE` is
-  `RUN_START_INCOMPLETE`, `WORKFLOW_CONTEXT_MISSING_ID` is
-  `GRAPH_CONTEXT_MISSING_ID`, `WORKFLOW_NOT_FOUND` (the retrieval code) is
-  `RUN_NOT_FOUND`, `WORKFLOW_PAUSED` is `RUN_PAUSED`, `WORKFLOW_EXPIRED` is
-  `RUN_EXPIRED`, `WORKFLOW_FAILED` is `RUN_FAILED`, `WORKFLOW_CANCELLED` is
-  `RUN_CANCELLED`, `SUB_WORKFLOW_FAILED` is `CHILD_RUN_FAILED`,
-  `WORKFLOW_SUCCESS_CASE_NOT_MET` is `RUN_SUCCESS_CASE_NOT_MET`, and
-  `WORKFLOW_OUTPUT_SKIPPED` is `RUN_OUTPUT_SKIPPED`. The catalog members
-  take the same names (Python and TypeScript `RUN_ENQUEUE_FAILED`, ...;
-  Rust `RunEnqueueFailed`, ...). The Python exception
-  `WorkflowContextMissingId` is `GraphContextMissingId`, and the Python
-  read error `ReadWorkflowContextMissingId` is `ReadGraphContextMissingId`.
-  The start-miss reasons of a paused, cancelled or expired run are
-  `RUN_PAUSED`, `RUN_CANCELLED` and `RUN_EXPIRED`. The handle error code
-  `WORKFLOW_NOT_FOUND` and the
-  monitoring event kinds do not change. Upgrade: the run-table migration
-  writes the new text of each stored built-in code of a run result, a run
-  error, a node result, a node `retry_for` list and a phase-2 quarantine
-  record, and the digests of the quarantine record and of the pending
-  record that names it, in the same statements. Before any write,
-  `horsies upgrade` reads the stored custom codes: a stored custom code
-  whose text is one of the 14 new texts (an error code, an attempt code, a
-  history code, a `retry_for` element), or an attempt archive of a version
-  that the check does not read, ends the run with
-  `CUSTOM_CODE_CHECK_REFUSED`, which names each code or archive
-  version, its place and its row count; nothing is written. The migration
-  runs the same check as its first step. A custom code written after the
-  check of the command makes the migration refuse with SQLSTATE 23514, and
-  the run ends `INSTALL_FAILED`: in the advance from line 2 the failure is
-  recorded and the line stays `MIGRATING`; in the first upgrade of a 0.8.2
-  database, migrations 1010 to 1029 stay applied. Change or remove the
-  rows, then run `horsies upgrade` again. A keyed send,
-  or a send with a given task id, sent before the upgrade with a
-  `retry_for` that names one of the 14 codes, and sent again after it,
-  answers `KEY_CONFLICT` or `PAYLOAD_MISMATCH`: its fingerprint holds the
-  old text, and nothing runs twice. Breaking: code that matches an error
-  code by its text, and a `retry_for` list, take the new texts.
-
-- **Breaking: the SQL functions, their row type and the notify channels of
-  workflows take run names (migration 1036).** Each function
-  `horsies_workflow_<rest>` is `horsies_run_<rest>` (for example
-  `horsies_run_start`, `horsies_run_pause`, `horsies_run_resume`,
-  `horsies_run_cancel`). The other renamed functions:
-  `horsies_finish_workflow_success` is
-  `horsies_finish_graph_node_task_success`;
-  `horsies_monitoring_workflow_run`, `horsies_monitoring_workflow_runs` and
-  `horsies_monitoring_workflow_node` are `horsies_monitoring_run`,
-  `horsies_monitoring_runs` and `horsies_monitoring_graph_node`;
-  `horsies_notify_workflow_status_change` is
-  `horsies_notify_run_status_change`;
-  `horsies_abandon_nodes_of_paused_workflows` is
-  `horsies_abandon_nodes_of_paused_runs`;
-  `horsies_cancel_nodes_of_cancelled_workflow` is
-  `horsies_cancel_nodes_of_cancelled_run`;
-  `horsies_find_non_runnable_workflow_tasks` is
-  `horsies_find_non_runnable_graph_node_tasks`;
-  `horsies_node_downstream_subworkflow` is
-  `horsies_node_downstream_child_graph`; `horsies_cancelled_runs` is
-  `horsies_cancelled_claims` and `horsies_run_claim_states` is
-  `horsies_claim_states` (their "run" is a claim of a task). The row type
-  `horsies_workflow_step_row` is `horsies_run_advance_row`.
-  `horsies_monitoring_workflow_names` keeps its name. The notify channels
-  `workflow_done` and `horsies_workflow_status` are `horsies_run_done` and
-  `horsies_run_status`: a `LISTEN` on an old channel gets no notification.
-  The Rust constant `horsies_core::web::CHANNEL_TOPICS` names
-  `horsies_run_status`. The lineage kind of a send that is not a rerun
-  (`p_lineage_kind` of `horsies_enqueue_task`) is `ORIGINAL` in place of
-  `FIRST_RUN`; the function refuses `FIRST_RUN` as an unknown lineage
-  kind. The migration renames each function in place and creates again
-  each function whose text names a renamed function, the type, a channel
-  or the lineage kind. It runs in the advance to release line 3, with
-  migration 1035; it reads and writes no table row.
 - **Breaking: a run that is `PENDING` or `RUNNING` is now `ACTIVE`
   (Python, Rust, TypeScript).** A run has one state while it is in
   progress. The run state types hold `ACTIVE` in place of `PENDING` and
@@ -451,10 +434,8 @@ deployment.
   filter of the run list read (`list_workflow_runs(status=...)` in Python,
   `WorkflowRunsQuery::with_status` in Rust, `WorkflowRunsQuery.status` in
   TypeScript) matches the stored state: a filter of `PENDING` or `RUNNING`
-  now matches no run. Node and task states do not change. Upgrade: the
-  migration that maps each stored `PENDING` and `RUNNING` run to `ACTIVE`
-  runs in the advance to release line 3 (`horsies upgrade` with this
-  build). Breaking: an exhaustive `match` or `switch` on the run state
+  now matches no run. Node and task states do not change. Breaking: an
+  exhaustive `match` or `switch` on the run state
   needs the `ACTIVE` arm in place of the two, and code that compares a
   run state with `PENDING` or `RUNNING` compares with `ACTIVE`.
   The run list status filter takes the run state type in Python
@@ -499,8 +480,7 @@ deployment.
   transaction wakes the workers a few round trips after the commit, and the
   caller's transaction runs no `NOTIFY`. The role of a caller's connection
   that sends needs `SELECT` and `INSERT` on the two new tables and `USAGE` on
-  the sequence `horsies_notice_outbox_id`. Migration 1034 runs in the
-  advance to release line 3.
+  the sequence `horsies_notice_outbox_id`.
 - **Core: a claimed task that no live worker can run waits for one for a
   grace (Python, Rust, TypeScript).** A claim selects rows by queue,
   execution class and due time, not by task name. Before, a worker that
@@ -519,7 +499,7 @@ deployment.
   behaviour before this change. The release counts under the new reason
   `awaiting_capable_worker` of `horsies_task_claims_released_total`, and
   the `ClaimReleased` event has the reason `AWAITING_CAPABLE_WORKER`
-  (event contract version 16). Rust: `NoCapableWorkerGraceMs` (a
+  (event contract version 24). Rust: `NoCapableWorkerGraceMs` (a
   `BoundedU32`), `DEFAULT_NO_CAPABLE_WORKER_GRACE_MS`,
   `MAX_NO_CAPABLE_WORKER_GRACE_MS` and `OutOfBounds`. TypeScript:
   `recovery.noCapableWorkerGraceMs`. Migration 1033 adds the nullable
@@ -527,8 +507,7 @@ deployment.
   `horsies_release_unregistered_claims` the arguments
   `p_no_capable_worker_grace_ms` and `p_awaiting_delay_cap_ms`, the outcome
   `AWAITING_CAPABLE_WORKER` and the result column `awaiting_since`, and
-  makes `horsies_start_attempt` clear the column; it runs in the advance to
-  release line 3. Breaking: an exhaustive
+  makes `horsies_start_attempt` clear the column. Breaking: an exhaustive
   `match` or `switch` on `ReleaseReason` needs the new arm. Each worker
   logs one warning when a task name starts to wait, with the task name,
   the queue and the grace that is left, and no warning for the other rows
@@ -582,9 +561,7 @@ deployment.
   disagreement between the catalog and the database is still reported and
   left for an operator, also a lost partition whose index name another
   relation holds (`FOREIGN_INDEX`). A partition older than the horizon stays
-  under `absent_leaves`. Migration 1030 is `Online` and is the first
-  migration of release line 3: it runs in the advance to line 3, with
-  migrations 1031 to 1037.
+  under `absent_leaves`.
   Until that pass, the published readers refuse the dropped partition with
   the retryable `55H01`, and a worker that meets the refusal runs the pass
   early (migration 1031, next entry).
@@ -606,11 +583,10 @@ deployment.
   meaning. The reader stamp carries renderer version 3. The migration
   publishes the readers in its transaction and is `Online`.
   A worker sends an end write that `55H01` refused again within its span: a
-  held end within `min(RB, F)`. An end that the worker does not hold
-  (`database_outage_tolerance` `None`) is sent again within its one span
-  (`min(I, F)`) for this refusal only; a send that was not sent or whose
-  outcome is unknown is never sent again. The refusal starts an early
-  coverage pass on that worker, outside the reaper gate. Each reaper pass
+  held end within `min(RB, F)`. An end that the worker does not hold is sent
+  again within its one span (`min(I, F)`) for this refusal only; a send that
+  was not sent or whose outcome is unknown is never sent again. The refusal
+  starts an early coverage pass on that worker. Each reaper pass
   reads `horsies_history_readers_current()` first: readers that are not
   current run the coverage pass in that reaper pass, before its recovery
   steps. A worker runs at most one early pass per spacing. The spacing starts
@@ -626,7 +602,7 @@ deployment.
   `55H01` is a statement failure (not `HORSIES_SCHEMA_MISSING`) with the retry
   rule `WHEN_CAUSE_CLEARS`: roll back, and send again in a new transaction
   after the next coverage pass. The monitoring API answers 503 in place of
-  500. Migration 1031 runs in the advance to release line 3.
+  500.
 
 - **Python, Rust and TypeScript: a lab bench measures the end path of a
   returned result.** `tools/end-path-bench/` runs the worker of each client in
@@ -637,39 +613,9 @@ deployment.
   `SHARED_ASYNC` docs now state the time of one read of the keys of a large
   record.
 
-- **A worker that stops while its reaper holds the cluster-wide reaper gate
-  holds the gate for a bounded time (Python, Rust, TypeScript).** The gate
-  transaction sets `idle_in_transaction_session_timeout` to the idle bound `T`
-  for itself only, and the reaper sends `SELECT 1` on it every 5 s while its
-  pass runs. A worker process that stops (SIGSTOP, a stopped container) sends
-  nothing, so the server ends its gate session after `T`, and the next reaper
-  interval of another worker takes the gate. Before, the gate stayed held
-  until the process ended, and no reaper of the cluster ran a recovery step.
-  `T` is `5 s + 2 × min(D, 5 s) + U + 5 s + 1 s`: `D` is the runner heartbeat
-  interval, and `U` is the longest unit of a pass (the longest of a partition
-  leaf creation of `D + 10 s` and a leaf detach statement of 15 s). `T` is 28 s
-  for `D` = 1 s and 151 s for `D` = 120 s. With the default configuration `T`
-  is 61 s, and recovery resumes within `T` plus one check interval, 91 s. The
-  class coverage read and the client family read of the reaper now run within
-  `D`, as its other statements, and not within `pool_timeout_seconds`. On a
-  pool with no worker loops (`horsies-core` used directly), `D` is
-  `pool_timeout_seconds`; when that gives a `T` above the largest
-  `idle_in_transaction_session_timeout` that the server accepts, the reaper
-  passes of that worker run with no gate, with one WARN. A pass runs a unit of
-  work only when the bound of the unit ends before the lease of the gate; a
-  failed keep-alive, or a lease that ends with no reply, stops the pass before
-  its next unit (best effort: each recovery statement still judges its rows
-  under its own locks). New counters: `horsies.recovery.gate.lost` (a pass
-  lost its gate; one WARN), and `horsies.recovery.gate.busy_past_bound` (a run
-  of intervals in which another session held the gate past `T` plus one check
-  interval; one INFO, and one INFO when the gate is free again). A pass that
-  holds the gate past that bound logs one WARN from its own worker, with the
-  step it is in. The gate serializes the passes of a cluster; it does not give
-  one pass per interval.
-
 - **Python, Rust and TypeScript: the deadline of an `ISOLATED` task stops at
   the return of the body.** The child now sends a new frame, `isolated_end_path`
-  (protocol version 10), at the latch of the end path, before the encode of the
+  (protocol version 18), at the latch of the end path, before the encode of the
   result starts. The worker then holds no deadline for the run: a result that
   the body returned before `timeout_ms` is kept, and the encode does not count
   toward `timeout_ms`. While the end path works, the child reports its work
@@ -999,60 +945,12 @@ deployment.
   1 MiB, and never joins it. New public names: `bodyReturned`,
   `endPathWork`, `BodyReturnedRecord`, `EndPathStepRecord`.
 
-- **Core: the worker protocol version is 9; a child reports the progress of
-  the end path of a run, and the worker holds a due backstop for the frames
-  that the child is writing.** The new child frame `end_progress` names the
-  run and a count of the work of its end path (`work`, at most
-  `16 x (MAX_BODY_BYTES + 1)`). A run that has reported it is in the stop
-  report `EndPathReported`: its deadline no longer applies, and its first
-  backstop is due no earlier than the end-path window after each report (an
-  async run: the cancel grace and 10 s; a thread run: 10 s). A count that is
-  not larger than the last one is a protocol violation. The inbox keeps one
-  `end_progress` frame for each run and merges a new one into it, so the
-  mailbox bound is 5 frames for each seat and 2 for the child. A run in its
-  end path whose own backstop kills the child ends `TASK_TIMEOUT` and is
-  retried isolated; the cancel of an operator or of a lost claim moves the
-  first backstop to the same window. A backstop that comes due while a frame
-  of the child is in reception waits for that frame and one second after it
-  (the wait ends when no byte arrives for 10 s). A worker and a child of
-  different protocol versions refuse each other. The child side that sends
-  `end_progress` is not part of this change.
-
-- **Breaking: `RELEASE_LINE_ADVANCED` is removed; every call gives
-  `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED` (Python, Rust,
-  TypeScript).** A send, a workflow start, a send in the caller's
-  transaction and a rerun in it gave one code, `RELEASE_LINE_ADVANCED`, for
-  two states; the schema install call already gave two. Now every call
-  gives the same two codes, and neither is retryable for this build:
-  `RELEASE_LINE_NEWER` (the database is at a release line above the line of
-  this build; the error carries `stored`, the stored line, and `own_line`)
-  and `RELEASE_LINE_SUPERSEDED` (an advance away from the line of this
-  build is migrating; the error carries `own_line` and `to_line`, the
-  target line, and has no `stored`; run a build of the target line).
-  `RELEASE_LINE_NOT_YET_ADVANCED` is unchanged. The resend methods refuse
-  both new codes. Python classes: `TaskSendReleaseLineNewer` and
-  `TaskSendReleaseLineSuperseded`, `TaskSendInReleaseLineNewer` and
-  `TaskSendInReleaseLineSuperseded`, `RerunInReleaseLineNewer` and
-  `RerunInReleaseLineSuperseded`, `WorkflowStartReleaseLineNewer` and
-  `WorkflowStartReleaseLineSuperseded`, `DatabaseReleaseLineNewer` and
-  `DatabaseReleaseLineSuperseded`; the `...ReleaseLineAdvanced` classes
-  are removed. Rust variants `ReleaseLineNewer` and `ReleaseLineSuperseded`
-  on `TaskSendError`, `TaskSendInError`, `RerunInError`,
-  `WorkflowStartError` and `DatabaseOperationError`. TypeScript error kinds
-  `releaseLineNewer` and `releaseLineSuperseded`. In the core crate
-  (`horsies-core`), the variant `ReleaseLineAdvanced` of `BrokerError`,
-  `RerunError`, `ScheduleFireError` and `CallerStatementFailure` is split
-  the same way: `ReleaseLineNewer` carries `stored` (the stored stage) and
-  `own_line`, and `ReleaseLineSuperseded` carries `own_line` and `to_line`;
-  the field `past` is removed. Breaking: an exhaustive `match` or `switch`
-  on these types needs the new arms.
-
 - **Breaking: the lease of a child that holds a run is the run lease
   (Python, Rust, TypeScript).** The names change: `ClaimLease` is
   `RunLease`; the exit code constant `CLAIM_LEASE_ENDED_EXIT_CODE` is
   `RUN_LEASE_ENDED_EXIT_CODE` (the value stays 83); the field and the
   parent frame tag `claim_lease` of the child frames are `run_lease`; the
-  worker protocol version is 8; the crash reason of exit code 83 reads
+  worker protocol version is 18; the crash reason of exit code 83 reads
   `exit code 83 (the run lease ended)` (core constant
   `RUN_LEASE_ENDED_TEXT`). A worker and a child of different protocol
   versions refuse each other. The setting `claim_lease_ms` is unchanged:
@@ -1118,70 +1016,6 @@ deployment.
   wait starts wakes that wait. In the example, the next send starts at
   17 s. With no confirmation during the sends of an end, the waits are
   unchanged. The deadline of each send is unchanged.
-- **Release line: a recorded failed migration of an advance is its own
-  refusal, `RELEASE_LINE_MIGRATION_FAILED` (core, Python, Rust, TypeScript).
-  Breaking: a match over these errors has one more class.** While the stored
-  line is `MIGRATING` and records an advance migration that the server
-  refused with a permanent SQLSTATE, a process was refused as
-  `RELEASE_LINE_NOT_YET_ADVANCED` (retryable; a worker start exits 1). That
-  code tells the operator to run `horsies upgrade`, which meets the same
-  failure again. Now the refusal names the record: the lines of the advance
-  (`from_line`, `to_line`), the line of the build (`own_line`), the
-  migration (`version`), its SQLSTATE (`sqlstate`; a `SqlStateCode` in
-  Rust), its text (`failure`) and the time of the record (`failed_at`, UTC,
-  as text). It is not retryable, and the resend methods refuse it. Fix the
-  cause that it names, then run `horsies upgrade` with a build of `to_line`:
-  its settle clears the record. These paths read the record: the check at
-  the first operation (the schema install, a producer, a worker start), the
-  install under the install lock, the finish of an abandoned advance by a
-  worker, the take of the liveness lock at a worker start, and the write
-  fence (`55H02`) of a send, a workflow start and a schedule fire. A read
-  of the record that fails keeps `RELEASE_LINE_NOT_YET_ADVANCED`. A worker start ends with the
-  boot cause `RELEASE_LINE_MIGRATION_FAILED`, exit 1. A schedule fire stays
-  due and logs the refusal. The `result` label of the send metric has the
-  new value `RELEASE_LINE_MIGRATION_FAILED`. New classes:
-  `DatabaseReleaseLineMigrationFailed`, `TaskSendReleaseLineMigrationFailed`
-  and `WorkflowStartReleaseLineMigrationFailed` (Python and TypeScript; the
-  TypeScript `kind` is `releaseLineMigrationFailed`), the Rust variants
-  `ReleaseLineMigrationFailed` of `DatabaseOperationError`, `TaskSendError`
-  and `WorkflowStartError` with their codes, and
-  `WorkerBootCause::ReleaseLineMigrationFailed`; in the core,
-  `BrokerError::ReleaseLineMigrationFailed` and the struct
-  `ReleaseLineMigrationFailed`. A send or a rerun in the caller's
-  transaction that the write fence refuses as not yet advanced, while an
-  advance from a line below this build's line migrates, returns the record
-  in the same statement and the same snapshot as the stage: `horsies_send_in`,
-  `horsies_rerun_in_read`, `horsies_rerun_in` and `horsies_rerun_in_refusal`
-  have the four new columns `migration_failed_at`, `migration_failed_version`,
-  `migration_failed_sqlstate` and `migration_failure`. The call reads
-  nothing more, opens no second connection and takes no second lock, and
-  gives `RELEASE_LINE_MIGRATION_FAILED`; the statement wrote nothing, and
-  the transaction stays usable. New classes: `TaskSendInReleaseLineMigrationFailed`
-  and `RerunInReleaseLineMigrationFailed` (Python), the TypeScript kind
-  `releaseLineMigrationFailed` of the send-in and rerun-in errors, and the
-  Rust variants `ReleaseLineMigrationFailed` of `TaskSendInError` and
-  `RerunInError`, with the code `RELEASE_LINE_MIGRATION_FAILED` in
-  `TaskSendInErrorCode` and `RerunInErrorCode`. The line watch of a running
-  worker that reads its line as not yet advanced reads the record too: the
-  worker drains and fails with the new cause `RELEASE_LINE_MIGRATION_FAILED`
-  (`WorkerFailCause::ReleaseLineMigrationFailed`), exit 1.
-
-- **Release line: a refusal of a send or a rerun in the caller's
-  transaction names the stage that the write fence answered from (core).**
-  `horsies_send_in`, `horsies_rerun_in_read`, `horsies_rerun_in` and
-  `horsies_rerun_in_refusal` read the stored line from the snapshot of the
-  caller's transaction. In a `REPEATABLE READ` or `SERIALIZABLE`
-  transaction whose snapshot is older than a transition, the refusal named
-  the stage before the transition: for example the refusal of the fence
-  for a migrating advance named the stage `ADVANCE_REQUESTED`. Now each
-  function reads the stage from `horsies_release_line_fence_stage()`, whose
-  body the transitions replace together with the body of the fence, under
-  ACCESS EXCLUSIVE on `horsies_release_line`. The new internal function
-  `horsies_release_line_fence_migrating(p_from_line, p_to_line)` builds both
-  bodies for a migrating advance; `horsies_begin_line_migration` calls it.
-  Migrations 1012, 1019, 1021 and 1024 change in place. A refusal of
-  `RELEASE_LINE_NEWER` whose stage is not above the line of this build is
-  refused as a row that does not fit the statement.
 - **Observability: a run stopped for a lost claim has its own replace
   reason and span end (core, Python, Rust, TypeScript).** When a worker
   loses the claim of a running attempt, it stops the run. The replace of
@@ -1195,67 +1029,6 @@ deployment.
   cancel still records `killed_by_parent` and `TASK_CANCELLED`. The event
   contract version is 15: the `ReplaceReason` choice of the events has the
   new value `CLAIM_LOST`.
-- **A first `horsies upgrade` from 0.8.x that stops after migration 1010 or
-  1011 is completed by the next installing process (Python, Rust,
-  TypeScript).** The first upgrade from a build before the release line
-  runs each migration in its own transaction. A stop after migration 1010
-  or 1011 committed left no release line table and a newest migration that
-  no release applies. Every process of the new build read it as a schema of
-  a build before the release line and was refused with
-  `RELEASE_LINE_NOT_YET_ADVANCED`. The 0.8.x workers refuse the newer
-  schema at their start. So no worker ran until `horsies upgrade` ran
-  again. Now the next process whose schema mode installs
-  (`MIGRATE_AND_VALIDATE` at its first operation, or the install call)
-  completes the chain under the install lock and settles the line of its
-  build. It runs the steps of the install of `horsies upgrade` on a
-  database with no release line: the read of the stored line under the
-  lock, the read of the live workers of a build before the release line,
-  the pending migrations, and the settle in the transaction of the last
-  migration. A live worker of a build before the release line refuses it
-  with `RELEASE_LINE_NOT_YET_ADVANCED`, and nothing is written. A stop
-  whose newest migration is 1009 or lower looks like a database of a
-  release before the release line: it is still refused, and a rerun of
-  `horsies upgrade` completes it. A process that does not install is
-  refused as before.
-- **A first install that stops before migration 1012 commits no longer needs
-  `horsies upgrade` (Python, Rust, TypeScript).** A first install into an
-  empty database ran each migration in its own transaction. A first install
-  that stopped between migrations 1000 and 1012 (the process died, its
-  connection was cut, or a statement failed) left the bookkeeping table
-  `horsies_migrations` without the release line table. Every later process
-  read it as a schema of a build before the release line and was refused
-  with `RELEASE_LINE_NOT_YET_ADVANCED`, and only `horsies upgrade`
-  completed it. Now the first transaction of a first install runs
-  migrations 1000 through 1012, each with its bookkeeping row. A stop
-  before that transaction commits leaves the database empty; a stop after
-  it leaves the release line table with no row. In both cases the next
-  process whose schema mode installs completes the install at its first
-  operation. A database with the bookkeeping table and no release line
-  table is a database of a build before the release line (or of a first
-  upgrade from one that stopped), and it is refused as before, except a
-  first upgrade that stopped after migration 1010 or 1011. An install
-  into a database that holds migrations runs each pending migration in its
-  own transaction, as before.
-- **Core: `horsies upgrade` tries the step that writes `MIGRATING` again
-  after a lock wait.** The step takes the lock on `horsies_release_line`
-  after every open transaction of a producer that called the write fence.
-  Its transaction waits for that lock at most `pool_timeout_seconds`
-  (`lock_timeout`), and now has a deadline of that lock wait plus
-  `pool_timeout_seconds`. The server ends the wait first (SQLSTATE
-  `55P03`), the transaction rolls back on the holder session, which keeps
-  the advance holder lock, and the run reads the drain again 5 s later and
-  tries again, at most 3 tries; then it ends
-  `LINE_TABLE_LOCK_WAIT_EXHAUSTED` and the request stays. Before, the
-  deadline was the lock wait itself and started before `BEGIN`, so it
-  ended first: the session was cancelled or its `ROLLBACK` was not sent,
-  and the run ended `DATABASE_UNAVAILABLE` at its next read. The advance
-  wait no longer ends the run during these tries (before, a run with no
-  older worker seen ended `OLDER_LINE_WORKERS_LIVE` with no worker after
-  its second try): the drain had ended. A `ROLLBACK` that fails after a
-  lock wait still discards the holder session; the run then ends
-  `DATABASE_UNAVAILABLE` at that step, with the failure of the
-  `ROLLBACK`. The settle that runs alone takes the same deadline.
-
 - **Python: an idle task child frees the last result it wrote and the last
   run frame it took, in the isolated, the shared async and the shared thread
   mode.** The writer thread of a shared child (async or thread) kept the last
@@ -1266,38 +1039,6 @@ deployment.
   frames, also kept the last run frame that they took until the next one.
   Each now drops the result after its write and the run frame after its run.
 
-- **Core: a first operation that meets an install in progress waits for
-  it.** A first install holds the install lock from migration 1000, which
-  creates `horsies_migrations`, to the transaction of its last migration,
-  which settles the release line. The release line check at the first
-  operation reads the line before the install lock. A reading there that
-  finds no settled line and refuses the process (the bookkeeping table and
-  no release line table; or, for an `ObserveOnly` or `AssumeInitialized`
-  handle, no settled line) no longer decides: the check reads the line again
-  in one transaction that holds the install lock in share mode
-  (`pg_try_advisory_xact_lock_shared`), and that reading decides. The check
-  waits only while an install holds the lock. The pause between two tries
-  backs off with jitter: its ceiling starts at 25 ms and doubles after each
-  pause up to 250 ms, and each pause is drawn at random between half its
-  ceiling (at least 25 ms) and its ceiling, so the tries of processes that
-  start together spread apart. A handle that installs (`MigrateAndValidate`)
-  waits at most `INSTALL_LOCK_WAIT` (300 s, the wait of an installer); a
-  handle that does not install (`ObserveOnly`, `AssumeInitialized`) waits at
-  most its `pool_timeout_seconds`. Then the check fails with
-  `BrokerError::InstallLock` (`WaitBoundReached`, retryable). The lock lives
-  in that transaction only, so the read works through a pooler in
-  transaction mode and leaves no lock behind.
-  - Admitted: an installing process in every order (before, one that read
-    the catalog while another process ran its chain was refused with
-    `RELEASE_LINE_NOT_YET_ADVANCED`); a process that does not install and
-    reads while an install holds the lock (admitted when that install
-    settles the line within its `pool_timeout_seconds`).
-  - Still refused: a process that does not install and reads before any
-    install holds the lock (an empty database or no settled line); and,
-    when no install holds the lock, a schema before the release line (every
-    process; `horsies upgrade` installs into it) and a line table with no
-    row (a process that does not install).
-  - A stored stage still refuses at once.
 - **A workflow's recovery count resets after a pass that recovers it
   (Python, Rust, TypeScript).** A workflow fails with
   `WORKFLOW_RECOVERY_LIMIT_REACHED` after `workflow_recovery_failure_limit`
@@ -1334,9 +1075,8 @@ deployment.
   count stays after a restart. The slot stays due and fires again at the
   next tick; at the third refused fire of the same slot the scheduler moves
   the row past the slot and records no run, as before. A count belongs to
-  its slot: a refusal of a later slot starts again at 1. A refusal of the
-  release line, and a failure whose cause may clear, are not counted and
-  keep the schedule due.
+  its slot: a refusal of a later slot starts again at 1. A failure whose
+  cause may clear is not counted and keeps the schedule due.
 - **A send in the caller's transaction after an installation reset sends
   once more on the new id (Python, Rust, TypeScript).** A process keeps the
   installation id that its app's handle read. After `horsies installation
@@ -1368,18 +1108,6 @@ deployment.
   that found a commit (`ANSWER` and `TASK`), after the read that found it.
   `NOT_RECORDED` takes no transaction id and writes no WAL. Both functions
   keep their arguments and results, and stay `VOLATILE`.
-- **An older build of a release line is refused beside a newer migration of
-  its line that is recorded as failed (Python, Rust, TypeScript).** The
-  schema install admitted an older build beside the newer migrations of its
-  line also when a bookkeeping row above the build's chain was recorded as
-  failed (`success` false), while the build that ships that migration
-  refuses the database. Now the install of the older build refuses it in
-  the same way: `schema migration N is recorded as failed`
-  (`MigrationIncomplete`), with the oldest failed version, and nothing
-  changes. The schema probe of the web UI applies the same rule when its
-  highest successful version is above the expected one, and answers
-  `MISMATCH`. `OBSERVE_ONLY` and `ASSUME_INITIALIZED` read no bookkeeping
-  row and do not change.
 - **Core: the rows of a batch cancelled at its end-write deadline are sent
   alone afterwards.** The worker writes the plain successes of several tasks
   in one statement, up to 64 rows and 8 MiB of results. Each send of a task
@@ -1400,26 +1128,6 @@ deployment.
   write one task result at peak load; with a shorter interval, each send of a
   large result can be cancelled until the end-write span ends.
 
-- **An older build of a release line starts beside the newer migrations of
-  its line (Python, Rust, TypeScript).** A release that keeps the release
-  line may add `Online` migrations. A process of an older build of the same
-  line that started after them was refused by its schema install ("database
-  schema version N is newer than this build supports (M)"); a worker exited
-  with `SCHEMA_REFUSED` and code 1. In a rolling deploy, a pod of the old
-  build that restarted before the rollout replaced it did not start. The web
-  UI of the old build answered `MISMATCH` and refused its actions
-  (`SCHEMA_INCOMPATIBLE`). Now a database whose stored release line is the
-  line of the build and does not migrate (settled at it, or an advance from
-  it requested), and whose migrations up to the newest version of the build
-  are its own chain, admits the build in every schema mode. The install does
-  not apply, change or check the newer migrations, and `horsies upgrade` of
-  the old build on a settled line ends `ALREADY_SETTLED`. The web UI answers
-  `MATCH`, with the newer stored version in `schema_version`, and serves its
-  actions. During a drain the release line check still decides first: a
-  producer of the old build starts, a worker exits 82. With no settled line,
-  the newer migrations are refused as before; a database at another line,
-  or with an advance that migrates, is refused at once by the release line
-  check.
 - **Core: an answer that reports an earlier commit commits with a wait for
   synchronous replication (migration 1027).** PostgreSQL waits for the
   synchronous standbys at a commit only when the transaction took a
@@ -1438,8 +1146,8 @@ deployment.
   a task with no live row), the admin cancel, the workflow node finish with
   no phase-2 record, a repeated send (found in history or at the task row
   insert), the command reads `horsies_command_result` and
-  `horsies_rerun_command_result` (now `VOLATILE`), the settle of the first
-  release line, and the refusals of pause and resume. A schema install that
+  `horsies_rerun_command_result` (now `VOLATILE`), and the refusals of pause
+  and resume. A schema install that
   finds the schema ready answers only after one such commit
   (`confirm_ready_install`), so a ready answer never rests on an install
   commit that is on the primary only. WAL is one sequence, so the wait of
@@ -1529,58 +1237,6 @@ deployment.
   cancel request (within 5 s) and 5 s for the reply. No config or API
   change.
 
-- **One schema install call (Python, Rust, TypeScript). Breaking: the Rust
-  database ping no longer installs the schema,
-  `PostgresBroker.ensure_schema_initialized` is removed, and two new error
-  variants widen the database error types.**
-  `app.install_schema()` and `await app.install_schema_async()` (Python),
-  `app.install_schema().await` and `app.blocking().install_schema()` (Rust),
-  `await app.installSchema()` (TypeScript)
-  run the schema step of the app's handle now: the step that the first send
-  runs otherwise (the core call `CoreConnection::install_schema`). Call it
-  once at process start, before the first send. In
-  `MIGRATE_AND_VALIDATE` it reads the stored release line, applies the
-  pending migrations of the build, settles the build's line on an empty
-  database, records or checks the client family and runs the coverage pass,
-  and answers `SchemaInstalled(version)` (Rust
-  `SchemaInstall::Installed { version }`). In `OBSERVE_ONLY` and
-  `ASSUME_INITIALIZED` it reads the release line only and answers
-  `SchemaInstallNotRun()` (Rust `SchemaInstall::NotRun`). It never advances
-  the release line. A success is kept for the handle; a failure is not. A
-  refusal of the stored release line is its own failure class, not
-  `SCHEMA_INIT_FAILED`: `RELEASE_LINE_NOT_YET_ADVANCED`
-  (`DatabaseReleaseLineNotYetAdvanced`, retryable: run `horsies upgrade`
-  with the build), the new `RELEASE_LINE_NEWER` (`DatabaseReleaseLineNewer`,
-  with `stored` and `own_line`, not retryable) and the new
-  `RELEASE_LINE_SUPERSEDED` (`DatabaseReleaseLineSuperseded`, with
-  `own_line` and `to_line`, not retryable). Every other failure is
-  `SCHEMA_INIT_FAILED`. Python: the failure union is
-  `DatabaseSchemaInstallError`, the answer union `SchemaInstall`; the sync
-  form answers `ASYNC_CONTEXT` on a thread that runs an event loop. Rust:
-  the failure is `DatabaseOperationError`. TypeScript: the answer is
-  `SchemaInstall` (`{ kind: "installed", version }` or
-  `{ kind: "notRun" }`), the failure union `InstallSchemaError`
-  (`releaseLineNotYetAdvanced`, `releaseLineNewer`, `releaseLineSuperseded`
-  with `ownLine` and `toLine`, `schemaInitFailed`, and `seatRelayFull` in a
-  `SHARED_THREAD` body, where the call goes through the seat relay).
-  `horsies scheduler` installs in the core start of the scheduler
-  (`SchedulerService::start_with_retries`, the same schema step), which
-  retries a retryable failure.
-  Breaking: Rust `Horsies::ping_database` connects and runs one `SELECT 1`,
-  with no release line read and no schema statement; code that used it to
-  install the schema calls `install_schema`. Python
-  `PostgresBroker.ensure_schema_initialized` is removed, with no
-  replacement on the broker: call `app.install_schema_async()`. Breaking:
-  the new variants widen closed types, so an exhaustive `match` on them
-  needs the new arms: in Python, `DatabaseErrorCode` (`RELEASE_LINE_NEWER`,
-  `RELEASE_LINE_SUPERSEDED`) and the unions `DatabaseCoreError` and
-  `DatabaseOperationError` (`DatabaseReleaseLineNewer`,
-  `DatabaseReleaseLineSuperseded`); in Rust, `DatabaseErrorCode` and
-  `DatabaseOperationError` (`ReleaseLineNewer`, `ReleaseLineSuperseded`);
-  in TypeScript, `DatabaseErrorCode` (`RELEASE_LINE_NEWER`,
-  `RELEASE_LINE_SUPERSEDED`).
-  A send and a workflow start give the same two codes.
-
 - **Breaking: a database failover heals itself (Python, Rust,
   TypeScript).** Breaking in each client: a URL with no
   `target_session_attrs` connects only to a server that takes writes; three
@@ -1610,8 +1266,8 @@ deployment.
   - A pooled connection that answers 25006 is closed, not handed out again.
   - Breaking: a process that writes asks for `read-write` when its URL has
     no `target_session_attrs`: every app handle whatever its schema mode,
-    every worker, scheduler and worker child, and `horsies upgrade`,
-    `horsies installation reset` and `check --live`. The driver reads
+    every worker, scheduler and worker child, `horsies installation reset`
+    and `check --live`. The driver reads
     `SHOW transaction_read_only` once per new connection, refuses a standby
     or a primary whose transactions are read-only with a transient connect
     failure, and tries the next host of the URL. The `horsies web` and
@@ -1644,8 +1300,7 @@ deployment.
 
 - **Core: a worker start no longer gives up on a fault that can clear.**
   The 30 s limit of a start attempt now applies only to the checks that
-  run no DDL: the client family read, and the release line read of a
-  handle that installs no schema. The schema install has no limit of the
+  run no DDL: the client family read. The schema install has no limit of the
   start: each of its steps keeps its own (the install lock wait of 300 s,
   the lock wait of each migration, the deadline of each statement other
   than the migration text), and a migration or an index build runs as long
@@ -1688,7 +1343,7 @@ deployment.
   the Python `ModelBootCause` gains `NotReadyInTime`; the `slots_down`
   column stores them as `child_pool_setup_failed` and `not_ready_in_time`;
   the `SlotDown` event carries them as `SlotDownCause` variants, and the
-  event contract version is 14. A match on `ClearableBootCause`,
+  event contract version is 24. A match on `ClearableBootCause`,
   `ModelBootCause` or `SlotDownCause` needs the new arms.
 
 - **Scheduler: the start retries a database error that can clear
@@ -1703,11 +1358,8 @@ deployment.
   tried again after the backoff of the `resilience` section
   (`database_retry_initial_ms`, `database_retry_max_ms`,
   `database_retry_max_attempts`; no limit by default), with one error line
-  per try. A database that does not admit this build's release line yet
-  is such an error: the scheduler waits until the advance to its line
-  settles, as the Python command did before. An error that does not clear
-  (a newer release line, or an advance away from this build's line among
-  them), or the last error after the budget, ends the start with exit 1.
+  per try. An error that does not clear, or the last error after the budget,
+  ends the start with exit 1.
   A stop signal during the start exits 0; the stop writes no state. A
   failed read or write of the state rows at start is now an error of the
   start; before, it was logged and the start went on. A state write whose
@@ -1725,60 +1377,6 @@ deployment.
   `SchedulerStartEnd` is new; `CoreScheduler.start_async` answers
   `SchedulerStopped` when a stop request ends the start.
 
-- **Release line: an abandoned advance recovers by itself (core, Python,
-  Rust).** A worker of the older line that restarts while an advance request
-  of its line has no holder (the `horsies upgrade` run ended) is refused as
-  superseded (exit 82) and records the first read that found no holder
-  (`holder_free_seen_at`, on the database clock). Once 10 minutes passed
-  from that read with no holder, a restarting worker withdraws the request
-  and starts; a run of `horsies upgrade` that holds the request again, or a
-  read that finds a live holder, clears the record, so only a span with no
-  holder counts. Supervisors restart a worker that exits 82 with backoff.
-  New `horsies upgrade --withdraw` (Python, Rust; core
-  `PostgresBroker::withdraw_advance`, report `withdraw_report`, outcome
-  `AdvanceWithdrawn` and error `WithdrawError`, re-exported by the Rust
-  client) withdraws a request that no running `horsies upgrade` holds at
-  once, with the outcome `WITHDRAWN`, or refuses with `NOT_REQUESTED`, `ADVANCE_IN_PROGRESS`,
-  `MIGRATION_STARTED`, `LINE_CHANGED`, `POOL_SETTINGS_REFUSED`,
-  `DATABASE_UNAVAILABLE` or `ROW_DECODE` (exit 1). A run of `horsies upgrade`
-  never withdraws its own request. A worker of the newer line whose start
-  finds `MIGRATING` to its own line with no holder finishes the advance under
-  the advance holder lock and the install lock: the rest of the chain, or
-  the settle alone when no migration is pending; then, as a worker that
-  finds the advance already settled, it runs its own install (the client
-  family check and the pending migrations of the line). `ADVANCE_IN_PROGRESS`
-  names any session that holds the advance: a running `horsies upgrade`, or
-  a worker that finishes it. A statement of an advance migration that the
-  server refuses with a permanent SQLSTATE is recorded on the release
-  line (`migration_failed_at`, `migration_failed_version`,
-  `migration_failed_sqlstate`, `migration_failure`); while it is recorded,
-  no worker tries the advance again (the start is refused as
-  `RELEASE_LINE_MIGRATION_FAILED`, exit 1), `horsies upgrade` still tries it,
-  and its settle clears the record. Migration 1012 creates the four failure columns with
-  the table `horsies_release_line`, with the CHECK
-  `horsies_release_line_failure_record`. Migration 1024 adds the column
-  `holder_free_seen_at`, the CHECK `horsies_release_line_advance_records`
-  (`NOT VALID`) and the functions `horsies_release_line_records`,
-  `horsies_withdraw_abandoned_line_advance` and
-  `horsies_record_line_migration_failure`, and replaces
-  `horsies_request_line_advance`, `horsies_begin_line_migration`,
-  `horsies_settle_line_advance` and `horsies_withdraw_line_advance` in place;
-  migration 1025 validates the CHECK. Both are `Online`.
-
-- **Worker: one fault gives one exit code.** The fail-closed exits of a
-  worker have a fixed order: 82 (the database moved past the worker's
-  release line) before 79 (the liveness lock not held past its regain bound
-  with a task held) before 1 or 77 (the runner heartbeats). The runner
-  heartbeat watchdog reads the decision of the liveness watchdog before it
-  closes the registry of held tasks, and ends the process with 82 or 79 when
-  that decision gives one; during its 120 s grace the liveness watchdog
-  still ends the process with 82 or 79. A worker that holds no task never
-  exits 79. The log line of an exit 79 names both `unconfirmed_s` and
-  `uncovered_s` (or `runner_beats = "not started"`). The process exits once,
-  with the code of the first exit: a second watchdog that ends it at the
-  same time runs no second host drain, and past 3 s ends the process itself
-  with that first code.
-
 - **Breaking: the mint failure of a plain rerun is `ValidationFailed`.** A
   rerun in the app's transaction whose new task id cannot be minted fails
   with `RerunError::ValidationFailed { message, cause }`, the name of a send
@@ -1791,22 +1389,6 @@ deployment.
   (`kind: "idMintRefused"`, `code: "ID_MINT_REFUSED"`) is replaced by
   `RerunValidationFailed` (`kind: "validationFailed"`,
   `code: "VALIDATION_FAILED"`) in `RerunStepRefused`.
-
-- **TypeScript: `<entry> upgrade --withdraw`.** The command withdraws an
-  advance request that no running `upgrade` holds, at once: the outcome
-  `WITHDRAWN` ends with exit code 0, and `NOT_REQUESTED`,
-  `ADVANCE_IN_PROGRESS`, `MIGRATION_STARTED`, `LINE_CHANGED`,
-  `POOL_SETTINGS_REFUSED`, `DATABASE_UNAVAILABLE`, `ROW_DECODE` and
-  `CONNECT_FAILED` end with exit code 1 and write nothing. The report text is
-  the core's, as in Python and Rust.
-
-- **Breaking (TypeScript): a superseded worker run is an orderly end, not
-  an error.** The run of `<entry> worker` returns `ok` with
-  `{ kind: "superseded", toLine, reason, exitCode }` next to
-  `{ kind: "stopped", exitCode }` (the type `WorkerEnded`, which replaces
-  `WorkerStopped`), and the `superseded` variant is removed from
-  `WorkerRunError`. The command still writes its line, waits for the core
-  log records, and exits with the `exitCode` of the run end (82).
 
 - **Core: the finalize batcher bounds the bytes of a batch and its queue,
   and the held ends flush with a jitter after a reconnect.** One batched
@@ -1824,175 +1406,13 @@ deployment.
   `horsies_finalize_queue_full_total`) counts it. A row joins a batch when
   at least `runner_heartbeat_interval_ms` less 250 ms of its span is left,
   so a batch statement's deadline is cut by at most 250 ms; before, the one
-  send of an end that is not held (every end under
-  `OutageTolerance.none()`) always had less than that left at the take and
-  was written in a statement of its own. When the liveness lock is
+  send of an end that is not held always had less than that left at the take
+  and was written in a statement of its own. When the liveness lock is
   confirmed again after a loss, each held end that waits between two sends
   waits a random time from 0 to `min(5 s, half of the time left in its
   span)` before its send, and for 5 s the batcher runs its steady flushers
   only: no surge flusher starts, and a running surge flusher takes no new
   batch.
-
-- **Release line: run end, exit code 82, send and start errors, web
-  code (Python, Rust).** A worker whose release line an advance superseded
-  no longer ends the process in the core: its run returns
-  `WorkerRunEnd::Superseded { to_line, reason }`, where `to_line` is the
-  line that superseded it (Python `WorkerSuperseded`; Rust
-  `WorkerEnded::Superseded`, an orderly end in the `Ok` of `run_worker`;
-  `SupersededReason` is `ADVANCE_REQUESTED` or `ADVANCED_WHILE_RUNNING`),
-  and `horsies worker` writes its logs, then exits 82 ("superseded, do not
-  restart"). A worker that finds the database
-  moved past its line while it runs exits 82 at once from its liveness
-  watchdog, with no drain; when its stop ends first, the run ends
-  `Superseded` with `ADVANCED_WHILE_RUNNING`, also after a stop error. New
-  start causes `RELEASE_LINE_NEWER` and `RELEASE_LINE_SUPERSEDED` (exit 82)
-  and `RELEASE_LINE_NOT_YET_ADVANCED` (exit 1) replace `DATABASE_REFUSED`
-  for a start that the release line refuses; a line that moved back while
-  the worker ran ends it with the new fail cause
-  `RELEASE_LINE_NOT_YET_ADVANCED` (exit 1). The core gives the exit code
-  of each run end (`WorkerRunEnd::exit`, `WorkerExit`; Python
-  `exit_code` on each run end record), and each CLI exits with it;
-  `RELEASE_LINE_SUPERSEDED_EXIT_CODE` (82) is in the exit-code catalog. A
-  send or a workflow start that the release line refuses is
-  `RELEASE_LINE_NEWER` (the database moved past this build; never
-  retryable; the resend methods refuse it), `RELEASE_LINE_SUPERSEDED` (an
-  advance away from this build is migrating; never retryable; refused by
-  the resend methods) or `RELEASE_LINE_NOT_YET_ADVANCED` (retryable;
-  `resend` and `resend_start` accept it). `NEWER` and `NOT_YET_ADVANCED`
-  carry `stored` (the stored line that the refusal read: `StoredLine` in
-  Rust, its text in Python) and `own_line`; `SUPERSEDED` carries `own_line`
-  and `to_line`:
-  `TaskSendError::ReleaseLineNewer` / `ReleaseLineSuperseded` /
-  `ReleaseLineNotYetAdvanced`,
-  `WorkflowStartError::ReleaseLineNewer` / `ReleaseLineSuperseded` /
-  `ReleaseLineNotYetAdvanced`,
-  Python `TaskSendReleaseLineNewer`, `TaskSendReleaseLineSuperseded`,
-  `TaskSendReleaseLineNotYetAdvanced`, `WorkflowStartReleaseLineNewer`,
-  `WorkflowStartReleaseLineSuperseded`,
-  `WorkflowStartReleaseLineNotYetAdvanced`, `DatabaseReleaseLineNewer`,
-  `DatabaseReleaseLineSuperseded` and `DatabaseReleaseLineNotYetAdvanced`. A producer write or a schedule
-  fire that the write fence refuses (`HR001`, `55H02`) reads the stored
-  stage once within the deadline of the write (`horsies_release_line_stage()`,
-  no `pg_locks` read) and is `BrokerError::ReleaseLineNewer`,
-  `BrokerError::ReleaseLineSuperseded` or the new
-  `BrokerError::ReleaseLineNotYetAdvanced`; a failed read keeps the
-  statement refusal. A refused schedule fire keeps the schedule due; it no
-  longer moves the schedule past its slot. A line that the database does
-  not admit yet is retryable wherever it is found; a worker start still
-  refuses it at once. The monitoring app refuses an action with HTTP 503
-  and code `RELEASE_LINE_INCOMPATIBLE` when the stored release line does not
-  admit this build, and `/api/meta` shows the actions disabled with that
-  reason; the schema version and the line are read in one probe read
-  (kept for 60 s, a failed read for 5 s). Breaking: new variants in
-  `WorkerRunEnd`, `WorkerBootCause`, `WorkerFailCause`, `TaskSendError`,
-  `TaskSendErrorCode`, `WorkflowStartError`, `WorkflowStartErrorCode`,
-  `DatabaseOperationError`, `DatabaseErrorCode`, `ScheduleFireError` and
-  `BrokerError`; `BrokerError::ReleaseLineNewer`
-  carries `stored: StoredLine` and `own_line`, and
-  `BrokerError::ReleaseLineSuperseded` carries `own_line` and `to_line`; `Worker::run` returns
-  `WorkerRunCompleted`; Rust `Horsies::run_worker` returns
-  `Result<WorkerEnded, WorkerRunError>` (`WorkerEnded::Stopped` or
-  `WorkerEnded::Superseded`), and `WorkerStopped` is removed; the documented exit contract of `horsies worker`
-  was 0 or 1. Start the worker again after exit code 82, with a wait. An
-  abandoned advance request (the upgrade run died during the drain) has no
-  holder: a restarted older worker withdraws it, or an operator runs the
-  upgrade again.
-
-- **`horsies upgrade`: the operator command that advances the release line
-  (Python, Rust). Breaking: an install into a schema before the release line
-  is refused.** `horsies upgrade` (Python) and `<binary> upgrade` (Rust)
-  advance the release line of the app's database to the line of the build
-  (the core operation `PostgresBroker::upgrade`). The run needs two
-  connections of the session pool at once (`pool_size + max_overflow` below
-  2 ends with `SESSION_POOL_TOO_SMALL` before any write). It holds the
-  advance holder lock on a session of its own (a second run ends with
-  `ADVANCE_IN_PROGRESS`), reads the stored line and:
-  - no release line (an empty database, a schema before migration 1012, or
-    the line table with no row) and no live worker: installs the chain and
-    settles the build's line (`FIRST_LINE_SETTLED`); with a live worker of an
-    earlier build, read before the install and again under the install lock:
-    `WORKERS_WITHOUT_RELEASE_LINE`, nothing installed;
-  - at the build's line: applies the pending migrations of the line
-    (`ALREADY_SETTLED`);
-  - at an older line: writes the advance request, waits while the workers of
-    the older line drain (one read every 5 s; a worker whose lock is free is
-    waited its owner-gone span, also after its row is gone), writes
-    `MIGRATING`, runs the pending migrations under the install lock and
-    settles in the transaction of the last one, or alone when the advance has
-    no migration (`SETTLED`). The wait ends at the largest, over the waited
-    workers, of the sum of 5 s, the recorded lock release bound and the
-    owner-gone span, plus 10 s and `pool_timeout_seconds`
-    (`OLDER_LINE_WORKERS_LIVE`, the request stays). At default bounds with
-    one host that sum is 747.5 s. A live worker of a build before the release
-    line ends the drain with `WORKERS_WITHOUT_RELEASE_LINE`; `MIGRATING` that
-    meets its lock wait on the line table 3 times ends it with
-    `LINE_TABLE_LOCK_WAIT_EXHAUSTED`. Each end in the drain names both ways
-    out: run `horsies upgrade` again, or start one worker of the older line,
-    which withdraws the request;
-  - an abandoned request of the build's line continues the drain; an
-    abandoned request to another line is withdrawn and replaced;
-    `MIGRATING` to the build's line continues at the install;
-  - a database ahead of the build: `RELEASE_LINE_NEWER`; `MIGRATING` to
-    another line: `ADVANCE_CONFLICT`. Neither writes.
-
-  The other ends are `LOCK_WAIT_EXHAUSTED`, `INSTALL_FAILED`, `LINE_CHANGED`,
-  `DATABASE_UNAVAILABLE`, `POOL_SETTINGS_REFUSED`, `ROW_DECODE` and
-  `INTERRUPTED`. `SIGTERM` and
-  `SIGINT` cancel a run at its next safe point (an install that started runs
-  to its end); `INTERRUPTED` names what stays: nothing written, the request
-  (a rerun continues the drain, an older worker that starts withdraws it), or
-  `MIGRATING` (a rerun installs and settles). Exit status 0 with the report
-  on stdout for `SETTLED`, `FIRST_LINE_SETTLED` and `ALREADY_SETTLED`, 1 with
-  the report on stderr otherwise. The process install at the first
-  operation of a worker or a producer now refuses a database that holds the
-  migration bookkeeping table and no release line table (a schema before
-  migration 1012) with `ReleaseLineRefusal::NotYetAdvanced`, in every schema
-  mode; an empty database still installs and settles the build's line. This
-  also refuses a fresh install that stopped before migration 1012 (for
-  example a lost connection during the first install): `horsies upgrade`
-  completes it. `StoredLine::NoLineTable` is replaced by `NoSchema` and
-  `SchemaBeforeLine`, and the refusal text names `horsies upgrade`.
-
-- **TypeScript: `<entry> upgrade`.** `cli.run(app)` runs `horsies upgrade` as
-  the command `upgrade [--log-level LEVEL]` (default `INFO`): the core
-  operation on a core handle of its own (schema mode `OBSERVE_ONLY`; the run
-  does its own install), closed at the end. The command prints the core's
-  report: on stdout with exit code 0 for `SETTLED`, `FIRST_LINE_SETTLED` and
-  `ALREADY_SETTLED`, on stderr with exit code 1 for every other outcome, and
-  `CORE_CALL_REFUSED` with exit code 1 when the core of the process refuses
-  the run. The core writes the outcome name in the last record of the run
-  (logger `horsies.cli`). The first `SIGTERM` or `SIGINT` cancels the run at
-  its next safe point; a later signal writes one line and changes nothing. The
-  `horsies` bin refuses `upgrade` and names the entry.
-
-- **TypeScript: release line run end, exit code 82, send and start
-  errors.** The worker run of `<entry> worker` ends `superseded` (with the
-  target line and the reason `ADVANCE_REQUESTED` or `ADVANCED_WHILE_RUNNING`) when
-  an advance of the release line superseded it, and a start can fail with
-  `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED` or
-  `RELEASE_LINE_NOT_YET_ADVANCED`. Each run end carries `exitCode`, the
-  exit code that the core gives to the end, and `<entry> worker` exits with
-  it after the bounded wait of `cli.run` for the core log records: 0 for a
-  stop, 82 ("superseded") for a superseded run and for the
-  start causes `RELEASE_LINE_NEWER` and `RELEASE_LINE_SUPERSEDED`, 1 for
-  each other end. `RELEASE_LINE_SUPERSEDED_EXIT_CODE` (82) is in the
-  generated exit-code catalog. `TaskSendError` gains
-  `TaskSendReleaseLineNewer`, `TaskSendReleaseLineSuperseded` and
-  `TaskSendReleaseLineNotYetAdvanced`, and `WorkflowStartError` gains
-  `WorkflowStartReleaseLineNewer`, `WorkflowStartReleaseLineSuperseded` and
-  `WorkflowStartReleaseLineNotYetAdvanced`, each with `stored` (the stored
-  line as text; none on `Superseded`, which carries `toLine`) and `ownLine` (a `number`, 1 to 65535; a core value outside
-  that range is a defect of the bridge and throws). `app.resend` takes
-  `RELEASE_LINE_NOT_YET_ADVANCED` (`RetryableSendError`), and
-  `app.resendStart` takes it as `RetryableStartError<R>`; the automatic
-  resend of `resendOnTransientError` does not send it again. The web
-  handler gives the core's 503 `RELEASE_LINE_INCOMPATIBLE` unchanged.
-  Breaking: new members in `TaskSendError`, `SendFailure`,
-  `RetryableSendError`, `WorkflowStartError` and `DatabaseErrorCode`; the
-  parameter of `app.resendStart` is `RetryableStartError<R>`; the
-  documented exit codes of `<entry> worker` were 0, 1 and 2; the field `own`
-  of the `app.sendIn` errors `releaseLineNewer`, `releaseLineSuperseded` and
-  `releaseLineNotYetAdvanced` is now `ownLine`.
 
 - **Rerun in the caller's transaction is a command (Python, Rust).** A rerun
   in a transaction that the caller owns now has the shape of a send in it,
@@ -2009,8 +1429,8 @@ deployment.
   write fence, the installation check, then the source read) and, decided
   from its row, `horsies_rerun_in` (the new task, lineage `RERUN`) or
   `horsies_rerun_in_refusal` (the refusal of the source, recorded). Each
-  checks the release line and the installation before it reads or writes,
-  and each answer is a row, so a refusal leaves the transaction usable. A
+  checks the installation before it reads or writes, and each answer is a
+  row, so a refusal leaves the transaction usable. A
   refusal that the statements know returns at the call
   (`RerunInError::Refused` / `RerunInRefused`, with the command id) and is
   recorded as a `horsies_command_answers` row of kind `TASK_RERUN`:
@@ -2269,8 +1689,8 @@ deployment.
   `CommandReadHandleError` (`Open(BrokerError)` or
   `PoolsNotReopened(PoolSettingsError)`). `TokioPostgresCaller` runs its
   statement in one round trip (`query_typed_one`), for a rerun too. The new page "Send in Your Transaction" states the semantics:
-  isolation and `40001`, locks, the release-line fence, delay and wake-up
-  timing, the database role, the installation id after a reset, the cost
+  isolation and `40001`, locks, delay and wake-up timing, the database role,
+  the installation id after a reset, the cost
   of answer rows, and sends from task bodies.
 
 - **Core: a draining node of a cancelled or expired workflow ends (migration
@@ -2372,25 +1792,22 @@ deployment.
   `start_refused` of the label `reason` of `horsies.task.starts.refused`. The
   charged attempt counts in `horsies.task.attempts` with the outcome `FAILED`
   and the code `START_REFUSED`, and a retry it schedules in
-  `horsies.task.retries` under that code. Protocol version 7: a version-6
-  child and a version-7 worker refuse each other by the protocol check. The
-  migration declares `Online`. Breaking: exhaustive matches on the stop
+  `horsies.task.retries` under that code. Protocol version 18: a child and a
+  worker of different protocol versions refuse each other by the protocol
+  check. The migration declares `Online`. Breaking: exhaustive matches on the stop
   reason and on the operational error codes see one more value.
 
 - **Core: the send of a task in the caller's transaction (migration 1019).**
   The new function `horsies_send_in` sends one task inside a transaction that
   the caller owns, on the caller's connection: the task commits or rolls back
   with the caller's own writes, and the call never commits, rolls back or
-  changes a setting. The statement calls the release-line fence first, then
-  checks that the database holds the installation id of the caller's handle,
-  then that the command id is new, then that the retention class is
-  registered, and only then sends the task as `horsies_enqueue_task` does,
-  with the command id as the task id. Every answer is a returned row, never
-  an SQL error, so a refusal leaves the caller's transaction usable:
-  `ENQUEUED`, `KEY_REPLAYED`, `REFUSED_KEY_CONFLICT`,
-  `REFUSED_RETENTION_CLASS_NOT_REGISTERED`, `RELEASE_LINE_NEWER`,
-  `RELEASE_LINE_SUPERSEDED`, `RELEASE_LINE_NOT_YET_ADVANCED` (`NEWER` and
-  `NOT_YET_ADVANCED` with the stored line), and
+  changes a setting. The statement checks that the database holds the
+  installation id of the caller's handle, then that the command id is new,
+  then that the retention class is registered, and only then sends the task
+  as `horsies_enqueue_task` does, with the command id as the task id. Every
+  answer is a returned row, never an SQL error, so a refusal leaves the
+  caller's transaction usable: `ENQUEUED`, `KEY_REPLAYED`,
+  `REFUSED_KEY_CONFLICT`, `REFUSED_RETENTION_CLASS_NOT_REGISTERED`, and
   `OTHER_INSTALLATION` (with the stored id). A key replay and a key conflict
   write one row of the new table `horsies_command_answers`; a send that
   enqueued has its task row as its answer; a class that is not registered
@@ -2414,9 +1831,8 @@ deployment.
   transaction ends. The core builds the statement from a checked send
   (`CheckedSend::send_in_statement`), maps its row
   (`SendInStatement::answer`), classifies a driver error by its SQLSTATE
-  (`42883`/`42P01` read the stored line on the app's handle:
-  `ReleaseLineNewer`, `ReleaseLineSuperseded`, `HorsiesSchemaMissing`, or `ReleaseLineNotRead`
-  when that read fails; class `40` and `08` retry the whole transaction),
+  (`42883`/`42P01` read `HorsiesSchemaMissing`; class `40` and `08` retry
+  the whole transaction),
   installs the schema on the app's handle by its schema mode before the
   first send (`PostgresBroker::send_in_installation`, as a plain send does),
   and reads answers (`PostgresBroker::task_send_command_result`). The
@@ -2434,60 +1850,6 @@ deployment.
   databases as a third argument. The migration adds one table and three
   functions, replaces `horsies_key_reservation_claim` in place and changes no
   table: `Online`.
-
-- **Core: the release line check at the first operation, and the line watch
-  of a running worker. Breaking.** Every handle reads the stored release line
-  once, before any migration, in every schema mode. For a Rust or TypeScript
-  handle the read runs at its first send, workflow start, result read, task
-  or workflow info read, or health read; for a Python handle at
-  `ensure_schema_initialized` or its first operation; for a worker at its
-  start. A database at a newer line, an older line, an advance from an older
-  or a newer line, or (for a handle that does not install) no line refuses
-  the process at once with `BrokerError::ReleaseLine`
-  (`ReleaseLineRefusal::Newer`, `NotYetAdvanced` or `Superseded`), not
-  retryable; an advance from the build's line that migrates refuses every
-  process as `Superseded`. A requested advance from the build's line refuses
-  a worker while the advance holder lock is held; when no session holds it
-  (the advance was abandoned) the worker withdraws the request
-  (`horsies_withdraw_line_advance`) and starts; producers continue during the
-  drain and withdraw nothing. A stored line that changes during the check
-  gives `BrokerError::ReleaseLineChanged` (retryable).
-  - `ObserveOnly` and `AssumeInitialized` handles still run no schema
-    statement, but they now read the line: such a handle is now refused on an
-    empty database, on a database before migration 1012, on a database of
-    another line, and while an advance from its line migrates, where before
-    it ran. The Python and TypeScript `install_schema` of those modes now
-    connect: a database that cannot be reached gives `SCHEMA_INIT_FAILED`
-    (retryable) where it gave `SchemaInstallNotRun` / `notRun`. The Python
-    scheduler with `ASSUME_INITIALIZED` now waits for the database at its
-    start (`horsies scheduler` retries the schema step with the worker
-    resilience settings), where before it started at once.
-  - An install reads the line before it waits for the install lock, and again
-    under the lock before its first migration: an install that waited while
-    another installer settled another line is refused and applies nothing. An
-    install into an empty database or a database with no settled line runs and
-    settles the build's line; a schema before migration 1012 is refused (only
-    `horsies upgrade` installs into it).
-  - The liveness probe of a running worker reads the stored line (one
-    statement every 5 s, in place of `SELECT 1`; the new function
-    `horsies_release_line_stage()` of migration 1012 reads no `pg_locks`). A
-    server refusal of that read keeps the lock confirmed; a connection failure
-    or a timeout is a lost lock, as before. An advance requested from the
-    worker's line stops the worker: it stops claiming, drains, deletes its own
-    liveness row while it holds the lock (only after a clean stop: every end
-    written, no claimed row left, the runner heartbeats not failed closed;
-    `horsies_end_worker_liveness` now answers `OWNS_ROWS` and keeps the row of
-    a worker that owns a CLAIMED or RUNNING row), releases the lock and exits
-    with code 82 ("superseded"); a stop that ends with an
-    error exits with that error. A database at no settled line or at a line
-    below the worker's (the line moved back, for example a restore) stops the
-    worker the same way: it stops claiming, drains, keeps its liveness row and
-    ends with `BrokerError::ReleaseLine` (`NotYetAdvanced`), exit code 1. A
-    database that moved past the worker's line while it ran (it missed the
-    request) makes the worker fail closed with exit code 82: every child that
-    holds a task is killed and the process ends with no drain. A worker
-    refused at its start still ends with the boot cause `DATABASE_REFUSED` and
-    exit code 1.
 
 - **A claim of a task name that the worker does not register waits for a
   worker that can run it.** A claim selects rows by queue and class, not by
@@ -2521,7 +1883,7 @@ deployment.
   make the claim pass run again at once. A failed return statement does not
   hold back the registered rows of the pass: they are dispatched. New
   release reason `registered_elsewhere` (`ReleaseReason::RegisteredElsewhere`,
-  event value `REGISTERED_ELSEWHERE`; event contract version 13). Docs:
+  event value `REGISTERED_ELSEWHERE`; event contract version 24). Docs:
   Deploying Code Changes describes the rolling deploy, the skip and the
   costs, and gives worker images with different task sets their own queues.
 
@@ -2542,8 +1904,7 @@ deployment.
   for the outcome write drain, in place of a fixed 30 s: the longer of the
   end-write span of a held end (the smaller of the regain bound and
   `finalizing_stale_threshold_ms`) and `runner_heartbeat_interval_ms`, plus
-  10 s for the cancel of the last statement; with no outage tolerance,
-  `runner_heartbeat_interval_ms` plus 10 s. Each end write stops by itself
+  10 s for the cancel of the last statement. Each end write stops by itself
   within it: a held end at the end of its end-write span, and an end that is
   not held after its one send. That one send must start and end within the
   smaller of `runner_heartbeat_interval_ms` and
@@ -2636,9 +1997,9 @@ deployment.
   core (`horsies._core.ChildFrameLink`), where the lease of each frame is
   recorded at its receipt, and its lease watch and exit are native too: a
   task body that holds the GIL, for example in a C call, delays none of them.
-  That exit flushes no Python buffer. Protocol version 6: the run frames
-  carry `run_lease`, and the parent frame `run_lease` renews it (a
-  version-5 child and a version-6 worker refuse each other by the protocol
+  That exit flushes no Python buffer. Protocol version 18: the run frames
+  carry `run_lease`, and the parent frame `run_lease` renews it (a child and
+  a worker of different protocol versions refuse each other by the protocol
   check). Breaking: log and alert rules that read child exit codes see code
   83.
 
@@ -2667,8 +2028,8 @@ deployment.
   counter `horsies.finalize.unstarted_released` with
   the label `from` (`claimed`, `running`; Prometheus
   `horsies_finalize_unstarted_released_total`). An added function is not a
-  contract change: the contract snapshot gains one line and the release line
-  stays 2. The migration declares `Online`.
+  contract change: the contract snapshot gains one line. The migration
+  declares `Online`.
 
 - **TypeScript: the idempotency key horizon. Breaking: `idempotencyKeyHorizon`
   is required in `AppConfigInput`.** The horizon is a `Temporal.Duration` in
@@ -2721,31 +2082,6 @@ deployment.
   is added `NOT VALID`); migration 1015 validates the CHECK in its own
   transaction. Both are `Online`. The rerun's reservation window
   (`RerunEnqueuePolicy`) keeps its 30-day bound.
-
-- **Core: migration locking.** Each migration declares how it locks the
-  tables that a live worker uses: `Online` (catalog changes, new functions
-  and tables) or `Exclusive` (a table rewrite, or a full read of an existing
-  table under ACCESS EXCLUSIVE, such as a CHECK validated in the same
-  transaction; migrations 1001-1006 and 1012). The transaction of each
-  migration sets `lock_timeout` before its text. `lock_timeout` bounds each
-  lock wait of the transaction, so one run can wait up to the number of lock
-  waits in the migration times the wait, and up to 5 runs. `Online`: the smallest
-  outage tolerance of the live workers (liveness rows whose advisory lock is
-  held; a row with a free lock does not count) and the installer's
-  `pool_timeout_seconds`. `Exclusive`: the installer's `pool_timeout_seconds`.
-  The wait is at least 1 ms (PostgreSQL reads 0 as no limit): a live worker
-  with `OutageTolerance.none()`, or with no recorded tolerance, gives 1 ms. A
-  migration that meets its wait (SQLSTATE 55P03) rolls back and the install
-  runs again, as after a deadlock, at most 5 runs; then the install fails with
-  the retryable statement error of the last run, whose statement name is the
-  migration's script name (it carries the version); the version and the wait
-  are logged.
-  Each migration also declares its contract change: `Compatible`, or
-  `NeedsAdvance` (a build of the older line cannot run beside it). A
-  migration that is `Exclusive` or `NeedsAdvance` runs only in an advance:
-  pending on a database settled at the build's own release line, it stops
-  the install with a panic that names it (a release defect). The contract
-  snapshot lists each such migration (`migration <version> ADVANCE`).
 
 - **Core: the worker claims nothing while its liveness lock is not held.**
   The claim loop claims nothing, and starts no row held for its queue cap,
@@ -2801,8 +2137,8 @@ deployment.
   no task in it has time left (at the latest at the `timeout_ms` of the tasks
   it holds). The worker writes nothing for a stopped run
   (`AttemptRecorded` with `NotHeld`). The event value `AttemptEnd` gains
-  `ClaimLost { end: LostClaimEnd }` (event contract version 10); the
-  parent-child protocol is version 5 (`cancel_run` carries its `cause`). The
+  `ClaimLost { end: LostClaimEnd }` (event contract version 24); the
+  parent-child protocol is version 18 (`cancel_run` carries its `cause`). The
   runner beat statement also answers, on the beat connection, for each held
   run that gets no beat (CLAIMED, or RUNNING with the finalizing marker, at
   this worker and claim generation). A beat pass counts as covered for the
@@ -2813,93 +2149,13 @@ deployment.
 
 - **Core: held ends count for liveness and gate the claims.** The worker
   keeps a registry of the attempt ends whose writes wait, bounded by its seat
-  count and by its resolved `held_results_budget` (bytes). The liveness
-  watchdog counts a held end as a held task, so a worker that holds only ends
-  fails closed (exit 79) past its regain bound, as it does for a running task.
-  The runner heartbeats, the cancel routing and the fail-closed kill read
-  only the dispatches that children run. The claim loop claims nothing while
-  the held ends are at the seat count or the free part of the budget is below
-  one seat's share. New gauge `horsies.finalize.held_bytes` (Prometheus
+  count. The liveness watchdog counts a held end as a held task, so a worker
+  that holds only ends fails closed (exit 79) past its regain bound, as it
+  does for a running task. The runner heartbeats, the cancel routing and the
+  fail-closed kill read only the dispatches that children run. The claim loop
+  claims nothing while the held ends are at the seat count. New gauge `horsies.finalize.held_bytes` (Prometheus
   `horsies_finalize_held_bytes`). A Prometheus name whose metric name ends
   with its unit no longer repeats the unit.
-
-- **A finished task's end survives a database outage up to the declared
-  tolerance (breaking).** The outcome writer reads each end once, builds its
-  stored envelope once, and holds the end in the held ends with the byte
-  length of its stored payload. A held end is sent again for its end-write
-  span, `min(regain bound, finalizing_stale_threshold_ms)` from the read, in
-  place of three retries (about 3.5 s). Each send has the end-write deadline
-  `min(runner_heartbeat_interval_ms, time left in the span)`; the wait between
-  sends starts at 0.5 s, doubles up to 5 s, and ends early when the liveness
-  lock is confirmed again after a loss. An end that is not held
-  (`OutageTolerance.none()`, the held ends at the seat count, or a result
-  larger than the free part of `held_results_budget`) gets one send at once,
-  whose deadline is `min(runner_heartbeat_interval_ms,
-  finalizing_stale_threshold_ms)`; it is never dropped before that send. In
-  the finalize batcher, a plain success whose span ended while it waited for
-  its batch is not sent, and a row with less than
-  `runner_heartbeat_interval_ms` of its span left is written alone, so no
-  row cuts the deadline of another row. A `TASK_TIMEOUT` write hands over to
-  its crash-recovery form after four failed sends, within the same span; the
-  crash-recovery form sends nothing when the span ended first. An attempt
-  counts as held for the liveness watchdog from the moment its child takes
-  the run to the end of its write, with no gap, also when its end is not
-  held and gets its one send. The hold of an end is given back when phase 1
-  of its write ends, before phase 2 of a workflow task and before the claim
-  loop is woken. The claim gate counts an end on its way from its slot to
-  its writer as a held end. The event value `AttemptRecord.RetriesExhausted`
-  is renamed `AttemptRecord.EndWriteSpanEnded` with the field `last_send`
-  (`ROW_UNCHANGED`, or `COMMIT_UNKNOWN` once any send of the end may have
-  committed; the new closed type `SpanEndState`) (event contract version 11;
-  Python `AttemptRecordEndWriteSpanEnded`, Rust
-  `AttemptRecord::EndWriteSpanEnded { last_send }`; TypeScript
-  `AttemptRecordEndWriteSpanEnded`, `SpanEndState`). The release of a claim
-  that no child took keeps its three sends; when they fail it records
-  `AttemptRecord.LeftToRecovery` in place of `RetriesExhausted`, and the
-  claim lease returns the row. New gauge `horsies.finalize.held_ends` and
-  counters `horsies.finalize.unheld_ends` and `horsies.finalize.span_ended`
-  (Prometheus `horsies_finalize_held_ends`,
-  `horsies_finalize_unheld_ends_total`, `horsies_finalize_span_ended_total`).
-  While the claim gate of the held ends is closed, the worker also starts
-  none of the rows that wait for their queue cap. Breaking (Rust):
-  `FinishWorkflowSuccess.result_json` and `PlainSuccess.result_json` are
-  `Arc<str>`: a send again shares the text.
-
-- **Core: the release line (migration 1012). Breaking: a cluster runs one
-  release line.** The release line is the number of the cluster contract
-  (`core/contract/release_line`, now 2). Migration 1012 adds the table
-  `horsies_release_line` (one row) and a write fence. The migration writes no
-  row: the install writes the first row, settled at the line of the installing
-  build, in the transaction of the last migration it applies
-  (`horsies_settle_first_line`); until then the fence admits no line. The
-  producer functions `horsies_enqueue_task`, `horsies_fire_schedule`,
-  `horsies_workflow_start`, `horsies_cancel_task`, `horsies_workflow_pause`,
-  `horsies_workflow_resume` and `horsies_workflow_cancel` take the writer's
-  line as their last argument and refuse a line that the database does not
-  admit, with SQLSTATE `HR001` (the writer's line is older; not retryable) or
-  `55H02` (it is newer, or an advance migrates; retryable). Nothing of a
-  refused write commits. The functions of the advance are added
-  (`horsies_request_line_advance`, `horsies_begin_line_migration`,
-  `horsies_settle_line_advance`, `horsies_withdraw_line_advance`,
-  `horsies_release_line_state`, `horsies_live_workers_below_line`,
-  `horsies_end_worker_liveness`); no command calls them yet.
-  `horsies_begin_line_migration` answers `WORKERS_LIVE` and changes nothing
-  while a worker of a line below the target holds its liveness lock, and it
-  refuses a transaction that is not `READ COMMITTED`; it and
-  `horsies_settle_line_advance` refuse `lock_timeout = 0` (SQLSTATE `25000`).
-  Each worker records its release line, regain bound, outage tolerance and
-  lock release bound in its liveness row (`horsies_take_worker_liveness`
-  takes them and answers `TAKEN`, `HELD_ELSEWHERE`, `LINE_SUPERSEDED` or
-  `LINE_NOT_YET_ADVANCED`); a worker whose line is not the settled line does
-  not start. The reaper's owner read (`horsies_unheld_worker_owners`) also
-  returns each owner's recorded regain bound. A send, workflow start, cancel,
-  workflow pause, resume or cancel that meets a function that an advance
-  dropped (SQLSTATE `42883` or `42P01`) is the error
-  `BrokerError::ReleaseLineNewer` when the stored line moved past the
-  build's line (`RerunError::ReleaseLineNewer` for a rerun in the handle's
-  own transaction). The earlier signatures are dropped: stop every worker,
-  scheduler and producer of an earlier build before the first start of this
-  build.
 
 - **Rust: `CallerTransaction` has a second required method, `sql_state`
   (breaking for a user-written adapter).** `fn sql_state(error: &Self::Error)
@@ -2953,48 +2209,6 @@ deployment.
   such a connection and, in `AUTOCOMMIT` mode, committed at once. `RerunOutcome`
   has one more variant: a `match` that ends in `assert_never` needs the new
   case.
-
-### Database outage tolerance (Python, Rust, TypeScript)
-
-- **`database_outage_tolerance` is required in `AppConfig`.** It is
-  `OutageTolerance.none()` (the worker holds no result through an outage) or
-  `OutageTolerance.tolerate(duration=..., held_results_budget=...)` (Rust:
-  `OutageTolerance::tolerate(duration, held_results_budget)?`). The duration is
-  1 ms to 3,600,000 ms; the budget is a `ByteSize` from 1 byte to 16 GiB. A
-  value outside its bound is refused with `OUTAGE_TOLERANCE_INVALID`
-  (`HRS-230`). `AppConfig::from_database_url` takes the tolerance as its second
-  argument. A JSON or TOML config needs the key `database_outage_tolerance`.
-- **TypeScript: `databaseOutageTolerance` is required in `AppConfigInput`.** It
-  is `OutageTolerance.none()` or
-  `OutageTolerance.tolerate({ durationMs, heldResultsBudget })`, with
-  `heldResultsBudget` a `ByteSize` (`ByteSize.mebibytes(256)`), and
-  `WorkerProfileInput.heldResultsBudget` replaces the budget of one profile.
-  `Horsies.create` refuses a value outside its bound with `HRS-230` and the
-  path of the field.
-- **A worker profile may replace the budget.** `WorkerProfile.held_results_budget`
-  (`Option<ByteSize>` in Rust). With `OutageTolerance.none()` the override is
-  refused with `HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE` (`HRS-231`).
-- **The liveness regain bound follows the declared duration.** A worker fails
-  closed after `T + O` without a confirmed hold of its liveness lock: `T` is
-  the declared duration and `O` the regain overhead (5 s + 2 x the connect
-  bound of the session URL + 5 s + 5 s). It was 60 s for every worker. With
-  `fail_stale_running` on, a worker refuses to start when `T + O` would exceed
-  the fail-closed window: half of `running_stale_threshold_ms` below `O`
-  (`WINDOW_BELOW_REGAIN_FLOOR`, `HRS-229`, with the smallest value), or a
-  duration above its maximum (`OUTAGE_TOLERANCE_ABOVE_MAXIMUM`, `HRS-228`, with
-  the maximum). A config with `running_stale_threshold_ms` below 70 s (one
-  host, defaults) is now refused at the start of the worker.
-- **The reaper judges each worker by the regain bound that the worker
-  recorded.** A reaper judges a worker gone when two of its passes find the
-  worker's liveness lock free at one generation, the later pass at least the
-  worker's owner-gone span after the earlier one. The span is the regain
-  bound that the worker recorded in its liveness row at its last acquisition
-  of the lock, plus 15 s. With one host and the default thresholds it is
-  110 s for a 60 s duration, 75 s for a 25 s duration and 50 s for
-  `OutageTolerance.none()`. In 0.8.x every worker had a regain bound of 60 s
-  and the span was 75 s for every worker. A liveness row of a 0.8.x worker records no bound;
-  such a worker is judged after 75 s, because those builds fail closed at
-  60 s.
 
 ## 0.8.2 — 2026-11-30
 
