@@ -196,7 +196,7 @@ def _signal_word(name: str) -> str:
     return re.sub(r'(?<!^)(?=[A-Z])', '_', name).lower()
 
 
-def _fired_faults(observation: JsonObject) -> list[JsonObject]:
+def fired_faults(observation: JsonObject) -> list[JsonObject]:
     """The faults that fired. A fault at `CHILD_PROCESS_DIES_IN_BODY` leaves no mark in the driver: it fired as often as
     attempts ended `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, up to the number of such faults that were armed."""
     faults = [_object(f) for f in _list(observation['faults'])]
@@ -225,7 +225,7 @@ def engine_clean(observation: JsonObject) -> list[Finding]:
 
 def faults_not_reached(observation: JsonObject) -> list[str]:
     """Report lines: each armed fault that did not fire, and each fault that was never armed. Not a failure."""
-    fired = {id(f) for f in _fired_faults(observation)}
+    fired = {id(f) for f in fired_faults(observation)}
     lines: list[str] = []
     for fault in map(_object, _list(observation['faults'])):
         if id(fault) in fired:
@@ -391,7 +391,7 @@ def _repeats(expectation: Expectation, observation: JsonObject, effects: list[Js
             found.append(
                 Finding('effects_once', f'{key[0]} {key[1]}', f'repeat with operation {original.get(key)}', repeat['operation'], _window_of(expectation, key[1]))
             )
-    allowed = sum(1 for f in _fired_faults(observation) if f['point'] == EXTRA_START_POINT)
+    allowed = sum(1 for f in fired_faults(observation) if f['point'] == EXTRA_START_POINT)
     if len(repeats) > allowed:
         found.append(Finding('effects_once', 'repeated effects', f'at most {allowed} (fired {EXTRA_START_POINT})', len(repeats), None))
     return found
@@ -402,7 +402,7 @@ def bodies_bounded(expectation: Expectation, observation: JsonObject) -> list[Fi
     allowance of the fired faults (design 3.5)."""
     works = _works(observation)
     starts = Counter(str(s['path']) for s in map(_object, _list(_object(observation['ledger'])['starts'])))
-    fired = _fired_faults(observation)
+    fired = fired_faults(observation)
     extra = sum(1 for f in fired if f['point'] in (EXTRA_START_POINT, EXTRA_DATABASE_START_POINT))
     found: list[Finding] = []
     for path, work in expectation.works.items():
@@ -543,7 +543,7 @@ def choice_allowed(refusal: ChoiceRefused | None) -> list[Finding]:
 
 def wake_ups_bounded(expectation: Expectation, observation: JsonObject) -> list[Finding]:
     """Wake-ups per run: at most twice the model's wake causes, one more for each fired fault, one for the end."""
-    fired = len(_fired_faults(observation))
+    fired = len(fired_faults(observation))
     found: list[Finding] = []
     for path, run in _runs(observation).items():
         events = _history(run)
@@ -572,7 +572,7 @@ def no_stuck_run(expectation: Expectation, observation: JsonObject) -> list[Find
 def crash_traceable(case: Case, observation: JsonObject) -> list[Finding]:
     """Each attempt that a process loss ended carries the code of a fault that fired (the code depends on the point and the
     mode); no fault takes more than one attempt (design 3.5)."""
-    fired = _fired_faults(observation)
+    fired = fired_faults(observation)
     allowed = Counter(loss_code_of_crash_point(str(f['point']), case.mode) for f in fired)
     lost: Counter[str] = Counter()
     for work in _works(observation).values():
