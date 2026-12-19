@@ -608,6 +608,9 @@ struct WorkflowRunLeafRow {
     limit_key_digest: Option<Uuid>,
     input: Vec<u8>,
     result_or_error: Option<Vec<u8>>,
+    /// The trace of the run's start; every step of the run copies it.
+    trace_id: Option<Uuid>,
+    trace_carrier: Option<String>,
     /// The name of the schedule that fired the run (origin 2).
     schedule_name: Option<String>,
     lineage: crate::workflow_engine::durable::origin::RunLineage,
@@ -2821,6 +2824,8 @@ async fn advance_graph_state_in(
         db_now,
         stored_value_limit,
         deadline,
+        trace_id: run.trace_id,
+        trace_carrier: run.trace_carrier.clone(),
     };
     let mut pending_starts = PendingRootStarts::default();
 
@@ -4322,6 +4327,8 @@ fn decode_run_row(row: &crate::db::Row) -> Result<WorkflowRunLeafRow, BrokerErro
         result_or_error: row
             .try_get("result_or_error")
             .map_err(col("result_or_error"))?,
+        trace_id: row.try_get("trace_id").map_err(col("trace_id"))?,
+        trace_carrier: row.try_get("trace_carrier").map_err(col("trace_carrier"))?,
         schedule_name: row.try_get("schedule_name").map_err(col("schedule_name"))?,
         lineage: crate::workflow_engine::durable::origin::RunLineage::of_row(row, LOAD_RUN_LEAF)?,
     })
@@ -4337,7 +4344,7 @@ fn build_run_select_sql(leaf: &str, for_update: bool) -> String {
              r.state, r.form, r.depth, r.build_stage, r.origin, r.wake_up_state, \
              r.wake_up_generation, r.wake_up_worker_id, r.wake_up_placement, r.intended_end, \
              r.ending_task_policy, r.run_limit_id, r.limit_key_digest, r.input, \
-             r.result_or_error, {lineage}, \
+             r.result_or_error, r.trace_id, r.trace_carrier, {lineage}, \
              (SELECT sn.name FROM horsies.horsies_schedule_names sn \
               WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
          FROM horsies.{leaf} r \

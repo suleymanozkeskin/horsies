@@ -873,21 +873,39 @@ fn run_one_start_hook(
     }
 }
 
+/// Why the init frame and the app of a task child disagree about the start
+/// hook: a closed boot refusal, never a panic.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+enum StartHookMismatch {
+    #[error(
+        "the init frame names a start hook of at most {0} microseconds, and the app of this child \
+         has none"
+    )]
+    FrameWithoutHook(u64),
+    #[error("the app of this child has a start hook, and its init frame names none")]
+    HookWithoutFrame,
+}
+
+/// The outcome of [`run_task_start_hook`]: the hook ran, the hook failed, or
+/// the init frame and the app disagree about the hook.
+#[derive(Debug)]
+enum TaskStartHookError {
+    Mismatch(StartHookMismatch),
+    Exit(ChildHostExit),
+}
+
 /// Run the start hook of a task child of `kind` for at most the time
 /// limit of its init frame `limit` ([`run_start_hook`]).
 ///
-/// # Panics
-///
-/// When the init frame and the app disagree: the frame names a start hook
-/// and the app has none, or the app has a start hook and the frame names
-/// none. The client builds both from one worker profile, so a difference is
-/// a defect of the client.
+/// Errors: [`StartHookMismatch`] when the init frame and the app disagree
+/// about the start hook (a closed boot refusal), or [`ChildHostExit`] when
+/// the hook fails.
 fn run_task_start_hook(
     runtime: &tokio::runtime::Runtime,
     hook: ChildStartHook,
     limit: StartHookLimit,
     kind: TaskChild,
-) -> Result<(), ChildHostExit> {
+) -> Result<(), TaskStartHookError> {
     let has_hook = match &hook {
         ChildStartHook::NoHook => false,
         ChildStartHook::Run(hooks) => !hooks.is_empty(),
@@ -895,13 +913,15 @@ fn run_task_start_hook(
     let bound = match (limit, has_hook) {
         (StartHookLimit::Within(max), true) => Duration::from_micros(max.get()),
         (StartHookLimit::NoStartHook, false) => return Ok(()),
-        (StartHookLimit::Within(max), false) => panic!(
-            "the init frame names a start hook of at most {} microseconds, and the app of this child \
-             has none",
-            max.get()
-        ),
+        (StartHookLimit::Within(max), false) => {
+            return Err(TaskStartHookError::Mismatch(
+                StartHookMismatch::FrameWithoutHook(max.get()),
+            ))
+        }
         (StartHookLimit::NoStartHook, true) => {
-            panic!("the app of this child has a start hook, and its init frame names none")
+            return Err(TaskStartHookError::Mismatch(
+                StartHookMismatch::HookWithoutFrame,
+            ))
         }
     };
     run_start_hook(
@@ -911,6 +931,7 @@ fn run_task_start_hook(
         bound,
         AfterHookFailure::WorkerStops,
     )
+    .map_err(TaskStartHookError::Exit)
 }
 
 fn boot_and_serve(
@@ -994,8 +1015,17 @@ fn boot_and_serve_tasks(
         }
     };
     let start_hook = app.code.take_child_start();
-    if let Err(exit) = run_task_start_hook(runtime, start_hook, init.start_hook, kind) {
-        return exit;
+    match run_task_start_hook(runtime, start_hook, init.start_hook, kind) {
+        Ok(()) => {}
+        Err(TaskStartHookError::Mismatch(mismatch)) => {
+            return boot_failed(
+                socket,
+                ReportedBootCause::AppLoadFailed,
+                "StartHookMismatch",
+                &mismatch.to_string(),
+            );
+        }
+        Err(TaskStartHookError::Exit(exit)) => return exit,
     }
     let held_runs = HeldRuns::default();
     let (writer, relay, serving, mut frames) = match start_threads(
@@ -1207,20 +1237,20 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
             Ok(())
         });
-        assert_eq!(
+        assert!(matches!(
             run_task_start_hook(&runtime, quick, limit, isolated_task_child()),
             Ok(())
-        );
+        ));
         let short = StartHookLimit::Within(StartHookMicros::new(100_000).expect("100 ms"));
         let slow = hook(|| async {
             tokio::time::sleep(Duration::from_secs(5)).await;
             Ok(())
         });
-        assert_eq!(
+        assert!(matches!(
             run_task_start_hook(&runtime, slow, short, isolated_task_child()),
-            Err(ChildHostExit::ChildHookFailed)
-        );
-        assert_eq!(
+            Err(TaskStartHookError::Exit(ChildHostExit::ChildHookFailed))
+        ));
+        assert!(matches!(
             run_task_start_hook(
                 &runtime,
                 ChildStartHook::NoHook,
@@ -1228,22 +1258,50 @@ mod tests {
                 isolated_task_child()
             ),
             Ok(())
-        );
+        ));
         runtime.shutdown_background();
     }
 
     /// An init frame that names no start hook for an app that has one is a
-    /// defect of the client: the child fails loud.
+    /// closed boot refusal, not a panic.
     #[test]
-    #[should_panic(expected = "the app of this child has a start hook")]
-    fn a_hook_with_no_limit_in_the_init_frame_fails_loud() {
+    fn a_hook_with_no_limit_in_the_init_frame_is_a_closed_refusal() {
         let runtime = small_runtime();
-        let _ended = run_task_start_hook(
+        let ended = run_task_start_hook(
             &runtime,
             hook(|| async { Ok(()) }),
             StartHookLimit::NoStartHook,
             isolated_task_child(),
         );
+        runtime.shutdown_background();
+        assert!(matches!(
+            ended,
+            Err(TaskStartHookError::Mismatch(
+                StartHookMismatch::HookWithoutFrame
+            ))
+        ));
+    }
+
+    /// An init frame that names a start hook for an app without one is a
+    /// closed boot refusal, not a panic.
+    #[test]
+    fn a_limit_without_a_hook_in_the_app_is_a_closed_refusal() {
+        let runtime = small_runtime();
+        let max = crate::worker::executor::protocol::StartHookMicros::new(1_000)
+            .expect("a positive bound");
+        let ended = run_task_start_hook(
+            &runtime,
+            ChildStartHook::NoHook,
+            StartHookLimit::Within(max),
+            isolated_task_child(),
+        );
+        runtime.shutdown_background();
+        assert!(matches!(
+            ended,
+            Err(TaskStartHookError::Mismatch(
+                StartHookMismatch::FrameWithoutHook(1_000)
+            ))
+        ));
     }
 
     /// #656, Python `on_shared_async_child_start`: each hook has the bound

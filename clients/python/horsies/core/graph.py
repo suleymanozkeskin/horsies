@@ -244,12 +244,17 @@ class GraphBuildState:
             )
         else:
             if isinstance(input_val, NodeBindingPlaceholder):
-                raise GraphBuildMistake(
-                    'GraphBuilder',
-                    GraphBuildMistakeCode.NODE_VALUE_USED_OUTSIDE_INPUT,
-                    'node placeholder must be placed in a field of a structured input',
-                )
-            static_json = _encoded_or_defect(input_val, 'the input').decode('utf-8')
+                if input_val.kind != 'NODE_VALUE':
+                    raise GraphBuildMistake(
+                        'GraphBuilder',
+                        GraphBuildMistakeCode.NODE_VALUE_USED_OUTSIDE_INPUT,
+                        'only a node value can be the whole input of a node',
+                    )
+                bindings.append(self._compile_placeholder('', input_val))
+                bound_field_names.add('')
+                static_json = None
+            else:
+                static_json = _encoded_or_defect(input_val, 'the input').decode('utf-8')
 
         key_json: str | None = None
         if keyed is not None and key_field not in bound_field_names:

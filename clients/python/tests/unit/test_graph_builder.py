@@ -100,6 +100,12 @@ async def _g_step(attempt: AsyncAttempt, data: _StepIn) -> TaskResult[int]:
     return Ok(data.value * 2)
 
 
+@horsies.task('g_echo_int', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
+async def _g_echo_int(attempt: AsyncAttempt, data: int) -> TaskResult[int]:
+    _ = attempt
+    return Ok(data)
+
+
 @horsies.task('g_sum', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
 async def _g_sum(attempt: AsyncAttempt, data: _ListIn) -> TaskResult[int]:
     _ = attempt
@@ -245,6 +251,33 @@ def test_graph_values_of_and_outcomes_of_non_empty_and_empty() -> None:
     assert by_id['s2']['body']['TASK']['input_bindings'] == []
     assert len(by_id['o1']['body']['TASK']['input_bindings']) == 1
     assert by_id['o2']['body']['TASK']['input_bindings'] == []
+
+
+def test_graph_whole_value_binding_is_the_whole_input() -> None:
+    """A node value passed as the whole input emits one empty-field binding and no static input."""
+
+    @horsies.graph(
+        'g_whole_binding',
+        version=1,
+        **_WF_EXEC,
+        deadline=timedelta(minutes=5),
+        retention=_RET,
+        check_inputs=(_StepIn(label='whole', value=3),),
+    )
+    def g_whole(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        a = g.task('a', _g_step, data)
+        b = g.task('b', _g_echo_int, a.value(), waits_for=AllOf(a))
+        return g.end(output=b, completes_when=AllOf(b))
+
+    res = _check_graph(g_whole, extra_tasks=(_g_echo_int,))
+    assert isinstance(res, Ok) and isinstance(res.value, CheckPassed), res
+    raw = _build_graph_json(g_whole, _StepIn(label='whole', value=3))
+    _core.parse_graph_blueprint_data(raw)
+    doc = json.loads(raw)
+    by_id = {node['node_id']: node for node in doc['nodes']}
+    body = by_id['b']['body']['TASK']
+    assert body['static_input_json'] is None
+    assert body['input_bindings'] == [{'NODE_VALUE': {'field': '', 'source_step_seq': 1}}]
 
 
 def test_graph_sleep_accepts_absolute_utc_datetime() -> None:

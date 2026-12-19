@@ -22,6 +22,7 @@ use crate::broker::core_rows::{first_row, query_unnamed_on, RowDecodeError, Stat
 use crate::broker::error::BrokerError;
 use crate::catalog::WorkflowOrigin;
 use crate::core::history::identity::uuid7::uuid7_birth_at;
+use crate::core::task::AttemptOrigin;
 use crate::db::{ParameterType, PooledConnection, Row, WorkDeadline};
 use crate::refusal::{RunId, TaskRunId, WorkflowRunId};
 
@@ -44,6 +45,37 @@ pub enum WorkflowRunOrigin {
     /// An end hook of the run `run` started it: of the run's end
     /// (`HookSubject::RunEnd`) or of its step's end (origin 6).
     EndHookOf { run: Uuid, subject: HookSubject },
+}
+
+impl WorkflowRunOrigin {
+    /// The attempt origin of a task run that this run made, or the root
+    /// origin of its lineage. Pure.
+    pub(crate) fn attempt_origin(&self) -> AttemptOrigin {
+        match self {
+            Self::SentByCaller => AttemptOrigin::SentByCaller,
+            Self::ScheduledFire {
+                schedule,
+                fire_time,
+            } => AttemptOrigin::ScheduledFire {
+                schedule: schedule.clone(),
+                fire_time: *fire_time,
+            },
+            Self::SentByRun { run, step } => AttemptOrigin::SentByRun {
+                run: *run,
+                step: step.and_then(|s| i32::try_from(s).ok()),
+            },
+            Self::RerunOf { source } => AttemptOrigin::RerunOf {
+                source: RunId::Workflow(WorkflowRunId::new(*source)),
+            },
+            Self::EndHookOf { run, subject } => AttemptOrigin::EndHookOf {
+                run: RunId::Workflow(WorkflowRunId::new(*run)),
+                step: match subject {
+                    HookSubject::RunEnd => None,
+                    HookSubject::StepEnd { step } => Some(*step),
+                },
+            },
+        }
+    }
 }
 
 /// The end that an end hook run was started for.

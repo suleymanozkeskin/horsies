@@ -819,6 +819,47 @@ pub fn assemble_step_input(
         return Ok(out);
     }
 
+    // A binding with an empty field is the whole input of the node: one
+    // `node.value()` binding and no static input. The node receives the
+    // upstream stored value bytes verbatim, with its codec header, so plain
+    // and custom codecs both arrive unchanged.
+    if bindings.iter().any(|binding| binding.field().is_empty()) {
+        if bindings.len() != 1 || static_input.is_some() {
+            return Err(ArgsMergeError::InvalidPlainJson {
+                reason: "a whole input binding must be the only input of the node".to_owned(),
+            });
+        }
+        let NodeInputBinding::NodeValue {
+            source_step_seq, ..
+        } = &bindings[0]
+        else {
+            return Err(ArgsMergeError::InvalidPlainJson {
+                reason: "a whole input binding must be a node value".to_owned(),
+            });
+        };
+        let outcome =
+            outcomes
+                .get(source_step_seq)
+                .ok_or_else(|| ArgsMergeError::MissingOutcome {
+                    field: String::new(),
+                    source_step_seq: *source_step_seq,
+                })?;
+        let UpstreamStepOutcome::Succeeded { stored_value } = outcome else {
+            return Err(ArgsMergeError::ValueBindingNotSucceeded {
+                field: String::new(),
+                source_step_seq: *source_step_seq,
+            });
+        };
+        validate_codec_header(stored_value)?;
+        if stored_value.len() > effective_limit {
+            return Err(ArgsMergeError::InputTooLarge {
+                actual: stored_value.len(),
+                limit: effective_limit,
+            });
+        }
+        return Ok(stored_value.clone());
+    }
+
     // Validate duplicate binding fields and collect resolved outcomes.
     let mut seen_fields: HashSet<&str> = HashSet::with_capacity(bindings.len());
     let mut resolved_fields: Vec<OpaqueInputField> = Vec::with_capacity(bindings.len());
@@ -1802,5 +1843,55 @@ mod tests {
             assemble_step_input(Some(&custom_static), &bindings, &outcomes, 1_048_576).unwrap();
         let bag = decode_opaque_input_bag(&opaque).unwrap();
         assert_eq!(bag.fields[0].entries[0], outcomes[&1]);
+    }
+
+    #[test]
+    fn a_whole_value_binding_is_the_node_input_verbatim() {
+        let plain = vec![CODEC_HEADER_PLAIN, b'4', b'2'];
+        let custom = vec![CODEC_HEADER_CUSTOM, 0xAA, 0xBB];
+        for stored in [plain.clone(), custom] {
+            let outcomes = HashMap::from([(
+                1,
+                UpstreamStepOutcome::Succeeded {
+                    stored_value: stored.clone(),
+                },
+            )]);
+            let bindings = [NodeInputBinding::NodeValue {
+                field: String::new(),
+                source_step_seq: 1,
+            }];
+            let assembled = assemble_step_input(None, &bindings, &outcomes, 1_048_576).unwrap();
+            assert_eq!(assembled, stored, "the whole value arrives unchanged");
+        }
+        let outcomes = HashMap::from([(
+            1,
+            UpstreamStepOutcome::Succeeded {
+                stored_value: plain.clone(),
+            },
+        )]);
+        let bindings = [NodeInputBinding::NodeValue {
+            field: String::new(),
+            source_step_seq: 1,
+        }];
+        let refused =
+            assemble_step_input(Some(&plain), &bindings, &outcomes, 1_048_576).unwrap_err();
+        assert!(matches!(refused, ArgsMergeError::InvalidPlainJson { .. }));
+        let refused = assemble_step_input(
+            None,
+            &[
+                NodeInputBinding::NodeValue {
+                    field: String::new(),
+                    source_step_seq: 1,
+                },
+                NodeInputBinding::NodeValue {
+                    field: "other".to_owned(),
+                    source_step_seq: 1,
+                },
+            ],
+            &outcomes,
+            1_048_576,
+        )
+        .unwrap_err();
+        assert!(matches!(refused, ArgsMergeError::InvalidPlainJson { .. }));
     }
 }

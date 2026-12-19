@@ -99,12 +99,12 @@ static INSERT_STEP_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
          ) \
          SELECT \
              u.id, $1, NULL, u.limit_key_digest, NULL, \
-             NULL, NULL, NULL, NULL, NULL, \
+             NULL, NULL, NULL, NULL, $17, \
              $2, u.due_at, u.deadline, u.task_name_id, u.route_id, \
              u.options_id, u.step_seq, NULL, u.run_limit_id, NULL, \
              NULL, u.priority, u.max_attempts, $3, 4::smallint, \
              NULL, NULL, u.deadline_scope, 1::smallint, u.input, \
-             NULL, NULL \
+             $18, NULL \
          FROM unnest( \
              $4::uuid[], $5::uuid[], $6::timestamptz[], $7::int4[], $8::int4[], \
              $9::int4[], $10::int4[], $11::int4[], $12::int2[], $13::int2[], $14::bytea[], \
@@ -155,6 +155,8 @@ static INSERT_STEP_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
         ParameterType::ByteaArray,       // $14 inputs
         ParameterType::TimestamptzArray, // $15 deadlines
         ParameterType::Int2Array,        // $16 deadline_scopes
+        ParameterType::Uuid,             // $17 trace_id
+        ParameterType::Text,             // $18 trace_carrier
     ],
 );
 
@@ -227,7 +229,7 @@ static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::ne
          SELECT \
              u.id, $1, $2, u.request_digest, NULL, \
              u.limit_key_digest, NULL, NULL, \
-             NULL, NULL, NULL, NULL, \
+             NULL, NULL, NULL, $19, \
              $3, u.due_at, NULL, NULL, u.deadline, NULL, \
              NULL, NULL, NULL, NULL, \
              NULL, NULL, u.workflow_version_id, NULL, \
@@ -237,7 +239,7 @@ static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::ne
              1::smallint, NULL, NULL, NULL, u.form, $4, \
              1::smallint, 0::smallint, 0::smallint, 1::smallint, \
              u.build_stage, 3::smallint, NULL, NULL, NULL, NULL, \
-             $5, u.input, NULL, NULL, NULL, NULL, 1 \
+             $5, u.input, NULL, NULL, NULL, $20, 1 \
          FROM unnest( \
              $6::uuid[], $7::uuid[], $8::uuid[], $9::timestamptz[], $10::int4[], \
              $11::int4[], $12::int4[], $13::int4[], $14::int4[], $15::int2[], \
@@ -291,6 +293,8 @@ static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::ne
         ParameterType::Int2Array,        // $16 build_stages (2 for graph, NULL for durable)
         ParameterType::ByteaArray,       // $17 inputs
         ParameterType::TimestamptzArray, // $18 deadlines (the version's run deadline)
+        ParameterType::Uuid,             // $19 trace_id
+        ParameterType::Text,             // $20 trace_carrier
     ],
 );
 
@@ -507,6 +511,9 @@ pub(super) struct RootStartContext<'a> {
     pub(super) db_now: DateTime<Utc>,
     pub(super) stored_value_limit: usize,
     pub(super) deadline: WorkDeadline,
+    /// The trace of the run that starts these roots.
+    pub(super) trace_id: Option<Uuid>,
+    pub(super) trace_carrier: Option<String>,
 }
 
 /// Identifies a root step whose input is being assembled from static input and
@@ -1166,6 +1173,8 @@ async fn write_task_roots_in(
             .value(&inputs)
             .value(&deadlines)
             .value(&deadline_scopes)
+            .value(&ctx.trace_id)
+            .value(&ctx.trace_carrier)
             .finish(),
         ctx.deadline,
     )
@@ -1264,6 +1273,8 @@ async fn write_child_roots_in(
             .value(&stages)
             .value(&inputs)
             .value(&run_deadlines)
+            .value(&ctx.trace_id)
+            .value(&ctx.trace_carrier)
             .finish(),
         ctx.deadline,
     )

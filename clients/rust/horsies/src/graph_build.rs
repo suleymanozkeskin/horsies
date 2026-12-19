@@ -205,6 +205,31 @@ impl GraphBuilderInner {
             }
         };
 
+        if let Some(marker) = parse_placeholder_marker(&value) {
+            if marker.builder_id != self.builder_id {
+                self.record_error(
+                    "the whole input references a node from another GraphBuilder".to_owned(),
+                );
+                return (None, Vec::new());
+            }
+            return match marker.of {
+                PlaceholderOf::Value => (
+                    None,
+                    vec![NodeInputBinding::NodeValue {
+                        field: String::new(),
+                        source_step_seq: marker.step_seq,
+                    }],
+                ),
+                PlaceholderOf::Outcome => {
+                    self.record_error(
+                        "a node outcome stand-in may only be used in a field of a node input"
+                            .to_owned(),
+                    );
+                    (None, Vec::new())
+                }
+            };
+        }
+
         let mut bindings = Vec::new();
         let static_val = match value {
             serde_json::Value::Object(map) => {
@@ -847,6 +872,22 @@ mod tests {
             spec.static_input.is_some(),
             "the label stays a static input"
         );
+    }
+
+    #[test]
+    fn a_node_value_as_the_whole_input_is_a_binding_with_an_empty_field() {
+        let mut g = builder();
+        let fetch = g.task("fetch", fetch_call("a"));
+        let encoded = serde_json::to_vec(&fetch.value()).expect("writes");
+        let (static_input, bindings) = g.inner.extract_inputs(&Ok(encoded));
+        assert!(static_input.is_none(), "the whole input has no static part");
+        assert!(matches!(
+            bindings.as_slice(),
+            [NodeInputBinding::NodeValue {
+                field,
+                source_step_seq: 1
+            }] if field.is_empty()
+        ));
     }
 
     #[test]

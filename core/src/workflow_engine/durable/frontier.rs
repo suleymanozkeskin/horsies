@@ -396,12 +396,12 @@ static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
              trace_carrier, key_text \
          ) VALUES ( \
              $1, $2, NULL, $3, NULL, \
-             NULL, NULL, NULL, NULL, NULL, \
+             NULL, NULL, NULL, NULL, $17, \
              $4, $5, $15, $6, $7, \
              $8, $9, NULL, $10, NULL, \
              NULL, $11, $12, $13, 4::smallint, \
              NULL, NULL, $16, 1::smallint, $14, \
-             NULL, NULL \
+             $18, NULL \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
@@ -440,6 +440,8 @@ static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
         ParameterType::Bytea,       // $14 input
         ParameterType::Timestamptz, // $15 deadline
         ParameterType::Int2,        // $16 deadline_scope
+        ParameterType::Uuid,        // $17 trace_id
+        ParameterType::Text,        // $18 trace_carrier
     ],
 );
 
@@ -499,7 +501,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
          ) VALUES ( \
              $1, $2, $3, $4, NULL, \
              $5, NULL, NULL, \
-             NULL, NULL, NULL, NULL, \
+             NULL, NULL, NULL, $19, \
              $6, $7, NULL, NULL, $18, NULL, \
              NULL, NULL, NULL, NULL, \
              NULL, NULL, $8, NULL, \
@@ -509,7 +511,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              1::smallint, NULL, NULL, NULL, $13, $14, \
              1::smallint, 0::smallint, 0::smallint, 1::smallint, \
              $15, 3::smallint, NULL, NULL, NULL, NULL, \
-             $16, $17, NULL, NULL, NULL, NULL, 1 \
+             $16, $17, NULL, NULL, NULL, $20, 1 \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, parent_workflow_run_id, origin, form, workflow_version_id, started_at, parent_step_seq \
@@ -550,6 +552,8 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
         ParameterType::Int2,        // $16 retention_class_id
         ParameterType::Bytea,       // $17 input
         ParameterType::Timestamptz, // $18 deadline (the version's run deadline)
+        ParameterType::Uuid,        // $19 trace_id
+        ParameterType::Text,        // $20 trace_carrier
     ],
 );
 
@@ -1031,6 +1035,9 @@ pub(super) struct DurableRunRow {
     pub(super) input: Vec<u8>,
     pub(super) result_or_error: Option<Vec<u8>>,
     pub(super) end_window_ends_at: Option<DateTime<Utc>>,
+    /// The trace of the run's start; every step of the run copies it.
+    pub(super) trace_id: Option<Uuid>,
+    pub(super) trace_carrier: Option<String>,
     /// The name of the schedule that fired the run (origin 2).
     pub(super) schedule_name: Option<String>,
     /// The lineage columns that the run's origin reads.
@@ -1165,6 +1172,9 @@ pub struct DurableContext {
     pub(super) version_meta: VersionMeta,
     pub(super) root_workflow_run_id: Uuid,
     pub(super) depth: i16,
+    /// The trace of the run's start; every step of the run copies it.
+    pub(super) trace_id: Option<Uuid>,
+    pub(super) trace_carrier: Option<String>,
     pub(super) stored_value_limit: usize,
     pub(super) decoded_input: Vec<u8>,
     pub(super) cursor: ReplayCursor,
@@ -1641,6 +1651,8 @@ impl DurableContext {
                     .value(&encoded_input)
                     .value(&step_deadline)
                     .value(&deadline_scope)
+                    .value(&self.trace_id)
+                    .value(&self.trace_carrier)
                     .finish(),
                 deadline,
             )
@@ -2315,6 +2327,8 @@ impl DurableContext {
                     .value(&self.begun.retention_class_id)
                     .value(&encoded_input)
                     .value(&resolved_deadline)
+                    .value(&self.trace_id)
+                    .value(&self.trace_carrier)
                     .finish(),
                 deadline,
             )
@@ -3876,6 +3890,9 @@ impl DurableContext {
             plain_input,
             input_digest,
             config,
+            trace_id: self.trace_id,
+            trace_carrier: self.trace_carrier.clone(),
+            root_origin: crate::core::task::RootOrigin::Known(self.root_origin().attempt_origin()),
             end_hooks,
         };
 
@@ -4115,6 +4132,8 @@ impl DurableContext {
             plain_input,
             input_digest,
             config,
+            trace_id: self.trace_id,
+            trace_carrier: self.trace_carrier.clone(),
             end_hooks,
         };
 
@@ -5302,6 +5321,8 @@ where
         version_meta,
         root_workflow_run_id: run.root_workflow_run_id,
         depth: run.depth,
+        trace_id: run.trace_id,
+        trace_carrier: run.trace_carrier.clone(),
         stored_value_limit,
         decoded_input,
         cursor,
@@ -6871,7 +6892,8 @@ pub(super) async fn load_durable_run_row_in(
              coalesce(segment_first_seq, 0) AS segment_first_seq, \
              wake_up_state, wake_up_worker_id, wake_up_generation, \
              wake_up_placement, run_limit_id, limit_key_digest, \
-             input, result_or_error, end_window_ends_at, {LINEAGE_COLUMNS}, \
+             input, result_or_error, end_window_ends_at, trace_id, trace_carrier, \
+             {LINEAGE_COLUMNS}, \
              (SELECT sn.name FROM horsies.horsies_schedule_names sn \
               WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
          FROM horsies.{run_leaf} r \
@@ -6924,6 +6946,8 @@ pub(super) async fn load_durable_run_row_in(
         input: get_col(row, LOAD_DURABLE_RUN_ROW, "input")?,
         result_or_error: get_col(row, LOAD_DURABLE_RUN_ROW, "result_or_error")?,
         end_window_ends_at: get_col(row, LOAD_DURABLE_RUN_ROW, "end_window_ends_at")?,
+        trace_id: get_col(row, LOAD_DURABLE_RUN_ROW, "trace_id")?,
+        trace_carrier: get_col(row, LOAD_DURABLE_RUN_ROW, "trace_carrier")?,
         schedule_name: get_col(row, LOAD_DURABLE_RUN_ROW, "schedule_name")?,
         lineage: RunLineage::of_row(row, LOAD_DURABLE_RUN_ROW)?,
     }))

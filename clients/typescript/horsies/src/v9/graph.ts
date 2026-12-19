@@ -350,6 +350,13 @@ function splitInputAndBindings(schema: SchemaInternal<unknown>, input: unknown, 
   if (direct !== null) {
     requireBindingBuilder(direct, builder);
 
+    if (direct.kind !== "NODE_VALUE") {
+      throw new GraphBuildMistake(
+        "NODE_VALUE_USED_OUTSIDE_INPUT",
+        "only a node value can be the whole input of a node",
+      );
+    }
+
     return {
       staticInputJson: null,
       bindings: [toBindingJson("", direct)],

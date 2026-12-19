@@ -271,25 +271,31 @@ pub async fn with_test_run_scope<F: Future>(facts: TestRunFacts, future: F) -> F
     output
 }
 
-/// Run `future` as an inline step body with cancel signal `cancel` so the body
-/// can read `run_cancel_signal()` and `run_cancel_state()` (for example
-/// [`CancelCause::WakeUpTimeLimit`]).
+/// Run `future` as an inline step body with the attempt facts `attempt` and
+/// cancel signal `cancel`, so the body reads `run_task_attempt()` and
+/// `run_cancel_signal()` (for example [`CancelCause::WakeUpTimeLimit`]).
 pub(crate) async fn with_inline_step_scope<F: Future>(
-    task_run_id: uuid::Uuid,
-    attempt: crate::events::AttemptNumber,
-    max_retries: crate::events::MaxRetries,
+    attempt: TaskAttempt,
     cancel: RunCancelSignal,
     future: F,
 ) -> F::Output {
-    let scope = RunScope::with_timing(
-        PollTiming::Untimed,
-        TaskAttempt::new(task_run_id, task_run_id, attempt, max_retries),
-        cancel,
-    );
+    let scope = RunScope::with_timing(PollTiming::Untimed, attempt, cancel);
     let output = RUN_SCOPE.scope(scope.clone(), future).await;
     scope.close();
     scope.abort_alive();
     output
+}
+
+/// Run `body` on the calling thread with the attempt facts `attempt` and
+/// cancel signal `cancel` of a blocking inline step body, so its reads of
+/// `run_task_attempt()`, `run_cancel_signal()` and the fencing token see the
+/// real facts of the step attempt.
+pub(crate) fn with_blocking_inline_step_scope<R>(
+    attempt: TaskAttempt,
+    cancel: RunCancelSignal,
+    body: impl FnOnce() -> R,
+) -> R {
+    in_blocking_run(attempt, cancel, BlockingLatch::Signal, body)
 }
 
 /// Run `body` as the blocking body of a run with the facts `facts`, on the
@@ -2637,16 +2643,16 @@ mod tests {
 
         // Inline step scope exposes WakeUpTimeLimit via run_cancel_state().
         let inline_signal = RunCancelSignal::new();
-        let seen = with_inline_step_scope(
+        let inline_attempt = TaskAttempt::new(
+            uuid::Uuid::from_u128(99),
             uuid::Uuid::from_u128(99),
             AttemptNumber::SMALLEST,
             MaxRetries::SMALLEST,
-            inline_signal.clone(),
-            async move {
-                let _ = inline_signal.fire(CancelCause::WakeUpTimeLimit);
-                run_cancel_state()
-            },
-        )
+        );
+        let seen = with_inline_step_scope(inline_attempt, inline_signal.clone(), async move {
+            let _ = inline_signal.fire(CancelCause::WakeUpTimeLimit);
+            run_cancel_state()
+        })
         .await;
         assert_eq!(
             seen,
