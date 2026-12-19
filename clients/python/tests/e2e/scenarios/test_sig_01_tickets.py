@@ -41,12 +41,6 @@ step (a wait is step 2, 4, 6, 8)."""
 # The specification of SIG-01, written out from the scenario.
 TEXTS: Final = {T1: ('t1-a', 't1-b', 't1-c', 't1-d'), T2: ('t2-a', 't2-b', 't2-c', 't2-d')}
 
-BUG_SIG01_FEED: Final = (
-    'BUG: a feed read window whose only reference to a signal name is a SignalNotConsumedAtEnd event fails with '
-    'HorsiesDefect conversion: FeedGroup: core/src/feed/decode.rs Needs::needs_of omits signal_names for '
-    'WorkflowEventKind::UnconsumedSignalAtEnd. Smallest reproduction: run ticket T1 with a buffered CustomerReply '
-    'left unconsumed at its end, then read the feed with a fresh reader whose later window holds only the end group.'
-)
 EXPECTED_EFFECTS: Final = {'log_reply': {f'{t}:{n}' for t in (T1, T2) for n in range(1, REPLIES_PER_TICKET + 1)}}
 EXPECTED_BODY_STARTS: Final = {
     **{('open', t): 1 for t in (T1, T2)},
@@ -98,7 +92,6 @@ async def wait_for_body(url: str, body: str, key: str, *, what: str) -> None:
     await wait_until(read, bound=RECOVERY_BOUND, what=what)
 
 
-@pytest.mark.xfail(strict=True, reason=BUG_SIG01_FEED)
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODE_PARAMS)

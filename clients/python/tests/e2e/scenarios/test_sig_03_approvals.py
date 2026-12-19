@@ -24,16 +24,6 @@ E1: Final = 'E1'
 E2: Final = 'E2'
 EB: Final = 'EB'
 
-BUG_SIG03_FEED_AND_HISTORY: Final = (
-    'BUG: a feed read window whose only reference to a signal name is a SignalNotConsumedAtEnd event fails with '
-    'HorsiesDefect conversion: FeedGroup: core/src/feed/decode.rs Needs::needs_of adds signal_names for '
-    'SignalConsumed and refused version moves but not for WorkflowEventKind::UnconsumedSignalAtEnd, so the name id '
-    'is not read. Smallest reproduction: start expense_approval, send a buffered ManagerApproval that no node '
-    'consumes, end the run, then read the feed with a fresh reader whose second window holds only the end group. '
-    'Also app.history of the second run cancelled with a buffered unconsumed FinanceApproval raises '
-    'HorsiesDefect HistoryReadContract (core/src/feed/decode.rs decode of SignalNotConsumedAtEnd in history).'
-)
-
 
 async def node_facts(app: horsies.AsyncHorsies, run: Any, node: str) -> Any:
     facts = [s for s in await inv.steps(app, run) if getattr(s, 'node', None) == node]
@@ -41,7 +31,6 @@ async def node_facts(app: horsies.AsyncHorsies, run: Any, node: str) -> Any:
     return facts[0]
 
 
-@pytest.mark.xfail(strict=True, reason=BUG_SIG03_FEED_AND_HISTORY)
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODE_PARAMS)

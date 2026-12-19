@@ -24,14 +24,6 @@ CLOCK_ADVANCE: Final = timedelta(seconds=60)
 LIST_PAGE: Final = 1_000
 """The largest page of a run listing (the API bound); the scenario makes about ten runs."""
 
-BUG_UNTIL_GIVE_UP: Final = (
-    'BUG: TestRuntime.lose_reply_until_give_up cannot arm a lost reply that stays lost until give_up_after: it raises '
-    'HorsiesDefect("core fact missing: the test runtime cannot lose every reply ... yet"), so the Maybe outcome of a '
-    'call whose every repeat lost its reply has no test-runtime cause. Smallest reproduction: this test (one call of '
-    'lose_reply_until_give_up). Suspected place: the test runtime of the core has no arming that holds a lost reply '
-    'across the repeats of one call (core/src/test_runtime/; clients/python/horsies/_testing.py raises the defect).'
-)
-
 
 async def drive_until_ended(rt: horsies.TestRuntime, runs: list[Any]) -> None:
     """Run the engine until idle and advance the clock, until every run of `runs` has ended."""
@@ -156,7 +148,7 @@ async def test_flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_
 ) -> None:
     """The commit of a send or a start is followed by the death of the engine before the reply is read: the caller sees
     the Maybe outcome with the run that the commit made. The repair (`repeat`, or the same keyed call) answers the same run
-    id, also when it is made twice; no call makes a second run. (The stored text read back is the xfail below.)"""
+    id, also when it is made twice; no call makes a second run. (The stored text read back is the test below.)"""
     prog: Program = program()
     monkeypatch.setenv('DATABASE_URL', scenario.url)
     created = await horsies.TestRuntime.create(prog.definitions, url=scenario.url)
@@ -225,7 +217,6 @@ async def test_flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, reason=BUG_UNTIL_GIVE_UP)
 async def test_flt_08_repro_a_reply_lost_until_give_up_gives_the_maybe_outcome(
     scenario: Scenario, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -239,19 +230,9 @@ async def test_flt_08_repro_a_reply_lost_until_give_up_gives_the_maybe_outcome(
         assert isinstance(lost, horsies.MaybeSent) and isinstance(lost.reason, horsies.LostReply), lost
 
 
-BUG_PARSE_LOST: Final = (
-    'BUG: reading a stored lost call back from its text (`task.parse_lost_send`, `workflow.parse_lost_start`) raises '
-    'HorsiesDefect("core fact missing: a lost call read back from its text has no run ids ... the core has no function '
-    'of the text form that gives them yet"), so the repair of a stored Maybe outcome has no typed path. Smallest '
-    'reproduction: this test (one `MaybeSent.to_text()` read back with `parse_lost_send`). Suspected place: '
-    'clients/python/horsies/core/lost_calls.py `_missing_run_ids`: the core gives no run ids for the text form.'
-)
-
-
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('call', ['send', 'start_durable', 'start_graph'])
-@pytest.mark.xfail(strict=True, reason=BUG_PARSE_LOST)
 async def test_flt_08_repro_the_stored_text_of_a_lost_call_reads_back_and_repeats_with_the_same_run(
     scenario: Scenario, monkeypatch: pytest.MonkeyPatch, call: str
 ) -> None:

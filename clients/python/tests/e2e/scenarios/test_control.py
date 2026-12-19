@@ -321,13 +321,6 @@ CTL_05_MODES: Final = [
 case that ignores the stop are dropped by the second cancel of their child after the cancel grace: the child closes
 while other bodies still run on it, and the due sleep of C1, the deadline of C2 and the end of C3 still find a seat."""
 
-BUG_CTL05_HISTORY_ORDER: Final = (
-    'BUG: the history of claim C2 records SignalConsumedEvent for Evidence before SignalAcceptedEvent when Evidence '
-    'is delivered and consumed while the run is paused; invariants.check_signals_once rejects it. Smallest '
-    'reproduction: pause a claim while it waits for Evidence, send the matching Evidence while paused, end the run, '
-    'then read app.history: SignalConsumed appears before SignalAccepted.'
-)
-
 
 async def step_facts(app: horsies.AsyncHorsies, run: Any, kind: horsies.StepKind) -> list[Any]:
     return [s for s in await inv.steps(app, run) if s.kind is kind]
@@ -458,7 +451,6 @@ def claims_entry(mode: Mode, cooperative: bool) -> str:
             raise AssertionError('a thread seat cannot be cancelled: its body must end at its stop request')
 
 
-@pytest.mark.xfail(strict=True, reason=BUG_CTL05_HISTORY_ORDER)
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize(('mode', 'cooperative'), CTL_05_MODES)

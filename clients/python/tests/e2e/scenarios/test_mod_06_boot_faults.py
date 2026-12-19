@@ -190,16 +190,6 @@ async def test_mod_06_boot_faults_cost_no_attempt_and_a_worker_whose_children_ca
         await inv.check_no_stuck_run(app)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        'a worker that cannot start a child exits DEPLOYMENT_PROBLEM (3), the public worker exit code (executor design, '
-        'exit code partition: a child start hook failure and exhausted child boots); the Python CLI exits 2 '
-        '(EXIT_REFUSED) for every refusal, with the message `worker refused (CHILD_START_HOOK_FAILED)` (suspected: '
-        '_cmd_worker in clients/python/horsies/core/cli.py maps each Err to EXIT_REFUSED and does not use '
-        'core/src/worker/run_end.rs; twins: the TypeScript and Rust worker commands)'
-    ),
-)
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODES)

@@ -23,13 +23,6 @@ GRAPH: Final = 'G1'
 FLOW: Final = 'D1'
 KEY: Final = horsies.Once('refund-g1', keep=timedelta(hours=1))
 
-BUG_CTL07_ORIGIN: Final = (
-    'BUG: a rerun of the cancelled durable refund_flow is quarantined WORKFLOW_CODE_RAISED with HorsiesDefect '
-    '"origin.decode: core fact missing: the dictionary of the core has no key source_kind": the body of the rerun '
-    'raises while decoding its origin. Smallest reproduction: cancel a refund_flow, rerun it, and read app.wait: the '
-    'rerun is QUARANTINED.'
-)
-
 
 async def rerun_ok(outcome: Any) -> Any:
     assert isinstance(outcome, horsies.Rerun), outcome
@@ -77,7 +70,6 @@ async def check_listed(app: horsies.AsyncHorsies, source: Any, reruns: set[Any])
     assert {item.run for item in listed.value.items} == reruns, (source, listed.value.items)
 
 
-@pytest.mark.xfail(strict=True, reason=BUG_CTL07_ORIGIN)
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_ctl_07_reruns_of_a_failed_graph_and_a_cancelled_durable_run(scenario: Scenario) -> None:
