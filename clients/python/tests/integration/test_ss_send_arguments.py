@@ -280,17 +280,25 @@ def _task_with_retention(days: int) -> Any:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.parametrize('days', [0, -1, 18251])
+@pytest.mark.parametrize(
+    ('days', 'code', 'rule'),
+    [
+        (0, horsies.CheckProblemCode.DURATION_NOT_ABOVE_ZERO, 'a duration is above zero'),
+        (-1, horsies.CheckProblemCode.DURATION_NOT_ABOVE_ZERO, 'a duration is above zero'),
+        (18251, horsies.CheckProblemCode.VALUE_OUT_OF_BOUND, 'the bound is 1..=18250'),
+    ],
+)
 async def test_a_task_that_keeps_its_runs_for_a_number_of_days_outside_1_to_18250_is_refused_at_create_as_a_retention_problem(
-    db_url: str, days: int
+    db_url: str, days: int, code: horsies.CheckProblemCode, rule: str
 ) -> None:
+    """A length that is not above zero is its own cause (`DURATION_NOT_ABOVE_ZERO`); a length above the bound is
+    `VALUE_OUT_OF_BOUND` (the core's parse of a declared duration, one cause, one code)."""
     created = await horsies.TestRuntime.create(horsies.Definitions(tasks=(_task_with_retention(days),)), url=db_url)
     assert isinstance(created, horsies.Err), created
     assert isinstance(created.error, horsies.InvalidConfig), created
-    problem = created.error.problems[0]
-    assert problem.code is horsies.CheckProblemCode.VALUE_OUT_OF_BOUND
-    assert problem.subject.text == 'retention classes'
-    assert str(days) in problem.detail and '1..=18250' in problem.detail
+    assert [(p.code, p.subject.text, p.detail) for p in created.error.problems] == [
+        (code, 'retention classes', f'`retention days` is {days}; {rule}')
+    ]
 
 
 @pytest.mark.integration
