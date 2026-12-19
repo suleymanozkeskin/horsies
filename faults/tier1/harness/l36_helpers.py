@@ -12,13 +12,10 @@ import math
 import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Final, assert_never
-from uuid import UUID
-
-from horsies import OnError, Succeeded, TaskHandle, TaskNode, WorkflowHandle, WorkflowSpec, is_ok
-from horsies.monitoring import TaskDetail, WorkflowRunDetail
+import horsies
 
 from faults.tier1.app import instance
 from faults.tier1.app.config import (
@@ -30,17 +27,19 @@ from faults.tier1.app.config import (
     phase2_retry_delay_s,
 )
 from faults.tier1.app.instance import (
-    app,
+    L36DiamondInput,
+    fault_l36_diamond_isolated_step,
+    fault_l36_diamond_promote_async,
+    fault_l36_diamond_promote_thread,
     fault_l36_end_isolated,
     fault_l36_end_shared_async,
     fault_l36_end_shared_thread,
-    fault_l36_wf_join,
-    fault_l36_wf_step_isolated,
-    fault_l36_wf_step_shared_async,
-    fault_l36_wf_step_shared_thread,
 )
 from faults.tier1.harness.db import fetch_phase2_pending_count, list_app_backend_pids
 from faults.tier1.harness.public_api import (
+    TaskDetail,
+    WorkflowRunDetail,
+    db_uuid_of,
     list_task_ids_by_name,
     read_task_detail,
     read_workflow_detail,
@@ -48,6 +47,10 @@ from faults.tier1.harness.public_api import (
     wait_task_handle_detail,
     wait_workflow_handle_detail,
 )
+
+type _TaskRef = horsies.TaskRunRef[Any, Any, Any]
+type _WorkflowRef = horsies.DurableRunRef[Any, Any, Any] | horsies.GraphRunRef[Any, Any]
+type _WorkflowGraph = horsies.Graph[L36DiamondInput, str]
 from faults.tier1.harness.verdicts import (
     L36_MIN_BATCH_COALESCED_ROWS,
     L36_MIN_TASK_OVERLAP_FRACTION,
@@ -375,44 +378,65 @@ def verify_reset_toxic_active(env: FaultEnv, *, toxic_name: str) -> bool:
     )
 
 
+async def _send_task(task: horsies.Task[Any, Any, Any], payload: dict[str, Any]) -> _TaskRef:
+    sent = await instance.app.send(task, payload)
+    if not isinstance(sent, horsies.Sent):
+        raise AssertionError(f'send of {task.name} refused: {sent!r}')
+    return sent.run
+
+
+async def _start_graph(graph: _WorkflowGraph, payload: L36DiamondInput) -> _WorkflowRef:
+    started = await instance.app.start(graph, payload)
+    if not isinstance(started, horsies.Started):
+        raise AssertionError(f'start of {graph.name} refused: {started!r}')
+    return started.run
+
+
 async def send_task_burst(
     spec: L36TaskBurstSpec,
     *,
     run_id: str,
-) -> tuple[list[TaskHandle[Any, Any]], list[str], list[str]]:
-    """Send ``spec.batch_size`` tasks in ``spec.execution_mode`` and return handles and markers."""
+) -> tuple[list[_TaskRef], list[str], list[str]]:
+    """Send ``spec.batch_size`` tasks in ``spec.execution_mode`` and return refs and markers."""
     sem = asyncio.Semaphore(BATCH_IO_CONCURRENCY)
 
-    async def _send_one(idx: int) -> TaskHandle[Any, Any]:
+    async def _send_one(idx: int) -> _TaskRef:
         async with sem:
             match spec.execution_mode:
                 case TaskExecutionKind.ISOLATED:
-                    sent = await fault_l36_end_isolated.send_async(
-                        run_id=run_id,
-                        case_id=spec.case_id,
-                        item_idx=idx,
-                        hold_timeout_s=HOLD_TIMEOUT_S,
+                    return await _send_task(
+                        fault_l36_end_isolated,
+                        {
+                            'run_id': run_id,
+                            'case_id': spec.case_id,
+                            'item_idx': idx,
+                            'hold_timeout_s': HOLD_TIMEOUT_S,
+                        },
                     )
                 case TaskExecutionKind.SHARED_ASYNC:
-                    sent = await fault_l36_end_shared_async.send_async(
-                        run_id=run_id,
-                        case_id=spec.case_id,
-                        item_idx=idx,
-                        hold_timeout_s=HOLD_TIMEOUT_S,
-                        burst_size=spec.batch_size,
+                    return await _send_task(
+                        fault_l36_end_shared_async,
+                        {
+                            'run_id': run_id,
+                            'case_id': spec.case_id,
+                            'item_idx': idx,
+                            'hold_timeout_s': HOLD_TIMEOUT_S,
+                            'burst_size': spec.batch_size,
+                        },
                     )
                 case TaskExecutionKind.SHARED_THREAD:
-                    sent = await fault_l36_end_shared_thread.send_async(
-                        run_id=run_id,
-                        case_id=spec.case_id,
-                        item_idx=idx,
-                        hold_timeout_s=HOLD_TIMEOUT_S,
-                        burst_size=spec.batch_size,
+                    return await _send_task(
+                        fault_l36_end_shared_thread,
+                        {
+                            'run_id': run_id,
+                            'case_id': spec.case_id,
+                            'item_idx': idx,
+                            'hold_timeout_s': HOLD_TIMEOUT_S,
+                            'burst_size': spec.batch_size,
+                        },
                     )
                 case _ as unreachable:
                     assert_never(unreachable)
-            assert is_ok(sent), sent
-            return sent.ok_value
 
     handles = list(await asyncio.gather(*(_send_one(i) for i in range(spec.batch_size))))
     ready_names = [f'{spec.case_id}_{i:02d}_ready.json' for i in range(spec.batch_size)]
@@ -421,24 +445,24 @@ async def send_task_burst(
 
 
 async def _poll_completed_details(
-    handles: list[TaskHandle[Any, Any]],
+    handles: list[_TaskRef],
     completed_by_id: dict[str, TaskDetail],
     *,
     deadline: float,
 ) -> None:
     """Fetch public ``TaskDetail`` for tasks newly committed ``COMPLETED`` before ``deadline``."""
-    pending = [h for h in handles if str(h.task_id) not in completed_by_id]
+    pending = [h for h in handles if h.id.to_text() not in completed_by_id]
     if not pending:
         return
     sem = asyncio.Semaphore(BATCH_IO_CONCURRENCY)
 
-    async def _check_one(handle: TaskHandle[Any, Any]) -> None:
+    async def _check_one(handle: _TaskRef) -> None:
         async with sem:
             if time.monotonic() >= deadline:
                 return
-            found = await read_task_detail(instance.app, handle.task_id)
+            found = await read_task_detail(instance.app, handle)
             if found is not None and found.task_row.status == 'COMPLETED':
-                completed_by_id[str(handle.task_id)] = found
+                completed_by_id[handle.id.to_text()] = found
 
     await asyncio.gather(*(_check_one(h) for h in pending))
 
@@ -489,7 +513,7 @@ async def _warmup_finalize_pool(
         )
     _ = execution_mode
 
-    all_handles: list[TaskHandle[Any, Any]] = []
+    all_handles: list[_TaskRef] = []
     all_ready: list[str] = []
     for sp in specs:
         hs, rds, _ = await send_task_burst(sp, run_id=run_id)
@@ -514,7 +538,7 @@ async def _warmup_finalize_pool(
             env.write_gate(run_id, f'{sp.case_id}_go')
         sem = asyncio.Semaphore(BATCH_IO_CONCURRENCY)
 
-        async def _wait_warmup(h: TaskHandle[Any, Any]) -> TaskDetail:
+        async def _wait_warmup(h: _TaskRef) -> TaskDetail:
             async with sem:
                 _, detail = await wait_task_handle_detail(
                     instance.app,
@@ -528,7 +552,7 @@ async def _warmup_finalize_pool(
         env.toxiproxy.clear_toxics('worker-pg')
 
     warmup_max_batch = max_same_commit_batch(warmup_details)
-    return [str(h.task_id) for h in all_handles], warmup_max_batch
+    return [h.id.to_text() for h in all_handles], warmup_max_batch
 
 
 async def _warmup_top_lifo_connections_while_parked(
@@ -579,7 +603,7 @@ async def _warmup_top_lifo_connections_while_parked(
         )
     finally:
         env.toxiproxy.clear_toxics('worker-pg')
-    return [str(h.task_id) for h in all_handles]
+    return [h.id.to_text() for h in all_handles]
 
 
 async def run_task_end_burst(
@@ -607,7 +631,7 @@ async def run_task_end_burst(
         )
 
     handles, ready_names, returning_names = await send_task_burst(spec, run_id=run_id)
-    task_ids = [str(h.task_id) for h in handles]
+    task_ids = [h.id.to_text() for h in handles]
 
     try:
         ready_markers = env.wait_all_markers(
@@ -778,7 +802,7 @@ async def run_task_end_burst(
     )
     sem = asyncio.Semaphore(BATCH_IO_CONCURRENCY)
 
-    async def _wait_one(idx: int, handle: TaskHandle[Any, Any]) -> tuple[int, Any, TaskDetail]:
+    async def _wait_one(idx: int, handle: _TaskRef) -> tuple[int, Any, TaskDetail]:
         async with sem:
             read, detail = await wait_task_handle_detail(
                 instance.app,
@@ -815,11 +839,7 @@ async def run_task_end_burst(
             if detail.task_row.error_code == 'WORKER_CRASHED':
                 worker_crashed_count += 1
         expected_val = f'l36_ok:{spec.case_id}:{idx}'
-        if not (
-            is_ok(read)
-            and isinstance(read.ok_value, Succeeded)
-            and read.ok_value.value == expected_val
-        ):
+        if not (isinstance(read, horsies.Completed) and read.value == expected_val):
             payload_mismatch_count += 1
         max_attempts = max(max_attempts, len(detail.attempts))
 
@@ -894,139 +914,20 @@ async def run_task_end_burst(
     return metrics, obs, [*warmup_task_ids, *task_ids]
 
 
-def _build_l36_promote_diamond(
-    item: L36PromoteWorkflowItem,
-    *,
-    run_id: str,
-    step_a_gate: str,
-) -> WorkflowSpec[str]:
-    """Build a 4-node diamond whose ``step_a`` runs in ``item.step_a_mode`` and promotes ``ISOLATED`` dependents."""
+def _l36_promote_graph(item: L36PromoteWorkflowItem) -> _WorkflowGraph:
+    """Return the redesigned diamond graph whose ``step_a`` runs in ``item.step_a_mode``."""
     match item.step_a_mode:
         case TaskExecutionKind.SHARED_ASYNC:
-            step_a_fn: Any = fault_l36_wf_step_shared_async
-            def_key = 'faults.tier1.l36.diamond.promote.shared_async.v1'
+            return fault_l36_diamond_promote_async
         case TaskExecutionKind.SHARED_THREAD:
-            step_a_fn = fault_l36_wf_step_shared_thread
-            def_key = 'faults.tier1.l36.diamond.promote.shared_thread.v1'
+            return fault_l36_diamond_promote_thread
         case TaskExecutionKind.ISOLATED:
             raise ValueError('promote wave step_a_mode must be a shared mode')
-        case _ as unreachable:
-            assert_never(unreachable)
-
-    node_a = TaskNode(
-        function=step_a_fn,
-        kwargs={
-            'run_id': run_id,
-            'wf_label': item.wf_label,
-            'step': 'A',
-            'gate_name': step_a_gate,
-            'sleep_ms': 0,
-            'hold_timeout_s': HOLD_TIMEOUT_S,
-        },
-        node_id='step_a',
-    )
-    node_b = TaskNode(
-        function=fault_l36_wf_step_isolated,
-        kwargs={
-            'run_id': run_id,
-            'wf_label': item.wf_label,
-            'step': 'B',
-            'gate_name': '',
-            'sleep_ms': 0,
-            'hold_timeout_s': HOLD_TIMEOUT_S,
-        },
-        waits_for=[node_a],
-        node_id='step_b',
-    )
-    node_c = TaskNode(
-        function=fault_l36_wf_step_isolated,
-        kwargs={
-            'run_id': run_id,
-            'wf_label': item.wf_label,
-            'step': 'C',
-            'gate_name': '',
-            'sleep_ms': 0,
-            'hold_timeout_s': HOLD_TIMEOUT_S,
-        },
-        waits_for=[node_a],
-        node_id='step_c',
-    )
-    node_d = TaskNode(
-        function=fault_l36_wf_join,
-        kwargs={'wf_label': item.wf_label},
-        waits_for=[node_b, node_c],
-        args_from={'left': node_b, 'right': node_c},
-        node_id='step_d',
-    )
-    return app.workflow(
-        name=f'fault_l36_{item.wf_label}',
-        nodes=[node_a, node_b, node_c, node_d],
-        on_error=OnError.FAIL,
-        output=node_d,
-        definition_key=def_key,
-    )
 
 
-def _build_l36_isolated_step_diamond(
-    *,
-    wf_label: str,
-    run_id: str,
-    step_b_gate: str,
-    step_c_gate: str,
-) -> WorkflowSpec[str]:
-    """Build a 4-node diamond where ``step_b`` is ``ISOLATED`` and ``step_c`` holds fan-in until clear."""
-    node_a = TaskNode(
-        function=fault_l36_wf_step_shared_async,
-        kwargs={
-            'run_id': run_id,
-            'wf_label': wf_label,
-            'step': 'A',
-            'gate_name': '',
-            'sleep_ms': 0,
-            'hold_timeout_s': HOLD_TIMEOUT_S,
-        },
-        node_id='step_a',
-    )
-    node_b = TaskNode(
-        function=fault_l36_wf_step_isolated,
-        kwargs={
-            'run_id': run_id,
-            'wf_label': wf_label,
-            'step': 'B',
-            'gate_name': step_b_gate,
-            'sleep_ms': 0,
-            'hold_timeout_s': HOLD_TIMEOUT_S,
-        },
-        waits_for=[node_a],
-        node_id='step_b',
-    )
-    node_c = TaskNode(
-        function=fault_l36_wf_step_shared_async,
-        kwargs={
-            'run_id': run_id,
-            'wf_label': wf_label,
-            'step': 'C',
-            'gate_name': step_c_gate,
-            'sleep_ms': 0,
-            'hold_timeout_s': HOLD_TIMEOUT_S,
-        },
-        waits_for=[node_a],
-        node_id='step_c',
-    )
-    node_d = TaskNode(
-        function=fault_l36_wf_join,
-        kwargs={'wf_label': wf_label},
-        waits_for=[node_b, node_c],
-        args_from={'left': node_b, 'right': node_c},
-        node_id='step_d',
-    )
-    return app.workflow(
-        name=f'fault_l36_{wf_label}',
-        nodes=[node_a, node_b, node_c, node_d],
-        on_error=OnError.FAIL,
-        output=node_d,
-        definition_key='faults.tier1.l36.diamond.isolated_step.v1',
-    )
+def _l36_isolated_step_graph() -> _WorkflowGraph:
+    """Return the redesigned diamond graph whose ``step_b`` is isolated."""
+    return fault_l36_diamond_isolated_step
 
 
 async def _warmup_workflow_statements(
@@ -1038,12 +939,15 @@ async def _warmup_workflow_statements(
         L36PromoteWorkflowItem('wf_warmup_async', TaskExecutionKind.SHARED_ASYNC),
         L36PromoteWorkflowItem('wf_warmup_thread', TaskExecutionKind.SHARED_THREAD),
     )
-    warmup_handles: list[WorkflowHandle[str]] = []
+    warmup_handles: list[_WorkflowRef] = []
     for item in warmup_items:
-        spec = _build_l36_promote_diamond(item, run_id=run_id, step_a_gate='')
-        res = await spec.start_async()
-        assert is_ok(res), res
-        warmup_handles.append(res.ok_value)
+        graph = _l36_promote_graph(item)
+        warmup_handles.append(
+            await _start_graph(
+                graph,
+                L36DiamondInput(run_id=run_id, wf_label=item.wf_label, step_a_gate=''),
+            ),
+        )
 
     settled = await asyncio.gather(
         *(
@@ -1051,7 +955,7 @@ async def _warmup_workflow_statements(
             for handle in warmup_handles
         ),
     )
-    warmup_wf_ids = [str(handle.workflow_id) for handle in warmup_handles]
+    warmup_wf_ids = [handle.id.to_text() for handle in warmup_handles]
     for _, detail in settled:
         assert detail.run.status == 'COMPLETED', detail.run.status
     warmup_task_ids: set[str] = set()
@@ -1088,10 +992,9 @@ async def run_workflow_phase2_burst(
     # stay queued during the reset_peer window rather than hitting start_attempt reply resets.
     holder_spec = L36TaskBurstSpec('wf_iso_hold', TaskExecutionKind.ISOLATED, WORKER_ISOLATED_COUNT)
     holder_handles, holder_ready_names, _ = await send_task_burst(holder_spec, run_id=run_id)
-    holder_task_ids = [str(h.task_id) for h in holder_handles]
+    holder_task_ids = [h.id.to_text() for h in holder_handles]
 
-    promote_handles: list[tuple[L36PromoteWorkflowItem, WorkflowHandle[str]]] = []
-    promote_wf_uuids: list[UUID] = []
+    promote_handles: list[tuple[L36PromoteWorkflowItem, _WorkflowRef]] = []
     promote_wf_ids: list[str] = []
 
     promote_dropped_pids: set[int] = set()
@@ -1120,16 +1023,13 @@ async def run_workflow_phase2_burst(
         )
 
         for item in L36_PROMOTE_WORKFLOWS:
-            spec = _build_l36_promote_diamond(
-                item,
-                run_id=run_id,
-                step_a_gate='wf_promote_go',
+            graph = _l36_promote_graph(item)
+            started = await _start_graph(
+                graph,
+                L36DiamondInput(run_id=run_id, wf_label=item.wf_label, step_a_gate='wf_promote_go'),
             )
-            res = await spec.start_async()
-            assert is_ok(res), res
-            promote_handles.append((item, res.ok_value))
-            promote_wf_uuids.append(res.ok_value.workflow_id)
-        promote_wf_ids = [str(wid) for wid in promote_wf_uuids]
+            promote_handles.append((item, started))
+            promote_wf_ids.append(db_uuid_of(started))
 
         promote_ready_names = [f'{item.wf_label}_A_ready.json' for item in L36_PROMOTE_WORKFLOWS]
         try:
@@ -1187,7 +1087,7 @@ async def run_workflow_phase2_burst(
                     promote_p2_max = p2_count
 
                 wf_details = await asyncio.gather(
-                    *(read_workflow_detail(instance.app, wid) for wid in promote_wf_uuids),
+                    *(read_workflow_detail(instance.app, handle) for _, handle in promote_handles),
                 )
                 dep_adv = 0
                 for detail in wf_details:
@@ -1244,20 +1144,22 @@ async def run_workflow_phase2_burst(
     promote_drain_s = round(time.monotonic() - t_promote_clear, 2)
 
     # ---- Wave 2: ISOLATED step_b finishing phase 1 + phase 2 while step_c holds fan-in ----
-    iso_handles: list[tuple[str, WorkflowHandle[str]]] = []
-    iso_wf_uuids: list[UUID] = []
+    iso_handles: list[tuple[str, _WorkflowRef]] = []
+    iso_wf_ids: list[str] = []
     for label in L36_ISO_WORKFLOW_LABELS:
-        spec = _build_l36_isolated_step_diamond(
-            wf_label=label,
-            run_id=run_id,
-            step_b_gate='wf_iso_b_go',
-            step_c_gate='wf_iso_c_go',
+        graph = _l36_isolated_step_graph()
+        started = await _start_graph(
+            graph,
+            L36DiamondInput(
+                run_id=run_id,
+                wf_label=label,
+                step_a_gate='',
+                step_b_gate='wf_iso_b_go',
+                step_c_gate='wf_iso_c_go',
+            ),
         )
-        res = await spec.start_async()
-        assert is_ok(res), res
-        iso_handles.append((label, res.ok_value))
-        iso_wf_uuids.append(res.ok_value.workflow_id)
-    iso_wf_ids = [str(wid) for wid in iso_wf_uuids]
+        iso_handles.append((label, started))
+        iso_wf_ids.append(db_uuid_of(started))
 
     iso_dropped_pids: set[int] = set()
     iso_pre_pids: set[int] = set()
@@ -1333,7 +1235,7 @@ async def run_workflow_phase2_burst(
                     iso_p2_max = p2_count
 
                 wf_details = await asyncio.gather(
-                    *(read_workflow_detail(instance.app, wid) for wid in iso_wf_uuids),
+                    *(read_workflow_detail(instance.app, handle) for _, handle in iso_handles),
                 )
                 done_b = 0
                 for detail in wf_details:
@@ -1403,11 +1305,7 @@ async def run_workflow_phase2_burst(
         if wf_detail.run.status == 'COMPLETED':
             completed_workflows += 1
         expected = f'{label}:joined:{label}:B+{label}:C'
-        if not (
-            is_ok(read)
-            and isinstance(read.ok_value, Succeeded)
-            and read.ok_value.value == expected
-        ):
+        if not (isinstance(read, horsies.Completed) and read.value == expected):
             output_mismatches.append(f'{label}: got={read!r} expected={expected!r}')
 
     pre_fault_mode_proven = holder_mode_ok and promote_step_a_mode_ok and iso_step_b_mode_ok
@@ -1442,10 +1340,56 @@ async def run_workflow_phase2_burst(
     test_wf_task_ids = [tid for tid in all_wf_task_ids if tid not in warmup_task_ids]
     task_details = list(
         await asyncio.gather(
-            *(require_task_detail(instance.app, UUID(tid)) for tid in test_wf_task_ids),
+            *(require_task_detail(instance.app, tid) for tid in test_wf_task_ids),
         ),
     )
-    tasks_by_wf_idx = index_workflow_task_details(task_details)
+    node_by_run: dict[str, tuple[str, int]] = {}
+    for _, wf_detail in promote_settled_pairs:
+        for node in wf_detail.nodes:
+            if node.run_id is not None:
+                node_by_run[node.run_id] = (wf_detail.run.workflow_id, node.node_index)
+    for wf_detail in iso_settled_details:
+        for node in wf_detail.nodes:
+            if node.run_id is not None:
+                node_by_run[node.run_id] = (wf_detail.run.workflow_id, node.node_index)
+    enriched_details: list[TaskDetail] = []
+    for detail in task_details:
+        owner = node_by_run.get(detail.task_row.task_id)
+        if owner is None:
+            enriched_details.append(detail)
+        else:
+            completed_at = detail.task_row.completed_at or detail.task_row.failed_at
+            enriched_details.append(
+                replace(
+                    detail,
+                    workflow_id=owner[0],
+                    workflow_node_index=owner[1],
+                    task_row=replace(detail.task_row, completed_at=completed_at),
+                ),
+            )
+    tasks_by_wf_idx = index_workflow_task_details(enriched_details)
+    completed_by_id = {
+        detail.task_row.task_id: detail.task_row.completed_at
+        for detail in enriched_details
+        if detail.task_row.completed_at is not None
+    }
+
+    def _with_node_completion(detail: WorkflowRunDetail) -> WorkflowRunDetail:
+        nodes: list[Any] = []
+        for node in detail.nodes:
+            if node.run_id is not None and completed_by_id.get(node.run_id) is not None:
+                nodes.append(replace(node, completed_at=completed_by_id[node.run_id]))
+            else:
+                nodes.append(node)
+        return replace(detail, nodes=tuple(nodes))
+
+    promote_settled_pairs = [
+        (label, _with_node_completion(wf_detail))
+        for label, wf_detail in promote_settled_pairs
+    ]
+    iso_settled_details = [
+        _with_node_completion(wf_detail) for wf_detail in iso_settled_details
+    ]
 
     promote_workflows_overlapped = count_promote_workflows_overlapped(
         [wf_detail for _, wf_detail in promote_settled_pairs],

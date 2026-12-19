@@ -86,9 +86,9 @@ L5_DOC_LIMIT_REF: Final = (
     'website/src/content/docs/workers/heartbeats-recovery.md#the-run-lease-of-a-child'
 )
 
-FAIL_CLOSED_EXIT_CODES: Final[frozenset[int]] = frozenset({1, 77, 79})
-L17_ALLOWED_EXIT_CODES: Final[frozenset[int]] = frozenset({1, 77})
-LIVENESS_LOCK_LOST_EXIT_CODE: Final = 79
+FAIL_CLOSED_EXIT_CODES: Final[frozenset[int]] = frozenset({1, 2, 3, 4, 5})
+L17_ALLOWED_EXIT_CODES: Final[frozenset[int]] = frozenset({1, 2, 3, 4, 5})
+LIVENESS_LOCK_LOST_EXIT_CODE: Final = 5
 RUN_LEASE_ENDED_EXIT_CODE: Final = 83
 SIGKILL_EXIT_CODE: Final = 137
 
@@ -1052,7 +1052,7 @@ def decide_l05_verdict(obs: L5Observation) -> VerdictDecision:
       carry exit code ``83`` (``RUN_LEASE_ENDED_EXIT_CODE``) whenever readable from zombie
       ``/proc/<pid>/stat``, and precede attempt 2's PostgreSQL ``started_at`` by at least
       ``stop_before_attempt2_margin_s`` on PostgreSQL's single clock.
-    - Post-``SIGCONT`` worker parent must exit strictly with ``79`` (not running,
+    - Post-``SIGCONT`` worker parent must exit strictly with ``5`` (not running,
       ``restart_count == 0``) and leave attempt-1 history unchanged.
 
     Under ``UNSPECIFIED`` (legacy callers such as L37), preserves backward-compatible
@@ -1978,8 +1978,8 @@ def decide_l39_verdict(obs: L39Observation) -> VerdictDecision:
         f'estimated_reaper_intervals={estimated_intervals}',
         f'limit={obs.failure_limit_passes}',
     ]
-    if 79 in obs.worker_restart_exit_codes:
-        proof_parts.append('fail_closed_exit_79=L39B_claim_before_regain')
+    if LIVENESS_LOCK_LOST_EXIT_CODE in obs.worker_restart_exit_codes:
+        proof_parts.append('fail_closed_exit_5=L39B_claim_before_regain')
     if obs.supervisor_cap_exceeded:
         proof_parts.append('supervisor_cap_exceeded=True')
     proof = ','.join(proof_parts)
@@ -2565,7 +2565,7 @@ def decide_l44_net_cut_verdict(obs: L44Observation) -> VerdictDecision:
             stop_gap_s is not None
             and stop_gap_s >= sub.stop_before_start_min_margin_s
         )
-        allowed_codes = {79} if sub.liveness_path_reachable else FAIL_CLOSED_EXIT_CODES
+        allowed_codes = {LIVENESS_LOCK_LOST_EXIT_CODE} if sub.liveness_path_reachable else FAIL_CLOSED_EXIT_CODES
         worker_exit_ok = (
             sub.worker_exited_during_fault
             and sub.worker_exit_code in allowed_codes

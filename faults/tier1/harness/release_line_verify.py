@@ -3,10 +3,10 @@ of the database's line, because a build of another line is refused by the
 database (``python -m faults.tier1.harness.release_line_verify <request> <report>``).
 
 It waits (bounded) until every task of the request is terminal, runs the
-shared invariants 1-4 and 6 (``check_all_invariants``; invariant 5, the exit
-codes, runs in the runner), reads each task through ``horsies.monitoring``
-(its attempts and the claim of its last attempt) and lists every task of the
-row's task name with its claiming worker. It writes one JSON report
+shared invariants 1-7 (``check_all_invariants``; invariant 5, the exit codes,
+runs in the runner), reads each task through the redesigned public API (its
+attempts and the claim of its last attempt) and lists every task of the row's
+task name with its claiming worker. It writes one JSON report
 (``VerifyReport``):
 
 - exit 0: the report holds the reads;
@@ -23,25 +23,21 @@ import sys
 import time
 import traceback
 from pathlib import Path
-from typing import Final, assert_never
-from uuid import UUID
+from typing import Final
 
 import psycopg
 
-from horsies import Horsies, Ok, Succeeded, is_ok
-from horsies.monitoring import (
-    AttemptPhasesCapturedInfo,
-    AttemptPhasesNotCapturedInfo,
-    TaskDetail,
-)
+from horsies import AsyncHorsies
 
 from faults.tier1.app.release_line_app import build_release_line_app, register_release_line_tasks
 from faults.tier1.harness.invariants import HarnessCheckError, check_all_invariants
 from faults.tier1.harness.public_api import (
     TERMINAL_TASK_STATUSES,
     MonitoringReadError,
+    TaskDetail,
     list_task_summaries_by_name,
     read_task_detail,
+    read_task_result_text,
     task_attempt_started_epoch,
     task_terminal_epoch,
 )
@@ -67,17 +63,11 @@ _OPERATIONAL_ERRORS: Final[tuple[type[BaseException], ...]] = (
 
 def _last_claimed_at(detail: TaskDetail) -> float | None:
     """The claim of the task's last attempt (PostgreSQL clock); ``None`` when
-    it has no attempt or its phases were not captured."""
+    it has no attempt or the read carries no claim time."""
     if not detail.attempts:
         return None
     last = max(detail.attempts, key=lambda attempt: attempt.attempt)
-    match last.phases:
-        case AttemptPhasesCapturedInfo(claimed_at=claimed_at):
-            return claimed_at.timestamp()
-        case AttemptPhasesNotCapturedInfo():
-            return None
-        case _ as unreachable:
-            assert_never(unreachable)
+    return last.claimed_at.timestamp() if last.claimed_at is not None else None
 
 
 def _verified(
@@ -114,40 +104,27 @@ def _verified(
     )
 
 
-async def _wait_terminal(app: Horsies, task_ids: tuple[str, ...], timeout_s: float) -> None:
+async def _wait_terminal(app: AsyncHorsies, task_ids: tuple[str, ...], timeout_s: float) -> None:
     deadline = time.monotonic() + timeout_s
     pending = set(task_ids)
     while pending and time.monotonic() < deadline:
         for task_id in sorted(pending):
-            detail = await read_task_detail(app, UUID(task_id))
+            detail = await read_task_detail(app, task_id)
             if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
                 pending.discard(task_id)
         if pending:
             await asyncio.sleep(TERMINAL_POLL_S)
 
 
-async def _result_value(app: Horsies, task_id: str) -> str | None:
-    """The stored result of a completed task as text (public ``get_result_async``)."""
-    read = await app.get_result_async(UUID(task_id), wait_ms=0)
-    match read:
-        case Ok(ok_value=Succeeded(value=value)):
-            return str(value)
-        case _:
-            return None
+async def _result_value(app: AsyncHorsies, task_id: str) -> str | None:
+    """The stored result of a completed task as text (public ``wait``)."""
+    return await read_task_result_text(app, task_id)
 
 
 async def _verify(request: VerifyRequest) -> VerifyReport:
     app = build_release_line_app(db_url=request.db_url, session_db_url=request.db_url)
     _ = register_release_line_tasks(app)
     try:
-        install = await app.install_schema_async()
-        if not is_ok(install):
-            return VerifyReport(
-                invariant_violations=(),
-                tasks=(),
-                listed_task_ids=(),
-                error=f'install_schema_async refused: {install.err_value!r}',
-            )
         await _wait_terminal(app, request.task_ids, request.wait_terminal_s)
         report = await check_all_invariants(
             app,
@@ -155,27 +132,31 @@ async def _verify(request: VerifyRequest) -> VerifyReport:
             expected_task_ids=list(request.task_ids),
         )
         summaries = await list_task_summaries_by_name(app, task_name=request.task_name)
-        claimers = {str(row.task_id): row.worker_id for row in summaries}
+        listed_task_ids = tuple(sorted(row.task_id for row in summaries))
         tasks: list[VerifiedTask] = []
         for task_id in request.task_ids:
-            detail = await read_task_detail(app, UUID(task_id))
+            detail = await read_task_detail(app, task_id)
             completed = detail is not None and detail.task_row.status == 'COMPLETED'
+            worker_id = None
+            if detail is not None and detail.attempts:
+                last = max(detail.attempts, key=lambda attempt: attempt.attempt)
+                worker_id = last.worker_id
             tasks.append(
                 _verified(
                     task_id,
                     detail,
                     result_value=await _result_value(app, task_id) if completed else None,
-                    worker_id=claimers.get(task_id),
+                    worker_id=worker_id,
                 ),
             )
         return VerifyReport(
             invariant_violations=tuple(report.violations),
             tasks=tuple(tasks),
-            listed_task_ids=tuple(sorted(claimers)),
+            listed_task_ids=listed_task_ids,
             error=None,
         )
     finally:
-        await app.get_broker().close_async()
+        await app.close()
 
 
 def main(argv: list[str]) -> int:
