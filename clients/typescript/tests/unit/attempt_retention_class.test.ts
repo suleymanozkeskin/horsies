@@ -27,6 +27,7 @@ function attemptWithRetentionClass(retentionClassId: number): { readonly attempt
         maxAttempts: 1,
         operationKey: "k",
         retentionClassId,
+        fencingToken: 1,
         originJson: '{"kind":"SENT_BY_CALLER"}',
         rootOriginJson: '{"kind":"SENT_BY_CALLER"}',
       },
