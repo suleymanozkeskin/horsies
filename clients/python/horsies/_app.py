@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, MutableMapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -894,8 +894,9 @@ type _OpenTaskState = Literal[
     TaskRunStateCode.CANCELLING,
 ]
 
-# SAFETY: an ASGI message is a dict of the ASGI spec with values of many kinds; the app of the author reads the keys.
-type _AsgiMessage = Mapping[str, object]
+# SAFETY: an ASGI message is the `MutableMapping[str, Any]` of the ASGI spec, the type that FastAPI and Starlette give a
+# mounted app (a narrower type does not mount, see tests/typing/test_driver_connections.py); each read narrows the value.
+type _AsgiMessage = MutableMapping[str, Any]  # kein-slop: ignore[no-unsafe-dict-values] -- the ASGI spec types the message values as Any
 
 
 class AsgiApp(Protocol):
