@@ -20,7 +20,8 @@ import time
 from dataclasses import dataclass
 from datetime import timedelta
 from zoneinfo import ZoneInfo
-from typing import Callable, Final, final
+from collections.abc import Awaitable
+from typing import Callable, Final, cast, final
 
 import horsies
 from horsies import (
@@ -136,7 +137,11 @@ def make_task(name: str, retry: Retry, run_limit: horsies.KeyedRunLimit | None =
     return task
 
 
-def make_workflow(name: str, body, version: int = 1, **options) -> horsies.AnyWorkflow:
+type WorkflowBody = Callable[[AsyncWorkflowContext, int], Awaitable[WorkflowResult[int]]]
+"""The body of every durable function that a definition mutation adds: an `int` in, an `int` result."""
+
+
+def make_workflow(name: str, body: WorkflowBody, version: int = 1, **options) -> horsies.AnyWorkflow:
     """A durable function on the shared seats with the usual deadline; `options` replace the defaults."""
     options.setdefault('deadline', WORKFLOW_DEADLINE)
     return horsies.durable_function(name, version=version, execution=Execution.SHARED, **options)(body)
@@ -757,7 +762,8 @@ def body_discards_an_outcome() -> Extra:
 def body_without_a_source() -> Extra:
     namespace: dict[str, object] = {'Ok': Ok}
     exec('async def body(ctx, value):\n    return Ok(value)\n', namespace)  # noqa: S102
-    body = namespace['body']
+    # SAFETY: the exec above defines `body` as an async function of (ctx, value) that returns Ok(value).
+    body = cast('WorkflowBody', namespace['body'])
     body.__annotations__ = {'ctx': AsyncWorkflowContext, 'value': int, 'return': WorkflowResult[int]}  # pyright: ignore[reportFunctionMemberAccess]
     return Extra((), (make_workflow('inv_flow', body),))
 

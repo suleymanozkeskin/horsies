@@ -181,7 +181,7 @@ def program(mode: Mode) -> Program:
         async def culprit(attempt: horsies.AsyncAttempt, value: Spoil) -> horsies.TaskResult[Spoiled]:
             await ledger.record_start_async('culprit', value.key, facts_of(attempt))
             if attempt.number == 1:
-                time.sleep(BLOCK_SECONDS)  # blocks the event loop of the shared child on purpose
+                time.sleep(BLOCK_SECONDS)  # blocks the event loop of the shared child on purpose  # noqa: ASYNC251 -- the program under test blocks the loop on purpose
             await ledger.apply_effect_async('culprit', value.key, facts_of(attempt))
             return horsies.Ok(Spoiled(key=value.key))
 
