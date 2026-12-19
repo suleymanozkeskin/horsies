@@ -64,7 +64,9 @@ use crate::workflow_engine::args_merge::{
     encode_step_error_envelope, is_step_error_envelope, EndJoinNotMetDetail, UpstreamStepOutcome,
 };
 use crate::workflow_engine::durable::step_hooks::hook_detail_target;
-use crate::workflow_engine::durable::{insert_durable_workflow_event_in, DurableWorkflowEvent};
+use crate::workflow_engine::durable::{
+    insert_durable_workflow_event_in, resolved_signal_event_at, DurableWorkflowEvent,
+};
 use crate::workflow_engine::graph_runtime::{
     encode_graph_shape, load_graph_shape_in, persist_and_lock_graph_shape_in,
     validate_graph_blueprint, ChildAtParentEnd, DecodedGraphShape, GraphBlueprint,
@@ -5341,7 +5343,7 @@ async fn try_match_graph_signal_in(
            AND signal_seq = $2 \
            AND retention_class_id = $3 \
            AND consumed_by_step_seq IS NULL \
-         RETURNING signal_seq, signal_name_id, dedup_digest"
+         RETURNING signal_seq, signal_name_id, dedup_digest, arrived_at"
     );
     let updated_rows = query_unnamed_in(
         tx,
@@ -5465,6 +5467,9 @@ async fn record_signal_consumed_event_in(
     let dedup: Uuid = consumed_row
         .try_get("dedup_digest")
         .map_err(|cause| signal_row_column_error("dedup_digest", cause))?;
+    let arrived_at: DateTime<Utc> = consumed_row
+        .try_get("arrived_at")
+        .map_err(|cause| signal_row_column_error("arrived_at", cause))?;
     let signal_seq: i64 = consumed_row
         .try_get("signal_seq")
         .map_err(|cause| signal_row_column_error("signal_seq", cause))?;
@@ -5483,7 +5488,7 @@ async fn record_signal_consumed_event_in(
         &event_leaf,
         (consumed.workflow_run_id, consumed.retention_class_id),
         &DurableWorkflowEvent {
-            at: consumed.at,
+            at: resolved_signal_event_at(consumed.at, arrived_at),
             kind: WorkflowEventKind::SignalConsumed,
             code: None,
             step_seq: Some(consumed.step_seq),
@@ -5625,7 +5630,7 @@ async fn try_consume_buffered_signal_in(
            AND signal_seq = $2 \
            AND retention_class_id = $3 \
            AND consumed_by_step_seq IS NULL \
-         RETURNING signal_seq, signal_name_id, dedup_digest"
+         RETURNING signal_seq, signal_name_id, dedup_digest, arrived_at"
     );
     let updated_rows = query_unnamed_in(
         tx,

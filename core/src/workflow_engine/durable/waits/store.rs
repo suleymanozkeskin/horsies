@@ -33,7 +33,9 @@ use crate::workflow_engine::durable::waits::{
     ArrivalKind, ChangeOfMember, SignalArrival, StoredMember, StoredMembers, StoredWaitKind,
     WaitAnswerDraft, WaitMember, WaitPlan,
 };
-use crate::workflow_engine::durable::{insert_durable_workflow_event_in, DurableWorkflowEvent};
+use crate::workflow_engine::durable::{
+    insert_durable_workflow_event_in, resolved_signal_event_at, DurableWorkflowEvent,
+};
 use crate::workflow_engine::durable::{DurableStepKind, DurableStepState};
 use crate::workflow_engine::signals::matching::{OpenSignalWait, OpenWaitKind, SignalMember};
 use crate::workflow_engine::signals::{
@@ -483,7 +485,7 @@ async fn consume_signal(
         "UPDATE horsies.{} SET consumed_by_step_seq = $4 \
          WHERE workflow_run_id = $1 AND signal_seq = $2 AND retention_class_id = $3 \
            AND consumed_by_step_seq IS NULL \
-         RETURNING signal_name_id, dedup_digest",
+         RETURNING signal_name_id, dedup_digest, arrived_at",
         leaves.signals_leaf
     );
     let rows = query_unnamed_in(
@@ -514,6 +516,7 @@ async fn consume_signal(
     })?;
     let name_id: i32 = row_value(&row, "durable_waits_consume_signal", "signal_name_id")?;
     let dedup: Uuid = row_value(&row, "durable_waits_consume_signal", "dedup_digest")?;
+    let arrived_at: DateTime<Utc> = row_value(&row, "durable_waits_consume_signal", "arrived_at")?;
     let mut data = Vec::with_capacity(28);
     data.extend_from_slice(&name_id.to_be_bytes());
     data.extend_from_slice(dedup.as_bytes());
@@ -524,7 +527,7 @@ async fn consume_signal(
         &leaves.events_leaf,
         (write.run.workflow_run_id, write.run.retention_class_id),
         &DurableWorkflowEvent {
-            at: write.ended_at,
+            at: resolved_signal_event_at(write.ended_at, arrived_at),
             kind: WorkflowEventKind::SignalConsumed,
             code: None,
             step_seq: Some(write.step_seq),
@@ -711,4 +714,211 @@ fn row_value<'row, T: tokio_postgres::types::FromSql<'row>>(
         column: name,
         cause,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use chrono::{DateTime, Utc};
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::broker::claims::{load_retention_classes_on, retention_leaf_name};
+    use crate::broker::core_rows::{checkout_batch, query_unnamed_in};
+    use crate::core::history::identity::uuid7::mint_workflow_id;
+    use crate::db::IsolationLevel;
+    use crate::test_support::test_deadline;
+    use crate::workflow_engine::durable::tests::DurableFixture;
+    use crate::workflow_engine::durable::waits::{StoredWaitKind, WaitAnswerDraft};
+    use crate::workflow_engine::signals::{
+        prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendAnswer,
+        SignalSendRequest, SignalSender,
+    };
+
+    static TEST_CHECKOUT: TypedStatement =
+        TypedStatement::new("history_signal_order_test_checkout", "SELECT 1", &[]);
+
+    fn leaves_of(
+        run: Uuid,
+        class_id: i16,
+        meta: crate::broker::claims::RetentionClassMeta,
+    ) -> LeafNames {
+        let name = |table: &str| {
+            retention_leaf_name(table, run, class_id, meta).expect("the leaf of the run")
+        };
+        LeafNames {
+            run_leaf: name("horsies_workflow_runs"),
+            steps_leaf: name("horsies_workflow_run_steps"),
+            outcomes_leaf: name("horsies_workflow_run_step_outcomes"),
+            published_leaf: name("horsies_workflow_run_published_values"),
+            events_leaf: name("horsies_workflow_run_events"),
+            wake_ups_leaf: name("horsies_workflow_run_wake_ups"),
+            signals_leaf: name("horsies_workflow_run_signals"),
+            replies_leaf: name("horsies_workflow_run_signal_replies"),
+        }
+    }
+
+    async fn send_approval_signal(fx: &DurableFixture, run: Uuid) -> i64 {
+        let prepared = prepare_signal(
+            SignalSendRequest {
+                target: WorkflowRunLocation {
+                    workflow_run_id: run,
+                    retention_class_id: fx.wf_rc_id,
+                },
+                expected_workflow_name: "dur.parent".to_owned(),
+                signal_name: "approval".to_owned(),
+                payload: b"1".to_vec(),
+                match_key: SignalMatchKey::NoKey,
+                dedup: SignalDedup::ByRequestId,
+                request_id: mint_workflow_id().expect("a request id"),
+            },
+            SignalSender::Caller,
+        )
+        .expect("a valid signal");
+        let sent = send_signal(&fx.pool, StatementLog::Off, None, None, &prepared)
+            .await
+            .expect("the signal is accepted");
+        let SignalSendAnswer::Accepted { signal_seq, .. } = sent else {
+            panic!("expected an accepted signal, got {sent:?}");
+        };
+        signal_seq
+    }
+
+    async fn arrived_at_of(
+        fx: &DurableFixture,
+        leaves: &LeafNames,
+        run: Uuid,
+        signal_seq: i64,
+    ) -> DateTime<Utc> {
+        fx.db
+            .client()
+            .query_one(
+                &format!(
+                    "SELECT arrived_at FROM horsies.{} \
+                     WHERE workflow_run_id = $1 AND signal_seq = $2 AND retention_class_id = $3",
+                    leaves.signals_leaf
+                ),
+                &[&run, &signal_seq, &fx.wf_rc_id],
+            )
+            .await
+            .expect("the signal row")
+            .get(0)
+    }
+
+    async fn consumed_event_at_of(
+        fx: &DurableFixture,
+        leaves: &LeafNames,
+        run: Uuid,
+    ) -> DateTime<Utc> {
+        fx.db
+            .client()
+            .query_one(
+                &format!(
+                    "SELECT at FROM horsies.{} WHERE workflow_run_id = $1 AND kind = 11",
+                    leaves.events_leaf
+                ),
+                &[&run],
+            )
+            .await
+            .expect("the consumed event")
+            .get(0)
+    }
+
+    /// A wait-answer transaction whose `now()` is before the signal's
+    /// `arrived_at` (controlled by sleeping before the signal send) records its
+    /// consumed event after the accepted signal in history order.
+    #[tokio::test]
+    async fn a_consumed_signal_event_sorts_after_its_accepted_signal_when_the_wait_transaction_started_first(
+    ) {
+        let fx = DurableFixture::new().await;
+        let run = fx.start_parent(b"{}").await;
+        let deadline = test_deadline();
+        let mut conn = checkout_batch(&fx.pool, &TEST_CHECKOUT, deadline)
+            .await
+            .expect("a pool connection");
+        let classes =
+            load_retention_classes_on(&mut conn, StatementLog::Off, &[fx.wf_rc_id], deadline)
+                .await
+                .expect("the retention classes");
+        let leaves = leaves_of(run, fx.wf_rc_id, classes[&fx.wf_rc_id]);
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("the early wait transaction");
+        let rows = query_unnamed_in(
+            &mut tx,
+            StatementLog::Off,
+            "history_signal_order_test_now",
+            "SELECT horsies.horsies_now() AS tx_now",
+            &[],
+            &[],
+            deadline,
+        )
+        .await
+        .expect("the wait transaction time");
+        let tx_now: DateTime<Utc> = rows[0].try_get("tx_now").expect("tx_now");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let signal_seq = send_approval_signal(&fx, run).await;
+        let arrived_at = arrived_at_of(&fx, &leaves, run, signal_seq).await;
+        assert!(
+            tx_now < arrived_at,
+            "the wait transaction time {tx_now} is not before the signal arrival {arrived_at}"
+        );
+        let draft = WaitAnswerDraft::Signal {
+            signal_seq,
+            signal_name_id: 0,
+        };
+        let write = WaitAnswerWrite {
+            run: WorkflowRunLocation {
+                workflow_run_id: run,
+                retention_class_id: fx.wf_rc_id,
+            },
+            wake_up_generation: 1,
+            kind: StoredWaitKind::First,
+            step_seq: 1,
+            ended_at: tx_now,
+            ended_rank: 1,
+            answer: &draft,
+            all_members_answered: false,
+        };
+        consume_signal(
+            &mut tx,
+            StatementLog::Off,
+            &leaves,
+            &write,
+            signal_seq,
+            deadline,
+        )
+        .await
+        .expect("the wait consumes the signal");
+        tx.commit(deadline)
+            .await
+            .expect("the wait transaction commits");
+        let event_at = consumed_event_at_of(&fx, &leaves, run).await;
+        assert!(
+            event_at > arrived_at,
+            "the consumed event at {event_at} must sort after its accepted signal at {arrived_at} \
+             (the wait transaction time was {tx_now})"
+        );
+    }
+
+    #[test]
+    fn the_resolved_signal_event_time_is_strictly_after_its_arrival_when_the_transaction_is_not() {
+        let arrived = DateTime::<Utc>::from_timestamp_micros(1_000_000).expect("a time");
+        let one = chrono::TimeDelta::microseconds(1);
+        assert_eq!(
+            resolved_signal_event_at(arrived - one, arrived),
+            arrived + one
+        );
+        assert_eq!(resolved_signal_event_at(arrived, arrived), arrived + one);
+        assert_eq!(
+            resolved_signal_event_at(arrived + one, arrived),
+            arrived + one
+        );
+        assert_eq!(
+            resolved_signal_event_at(arrived + chrono::TimeDelta::microseconds(5), arrived),
+            arrived + chrono::TimeDelta::microseconds(5)
+        );
+    }
 }
