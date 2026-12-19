@@ -557,3 +557,19 @@ pub fn wait_gate_blocking(gate: &str) -> Result<GateAnswer, LedgerError> {
     let gate = gate.to_owned();
     on_own_thread(async move { wait_gate(&gate).await })
 }
+
+/// [`wait_gate_or_stop`] for a blocking body. The body runs on a blocking thread of its seat, so the wait runs on a
+/// current-thread runtime of its own and reads the stop request between gate polls.
+pub fn wait_gate_or_stop_blocking(
+    gate: &str,
+    stop_requested: impl Fn() -> bool,
+) -> Result<StoppableGateAnswer, LedgerError> {
+    let url = url_of_process()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|cause| LedgerError::Thread {
+            cause: format!("the runtime did not start: {cause}"),
+        })?;
+    runtime.block_on(wait_gate_or_stop_at(&url, gate, GATE_BOUND, stop_requested))
+}

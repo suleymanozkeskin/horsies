@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 use horsies::{
     Client, Config, Database, Definitions, InvalidConfig, SendOutcome, SendReason, SendTransient,
-    StartOutcome, StartReason, StartTransient, WorkerEntry, WorkerId, WorkerStateCode,
+    SignalOrStartOutcome, SignalOrStartReason, SignalOrStartTransient, StartOutcome, StartReason,
+    StartTransient, WorkerEntry, WorkerId, WorkerStateCode,
 };
 use horsies_program_test_support::database::ScratchDatabase;
 use horsies_program_test_support::error::SupportError;
@@ -687,6 +688,21 @@ impl<R> RangeOutcome for SendOutcome<R> {
                 reason.code == SendTransient::IdRangeNotOpen
             }
             SendOutcome::NotSent(_) | SendOutcome::Sent(_) | SendOutcome::MaybeSent(_) => false,
+        }
+    }
+}
+
+impl<W, R> RangeOutcome for SignalOrStartOutcome<W, R> {
+    fn is_id_range_not_open(&self) -> bool {
+        match self {
+            SignalOrStartOutcome::NotSignaledOrStarted(
+                SignalOrStartReason::TransientError(reason),
+            ) => reason.code == SignalOrStartTransient::IdRangeNotOpen,
+            SignalOrStartOutcome::NotSignaledOrStarted(_)
+            | SignalOrStartOutcome::SignaledOpenRun(_)
+            | SignalOrStartOutcome::StartedWithSignal(_)
+            | SignalOrStartOutcome::KeyConflict(_)
+            | SignalOrStartOutcome::MaybeSignaledOrStarted(_) => false,
         }
     }
 }

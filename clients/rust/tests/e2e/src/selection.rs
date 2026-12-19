@@ -20,6 +20,20 @@ pub enum Program {
     Audit,
     /// DUR-01: order fulfilment.
     Orders,
+    /// SIG-01: support tickets.
+    Tickets,
+    /// SIG-02: usage metering.
+    Metering,
+    /// CMP-05: catalog import, a deploy bug and its bulk repair.
+    CatalogImport,
+    /// CMP-06: campaign launch, a returning parent with keep and cancel children.
+    Campaign,
+    /// CMP-08: release train joins, skips and nested failures.
+    ReleaseTrain,
+    /// DUR-03: bulk re-pricing under a per-creating-run limit.
+    Repricing,
+    /// DUR-04: recorded values, published values and change waits.
+    PriceWatch,
 }
 
 impl Program {
@@ -28,6 +42,13 @@ impl Program {
             Program::Onboarding => "onboarding",
             Program::Audit => "audit",
             Program::Orders => "orders",
+            Program::Tickets => "tickets",
+            Program::Metering => "metering",
+            Program::CatalogImport => "catalog_import",
+            Program::Campaign => "campaign",
+            Program::ReleaseTrain => "release_train",
+            Program::Repricing => "repricing",
+            Program::PriceWatch => "price_watch",
         }
     }
 
@@ -36,6 +57,13 @@ impl Program {
             "onboarding" => Ok(Program::Onboarding),
             "audit" => Ok(Program::Audit),
             "orders" => Ok(Program::Orders),
+            "tickets" => Ok(Program::Tickets),
+            "metering" => Ok(Program::Metering),
+            "catalog_import" => Ok(Program::CatalogImport),
+            "campaign" => Ok(Program::Campaign),
+            "release_train" => Ok(Program::ReleaseTrain),
+            "repricing" => Ok(Program::Repricing),
+            "price_watch" => Ok(Program::PriceWatch),
             other => Err(SelectionError::Unknown {
                 variable: PROGRAM_VARIABLE,
                 text: other.to_owned(),
@@ -91,18 +119,26 @@ impl Mode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Build {
     Standard,
+    /// The build with the deploy bug of the scenario.
+    Bug,
+    /// The fixed build of the scenario.
+    Fixed,
 }
 
 impl Build {
     pub fn name(self) -> &'static str {
         match self {
             Build::Standard => "standard",
+            Build::Bug => "bug",
+            Build::Fixed => "fixed",
         }
     }
 
     fn parse(text: &str) -> Result<Build, SelectionError> {
         match text {
             "standard" => Ok(Build::Standard),
+            "bug" => Ok(Build::Bug),
+            "fixed" => Ok(Build::Fixed),
             other => Err(SelectionError::Unknown {
                 variable: BUILD_VARIABLE,
                 text: other.to_owned(),

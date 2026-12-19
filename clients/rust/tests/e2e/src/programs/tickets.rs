@@ -1,0 +1,389 @@
+//! Scenario SIG-01: support tickets.
+//!
+//! Durable function `ticket` opens a ticket (a task that waits at the gate `open_<ticket>`), then takes four customer
+//! replies in order: each time it waits for the signal `CustomerReply` of its own match key (the ticket id) and logs
+//! the reply in a task. The log of the fourth reply waits at the gate `last_<ticket>`, so a ticket stays open while
+//! the harness sends more replies. The run returns the transcript: the four reply texts in the order that it took them.
+
+use std::convert::Infallible;
+use std::time::Duration;
+
+use horsies::blocking;
+use horsies::{
+    Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
+    BlockingTaskSpec, DefinitionRef, Definitions, DurableFunction, DurableFunctionCall,
+    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, HorsiesError, NoError, RunStop,
+    Signal, Task, TaskRunId, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowRunId,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::programs::common::{
+    GATED_BODY_TIMEOUT, WORKFLOW_DEADLINE, apply, apply_blocking, mixed_worker,
+    start_only, start_only_blocking, wait_at_gate, wait_at_gate_blocking,
+};
+use crate::selection::Mode;
+
+/// Replies that one ticket takes before it ends.
+pub const REPLIES_PER_TICKET: u32 = 4;
+
+/// The until bound of each wait for a reply: above the recovery of a killed worker (about two minutes), so that
+/// only a reply ends a wait during the scenario.
+pub const REPLY_WINDOW: Duration = Duration::from_secs(10 * 60);
+
+pub const ISOLATED_PROCESSES: u32 = 2;
+
+/// The signal of a customer reply: its payload is the reply text and it has no reply type.
+pub const CUSTOMER_REPLY: Signal<CustomerReply, Infallible> =
+    Signal::new("sig01_customer_reply", 8);
+
+pub fn open_gate(ticket_id: &str) -> String {
+    format!("open_{ticket_id}")
+}
+
+pub fn last_gate(ticket_id: &str) -> String {
+    format!("last_{ticket_id}")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketIn {
+    pub ticket_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Opened {
+    pub ticket_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogIn {
+    pub ticket_id: String,
+    pub number: u32,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Logged {
+    pub ticket_id: String,
+    pub number: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Transcript {
+    pub ticket_id: String,
+    pub texts: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomerReply {
+    pub text: String,
+}
+
+/// The declared error of `ticket`: no reply came within the reply window.
+#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+pub enum TicketError {
+    #[horsies(code = "NO_REPLY")]
+    NoReply { ticket_id: String },
+}
+
+fn log_key(ticket_id: &str, number: u32) -> String {
+    format!("{ticket_id}:{number}")
+}
+
+macro_rules! async_program {
+    ($module:ident, $execution:expr) => {
+        pub mod $module {
+            use super::*;
+
+            pub struct OpenTicket;
+
+            impl Task for OpenTicket {
+                const NAME: &'static str = "sig01_open_ticket";
+                type Input = TicketIn;
+                type Output = Opened;
+                type Error = NoError;
+
+                fn spec() -> TaskSpec<Self> {
+                    TaskSpec::new($execution, GATED_BODY_TIMEOUT)
+                }
+
+                async fn run(
+                    attempt: Attempt,
+                    input: TicketIn,
+                ) -> Result<Opened, AttemptStop<NoError>> {
+                    start_only("open", &input.ticket_id, &attempt).await;
+                    wait_at_gate(
+                        "open",
+                        &input.ticket_id,
+                        &open_gate(&input.ticket_id),
+                    )
+                    .await;
+                    Ok(Opened {
+                        ticket_id: input.ticket_id,
+                    })
+                }
+            }
+
+            pub struct LogReply;
+
+            impl Task for LogReply {
+                const NAME: &'static str = "sig01_log_reply";
+                type Input = LogIn;
+                type Output = Logged;
+                type Error = NoError;
+
+                fn spec() -> TaskSpec<Self> {
+                    TaskSpec::new($execution, GATED_BODY_TIMEOUT)
+                }
+
+                async fn run(
+                    attempt: Attempt,
+                    input: LogIn,
+                ) -> Result<Logged, AttemptStop<NoError>> {
+                    let key = log_key(&input.ticket_id, input.number);
+                    start_only("log", &key, &attempt).await;
+                    if input.number == REPLIES_PER_TICKET {
+                        wait_at_gate("log", &key, &last_gate(&input.ticket_id)).await;
+                    }
+                    apply("log_reply", &key, &attempt).await;
+                    Ok(Logged {
+                        ticket_id: input.ticket_id,
+                        number: input.number,
+                    })
+                }
+            }
+
+            pub struct Ticket;
+
+            #[horsies::workflow]
+            impl DurableFunction for Ticket {
+                const NAME: &'static str = "sig01_ticket";
+                const VERSION: u16 = 1;
+                type Input = TicketIn;
+                type Output = Transcript;
+                type Error = TicketError;
+
+                fn spec() -> DurableFunctionSpec<Self> {
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
+                        .signal(CUSTOMER_REPLY)
+                }
+
+                async fn run(
+                    ctx: WorkflowContext,
+                    input: TicketIn,
+                ) -> Result<Transcript, RunStop<TicketError>> {
+                    let _opened = ctx
+                        .run_step(OpenTicket::call(input.clone()))
+                        .await?;
+                    let mut texts: Vec<String> = Vec::new();
+                    for number in 1..=REPLIES_PER_TICKET {
+                        let text = match ctx
+                            .wait_first(
+                                (CUSTOMER_REPLY.arrival_matching(&input.ticket_id),),
+                                REPLY_WINDOW,
+                            )
+                            .await
+                        {
+                            FirstOf1::First(received) => received.payload.text,
+                            FirstOf1::TimeReached(_reached) => {
+                                return Err(TicketError::NoReply {
+                                    ticket_id: input.ticket_id,
+                                }
+                                .into());
+                            }
+                        };
+                        let _logged = ctx
+                            .run_step(LogReply::call(LogIn {
+                                ticket_id: input.ticket_id.clone(),
+                                number,
+                                text: text.clone(),
+                            }))
+                            .await?;
+                        texts.push(text);
+                    }
+                    Ok(Transcript {
+                        ticket_id: input.ticket_id,
+                        texts,
+                    })
+                }
+            }
+
+            pub fn definitions() -> Definitions {
+                Definitions::new()
+                    .task::<OpenTicket>()
+                    .task::<LogReply>()
+                    .durable_function::<Ticket>()
+            }
+
+            pub fn ticket_call(input: TicketIn) -> DurableFunctionCall<TicketIn, Transcript, TicketError> {
+                Ticket::call(input)
+            }
+        }
+    };
+}
+
+async_program!(isolated, Execution::Isolated);
+async_program!(shared_async, Execution::Shared);
+
+/// The blocking program: the same tasks and durable function on the thread seats.
+pub mod shared_thread {
+    use super::*;
+
+    pub struct OpenTicket;
+
+    impl BlockingTask for OpenTicket {
+        const NAME: &'static str = "sig01_open_ticket";
+        type Input = TicketIn;
+        type Output = Opened;
+        type Error = NoError;
+
+        fn spec() -> BlockingTaskSpec<Self> {
+            BlockingTaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT)
+        }
+
+        fn run(
+            attempt: blocking::Attempt,
+            input: TicketIn,
+        ) -> Result<Opened, AttemptStop<NoError>> {
+            start_only_blocking("open", &input.ticket_id, &attempt);
+            wait_at_gate_blocking("open", &input.ticket_id, &open_gate(&input.ticket_id));
+            Ok(Opened {
+                ticket_id: input.ticket_id,
+            })
+        }
+    }
+
+    pub struct LogReply;
+
+    impl BlockingTask for LogReply {
+        const NAME: &'static str = "sig01_log_reply";
+        type Input = LogIn;
+        type Output = Logged;
+        type Error = NoError;
+
+        fn spec() -> BlockingTaskSpec<Self> {
+            BlockingTaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT)
+        }
+
+        fn run(
+            attempt: blocking::Attempt,
+            input: LogIn,
+        ) -> Result<Logged, AttemptStop<NoError>> {
+            let key = log_key(&input.ticket_id, input.number);
+            start_only_blocking("log", &key, &attempt);
+            if input.number == REPLIES_PER_TICKET {
+                wait_at_gate_blocking("log", &key, &last_gate(&input.ticket_id));
+            }
+            apply_blocking("log_reply", &key, &attempt);
+            Ok(Logged {
+                ticket_id: input.ticket_id,
+                number: input.number,
+            })
+        }
+    }
+
+    pub struct Ticket;
+
+    #[horsies::workflow]
+    impl BlockingDurableFunction for Ticket {
+        const NAME: &'static str = "sig01_ticket";
+        const VERSION: u16 = 1;
+        type Input = TicketIn;
+        type Output = Transcript;
+        type Error = TicketError;
+
+        fn spec() -> BlockingDurableFunctionSpec<Self> {
+            BlockingDurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
+                .signal(CUSTOMER_REPLY)
+        }
+
+        fn run(
+            ctx: blocking::WorkflowContext,
+            input: TicketIn,
+        ) -> Result<Transcript, RunStop<TicketError>> {
+            let _opened = ctx.run_step(OpenTicket::call(input.clone()))?;
+            let mut texts: Vec<String> = Vec::new();
+            for number in 1..=REPLIES_PER_TICKET {
+                let text = match ctx.wait_first(
+                    (CUSTOMER_REPLY.arrival_matching(&input.ticket_id),),
+                    REPLY_WINDOW,
+                ) {
+                    FirstOf1::First(received) => received.payload.text,
+                    FirstOf1::TimeReached(_reached) => {
+                        return Err(TicketError::NoReply {
+                            ticket_id: input.ticket_id,
+                        }
+                        .into());
+                    }
+                };
+                let _logged = ctx.run_step(LogReply::call(LogIn {
+                    ticket_id: input.ticket_id.clone(),
+                    number,
+                    text: text.clone(),
+                }))?;
+                texts.push(text);
+            }
+            Ok(Transcript {
+                ticket_id: input.ticket_id,
+                texts,
+            })
+        }
+    }
+
+    pub fn definitions() -> Definitions {
+        Definitions::new()
+            .blocking_task::<OpenTicket>()
+            .blocking_task::<LogReply>()
+            .blocking_durable_function::<Ticket>()
+    }
+
+    pub fn ticket_call(input: TicketIn) -> DurableFunctionCall<TicketIn, Transcript, TicketError> {
+        Ticket::call(input)
+    }
+}
+
+pub fn definitions(mode: Mode) -> Definitions {
+    match mode {
+        Mode::Isolated => isolated::definitions(),
+        Mode::SharedAsync => shared_async::definitions(),
+        Mode::SharedThread => shared_thread::definitions(),
+    }
+}
+
+pub fn worker(mode: Mode) -> Worker {
+    mixed_worker(&format!("sig01-{}", mode.name()), ISOLATED_PROCESSES)
+}
+
+pub fn ticket_call(
+    mode: Mode,
+    input: TicketIn,
+) -> DurableFunctionCall<TicketIn, Transcript, TicketError> {
+    match mode {
+        Mode::Isolated => isolated::ticket_call(input),
+        Mode::SharedAsync => shared_async::ticket_call(input),
+        Mode::SharedThread => shared_thread::ticket_call(input),
+    }
+}
+
+pub type TicketRunRef = DurableRunRef<TicketIn, Transcript, TicketError>;
+pub type OpenTaskRef = TaskRunRef<TicketIn, Opened, NoError>;
+pub type LogTaskRef = TaskRunRef<LogIn, Logged, NoError>;
+
+pub fn ticket_ref(id: WorkflowRunId) -> TicketRunRef {
+    isolated::Ticket::ref_of(id)
+}
+
+pub fn open_task_ref(id: TaskRunId) -> OpenTaskRef {
+    isolated::OpenTicket::ref_of(id)
+}
+
+pub fn log_task_ref(id: TaskRunId) -> LogTaskRef {
+    isolated::LogReply::ref_of(id)
+}
+
+pub fn open_definition() -> DefinitionRef<OpenTaskRef> {
+    isolated::OpenTicket::definition()
+}
+
+pub fn log_definition() -> DefinitionRef<LogTaskRef> {
+    isolated::LogReply::definition()
+}

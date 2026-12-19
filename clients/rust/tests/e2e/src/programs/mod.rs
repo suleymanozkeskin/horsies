@@ -68,6 +68,13 @@ pub mod audit;
 pub mod common;
 pub mod onboarding;
 pub mod orders;
+pub mod tickets;
+pub mod metering;
+pub mod catalog_import;
+pub mod campaign;
+pub mod release_train;
+pub mod repricing;
+pub mod price_watch;
 
 use horsies::{Client, Config, Database, InvalidConfig};
 
@@ -87,6 +94,34 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
         Program::Orders => (
             orders::definitions(selection.mode),
             orders::worker(selection.mode),
+        ),
+        Program::Tickets => (
+            tickets::definitions(selection.mode),
+            tickets::worker(selection.mode),
+        ),
+        Program::Metering => (
+            metering::definitions(selection.mode),
+            metering::worker(selection.mode),
+        ),
+        Program::CatalogImport => (
+            catalog_import::definitions(selection.mode),
+            catalog_import::worker(selection.mode),
+        ),
+        Program::Campaign => (
+            campaign::definitions(selection.mode),
+            campaign::worker(selection.mode),
+        ),
+        Program::ReleaseTrain => (
+            release_train::definitions(selection.mode),
+            release_train::worker(selection.mode),
+        ),
+        Program::Repricing => (
+            repricing::definitions(selection.mode),
+            repricing::worker(selection.mode),
+        ),
+        Program::PriceWatch => (
+            price_watch::definitions(selection.mode),
+            price_watch::worker(selection.mode),
         ),
     };
     Client::create(
