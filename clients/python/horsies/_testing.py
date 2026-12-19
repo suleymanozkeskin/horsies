@@ -27,6 +27,7 @@ from horsies.core.compile import (
 )
 from horsies.core.outcome_map import reason_of
 from horsies.core.refusals import decode_refusal
+from horsies.core.retry_wire import td_us
 from horsies.core.wire_fields import required_field
 
 if TYPE_CHECKING:
@@ -110,14 +111,18 @@ class TestRuntime:
         *,
         url: str,
         wake_up_crash_limit: int = _defaults.DEFAULT_WAKE_UP_CRASH_LIMIT,
+        give_up_after: timedelta | None = None,
     ) -> Ok[TestRuntime] | Err[
         InvalidConfig | InvalidCall[TestCreateInvalid] | DeployError[TestCreateDeploy] | TransientError[TestCreateTransient]
     ]:
-        refusal = client_refusal(definitions, CallName.CREATE)
+        """Makes a fresh schema in the test database at `url` and registers `definitions`. `give_up_after` is the
+        bound of the app's calls: `None` is the core default, and zero is one try."""
+        refusal = client_refusal(definitions, CallName.CREATE, give_up_after=give_up_after)
         if refusal is not None:
             return Err(refusal)
         inputs = compile_test_runtime_inputs(definitions)
-        raw = await _core.CoreTestRuntime.create_async(inputs, url, wake_up_crash_limit)
+        give_up_after_micros = None if give_up_after is None else td_us(give_up_after)
+        raw = await _core.CoreTestRuntime.create_async(inputs, url, wake_up_crash_limit, give_up_after_micros)
         if raw.get('ok'):
             # SAFETY: when `ok` is true the core puts the `CoreTestRuntime` it made under `runtime`.
             core_rt = cast('_core.CoreTestRuntime', raw['runtime'])

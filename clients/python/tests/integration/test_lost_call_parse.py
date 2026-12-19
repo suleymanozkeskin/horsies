@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import time
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -143,6 +144,19 @@ async def test_a_lost_send_of_another_task_is_refused_by_the_typed_parse(db_url:
         refused = _refuses.parse_lost_send(lost.to_text())
         assert isinstance(refused, horsies.Err)
         assert refused.error.code is horsies.InvalidCallCode.TEXT_OF_ANOTHER_KIND
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_test_runtime_give_up_after_bounds_a_lost_reply(db_url: str) -> None:
+    created = await horsies.TestRuntime.create(_DEFS, url=db_url, give_up_after=timedelta(milliseconds=100))
+    assert isinstance(created, horsies.Ok), created
+    async with created.value as rt:
+        rt.lose_reply_until_give_up(horsies.CallName.SEND)
+        started = time.monotonic()
+        lost = _lost(await rt.app.send(_echo, 'a'), horsies.MaybeSent)
+        assert lost.run.task_name == 'lost_parse_echo'
+        assert time.monotonic() - started < 3.0
 
 
 @pytest.mark.integration

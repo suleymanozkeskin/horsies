@@ -58,6 +58,31 @@ describe("the stop cell of a seat worker", () => {
     assert.deepEqual(readSeatStopCell(cell), { kind: "defect", message: "the stop request failed" });
   });
 
+  test("carries a defect text of the whole cell and refuses a longer one instead of cutting it", () => {
+    const cell = newSeatStopCell();
+    const whole = "a".repeat(128);
+    const longer = "the stop request failed: " + "b".repeat(200);
+
+    writeSeatStopDefect(cell, whole);
+    assert.deepEqual(readSeatStopCell(cell), { kind: "defect", message: whole });
+
+    clearSeatStopCell(cell);
+    assert.throws(
+      () => writeSeatStopDefect(cell, longer),
+      (error: Error) =>
+        error instanceof HorsiesDefect &&
+        error.subject === "seatStopCell" &&
+        error.cause.includes("more than 128"),
+    );
+    assert.deepEqual(readSeatStopCell(cell), { kind: "none" });
+
+    assert.throws(
+      () => writeSeatStopRequested(cell, "c".repeat(129), 123n),
+      (error: Error) => error instanceof HorsiesDefect && error.cause.includes("more than 128"),
+    );
+    assert.deepEqual(readSeatStopCell(cell), { kind: "none" });
+  });
+
   test("refuses a shared buffer smaller than the stop cell", () => {
     assert.throws(() => attachSeatStopCell(new SharedArrayBuffer(8)), HorsiesDefect);
   });

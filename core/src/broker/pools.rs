@@ -38,7 +38,7 @@ use std::time::Duration;
 use tokio_util::task::{task_tracker::TaskTrackerToken, TaskTracker};
 
 use crate::broker::owed_notices::{
-    drain_run, log_drain_run_end, NoticePump, PumpPool, RunDeadline, WatchStart,
+    drain_run, log_drain_run_end, NoticePump, PumpPool, RunDeadline, WatchStart, COMMIT_WATCH_SPAN,
 };
 use crate::broker::process_listener::ProcessListener;
 use crate::core::defaults::APP_OUTBOX_RELAY_CONNECTIONS;
@@ -527,12 +527,15 @@ impl CoreHandle {
     ///
     /// No new operation takes the old pools: the next one opens new pools.
     /// Writes in flight run to their end within [`CLOSE_WRITE_BOUND`]; then
-    /// when a write ended or a commit was watched on the old pools (their
-    /// pump was poked), one drain run sends the owed notices, within
-    /// [`CLOSE_NOTICE_DRAIN_BOUND`] (a failure is logged; the rows left wait
-    /// for the next drain of any process); then the old pools close, so a
-    /// read in flight that checks out again fails with `PoolClosed`.
-    /// Connections checked out at that moment end when their guards drop.
+    /// the watch of the caller's transactions stops, within
+    /// [`COMMIT_WATCH_SPAN`], before the pools close, so no watch reads or
+    /// logs after the close; then when a write ended or a commit was watched
+    /// on the old pools (their pump was poked), one drain run sends the owed
+    /// notices, within [`CLOSE_NOTICE_DRAIN_BOUND`] (a failure is logged;
+    /// the rows left wait for the next drain of any process); then the old
+    /// pools close, so a read in flight that checks out again fails with
+    /// `PoolClosed`. Connections checked out at that moment end when their
+    /// guards drop.
     pub(crate) async fn close(&self) -> CloseOutcome {
         let previous = std::mem::replace(&mut *self.lock_state(), HandleState::Idle);
         let open = match previous {
@@ -546,6 +549,8 @@ impl CoreHandle {
                 unfinished: open.writes.len(),
             },
         };
+        let _watch_stopped =
+            tokio::time::timeout(COMMIT_WATCH_SPAN, open.notices().stop_watch()).await;
         match open.notices().counts().pokes {
             // No write ended and no commit was watched on these pools: they
             // owe nothing, and a read-only role could not drain.
