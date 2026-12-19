@@ -13,7 +13,7 @@
     "t": "Fault"
    }
   ],
-  "gen_version": 1,
+  "gen_version": 2,
   "mode": "shared_async",
   "program": {
    "body": [
@@ -133,7 +133,7 @@
     "superseded": false
    }
   ],
-  "gen_version": 1,
+  "gen_version": 2,
   "ledger": {
    "db_rows": {},
    "effects": [

@@ -2,7 +2,7 @@
   "case": {
     "events": [],
     "faults": [],
-    "gen_version": 1,
+    "gen_version": 2,
     "mode": "isolated",
     "program": {
       "body": [

@@ -65,7 +65,7 @@ RUN_BUDGET_SMALL: Final[int] = 6
 RUN_BUDGET_LARGE: Final[int] = MAX_RUNS
 
 # Source of the generator version: bump when a seed gives another text.
-GEN_VERSION: Final[int] = 1
+GEN_VERSION: Final[int] = 2
 
 # --- The time grid and the driver (design 3.2, 3.3) ---
 

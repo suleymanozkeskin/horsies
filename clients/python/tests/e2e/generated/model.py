@@ -344,7 +344,7 @@ class ChoiceRefused:
 
 
 EffectExpectation = Literal['required', 'possible', 'absent']
-DeliveryOutcome = Literal['delivered', 'buffered', 'duplicate', 'buffer_full', 'run_ended', 'not_sent']
+DeliveryOutcome = Literal['delivered', 'buffered', 'duplicate', 'conflict', 'buffer_full', 'run_ended', 'not_sent']
 
 
 @dataclass(frozen=True, slots=True)
@@ -576,8 +576,8 @@ class _Run:
     start_key: Key = (0, 0, 0)
     # signals
     buffer: dict[str, list[_Buffered]] = field(default_factory=lambda: {})
-    dedup_seen: set[tuple[str, str]] = field(default_factory=lambda: set())
-    refused_dedup: set[tuple[str, str]] = field(default_factory=lambda: set())
+    dedup_seen: dict[str, tuple[str, str | None, str]] = field(default_factory=lambda: {})
+    refused_dedup: set[str] = field(default_factory=lambda: set())
     consumers: list[_Consumer] = field(default_factory=lambda: [])
     delivered_groups: set[int] = field(default_factory=lambda: set())
     children_started: list[_Run] = field(default_factory=lambda: [])
@@ -620,6 +620,12 @@ class _NodeInput:
     run_path: str
     node_id: str
     ended: frozenset[str] | None  # None: every dependency had ended
+
+
+def _content_of(kind: SendSignal) -> tuple[str, str | None, str]:
+    """What a dedup key stands for in one run: the signal, its match key and its payload (R14: the same content is a
+    duplicate, another payload is a conflict; the review of the v9 contract adds the signal name and the match key)."""
+    return (kind.signal, kind.match_key, kind.payload)
 
 
 def _simulate_step(
@@ -817,11 +823,11 @@ class _World:
         self.facts[index] = fact
         if run is None:
             return
-        scope = (kind.signal, kind.dedup_key) if kind.dedup_key is not None else None
+        scope = kind.dedup_key
         if scope is not None and scope in run.dedup_seen:
             if run.end is not None:
                 self.assumptions.add(Q_DUPLICATE_AFTER_END)
-            fact.outcome = 'duplicate'
+            fact.outcome = 'duplicate' if run.dedup_seen[scope] == _content_of(kind) else 'conflict'
             return
         if run.end is not None:
             fact.outcome = 'run_ended'
@@ -837,7 +843,7 @@ class _World:
             fact.outcome = 'delivered'
             fact.consumed_by = consumer.label
             if scope is not None:
-                run.dedup_seen.add(scope)
+                run.dedup_seen[scope] = _content_of(kind)
             return
         self.buffer_event(run, index, kind, fact, scope)
 
@@ -852,9 +858,7 @@ class _World:
             self.assumptions.add(Q_MATCH_KEY)
         return None
 
-    def buffer_event(
-        self, run: _Run, index: int, kind: SendSignal, fact: _Fact, scope: tuple[str, str] | None
-    ) -> None:
+    def buffer_event(self, run: _Run, index: int, kind: SendSignal, fact: _Fact, scope: str | None) -> None:
         queue = run.buffer.setdefault(kind.signal, [])
         if len(queue) >= SIGNAL_BUFFER_LIMITS[kind.signal]:
             fact.outcome = 'buffer_full'
@@ -864,7 +868,7 @@ class _World:
         queue.append(_Buffered(index, kind.payload, kind.match_key))
         fact.outcome = 'buffered'
         if scope is not None:
-            run.dedup_seen.add(scope)
+            run.dedup_seen[scope] = _content_of(kind)
 
     def take_buffered(self, run: _Run, signal: str, key: str | None) -> _Buffered | None:
         queue = run.buffer.get(signal, [])
@@ -1319,8 +1323,20 @@ class _World:
         if len(tasks) < 2:
             return tasks
         ranks = self.choices.start_ranks
+        after_every_rank = max(ranks.values(), default=-1) + 1
         position = {node.id: index for index, node in enumerate(tasks)}
-        ordered = sorted(tasks, key=lambda node: (ranks.get(node.work.path, len(ranks)), position[node.id]))
+        lost = self.choices.lost_attempts
+
+        def rank_of(node: TaskNode) -> int:
+            """The ledger position of the first body start. A node whose first attempt was lost at its begin has no ledger
+            start (its body never ran) but it began: it sorts before every ranked node (an assumption of this model: the
+            observation has no order for it; the fault that takes an attempt at its begin is armed early in the
+            cases that the generator makes, so the lost node began first). A node that never began sorts last."""
+            if node.work.path in ranks:
+                return ranks[node.work.path]
+            return -1 if 1 in lost.get(node.work.path, {}) else after_every_rank
+
+        ordered = sorted(tasks, key=lambda node: (rank_of(node), position[node.id]))
         members = tuple(node.id for node in tasks)
         defaulted = all(node.work.path not in ranks for node in tasks)
         self.choice_points.append(

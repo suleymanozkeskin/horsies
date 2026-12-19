@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
+from tests.e2e.generated.bounds import GEN_VERSION
 from tests.e2e.generated.case import (
     AllOf,
     Case,
@@ -142,7 +143,7 @@ def test_each_move_class_gives_a_candidate_on_a_case_that_has_its_target() -> No
         ReturnOk(),
     )
     case = Case(
-        1, '0000000000000002', 'test_runtime', 'shared_async', program,
+        GEN_VERSION, '0000000000000002', 'test_runtime', 'shared_async', program,
         (Event(3, SendSignal('r', 'GenNote', 'p', None, 'd')),),
         (Fault(4, 'AFTER_END_COMMIT'),),
     )

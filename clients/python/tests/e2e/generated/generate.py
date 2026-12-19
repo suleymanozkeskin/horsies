@@ -165,7 +165,7 @@ WEIGHTS: Final[Mapping[str, Mapping[str, int]]] = {
     'end_ref': {'plain': 3, 'ended': 1},
     'event_target': {'consumer': 3, 'any': 1},
     'event_key': {'matching': 3, 'other': 1},
-    'dedup': {'fresh': 4, 'none': 2, 'duplicate': 1},
+    'dedup': {'fresh': 4, 'none': 2, 'duplicate': 1, 'conflict': 1},
 }
 
 RUN_BUDGETS: Final[Mapping[str, tuple[int, int]]] = {'small': (1, 6), 'medium': (6, 16), 'large': (16, MAX_RUNS)}
@@ -594,14 +594,17 @@ class _Generator:
             window = self.rng.between('event_window', 0, horizon)
             if per_window.get(window, 0) >= MAX_EVENTS_PER_WINDOW or per_run.get(target.path, 0) >= MAX_SIGNALS_PER_RUN:
                 continue
-            dedup = self._dedup(index, target.path, signal, dedup_of)
+            dedup, conflict = self._dedup(index, target.path, signal, dedup_of)
             per_window[window] = per_window.get(window, 0) + 1
             per_run[target.path] = per_run.get(target.path, 0) + 1
             payload = f'p{index}'
             if dedup is not None:
-                # The same key with other content is a conflict, not a duplicate (the engine refuses it with
-                # `SignalDedupKeyConflict`): a duplicate on purpose repeats the content of the first send.
-                payload, key = first_content.setdefault(dedup, (payload, key))
+                # The same key with other content is a conflict (R14: another payload answers `SignalDedupKeyConflict`);
+                # a duplicate on purpose repeats the payload and the match key of the first send, a conflict on purpose
+                # repeats the match key and sends another payload.
+                first_payload, first_key = first_content.setdefault(dedup, (payload, key))
+                key = first_key
+                payload = payload if conflict else first_payload
             made.append(Event(window, SendSignal(target.path, signal, payload, key, dedup)))
         return tuple(sorted(made, key=lambda event: event.window))
 
@@ -619,17 +622,22 @@ class _Generator:
         declared = declared_signals(run)
         return run, _signal(declared[self.rng.choose_index('event_signal', len(declared))]), None
 
-    def _dedup(self, index: int, path: str, signal: SignalNameText, dedup_of: dict[tuple[str, str], str]) -> str | None:
-        blocked: set[str] = set() if (path, signal) in dedup_of else {'duplicate'}
+    def _dedup(
+        self, index: int, path: str, signal: SignalNameText, dedup_of: dict[tuple[str, str], str]
+    ) -> tuple[str | None, bool]:
+        """The dedup key of an event and whether it is a conflict on purpose (a known key with another payload)."""
+        blocked: set[str] = set() if (path, signal) in dedup_of else {'duplicate', 'conflict'}
         match self.rng.pick_text('dedup', self._gated('dedup', blocked)):
             case 'fresh':
                 key = f'd{index}'
                 dedup_of[(path, signal)] = key
-                return key
+                return key, False
             case 'duplicate':
-                return dedup_of[(path, signal)]
+                return dedup_of[(path, signal)], False
+            case 'conflict':
+                return dedup_of[(path, signal)], True
             case _:
-                return None
+                return None, False
 
     def faults(self, program: Run) -> tuple[Fault, ...]:
         if not self.groups['faults']:

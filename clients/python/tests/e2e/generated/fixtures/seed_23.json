@@ -39,7 +39,7 @@
    }
   ],
   "faults": [],
-  "gen_version": 1,
+  "gen_version": 2,
   "mode": "shared_async",
   "program": {
    "body": [
@@ -184,7 +184,7 @@
    }
   ],
   "faults": [],
-  "gen_version": 1,
+  "gen_version": 2,
   "ledger": {
    "db_rows": {},
    "effects": [

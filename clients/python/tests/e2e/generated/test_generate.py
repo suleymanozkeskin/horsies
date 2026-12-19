@@ -46,11 +46,11 @@ REFERENCE_SEED_1234567: Final[tuple[int, ...]] = (
 # Pinned hashes of seeds 1 to 5: a change of the generator shows here. Bump `GEN_VERSION` and these together.
 # The values come from the first complete run of this generator (a tripwire, not an oracle).
 EXPECTED_HASHES: Final[tuple[str, ...]] = (
-    '1dff1bc4b283cd78',
-    '744238b4d91194da',
-    '365010677f88d1c2',
-    '3321447a76675d00',
-    '1e5f731ae854c312',
+    '779bf094646ede95',
+    '1269b96d525b2936',
+    'd03e6c0130e48162',
+    '68031e82c56a2435',
+    'fe013728ad6ef8b0',
 )
 
 

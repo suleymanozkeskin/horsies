@@ -363,8 +363,9 @@ def test_g22_an_earlier_signal_is_buffered_and_used_first() -> None:
 
 
 def test_g23_a_repeated_dedup_key_is_a_duplicate() -> None:
-    """R14: a send with a dedup key that was accepted before gives Duplicate. The first is buffered and never consumed."""
-    events = (signal(0, 'r', 'GenNote', 'p0', dedup='d'), signal(1, 'r', 'GenNote', 'p1', dedup='d'))
+    """R14: a send with a dedup key that was accepted before, with the same payload, gives Duplicate (another payload gives a
+    conflict: g56). The first is buffered and never consumed."""
+    events = (signal(0, 'r', 'GenNote', 'p0', dedup='d'), signal(1, 'r', 'GenNote', 'p0', dedup='d'))
     found = result(case_of(durable('r', Sleep(3)), *events))
     assert [f.outcome for f in found.signals['r']] == ['buffered', 'duplicate']
     assert found.left_buffered == {'r': (0,)}

@@ -180,6 +180,8 @@ def _delivery_of(answer: object) -> DeliveryOutcome:
             return _delivery_word(sent.delivery)
         case horsies.NotSignaled(reason=horsies.SignalBufferFull()):
             return 'buffer_full'
+        case horsies.NotSignaled(reason=horsies.SignalDedupKeyConflict()):
+            return 'conflict'
         case horsies.NotSignaled(reason=horsies.RunAlreadyEnded() | horsies.SignalRefusedWorkflowRunEnding()):
             return 'run_ended'
         case _:
