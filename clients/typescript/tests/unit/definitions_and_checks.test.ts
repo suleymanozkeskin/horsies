@@ -19,6 +19,7 @@ import {
   EndHook,
   EndRequest,
   h,
+  Horsies,
   implement,
   ok,
   Once,
@@ -569,6 +570,72 @@ describe("check(definitions) static verification", () => {
 
     assert.equal(resLong.kind, "ERR");
     assert.ok(resLong.error.problems.some((p) => p.code === "NAME_INVALID"));
+  });
+
+  it("reports NAME_INVALID for a definition name with a lone surrogate and does not ask the core", () => {
+    const badTask = makeBaseTask("bad\ud800task");
+    const taskRes = check(Definitions({ tasks: [badTask.impl] }));
+
+    assert.equal(taskRes.kind, "ERR");
+    assert.ok(taskRes.error.problems.some((p) => p.code === "NAME_INVALID" && p.subject.text === "task bad\ud800task" && p.detail.includes("lone surrogate")));
+
+    const badQueue = Queue("bad\ud800queue", { priority: 1 });
+
+    const badQueueTask = defineTask({
+      name: "queue_user",
+      input: h.none(),
+      output: h.none(),
+      execution: "SHARED_ASYNC",
+      cancelGrace: Duration.seconds(5),
+      queue: badQueue,
+      timeout: Duration.seconds(5),
+      retry: Retry.none(),
+      retention: Retention.days(1),
+    });
+
+    const queueRes = check(Definitions({ tasks: [implement(badQueueTask, async () => ok(null))] }));
+
+    assert.equal(queueRes.kind, "ERR");
+    assert.ok(queueRes.error.problems.some((p) => p.code === "NAME_INVALID" && p.subject.text === "queue bad\ud800queue"));
+
+    const badWorkflow = defineDurableFunction({
+      name: "bad\ud800workflow",
+      version: 1,
+      input: h.none(),
+      output: h.none(),
+      execution: "SHARED_ASYNC",
+      queue: defaultQueue,
+      deadline: Duration.minutes(1),
+      retention: Retention.days(1),
+    });
+
+    const workflowRes = check(Definitions({ workflows: [implement(badWorkflow, async () => ok(null))] }));
+
+    assert.equal(workflowRes.kind, "ERR");
+    assert.ok(workflowRes.error.problems.some((p) => p.code === "NAME_INVALID" && p.subject.text === "workflow bad\ud800workflow"));
+
+    const scheduleTarget = makeBaseTask("schedule_target");
+
+    const badSchedule = Schedule({
+      name: "bad\ud800schedule",
+      target: scheduleTarget.def,
+      input: { id: "1" },
+      pattern: SchedulePattern.daily({ hour: 1, minute: 0 }),
+      timezone: "UTC",
+      catchUp: 1,
+    });
+
+    const scheduleRes = check(Definitions({ tasks: [scheduleTarget.impl], schedules: [badSchedule] }));
+
+    assert.equal(scheduleRes.kind, "ERR");
+    assert.ok(scheduleRes.error.problems.some((p) => p.code === "NAME_INVALID" && p.subject.text === "schedule bad\ud800schedule"));
+
+    const created = Horsies.create(Definitions({ tasks: [badTask.impl] }), {
+      database: { url: "postgresql://postgres@127.0.0.1:55433/postgres" },
+    });
+
+    assert.equal(created.kind, "ERR");
+    assert.ok(created.error.problems.some((p) => p.code === "NAME_INVALID" && p.subject.text === "task bad\ud800task"));
   });
 
   it("reports DURATION_NOT_ABOVE_ZERO for a non-positive workflow deadline or run-limit placeReuseDelay", () => {

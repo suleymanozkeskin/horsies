@@ -31,6 +31,7 @@ def to_blocking(text: str) -> str:
     text = text.replace('await self._eng._call_async(', 'self._eng._call_blocking(')
     text = text.replace('await self._core.run_wire_async(', 'self._core.run_wire_blocking(')
     text = text.replace('await self._wait_all(', 'self._wait_all(')
+    text = text.replace('await self.new_id()', 'self.new_id()')
     text = text.replace('async def ', 'def ')
     text = text.replace('from horsies._app import', 'from horsies._blocking import')
     for old, new in ASYNC_TO_BLOCKING_NAMES.items():

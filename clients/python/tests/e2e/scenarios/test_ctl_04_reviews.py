@@ -162,14 +162,6 @@ async def test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made(sc
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        'A LEAVE_TO_BODY isolated task is killed after its cancel grace: the Python client stores cancel_grace_micros '
-        'whatever on_stop_request says (compile.py), while the core stores no grace for LEAVE_TO_BODY '
-        '(OnStopRequest::isolated_cancel_grace_micros)'
-    ),
-)
 async def test_ctl_04_bug_a_leave_to_body_task_is_not_killed_after_its_grace(scenario: Scenario) -> None:
     mode = Mode.ISOLATED
     prog = program(mode)

@@ -54,7 +54,7 @@ _RANDOM_EXACT: Final[frozenset[str]] = frozenset(
 )
 _ENV_NAMES: Final[frozenset[str]] = frozenset({'os.environ', 'os.getenv', 'getenv'})
 _FILE_CALLS: Final[frozenset[str]] = frozenset(
-    {'open', 'os.listdir', 'os.scandir', 'os.remove', 'os.unlink', 'os.mkdir', 'os.makedirs'}
+    {'open', '_io.open', 'io.open', 'builtins.open', 'os.listdir', 'os.scandir', 'os.remove', 'os.unlink', 'os.mkdir', 'os.makedirs'}
 )
 _FILE_METHODS: Final[frozenset[str]] = frozenset({'read_text', 'read_bytes', 'write_text', 'write_bytes', 'open'})
 _NETWORK_PREFIXES: Final[tuple[str, ...]] = (
@@ -268,6 +268,12 @@ class _DurableBodyScanner:
         dotted = dotted_name(node.func)
         if dotted is not None:
             self._check_call_name(node, dotted, in_record)
+        elif isinstance(node.func, ast.Attribute) and node.func.attr in _FILE_METHODS:
+            text = f'{self._receiver_text(node.func.value)}.{node.func.attr}'
+            if in_record:
+                self._add(CheckProblemCode.RECORD_FUNCTION_DOES_IO, f'record() performs I/O via {text}')
+            else:
+                self._add(CheckProblemCode.DURABLE_BODY_READS_FILE, f'durable body accesses files via {text}')
         if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
             if node.func.value.id == self._ctx_param:
                 if in_record:
@@ -349,14 +355,19 @@ class _DurableBodyScanner:
         elif text in _FILE_CALLS or (
             isinstance(node.func, ast.Attribute) and node.func.attr in _FILE_METHODS and dotted.endswith(f'.{node.func.attr}')
         ):
-            if text in _FILE_CALLS or 'path' in dotted.lower():
-                self._add(CheckProblemCode.DURABLE_BODY_READS_FILE, f'durable body accesses files via {text}')
+            self._add(CheckProblemCode.DURABLE_BODY_READS_FILE, f'durable body accesses files via {text}')
         elif text.startswith(_NETWORK_PREFIXES):
             self._add(CheckProblemCode.DURABLE_BODY_CALLS_NETWORK, f'durable body calls network {text}')
         elif text.startswith(_DB_PREFIXES):
             self._add(CheckProblemCode.DURABLE_BODY_CALLS_DATABASE, f'durable body calls database {text}')
         elif text in _CONCURRENCY_CALLS:
             self._add(CheckProblemCode.DURABLE_BODY_CONCURRENCY_PRIMITIVE, f'durable body calls concurrency primitive {text}')
+
+    def _receiver_text(self, receiver: ast.AST) -> str:
+        dotted = dotted_name(receiver.func) if isinstance(receiver, ast.Call) else dotted_name(receiver)
+        if dotted is None:
+            return ast.unparse(receiver)
+        return self._path_text(dotted) or dotted
 
     def _check_call_in_record(self, text: str) -> None:
         if text.startswith('horsies.'):
@@ -383,6 +394,14 @@ class _DurableBodyScanner:
             self._unresolved_calls.append(UNRESOLVED_STEP)
         elif method in ('run_child', 'start_child') and isinstance(resolved, AnyWorkflow):
             self._step_calls.append({'kind': 'WORKFLOW', 'name': resolved.name})
+            if resolved.name == self._wf.name and resolved.version == self._wf.version:
+                self._problems.append(
+                    host_problem(
+                        CheckProblemCode.CHILD_NESTING_CANNOT_END,
+                        self._subject,
+                        f'unbounded child workflow nesting at {resolved.name} version {resolved.version}',
+                    )
+                )
         elif method in _CHILD_METHODS:
             self._unresolved_calls.append(UNRESOLVED_CHILD)
         elif method == 'send' and isinstance(resolved, AnyTask):

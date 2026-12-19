@@ -1,26 +1,6 @@
 // Durable workflow runtime context (`WorkflowContext`), `ChangeOf` wait-member
 // builders, and `HorsiesSuspendSignal` internal control-flow exception.
 
-import { randomBytes } from "node:crypto";
-
-function generateUuidV7(): string {
-  const bytes = randomBytes(16);
-  const nowMs = BigInt(Date.now());
-
-  bytes[0] = Number((nowMs >> 40n) & 0xffn);
-  bytes[1] = Number((nowMs >> 32n) & 0xffn);
-  bytes[2] = Number((nowMs >> 24n) & 0xffn);
-  bytes[3] = Number((nowMs >> 16n) & 0xffn);
-  bytes[4] = Number((nowMs >> 8n) & 0xffn);
-  bytes[5] = Number(nowMs & 0xffn);
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x70;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-
-  const hex = bytes.toString("hex");
-
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
-}
-
 import { CLUSTER_STORED_VALUE_LIMIT_BYTES } from "../_catalog/defaults.ts";
 import { runLimitWireOf, stepLimitKey } from "./run_limit_key.ts";
 import {
@@ -306,6 +286,7 @@ import {
   decodeWorkflowRunState,
   microsToDate,
   parseOriginJson,
+  runEndKindOf,
 } from "./wire_convert.ts";
 
 // Keep unused wire type reference clean if needed only for type alignment.
@@ -650,16 +631,12 @@ function mapWfWireStateCode(raw: string): WorkflowRunStateCode {
   return raw as WorkflowRunStateCode;
 }
 
-function mapWfWireStateToEndKind(raw: string): RunEndKind {
+function mapWfWireStateToEndKind(raw: string, subject: string): RunEndKind {
   if (raw === "EXPIRED") {
     return "DEADLINE_PASSED";
   }
 
-  if (raw === "COMPLETED" || raw === "FAILED" || raw === "CANCELLED" || raw === "DEADLINE_PASSED") {
-    return raw;
-  }
-
-  return "FAILED";
+  return runEndKindOf(raw, subject);
 }
 
 function makeSubject(call: CallName): ReasonSubject {
@@ -1038,7 +1015,7 @@ function decodeChangeAnswer(
     case "reply_not_coming":
       return makeOutcome(
         "REPLY_NOT_COMING",
-        { cause: answer.cause, receiverEnd: mapWfWireStateToEndKind(answer.receiverEnd) },
+        { cause: answer.cause, receiverEnd: mapWfWireStateToEndKind(answer.receiverEnd, "ctx.WAIT_REPLY") },
         undefined,
         "ChangeOf.reply",
       );
@@ -1712,7 +1689,7 @@ function decodeCtxWorkflowCommandRefusal(
         retry: "NEVER",
         subject,
         detail: "workflow run already ended",
-        end: mapWfWireStateToEndKind(ref.state),
+        end: mapWfWireStateToEndKind(ref.state, `ctx.${call}`),
         endedAt: microsToDate(ref.endedAt),
       };
     case "not_quarantined":
@@ -2476,6 +2453,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     }
 
     const payloadBytes = encodedPayloadBytes.value;
+    const requestId = await this.newId();
 
     const call = encodeCtxSignal({
       target: {
@@ -2489,7 +2467,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         options?.matchKey !== undefined ? { kind: "key", key: options.matchKey } : { kind: "no_key" },
       dedup:
         options?.dedupKey !== undefined ? { kind: "by_key", key: options.dedupKey } : { kind: "by_request_id" },
-      requestId: generateUuidV7(),
+      requestId,
     });
 
     const dispatched = await this.#dispatchChecked(call, decodeCtxSignalAnswer, "SIGNAL");
@@ -3536,7 +3514,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
               retry: "NEVER",
               subject: reasonSubject,
               detail: "workflow run already ended",
-              end: mapWfWireStateToEndKind(ref.state),
+              end: mapWfWireStateToEndKind(ref.state, "ctx.REQUEST_WORKFLOW_END"),
               endedAt: microsToDate(ref.endedAt),
             } satisfies RunAlreadyEnded);
           case "command_on_own_run":

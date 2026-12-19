@@ -32,6 +32,13 @@ describe("the answer for the end of a task body", () => {
     assert.equal(answer.errorCode, "RETURN_TYPE_MISMATCH");
   });
 
+  it("a return value that does not fit an enum schema stores no part of the refused value", () => {
+    const answer = encodeTaskResultToNativeAnswer(ok("secretMARKS"), h.enumOf(["OK"]), [], new OutcomeLedger());
+
+    assert.equal(answer.errorCode, "RETURN_TYPE_MISMATCH");
+    assert.doesNotMatch(answer.errorMessage ?? "", /secretMARKS/u);
+  });
+
   it("a declared error value with no string kind is RETURN_TYPE_MISMATCH", () => {
     const answer = encodeTaskResultToNativeAnswer(err({ nokind: 1 } as never), h.int(), [], new OutcomeLedger());
 

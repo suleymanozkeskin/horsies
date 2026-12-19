@@ -173,6 +173,63 @@ def test_the_durable_runner_reports_a_forgotten_maybe_as_the_bridge_kind() -> No
     assert end == {'kind': 'UNHANDLED_MAYBE_OUTCOME', 'call': 'SEND', 'outcome': 'MaybeSent'}
 
 
+# --- the call name of an inline step outcome
+
+
+class _InlineStepEngine:
+    """A stand-in context engine: it records the call name that `run_inline_step` asks the ledger to use."""
+
+    def __init__(self) -> None:
+        self.call: object = None
+        self.named_as: str | None = None
+
+    def encode_run_inline_step(self, task: object, input: object, end_hooks: object) -> tuple[bytes, bytes]:
+        _ = (task, input, end_hooks)
+        return (b'meta', b'values')
+
+    async def _call_async(
+        self,
+        meta: bytes,
+        values: bytes,
+        decode: Callable[[bytes, bytes], object],
+        *,
+        call: object,
+        named_as: str | None = None,
+    ) -> object:
+        _ = (meta, values, decode)
+        self.call = call
+        self.named_as = named_as
+        return object()
+
+    def _call_blocking(
+        self,
+        meta: bytes,
+        values: bytes,
+        decode: Callable[[bytes, bytes], object],
+        *,
+        call: object,
+        named_as: str | None = None,
+    ) -> object:
+        _ = (meta, values, decode)
+        self.call = call
+        self.named_as = named_as
+        return object()
+
+
+def test_a_durable_context_inline_step_names_its_call_ctx_run_inline_step() -> None:
+    async_engine = _InlineStepEngine()
+    async_ctx = horsies.AsyncWorkflowContext(cast('Any', async_engine))
+    asyncio.run(async_ctx.run_inline_step(cast('Any', SimpleNamespace()), None))
+    assert async_engine.named_as == 'ctx.run_inline_step'
+    assert async_engine.call is CallName.SEND
+
+    blocking_engine = _InlineStepEngine()
+    blocking_ctx = horsies.WorkflowContext(cast('Any', blocking_engine))
+    blocking_ctx.run_inline_step(cast('Any', SimpleNamespace()), None)
+    assert blocking_engine.named_as == 'ctx.run_inline_step'
+    assert blocking_engine.call is CallName.SEND
+
+
 # --- a retry policy that names UNHANDLED_MAYBE_OUTCOME
 
 

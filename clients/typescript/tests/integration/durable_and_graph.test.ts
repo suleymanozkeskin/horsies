@@ -586,6 +586,19 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           observedEndWinner: "SIGNAL",
           readFinalStage: "replied",
         });
+        const obsSteps = assertOk(await rt.app.steps(obsRun.run, { pageSize: 50 }));
+        assert.deepEqual(
+          obsSteps.items.map((step) => step.kind),
+          [
+            "START",
+            "WAIT_FOR_FIRST",
+            "RECORDED_VALUE",
+            "SIGNAL",
+            "WAIT_FOR_FIRST",
+            "WAIT_FOR_FIRST",
+            "RECORDED_READ",
+          ],
+        );
       } finally {
         await rt.close();
       }

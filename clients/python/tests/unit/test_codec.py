@@ -81,6 +81,7 @@ from horsies.core.codec_failures import (
     DecodeFailure,
     EncodeFailure,
     MemberMissing,
+    MemberNotInType,
     NestingTooDeep,
     NoUnionBranch,
     NumberNotFinite,
@@ -472,7 +473,7 @@ def test_codec_decode_strict_rejections(raw: bytes, tp: object) -> None:
     """Strict decoder rejects malformed JSON, invalid UTF-8, type mismatches, and missing required fields."""
     result = decode_bytes(raw, tp)
     assert isinstance(result, Err), result
-    assert isinstance(result.error, (BytesNotJson, WrongJsonKind, MemberMissing, ValueRefused, NoUnionBranch)), result
+    assert isinstance(result.error, (BytesNotJson, WrongJsonKind, MemberMissing, ValueRefused, NoUnionBranch, MemberNotInType)), result
 
 
 def test_codec_json_helpers_and_type_predicates() -> None:

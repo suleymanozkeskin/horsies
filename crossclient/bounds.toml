@@ -1049,13 +1049,6 @@ reason = "The radix of a decimal pid text."
 [[structural]]
 language = "typescript"
 file = "clients/typescript/horsies/src/v9/context.ts"
-scopes = ["generateUuidV7"]
-values = ["0xffn", 112, 12, 128, 15, 16, "16n", 2, 20, "24n", 3, 32, "32n", 4, "40n", 5, 6, 63, 8, "8n"]
-reason = "The bit layout of a UUID version 7 (RFC 9562): 48 bits of milliseconds, the version nibble 0x70, the variant bits 0x80, and the slices of its text form 8-4-4-4-12."
-
-[[structural]]
-language = "typescript"
-file = "clients/typescript/horsies/src/v9/context.ts"
 scopes = ["unwrapOrErased"]
 values = [2]
 reason = "A position in a type-level tuple (`Parameters<...>[2]`), the role parameter."

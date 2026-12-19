@@ -420,17 +420,17 @@ class HeldApply:
                     raise HorsiesDefect('call_answer', f'the apply of {self.verb.value} answered a key conflict')
                 return KeyConflict(self.make_ref(conflict.existing._uuid))
             case Reason() | ScheduleNameTakenWire() | LostWriteWire() | NoV10ReasonWire():
-                return failed_write(refusal, write_verb)
+                return failed_write(refusal, write_verb, decoder=lambda r: r)
             case _:
                 assert_never(refusal)
 
     def _maybe(self, write_verb: WriteVerb, unknowable: OutcomeUnknowable) -> Any:
         if self.verb in _RUNLESS_VERBS:
-            return maybe_written(write_verb, unknowable, runs=(), text='', decoder=None)
+            return maybe_written(write_verb, unknowable, runs=(), text='', lost_decoder=None, decoder=lambda r: r)
         ids = tuple(run._uuid for run in unknowable.run_ids) or self.pre_assigned
         if not ids:
             raise HorsiesDefect('call_answer', f'a Maybe answer of {self.verb.value} names no run')
-        return maybe_written(write_verb, unknowable, runs=tuple(self.make_ref(run) for run in ids), text='', decoder=None)
+        return maybe_written(write_verb, unknowable, runs=tuple(self.make_ref(run) for run in ids), text='', lost_decoder=None, decoder=lambda r: r)
 
 
 def deferred_call_of(verb: HeldVerb, text: str, apply: HeldApply) -> Any:
@@ -537,7 +537,7 @@ def decode_send_in_caller_reply(
 ) -> Any:
     """`tx.send`, `tx.send_keyed`: `SentOnCommit` for an unkeyed send on the horsies database, `SendHeld` otherwise."""
     if not answered:
-        return not_written(WriteVerb.SEND, caller_refusal(decode_refusal(meta), 'send'))
+        return not_written(WriteVerb.SEND, caller_refusal(decode_refusal(meta), 'send'), lambda r: r)
     verb = HeldVerb.TASK_SEND_KEYED if keyed else HeldVerb.TASK_SEND
     ans = wo.decode_send_task_in_caller_answer(meta, values)
     match ans:
@@ -567,7 +567,7 @@ def decode_send_batch_in_caller_reply(
     """`tx.send_batch`, `tx.send_batch_keyed`: `BatchSentOnCommit` for an unkeyed batch on the horsies database,
     `SendBatchHeld` otherwise."""
     if not answered:
-        return not_written(WriteVerb.SEND_BATCH, caller_refusal(decode_refusal(meta), 'send_batch'))
+        return not_written(WriteVerb.SEND_BATCH, caller_refusal(decode_refusal(meta), 'send_batch'), lambda r: r)
     verb = HeldVerb.TASK_SEND_BATCH_KEYED if keyed else HeldVerb.TASK_SEND_BATCH
     ans = wo.decode_send_task_batch_in_caller_answer(meta, values)
     match ans:
@@ -597,7 +597,7 @@ def decode_start_in_caller_reply(
 ) -> Any:
     """`tx.start`, `tx.start_keyed`: `StartHeld`."""
     if not answered:
-        return not_written(WriteVerb.START, caller_refusal(decode_refusal(meta), 'start'))
+        return not_written(WriteVerb.START, caller_refusal(decode_refusal(meta), 'start'), lambda r: r)
     verb = HeldVerb.WORKFLOW_START_KEYED if keyed else HeldVerb.WORKFLOW_START
     ans = wo.decode_start_workflow_in_caller_answer(meta, values)
     match ans:
@@ -620,7 +620,7 @@ def decode_start_batch_in_caller_reply(
 ) -> Any:
     """`tx.start_batch`, `tx.start_batch_keyed`: `StartBatchHeld`."""
     if not answered:
-        return not_written(WriteVerb.START_BATCH, caller_refusal(decode_refusal(meta), 'start_batch'))
+        return not_written(WriteVerb.START_BATCH, caller_refusal(decode_refusal(meta), 'start_batch'), lambda r: r)
     verb = HeldVerb.WORKFLOW_START_BATCH_KEYED if keyed else HeldVerb.WORKFLOW_START_BATCH
     ans = wo.decode_start_workflow_batch_in_caller_answer(meta, values)
     match ans:
@@ -645,7 +645,7 @@ def decode_signal_in_caller_reply(
 ) -> Any:
     """`tx.signal`: `SignalHeld`."""
     if not answered:
-        return not_written(WriteVerb.SIGNAL, caller_refusal(decode_refusal(meta), 'signal'))
+        return not_written(WriteVerb.SIGNAL, caller_refusal(decode_refusal(meta), 'signal'), lambda r: r)
     ans = wo.decode_signal_workflow_in_caller_answer(meta, values)
     match ans:
         case wo.SignalWorkflowInCallerAnsHeld(call=call):
@@ -671,7 +671,7 @@ def decode_signal_or_start_in_caller_reply(
 ) -> Any:
     """`tx.signal_or_start`: `SignalOrStartHeld`."""
     if not answered:
-        return not_written(WriteVerb.SIGNAL_OR_START, caller_refusal(decode_refusal(meta), 'signal_or_start'))
+        return not_written(WriteVerb.SIGNAL_OR_START, caller_refusal(decode_refusal(meta), 'signal_or_start'), lambda r: r)
     ans = wo.decode_signal_or_start_workflow_in_caller_answer(meta, values)
     match ans:
         case wo.SignalOrStartWorkflowInCallerAnsSameDatabase(call=call, runs=runs):
@@ -693,7 +693,7 @@ def decode_rerun_in_caller_reply(
     """`tx.rerun`, `tx.rerun_keyed`: `RerunOnCommit` for an unkeyed rerun on the horsies database, `RerunHeld`
     otherwise."""
     if not answered:
-        return not_written(WriteVerb.RERUN, caller_refusal(decode_refusal(meta), 'rerun'))
+        return not_written(WriteVerb.RERUN, caller_refusal(decode_refusal(meta), 'rerun'), lambda r: r)
     if isinstance(source, TaskRunRef):
         return _decode_task_rerun_in_caller(meta, values, source, keyed)
     return _decode_workflow_rerun_in_caller(meta, values, source, keyed)
@@ -806,7 +806,7 @@ def decode_call_answer_reply(answered: bool, meta: bytes, values: bytes, call: D
         refusal = decode_refusal(meta)
         match refusal:
             case TransientError() | DeployError() | InvalidCall():
-                return not_read(refusal, CallName.CALL_ANSWER)
+                return not_read(refusal, CallName.CALL_ANSWER, lambda r: r)
             case Reason() | KeyConflictWire() | ScheduleNameTakenWire() | LostWriteWire() | NoV10ReasonWire():
                 return call._decoder.refused(refusal)
             case _:

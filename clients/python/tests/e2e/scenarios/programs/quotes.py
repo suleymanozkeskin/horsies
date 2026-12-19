@@ -7,7 +7,8 @@ Durable `seller(SellerIn)` has the plan of its input:
 - HELD: first runs the step `hold` (the gate `hold:<item>`), then behaves as NORMAL;
 - ENDS_UNASKED: runs the step `hold`, then returns without ever waiting for a `Quote`.
 Durable `buyer(Label)` starts a NORMAL seller, signals it a `Quote` through a recorded call, waits for the reply
-with `ChangeOf.reply` and returns the `Offer`.
+with `ChangeOf.reply` and returns the `Offer`. Durable `buyer_or_start(Label)` starts a seller with its `Quote` through
+one recorded `signal_or_start` call and waits for the reply the same way.
 
 `program(mode)` builds the definitions on one seat mode; `app_<mode>` is the worker app (isolated or shared async). The
 worker registers a small stored value limit, so that a payload over it is refused.
@@ -91,6 +92,7 @@ class Program:
     definitions: horsies.Definitions
     seller: horsies.DurableFunction[SellerIn, Sold, Any]
     buyer: horsies.DurableFunction[Label, Offer, NoOffer]
+    buyer_or_start: horsies.DurableFunction[Label, Offer, NoOffer]
     price: horsies.Task[Label, Done, Any]
     hold: horsies.Task[Label, Done, Any]
 
@@ -151,8 +153,36 @@ def program(mode: Mode) -> Program:
             case _:
                 return horsies.Err(NoOffer(item=value.label))
 
-    definitions = horsies.Definitions(tasks=(price, hold), workflows=(seller, buyer))
-    return Program(mode=mode, definitions=definitions, seller=seller, buyer=buyer, price=price, hold=hold)
+    @horsies.durable_function(
+        'sig04_buyer_or_start', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(seller,)
+    )
+    async def buyer_or_start(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Offer, NoOffer]:
+        match await ctx.signal_or_start(
+            seller,
+            SellerIn(item=value.label, plan=Plan.NORMAL),
+            Quote(item=value.label),
+            key=horsies.Once.forever(f'sig04-{value.label}'),
+        ):
+            case horsies.StartedWithSignal(sent=sent) | horsies.SignaledOpenRun(sent=sent):
+                pass
+            case _:
+                return horsies.Err(NoOffer(item=value.label))
+        match await ctx.wait_first(horsies.ChangeOf.reply(sent), until=QUOTE_WINDOW):
+            case horsies.First(horsies.Replied(value=offer)):
+                return horsies.Ok(offer)
+            case _:
+                return horsies.Err(NoOffer(item=value.label))
+
+    definitions = horsies.Definitions(tasks=(price, hold), workflows=(seller, buyer, buyer_or_start))
+    return Program(
+        mode=mode,
+        definitions=definitions,
+        seller=seller,
+        buyer=buyer,
+        buyer_or_start=buyer_or_start,
+        price=price,
+        hold=hold,
+    )
 
 
 def _worker(mode: Mode) -> horsies.Worker:

@@ -6,10 +6,11 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast, runtime_checkable
 
 from horsies._catalog import wire_ops as wo
 from horsies._outcomes import (
+    AttemptPublishedReadOutcome,
     BatchSent,
     BatchStarted,
     Err,
@@ -380,12 +381,15 @@ def decode_send_task_reply(
     answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any]
 ) -> Sent | NotSent | MaybeSent | KeyConflict[AnyTaskRunRef]:
     if not answered:
-        return failed_write(
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('Sent | NotSent | MaybeSent | KeyConflict[AnyTaskRunRef]', failed_write(
             decode_refusal(meta, lost_decoder=lambda raw, first: decode_repeat_task_send(raw, task, first)),
             WriteVerb.SEND,
             refs_of=_task_refs(task),
             conflict_ref_of=lambda run: task.ref(_as_task_run(run)),
-        )
+            decoder=lambda r: r,
+        ))
+
     ans = wo.decode_send_task_answer(meta, values)
     item = ans.item
     if isinstance(item, wo.SendTaskAnsItemSent):
@@ -437,11 +441,14 @@ def decode_send_batch_reply(
     answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any]
 ) -> BatchSent | NotSent | MaybeBatchSent:
     if not answered:
-        return failed_write(
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('BatchSent | NotSent | MaybeBatchSent', failed_write(
             decode_refusal(meta, lost_decoder=lambda raw, first: _decode_repeat_task_batch(raw, task, first)),
             WriteVerb.SEND_BATCH,
             refs_of=_task_refs(task),
-        )
+            decoder=lambda r: r,
+        ))
+
     ans = wo.decode_send_task_batch_answer(meta, values)
     out = tuple(
         Sent(task.ref(TaskRunId._from_uuid(it.run)), isinstance(it, wo.SendTaskBatchAnsItemsItemReplayed))
@@ -502,12 +509,15 @@ def decode_start_workflow_reply(
     answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition
 ) -> Started | NotStarted | MaybeStarted | KeyConflict[AnyWorkflowRunRef]:
     if not answered:
-        return failed_write(
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('Started | NotStarted | MaybeStarted | KeyConflict[AnyWorkflowRunRef]', failed_write(
             decode_refusal(meta, lost_decoder=lambda raw, first: decode_repeat_workflow_start(raw, workflow, first)),
             WriteVerb.START,
             refs_of=_workflow_refs(workflow),
             conflict_ref_of=lambda run: workflow.ref(_as_workflow_run(run)),
-        )
+            decoder=lambda r: r,
+        ))
+
     ans = wo.decode_start_workflow_answer(meta, values)
     item = ans.answer.item
     replayed = isinstance(item, wo.StartWorkflowAnsAnswerItemReplayed)
@@ -561,11 +571,14 @@ def decode_start_batch_reply(
     answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition
 ) -> BatchStarted | NotStarted | MaybeBatchStarted:
     if not answered:
-        return failed_write(
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('BatchStarted | NotStarted | MaybeBatchStarted', failed_write(
             decode_refusal(meta, lost_decoder=lambda raw, first: _decode_repeat_wf_batch(raw, workflow, first)),
             WriteVerb.START_BATCH,
             refs_of=_workflow_refs(workflow),
-        )
+            decoder=lambda r: r,
+        ))
+
     ans = wo.decode_start_workflow_batch_answer(meta, values)
     out = tuple(
         Started(
@@ -619,7 +632,8 @@ def decode_signal_reply(
     reply_tp = extract_signal_reply_type(type(payload))
     if not answered:
         refusal = decode_refusal(meta, lost_decoder=lambda raw, first: _decode_repeat_signal(raw, run.id, reply_tp))
-        return failed_write(refusal, WriteVerb.SIGNAL)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('Signaled | NotSignaled | MaybeSignaled', failed_write(refusal, WriteVerb.SIGNAL, decoder=lambda r: r))
     ans = wo.decode_signal_workflow_answer(meta, values)
     return Signaled(_signal_from_wire_ans(ans, run.id, reply_tp))
 
@@ -765,12 +779,15 @@ def decode_signal_or_start_reply(
 ) -> SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | KeyConflict[AnyWorkflowRunRef]:
     reply_tp = extract_signal_reply_type(type(payload))
     if not answered:
-        return failed_write(
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | KeyConflict[AnyWorkflowRunRef]', failed_write(
             decode_refusal(meta, lost_decoder=lambda raw, first: _decode_repeat_sos(raw, workflow, reply_tp)),
             WriteVerb.SIGNAL_OR_START,
             refs_of=_workflow_refs(workflow),
             conflict_ref_of=lambda run: workflow.ref(_as_workflow_run(run)),
-        )
+            decoder=lambda r: r,
+        ))
+
     ans = wo.decode_signal_or_start_workflow_answer(meta, values)
     return _sos_from_wire_ans(ans, workflow, reply_tp)
 
@@ -848,12 +865,15 @@ def decode_rerun_reply(
 
     if isinstance(source, TaskRunRef):
         if not answered:
-            return failed_write(
+            # SAFETY: the call's own decoder gives the narrow reason union of this call.
+            return cast('Rerun | NotRerun | MaybeRerun | KeyConflict[AnyRunRef]', failed_write(
                 decode_refusal(meta, lost_decoder=lambda raw, first: _decode_repeat_task_rerun(raw, source, first)),
                 WriteVerb.RERUN,
                 refs_of=refs_of,
                 conflict_ref_of=conflict_ref_of,
-            )
+                decoder=lambda r: r,
+            ))
+
         ans = wo.decode_rerun_task_run_answer(meta, values)
         if isinstance(ans, wo.RerunTaskRunAnsEnqueued):
             return Rerun(_ref_for_rerun_task(source, ans.run), False)
@@ -861,12 +881,15 @@ def decode_rerun_reply(
             return Rerun(_ref_for_rerun_task(source, ans.run), True)
         return Rerun(_ref_for_rerun_task(source, ans.run), ans.replayed)
     if not answered:
-        return failed_write(
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('Rerun | NotRerun | MaybeRerun | KeyConflict[AnyRunRef]', failed_write(
             decode_refusal(meta, lost_decoder=lambda raw, first: _decode_repeat_wf_rerun(raw, source, first)),
             WriteVerb.RERUN,
             refs_of=refs_of,
             conflict_ref_of=conflict_ref_of,
-        )
+            decoder=lambda r: r,
+        ))
+
     wf_ans = wo.decode_rerun_workflow_run_answer(meta, values).answer
     if isinstance(wf_ans, wo.RerunWorkflowRunAnsAnswerStarted):
         return Rerun(_ref_for_rerun_wf(source, wf_ans.run), False)
@@ -909,7 +932,7 @@ def decode_run_for_key_reply(
     from horsies._definitions import Task
 
     if not answered:
-        return not_read(decode_refusal(meta), CallName.RUN_FOR_KEY)
+        return not_read(decode_refusal(meta), CallName.RUN_FOR_KEY, lambda r: r)
     if isinstance(definition, Task):
         ans = wo.decode_task_run_for_key_answer(meta, values)
         if isinstance(ans, wo.TaskRunForKeyAnsNoKeyRow):
@@ -1363,11 +1386,14 @@ def decode_repeat_reply(
     decoder = maybe._decoder
     refs = _runs_of_lost_write(maybe)
     if not answered:
-        return failed_write(
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('RepeatReply', failed_write(
             decode_refusal(meta, lost_decoder=decoder),
             verb,
             refs_of=lambda _ids: refs,
-        )
+            decoder=lambda r: r,
+        ))
+
     ans = wo.decode_repeat_answer(meta, values)
     if decoder is None:
         raise _core_fact_missing('repeat', 'the lost call was read back without its answer type')
@@ -1428,15 +1454,21 @@ def build_attempt_read_published_call(
     return wo.encode_read_published_from_attempt(req)
 
 
-def decode_attempt_read_published_reply(
-    answered: bool, meta: bytes, values: bytes, published: PublishedValue[Any]
-) -> Any:
+def decode_attempt_read_published_reply[V](
+    answered: bool, meta: bytes, values: bytes, published: PublishedValue[V]
+) -> AttemptPublishedReadOutcome[V]:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.READ_PUBLISHED)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast(
+            'AttemptPublishedReadOutcome[V]',
+            not_read(decode_refusal(meta), CallName.READ_PUBLISHED, lambda r: r),
+        )
     ans = wo.decode_read_published_from_attempt_answer(meta, values)
     if isinstance(ans, wo.ReadPublishedFromAttemptAnsNotPublishedYet):
         return NotPublishedYet()
     stored = decode_bytes(ans.value, published._value_type)
     if isinstance(stored, Err):
-        return value_unreadable(CallName.READ_PUBLISHED, stored.error)
-    return Published(stored.value)
+        # SAFETY: the stored-value failure is `RUN_VALUE_UNREADABLE`, a deploy code of `ReadPublishedDeploy`.
+        return cast('AttemptPublishedReadOutcome[V]', value_unreadable(CallName.READ_PUBLISHED, stored.error))
+    # SAFETY: the stored value decoded with the declared value type of `published`.
+    return Published(cast('V', stored.value))

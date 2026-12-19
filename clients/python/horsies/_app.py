@@ -534,11 +534,11 @@ class InvalidConfig(_RetryAfterCallChange):
     __slots__ = ('_problems',)
 
     def __init__(self, *, problems: tuple[ConfigProblem, *tuple[ConfigProblem, ...]], call: CallName) -> None:
-        first = problems[0]
+        listed = '; '.join(f'{problem.code} {problem.subject.text}' for problem in problems)
         super().__init__(
             code=ReasonCode.INVALID_CONFIG,
             subject=ReasonSubject(call=call, target=None),
-            detail=f'{len(problems)} problem(s) in the configuration or the definitions; the first: {first.detail}',
+            detail=f'{len(problems)} problem(s) in the configuration or the definitions: {listed}',
         )
         self._problems = problems
 
@@ -575,15 +575,18 @@ def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
     pattern_refusal = schedule_pattern_refusal(definitions, CallName.CHECK)
     if pattern_refusal is not None:
         return Err(pattern_refusal)
-    inputs = compile_check_inputs(definitions)
-    findings_of_host = host_findings(inputs['host_problems'])
-    inputs['host_problems'] = host_problems_that_block(inputs['host_problems'])
     bounds_read = definition_bounds(definitions)
     bounds = bounds_read.problems
     if not bounds_read.core_can_read:
-        # The core cannot be asked about a name that UTF-8 cannot encode: the name problems are the whole answer.
+        # The bridge cannot read these names or values: the bounds and the host findings are the whole answer.
+        from horsies.core.client_checks import run_client_checks
+
+        findings_of_host = host_findings(run_client_checks(definitions).host_problems)
         problems = (*bounds, *findings_of_host)
         return Err(InvalidConfig(problems=(problems[0], *problems[1:]), call=CallName.CHECK))
+    inputs = compile_check_inputs(definitions)
+    findings_of_host = host_findings(inputs['host_problems'])
+    inputs['host_problems'] = host_problems_that_block(inputs['host_problems'])
     raw = _core.check_definitions(inputs)
     if raw.get('ok') and not bounds:
         core_findings = decode_config_problems(raw['findings'])

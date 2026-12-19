@@ -7,7 +7,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Final, Literal, assert_never, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, Never, assert_never, cast
 from zoneinfo import ZoneInfo
 
 from horsies._catalog import wire_context as wc
@@ -22,6 +22,11 @@ from horsies._catalog.catalog import (
     WorkflowRunStateCode,
 )
 from horsies._outcomes import (
+    InputReadOutcome,
+    PublishedReadOutcome,
+    PublishedWaitOutcome,
+    LiveCheckOutcome,
+    ReplayTestOutcome,
     StateReadOutcome,
     AttemptsReadOutcome,
     StepsReadOutcome,
@@ -30,6 +35,7 @@ from horsies._outcomes import (
     HistoryReadOutcome,
     ChangeWaitOutcome,
     OutputWaitOutcome,
+    ReplyWaitOutcome,
     RequestEndOutcome,
     MoveToVersionOutcome,
     ScheduleCreateOutcome,
@@ -68,8 +74,10 @@ from horsies._outcomes import (
     NoChangeYet,
     NoNewValueYet,
     NoOutputYet,
+    MaybeApplied,
     NotChecked,
     NotCompleted,
+    NotApplied,
     NotPublishedYet,
     Published,
     NotRead,
@@ -280,10 +288,15 @@ def _ref_types(
     if defn is None:
         return EncodedValue, EncodedValue, {}, True
     # A definition that a ref holds is a task, a graph workflow or a durable function; each has these three members.
+    # SAFETY: a definition held by a ref is a task, graph or durable function with these three members; the runtime type arguments stay `Any`.
     definition = cast('Any', defn)
+    # SAFETY: each definition stores its declared input type as an object typing form.
     return (
+        # SAFETY: the definition's input type is an object typing form.
         cast('object', definition._input_type),
+        # SAFETY: the definition's output type is an object typing form.
         cast('object', definition._ok_type),
+        # SAFETY: the definition's error map maps each error code to its declared error class.
         cast('Mapping[str, type]', definition._error_map),
         False,
     )
@@ -470,7 +483,8 @@ def decode_state_reply(
     answered: bool, meta: bytes, values: bytes, run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef
 ) -> StateReadOutcome[TaskRunState | WorkflowRunState]:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.STATE)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('StateReadOutcome[TaskRunState | WorkflowRunState]', not_read(decode_refusal(meta), CallName.STATE, lambda r: r))
     if isinstance(run, TaskRunRef):
         return Found(decode_task_state_record(wo.decode_read_task_state_answer(meta, values), CallName.STATE))
     return Found(decode_wf_state_record(wo.decode_read_workflow_state_answer(meta, values), CallName.STATE))
@@ -486,10 +500,10 @@ def build_input_call(run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef) -> tupl
 
 def decode_input_reply(
     answered: bool, meta: bytes, values: bytes, run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef
-    # kein-slop: ignore[no-any-returns] -- `value_unreadable` in core/outcome_map.py returns `NotRead[DeployError[DeployCode]]`, which is wider than the `NotRead[DeployError[ReadValueDeploy]]` of `InputReadOutcome`; the narrower type needs `value_unreadable` to name its code set.
-) -> Any:
+) -> InputReadOutcome[object]:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.INPUT)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('InputReadOutcome[object]', not_read(decode_refusal(meta), CallName.INPUT, lambda r: r))
     raw = (
         wo.decode_read_task_input_answer(meta, values)
         if isinstance(run, TaskRunRef)
@@ -500,7 +514,8 @@ def decode_input_reply(
         return Found(make_encoded_value(raw))
     stored = _decoded_or_unreadable(decode_bytes(raw, in_tp), CallName.INPUT)
     if isinstance(stored, NotRead):
-        return stored
+        # SAFETY: the stored-value failure is `RUN_VALUE_UNREADABLE`, a deploy code of `ReadValueDeploy`.
+        return cast('InputReadOutcome[object]', stored)
     return Found(stored.value)
 
 
@@ -516,16 +531,16 @@ def build_published_call(
     )
 
 
-def decode_published_reply(
+def decode_published_reply[V](
     answered: bool,
     meta: bytes,
     values: bytes,
     run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef,
-    published: PublishedValue[Any],
-    # kein-slop: ignore[no-any-returns] -- `value_unreadable` in core/outcome_map.py returns `NotRead[DeployError[DeployCode]]`, which is wider than the `NotRead[DeployError[ReadPublishedDeploy]]` of `PublishedReadOutcome`; the narrower type needs `value_unreadable` to name its code set.
-) -> Any:
+    published: PublishedValue[V],
+) -> PublishedReadOutcome[V]:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.PUBLISHED)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('PublishedReadOutcome[V]', not_read(decode_refusal(meta), CallName.PUBLISHED, lambda r: r))
     ans: wo.ReadTaskPublishedAns | wo.ReadWorkflowPublishedAns = (
         wo.decode_read_task_published_answer(meta, values)
         if isinstance(run, TaskRunRef)
@@ -535,8 +550,10 @@ def decode_published_reply(
         return NotPublishedYet()
     stored = _decoded_or_unreadable(decode_bytes(ans.value, published._value_type), CallName.PUBLISHED)
     if isinstance(stored, NotRead):
-        return stored
-    return Published(stored.value)
+        # SAFETY: the stored-value failure is `RUN_VALUE_UNREADABLE`, a deploy code of `ReadPublishedDeploy`.
+        return cast('PublishedReadOutcome[V]', stored)
+    # SAFETY: the stored value decoded with the declared value type of `published`.
+    return Published(cast('V', stored.value))
 
 
 def _attempt_worker(worker_id: int | None) -> WorkerId:
@@ -559,7 +576,8 @@ def decode_attempts_reply(answered: bool, meta: bytes, values: bytes) -> Attempt
     A fact the core always sends, and that is absent, is a defect that names the fact.
     """
     if not answered:
-        return not_read(decode_refusal(meta), CallName.ATTEMPTS)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('AttemptsReadOutcome', not_read(decode_refusal(meta), CallName.ATTEMPTS, lambda r: r))
     ans = wo.decode_read_attempts_answer(meta, values)
     out: list[AttemptFacts] = []
     for item in ans.attempts:
@@ -725,7 +743,8 @@ def _step_facts_from_wire(item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns) -> St
 
 def decode_steps_reply(answered: bool, meta: bytes, values: bytes) -> StepsReadOutcome:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.STEPS)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('StepsReadOutcome', not_read(decode_refusal(meta), CallName.STEPS, lambda r: r))
     ans = wo.decode_read_steps_answer(meta, values)
     items = tuple(_step_facts_from_wire(it) for it in ans.items)
     nxt = None if ans.next is None else PageCursor._from_raw(ans.next)
@@ -759,7 +778,8 @@ def decode_step_reply(
     definition: Task[Any, Any, Any] | DatabaseStepTask[Any, Any, Any] | WorkflowDefinition,
 ) -> StepReadOutcome[StepState[object, object]]:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.STEP)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('StepReadOutcome[StepState[object, object]]', not_read(decode_refusal(meta), CallName.STEP, lambda r: r))
     ans = wo.decode_read_step_answer(meta, values)
     facts = _step_facts_from_wire(ans)
     outcome: Any = _decode_step_outcome_wire(
@@ -850,7 +870,8 @@ def build_end_hooks_call(run: AnyWorkflowRunRef, step: str | int | None) -> tupl
 
 def decode_end_hooks_reply(answered: bool, meta: bytes, values: bytes, has_step: bool) -> EndHooksReadOutcome:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.END_HOOKS)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('EndHooksReadOutcome', not_read(decode_refusal(meta), CallName.END_HOOKS, lambda r: r))
     ans: wo.ReadRunEndHooksAns | wo.ReadStepEndHooksAns = (
         wo.decode_read_step_end_hooks_answer(meta, values)
         if has_step
@@ -867,7 +888,8 @@ def decode_end_hooks_reply(answered: bool, meta: bytes, values: bytes, has_step:
 
 def decode_history_reply(answered: bool, meta: bytes, values: bytes) -> HistoryReadOutcome:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.HISTORY)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('HistoryReadOutcome', not_read(decode_refusal(meta), CallName.HISTORY, lambda r: r))
     ans = wo.decode_read_history_answer(meta, values)
     items: tuple[tuple[datetime, WorkflowRunEvent], ...] = tuple(
         (it.at, decode_workflow_run_event_raw(it.notice)) for it in ans.items
@@ -890,7 +912,7 @@ def decode_wait_reply_run(
     answered: bool, meta: bytes, values: bytes, run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef
 ) -> object:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.WAIT)
+        return not_read(decode_refusal(meta), CallName.WAIT, lambda r: r)
     _, ok_tp, error_map, return_encoded = _ref_types(run)
     if isinstance(run, TaskRunRef):
         ans = wo.decode_wait_task_run_answer(meta, values)
@@ -1018,7 +1040,8 @@ def build_wait_change_call(
 
 def decode_wait_change_reply(answered: bool, meta: bytes, values: bytes, has_after: bool) -> ChangeWaitOutcome:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.WAIT_CHANGE)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('ChangeWaitOutcome', not_read(decode_refusal(meta), CallName.WAIT_CHANGE, lambda r: r))
     ans: wo.WaitChangeAns | wo.WaitChangeAfterAns = (
         wo.decode_wait_change_after_answer(meta, values)
         if has_after
@@ -1070,17 +1093,20 @@ def build_wait_published_call(
     )
 
 
-def decode_wait_published_reply(
+def decode_wait_published_reply[V](
     answered: bool,
     meta: bytes,
     values: bytes,
     run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef,
-    published: PublishedValue[Any],
+    published: PublishedValue[V],
     has_after: bool,
-    # kein-slop: ignore[no-any-returns] -- `value_unreadable` in core/outcome_map.py returns `NotRead[DeployError[DeployCode]]`, which is wider than the deploy error of `PublishedWaitOutcome`; the narrower type needs `value_unreadable` to name its code set.
-) -> Any:
+) -> PublishedWaitOutcome[V, TaskRunStateCode] | PublishedWaitOutcome[V, WorkflowRunStateCode]:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.WAIT_PUBLISHED)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast(
+            'PublishedWaitOutcome[V, TaskRunStateCode] | PublishedWaitOutcome[V, WorkflowRunStateCode]',
+            not_read(decode_refusal(meta), CallName.WAIT_PUBLISHED, lambda r: r),
+        )
     if isinstance(run, TaskRunRef):
         t_ans: wo.WaitTaskPublishedAns | wo.WaitTaskPublishedAfterAns = (
             wo.decode_wait_task_published_after_answer(meta, values)
@@ -1091,8 +1117,10 @@ def decode_wait_published_reply(
             return NoNewValueYet(state=TaskRunStateCode(t_ans.last_state))
         stored = _decoded_or_unreadable(decode_bytes(t_ans.value, published._value_type), CallName.WAIT_PUBLISHED)
         if isinstance(stored, NotRead):
-            return stored
-        return Seen(stored.value, ChangeToken._from_raw(t_ans.token), t_ans.skipped)
+            # SAFETY: the stored-value failure is `RUN_VALUE_UNREADABLE`, a deploy code of `WaitPublishedDeploy`.
+            return cast('PublishedWaitOutcome[V, TaskRunStateCode]', stored)
+        # SAFETY: the stored value decoded with the declared value type of `published`.
+        return Seen(cast('V', stored.value), ChangeToken._from_raw(t_ans.token), t_ans.skipped)
     w_ans: wo.WaitWorkflowPublishedAns | wo.WaitWorkflowPublishedAfterAns = (
         wo.decode_wait_workflow_published_after_answer(meta, values)
         if has_after
@@ -1102,8 +1130,10 @@ def decode_wait_published_reply(
         return NoNewValueYet(state=WorkflowRunStateCode(w_ans.state))
     stored_w = _decoded_or_unreadable(decode_bytes(w_ans.value, published._value_type), CallName.WAIT_PUBLISHED)
     if isinstance(stored_w, NotRead):
-        return stored_w
-    return Seen(stored_w.value, ChangeToken._from_raw(w_ans.token), w_ans.skipped)
+        # SAFETY: the stored-value failure is `RUN_VALUE_UNREADABLE`, a deploy code of `WaitPublishedDeploy`.
+        return cast('PublishedWaitOutcome[V, WorkflowRunStateCode]', stored_w)
+    # SAFETY: the stored value decoded with the declared value type of `published`.
+    return Seen(cast('V', stored_w.value), ChangeToken._from_raw(w_ans.token), w_ans.skipped)
 
 
 def required_dedup_digest(sent: SignalAwaitingReply[Any], subject: str) -> uuid.UUID:
@@ -1130,16 +1160,18 @@ def build_wait_signal_reply_call(sent: SignalAwaitingReply[Any], max_wait: timed
     return wo.encode_wait_reply(req)
 
 
-# kein-slop: ignore[no-any-returns] -- `value_unreadable` in core/outcome_map.py returns `NotRead[DeployError[DeployCode]]`, which is wider than the deploy error of `ReplyWaitOutcome`; the narrower type needs `value_unreadable` to name its code set.
-def decode_wait_signal_reply(answered: bool, meta: bytes, values: bytes, sent: SignalAwaitingReply[Any]) -> Any:
+def decode_wait_signal_reply[R](answered: bool, meta: bytes, values: bytes, sent: SignalAwaitingReply[R]) -> ReplyWaitOutcome[R]:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.WAIT_REPLY)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('ReplyWaitOutcome[R]', not_read(decode_refusal(meta), CallName.WAIT_REPLY, lambda r: r))
     ans = wo.decode_wait_reply_answer(meta, values)
     if isinstance(ans, wo.WaitReplyAnsReplied):
         reply = _decoded_or_unreadable(decode_bytes(ans.value, sent._reply_type_hint), CallName.WAIT_REPLY)
         if isinstance(reply, NotRead):
-            return reply
-        return Replied(reply.value)
+            # SAFETY: the stored-value failure is `RUN_VALUE_UNREADABLE`, a deploy code of `WaitReplyDeploy`.
+            return cast('ReplyWaitOutcome[R]', reply)
+        # SAFETY: the reply decoded with the declared reply type of `sent`.
+        return Replied(cast('R', reply.value))
     if isinstance(ans, wo.WaitReplyAnsNotComing):
         return ReplyNotComing(cause=ReplyNotComingCause(ans.cause), receiver_end=run_end_kind_of(ans.receiver_end, 'wire.reply_not_coming'))
     return StillOpen(state=WorkflowRunStateCode(ans.receiver_state))
@@ -1156,7 +1188,8 @@ def build_wait_output_call(
 
 def decode_wait_output_reply(answered: bool, meta: bytes, values: bytes) -> OutputWaitOutcome:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.WAIT_OUTPUT)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('OutputWaitOutcome', not_read(decode_refusal(meta), CallName.WAIT_OUTPUT, lambda r: r))
     ans = wo.decode_wait_output_answer(meta, values)
     if isinstance(ans, wo.WaitOutputAnsTimedOut):
         return NoOutputYet(state=TaskRunStateCode(ans.last_state))
@@ -1174,10 +1207,17 @@ def decode_wait_output_reply(answered: bool, meta: bytes, values: bytes) -> Outp
 # --- Commands
 
 
-# kein-slop: ignore[no-any-returns] -- the result is `Any` because the refusal side is built by `failed_write` and each caller declares its own command outcome alias.
-def decode_command_applied_reply(answered: bool, meta: bytes, values: bytes, decode_fn: Callable[[bytes, bytes], object]) -> Any:
+def decode_command_applied_reply(
+    answered: bool, meta: bytes, values: bytes, decode_fn: Callable[[bytes, bytes], object]
+) -> Applied | AlreadyInTargetState | NotApplied[Never] | MaybeApplied:
+    """`Applied`, `AlreadyInTargetState` or the failed outcome of a command. The caller's outcome alias narrows the
+    refusal reason to the reasons of its call; the shared result keeps the command outcome variants."""
     if not answered:
-        return failed_write(decode_refusal(meta), WriteVerb.APPLY)
+        # SAFETY: `WriteVerb.APPLY` builds only `NotApplied` or `MaybeApplied`; the caller's outcome alias narrows its reason.
+        return cast(
+            'NotApplied[Never] | MaybeApplied',
+            failed_write(decode_refusal(meta), WriteVerb.APPLY, decoder=lambda r: r),
+        )
     match decode_fn(meta, values):
         case object(applied_at=datetime() as applied_at):
             return Applied(applied_at=applied_at)
@@ -1187,7 +1227,8 @@ def decode_command_applied_reply(answered: bool, meta: bytes, values: bytes, dec
 
 def decode_request_end_reply(answered: bool, meta: bytes, values: bytes) -> RequestEndOutcome:
     if not answered:
-        return failed_write(decode_refusal(meta), WriteVerb.APPLY)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('RequestEndOutcome', failed_write(decode_refusal(meta), WriteVerb.APPLY, decoder=lambda r: r))
     ans = wo.decode_request_workflow_end_answer(meta, values)
     if ans.earlier_request_kept:
         return EarlierEndRequestKept(window_ends_at=ans.window_ends_at)
@@ -1196,7 +1237,8 @@ def decode_request_end_reply(answered: bool, meta: bytes, values: bytes) -> Requ
 
 def decode_move_to_version_reply(answered: bool, meta: bytes, values: bytes) -> MoveToVersionOutcome:
     if not answered:
-        return failed_write(decode_refusal(meta), WriteVerb.APPLY)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('MoveToVersionOutcome', failed_write(decode_refusal(meta), WriteVerb.APPLY, decoder=lambda r: r))
     ans = wo.decode_move_workflow_to_version_answer(meta, values)
     return VersionMoveRecorded(version=ans.version)
 
@@ -1294,14 +1336,16 @@ def decode_create_schedule_reply(answered: bool, meta: bytes, values: bytes, nam
         refusal = decode_refusal(meta)
         if isinstance(refusal, ScheduleNameTakenWire):
             return ScheduleNameTaken()
-        return failed_write(refusal, WriteVerb.CREATE_SCHEDULE)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('ScheduleCreateOutcome', failed_write(refusal, WriteVerb.CREATE_SCHEDULE, decoder=lambda r: r))
     ans = wo.decode_create_schedule_answer(meta, values)
     return Created(ScheduleCreated(name=name, first_fire_at=ans.first_fire_at))
 
 
 def decode_fire_schedule_reply(answered: bool, meta: bytes, values: bytes) -> ScheduleFireOutcome:
     if not answered:
-        return failed_write(decode_refusal(meta), WriteVerb.FIRE_SCHEDULE)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('ScheduleFireOutcome', failed_write(decode_refusal(meta), WriteVerb.FIRE_SCHEDULE, decoder=lambda r: r))
     ans = wo.decode_fire_schedule_answer(meta, values)
     run_id: TaskRunId | WorkflowRunId = (
         TaskRunId._from_uuid(ans.run.id) if ans.run.kind == 'task' else WorkflowRunId._from_uuid(ans.run.id)
@@ -1313,7 +1357,8 @@ def decode_fire_schedule_reply(answered: bool, meta: bytes, values: bytes) -> Sc
 
 def decode_schedule_state_reply(answered: bool, meta: bytes, values: bytes) -> ScheduleStateOutcome:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.SCHEDULE_STATE)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('ScheduleStateOutcome', not_read(decode_refusal(meta), CallName.SCHEDULE_STATE, lambda r: r))
     ans = wo.decode_read_schedule_state_answer(meta, values)
     return Found(
         ScheduleState(
@@ -1327,7 +1372,8 @@ def decode_schedule_state_reply(answered: bool, meta: bytes, values: bytes) -> S
 
 def decode_schedule_fires_reply(answered: bool, meta: bytes, values: bytes) -> ScheduleFiresOutcome:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.SCHEDULE_FIRES)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('ScheduleFiresOutcome', not_read(decode_refusal(meta), CallName.SCHEDULE_FIRES, lambda r: r))
     ans = wo.decode_list_schedule_fires_answer(meta, values)
     out: list[Fire] = []
     for entry in ans.entries:
@@ -1357,7 +1403,8 @@ def decode_schedule_fires_reply(answered: bool, meta: bytes, values: bytes) -> S
 
 def decode_queue_state_reply(answered: bool, meta: bytes, values: bytes) -> QueueStateOutcome:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.QUEUE_STATE)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('QueueStateOutcome', not_read(decode_refusal(meta), CallName.QUEUE_STATE, lambda r: r))
     ans = wo.decode_read_queue_state_answer(meta, values)
     st = QueueStateCode.CLAIMING if isinstance(ans.state, wo.ReadQueueStateAnsStateClaiming) else QueueStateCode.PAUSED
     return Found(QueueState(state=st, waiting=ans.waiting, claimed=ans.claimed))
@@ -1365,14 +1412,16 @@ def decode_queue_state_reply(answered: bool, meta: bytes, values: bytes) -> Queu
 
 def decode_set_max_open_reply(answered: bool, meta: bytes, values: bytes) -> SetMaxOpenOutcome:
     if not answered:
-        return failed_write(decode_refusal(meta), WriteVerb.APPLY)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('SetMaxOpenOutcome', failed_write(decode_refusal(meta), WriteVerb.APPLY, decoder=lambda r: r))
     ans = wo.decode_set_max_open_answer(meta, values)
     return MaxOpenChanged(max_open=ans.max_open, holders_above=ans.holders_above)
 
 
 def decode_limit_state_reply(answered: bool, meta: bytes, values: bytes) -> LimitStateOutcome:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.LIMIT_STATE)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('LimitStateOutcome', not_read(decode_refusal(meta), CallName.LIMIT_STATE, lambda r: r))
     ans = wo.decode_read_limit_state_answer(meta, values)
     return Found(RunLimitState(max_open=ans.max_open, initial_max_open=ans.initial_max_open, when_full=WhenFull(ans.when_full)))
 
@@ -1486,7 +1535,8 @@ def _parse_feed_pos_trusted(text: str) -> FeedPosition:
 
 def decode_list_limit_runs_reply(answered: bool, meta: bytes, values: bytes, forms: Mapping[str, RunForm]) -> LimitRunsOutcome:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.LIMIT_RUNS)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('LimitRunsOutcome', not_read(decode_refusal(meta), CallName.LIMIT_RUNS, lambda r: r))
     ans = wo.decode_list_limit_runs_answer(meta, values)
     items = tuple(_decode_run_summary(r.summary, forms) for r in ans.runs)
     nxt = None if ans.next is None else PageCursor._from_raw(ans.next)
@@ -1506,7 +1556,8 @@ def build_register_feed_call(name: str, *, start: FeedStart | FeedPosition, max_
 
 def decode_register_feed_reply(answered: bool, meta: bytes, values: bytes) -> FeedRegisterOutcome:
     if not answered:
-        return failed_write(decode_refusal(meta), WriteVerb.REGISTER_READER)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('FeedRegisterOutcome', failed_write(decode_refusal(meta), WriteVerb.REGISTER_READER, decoder=lambda r: r))
     ans = wo.decode_register_feed_reader_answer(meta, values)
     position = _parse_feed_pos_trusted(ans.position)
     if ans.already_registered:
@@ -1516,7 +1567,8 @@ def decode_register_feed_reply(answered: bool, meta: bytes, values: bytes) -> Fe
 
 def decode_unregister_feed_reply(answered: bool, meta: bytes, values: bytes) -> FeedUnregisterOutcome:
     if not answered:
-        return failed_write(decode_refusal(meta), WriteVerb.REMOVE)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('FeedUnregisterOutcome', failed_write(decode_refusal(meta), WriteVerb.REMOVE, decoder=lambda r: r))
     ans = wo.decode_unregister_feed_reader_answer(meta, values)
     if ans.already_absent:
         return ReaderAlreadyAbsent()
@@ -1527,8 +1579,10 @@ def decode_read_feed_reply(answered: bool, meta: bytes, values: bytes) -> FeedRe
     if not answered:
         refusal = decode_refusal(meta)
         if isinstance(refusal, LostWriteWire):
-            return failed_write(refusal, WriteVerb.FEED_READ)
-        return not_read(refusal, CallName.READ_FEED)
+            # SAFETY: the call's own decoder gives the narrow reason union of this call.
+            return cast('FeedReadOutcome', failed_write(refusal, WriteVerb.FEED_READ, decoder=lambda r: r))
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('FeedReadOutcome', not_read(refusal, CallName.READ_FEED, lambda r: r))
     ans = wo.decode_read_feed_answer(meta, values)
     if isinstance(ans, wo.ReadFeedAnsEmpty):
         return FeedEmpty(position=_parse_feed_pos_trusted(ans.position))
@@ -1541,7 +1595,8 @@ def decode_read_feed_reply(answered: bool, meta: bytes, values: bytes) -> FeedRe
 
 def decode_feed_position_reply(answered: bool, meta: bytes, values: bytes) -> FeedPositionOutcome:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.FEED_POSITION)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('FeedPositionOutcome', not_read(decode_refusal(meta), CallName.FEED_POSITION, lambda r: r))
     return Found(_parse_feed_pos_trusted(wo.decode_read_feed_position_answer(meta, values)))
 
 
@@ -1556,7 +1611,8 @@ def build_list_runs_call(run_filter: RunFilter, *, page_size: int, after: PageCu
 
 def decode_list_runs_reply(answered: bool, meta: bytes, values: bytes, forms: Mapping[str, RunForm]) -> ListRunsOutcome:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.LIST_RUNS)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('ListRunsOutcome', not_read(decode_refusal(meta), CallName.LIST_RUNS, lambda r: r))
     ans = wo.decode_list_runs_answer(meta, values)
     items = tuple(_decode_run_summary(it, forms) for it in ans.items)
     nxt = None if ans.next_page is None else PageCursor._from_raw(ans.next_page)
@@ -1586,7 +1642,8 @@ def _worker_state_code(st: object) -> WorkerStateCode:
 
 def decode_health_reply(answered: bool, meta: bytes, values: bytes) -> HealthOutcome:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.HEALTH)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('HealthOutcome', not_read(decode_refusal(meta), CallName.HEALTH, lambda r: r))
     ans = wo.decode_read_health_answer(meta, values)
     workers: list[WorkerFacts | WorkerWithoutSnapshot] = []
     for item in ans.workers.workers:
@@ -1653,7 +1710,8 @@ def decode_health_reply(answered: bool, meta: bytes, values: bytes) -> HealthOut
 
 def decode_registered_workflow_reply(answered: bool, meta: bytes, values: bytes) -> RegisteredWorkflowOutcome:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.REGISTERED_WORKFLOW)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('RegisteredWorkflowOutcome', not_read(decode_refusal(meta), CallName.REGISTERED_WORKFLOW, lambda r: r))
     ans = wo.decode_read_registered_workflow_answer(meta, values)
     versions = tuple(
         RegisteredVersion(
@@ -1669,16 +1727,17 @@ def decode_registered_workflow_reply(answered: bool, meta: bytes, values: bytes)
 
 def decode_database_time_reply(answered: bool, meta: bytes, values: bytes) -> DatabaseTimeOutcome:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.DATABASE_TIME)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('DatabaseTimeOutcome', not_read(decode_refusal(meta), CallName.DATABASE_TIME, lambda r: r))
     return Found(wo.decode_read_database_time_answer(meta, values))
 
 
-# kein-slop: ignore[no-any-returns] -- `reason_of` in core/outcome_map.py returns the wide `Reason`, and `LiveCheckOutcome` allows only `NotChecked[DeployError[OpsReadDeploy]]` and `NotChecked[TransientError[OpsReadTransient]]`; the narrower type needs `reason_of` to name its reason set.
-def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> Any:
+def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> LiveCheckOutcome:
     from horsies._app import CheckSubject, ConfigProblem
 
     if not answered:
-        return NotChecked(reason_of(decode_refusal(meta), CallName.CHECK_LIVE))
+        # SAFETY: the core refusal profile of `check_live` allows only the deploy and transient reasons of `OpsRead`.
+        return cast('LiveCheckOutcome', NotChecked(reason_of(decode_refusal(meta), CallName.CHECK_LIVE)))
     ans = wo.decode_check_live_answer(meta, values)
     if isinstance(ans, wo.CheckLiveAnsPassed):
         return LiveCheckPassed()
@@ -1691,8 +1750,7 @@ def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> Any:
     return LiveCheckFoundProblems(problems=(probs[0], *probs[1:]))
 
 
-# kein-slop: ignore[no-any-returns] -- `reason_of` in core/outcome_map.py returns the wide `Reason`, and `ReplayTestOutcome` allows only `NotTested[InvalidCall[ReplayTestInvalid]]`, `NotTested[DeployError[ReplayTestDeploy]]` and `NotTested[TransientError[ReplayTestTransient]]`; the narrower type needs `reason_of` to name its reason set.
-def decode_replay_test_reply(answered: bool, meta: bytes, values: bytes) -> Any:
+def decode_replay_test_reply(answered: bool, meta: bytes, values: bytes) -> ReplayTestOutcome:
     from horsies._app import (
         NoStepReached,
         ReplayCouldNotTestGroup,
@@ -1702,7 +1760,8 @@ def decode_replay_test_reply(answered: bool, meta: bytes, values: bytes) -> Any:
     )
 
     if not answered:
-        return NotTested(reason_of(decode_refusal(meta), CallName.REPLAY_TEST))
+        # SAFETY: the core refusal profile of `replay_test` allows only the invalid, deploy and transient reasons of its call.
+        return cast('ReplayTestOutcome', NotTested(reason_of(decode_refusal(meta), CallName.REPLAY_TEST)))
     ans = wo.decode_replay_test_answer(meta, values)
     groups = tuple(
         ReplayQuarantineGroup(
@@ -1743,7 +1802,8 @@ def build_workflow_run_of_id_call(run: WorkflowRunId) -> tuple[bytes, bytes]:
 def decode_workflow_run_of_id_reply(answered: bool, meta: bytes, values: bytes, run: WorkflowRunId) -> WorkflowRunOfIdOutcome:
     """The ref of the form that the run has: a durable-function run or a graph run, with its values left encoded."""
     if not answered:
-        return not_read(decode_refusal(meta), CallName.STATE)
+        # SAFETY: the call's own decoder gives the narrow reason union of this call.
+        return cast('WorkflowRunOfIdOutcome', not_read(decode_refusal(meta), CallName.STATE, lambda r: r))
     state = decode_wf_state_record(wo.decode_read_workflow_state_answer(meta, values), CallName.STATE)
     if state.form is RunForm.GRAPH:
         return Found(GraphRunRef[Any, Any](run, state.workflow_name, state.workflow_version, None))

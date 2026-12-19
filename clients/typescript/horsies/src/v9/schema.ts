@@ -414,14 +414,14 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
     case "intEnum":
       return typeof value === "number" && kind.values.includes(value)
         ? schemaOk(value)
-        : doesNotFit(path, `one of ${kind.values.join(", ")}, got ${String(value)}`);
+        : doesNotFit(path, `one of ${kind.values.join(", ")}`);
     case "none":
       return value === null ? schemaOk(null) : doesNotFit(path, "null");
     case "optional":
       return value === undefined ? schemaOk(null) : toWireJsonValue(kind.inner, value, path);
     case "enum":
       if (typeof value !== "string" || !kind.values.includes(value)) {
-        return doesNotFit(path, `one of ${kind.values.join(", ")}, got ${JSON.stringify(value)}`);
+        return doesNotFit(path, `one of ${kind.values.join(", ")}`);
       }
 
       return schemaOk(value);
@@ -626,6 +626,12 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
         }
 
         out[key] = revived.value;
+      }
+
+      for (const key of Object.keys(record)) {
+        if (!Object.hasOwn(kind.fields, key)) {
+          return doesNotFit(`${path}.${key}`, `no member: the schema names ${Object.keys(kind.fields).join(", ") || "no members"}`);
+        }
       }
 
       // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
@@ -1091,9 +1097,24 @@ interface RevivedOutcome {
   readonly reason?: { readonly kind: string };
 }
 
-function deriveRunEndKind(end: RevivedOutcome, rawKind: unknown): "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" {
-  if (rawKind === "COMPLETED" || rawKind === "FAILED" || rawKind === "CANCELLED" || rawKind === "DEADLINE_PASSED") {
-    return rawKind;
+function deriveRunEndKind(
+  end: RevivedOutcome,
+  rawKind: string | undefined,
+  subject: "RunEndHookInput" | "StepEndHookInput",
+): "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" {
+  if (rawKind !== undefined) {
+    switch (rawKind) {
+      case "COMPLETED":
+      case "FAILED":
+      case "CANCELLED":
+      case "DEADLINE_PASSED":
+        return rawKind;
+      default:
+        throw new HorsiesDefect(
+          subject,
+          `the core gave the end kind ${JSON.stringify(rawKind)}, which this client does not know`,
+        );
+    }
   }
 
   if (end.kind === "COMPLETED") {
@@ -1267,7 +1288,13 @@ function reviveRunEndHookInput(
     return outcome;
   }
 
-  const endKind = deriveRunEndKind(outcome.value, obj["end_kind"]);
+  const rawEndKind = obj["end_kind"];
+
+  if (typeof rawEndKind !== "string") {
+    return hookMalformed("end hook input: member end_kind is not text");
+  }
+
+  const endKind = deriveRunEndKind(outcome.value, rawEndKind, "RunEndHookInput");
 
   return schemaOk({
     // SAFETY: a hook of a durable function and a hook of a graph take the same input; the form is not stored in it.
@@ -1350,7 +1377,7 @@ function reviveStepEndHookInput(
     step,
     input: input.value,
     end: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ outcome.value as StepEndHookInput<unknown, unknown, unknown>["end"],
-    endKind: deriveRunEndKind(outcome.value, undefined),
+    endKind: deriveRunEndKind(outcome.value, undefined, "StepEndHookInput"),
   });
 }
 

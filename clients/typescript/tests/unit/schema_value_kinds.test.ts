@@ -370,8 +370,8 @@ describe("h.intEnumOf()", () => {
   });
 
   it("refuses a number outside the members, a text, a float text and a bool", () => {
-    assert.equal(refusedWrite(level, 2), "$: expected one of 1, 3, got 2");
-    assert.equal(refusedWrite(level, "1"), '$: expected one of 1, 3, got 1');
+    assert.equal(refusedWrite(level, 2), "$: expected one of 1, 3");
+    assert.equal(refusedWrite(level, "1"), '$: expected one of 1, 3');
     assert.equal(refusedRead(level, "2"), "$: expected one of 1, 3");
     assert.equal(refusedRead(level, '"1"'), "$: expected one of 1, 3");
     assert.equal(refusedRead(level, "3.0"), "$: expected one of 1, 3");
