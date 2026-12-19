@@ -32,6 +32,10 @@ pub const PACK_GATE: &str = "pack";
 pub const APPROVAL_WINDOW: Duration = Duration::from_secs(5 * 60);
 pub const UNIT_PRICE_CENTS: i64 = 500;
 pub const ISOLATED_PROCESSES: u32 = 4;
+pub const PACK_FAILED: &str = "PACK_FAILED";
+pub const APPROVAL_EXPIRED: &str = "APPROVAL_EXPIRED";
+pub const PACK_ATTEMPTS: u32 = 3;
+pub const PRICE_ATTEMPTS: u32 = 2;
 
 pub const APPROVED: Signal<Approved, Infallible> = Signal::new("approved", 4);
 
@@ -89,6 +93,12 @@ pub struct Prices {
 pub struct OrderIn {
     pub order: Order,
     pub prices: NodeValue<Prices>,
+}
+
+/// The input of a standalone `fulfil_order` start with concrete prices (no graph node placeholder).
+pub fn order_input(order: Order, prices: Prices) -> OrderIn {
+    serde_json::from_value(serde_json::json!({ "order": order, "prices": prices }))
+        .expect("an OrderIn with concrete prices")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,11 +195,11 @@ pub enum OrderError {
 }
 
 fn price_retry() -> horsies::Retry<PricingError> {
-    horsies::Retry::fixed(2, RETRY_DELAY).on(PricingError::PRICING_BUSY)
+    horsies::Retry::fixed(PRICE_ATTEMPTS, RETRY_DELAY).on(PricingError::PRICING_BUSY)
 }
 
 fn pack_retry() -> horsies::Retry<ItemDamaged> {
-    horsies::Retry::fixed(3, RETRY_DELAY).on_built_in(&LOSS_CODES)
+    horsies::Retry::fixed(PACK_ATTEMPTS, RETRY_DELAY).on_built_in(&LOSS_CODES)
 }
 
 pub fn report_of(summary: SummaryIn) -> BatchReport {
@@ -199,10 +209,10 @@ pub fn report_of(summary: SummaryIn) -> BatchReport {
         match outcome.into_inner() {
             Ok(_) => shipped.push(order_id),
             Err(StepError::Failed(OrderError::PackFailed { .. })) => {
-                failed.push((order_id, "PACK_FAILED".to_owned()));
+                failed.push((order_id, PACK_FAILED.to_owned()));
             }
             Err(StepError::Failed(OrderError::ApprovalExpired { .. })) => {
-                failed.push((order_id, "APPROVAL_EXPIRED".to_owned()));
+                failed.push((order_id, APPROVAL_EXPIRED.to_owned()));
             }
             Err(StepError::NotCompleted(not_completed)) => {
                 let code = match not_completed.reason {
@@ -1256,10 +1266,39 @@ pub fn fulfil_batch_call(plan: Plan, input: Batch) -> GraphCall<Batch, BatchRepo
     }
 }
 
+pub fn fulfil_order_call(
+    plan: Plan,
+    input: OrderIn,
+) -> horsies::DurableFunctionCall<OrderIn, Shipment, OrderError> {
+    match plan {
+        Plan::Isolated => isolated::FulfilOrder::call(input),
+        Plan::SharedAsync => shared_async::FulfilOrder::call(input),
+        Plan::SharedThread => shared_thread::FulfilOrder::call(input),
+        Plan::Mixed => mixed::FulfilOrder::call(input),
+    }
+}
+
+pub fn pack_item_call(
+    plan: Plan,
+    input: PackItemIn,
+) -> horsies::TaskCall<PackItemIn, PackedItem, ItemDamaged> {
+    match plan {
+        Plan::Isolated => isolated::PackItem::call(input),
+        Plan::SharedAsync => shared_async::PackItem::call(input),
+        Plan::SharedThread => shared_thread::PackItem::call(input),
+        Plan::Mixed => mixed::PackItem::call(input),
+    }
+}
+
 pub type FulfilBatchRef = GraphRunRef<Batch, BatchReport>;
 pub type FulfilOrderRef = DurableRunRef<OrderIn, Shipment, OrderError>;
 pub type PackOrderRef = GraphRunRef<PackIn, Packed>;
 pub type PackItemRef = TaskRunRef<PackItemIn, PackedItem, ItemDamaged>;
+pub type PriceBatchRef = TaskRunRef<PriceIn, Prices, PricingError>;
+pub type ReserveTaskRef = TaskRunRef<ReserveIn, Reservation, NoError>;
+pub type SealTaskRef = TaskRunRef<SealIn, Packed, NoError>;
+pub type ShipTaskRef = TaskRunRef<ShipIn, Shipment, NoError>;
+pub type SummarizeTaskRef = TaskRunRef<SummaryIn, BatchReport, NoError>;
 
 pub fn fulfil_batch_ref(id: horsies::WorkflowRunId) -> FulfilBatchRef {
     isolated::FulfilBatch::ref_of(id)
@@ -1281,8 +1320,36 @@ pub fn fulfil_order_definition() -> horsies::DefinitionRef<FulfilOrderRef> {
     isolated::FulfilOrder::definition()
 }
 
+pub fn fulfil_batch_definition() -> horsies::DefinitionRef<FulfilBatchRef> {
+    isolated::FulfilBatch::definition()
+}
+
+pub fn pack_order_definition() -> horsies::DefinitionRef<PackOrderRef> {
+    isolated::PackOrder::definition()
+}
+
 pub fn pack_item_definition() -> horsies::DefinitionRef<PackItemRef> {
     isolated::PackItem::definition()
+}
+
+pub fn price_batch_definition() -> horsies::DefinitionRef<PriceBatchRef> {
+    isolated::PriceBatch::definition()
+}
+
+pub fn reserve_task_ref(id: horsies::TaskRunId) -> ReserveTaskRef {
+    isolated::ReserveStock::ref_of(id)
+}
+
+pub fn seal_task_ref(id: horsies::TaskRunId) -> SealTaskRef {
+    isolated::SealBox::ref_of(id)
+}
+
+pub fn ship_task_ref(id: horsies::TaskRunId) -> ShipTaskRef {
+    isolated::ShipOrder::ref_of(id)
+}
+
+pub fn summarize_task_ref(id: horsies::TaskRunId) -> SummarizeTaskRef {
+    isolated::Summarize::ref_of(id)
 }
 
 pub fn plan_of_mode(mode: Mode) -> Plan {

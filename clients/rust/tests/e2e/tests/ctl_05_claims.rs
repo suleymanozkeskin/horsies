@@ -425,7 +425,7 @@ async fn scenario(mode: Mode, cooperative: bool) {
     let url = scenario.url.clone();
     let selected = Selection::standard(
         if cooperative {
-            Program::Claims
+            Program::ClaimsDesk
         } else {
             Program::ClaimsStubborn
         },

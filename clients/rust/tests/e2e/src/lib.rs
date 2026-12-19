@@ -11,14 +11,20 @@
 //! - [`selection`]: the program, the seat mode and the build that a worker serves.
 //! - [`programs`]: the definitions of each scenario.
 
+pub mod flt_helpers;
 pub mod harness;
 pub mod helpers;
 pub mod invariants;
 pub mod ledger;
 pub mod liveness;
 pub mod mix;
+pub mod mix_helpers;
+pub mod mod_helpers;
+pub mod obs_ver_helpers;
 pub mod programs;
+pub mod sch_helpers;
 pub mod selection;
+pub mod wrk_txn_helpers;
 
 #[cfg(test)]
 mod selftest;

@@ -14,6 +14,7 @@ pub const BUILD_VARIABLE: &str = "HORSIES_E2E_BUILD";
 /// The scenario programs that a worker can serve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Program {
+
     /// CMP-02: tenant onboarding three levels deep.
     Onboarding,
     /// CMP-03: a graph whose children end every way.
@@ -73,7 +74,7 @@ pub enum Program {
     /// CTL-04: fraud review task cancel scopes.
     Reviews,
     /// CTL-05: claims desk pause, signals and timers.
-    Claims,
+    ClaimsDesk,
     /// CTL-05: claims desk on bodies that ignore their stop request.
     ClaimsStubborn,
     /// CTL-06: fleet supervisor, queued checkpoint, caller signals the listener.
@@ -84,6 +85,83 @@ pub enum Program {
     FleetCallerInline,
     /// CTL-07: refund desk reruns.
     Refunds,
+    /// FLT-01: recovery chain.
+    RecoveryChain,
+    /// FLT-02: draining nodes.
+    DrainingNodes,
+    /// FLT-03: region sync under database outages.
+    RegionSync,
+    /// FLT-09: recovery bound.
+    RecoveryBound,
+    /// FLT-04: frozen worker.
+    BatchImport,
+    /// FLT-05: rolling restart.
+    RollingRestart,
+    /// FLT-06: poison wake-up.
+    PoisonWakeUp,
+    /// FLT-08: lost replies on the test runtime.
+    LostReplies,
+    /// FLT-07: crash point sweep on the test runtime.
+    Sweep,
+    /// MOD-01: render jobs.
+    RenderJobs,
+    /// MOD-02: noisy neighbours.
+    Noisy,
+    /// MOD-03: long inline step.
+    LongInline,
+    /// MOD-04: one seat.
+    OneSeat,
+    /// MOD-05: worker topologies.
+    Topologies,
+    /// MOD-06: child boot faults.
+    BootFaults,
+    /// WRK-01: worker entries.
+    WorkerBatch,
+    /// WRK-02: worker lifecycle.
+    WorkerLifecycle,
+    /// TXN-01: order intake.
+    Intake,
+    /// TXN-02: storefront on its own database.
+    Storefront,
+    /// OBS-01: operations console.
+    Console,
+    /// OBS-02: deploy checks.
+    DeployCheck,
+    /// OBS-03: trace tree.
+    ObservedFulfilment,
+    /// VER-01: loans.
+    Loans,
+    /// VER-02: claims.
+    ClaimFlow,
+    /// VER-03: pricing.
+    Pricing,
+    /// VER-04: reports.
+    MonthlyReport,
+    /// MIX-01: claims intake across seat kinds.
+    Claims,
+    /// MIX-02: ledger graph across seat kinds.
+    Books,
+    /// MIX-03: dispatch across seat kinds.
+    Stops,
+    /// LIM-01: vendor API quotas.
+    Limits,
+    /// LIM-02: warehouse dock slots.
+    Dock,
+    /// LIM-03: checkout keys.
+    Checkout,
+    /// QUE-01: shared infrastructure queues.
+    Queues,
+    /// SCH-01: back office schedules.
+    BackOffice,
+    /// SCH-02: schedule operations.
+    SchedOps,
+    /// TSK-01: payment capture.
+    Capture,
+    /// DAT-01: customer records.
+    Records,
+    /// HOK-01: end hooks.
+    Notifications,
+
 }
 
 impl Program {
@@ -118,12 +196,50 @@ impl Program {
             Program::Pipeline => "pipeline",
             Program::Payouts => "payouts",
             Program::Reviews => "reviews",
-            Program::Claims => "claims",
+            Program::ClaimsDesk => "claims_desk",
             Program::ClaimsStubborn => "claims_stubborn",
             Program::FleetCallerQueued => "fleet_caller_queued",
             Program::FleetSupervisorQueued => "fleet_supervisor_queued",
             Program::FleetCallerInline => "fleet_caller_inline",
             Program::Refunds => "refunds",
+            Program::RecoveryChain => "recovery_chain",
+            Program::DrainingNodes => "draining_nodes",
+            Program::RegionSync => "region_sync",
+            Program::RecoveryBound => "recovery_bound",
+            Program::BatchImport => "batch_import",
+            Program::RollingRestart => "rolling_restart",
+            Program::PoisonWakeUp => "poison_wake_up",
+            Program::LostReplies => "lost_replies",
+            Program::Sweep => "sweep",
+            Program::RenderJobs => "render_jobs",
+            Program::Noisy => "noisy",
+            Program::LongInline => "long_inline",
+            Program::OneSeat => "one_seat",
+            Program::Topologies => "topologies",
+            Program::BootFaults => "boot_faults",
+            Program::WorkerBatch => "worker_batch",
+            Program::WorkerLifecycle => "worker_lifecycle",
+            Program::Intake => "intake",
+            Program::Storefront => "storefront",
+            Program::Console => "console",
+            Program::DeployCheck => "deploy_check",
+            Program::ObservedFulfilment => "observed_fulfilment",
+            Program::Loans => "loans",
+            Program::ClaimFlow => "claim_flow",
+            Program::Pricing => "pricing",
+            Program::MonthlyReport => "monthly_report",
+            Program::Claims => "claims",
+            Program::Books => "books",
+            Program::Stops => "stops",
+            Program::Limits => "limits",
+            Program::Dock => "dock",
+            Program::Checkout => "checkout",
+            Program::Queues => "queues",
+            Program::BackOffice => "back_office",
+            Program::SchedOps => "sched_ops",
+            Program::Capture => "capture",
+            Program::Records => "records",
+            Program::Notifications => "notifications",
         }
     }
 
@@ -158,12 +274,50 @@ impl Program {
             "pipeline" => Ok(Program::Pipeline),
             "payouts" => Ok(Program::Payouts),
             "reviews" => Ok(Program::Reviews),
-            "claims" => Ok(Program::Claims),
+            "claims_desk" => Ok(Program::ClaimsDesk),
             "claims_stubborn" => Ok(Program::ClaimsStubborn),
             "fleet_caller_queued" => Ok(Program::FleetCallerQueued),
             "fleet_supervisor_queued" => Ok(Program::FleetSupervisorQueued),
             "fleet_caller_inline" => Ok(Program::FleetCallerInline),
             "refunds" => Ok(Program::Refunds),
+            "recovery_chain" => Ok(Program::RecoveryChain),
+            "draining_nodes" => Ok(Program::DrainingNodes),
+            "region_sync" => Ok(Program::RegionSync),
+            "recovery_bound" => Ok(Program::RecoveryBound),
+            "batch_import" => Ok(Program::BatchImport),
+            "rolling_restart" => Ok(Program::RollingRestart),
+            "poison_wake_up" => Ok(Program::PoisonWakeUp),
+            "lost_replies" => Ok(Program::LostReplies),
+            "sweep" => Ok(Program::Sweep),
+            "render_jobs" => Ok(Program::RenderJobs),
+            "noisy" => Ok(Program::Noisy),
+            "long_inline" => Ok(Program::LongInline),
+            "one_seat" => Ok(Program::OneSeat),
+            "topologies" => Ok(Program::Topologies),
+            "boot_faults" => Ok(Program::BootFaults),
+            "worker_batch" => Ok(Program::WorkerBatch),
+            "worker_lifecycle" => Ok(Program::WorkerLifecycle),
+            "intake" => Ok(Program::Intake),
+            "storefront" => Ok(Program::Storefront),
+            "console" => Ok(Program::Console),
+            "deploy_check" => Ok(Program::DeployCheck),
+            "observed_fulfilment" => Ok(Program::ObservedFulfilment),
+            "loans" => Ok(Program::Loans),
+            "claim_flow" => Ok(Program::ClaimFlow),
+            "pricing" => Ok(Program::Pricing),
+            "monthly_report" => Ok(Program::MonthlyReport),
+            "claims" => Ok(Program::Claims),
+            "books" => Ok(Program::Books),
+            "stops" => Ok(Program::Stops),
+            "limits" => Ok(Program::Limits),
+            "dock" => Ok(Program::Dock),
+            "checkout" => Ok(Program::Checkout),
+            "queues" => Ok(Program::Queues),
+            "back_office" => Ok(Program::BackOffice),
+            "sched_ops" => Ok(Program::SchedOps),
+            "capture" => Ok(Program::Capture),
+            "records" => Ok(Program::Records),
+            "notifications" => Ok(Program::Notifications),
             other => Err(SelectionError::Unknown {
                 variable: PROGRAM_VARIABLE,
                 text: other.to_owned(),
@@ -223,6 +377,23 @@ pub enum Build {
     Bug,
     /// The fixed build of the scenario.
     Fixed,
+    DeployPermit,
+    DeployNotice,
+    DeploySharedWorker,
+    LoansUnpatched,
+    LoansPatched,
+    ClaimFirst,
+    ClaimReordered,
+    ClaimFixed,
+    ClaimChangedInput,
+    PricingVersions1,
+    PricingVersions12,
+    PricingVersions123,
+    ReportThreeSections,
+    ReportFourSections,
+    ReportNoReport,
+    QueOneSeat,
+    QueManySeat,
 }
 
 impl Build {
@@ -231,6 +402,23 @@ impl Build {
             Build::Standard => "standard",
             Build::Bug => "bug",
             Build::Fixed => "fixed",
+            Build::DeployPermit => "deploy_permit",
+            Build::DeployNotice => "deploy_notice",
+            Build::DeploySharedWorker => "deploy_shared_worker",
+            Build::LoansUnpatched => "loans_unpatched",
+            Build::LoansPatched => "loans_patched",
+            Build::ClaimFirst => "claim_first",
+            Build::ClaimReordered => "claim_reordered",
+            Build::ClaimFixed => "claim_fixed",
+            Build::ClaimChangedInput => "claim_changed_input",
+            Build::PricingVersions1 => "pricing_versions_1",
+            Build::PricingVersions12 => "pricing_versions_12",
+            Build::PricingVersions123 => "pricing_versions_123",
+            Build::ReportThreeSections => "report_three_sections",
+            Build::ReportFourSections => "report_four_sections",
+            Build::ReportNoReport => "report_no_report",
+            Build::QueOneSeat => "que_one_seat",
+            Build::QueManySeat => "que_many_seat",
         }
     }
 
@@ -239,6 +427,23 @@ impl Build {
             "standard" => Ok(Build::Standard),
             "bug" => Ok(Build::Bug),
             "fixed" => Ok(Build::Fixed),
+            "deploy_permit" => Ok(Build::DeployPermit),
+            "deploy_notice" => Ok(Build::DeployNotice),
+            "deploy_shared_worker" => Ok(Build::DeploySharedWorker),
+            "loans_unpatched" => Ok(Build::LoansUnpatched),
+            "loans_patched" => Ok(Build::LoansPatched),
+            "claim_first" => Ok(Build::ClaimFirst),
+            "claim_reordered" => Ok(Build::ClaimReordered),
+            "claim_fixed" => Ok(Build::ClaimFixed),
+            "claim_changed_input" => Ok(Build::ClaimChangedInput),
+            "pricing_versions_1" => Ok(Build::PricingVersions1),
+            "pricing_versions_12" => Ok(Build::PricingVersions12),
+            "pricing_versions_123" => Ok(Build::PricingVersions123),
+            "report_three_sections" => Ok(Build::ReportThreeSections),
+            "report_four_sections" => Ok(Build::ReportFourSections),
+            "report_no_report" => Ok(Build::ReportNoReport),
+            "que_one_seat" => Ok(Build::QueOneSeat),
+            "que_many_seat" => Ok(Build::QueManySeat),
             other => Err(SelectionError::Unknown {
                 variable: BUILD_VARIABLE,
                 text: other.to_owned(),
