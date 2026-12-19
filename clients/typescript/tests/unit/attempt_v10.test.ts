@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { ignoreOutcome, makeDeclaredError, makeOutcome, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { failureTextOf, judgeBodyEnd } from "../../horsies/src/v9/body_end.ts";
+import { encodeReturnedFailedOutcomeCause, failureTextOf, judgeBodyEnd } from "../../horsies/src/v9/body_end.ts";
 
 const REASON = {
   kind: "TRANSIENT_ERROR",
@@ -72,6 +72,36 @@ describe("end of body", () => {
 
     assert.deepEqual(verdict, { kind: "RETURNED_FAILED_OUTCOME", outcomeKind: "NOT_SENT", call: "SEND" });
     assert.match(failureTextOf(verdict as Exclude<typeof verdict, { kind: "CLEAN" | "UNLOOKED_MAYBE_OUTCOME" }>), /^FAILED_OUTCOME_RETURNED: .*NOT_SENT of SEND/);
+  });
+
+  it("a returned failed outcome carries its reason code and canonical cause in error_data", () => {
+    const ledger = new OutcomeLedger();
+    const outcome = makeOutcome(
+      "NOT_COMPLETED",
+      {
+        reason: {
+          kind: "SYSTEM_FAILURE",
+          code: "FAILED_OUTCOME_RETURNED",
+          retry: "NEVER",
+          subject: { call: "RUN_CHILD" },
+          detail: 'the code returned the failed outcome NotCompleted (UNHANDLED_EXCEPTION) of the call RUN_STEP\n[cause] {"v":1,"kind":"FAILED_OUTCOME","code":"UNHANDLED_EXCEPTION"}',
+          endedAt: new Date(0),
+        },
+      },
+      ledger,
+      "ctx.run_child",
+    );
+    const data = encodeReturnedFailedOutcomeCause(outcome);
+    assert.ok(data !== null);
+    const envelope = JSON.parse(new TextDecoder().decode(data)) as Record<string, unknown>;
+    assert.equal(envelope["v"], 1);
+    assert.equal(envelope["kind"], "FAILED_OUTCOME");
+    assert.equal(envelope["code"], "FAILED_OUTCOME_RETURNED");
+    assert.deepEqual(envelope["cause"], {
+      v: 1,
+      kind: "FAILED_OUTCOME",
+      code: "UNHANDLED_EXCEPTION",
+    });
   });
 
   it("a returned failed outcome wins over an unlooked one", () => {

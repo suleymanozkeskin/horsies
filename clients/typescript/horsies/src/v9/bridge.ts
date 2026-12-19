@@ -233,6 +233,7 @@ export interface NativeTaskAnswer {
   readonly message?: string | null;
   readonly call?: string | null;
   readonly outcome?: string | null;
+  readonly reasonCode?: string | null;
 }
 
 export interface NativeDurableInvocation {
@@ -254,6 +255,7 @@ export interface NativeDurableAnswer {
   readonly message?: string | null;
   readonly call?: string | null;
   readonly outcome?: string | null;
+  readonly reasonCode?: string | null;
 }
 
 export interface NativeGraphInvocation {

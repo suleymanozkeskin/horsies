@@ -15,8 +15,8 @@
 
 use crate::broker::enqueue_task::RerunLineage;
 use crate::broker::enqueue_task::SendMode;
-use crate::broker::outbox::task_caller::{outbox_rerun, rerun_in_caller};
-use crate::broker::outbox::{CallerSendOutcome, DeferredCallRecord};
+use crate::broker::outbox::task_caller::{outbox_rerun, rerun_in_caller_with_origin};
+use crate::broker::outbox::{CallerSendOutcome, DeferredCallRecord, HeldCallOrigin};
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::enqueue::PrepareSendConfig;
@@ -39,6 +39,7 @@ pub struct RerunTaskRunInCaller {
     rerun: RerunTaskRun,
     database: CallerDatabase,
     app_database: AppDatabaseName,
+    origin: HeldCallOrigin,
 }
 
 /// What a task rerun in the caller's transaction answers.
@@ -64,8 +65,16 @@ impl RerunTaskRunInCaller {
             rerun,
             database,
             app_database,
+            origin: HeldCallOrigin::Caller,
         }
     }
+
+    /// This rerun with its held-call origin (a database step). Pure.
+    pub(crate) const fn with_origin(mut self, origin: HeldCallOrigin) -> Self {
+        self.origin = origin;
+        self
+    }
+
     pub(crate) async fn apply_with_pool<T: CallerTransaction>(
         self,
         pool: &crate::db::CorePool,
@@ -96,12 +105,13 @@ impl RerunTaskRunInCaller {
         let mut run = CallerRun::new(caller);
         match &self.database {
             CallerDatabase::Horsies => {
-                let outcome = rerun_in_caller(
+                let outcome = rerun_in_caller_with_origin(
                     &mut run,
                     self.app_database.clone(),
                     prepared.command_id,
                     &payload,
                     SendMode::Fresh,
+                    self.origin,
                 )
                 .await
                 .map_err(|error| error.failure(&site))?;

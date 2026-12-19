@@ -374,6 +374,7 @@ pub(crate) async fn run_send(
     let ids = id_source_in(step_tx, SendTaskInCaller::CALL)
         .await
         .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
+    let origin = step_tx.held_origin();
     let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
     let call = SendTaskInCaller::CALL;
     let class = retention_class_id_in(
@@ -415,7 +416,8 @@ pub(crate) async fn run_send(
         run,
     );
     let prepared = SendTask::prepare(&item, &send_config(codec, limit))?;
-    let op = SendTaskInCaller::new(prepared, CallerDatabase::Horsies, record_name);
+    let op =
+        SendTaskInCaller::new(prepared, CallerDatabase::Horsies, record_name).with_origin(origin);
     let target = op.target();
     settle_step::<SendTaskInCaller>(target, op.apply_in_tx(tx, log, deadline).await)
 }
@@ -429,6 +431,7 @@ pub(crate) async fn run_send_batch(
     let ids = id_source_in(step_tx, SendTaskBatchInCaller::CALL)
         .await
         .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
+    let origin = step_tx.held_origin();
     let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
     let call = SendTaskBatchInCaller::CALL;
     let retentions: Vec<_> = request
@@ -474,7 +477,8 @@ pub(crate) async fn run_send_batch(
         ));
     }
     let batch = SendTaskBatch::prepare(&TaskSendBatch::new(items), &send_config(codec, limit))?;
-    let op = SendTaskBatchInCaller::new(batch, CallerDatabase::Horsies, record_name);
+    let op =
+        SendTaskBatchInCaller::new(batch, CallerDatabase::Horsies, record_name).with_origin(origin);
     let target = op.target();
     settle_step::<SendTaskBatchInCaller>(target, op.apply_in_tx(tx, log, deadline).await)
 }
@@ -488,6 +492,7 @@ pub(crate) async fn run_start(
     let ids = id_source_in(step_tx, StartWorkflowInCaller::CALL)
         .await
         .map_err(|f| build_err::<StartWorkflowInCaller>(f.into()))?;
+    let origin = step_tx.held_origin();
     let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
     let contract = contract_of::<StartWorkflowInCaller>();
     let definition = request.call.workflow.definition();
@@ -523,7 +528,8 @@ pub(crate) async fn run_start(
             )
         })
         .map_err(build_err::<StartWorkflowInCaller>)?;
-    let op = StartWorkflowInCaller::new(prepared, definition, CallerDatabase::Horsies, record_name);
+    let op = StartWorkflowInCaller::new(prepared, definition, CallerDatabase::Horsies, record_name)
+        .with_origin(origin);
     let target = op.target();
     let mut own = OwnTransaction::new(tx, deadline);
     settle_step::<StartWorkflowInCaller>(target, op.apply_on_caller(&mut own).await)
@@ -538,6 +544,7 @@ pub(crate) async fn run_start_batch(
     let ids = id_source_in(step_tx, StartWorkflowBatchInCaller::CALL)
         .await
         .map_err(|f| build_err::<StartWorkflowBatchInCaller>(f.into()))?;
+    let origin = step_tx.held_origin();
     let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
     let contract = contract_of::<StartWorkflowBatchInCaller>();
     let definition = request.call.workflow.definition();
@@ -581,7 +588,8 @@ pub(crate) async fn run_start_batch(
             })
             .map_err(build_err::<StartWorkflowBatchInCaller>)?;
     let op =
-        StartWorkflowBatchInCaller::new(prepared, definition, CallerDatabase::Horsies, record_name);
+        StartWorkflowBatchInCaller::new(prepared, definition, CallerDatabase::Horsies, record_name)
+            .with_origin(origin);
     let target = op.target();
     let mut own = OwnTransaction::new(tx, deadline);
     settle_step::<StartWorkflowBatchInCaller>(target, op.apply_on_caller(&mut own).await)
@@ -596,6 +604,7 @@ pub(crate) async fn run_signal(
     let ids = id_source_in(step_tx, SignalWorkflowInCaller::CALL)
         .await
         .map_err(|f| build_err::<SignalWorkflowInCaller>(f.into()))?;
+    let origin = step_tx.held_origin();
     let (tx, log, deadline, codec, _limit, _creating_run, _pool) = step_tx.caller_parts();
     let contract = contract_of::<SignalWorkflowInCaller>();
     let run = request.call.run;
@@ -640,7 +649,8 @@ pub(crate) async fn run_signal(
         dedup,
         request_id,
     };
-    let op = SignalWorkflowInCaller::on_horsies(signal, knowledge, record_name)?;
+    let op =
+        SignalWorkflowInCaller::on_horsies(signal, knowledge, record_name)?.with_origin(origin);
     let target = op.target();
     let mut own = OwnTransaction::new(tx, deadline);
     settle_step::<SignalWorkflowInCaller>(target, op.apply_with_codec(codec, &mut own).await)
@@ -655,6 +665,7 @@ pub(crate) async fn run_signal_or_start(
     let ids = id_source_in(step_tx, SignalOrStartWorkflowInCaller::CALL)
         .await
         .map_err(|f| build_err::<SignalOrStartWorkflowInCaller>(f.into()))?;
+    let origin = step_tx.held_origin();
     let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
     let contract = contract_of::<SignalOrStartWorkflowInCaller>();
     let definition = request.call.workflow.definition();
@@ -698,7 +709,8 @@ pub(crate) async fn run_signal_or_start(
         match_key,
         dedup,
     };
-    let op = SignalOrStartWorkflowInCaller::on_horsies(call, definition, record_name)?;
+    let op = SignalOrStartWorkflowInCaller::on_horsies(call, definition, record_name)?
+        .with_origin(origin);
     let target = op.target();
     let mut own = OwnTransaction::new(tx, deadline);
     settle_step::<SignalOrStartWorkflowInCaller>(target, op.apply_with_codec(codec, &mut own).await)
@@ -713,6 +725,7 @@ pub(crate) async fn run_task_rerun(
     let ids = id_source_in(step_tx, RerunTaskRunInCaller::CALL)
         .await
         .map_err(|f| build_err::<RerunTaskRunInCaller>(f.into()))?;
+    let origin = step_tx.held_origin();
     let (tx, log, deadline, codec, _limit, _creating_run, pool) = step_tx.caller_parts();
     let call = RerunTaskRunInCaller::CALL;
     let site = build_site(call);
@@ -765,7 +778,8 @@ pub(crate) async fn run_task_rerun(
     rerun.once = request.call.key.map(|key| key.0);
     rerun.trace = request.call.trace.as_ref().map(task_trace);
     let prepared = RerunTaskRun::prepare(rerun, source.task_name.clone())?;
-    let op = RerunTaskRunInCaller::new(prepared, CallerDatabase::Horsies, record_name);
+    let op = RerunTaskRunInCaller::new(prepared, CallerDatabase::Horsies, record_name)
+        .with_origin(origin);
     let target = op.target();
     let mut own = OwnTransaction::new(tx, deadline);
     settle_step::<RerunTaskRunInCaller>(

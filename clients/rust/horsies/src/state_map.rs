@@ -288,11 +288,27 @@ pub(crate) fn task_end_read(end: &PublicTaskRunEnd) -> EndRead {
                     "a declared error holds no data".to_owned(),
                 ),
             },
-            CoreEndCause::BuiltIn(code) => EndRead::Other(EndWire::SystemFailure {
-                cause: FailureCause::from(built_in_code_of_core(*code)),
-                detail: end.error_message.clone().unwrap_or_default(),
-                ended_at: end.ended_at,
-            }),
+            CoreEndCause::BuiltIn(code) => {
+                let client_code = built_in_code_of_core(*code);
+                let detail = if client_code == BuiltInCode::FailedOutcomeReturned {
+                    match &end.error_data {
+                        Some(DecodedValue::Decoded(bytes)) => {
+                            crate::error_codec::enriched_returned_detail(
+                                end.error_message.as_deref(),
+                                bytes,
+                            )
+                        }
+                        _ => end.error_message.clone().unwrap_or_default(),
+                    }
+                } else {
+                    end.error_message.clone().unwrap_or_default()
+                };
+                EndRead::Other(EndWire::SystemFailure {
+                    cause: FailureCause::from(client_code),
+                    detail,
+                    ended_at: end.ended_at,
+                })
+            }
             other => defect(
                 "wait".to_owned(),
                 format!("a failed task run has the end cause {other:?}"),
@@ -341,12 +357,29 @@ pub(crate) fn workflow_end_read(end: &PublicWorkflowRunEnd) -> EndRead {
                 "a completed workflow run holds no stored value".to_owned(),
             ),
         },
-        PublicWorkflowRunEnd::Failed { code, data, .. } => match data {
+        PublicWorkflowRunEnd::Failed {
+            code,
+            message,
+            data,
+            ended_at,
+        } => match data {
             Some(DecodedValue::Erased(_)) => EndRead::Erased,
+            Some(DecodedValue::Decoded(bytes)) if code == "FAILED_OUTCOME_RETURNED" => {
+                EndRead::Other(EndWire::SystemFailure {
+                    cause: FailureCause::from(BuiltInCode::FailedOutcomeReturned),
+                    detail: crate::error_codec::enriched_returned_detail(message.as_deref(), bytes),
+                    ended_at: *ended_at,
+                })
+            }
             Some(data) => EndRead::Declared {
                 code: code.clone(),
                 data: data.clone(),
             },
+            None if code == "FAILED_OUTCOME_RETURNED" => EndRead::Other(EndWire::SystemFailure {
+                cause: FailureCause::from(BuiltInCode::FailedOutcomeReturned),
+                detail: message.clone().unwrap_or_default(),
+                ended_at: *ended_at,
+            }),
             None => defect(
                 "wait".to_owned(),
                 "a declared workflow error holds no data".to_owned(),
@@ -400,12 +433,32 @@ pub(crate) fn step_end_read(
         } => EndRead::Erased,
         PublicStepOutcome::Failed {
             code,
+            message,
+            data: Some(DecodedValue::Decoded(bytes)),
+            ..
+        } if code == "FAILED_OUTCOME_RETURNED" => EndRead::Other(EndWire::SystemFailure {
+            cause: FailureCause::from(BuiltInCode::FailedOutcomeReturned),
+            detail: crate::error_codec::enriched_returned_detail(message.as_deref(), bytes),
+            ended_at,
+        }),
+        PublicStepOutcome::Failed {
+            code,
             data: Some(data),
             ..
         } => EndRead::Declared {
             code: code.clone(),
             data: data.clone(),
         },
+        PublicStepOutcome::Failed {
+            code,
+            message,
+            data: None,
+            ..
+        } if code == "FAILED_OUTCOME_RETURNED" => EndRead::Other(EndWire::SystemFailure {
+            cause: FailureCause::from(BuiltInCode::FailedOutcomeReturned),
+            detail: message.clone().unwrap_or_default(),
+            ended_at,
+        }),
         PublicStepOutcome::Failed { data: None, .. } => defect(
             "step".to_owned(),
             "a declared step error holds no data".to_owned(),

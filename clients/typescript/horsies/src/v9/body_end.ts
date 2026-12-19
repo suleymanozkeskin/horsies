@@ -9,6 +9,7 @@
 // `ignore(outcome)` marks an outcome as looked at.
 
 import { FAILED_OUTCOME_KINDS, MAYBE_OUTCOME_KINDS } from "../api/outcomes.ts";
+import { splitReturnedDetail } from "./returned_failed_outcome.ts";
 import type { OutcomeLedger, UnlookedOutcome } from "../api/outcomes.ts";
 
 /** What the end of a body says. */
@@ -39,8 +40,15 @@ function callOf(outcome: Record<string, unknown>, fallback: string): string {
   return fallback;
 }
 
+interface ReturnedFailedOutcomeInfo {
+  readonly kind: string;
+  readonly call: string;
+  readonly reasonCode: string;
+  readonly reason: Record<string, unknown> | undefined;
+}
+
 /** The failed outcome that `result` is, or `undefined` when `result` is not the failed outcome of a call. */
-function returnedFailedOutcome(result: unknown): { readonly kind: string; readonly call: string } | undefined {
+function returnedFailedOutcome(result: unknown): ReturnedFailedOutcomeInfo | undefined {
   if (typeof result !== "object" || result === null) {
     return undefined;
   }
@@ -58,7 +66,12 @@ function returnedFailedOutcome(result: unknown): { readonly kind: string; readon
     return undefined;
   }
 
-  return { kind, call: callOf(record, kind) };
+  const rawReason = kind === "ERR" ? record["error"] : record["reason"];
+  const reason = isReason(rawReason) ? (rawReason as Record<string, unknown>) : undefined;
+  const rawCode = reason?.["code"];
+  const reasonCode = typeof rawCode === "string" && rawCode.length > 0 ? rawCode : kind;
+
+  return { kind, call: callOf(record, kind), reasonCode, reason };
 }
 
 /** Judges a finished body. Reads `kind` of `result` (it marks that outcome as looked at). Pure apart from that. */
@@ -86,6 +99,11 @@ export function judgeBodyEnd(result: unknown, ledger: OutcomeLedger): BodyEndVer
   return { kind: "CLEAN" };
 }
 
+/** The reason code of a returned failed outcome, or `null` when `result` is not one. */
+export function returnedFailedOutcomeReasonCode(result: unknown): string | null {
+  return returnedFailedOutcome(result)?.reasonCode ?? null;
+}
+
 /** The bridge end of a Maybe outcome that nobody looked at. The core builds the code and the message. */
 export function unhandledMaybeOutcomeAnswer(
   verdict: Extract<BodyEndVerdict, { readonly kind: "UNLOOKED_MAYBE_OUTCOME" }>,
@@ -104,4 +122,58 @@ export function failureTextOf(
     case "UNLOOKED_FAILED_OUTCOME":
       return `UNHANDLED_FAILED_OUTCOME: ${verdict.first.kind} of ${verdict.first.subject} was never looked at (${verdict.count} in all)`;
   }
+}
+
+function reasonExtraDataText(reason: Record<string, unknown>): string | null {
+  if (reason["kind"] === "END_JOIN_NOT_MET") {
+    const rawNotCompleted = reason["notCompleted"] ?? reason["not_completed_node_ids"];
+    const notCompleted = Array.isArray(rawNotCompleted) ? rawNotCompleted.map(String) : [];
+    const total = typeof reason["total"] === "number" ? reason["total"] : typeof reason["total_not_completed"] === "number" ? reason["total_not_completed"] : 0;
+    return JSON.stringify({ not_completed_node_ids: notCompleted, total_not_completed: total });
+  }
+
+  if (reason["kind"] === "NODE_SKIPPED") {
+    return JSON.stringify({ node: String(reason["node"] ?? "") });
+  }
+
+  if (reason["kind"] === "CHILD_STEP_RELEASED") {
+    const child = reason["child"];
+    const released = reason["releasedAt"];
+    return JSON.stringify({
+      child: child === undefined || child === null ? null : String(child),
+      released_at_micros: released instanceof Date ? Math.trunc(released.getTime() * 1000) : null,
+    });
+  }
+
+  return null;
+}
+
+function endedAtMicros(reason: Record<string, unknown>): number | null {
+  const ended = reason["endedAt"];
+  return ended instanceof Date ? Math.trunc(ended.getTime() * 1000) : null;
+}
+
+/** The canonical error data of a failed outcome that a body returned, or `null` for any other value. */
+export function encodeReturnedFailedOutcomeCause(result: unknown): Uint8Array | null {
+  const info = returnedFailedOutcome(result);
+
+  if (info === undefined || info.reason === undefined) {
+    return null;
+  }
+
+  const reason = info.reason;
+  const rawDetail = reason["detail"];
+  const parts = splitReturnedDetail(typeof rawDetail === "string" ? rawDetail : null);
+  const envelope = {
+    v: 1,
+    kind: "FAILED_OUTCOME",
+    outcome: info.kind,
+    code: info.reasonCode,
+    message: parts.message,
+    data_text: reasonExtraDataText(reason),
+    ended_at_micros: endedAtMicros(reason),
+    cause: info.reasonCode === "FAILED_OUTCOME_RETURNED" ? parts.cause : null,
+  };
+
+  return new TextEncoder().encode(JSON.stringify(envelope));
 }

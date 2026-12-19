@@ -19,7 +19,8 @@
 use crate::broker::outbox::{
     batch_keying, encode_start_batch_payload, encode_start_payload, hold_starts_in_caller,
     run_entries_of, write_outbox_row_in_caller, CallerCommandKind, DeferredCallRecord,
-    DeferredCallStorage, DeferredVerb, HeldWrite, HeldWriteError, Keying, RunDefinition,
+    DeferredCallStorage, DeferredVerb, HeldCallOrigin, HeldWrite, HeldWriteError, Keying,
+    RunDefinition,
 };
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
@@ -63,6 +64,7 @@ async fn write_held<T: CallerTransaction>(
                         storage: DeferredCallStorage::SameDbHeld,
                         verb: held.verb,
                         command_id: held.command_id,
+                        caller_transaction: Some(caller_transaction),
                         run_entries: run_entries_of(items),
                         definition: held.definition.clone(),
                     },
@@ -91,6 +93,7 @@ pub struct StartWorkflowInCaller {
     definition: RunDefinition,
     database: CallerDatabase,
     main_database: AppDatabaseName,
+    origin: HeldCallOrigin,
 }
 
 impl StartWorkflowInCaller {
@@ -107,7 +110,14 @@ impl StartWorkflowInCaller {
             definition,
             database,
             main_database,
+            origin: HeldCallOrigin::Caller,
         }
+    }
+
+    /// This start with its held-call origin (a database step). Pure.
+    pub(crate) const fn with_origin(mut self, origin: HeldCallOrigin) -> Self {
+        self.origin = origin;
+        self
     }
 
     pub(crate) async fn apply_on_caller<T: CallerTransaction>(
@@ -115,7 +125,8 @@ impl StartWorkflowInCaller {
         caller: &mut T,
     ) -> Result<CallerCommit<HeldCallAnswer>, crate::refusal::Failure> {
         let site = transaction_site(Self::CALL);
-        let payload = encode_start_payload(&self.prepared).map_err(|error| error.failure(&site))?;
+        let payload = encode_start_payload(&self.prepared, self.origin)
+            .map_err(|error| error.failure(&site))?;
         let held = HeldWrite {
             command_id: self.prepared.workflow_run_id,
             verb: DeferredVerb::of(
@@ -176,6 +187,7 @@ pub struct StartWorkflowBatchInCaller {
     definition: RunDefinition,
     database: CallerDatabase,
     main_database: AppDatabaseName,
+    origin: HeldCallOrigin,
 }
 
 impl StartWorkflowBatchInCaller {
@@ -191,7 +203,14 @@ impl StartWorkflowBatchInCaller {
             definition,
             database,
             main_database,
+            origin: HeldCallOrigin::Caller,
         }
+    }
+
+    /// This start with its held-call origin (a database step). Pure.
+    pub(crate) const fn with_origin(mut self, origin: HeldCallOrigin) -> Self {
+        self.origin = origin;
+        self
     }
 
     pub(crate) async fn apply_on_caller<T: CallerTransaction>(
@@ -199,8 +218,8 @@ impl StartWorkflowBatchInCaller {
         caller: &mut T,
     ) -> Result<CallerCommit<HeldCallAnswer>, crate::refusal::Failure> {
         let site = transaction_site(Self::CALL);
-        let payload =
-            encode_start_batch_payload(&self.prepared).map_err(|error| error.failure(&site))?;
+        let payload = encode_start_batch_payload(&self.prepared, self.origin)
+            .map_err(|error| error.failure(&site))?;
         let held = HeldWrite {
             command_id: self.command_id(),
             verb: DeferredVerb::of(

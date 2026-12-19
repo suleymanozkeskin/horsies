@@ -61,7 +61,7 @@ use crate::broker::core_rows::{
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::outbox::task_caller::send_in_caller;
+use crate::broker::outbox::task_caller::send_in_caller_with_origin;
 use crate::broker::outbox::{CallerSendOutcome, OutboxError};
 use crate::broker::terminalization::{
     end_direct_step_task_in_tx, DirectStepTaskEnd, EndTaskRunItemOutcome, EndTaskRunRetry,
@@ -293,6 +293,7 @@ pub struct DatabaseStepTx<'a, 'tx> {
     codec: &'a dyn ValueCodec,
     stored_value_limit: usize,
     creating_run: Uuid,
+    creating_step_seq: i32,
     pool: &'a CorePool,
     ids: IdClock,
 }
@@ -316,6 +317,15 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
     /// Where the run ids that this step's calls mint come from.
     pub(crate) const fn id_clock(&self) -> IdClock {
         self.ids
+    }
+
+    /// The held-call origin of the calls that this database step makes: the
+    /// parent run and this step's sequence. Pure.
+    pub(crate) const fn held_origin(&self) -> crate::broker::outbox::HeldCallOrigin {
+        crate::broker::outbox::HeldCallOrigin::database_step(
+            self.creating_run,
+            self.creating_step_seq,
+        )
     }
 
     pub(crate) fn caller_parts(
@@ -446,9 +456,12 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         item: &PreparedTaskSend,
         mode: crate::broker::enqueue_task::SendMode,
     ) -> Result<CallerSendOutcome, DatabaseStepBodyError> {
+        let origin = self.held_origin();
         let mut own = OwnTransaction::new(self.tx, self.deadline);
         let mut run = CallerRun::new(&mut own);
-        match send_in_caller(&mut run, self.app_database.clone(), item, mode).await {
+        match send_in_caller_with_origin(&mut run, self.app_database.clone(), item, mode, origin)
+            .await
+        {
             Ok(commit) => Ok(commit.committed_by_the_core()),
             Err(CallerCallError::Call(error)) => Err(DatabaseStepBodyError::Outbox(error)),
             Err(CallerCallError::Statement(error)) => {
@@ -1109,6 +1122,7 @@ where
             codec: call.codec,
             stored_value_limit: call.req.config.stored_value_limit,
             creating_run: call.req.workflow_run_id,
+            creating_step_seq: call.req.step_seq,
             pool: &call.target.pool,
             ids: call.target.ids,
         };

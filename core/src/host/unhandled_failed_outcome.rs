@@ -18,6 +18,7 @@
 )]
 
 use crate::catalog::BuiltInCode;
+use crate::core::codec::JsonText;
 use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
 use crate::core::task::TaskError;
 use crate::workflow_engine::durable::DurableBodyResult;
@@ -112,6 +113,7 @@ pub struct ReturnedFailedOutcome {
     call: String,
     kind: String,
     reason_code: String,
+    error_data: Option<Vec<u8>>,
 }
 
 impl ReturnedFailedOutcome {
@@ -129,7 +131,20 @@ impl ReturnedFailedOutcome {
             call: checked_name(call, UnhandledFailedOutcomeName::Call)?,
             kind: checked_name(kind, UnhandledFailedOutcomeName::Outcome)?,
             reason_code: checked_name(reason_code, UnhandledFailedOutcomeName::Outcome)?,
+            error_data: None,
         })
+    }
+
+    /// This outcome with its encoded error data, as the client encoded the
+    /// returned failed outcome. Pure.
+    pub fn with_error_data(mut self, error_data: Vec<u8>) -> Self {
+        self.error_data = Some(error_data);
+        self
+    }
+
+    /// The encoded error data of the returned outcome, when the client gave it.
+    pub fn error_data(&self) -> Option<&[u8]> {
+        self.error_data.as_deref()
     }
 
     /// The message of the failure: it names the call, the kind and the reason
@@ -143,7 +158,15 @@ impl ReturnedFailedOutcome {
 
     /// The error that ends a task attempt with this outcome. Pure.
     pub fn into_task_error(self) -> TaskError {
-        TaskError::from_built_in_code(BuiltInCode::FailedOutcomeReturned, self.message())
+        let message = self.message();
+        let data = self
+            .error_data
+            .as_deref()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(|text| JsonText::parse(text).ok());
+        let mut error = TaskError::from_built_in_code(BuiltInCode::FailedOutcomeReturned, message);
+        error.data = data;
+        error
     }
 
     /// The end of a durable body with this outcome. Pure.
@@ -151,7 +174,7 @@ impl ReturnedFailedOutcome {
         DurableBodyResult::Failed {
             error_code: BuiltInCode::FailedOutcomeReturned.as_str().to_owned(),
             error_message: Some(self.message()),
-            error_data: None,
+            error_data: self.error_data,
         }
     }
 }
@@ -279,6 +302,29 @@ mod tests {
         assert_eq!(
             BuiltInCode::from_str_code("FAILED_OUTCOME_RETURNED"),
             Some(BuiltInCode::FailedOutcomeReturned)
+        );
+    }
+
+    #[test]
+    fn a_returned_outcome_carries_its_encoded_error_data_into_a_task_error_and_a_body_result() {
+        let data = br#"{"error_code":"ERR_A"}"#.to_vec();
+        let returned = returned().with_error_data(data.clone());
+        let task_error = returned.clone().into_task_error();
+        assert_eq!(
+            task_error.data.as_ref().map(|text| text.get()),
+            Some(r#"{"error_code":"ERR_A"}"#)
+        );
+        assert_eq!(
+            returned.into_body_result(),
+            DurableBodyResult::Failed {
+                error_code: "FAILED_OUTCOME_RETURNED".to_owned(),
+                error_message: Some(
+                    ReturnedFailedOutcome::new("run_step", "StepFailed", "CARD_DECLINED")
+                        .expect("names")
+                        .message()
+                ),
+                error_data: Some(data),
+            }
         );
     }
 

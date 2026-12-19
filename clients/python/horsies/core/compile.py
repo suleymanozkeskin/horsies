@@ -38,6 +38,7 @@ from horsies.core.exception_text import exception_end_text
 from horsies.core.codec import (
     ValueCodecBridgeAdapter,
     decode_bytes,
+    encode_failed_outcome_error_data,
     encode_value,
     extract_declared_error_payload,
 )
@@ -519,12 +520,16 @@ def _encode_task_end(res: object, ledger: LookedAtLedger, ok_tp: object) -> Brid
         case UnhandledFailedOutcome(call=call, outcome_type=outcome_type):
             return {'kind': 'UNHANDLED_FAILED_OUTCOME', 'call': call, 'outcome': outcome_type}
         case FailedOutcomeReturned(call=call, outcome_type=outcome_type, reason_code=reason_code):
-            return {
+            data = encode_failed_outcome_error_data(res)
+            out: BridgeDict = {
                 'kind': 'FAILED_OUTCOME_RETURNED',
                 'call': call,
                 'outcome': outcome_type,
                 'reason_code': reason_code,
             }
+            if data is not None:
+                out['error_data'] = data
+            return out
         case BodyEndClean():
             return _encode_task_result(res, ok_tp)
 

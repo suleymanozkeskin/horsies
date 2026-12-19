@@ -404,7 +404,7 @@ async fn a_wire_signal_to_a_run_that_does_not_exist_yet_is_held_and_its_run_is_f
         target,
         target_knowledge,
         ..
-    } = decoded
+    } = decoded.0
     else {
         panic!("a held signal");
     };

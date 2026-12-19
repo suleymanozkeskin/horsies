@@ -213,6 +213,18 @@ static LOCK_CONFLICTING_KEYS: TypedStatement = TypedStatement::new(
     &[ParameterType::UuidArray],
 );
 
+/// The stored facts of a task run whose key names its own request id: the
+/// answer first given for that request.
+static REPLAYED_OWN_SEND_OUTCOME: TypedStatement = TypedStatement::new(
+    "enqueue_replayed_own_send_outcome",
+    "SELECT t.due_at, t.deadline, t.route_id, t.run_limit_id, \
+            q.state AS queue_state, q.due_at AS queue_due_at, q.limit_wait_seq, q.arrives_at \
+     FROM horsies.horsies_task_runs t \
+     LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = t.id \
+     WHERE t.id = $1 AND t.retention_class_id = $2",
+    &[ParameterType::Uuid, ParameterType::Int2],
+);
+
 static MOVE_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
     "enqueue_move_expired_keys",
     "UPDATE horsies.horsies_idempotency_keys AS k \
@@ -1243,6 +1255,69 @@ pub(crate) async fn apply_schedule_fire_item_on_tx(
     .await
 }
 
+/// The first answer of a task send whose key names its own pre-assigned run:
+/// the existing run's stored send facts, as `Sent`.
+async fn own_replayed_send_outcome_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    item: &PreparedTaskSend,
+    deadline: WorkDeadline,
+) -> Result<SendItemOutcome, SendTaskError> {
+    let bound = REPLAYED_OWN_SEND_OUTCOME
+        .bind()
+        .value(&item.task_run_id)
+        .value(&item.retention_class_id)
+        .finish();
+    let rows = query_in(tx, log, &bound, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let Some(row) = rows.first() else {
+        return Err(BrokerError::HistoryReadContract(format!(
+            "the key of task run {} names the run, and its row is missing",
+            item.task_run_id
+        ))
+        .into());
+    };
+    let stmt = &REPLAYED_OWN_SEND_OUTCOME;
+    let due_at: DateTime<Utc> = column(row, stmt, "due_at").map_err(BrokerError::from)?;
+    let deadline_at: Option<DateTime<Utc>> =
+        column(row, stmt, "deadline").map_err(BrokerError::from)?;
+    let route_id: i32 = column(row, stmt, "route_id").map_err(BrokerError::from)?;
+    let run_limit_id: Option<i32> = column(row, stmt, "run_limit_id").map_err(BrokerError::from)?;
+    let queue_state: Option<i16> = column(row, stmt, "queue_state").map_err(BrokerError::from)?;
+    let queue_due_at: Option<DateTime<Utc>> =
+        column(row, stmt, "queue_due_at").map_err(BrokerError::from)?;
+    let limit_wait_seq: Option<i64> =
+        column(row, stmt, "limit_wait_seq").map_err(BrokerError::from)?;
+    let arrives_at: Option<DateTime<Utc>> =
+        column(row, stmt, "arrives_at").map_err(BrokerError::from)?;
+    let effective_due = queue_due_at.unwrap_or(due_at);
+    let limit = match run_limit_id {
+        None => SendLimitDisposition::Unlimited,
+        Some(run_limit_id) => match queue_state {
+            Some(6) => SendLimitDisposition::WaitingForPlace {
+                run_limit_id,
+                wait_seq: limit_wait_seq.unwrap_or(0),
+            },
+            Some(7) => SendLimitDisposition::ArrivesWhenDue {
+                run_limit_id,
+                arrives_at: arrives_at.unwrap_or(due_at),
+            },
+            _ => SendLimitDisposition::HoldsPlace {
+                run_limit_id,
+                may_run_from: effective_due,
+            },
+        },
+    };
+    Ok(SendItemOutcome::Sent {
+        task_run_id: item.task_run_id,
+        due_at: effective_due,
+        deadline: deadline_at,
+        route_id,
+        limit,
+    })
+}
+
 pub(crate) async fn apply_send_items_with_lineage_on_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -1620,18 +1695,24 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
 
                 if still_active {
                     if existing_request == item.request_digest {
-                        let replayed_end = ReplayedRunEnd::decode_row(
-                            LOCK_CONFLICTING_KEYS.name(),
-                            if key_state == 2 { end_kind } else { None },
-                        )?;
-                        replayed_outcomes.insert(
-                            idx,
-                            SendItemOutcome::Replayed {
-                                task_run_id: existing_subject,
-                                end_kind: replayed_end,
-                                kept_until: if key_state == 2 { expires_at } else { None },
-                            },
-                        );
+                        if existing_subject == item.task_run_id {
+                            let own =
+                                own_replayed_send_outcome_in_tx(tx, log, item, deadline).await?;
+                            replayed_outcomes.insert(idx, own);
+                        } else {
+                            let replayed_end = ReplayedRunEnd::decode_row(
+                                LOCK_CONFLICTING_KEYS.name(),
+                                if key_state == 2 { end_kind } else { None },
+                            )?;
+                            replayed_outcomes.insert(
+                                idx,
+                                SendItemOutcome::Replayed {
+                                    task_run_id: existing_subject,
+                                    end_kind: replayed_end,
+                                    kept_until: if key_state == 2 { expires_at } else { None },
+                                },
+                            );
+                        }
                     } else {
                         let existing_end_kind = ReplayedRunEnd::decode_row(
                             LOCK_CONFLICTING_KEYS.name(),

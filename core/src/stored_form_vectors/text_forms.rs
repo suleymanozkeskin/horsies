@@ -6,7 +6,7 @@
 use crate::broker::outbox::{
     decode_caller_command_payload, encode_task_rerun_command_payload, CallerCommandKind,
     DecodedCallerCommand, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
-    Keying, RunDefinition, TaskRerunCommandPayload,
+    HeldCallOrigin, Keying, RunDefinition, TaskRerunCommandPayload,
 };
 use crate::broker::repeat::{
     decode_text_form, encode_text_form, FeedPositionText, FeedPositionWithin, TextFormError,
@@ -94,6 +94,7 @@ fn task_list_cursor_and_deferred_call_rerun_forms_round_trip() {
         storage: DeferredCallStorage::SameDbHeld,
         verb: DeferredVerb::of(CallerCommandKind::TaskRerun, Keying::Unkeyed),
         command_id: run_id,
+        caller_transaction: None,
         run_entries: vec![DeferredRunEntry::in_class(run_id, 3)],
         definition: RunDefinition::Task {
             task_name: "billing_task".to_owned(),
@@ -114,8 +115,10 @@ fn task_list_cursor_and_deferred_call_rerun_forms_round_trip() {
         rerun_root_task_run_id: root_id,
         send,
     };
-    let bytes = encode_task_rerun_command_payload(&rerun_payload).unwrap();
-    let decoded = decode_caller_command_payload(CallerCommandKind::TaskRerun, &bytes).unwrap();
+    let bytes = encode_task_rerun_command_payload(&rerun_payload, HeldCallOrigin::Caller).unwrap();
+    let (decoded, origin) =
+        decode_caller_command_payload(CallerCommandKind::TaskRerun, &bytes).unwrap();
+    assert_eq!(origin, HeldCallOrigin::Caller);
     assert_eq!(
         decoded,
         DecodedCallerCommand::TaskRerun(Box::new(rerun_payload))

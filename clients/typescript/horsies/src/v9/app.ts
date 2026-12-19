@@ -116,7 +116,13 @@ import type {
   WaitTaskRunAnsEndedEnd,
   WaitWorkflowRunAnsEndedDetail,
 } from "../_catalog/wire_ops.ts";
-import { failureTextOf, judgeBodyEnd, unhandledMaybeOutcomeAnswer } from "./body_end.ts";
+import {
+  encodeReturnedFailedOutcomeCause,
+  failureTextOf,
+  judgeBodyEnd,
+  returnedFailedOutcomeReasonCode,
+  unhandledMaybeOutcomeAnswer,
+} from "./body_end.ts";
 import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type {
@@ -659,6 +665,17 @@ export function encodeTaskResultToNativeAnswer(
     return unhandledMaybeOutcomeAnswer(verdict);
   }
 
+  if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
+    const errorData = encodeReturnedFailedOutcomeCause(result);
+    return {
+      kind: "FAILED_OUTCOME_RETURNED",
+      call: verdict.call,
+      outcome: verdict.outcomeKind,
+      reasonCode: returnedFailedOutcomeReasonCode(result) ?? verdict.outcomeKind,
+      ...(errorData !== null ? { errorData } : {}),
+    };
+  }
+
   if (verdict.kind !== "CLEAN") {
     return { kind: "UNHANDLED", message: failureTextOf(verdict) };
   }
@@ -714,6 +731,17 @@ function encodeDurableResultToNativeAnswer(
 
   if (verdict.kind === "UNLOOKED_MAYBE_OUTCOME") {
     return unhandledMaybeOutcomeAnswer(verdict);
+  }
+
+  if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
+    const errorData = encodeReturnedFailedOutcomeCause(result);
+    return {
+      kind: "FAILED_OUTCOME_RETURNED",
+      call: verdict.call,
+      outcome: verdict.outcomeKind,
+      reasonCode: returnedFailedOutcomeReasonCode(result) ?? verdict.outcomeKind,
+      ...(errorData !== null ? { errorData } : {}),
+    };
   }
 
   if (verdict.kind !== "CLEAN") {
@@ -1636,6 +1664,13 @@ function decodeTaskWaitEnd(
   }
 
   if (end.cause.kind === "built_in") {
+    if (end.cause.code === "FAILED_OUTCOME_RETURNED" && dataBytes !== null) {
+      return outcomeOrUnreadable(
+        reviveDeclaredOrSystemError(end.cause.code, end.errorMessage ?? undefined, parseErrorData(dataBytes), declaredErrors, endedAt, ledger, "WAIT"),
+        "WAIT",
+        ledger,
+      );
+    }
     return endedWithSystemFailure(end.cause.code, end.errorMessage ?? undefined, endedAt, "WAIT", ledger);
   }
 

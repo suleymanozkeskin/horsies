@@ -288,6 +288,14 @@ fn failed_end_of(
                 data: failure.data.clone(),
                 ended_at,
             },
+            WorkflowRunFailureCause::BuiltIn(
+                crate::catalog::BuiltInCode::FailedOutcomeReturned,
+            ) if failure.data.is_some() => PublicWorkflowRunEnd::Failed {
+                code: failure.code.clone(),
+                message: failure.message.clone(),
+                data: failure.data.clone(),
+                ended_at,
+            },
             WorkflowRunFailureCause::BuiltIn(code) => PublicWorkflowRunEnd::SystemFailure {
                 code: StepFailureCode::BuiltIn(*code),
                 message: failure.message.clone(),

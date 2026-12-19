@@ -44,8 +44,26 @@ use crate::broker::registries::{WorkflowForm, WorkflowRunDeadline};
 use crate::broker::run_limits::{arrive_due_state7_for_key, arrive_due_state7_wake_ups_for_key};
 use crate::core::defaults::{LOCK_NS_LIMIT_KEY, LOCK_NS_ROOT_START_ID};
 use crate::core::history::rerun::{CallerTransaction, OwnTransactionError};
-use crate::db::{Transaction, WorkDeadline};
+use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::start::{PreparedWorkflowStart, WorkflowStartValidationError};
+
+/// The stored facts of a workflow run whose key names its own request id: the
+/// answer first given for that request.
+static REPLAYED_OWN_START_OUTCOME: TypedStatement = TypedStatement::new(
+    "durable_replayed_own_start_outcome",
+    "SELECT w.workflow_version_id, wv.version, w.form, w.due_at, w.deadline, \
+            coalesce(q.route_id, cr.route_id, 0) AS route_id, w.run_limit_id, \
+            q.state AS queue_state, q.due_at AS queue_due_at, q.limit_wait_seq, q.arrives_at \
+     FROM horsies.horsies_workflow_runs w \
+     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+     LEFT JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = w.id \
+     LEFT JOIN horsies.horsies_claim_routes cr \
+       ON cr.kind = 2 \
+      AND cr.workflow_version_id = w.workflow_version_id \
+      AND cr.execution_mode = wv.execution_mode \
+     WHERE w.id = $1 AND w.retention_class_id = $2",
+    &[ParameterType::Uuid, ParameterType::Int2],
+);
 
 /// Applies root starts inside an open engine transaction; `lineage` names who
 /// started them. The caller owns the commit.
@@ -484,6 +502,15 @@ impl EngineRun {
             };
             match judge_key(index, &items[index], &key)? {
                 KeyVerdict::Replay(outcome) => {
+                    let outcome = match outcome {
+                        StartWorkflowItemOutcome::Replayed {
+                            workflow_run_id, ..
+                        } if workflow_run_id == items[index].workflow_run_id => {
+                            self.started_own_replay(tx, &items[index]).await?
+                        }
+                        other @ (StartWorkflowItemOutcome::Started { .. }
+                        | StartWorkflowItemOutcome::Replayed { .. }) => other,
+                    };
                     replays.insert(index, outcome);
                 }
                 KeyVerdict::Move => moves.push(&items[index], key.digest),
@@ -491,6 +518,71 @@ impl EngineRun {
         }
         self.move_expired(tx, &moves).await?;
         Ok(replays)
+    }
+
+    /// The first answer of a start whose key names its own pre-assigned run:
+    /// the existing run's stored start facts, as `Started`.
+    async fn started_own_replay(
+        &self,
+        tx: &mut Transaction<'_>,
+        item: &PreparedWorkflowStart,
+    ) -> Result<StartWorkflowItemOutcome, StartWorkflowError> {
+        let bound = REPLAYED_OWN_START_OUTCOME
+            .bind()
+            .value(&item.workflow_run_id)
+            .value(&item.retention_class_id)
+            .finish();
+        let rows = query_in(tx, self.log, &bound, self.deadline)
+            .await
+            .map_err(broker)?;
+        let Some(row) = rows.first() else {
+            return Err(broker(BrokerError::HistoryReadContract(format!(
+                "the key of workflow run {} names the run, and its row is missing",
+                item.workflow_run_id
+            ))));
+        };
+        let stmt = &REPLAYED_OWN_START_OUTCOME;
+        let workflow_version_id: i32 = column(row, stmt, "workflow_version_id").map_err(broker)?;
+        let version: i16 = column(row, stmt, "version").map_err(broker)?;
+        let form_code: i16 = column(row, stmt, "form").map_err(broker)?;
+        let form = form_of(form_code)?;
+        let due_at: DateTime<Utc> = column(row, stmt, "due_at").map_err(broker)?;
+        let deadline: Option<DateTime<Utc>> = column(row, stmt, "deadline").map_err(broker)?;
+        let route_id: i32 = column(row, stmt, "route_id").map_err(broker)?;
+        let run_limit_id: Option<i32> = column(row, stmt, "run_limit_id").map_err(broker)?;
+        let queue_state: Option<i16> = column(row, stmt, "queue_state").map_err(broker)?;
+        let queue_due_at: Option<DateTime<Utc>> =
+            column(row, stmt, "queue_due_at").map_err(broker)?;
+        let limit_wait_seq: Option<i64> = column(row, stmt, "limit_wait_seq").map_err(broker)?;
+        let arrives_at: Option<DateTime<Utc>> = column(row, stmt, "arrives_at").map_err(broker)?;
+        let effective_due = queue_due_at.unwrap_or(due_at);
+        let limit = match run_limit_id {
+            None => StartLimitDisposition::Unlimited,
+            Some(run_limit_id) => match queue_state {
+                Some(6) => StartLimitDisposition::WaitingForPlace {
+                    run_limit_id,
+                    wait_seq: limit_wait_seq.unwrap_or(0),
+                },
+                Some(7) => StartLimitDisposition::ArrivesWhenDue {
+                    run_limit_id,
+                    arrives_at: arrives_at.unwrap_or(due_at),
+                },
+                _ => StartLimitDisposition::HoldsPlace {
+                    run_limit_id,
+                    may_run_from: effective_due,
+                },
+            },
+        };
+        Ok(StartWorkflowItemOutcome::Started {
+            workflow_run_id: item.workflow_run_id,
+            workflow_version_id,
+            version,
+            form,
+            due_at: effective_due,
+            deadline,
+            route_id,
+            limit,
+        })
     }
 
     async fn move_expired(

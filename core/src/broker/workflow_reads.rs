@@ -3126,6 +3126,14 @@ fn classify_failed_step(
     data: Option<DecodedValue>,
     error_code_id: i32,
 ) -> Result<WorkflowStepOutcomeRead, WorkflowReadError> {
+    if code == BuiltInCode::FailedOutcomeReturned.as_str() {
+        return Ok(WorkflowStepOutcomeRead::Failed {
+            code,
+            message,
+            data,
+            error_code_id,
+        });
+    }
     if let Some(built_in) = BuiltInCode::from_str_code(&code) {
         return Ok(WorkflowStepOutcomeRead::SystemFailure {
             code: StepFailureCode::BuiltIn(built_in),

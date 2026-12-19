@@ -78,9 +78,12 @@ fn returned_failed_outcome(
     call: &ReasonSubject,
     kind: &str,
     reason_code: &str,
+    detail: &str,
 ) -> ReturnedFailedOutcome {
+    let error_data =
+        crate::error_codec::returned_failed_outcome_envelope(kind, reason_code, detail, None);
     match ReturnedFailedOutcome::new(&format!("{:?}", call.call), kind, reason_code) {
-        Ok(returned) => returned,
+        Ok(returned) => returned.with_error_data(error_data),
         Err(refused) => crate::link::defect(
             "returned failed outcome".to_owned(),
             format!(
@@ -99,8 +102,13 @@ fn failed_outcome_returned_error(failure: &AttemptCallFailure) -> TaskError {
             outcome, reason, ..
         } => (outcome, reason),
     };
-    returned_failed_outcome(&reason.subject, &format!("{outcome:?}"), reason.code.text())
-        .into_task_error()
+    returned_failed_outcome(
+        &reason.subject,
+        &format!("{outcome:?}"),
+        reason.code.text(),
+        &reason.detail,
+    )
+    .into_task_error()
 }
 
 /// The result of a body that stopped with `stop`. `AttemptStop::Stopped` is the clean end after a stop request: the
@@ -486,6 +494,7 @@ fn call_failure_result(failure: &CallFailure) -> DurableBodyResult {
         failure.subject(),
         failure.kind_name(),
         failure.code().text(),
+        failure.detail(),
     )
     .into_body_result()
 }
@@ -493,24 +502,27 @@ fn call_failure_result(failure: &CallFailure) -> DurableBodyResult {
 /// The end of a durable run whose body returned a step or child that did not complete: the built-in code
 /// `FailedOutcomeReturned`, with the message that the core makes. The kind names the three places of the step.
 fn step_not_completed_result(not_completed: &StepNotCompleted) -> DurableBodyResult {
-    let (kind, subject, code) = match not_completed {
+    let (kind, subject, code, detail) = match not_completed {
         StepNotCompleted::Step(step) => (
             "StepNotCompleted",
             step.reason.subject(),
             step.reason.code(),
+            step.reason.detail(),
         ),
         StepNotCompleted::DurableChild(child) => (
             "DurableChildNotCompleted",
             child.reason.subject(),
             child.reason.code(),
+            child.reason.detail(),
         ),
         StepNotCompleted::GraphChild(child) => (
             "GraphChildNotCompleted",
             child.reason.subject(),
             child.reason.code(),
+            child.reason.detail(),
         ),
     };
-    returned_failed_outcome(subject, kind, code.text()).into_body_result()
+    returned_failed_outcome(subject, kind, code.text(), detail).into_body_result()
 }
 
 /// The end of a durable run, from the stop or the output of its body.
@@ -876,7 +888,7 @@ mod task_body_tests {
 #[cfg(test)]
 mod durable_body_tests {
     use super::*;
-    use crate::code_sets::StepEndReason;
+    use crate::code_sets::{StepEndCancel, StepEndReason};
     use crate::definitions::NoError;
     use crate::error_codec::EndReasonWire as _;
     use crate::outcomes::NotCompleted;
@@ -895,11 +907,25 @@ mod durable_body_tests {
         let stop =
             RunStop::<NoError>::StepNotCompleted(StepNotCompleted::Step(NotCompleted { reason }));
         match durable_result_of::<u32, NoError>(Err(stop), &slot()).expect("a result") {
-            DurableBodyResult::Failed { error_code, .. } => {
+            DurableBodyResult::Failed {
+                error_code,
+                error_data,
+                ..
+            } => {
                 assert_eq!(error_code, "FAILED_OUTCOME_RETURNED");
+                let bytes = error_data.expect("the returned outcome cause is stored");
+                let envelope: serde_json::Value =
+                    serde_json::from_slice(&bytes).expect("a JSON envelope");
+                assert_eq!(envelope["v"], 1);
+                assert_eq!(envelope["kind"], "FAILED_OUTCOME");
+                assert_eq!(envelope["code"], reason_code_cancelled());
             }
             other => panic!("another result: {other:?}"),
         }
+    }
+
+    fn reason_code_cancelled() -> &'static str {
+        StepEndCancel::ALL[0].text()
     }
 
     #[test]

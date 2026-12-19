@@ -93,10 +93,6 @@ def check_attempt_end(attempt: Any, expected_code: str | None, subject: str) -> 
     assert attempt.end.error.code == expected_code, f'{subject}: {attempt}'
 
 
-BUG_TX_START: Final = (
-    'BUG: tx.start in a database step raises HorsiesDefect "core fact missing: the answer of a held call carries no '
-    'pre-assigned run id" (clients/python/horsies/core/wire_sends.py decode_start_in_caller_reply).'
-)
 BUG_THREAD_ATTEMPT_FACTS: Final = (
     'BUG: the blocking inline step body of the shared thread seat reads attempt 1, max_attempts 1, fencing token 1 and no '
     'worker on every attempt (clients/python/bridge/src/attempt.rs meta_from_fence, CallOrigin::InlineStep arm): the '
@@ -108,13 +104,11 @@ RETRY_REPRO_MODE_PARAMS: Final = [
     else pytest.param(mode, id=mode.value)
     for mode in Mode
 ]
-XFAIL_TX_START: Final = pytest.mark.xfail(strict=True, reason=BUG_TX_START)
 
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODE_PARAMS)
-@XFAIL_TX_START
 async def test_dur_02_ledger_posting_through_inline_and_database_steps_survives_three_kills(
     scenario: Scenario, mode: Mode
 ) -> None:
@@ -185,7 +179,10 @@ async def test_dur_02_ledger_posting_through_inline_and_database_steps_survives_
 
         # history_matches_effects: the attempts of each inline step against the ledger.
         await check_attempts_match_ledger(
-            app, scenario.url, {key: ref for key, ref in task_runs.items() if key[0] in inline_definitions}
+            app,
+            scenario.url,
+            {key: ref for key, ref in task_runs.items() if key[0] in inline_definitions},
+            {'compute_fee': 'fee', 'quote_fx': 'fx'},
         )
         fee = attempts['compute_fee']
         assert len(fee) == 3, fee
@@ -276,8 +273,8 @@ async def test_dur_02_repro_inline_and_database_step_retries_follow_the_task_pol
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_dur_02_repro_database_step_starts_a_workflow_in_its_transaction(scenario: Scenario) -> None:
-    """Smallest reproduction of BUG_TX_START: no kill. post_entry sends a task and starts reconcile in its step
-    transaction and must complete; exactly one reconcile run must exist afterwards."""
+    """post_entry sends a task and starts reconcile in its step transaction and must complete; exactly one reconcile
+    run must exist afterwards."""
     prog = lp.program(Mode.SHARED_ASYNC)
     lp.install_rows(scenario.url)
     for gate in (lp.GATE_SIGN, lp.GATE_STAMP, lp.GATE_POST_ENTRY):

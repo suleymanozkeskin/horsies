@@ -19,7 +19,7 @@ use horsies_core::values::{
 use serde::de::DeserializeOwned;
 
 use crate::code_sets::*;
-use crate::definitions::Value;
+use crate::definitions::{BuiltInCode, Value};
 use crate::error_codec::EndReasonWire;
 use crate::error_codec::EndWire;
 use crate::outcomes::{ReplyNotComing, ReplyNotComingCause, StepError};
@@ -608,6 +608,25 @@ fn failed_read(
     let Some(failure) = failure else {
         crate::link::defect(call.to_owned(), "a failed end holds no failure".to_owned())
     };
+    let message = match failure.message {
+        horsies_core::host::FailureMessage::Given(text) => text,
+        horsies_core::host::FailureMessage::NotGiven => String::new(),
+    };
+    if failure.code == "FAILED_OUTCOME_RETURNED" {
+        let detail = match stored {
+            Some(stored) => match plain_of(codec, &stored, root, CoreCodecRole::ErrorData) {
+                Ok(plain) => crate::error_codec::enriched_returned_detail(Some(&message), &plain),
+                Err(()) => message,
+            },
+            None => message,
+        };
+        return EndRead::Other(EndWire::SystemFailure {
+            cause: crate::error_codec::failure_cause_from_str(&failure.code)
+                .unwrap_or(FailureCause::from(BuiltInCode::FailedOutcomeReturned)),
+            detail,
+            ended_at,
+        });
+    }
     match stored {
         Some(stored) => match plain_of(codec, &stored, root, CoreCodecRole::ErrorData) {
             Ok(plain) => EndRead::Declared {
@@ -619,10 +638,7 @@ fn failed_read(
         None => match crate::error_codec::failure_cause_from_str(&failure.code) {
             Some(cause) => EndRead::Other(EndWire::SystemFailure {
                 cause,
-                detail: match failure.message {
-                    horsies_core::host::FailureMessage::Given(text) => text,
-                    horsies_core::host::FailureMessage::NotGiven => String::new(),
-                },
+                detail: message,
                 ended_at,
             }),
             None => crate::link::defect(

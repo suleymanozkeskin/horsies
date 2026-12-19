@@ -355,6 +355,37 @@ async fn a_repeat_after_the_id_window_closed_is_refused_first_call_not_committed
 }
 
 #[tokio::test]
+async fn the_same_keyed_send_again_answers_sent_and_another_request_with_the_key_answers_replayed()
+{
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let mut first = item(&fixture, "plain_task", b"{\"same\":1}");
+    first.once = Some(SendOnce::new("k-same-call", 60).expect("a key"));
+    let first = SendTask::prepare(&first, &config()).expect("prepares");
+    let id = first.task_run_id().uuid();
+    let sent = run_send(&on, first.clone()).await.expect("the first send");
+    assert!(matches!(sent.item, SendItemOutcome::Sent { task_run_id, .. } if task_run_id == id));
+    let again = run_send(&on, first).await.expect("the same call again");
+    assert!(
+        matches!(again.item, SendItemOutcome::Sent { task_run_id, .. } if task_run_id == id),
+        "a lost-reply repair of this call answers Sent: {:?}",
+        again.item
+    );
+    let mut other = item(&fixture, "plain_task", b"{\"same\":1}");
+    other.once = Some(SendOnce::new("k-same-call", 60).expect("a key"));
+    let other = SendTask::prepare(&other, &config()).expect("prepares");
+    let replayed = run_send(&on, other)
+        .await
+        .expect("another request with the key");
+    assert!(
+        matches!(replayed.item, SendItemOutcome::Replayed { task_run_id, .. } if task_run_id == id),
+        "another request with the key answers Replayed: {:?}",
+        replayed.item
+    );
+    assert_eq!(count_runs(&fixture, id).await, 1);
+}
+
+#[tokio::test]
 async fn a_send_batch_writes_every_item_or_none() {
     let fixture = TaskSendFixture::new().await;
     let on = connected(&fixture).await;

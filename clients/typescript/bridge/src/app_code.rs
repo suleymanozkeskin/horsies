@@ -21,9 +21,10 @@ use horsies_core::host::{
     DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult, DurableContextHandle,
     EndRequested, EventHandlerRefused, EventHandlerSet, GraphBuildContext, GraphBuildUserError,
     GraphTextBuilder, GraphTextFuture, HandlerError, HostBodyEnd, NamedChildStartHook,
-    OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks, RunStopRequest, StoredValueOwner,
-    StoredValueTypeCheck, TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistry,
-    TextGraphBuilder, UnhandledMaybeOutcome, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
+    OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks, ReturnedFailedOutcome,
+    RunStopRequest, StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode,
+    TaskErrorKind, TaskMetadata, TaskRegistry, TextGraphBuilder, UnhandledMaybeOutcome,
+    WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
 };
 use horsies_core::refusal::{BoundedText, RegisteredName};
 use horsies_core::testing::{
@@ -158,6 +159,7 @@ pub struct NativeTaskAnswer {
     /// and the message. Absent for every other kind.
     pub call: Option<String>,
     pub outcome: Option<String>,
+    pub reason_code: Option<String>,
 }
 
 /// Argument passed to JS for a durable function wake-up (Rust -> JS only).
@@ -197,6 +199,7 @@ pub struct NativeDurableAnswer {
     /// and the message. Absent for every other kind.
     pub call: Option<String>,
     pub outcome: Option<String>,
+    pub reason_code: Option<String>,
 }
 
 /// Argument passed to JS for a graph builder invocation.
@@ -807,30 +810,67 @@ impl GraphTextBuilder for JsGraphTextBuilder {
     }
 }
 
-/// A body outcome the core ends. This bridge parses a Maybe the body never looked at.
-/// A failed outcome that this bridge does not parse as its own kind stays on the unhandled path.
+/// A body outcome the core ends. This bridge parses a Maybe the body never looked at
+/// and a returned failed outcome.
 enum BodyOutcomeEnd {
     MaybeNeverLookedAt(UnhandledMaybeOutcome),
+    Returned(ReturnedFailedOutcome),
 }
 
 impl BodyOutcomeEnd {
+    fn code(&self) -> BuiltInCode {
+        match self {
+            Self::MaybeNeverLookedAt(_) => BuiltInCode::UnhandledMaybeOutcome,
+            Self::Returned(_) => BuiltInCode::FailedOutcomeReturned,
+        }
+    }
+
     fn message(&self) -> String {
         match self {
             Self::MaybeNeverLookedAt(end) => end.message(),
+            Self::Returned(end) => end.message(),
+        }
+    }
+
+    fn error_data(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::MaybeNeverLookedAt(_) => None,
+            Self::Returned(end) => end.error_data().map(|bytes| bytes.to_vec()),
         }
     }
 
     fn into_task_error(self) -> TaskError {
         match self {
             Self::MaybeNeverLookedAt(end) => end.into_task_error(),
+            Self::Returned(end) => end.into_task_error(),
         }
     }
 
     fn into_body_result(self) -> DurableBodyResult {
         match self {
             Self::MaybeNeverLookedAt(end) => end.into_body_result(),
+            Self::Returned(end) => end.into_body_result(),
         }
     }
+}
+
+fn returned_failed_outcome_end(
+    call: Option<String>,
+    outcome: Option<String>,
+    reason_code: Option<String>,
+    error_data: Option<Vec<u8>>,
+) -> Result<BodyOutcomeEnd, String> {
+    ReturnedFailedOutcome::new(
+        call.as_deref().unwrap_or(""),
+        outcome.as_deref().unwrap_or(""),
+        reason_code.as_deref().unwrap_or(""),
+    )
+    .map(|end| match error_data {
+        Some(bytes) => end.with_error_data(bytes),
+        None => end,
+    })
+    .map(BodyOutcomeEnd::Returned)
+    .map_err(|refused| refused.to_string())
 }
 
 /// The Maybe outcome the body never looked at. An empty name or a name over the bound is the
@@ -882,6 +922,15 @@ fn decode_raw_task_answer(ans: NativeTaskAnswer) -> RawTaskResult {
             Ok(end) => RawTaskResult::Err(end.into_task_error()),
             Err(refused) => task_unhandled(&refused),
         },
+        "FAILED_OUTCOME_RETURNED" => match returned_failed_outcome_end(
+            ans.call,
+            ans.outcome,
+            ans.reason_code,
+            ans.error_data.map(|b| b.to_vec()),
+        ) {
+            Ok(end) => RawTaskResult::Err(end.into_task_error()),
+            Err(refused) => task_unhandled(&refused),
+        },
         other => task_unhandled(&format!("unknown task answer kind {other:?}")),
     }
 }
@@ -904,9 +953,22 @@ fn decode_stand_in_answer(ans: NativeTaskAnswer) -> StandInResult {
         ),
         "UNHANDLED_MAYBE_OUTCOME" => match maybe_outcome_end(ans.call, ans.outcome) {
             Ok(end) => StandInResult::Failed(StandInFailure {
-                error_code: BuiltInCode::UnhandledMaybeOutcome.as_str().to_owned(),
+                error_code: end.code().as_str().to_owned(),
                 error_message: Some(end.message()),
-                error_data: None,
+                error_data: end.error_data(),
+            }),
+            Err(refused) => stand_in_unhandled(&refused),
+        },
+        "FAILED_OUTCOME_RETURNED" => match returned_failed_outcome_end(
+            ans.call,
+            ans.outcome,
+            ans.reason_code,
+            ans.error_data.map(|b| b.to_vec()),
+        ) {
+            Ok(end) => StandInResult::Failed(StandInFailure {
+                error_code: end.code().as_str().to_owned(),
+                error_message: Some(end.message()),
+                error_data: end.error_data(),
             }),
             Err(refused) => stand_in_unhandled(&refused),
         },
@@ -930,9 +992,22 @@ fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepB
         )),
         "UNHANDLED_MAYBE_OUTCOME" => match maybe_outcome_end(ans.call, ans.outcome) {
             Ok(end) => Err(DatabaseStepBodyError::Declared {
-                error_code: BuiltInCode::UnhandledMaybeOutcome.as_str().to_owned(),
+                error_code: end.code().as_str().to_owned(),
                 error_message: Some(end.message()),
-                error_data: None,
+                error_data: end.error_data(),
+            }),
+            Err(refused) => Err(DatabaseStepBodyError::Unhandled(refused)),
+        },
+        "FAILED_OUTCOME_RETURNED" => match returned_failed_outcome_end(
+            ans.call,
+            ans.outcome,
+            ans.reason_code,
+            ans.error_data.map(|b| b.to_vec()),
+        ) {
+            Ok(end) => Err(DatabaseStepBodyError::Declared {
+                error_code: end.code().as_str().to_owned(),
+                error_message: Some(end.message()),
+                error_data: end.error_data(),
             }),
             Err(refused) => Err(DatabaseStepBodyError::Unhandled(refused)),
         },
@@ -962,6 +1037,18 @@ fn decode_durable_answer(ans: NativeDurableAnswer) -> HostBodyEnd {
             target_version: ans.target_version.and_then(|v| i16::try_from(v).ok()),
         }),
         "UNHANDLED_MAYBE_OUTCOME" => match maybe_outcome_end(ans.call, ans.outcome) {
+            Ok(end) => HostBodyEnd::Returned(end.into_body_result()),
+            Err(refused) => HostBodyEnd::Raised {
+                error_type: BoundedText::new("Error"),
+                message: BoundedText::new(&refused),
+            },
+        },
+        "FAILED_OUTCOME_RETURNED" => match returned_failed_outcome_end(
+            ans.call,
+            ans.outcome,
+            ans.reason_code,
+            ans.error_data.map(|b| b.to_vec()),
+        ) {
             Ok(end) => HostBodyEnd::Returned(end.into_body_result()),
             Err(refused) => HostBodyEnd::Raised {
                 error_type: BoundedText::new("Error"),

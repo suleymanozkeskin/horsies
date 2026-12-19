@@ -21,9 +21,11 @@ use crate::broker::enqueue_task::{
     ensure_route_priorities_for_items, ensure_route_priorities_in_tx, SendMode,
 };
 use crate::broker::outbox::task_caller::{
-    outbox_send, outbox_send_batch, send_batch_in_caller, send_in_caller,
+    outbox_send, outbox_send_batch, send_batch_in_caller_with_origin, send_in_caller_with_origin,
 };
-use crate::broker::outbox::{CallerBatchOutcome, CallerSendOutcome, DeferredCallRecord};
+use crate::broker::outbox::{
+    CallerBatchOutcome, CallerSendOutcome, DeferredCallRecord, HeldCallOrigin,
+};
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::caller::OwedAtCommit;
@@ -90,6 +92,7 @@ pub struct SendTaskInCaller {
     send: SendTask,
     database: CallerDatabase,
     app_database: AppDatabaseName,
+    origin: HeldCallOrigin,
 }
 
 impl SendTaskInCaller {
@@ -105,7 +108,14 @@ impl SendTaskInCaller {
             send,
             database,
             app_database,
+            origin: HeldCallOrigin::Caller,
         }
+    }
+
+    /// This send with its held-call origin (a database step). Pure.
+    pub(crate) const fn with_origin(mut self, origin: HeldCallOrigin) -> Self {
+        self.origin = origin;
+        self
     }
 
     /// Runs this send on an open database-step transaction with no extra pool
@@ -125,10 +135,16 @@ impl SendTaskInCaller {
         }
         let mut own = crate::core::history::rerun::caller::OwnTransaction::new(tx, deadline);
         let mut run = CallerRun::new(&mut own);
-        send_in_caller(&mut run, self.app_database, item, SendMode::Fresh)
-            .await
-            .map(|commit| commit.map(CallerSendAnswer::Horsies))
-            .map_err(|error| error.failure(&site))
+        send_in_caller_with_origin(
+            &mut run,
+            self.app_database,
+            item,
+            SendMode::Fresh,
+            self.origin,
+        )
+        .await
+        .map(|commit| commit.map(CallerSendAnswer::Horsies))
+        .map_err(|error| error.failure(&site))
     }
 }
 
@@ -168,10 +184,16 @@ impl CallerOperation for SendTaskInCaller {
                         .await
                         .map_err(|error| error.failure(&prelude))?;
                     }
-                    send_in_caller(&mut run, self.app_database.clone(), item, SendMode::Fresh)
-                        .await
-                        .map(|commit| commit.map(CallerSendAnswer::Horsies))
-                        .map_err(|error| error.failure(&site))
+                    send_in_caller_with_origin(
+                        &mut run,
+                        self.app_database.clone(),
+                        item,
+                        SendMode::Fresh,
+                        self.origin,
+                    )
+                    .await
+                    .map(|commit| commit.map(CallerSendAnswer::Horsies))
+                    .map_err(|error| error.failure(&site))
                 }
                 CallerDatabase::App(outbox) => outbox_send(&mut run, outbox, item)
                     .await
@@ -188,6 +210,7 @@ pub struct SendTaskBatchInCaller {
     batch: SendTaskBatch,
     database: CallerDatabase,
     app_database: AppDatabaseName,
+    origin: HeldCallOrigin,
 }
 
 impl SendTaskBatchInCaller {
@@ -201,7 +224,14 @@ impl SendTaskBatchInCaller {
             batch,
             database,
             app_database,
+            origin: HeldCallOrigin::Caller,
         }
+    }
+
+    /// This send batch with its held-call origin (a database step). Pure.
+    pub(crate) const fn with_origin(mut self, origin: HeldCallOrigin) -> Self {
+        self.origin = origin;
+        self
     }
 
     /// Runs this send batch on an open database-step transaction with no extra
@@ -221,10 +251,17 @@ impl SendTaskBatchInCaller {
         }
         let mut own = crate::core::history::rerun::caller::OwnTransaction::new(tx, deadline);
         let mut run = CallerRun::new(&mut own);
-        send_batch_in_caller(&mut run, self.app_database, batch, None, SendMode::Fresh)
-            .await
-            .map(|commit| commit.map(CallerBatchAnswer::Horsies))
-            .map_err(|error| error.failure(&site))
+        send_batch_in_caller_with_origin(
+            &mut run,
+            self.app_database,
+            batch,
+            None,
+            SendMode::Fresh,
+            self.origin,
+        )
+        .await
+        .map(|commit| commit.map(CallerBatchAnswer::Horsies))
+        .map_err(|error| error.failure(&site))
     }
 }
 
@@ -263,12 +300,13 @@ impl CallerOperation for SendTaskBatchInCaller {
                         .await
                         .map_err(|error| error.failure(&prelude))?;
                     }
-                    send_batch_in_caller(
+                    send_batch_in_caller_with_origin(
                         &mut run,
                         self.app_database.clone(),
                         batch,
                         None,
                         SendMode::Fresh,
+                        self.origin,
                     )
                     .await
                     .map(|commit| commit.map(CallerBatchAnswer::Horsies))

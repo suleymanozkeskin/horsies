@@ -114,12 +114,12 @@ async def test_txn_01_order_intake_in_the_applications_own_transaction(scenario:
         assert len(inv.events_of(events, horsies.SignalConsumedEvent)) == 1
         assert inv.events_of(events, horsies.SignalNotConsumedAtEndEvent) == []
 
-        # The rollback: no record of the transaction exists, and the id window of today is open, so each held call
-        # reads CallNotCommittedYet ("no record yet and the id window is open"); CallNotCommitted needs the window to
-        # close. The calls of the committed twin were applied above; no run, no effect, no row of the rollback exists.
+        # The rollback: the held call text carries the aborted caller transaction, so each held call reads
+        # CallNotCommitted at once, while the id window of today is still open. The calls of the committed twin were
+        # applied above; no run, no effect, no row of the rollback exists.
         for call in (rolled_back.started.call, rolled_back.signalled.call, rolled_back.invoiced.call, rolled_back.keyed.call):
             answer = await app.call_answer(call)
-            assert isinstance(answer, horsies.CallNotCommittedYet), f'o2: a held call of the rolled back transaction: {answer}'
+            assert isinstance(answer, horsies.CallNotCommitted), f'o2: a held call of the rolled back transaction: {answer}'
         for run in (rolled_back.sent.run, rolled_back.started.run, rolled_back.invoiced.run, rolled_back.keyed.run):
             state = await app.state(run)
             assert not isinstance(state, horsies.Found), f'o2: a run exists after the rollback: {state}'

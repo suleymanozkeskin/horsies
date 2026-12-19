@@ -97,7 +97,8 @@ async def test_a_body_that_returns_a_declared_error_without_err_fails_the_run_wi
         out = await rt.app.wait(run, max_wait=timedelta(seconds=5))
     assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), out
     assert out.reason.code is horsies.BuiltInCode.FAILED_OUTCOME_RETURNED
-    assert 'WHY' in out.reason.detail and _SECRET not in out.reason.detail
+    assert 'WHY' in out.reason.detail and '\n[cause] ' in out.reason.detail
+    assert _SECRET in out.reason.detail
 
 
 @pytest.mark.integration

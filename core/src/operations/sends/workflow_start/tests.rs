@@ -735,6 +735,69 @@ async fn a_repeat_of_a_call_that_did_not_commit_commits_it_now() {
 }
 
 #[tokio::test]
+async fn the_same_keyed_start_again_answers_started_and_another_request_with_the_key_answers_replayed(
+) {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let make_start = |key: &str| {
+        let mut item = WorkflowStartItem::new(
+            GRAPH,
+            Some(1),
+            h.workflow_class_id,
+            b"{\"same\":1}".to_vec(),
+        );
+        item.once = Some(crate::core::SendOnce::new(key, 60).expect("a key"));
+        StartWorkflow::of_prepared(
+            crate::workflow_engine::start::prepare_workflow_start(
+                &item,
+                &PrepareWorkflowStartConfig::default(),
+            )
+            .expect("a start"),
+            WorkflowForm::Graph,
+        )
+        .expect("a start")
+    };
+    let first = make_start("k-same-start");
+    let run = first.prepared().workflow_run_id;
+    let started = dispatch(
+        &on,
+        first.clone(),
+        CallMode::FIRST_FROM_APP,
+        &FaultSeam::Production,
+    )
+    .await
+    .expect("the first start");
+    assert!(matches!(
+        started.answer.item,
+        StartWorkflowItemOutcome::Started { workflow_run_id, .. } if workflow_run_id == run
+    ));
+    let again = dispatch(&on, first, CallMode::FIRST_FROM_APP, &FaultSeam::Production)
+        .await
+        .expect("the same call again");
+    assert!(
+        matches!(
+            again.answer.item,
+            StartWorkflowItemOutcome::Started { workflow_run_id, .. } if workflow_run_id == run
+        ),
+        "a lost-reply repair of this call answers Started: {:?}",
+        again.answer.item
+    );
+    let other = make_start("k-same-start");
+    let replayed = dispatch(&on, other, CallMode::FIRST_FROM_APP, &FaultSeam::Production)
+        .await
+        .expect("another request with the key");
+    assert!(
+        matches!(
+            replayed.answer.item,
+            StartWorkflowItemOutcome::Replayed { workflow_run_id, .. } if workflow_run_id == run
+        ),
+        "another request with the key answers Replayed: {:?}",
+        replayed.answer.item
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
 async fn a_second_start_with_the_key_of_another_request_is_refused_with_the_key_conflict() {
     let h = harness().await;
     let on = connected(&h).await;

@@ -50,6 +50,7 @@ fn call_of(first_run: Uuid, storage: DeferredCallStorage) -> DeferredCallRecord 
         storage,
         verb: DeferredVerb::of(CallerCommandKind::TaskRerun, Keying::Unkeyed),
         command_id: Uuid::from_u128(1),
+        caller_transaction: None,
         run_entries: vec![
             DeferredRunEntry::in_class(first_run, 1),
             DeferredRunEntry::in_class(Uuid::from_u128(99), 1),

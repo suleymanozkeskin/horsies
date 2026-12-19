@@ -65,7 +65,8 @@ use crate::broker::core_rows::{
     checkout_batch, column, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
-    apply_rerun_item_on_tx, apply_send_items_on_tx, RerunLineage, SendMode, SendTaskError,
+    apply_rerun_item_on_tx, apply_send_items_with_lineage_on_tx, RerunLineage, SendMode,
+    SendTaskError,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::retention_family_of_task_run_id;
@@ -492,7 +493,7 @@ async fn apply_command_inside_locked_tx(
         ApplyPath::TaskCommand => {}
     }
 
-    let Ok(decoded) = decode_caller_command_payload(kind, payload_bytes) else {
+    let Ok((decoded, origin)) = decode_caller_command_payload(kind, payload_bytes) else {
         let (answer_code, answer_detail) =
             encode_refused_answer(&CallRefusedAtApply::PayloadMalformed)?;
         return Ok(InnerTxApplyResult::Refused {
@@ -508,10 +509,12 @@ async fn apply_command_inside_locked_tx(
 
     let apply_res = match &decoded {
         DecodedCallerCommand::TaskSend(item) => {
-            apply_send_items_on_tx(
+            let lineages = [origin.send_lineage()];
+            apply_send_items_with_lineage_on_tx(
                 tx,
                 log,
                 std::slice::from_ref(item.as_ref()),
+                Some(&lineages),
                 SendMode::Repeat,
                 deadline,
             )
@@ -548,7 +551,16 @@ async fn apply_command_inside_locked_tx(
             .await
         }
         DecodedCallerCommand::TaskSendBatch(batch) => {
-            apply_send_items_on_tx(tx, log, &batch.items, SendMode::Repeat, deadline).await
+            let lineages = vec![origin.send_lineage(); batch.items.len()];
+            apply_send_items_with_lineage_on_tx(
+                tx,
+                log,
+                &batch.items,
+                Some(&lineages),
+                SendMode::Repeat,
+                deadline,
+            )
+            .await
         }
     };
 

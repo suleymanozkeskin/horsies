@@ -2,6 +2,7 @@
 // stored-value codec header handling (0x00 plain / 0x01 encoded), and StoredValueTypeCheck.
 
 import { makeDeclaredError, makeOutcome } from "../api/outcomes.ts";
+import { RETURNED_FAILED_OUTCOME_CAUSE_MARKER } from "./returned_failed_outcome.ts";
 import type { OutcomeLedger } from "../api/outcomes.ts";
 import { makeWorkflowRunIdFromWire, makeWorkflowRunRef, UTF8_DECODER, UTF8_ENCODER } from "./ids.ts";
 import { IntegralFloat, defineKeyOrder, defineMember, keysInTextOrder, parseJsonText, writeJsonText } from "./json_text.ts";
@@ -778,6 +779,22 @@ export function reviveDeclaredOrSystemError(
   ledger?: OutcomeLedger,
   call: CallName = "STEP",
 ): SchemaResult<unknown> {
+  if (
+    code === "FAILED_OUTCOME_RETURNED" &&
+    rawData !== null &&
+    typeof rawData === "object" &&
+    !Array.isArray(rawData) &&
+    (rawData as Record<string, unknown>)["v"] === 1 &&
+    ((rawData as Record<string, unknown>)["kind"] === "DECLARED_ERROR" || (rawData as Record<string, unknown>)["kind"] === "FAILED_OUTCOME") &&
+    typeof (rawData as Record<string, unknown>)["code"] === "string"
+  ) {
+    if (endedAt === undefined) {
+      throw new HorsiesDefect("reviveDeclaredOrSystemError", `core gave no ended_at for the failure ${code} (${message})`);
+    }
+    const detail = `${message ?? ""}${RETURNED_FAILED_OUTCOME_CAUSE_MARKER}${JSON.stringify(rawData)}`;
+    return schemaOk(notCompleted(endReason("SYSTEM_FAILURE", code as BuiltInCode, detail, endedAt, call), ledger));
+  }
+
   for (const errDef of declaredErrors) {
     if (errDef.code === code) {
       const schema = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ errDef as unknown as { readonly _dataSchema?: Schema<unknown> | undefined })._dataSchema;

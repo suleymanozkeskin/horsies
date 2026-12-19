@@ -1402,6 +1402,181 @@ def extract_declared_error_payload(err_obj: object) -> Ok[tuple[str, str | None,
     return Ok((code, message, data_bytes.value))
 
 
+RETURNED_FAILED_OUTCOME_CAUSE_MARKER = '\n[cause] '
+
+
+def _reason_extra_data_text(reason: object) -> str | None:
+    name = type(reason).__name__
+    if name == 'EndJoinNotMet':
+        raw_not_completed = getattr(reason, 'not_completed', ())
+        raw_total = getattr(reason, 'total', 0)
+        return json.dumps(
+            {
+                'not_completed_node_ids': [str(node) for node in raw_not_completed]
+                if isinstance(raw_not_completed, (tuple, list))
+                else [],
+                'total_not_completed': int(raw_total) if isinstance(raw_total, int) and not isinstance(raw_total, bool) else 0,
+            },
+            separators=(',', ':'),
+            sort_keys=True,
+        )
+    if name == 'NodeSkipped':
+        return json.dumps({'node': str(getattr(reason, 'node', ''))}, separators=(',', ':'), sort_keys=True)
+    if name == 'ChildStepReleased':
+        child = getattr(reason, 'child', None)
+        released = getattr(reason, 'released_at', None)
+        released_micros: int | None = None
+        if isinstance(released, datetime):
+            aware = released if released.tzinfo is not None else released.replace(tzinfo=timezone.utc)
+            released_micros = int(aware.timestamp() * 1_000_000)
+        return json.dumps(
+            {'child': None if child is None else str(child), 'released_at_micros': released_micros},
+            separators=(',', ':'),
+            sort_keys=True,
+        )
+    return None
+
+
+def _returned_cause_from_detail(detail: str | None) -> tuple[str | None, object | None]:
+    if not isinstance(detail, str):
+        return None, None
+    at = detail.rfind(RETURNED_FAILED_OUTCOME_CAUSE_MARKER)
+    if at < 0:
+        return detail, None
+    message = detail[:at]
+    try:
+        parsed: object = json.loads(detail[at + len(RETURNED_FAILED_OUTCOME_CAUSE_MARKER):])
+    except json.JSONDecodeError:
+        return detail, None
+    return message, parsed if isinstance(parsed, dict) else None
+
+
+def encode_failed_outcome_error_data(outcome: object) -> bytes | None:
+    """The canonical JSON text of a failed outcome that a body returned, as the
+    core stores it in the end's `error_data`. Returns `None` when the value is
+    not a failed outcome."""
+    cls = type(outcome)
+    declared_code = error_code_of(cls)
+    if declared_code is not None:
+        payload = extract_declared_error_payload(outcome)
+        if isinstance(payload, Err):
+            raise HorsiesDefect(
+                'failed outcome',
+                f'the data of the declared error cannot be encoded: {payload.error.message}',
+            )
+        code, message, data = payload.value
+        raw_message = getattr(outcome, 'message', None)
+        if not isinstance(message, str):
+            message = raw_message if isinstance(raw_message, str) else None
+        envelope: dict[str, object] = {
+            'v': 1,
+            'kind': 'DECLARED_ERROR',
+            'outcome': cls.__name__,
+            'code': code,
+            'message': message,
+            'data_text': None if data is None else data.decode('utf-8'),
+            'ended_at_micros': None,
+            'cause': None,
+        }
+        return json.dumps(envelope, separators=(',', ':'), sort_keys=True).encode('utf-8')
+    reason = getattr(outcome, 'reason', None)
+    if reason is None:
+        return None
+    from horsies._outcome_support import reason_code_of_failed_outcome
+
+    code = reason_code_of_failed_outcome(outcome)
+    raw_detail = getattr(reason, 'detail', None)
+    detail, cause = _returned_cause_from_detail(raw_detail if isinstance(raw_detail, str) else None)
+    ended = getattr(reason, 'ended_at', None)
+    ended_micros: int | None = None
+    if isinstance(ended, datetime):
+        aware = ended if ended.tzinfo is not None else ended.replace(tzinfo=timezone.utc)
+        ended_micros = int(aware.timestamp() * 1_000_000)
+    envelope = {
+        'v': 1,
+        'kind': 'FAILED_OUTCOME',
+        'outcome': cls.__name__,
+        'code': code,
+        'message': detail,
+        'data_text': _reason_extra_data_text(reason),
+        'ended_at_micros': ended_micros,
+        'cause': cause if code == BuiltInCode.FAILED_OUTCOME_RETURNED.value else None,
+    }
+    return json.dumps(envelope, separators=(',', ':'), sort_keys=True).encode('utf-8')
+
+
+def _validate_returned_envelope(
+    envelope: Mapping[str, object],
+    error_map: Mapping[str, type],
+    fallback_ended_at: datetime | None,
+) -> Err[DecodeFailure] | None:
+    kind = envelope.get('kind')
+    code = envelope.get('code')
+    if envelope.get('v') != 1 or not isinstance(kind, str) or not isinstance(code, str):
+        return Err(ValueRefused('returned failed outcome', 'the returned failed outcome envelope has no v=1, kind and code'))
+    raw_message = envelope.get('message')
+    message = raw_message if isinstance(raw_message, str) else None
+    raw_data_text = envelope.get('data_text')
+    data_bytes: bytes | None = None
+    if isinstance(raw_data_text, str):
+        data_bytes = raw_data_text.encode('utf-8')
+        parsed = parse_json_bytes(data_bytes)
+        if isinstance(parsed, Err):
+            return parsed
+    raw_micros = envelope.get('ended_at_micros')
+    inner_ended_at = (
+        datetime.fromtimestamp(raw_micros / 1_000_000, tz=timezone.utc)
+        if isinstance(raw_micros, int) and not isinstance(raw_micros, bool)
+        else fallback_ended_at
+    )
+    if kind == 'DECLARED_ERROR':
+        if data_bytes is not None:
+            try:
+                decode_bytes(data_bytes, error_map.get(code, object))
+            except HorsiesDefect:
+                pass
+        return None
+    if kind != 'FAILED_OUTCOME':
+        return Err(ValueRefused('returned failed outcome', f'unknown returned failed outcome kind {kind!r}'))
+    if code == BuiltInCode.FAILED_OUTCOME_RETURNED.value:
+        cause = envelope.get('cause')
+        if cause is not None:
+            if not isinstance(cause, dict):
+                return Err(ValueRefused('returned failed outcome', 'the nested returned cause is not an object'))
+            # SAFETY: checked above to be a dict; its keys are read as object keys below.
+            return _validate_returned_envelope(cast('Mapping[str, object]', cause), error_map, inner_ended_at)
+        return None
+    decoded = decode_error_outcome(
+        code,
+        message,
+        data_bytes,
+        error_map,
+        ended_at=inner_ended_at,
+    )
+    if isinstance(decoded, Err):
+        return decoded
+    return None
+
+
+def _decode_returned_failed_outcome(
+    data_bytes: bytes,
+    error_map: Mapping[str, type],
+    ended_at: datetime | None,
+) -> Ok[object] | Err[DecodeFailure]:
+    try:
+        parsed: object = json.loads(data_bytes.decode('utf-8'))
+    except (UnicodeDecodeError, json.JSONDecodeError) as cause:
+        return Err(BytesNotJson(detail=str(cause)))
+    if not isinstance(parsed, dict):
+        return Err(WrongJsonKind(expected='object', found=_found(parsed)))
+    envelope = cast('dict[str, object]', parsed)
+    invalid = _validate_returned_envelope(envelope, error_map, ended_at)
+    if isinstance(invalid, Err):
+        return invalid
+    canonical = json.dumps(envelope, separators=(',', ':'), sort_keys=True)
+    return Ok(canonical)
+
+
 def decode_error_outcome(
     code: str,
     message: str | None,
@@ -1418,6 +1593,13 @@ def decode_error_outcome(
     Failure: `Err(DecodeFailure)` when the stored error data does not fit the declared error class.
     """
     subject = 'decode_error_outcome'
+    if code == BuiltInCode.FAILED_OUTCOME_RETURNED.value and data_bytes is not None:
+        decoded = _decode_returned_failed_outcome(data_bytes, error_map, ended_at)
+        if isinstance(decoded, Err):
+            return decoded
+        cause_text = decoded.value
+        detail = (message or '') + RETURNED_FAILED_OUTCOME_CAUSE_MARKER + str(cause_text)
+        return Ok(system_failure_end(BuiltInCode.FAILED_OUTCOME_RETURNED, detail, require_ended_at(ended_at, subject, code)))
     if code == WorkflowFailureCause.END_JOIN_NOT_MET.value:
         not_completed: tuple[str, ...] = ()
         total = 0

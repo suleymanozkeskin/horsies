@@ -39,8 +39,8 @@ use crate::broker::core_rows::{checkout_batch, query_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
     encode_workflow_rerun_payload, hold_starts_in_caller, write_outbox_row_in_caller,
-    CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredVerb, HeldWrite,
-    HeldWriteError, Keying, RunDefinition, WorkflowRerunCommand,
+    CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredVerb, HeldCallOrigin,
+    HeldWrite, HeldWriteError, Keying, RunDefinition, WorkflowRerunCommand,
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::caller::OwedAtCommit;
@@ -169,7 +169,8 @@ pub(crate) async fn write_workflow_rerun_in_caller<T: CallerTransaction>(
             Ok(hold_rerun(run, app_database, command, definition).await?)
         }
         (CallerDatabase::App(outbox), RerunKey::Unkeyed | RerunKey::Keyed(_)) => {
-            let payload = encode_workflow_rerun_payload(command).map_err(HeldWriteError::from)?;
+            let payload = encode_workflow_rerun_payload(command, HeldCallOrigin::Caller)
+                .map_err(HeldWriteError::from)?;
             let held = held_write_of(command, definition, &payload);
             let call =
                 write_outbox_row_in_caller(run, outbox, &held, command.run_entries()).await?;
@@ -209,7 +210,7 @@ async fn hold_rerun<T: CallerTransaction>(
     command: &WorkflowRerunCommand,
     definition: &RunDefinition,
 ) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, HeldWriteError> {
-    let payload = encode_workflow_rerun_payload(command)?;
+    let payload = encode_workflow_rerun_payload(command, HeldCallOrigin::Caller)?;
     let held = held_write_of(command, definition, &payload);
     let items = std::slice::from_ref(&command.start);
     let caller_transaction = hold_starts_in_caller(run, &held, items).await?;
@@ -220,6 +221,7 @@ async fn hold_rerun<T: CallerTransaction>(
                 storage: DeferredCallStorage::SameDbHeld,
                 verb: verb_of(command),
                 command_id: held.command_id,
+                caller_transaction: Some(caller_transaction),
                 run_entries: command.run_entries(),
                 definition: definition.clone(),
             },
@@ -262,6 +264,7 @@ async fn write_inline_rerun<T: CallerTransaction>(
                 storage: DeferredCallStorage::SameDbInline,
                 verb: verb_of(command),
                 command_id: new_run,
+                caller_transaction: None,
                 run_entries: command.run_entries(),
                 definition: definition.clone(),
             },

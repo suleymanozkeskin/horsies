@@ -9,6 +9,7 @@ a lone surrogate at every position, an int read as a float, bools inside contain
 
 import asyncio
 import inspect
+import json
 import uuid
 from dataclasses import dataclass
 from datetime import timedelta
@@ -93,8 +94,13 @@ def test_a_body_that_returns_a_declared_error_without_err_ends_as_a_failure_with
     # A declared error is a failed outcome: the end of 0.9.0 is the returned failed outcome (`_context.pyi`), not a success
     # and not RETURN_NOT_A_TASK_RESULT. It names the class and the code, and never the fields of the error.
     end = end_of(_Why(reason=_SECRET))
-    assert end == {'kind': 'FAILED_OUTCOME_RETURNED', 'call': '_Why', 'outcome': '_Why', 'reason_code': 'WHY'}
-    assert _SECRET not in str(end)
+    assert end['kind'] == 'FAILED_OUTCOME_RETURNED'
+    assert end['call'] == '_Why' and end['outcome'] == '_Why' and end['reason_code'] == 'WHY'
+    error_data = end['error_data']
+    assert isinstance(error_data, bytes)
+    envelope = json.loads(error_data)
+    assert envelope['v'] == 1 and envelope['kind'] == 'DECLARED_ERROR' and envelope['code'] == 'WHY'
+    assert json.loads(envelope['data_text']) == {'reason': _SECRET}
 
 
 @pytest.mark.parametrize('end_of', [_end_of_async_body, _end_of_blocking_body], ids=['async', 'blocking'])

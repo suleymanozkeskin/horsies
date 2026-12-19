@@ -20,8 +20,8 @@
 use crate::broker::outbox::{
     encode_held_values, encode_signal_or_start_payload, hold_starts_in_caller, run_entries_of,
     write_outbox_row_in_caller, AppOutbox, DeferredCallRecord, DeferredCallStorage, DeferredVerb,
-    HeldPayloadTooLarge, HeldSignalCallError, HeldWrite, HeldWriteError, PayloadBound,
-    RunDefinition,
+    HeldCallOrigin, HeldPayloadTooLarge, HeldSignalCallError, HeldWrite, HeldWriteError,
+    PayloadBound, RunDefinition,
 };
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
@@ -97,9 +97,17 @@ pub struct SignalOrStartWorkflowInCaller {
     prepared: PreparedSignalOrStart,
     definition: RunDefinition,
     storage: Storage,
+    origin: HeldCallOrigin,
 }
 
 impl SignalOrStartWorkflowInCaller {
+    /// This signal-or-start with its held-call origin (a database step). Pure.
+    pub(crate) fn with_origin(mut self, origin: HeldCallOrigin) -> Self {
+        self.origin = origin;
+        self.prepared.signal.sender = origin.signal_sender();
+        self
+    }
+
     pub(crate) async fn apply_with_codec<T: CallerTransaction>(
         self,
         codec: &dyn crate::core::value_codec::ValueCodec,
@@ -145,6 +153,7 @@ impl SignalOrStartWorkflowInCaller {
             prepared: SignalOrStartWorkflow::prepared_of(request)?,
             definition,
             storage: Storage::Horsies { app_database },
+            origin: HeldCallOrigin::Caller,
         })
     }
 
@@ -161,6 +170,7 @@ impl SignalOrStartWorkflowInCaller {
             prepared: SignalOrStartWorkflow::prepared_of(request)?,
             definition,
             storage: Storage::Outbox(outbox),
+            origin: HeldCallOrigin::Caller,
         })
     }
 }
@@ -184,7 +194,7 @@ pub(crate) async fn hold_signal_or_start_on_horsies<T: CallerTransaction>(
     let (_, limit_bytes) = read_clock_and_limit(run).await?;
     let bound = PayloadBound::Registered { limit_bytes };
     let values = encode_held_values(codec, &prepared.signal, command_id, bound)?;
-    let payload = encode_signal_or_start_payload(start, &values)?;
+    let payload = encode_signal_or_start_payload(start, &values, prepared.signal.held_origin())?;
     let held = HeldWrite {
         command_id,
         verb: DeferredVerb::SignalOrStart,
@@ -199,6 +209,7 @@ pub(crate) async fn hold_signal_or_start_on_horsies<T: CallerTransaction>(
             storage: DeferredCallStorage::SameDbHeld,
             verb: DeferredVerb::SignalOrStart,
             command_id,
+            caller_transaction: Some(caller_transaction),
             run_entries: run_entries_of(items),
             definition: definition.clone(),
         },
@@ -227,7 +238,7 @@ pub(crate) async fn hold_signal_or_start_in_outbox<T: CallerTransaction>(
         command_id,
         PayloadBound::StoredMaximum,
     )?;
-    let payload = encode_signal_or_start_payload(start, &values)?;
+    let payload = encode_signal_or_start_payload(start, &values, prepared.signal.held_origin())?;
     let held = HeldWrite {
         command_id,
         verb: DeferredVerb::SignalOrStart,

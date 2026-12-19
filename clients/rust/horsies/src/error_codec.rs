@@ -222,6 +222,72 @@ pub enum EndWire {
 
 type Timestampz = DateTime<Utc>;
 
+/// The marker between the core message and the canonical cause JSON of a
+/// returned failed outcome that this client wrote in a detail.
+pub(crate) const RETURNED_FAILED_OUTCOME_CAUSE_MARKER: &str = "\n[cause] ";
+
+/// Splits a detail written by a client into its core message and cause JSON.
+pub(crate) fn split_returned_detail(detail: &str) -> (&str, Option<serde_json::Value>) {
+    let Some(at) = detail.rfind(RETURNED_FAILED_OUTCOME_CAUSE_MARKER) else {
+        return (detail, None);
+    };
+    let suffix = &detail[at + RETURNED_FAILED_OUTCOME_CAUSE_MARKER.len()..];
+    match serde_json::from_str::<serde_json::Value>(suffix) {
+        Ok(value) if value.is_object() => (&detail[..at], Some(value)),
+        _ => (detail, None),
+    }
+}
+
+/// The detail of a returned failed outcome end: the core message and the
+/// canonical cause JSON read from the stored error data.
+pub(crate) fn enriched_returned_detail(message: Option<&str>, data: &[u8]) -> String {
+    match serde_json::from_slice::<serde_json::Value>(data) {
+        Ok(value) if value.is_object() => {
+            let text = serde_json::to_string(&value).unwrap_or_default();
+            format!(
+                "{}{}{text}",
+                message.unwrap_or(""),
+                RETURNED_FAILED_OUTCOME_CAUSE_MARKER
+            )
+        }
+        _ => message.unwrap_or("").to_owned(),
+    }
+}
+
+/// The detail enriched from a cause value that the wire already parsed.
+pub(crate) fn enriched_returned_detail_value(
+    message: Option<&str>,
+    value: &serde_json::Value,
+) -> String {
+    let text = serde_json::to_string(value).unwrap_or_default();
+    format!(
+        "{}{}{text}",
+        message.unwrap_or(""),
+        RETURNED_FAILED_OUTCOME_CAUSE_MARKER
+    )
+}
+
+/// The canonical `error_data` JSON of a returned failed outcome.
+pub(crate) fn returned_failed_outcome_envelope(
+    outcome: &str,
+    code: &str,
+    detail: &str,
+    ended_at: Option<DateTime<Utc>>,
+) -> Vec<u8> {
+    let (message, cause) = split_returned_detail(detail);
+    let envelope = serde_json::json!({
+        "v": 1,
+        "kind": "FAILED_OUTCOME",
+        "outcome": outcome,
+        "code": code,
+        "message": message,
+        "data_text": serde_json::Value::Null,
+        "ended_at_micros": ended_at.map(|at| at.timestamp_micros()),
+        "cause": if code == "FAILED_OUTCOME_RETURNED" { cause.unwrap_or(serde_json::Value::Null) } else { serde_json::Value::Null },
+    });
+    serde_json::to_vec(&envelope).unwrap_or_default()
+}
+
 /// The subject of an end reason that was read from the wire: no call read it yet, so it names the step read.
 pub(crate) fn wire_subject() -> ReasonSubject {
     ReasonSubject {
@@ -621,9 +687,19 @@ pub(crate) fn end_wire_of_err<Er: de::Error>(
         });
     }
     if let Some(cause) = failure_cause_from_str(code) {
+        let detail = if code == "FAILED_OUTCOME_RETURNED" {
+            match data {
+                Some(value) if value.is_object() => {
+                    enriched_returned_detail_value(message.as_deref(), value)
+                }
+                _ => message.unwrap_or_default(),
+            }
+        } else {
+            message.unwrap_or_default()
+        };
         return Ok(EndWire::SystemFailure {
             cause,
-            detail: message.unwrap_or_default(),
+            detail,
             ended_at: need(ended_at, "ended_at")?,
         });
     }
@@ -1632,5 +1708,17 @@ mod tests {
             (back.builder_id, back.step_seq, back.of),
             (7, 3, PlaceholderOf::Outcome)
         );
+    }
+    #[test]
+    fn a_returned_failed_outcome_detail_keeps_the_core_message_and_the_canonical_cause() {
+        let envelope =
+            returned_failed_outcome_envelope("NotCompleted", "UNHANDLED_EXCEPTION", "boom", None);
+        let detail =
+            enriched_returned_detail(Some("the code returned the failed outcome"), &envelope);
+        let (message, cause) = split_returned_detail(&detail);
+        assert_eq!(message, "the code returned the failed outcome");
+        let cause = cause.expect("the cause JSON");
+        assert_eq!(cause["kind"], "FAILED_OUTCOME");
+        assert_eq!(cause["code"], "UNHANDLED_EXCEPTION");
     }
 }
