@@ -6,6 +6,7 @@ import {
   Duration,
   Once,
   QuorumOf,
+  type JoinMembers,
   defineDurableFunction,
   defineGraph,
   err,
@@ -17,13 +18,9 @@ import {
 } from "../../../horsies/src/index.ts";
 
 import {
-  BODY_TIMEOUT,
   GenError,
   KEY_KEEP_LONG_UNITS,
-  LOSS_CODES,
   NodeValueSchema,
-  WorkInSchema,
-  WorkOutSchema,
   inlineAllowed,
 } from "./tasks.ts";
 import type { ModePlan, PaletteTaskName } from "./tasks.ts";
@@ -35,23 +32,18 @@ import {
   SendLog,
   StartLog,
 } from "./support.ts";
-import type { SendRecord, StartRecord } from "./support.ts";
+import type { SendRecord } from "./support.ts";
 import {
   parseDurableText,
   parseGraphText,
   runInput,
 } from "./case.ts";
 import type {
-  ArrivalMember,
-  Bound,
-  Durable,
-  Ending,
   Graph,
   Join,
   Member,
   Node,
   OnFail,
-  PendingMember,
   Run,
   SendKey,
   Stmt,
@@ -59,13 +51,7 @@ import type {
 } from "./case.ts";
 import { canonicalJson } from "./json.ts";
 import type { JsonObject } from "./json.ts";
-import {
-  digestOfBound as _unusedDigest,
-  payloadText,
-  unmodelled,
-  valueJson,
-  viewOfOutcome,
-} from "./views.ts";
+import { payloadText, viewOfOutcome } from "./views.ts";
 
 interface WorkflowLogs {
   readonly readLog: ReadLog;
@@ -75,11 +61,6 @@ interface WorkflowLogs {
 
 interface RunInput {
   readonly text: string;
-}
-
-interface HandleValue {
-  readonly label: string;
-  readonly work: Work;
 }
 
 function asRecord(value: unknown): any {
@@ -139,6 +120,7 @@ function waitIndex(kind: string): number | null {
     SEVENTH: 6,
     EIGHTH: 7,
   };
+
   const found = order[kind];
 
   return found === undefined ? null : found;
@@ -335,9 +317,11 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
 
   async function sendCall(ctx: unknown, work: Work, key: SendKey | null, sender: string): Promise<string> {
     const stepIn = workInputOf(work, "queued");
+
     const outcome = key === null
       ? await sendPlain(ctx, work, stepIn)
       : await sendKeyed(ctx, work, stepIn, onceOf(key));
+
     const kind = outcomeKind(outcome);
     const rec = asRecord(outcome);
 
@@ -482,6 +466,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
 
         return answer.toISOString();
       }
+
       case "new_id":
         return String(await (c.newId as () => Promise<string>)());
       case "origin":
@@ -498,9 +483,11 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
   async function waitFirstEntry(ctx: unknown, state: RunState, stmt: Stmt & { readonly t: "WaitFirst" }, entry: JsonObject): Promise<void> {
     const c = asRecord(ctx);
     const members = stmt.members.map((member) => memberOf(state, member));
+
     const answer = await (c.waitFirst as (m: readonly unknown[], o: unknown) => Promise<unknown>)(members, {
       until: Duration.hours(stmt.until),
     });
+
     const kind = outcomeKind(answer);
 
     entry.s = "wait_first";
@@ -563,6 +550,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
 
         return onFailResult(stmt.on_fail, outcome, path, state);
       }
+
       case "StartStep":
         state.handles.set(stmt.label, await startCall(ctx, stmt.work));
 
@@ -578,6 +566,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
 
         return null;
       }
+
       case "RunChild": {
         const outcome = await runChildCall(ctx, stmt.child);
 
@@ -587,6 +576,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
 
         return onFailResult(stmt.on_fail, outcome, path, state);
       }
+
       case "StartChild":
         state.handles.set(
           stmt.label,
@@ -609,6 +599,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
 
         return null;
       }
+
       case "WaitAllList": {
         const list = state.handles.get(stmt.label) as readonly unknown[];
         const outcomes = await (c.waitAllList as (m: readonly unknown[]) => Promise<readonly unknown[]>)(list);
@@ -619,6 +610,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
 
         return null;
       }
+
       case "StopSteps":
         await (c.stopSteps as (m: readonly unknown[]) => Promise<void>)(stmt.labels.map((label) => state.handles.get(label)));
         entry.s = "stop";
@@ -647,6 +639,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
 
         return null;
       }
+
       case "Send":
         entry.s = "send";
         entry.answer = await sendCall(ctx, stmt.work, stmt.key, path);
@@ -702,7 +695,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
   }
 
   function joinOf(join: Join, nodes: Map<string, any>): unknown {
-    const members = join.refs.map((ref) => {
+    const [first, ...rest] = join.refs.map((ref) => {
       const node = nodes.get(ref.node);
 
       if (node === undefined) {
@@ -711,6 +704,12 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
 
       return ref.ended ? node.ended() : node;
     });
+
+    if (first === undefined) {
+      throw new Error(`a ${join.t} join of the case names no member`);
+    }
+
+    const members: JoinMembers = [first, ...rest];
 
     switch (join.t) {
       case "AllOf":
@@ -729,6 +728,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
   function taskNodeInput(node: Node & { readonly t: "TaskNode" }, nodes: Map<string, any>): unknown {
     const valueNodes = node.bind.filter((bound) => bound.t === "ValueOf").map((bound) => nodes.get(bound.node));
     const outcomeNodes = node.bind.filter((bound) => bound.t !== "ValueOf").map((bound) => nodes.get(bound.node));
+
     const bind = node.bind.map((bound) => ({
       bound: bound.t === "ValueOf" ? "value" : "outcome",
       node: bound.node,
@@ -747,6 +747,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
   function addTaskNode(g: any, node: Node & { readonly t: "TaskNode" }, nodes: Map<string, any>): unknown {
     const stepIn = taskNodeInput(node, nodes);
     const waitsFor = waitsForOf(node.waits_for, nodes);
+
     const taskOptions = (task: unknown): unknown =>
       (g.task as (id: string, t: unknown, i: unknown, o: unknown) => unknown)(node.id, task, stepIn, { waitsFor });
 
@@ -790,6 +791,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
 
   function addSignalNode(g: any, node: Node & { readonly t: "SignalWaitNode" }, nodes: Map<string, any>): unknown {
     const waitsFor = waitsForOf(node.waits_for, nodes);
+
     const options = {
       until: Duration.hours(node.until),
       ...(node.match_key !== null ? { matchKey: node.match_key } : {}),
@@ -953,6 +955,7 @@ function checkInputs(): RunInput[] {
     nodes: [{ t: "TaskNode", id: "n0", work: checkWork("check1.n0"), waits_for: null, bind: [] }],
     end: { t: "GraphEnd", output: "n0", completes_when: { t: "AllOf", refs: [{ t: "Ref", node: "n0", ended: false }] } },
   };
+
   const joined: Graph = {
     t: "Graph",
     path: "check2",
@@ -974,6 +977,7 @@ function checkInputs(): RunInput[] {
       completes_when: { t: "AllOf", refs: [{ t: "Ref", node: "n3", ended: false }, { t: "Ref", node: "n2", ended: false }] },
     },
   };
+
   const nested: Graph = {
     t: "Graph",
     path: "check3",

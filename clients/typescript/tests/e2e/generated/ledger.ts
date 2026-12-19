@@ -107,10 +107,13 @@ export async function install(url: string): Promise<void> {
 const START_SQL =
   "INSERT INTO e2e_body_starts (body, key, operation_key, attempt, fencing_token, pid, task_run_id, input_digest)"
   + " VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+
 const START_NUMBER_SQL = "SELECT count(*) FROM e2e_body_starts WHERE body = $1 AND key = $2";
+
 const EFFECT_SQL =
   "INSERT INTO e2e_effects (effect, key, operation_key, attempt, fencing_token) VALUES ($1, $2, $3, $4, $5)"
   + " ON CONFLICT (effect, key) DO NOTHING RETURNING effect";
+
 const REPEAT_SQL =
   "INSERT INTO e2e_effect_repeats (effect, key, operation_key, attempt, fencing_token) VALUES ($1, $2, $3, $4, $5)";
 

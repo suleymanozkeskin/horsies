@@ -347,8 +347,19 @@ export function runLimitOf(name: PaletteTaskName): unknown {
       return RunLimit("gen_refuse_place", { initialMaxOpen: RUN_LIMIT_PLACES, whenFull: "REFUSE" });
     case "gen_task_wait":
       return RunLimit("gen_wait_place", { initialMaxOpen: RUN_LIMIT_PLACES, whenFull: "WAIT" });
-    default:
+    case "gen_task_none":
+    case "gen_task_declared":
+    case "gen_task_loss":
+    case "gen_task_exponential":
+    case "gen_task_slow":
+    case "gen_db_step":
+    case "gen_db_step_retry":
       return undefined;
+    default: {
+      const unreachable: never = name;
+
+      throw new Error(`a palette task that the run limits do not name: ${String(unreachable)}`);
+    }
   }
 }
 

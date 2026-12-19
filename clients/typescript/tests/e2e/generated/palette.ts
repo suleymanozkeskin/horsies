@@ -38,10 +38,12 @@ export function palette(mode: Mode): Palette {
   const sendLog = new SendLog();
   const startLog = new StartLog();
   const workflows = buildWorkflows({ tasks: tasks.byName, plan, logs: { readLog, sendLog, startLog } });
+
   const definitions = Definitions({
     tasks: tasks.implementations as never,
     workflows: workflows.implementations as never,
   });
+
   const made: Palette = {
     mode,
     plan,

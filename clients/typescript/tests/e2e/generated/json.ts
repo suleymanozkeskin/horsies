@@ -1,6 +1,7 @@
 // Canonical JSON text: sorted keys, no spaces, ASCII only (the form of case texts, summary entries and observations).
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+
 export type JsonObject = any;
 
 function sortedValue(value: unknown): unknown {

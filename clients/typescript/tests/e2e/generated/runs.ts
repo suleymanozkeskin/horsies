@@ -78,6 +78,7 @@ function workflowRefOf(pal: Palette, summary: any): unknown {
           throw new Error(`a gen_durable of version ${String(summary.workflowVersion)}`);
       }
     }
+
     default:
       throw new Error(`unknown workflow form ${String(summary.form)}`);
   }
