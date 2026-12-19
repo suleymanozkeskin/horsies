@@ -1,0 +1,208 @@
+// Shared reads of the scenarios that use schedules and overlapping intervals (the Python `helpers_g.py` parts that
+// LIM-02, QUE-01, SCH-01 and SCH-02 call).
+
+import assert from "node:assert/strict";
+
+import * as H from "../../../horsies/src/index.ts";
+
+import { STEP_BOUND, durationMs, waitUntil } from "./harness.ts";
+import * as invariants from "./invariants.ts";
+
+export function maxOverlap(intervals: readonly (readonly [Date, Date])[]): number {
+  // The largest number of intervals that hold one instant. An interval that ends at an instant frees it for one that
+  // begins at that instant: at equal times the end (-1) sorts before the start (+1).
+  const points: [number, number][] = [];
+
+  for (const [begin, end] of intervals) {
+    points.push([begin.getTime(), 1]);
+    points.push([end.getTime(), -1]);
+  }
+
+  points.sort((left, right) => (left[0] === right[0] ? left[1] - right[1] : left[0] - right[0]));
+  let held = 0;
+  let most = 0;
+
+  for (const [, change] of points) {
+    held += change;
+    most = Math.max(most, held);
+  }
+
+  return most;
+}
+
+export const ONLY_ID_RANGE_CLOSED: ReadonlySet<string> = new Set(["ID_RANGE_CLOSED"]);
+/** A fire time that the scheduler meets before the worker opens the id range of a new database is refused
+ * `ID_RANGE_CLOSED` and stays refused. */
+
+export async function historyOf(app: H.Horsies, name: string): Promise<H.Fire[]> {
+  const entries: H.Fire[] = [];
+  let after: H.PageCursor | undefined;
+
+  for (let page = 0; page < invariants.PAGE_BOUND; page += 1) {
+    const found = await app.schedules.fires(name, {
+      pageSize: invariants.PAGE_SIZE,
+      ...(after === undefined ? {} : { after }),
+    });
+
+    if (found.kind !== "FOUND") {
+      throw new Error(`fires of ${name}: ${JSON.stringify(found)}`);
+    }
+
+    entries.push(...found.value.items);
+    after = found.value.nextPage;
+
+    if (after === undefined) {
+      return [...entries].sort((left, right) => left.fireTime.getTime() - right.fireTime.getTime());
+    }
+  }
+
+  throw new Error(`${name}: more than ${String(invariants.PAGE_BOUND)} pages of fires`);
+}
+
+export async function firesOf(
+  app: H.Horsies,
+  name: string,
+  options: { readonly allowed?: ReadonlySet<string> } = {},
+): Promise<H.FiredRun[]> {
+  const allowed = options.allowed ?? ONLY_ID_RANGE_CLOSED;
+  const entries = await historyOf(app, name);
+
+  for (const entry of entries) {
+    if (entry.kind === "FIRE_REFUSED") {
+      assert.ok(allowed.has(entry.code), `${name}: ${JSON.stringify(entry)}`);
+    }
+  }
+
+  return entries.filter((entry): entry is H.FiredRun => entry.kind === "FIRED_RUN");
+}
+
+export async function databaseTime(app: H.Horsies): Promise<Date> {
+  const read = await app.ops.databaseTime();
+
+  assert.equal(read.kind, "FOUND", JSON.stringify(read));
+
+  if (read.kind !== "FOUND") {
+    throw new Error(JSON.stringify(read));
+  }
+
+  return read.value;
+}
+
+export async function passDatabaseTime(app: H.Horsies, span: H.Duration, what: string): Promise<Date> {
+  const until = new Date((await databaseTime(app)).getTime() + durationMs(span));
+  const bound = H.Duration.milliseconds(durationMs(span) + durationMs(STEP_BOUND));
+
+  return await waitUntil(
+    async () => {
+      const now = await databaseTime(app);
+
+      return now.getTime() >= until.getTime() ? now : undefined;
+    },
+    { bound, what },
+  );
+}
+
+export async function waitFires(
+  app: H.Horsies,
+  name: string,
+  count: number,
+  options: { readonly allowed?: ReadonlySet<string> } = {},
+): Promise<H.FiredRun[]> {
+  try {
+    return await waitUntil(
+      async () => {
+        const fires = await firesOf(app, name, options);
+
+        return fires.length >= count ? fires : undefined;
+      },
+      { bound: STEP_BOUND, what: `${String(count)} fires of ${name}` },
+    );
+  } catch (error) {
+    const state = await app.schedules.state(name);
+
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)}: ${JSON.stringify(await firesOf(app, name))}; state ${JSON.stringify(state)}`,
+      { cause: error },
+    );
+  }
+}
+
+/** One text for a fire time. The TypeScript client reads times as `Date` (UTC); `toISOString` gives `...Z` where
+ * Python's `isoformat` gives `...+00:00`, so both sides of a key comparison use this one form. */
+export function datetimeKey(value: Date): string {
+  return value.toISOString();
+}
+
+export async function checkCatchUp(
+  app: H.Horsies,
+  target: { ref(id: H.WorkflowRunId): invariants.AnyWorkflowRunRef },
+  firesAfter: readonly H.FiredRun[],
+  lastBefore: Date,
+  step: H.Duration,
+  catchUp: number,
+  options: { readonly subject: string },
+): Promise<void> {
+  const { subject } = options;
+
+  assert.ok(
+    firesAfter.length >= catchUp,
+    `${subject}: ${String(firesAfter.length)} fires after ${lastBefore.toISOString()}, catch-up ${String(catchUp)}`,
+  );
+  const madeAt: Date[] = [];
+
+  for (const fire of firesAfter) {
+    const state = await app.state(target.ref(fire.run as H.WorkflowRunId));
+
+    assert.equal(state.kind, "FOUND", JSON.stringify(state));
+
+    if (state.kind !== "FOUND") {
+      throw new Error(JSON.stringify(state));
+    }
+
+    madeAt.push(state.value.startedAt);
+  }
+
+  const stepMs = durationMs(step);
+  const firstAt = madeAt[0];
+
+  assert.ok(firstAt !== undefined, `${subject}: no fires after ${lastBefore.toISOString()}`);
+  const block = firesAfter.filter((_fire, index) => (madeAt[index]?.getTime() ?? 0) - firstAt.getTime() < stepMs / 2);
+
+  assert.equal(
+    block.length,
+    catchUp,
+    `${subject}: ${String(block.length)} fires made in the first pass, catch-up ${String(catchUp)}: ${JSON.stringify(firesAfter)}`,
+  );
+  const times = block.map((fire) => fire.fireTime);
+
+  for (let index = 1; index < times.length; index += 1) {
+    const later = times[index];
+    const earlier = times[index - 1];
+
+    assert.ok(later !== undefined && earlier !== undefined, `${subject}: missing fire time`);
+    assert.equal(
+      later.getTime() - earlier.getTime(),
+      stepMs,
+      `${subject}: the catch-up fire times ${JSON.stringify(times)} are not consecutive by ${String(stepMs / 1000)} s`,
+    );
+  }
+
+  const firstTime = times[0];
+
+  assert.ok(firstTime !== undefined, `${subject}: no first catch-up fire`);
+  const missedBeforeBlock = Math.floor((firstTime.getTime() - lastBefore.getTime()) / stepMs) - 1;
+
+  assert.ok(
+    missedBeforeBlock >= 1,
+    `${subject}: the first catch-up fire ${firstTime.toISOString()} follows ${lastBefore.toISOString()}: nothing skipped`,
+  );
+  assert.equal(
+    block[0]?.skippedBefore,
+    missedBeforeBlock,
+    `${subject}: skippedBefore ${String(block[0]?.skippedBefore)}, the ${String(missedBeforeBlock)} due fire times older than ${firstTime.toISOString()}`,
+  );
+
+  for (const fire of block.slice(1)) {
+    assert.equal(fire.skippedBefore, 0, `${subject}: ${JSON.stringify(fire)}`);
+  }
+}

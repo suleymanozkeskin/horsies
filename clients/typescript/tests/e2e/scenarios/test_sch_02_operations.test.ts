@@ -1,0 +1,326 @@
+// Scenario SCH-02 (schedules): two schedulers, pause and resume of a graph schedule, a fire by hand, a data schedule
+// made, changed and removed, and refused schedule definitions.
+
+import assert from "node:assert/strict";
+import { describe, test } from "bun:test";
+
+import * as H from "../../../horsies/src/index.ts";
+
+import * as harness from "./harness.ts";
+import * as helpers_g from "./helpers_g.ts";
+import * as invariants from "./invariants.ts";
+import * as ledger from "./ledger.ts";
+import {
+  AUDIT_CHANGED_EVERY,
+  AUDIT_FIRST_EVERY,
+  NIGHTLY_CATCH_UP,
+  NIGHTLY_EVERY,
+  program,
+} from "./programs/sched_ops.ts";
+
+const FIRES_SEEN = 5;
+/** The fires of `tick` that the two schedulers must have made before the scenario goes on. */
+const PAUSE_FOR = H.Duration.milliseconds(3 * harness.durationMs(NIGHTLY_EVERY) + 1000);
+/** The pause of `nightly`: more than `NIGHTLY_CATCH_UP` fire times pass, so some are skipped. */
+const SETTLE = H.Duration.seconds(2);
+/** Time after a pause or a removal for a fire that the scheduler had decided before the command to commit. */
+const STEP_BOUND = harness.STEP_BOUND;
+
+function countDistinctIds(ids: readonly { toText(): string }[]): number {
+  const seen: { toText(): string }[] = [];
+
+  for (const id of ids) {
+    if (!seen.some((other) => invariants.isSameId(other, id))) {
+      seen.push(id);
+    }
+  }
+
+  return seen.length;
+}
+
+describe("SCH-02 two schedulers pause resume fire by hand and a data schedule through its life", () => {
+  test("sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_through_its_life", async () => {
+    await harness.withScenario("sch02_sched_ops", async ({ url, workers }) => {
+      const prog = program("shared_async");
+      const locator = "sched_ops:shared_async";
+      const started = [workers.start(locator, { name: "w1" }), workers.start(locator, { name: "w2" })];
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        for (const worker of started) {
+          await harness.liveWorkerId(app, worker.pid);
+        }
+
+        // Two schedulers: every fire time of `tick` has one run.
+        const ticks = await helpers_g.waitFires(app, "tick", FIRES_SEEN);
+        const tickTimes = ticks.map((fire) => fire.fireTime.getTime());
+
+        assert.equal(new Set(tickTimes).size, ticks.length, "a fire time listed twice");
+        assert.equal(
+          countDistinctIds(ticks.map((fire) => fire.run)),
+          ticks.length,
+          `one run for two fire times: ${JSON.stringify(ticks)}`,
+        );
+
+        // Pause and resume of the graph schedule: no fire while paused; after the resume, the newest catch_up fire
+        // times that were missed fire once each, oldest first, and the older ones are skipped and counted.
+        await helpers_g.waitFires(app, "nightly", 2);
+        const paused = await app.schedules.pause("nightly", { reason: "scenario" });
+
+        assert.equal(paused.kind, "APPLIED", JSON.stringify(paused));
+        const pausedAt = await helpers_g.passDatabaseTime(app, SETTLE, "the pause settled");
+        const before = await helpers_g.firesOf(app, "nightly");
+        const lastBeforeFire = before[before.length - 1];
+
+        assert.ok(lastBeforeFire !== undefined, JSON.stringify(before));
+        const lastBefore = lastBeforeFire.fireTime;
+
+        await helpers_g.passDatabaseTime(app, PAUSE_FOR, "the pause window passed");
+        const during = await helpers_g.firesOf(app, "nightly");
+
+        assert.deepEqual(
+          during.map((fire) => fire.fireTime.getTime()),
+          before.map((fire) => fire.fireTime.getTime()),
+          "a fire while the schedule was paused",
+        );
+        const state = await app.schedules.state("nightly");
+
+        assert.equal(state.kind, "FOUND", JSON.stringify(state));
+        assert.equal(
+          state.kind === "FOUND" ? state.value.state : undefined,
+          "PAUSED",
+          JSON.stringify(state),
+        );
+        const resumed = await app.schedules.resume("nightly", { reason: "scenario" });
+
+        assert.equal(resumed.kind, "APPLIED", JSON.stringify(resumed));
+
+        const after = await harness.waitUntil(
+          async () => {
+            const fired = (await helpers_g.firesOf(app, "nightly")).filter(
+              (fire) => fire.fireTime.getTime() > lastBefore.getTime(),
+            );
+
+            return fired.length >= NIGHTLY_CATCH_UP ? fired : undefined;
+          },
+          { bound: STEP_BOUND, what: "the catch-up fires of nightly after the resume" },
+        );
+
+        await helpers_g.checkCatchUp(
+          app,
+          prog.nightlyGraph,
+          after,
+          lastBefore,
+          NIGHTLY_EVERY,
+          NIGHTLY_CATCH_UP,
+          { subject: "nightly" },
+        );
+        assert.ok(pausedAt.getTime() >= lastBefore.getTime(), JSON.stringify({ pausedAt, lastBefore }));
+
+        // A fire by hand: Fired once, then AlreadyFired with the same run.
+        const byHand = new Date(lastBefore.getTime() - 3_600_000);
+
+        byHand.setMilliseconds(0);
+        const fired = await app.schedules.fire("tick", { fireTime: byHand, reason: "scenario" });
+
+        assert.equal(fired.kind, "FIRED", JSON.stringify(fired));
+
+        if (fired.kind !== "FIRED") {
+          return;
+        }
+
+        const again = await app.schedules.fire("tick", { fireTime: byHand, reason: "scenario" });
+
+        assert.equal(again.kind, "ALREADY_FIRED", JSON.stringify(again));
+
+        if (again.kind === "ALREADY_FIRED") {
+          assert.ok(invariants.isSameId(again.run, fired.run), JSON.stringify({ again, fired }));
+          assert.equal(again.fireTime.getTime(), fired.fireTime.getTime(), JSON.stringify({ again, fired }));
+        }
+
+        const waited = await app.wait(prog.tick.ref(fired.run as H.TaskRunId), { maxWait: STEP_BOUND });
+
+        assert.equal(waited.kind, "COMPLETED", JSON.stringify(waited));
+        const listed = (await helpers_g.firesOf(app, "tick")).filter(
+          (fire) => fire.fireTime.getTime() === fired.fireTime.getTime(),
+        );
+
+        assert.equal(listed.length, 1, JSON.stringify(listed));
+        assert.ok(
+          listed[0] !== undefined && invariants.isSameId(listed[0].run, fired.run),
+          JSON.stringify(listed),
+        );
+
+        // A data schedule: made, changed (its next fire is recomputed) and removed (no more fires).
+        const created = await app.schedules.create({
+          name: "audit",
+          target: prog.audit,
+          input: { label: "audit" },
+          pattern: H.SchedulePattern.interval(AUDIT_FIRST_EVERY),
+          timezone: "UTC",
+          catchUp: 1,
+          reason: "scenario",
+        });
+
+        assert.equal(created.kind, "CREATED", JSON.stringify(created));
+        const taken = await app.schedules.create({
+          name: "audit",
+          target: prog.audit,
+          input: { label: "audit" },
+          pattern: H.SchedulePattern.interval(AUDIT_FIRST_EVERY),
+          timezone: "UTC",
+          catchUp: 1,
+          reason: "scenario",
+        });
+
+        assert.equal(taken.kind, "SCHEDULE_NAME_TAKEN", JSON.stringify(taken));
+        const codeName = await app.schedules.create({
+          name: "tick",
+          target: prog.audit,
+          input: { label: "audit" },
+          pattern: H.SchedulePattern.interval(AUDIT_FIRST_EVERY),
+          timezone: "UTC",
+          catchUp: 1,
+          reason: "scenario",
+        });
+
+        assert.equal(codeName.kind, "SCHEDULE_NAME_TAKEN", JSON.stringify(codeName));
+        const zero = await app.schedules.create({
+          name: "zero",
+          target: prog.audit,
+          input: { label: "zero" },
+          pattern: H.SchedulePattern.interval(H.Duration.seconds(0)),
+          timezone: "UTC",
+          catchUp: 1,
+          reason: "scenario",
+        });
+
+        assert.equal(zero.kind, "NOT_CREATED", JSON.stringify(zero));
+        await helpers_g.waitFires(app, "audit", 2);
+        const changed = await app.schedules.change({
+          name: "audit",
+          target: prog.audit,
+          input: { label: "audit" },
+          pattern: H.SchedulePattern.interval(AUDIT_CHANGED_EVERY),
+          timezone: "UTC",
+          catchUp: 1,
+          reason: "scenario",
+        });
+
+        assert.equal(changed.kind, "APPLIED", JSON.stringify(changed));
+        const changedAt = await helpers_g.databaseTime(app);
+        const auditState = await app.schedules.state("audit");
+
+        assert.equal(auditState.kind, "FOUND", JSON.stringify(auditState));
+
+        if (auditState.kind === "FOUND") {
+          const nextFireAt = auditState.value.nextFireAt;
+
+          assert.notEqual(nextFireAt, undefined, JSON.stringify(auditState.value));
+          assert.ok(
+            nextFireAt !== undefined
+              && nextFireAt.getTime() >= changedAt.getTime() + harness.durationMs(AUDIT_CHANGED_EVERY) - harness.durationMs(SETTLE),
+            JSON.stringify(auditState.value),
+          );
+          assert.ok(
+            nextFireAt !== undefined
+              && nextFireAt.getTime() <= changedAt.getTime() + harness.durationMs(AUDIT_CHANGED_EVERY) + harness.durationMs(STEP_BOUND),
+            JSON.stringify(auditState.value),
+          );
+        }
+
+        await helpers_g.passDatabaseTime(app, SETTLE, "the change settled");
+        const auditFiresAfterChange = (await helpers_g.firesOf(app, "audit")).length;
+        const removed = await app.schedules.remove("audit", { reason: "scenario" });
+
+        assert.equal(removed.kind, "APPLIED", JSON.stringify(removed));
+        const gone = await app.schedules.state("audit");
+
+        assert.equal(gone.kind, "NOT_READ", JSON.stringify(gone));
+
+        if (gone.kind === "NOT_READ") {
+          assert.equal(
+            (gone.reason as { readonly kind?: string }).kind,
+            "SCHEDULE_WAS_REMOVED",
+            JSON.stringify(gone),
+          );
+        }
+
+        // Stop the code schedules, let the open runs end, and compare the runs with the fires.
+        for (const name of ["tick", "nightly"]) {
+          const stopped = await app.schedules.pause(name, { reason: "scenario end" });
+
+          assert.equal(stopped.kind, "APPLIED", JSON.stringify(stopped));
+        }
+
+        await helpers_g.passDatabaseTime(app, SETTLE, "the schedules stopped");
+        await harness.waitUntil(
+          async () => {
+            const live = await app.ops.listRuns(H.RunFilter.liveTaskRuns(), { pageSize: invariants.PAGE_SIZE });
+
+            assert.equal(live.kind, "FOUND", JSON.stringify(live));
+            const openWorkflows = await app.ops.listRuns(
+              H.RunFilter.workflowRuns({ state: "ACTIVE" }),
+              { pageSize: invariants.PAGE_SIZE },
+            );
+
+            assert.equal(openWorkflows.kind, "FOUND", JSON.stringify(openWorkflows));
+            const waiting = await app.ops.listRuns(
+              H.RunFilter.taskRuns({ state: "WAITING" }),
+              { pageSize: invariants.PAGE_SIZE },
+            );
+
+            assert.equal(waiting.kind, "FOUND", JSON.stringify(waiting));
+
+            if (live.kind !== "FOUND" || openWorkflows.kind !== "FOUND" || waiting.kind !== "FOUND") {
+              return undefined;
+            }
+
+            return live.value.items.length === 0
+              && openWorkflows.value.items.length === 0
+              && waiting.value.items.length === 0
+              ? true
+              : undefined;
+          },
+          { bound: STEP_BOUND, what: "the fired runs ended" },
+        );
+        const tickFires = await helpers_g.firesOf(app, "tick");
+        const nightlyFires = await helpers_g.firesOf(app, "nightly");
+        const auditEffects = new Set(
+          (await ledger.effects(url)).filter((effect) => effect.effect === "audit").map((effect) => effect.key),
+        );
+
+        assert.equal(auditEffects.size, auditFiresAfterChange, JSON.stringify([...auditEffects]));
+        const expected: Record<string, Set<string>> = {
+          tick: new Set(tickFires.map((fire) => helpers_g.datetimeKey(fire.fireTime))),
+          nightly: new Set(nightlyFires.map((fire) => helpers_g.datetimeKey(fire.fireTime))),
+          audit: new Set([...auditEffects].map((key) => helpers_g.datetimeKey(new Date(key)))),
+        };
+        const applied = new Map<string, Set<string>>();
+
+        for (const effect of await ledger.effects(url)) {
+          const keys = applied.get(effect.effect) ?? new Set<string>();
+
+          keys.add(helpers_g.datetimeKey(new Date(effect.key)));
+          applied.set(effect.effect, keys);
+        }
+
+        assert.deepEqual(
+          [...applied.keys()].sort(),
+          Object.keys(expected).sort(),
+          JSON.stringify(Object.fromEntries(applied)),
+        );
+
+        for (const [effect, expectedKeys] of Object.entries(expected)) {
+          assert.deepEqual(
+            [...(applied.get(effect) ?? new Set<string>())].sort(),
+            [...expectedKeys].sort(),
+            JSON.stringify({ effect, applied: [...(applied.get(effect) ?? new Set<string>())], expected: [...expectedKeys] }),
+          );
+        }
+
+        assert.deepEqual(await ledger.repeats(url), [], "a fire time made two runs");
+        await invariants.checkNoStuckRun(app);
+      });
+    });
+  }, 240_000);
+});
