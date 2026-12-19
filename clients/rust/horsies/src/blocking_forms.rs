@@ -1425,6 +1425,15 @@ impl WorkflowContext {
     pub fn wait_first<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> M::Answer {
         self.runtime.run(self.inner.wait_first(members, until))
     }
+    /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
+    /// instant). A wait never stops work: the other members stay as they are.
+    pub fn wait_first_list<M: AnyWaitMember>(
+        &self,
+        members: Vec<M>,
+        until: impl TimeBound,
+    ) -> FirstOfList<M::Answer> {
+        self.runtime.run(self.inner.wait_first_list(members, until))
+    }
     /// Waits for every pending member (1 to 8); answers their ends in order.
     pub fn wait_all<M: WaitAllMembers>(&self, pending: M) -> M::Answers {
         self.runtime.run(self.inner.wait_all(pending))

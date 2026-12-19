@@ -15,6 +15,7 @@ use std::sync::{OnceLock, RwLock};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::de::{self, DeserializeOwned};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::value::RawValue;
 
 use crate::code_sets::*;
 use crate::definitions::{HorsiesError, NoError};
@@ -29,16 +30,13 @@ pub(crate) const OUTCOME_PLACEHOLDER_KEY: &str = "__horsies_outcome_placeholder_
 pub(crate) struct EncodedErrorEnvelope {
     pub(crate) code: String,
     pub(crate) message: Option<String>,
-    pub(crate) data: Option<serde_json::Value>,
+    pub(crate) data: Option<Box<RawValue>>,
 }
 
 struct ErrorCodecEntry {
     is_declared_code: fn(&str) -> bool,
     encode: fn(&dyn Any) -> Result<EncodedErrorEnvelope, String>,
-    decode: fn(
-        code: &str,
-        data: Option<&serde_json::Value>,
-    ) -> Result<Box<dyn Any + Send + Sync>, String>,
+    decode: fn(code: &str, data: Option<&str>) -> Result<Box<dyn Any + Send + Sync>, String>,
     decode_str: fn(&str) -> Result<Box<dyn Any + Send + Sync>, String>,
 }
 
@@ -82,7 +80,8 @@ fn encode_declared<E: HorsiesError>(value: &dyn Any) -> Result<EncodedErrorEnvel
     let err = value
         .downcast_ref::<E>()
         .ok_or_else(|| "error type mismatch while encoding declared error".to_owned())?;
-    let data = serde_json::to_value(err).map_err(|cause| cause.to_string())?;
+    let data = serde_json::to_string(err).map_err(|cause| cause.to_string())?;
+    let data = RawValue::from_string(data).map_err(|cause| cause.to_string())?;
     Ok(EncodedErrorEnvelope {
         code: err.code().to_owned(),
         message: None,
@@ -92,7 +91,7 @@ fn encode_declared<E: HorsiesError>(value: &dyn Any) -> Result<EncodedErrorEnvel
 
 fn decode_declared<E: HorsiesError>(
     code: &str,
-    data: Option<&serde_json::Value>,
+    data: Option<&str>,
 ) -> Result<Box<dyn Any + Send + Sync>, String> {
     if !E::CODES.contains(&code) {
         return Err(format!(
@@ -100,7 +99,7 @@ fn decode_declared<E: HorsiesError>(
         ));
     }
     let data = data.ok_or_else(|| format!("declared error `{code}` has no stored data"))?;
-    let err: E = serde_json::from_value(data.clone())
+    let err: E = serde_json::from_str(data)
         .map_err(|cause| format!("declared error `{code}` did not decode: {cause}"))?;
     Ok(Box::new(err))
 }
@@ -133,6 +132,10 @@ pub(crate) fn decode_any_error<E: Send + Sync + 'static>(
     code: &str,
     data: Option<&serde_json::Value>,
 ) -> Result<Option<E>, String> {
+    let text = match data {
+        Some(value) => Some(serde_json::to_string(value).map_err(|cause| cause.to_string())?),
+        None => None,
+    };
     let table = registry()
         .read()
         .map_err(|_| "error codec registry lock poisoned".to_owned())?;
@@ -142,7 +145,28 @@ pub(crate) fn decode_any_error<E: Send + Sync + 'static>(
     if !(entry.is_declared_code)(code) {
         return Ok(None);
     }
-    let boxed = (entry.decode)(code, data)?;
+    let boxed = (entry.decode)(code, text.as_deref())?;
+    let err = *boxed
+        .downcast::<E>()
+        .map_err(|_| "internal downcast failure for registered error".to_owned())?;
+    Ok(Some(err))
+}
+
+/// The declared error `E` of a stored code and raw JSON data, without a `serde_json::Value` intermediate.
+fn decode_any_error_raw<E: Send + Sync + 'static>(
+    code: &str,
+    data: Option<&RawValue>,
+) -> Result<Option<E>, String> {
+    let table = registry()
+        .read()
+        .map_err(|_| "error codec registry lock poisoned".to_owned())?;
+    let Some(entry) = table.get(&TypeId::of::<E>()) else {
+        return Ok(None);
+    };
+    if !(entry.is_declared_code)(code) {
+        return Ok(None);
+    }
+    let boxed = (entry.decode)(code, data.map(RawValue::get))?;
     let err = *boxed
         .downcast::<E>()
         .map_err(|_| "internal downcast failure for registered error".to_owned())?;
@@ -464,7 +488,7 @@ pub(crate) fn serialize_end<N: EndReasonWire, S: Serializer>(
 pub(crate) fn deserialize_end<'de, N: EndReasonWire, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<N, D::Error> {
-    let raw = RawStepOutcome::<serde_json::Value>::deserialize(deserializer)?;
+    let raw = RawStepOutcome::<serde::de::IgnoredAny>::deserialize(deserializer)?;
     let wire = end_wire_of_raw(raw)?;
     N::from_wire(wire).map_err(de::Error::custom)
 }
@@ -480,7 +504,10 @@ fn end_wire_of_raw<T, Er: de::Error>(raw: RawStepOutcome<T>) -> Result<EndWire, 
                 .code
                 .as_deref()
                 .ok_or_else(|| Er::missing_field("code"))?;
-            let data = raw.data.as_ref().filter(|v| !v.is_null());
+            let data = raw
+                .data
+                .as_deref()
+                .filter(|data| data.get().trim() != "null");
             end_wire_of_err(code, raw.message, data, raw.ended_at)
         }
         "cancelled" => {
@@ -526,11 +553,29 @@ where
         }
         Err(StepError::Failed(err)) => {
             let env = encode_any_error(err).map_err(serde::ser::Error::custom)?;
-            serde_json::json!({ "kind": "err", "code": env.code, "message": env.message, "data": env.data })
-                .serialize(serializer)
+            DeclaredErrorWire::of(&env).serialize(serializer)
         }
         Err(StepError::NotCompleted(not_completed)) => {
             end_wire_json(&not_completed.reason.to_wire()).serialize(serializer)
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct DeclaredErrorWire<'a> {
+    kind: &'static str,
+    code: &'a str,
+    message: Option<&'a str>,
+    data: Option<&'a RawValue>,
+}
+
+impl<'a> DeclaredErrorWire<'a> {
+    fn of(env: &'a EncodedErrorEnvelope) -> DeclaredErrorWire<'a> {
+        DeclaredErrorWire {
+            kind: "err",
+            code: &env.code,
+            message: env.message.as_deref(),
+            data: env.data.as_deref(),
         }
     }
 }
@@ -548,8 +593,7 @@ where
     match error {
         StepError::Failed(err) => {
             let env = encode_any_error(err).map_err(serde::ser::Error::custom)?;
-            serde_json::json!({ "kind": "err", "code": env.code, "message": env.message, "data": env.data })
-                .serialize(serializer)
+            DeclaredErrorWire::of(&env).serialize(serializer)
         }
         StepError::NotCompleted(not_completed) => {
             end_wire_json(&not_completed.reason.to_wire()).serialize(serializer)
@@ -572,7 +616,7 @@ struct RawStepOutcome<T> {
     #[serde(default)]
     message: Option<String>,
     #[serde(default)]
-    data: Option<serde_json::Value>,
+    data: Option<Box<RawValue>>,
     #[serde(default)]
     node_id: Option<String>,
     #[serde(default)]
@@ -601,23 +645,29 @@ fn need<A, Er: de::Error>(value: Option<A>, what: &str) -> Result<A, Er> {
 pub(crate) fn end_wire_of_err<Er: de::Error>(
     code: &str,
     message: Option<String>,
-    data: Option<&serde_json::Value>,
+    data: Option<&RawValue>,
     ended_at: Option<DateTime<Utc>>,
 ) -> Result<EndWire, Er> {
-    if code == "END_JOIN_NOT_MET" {
-        let data = need(data, "END_JOIN_NOT_MET detail")?;
-        let parsed: EndJoinNotMetJson = serde_json::from_value(data.clone()).map_err(Er::custom)?;
-        let ended_at = need(ended_at.or(parsed.ended_at), "ended_at")?;
-        return Ok(EndWire::EndJoinNotMet {
-            not_completed: parsed.not_completed_node_ids,
-            total: parsed.total_not_completed,
-            ended_at,
+    if let Some(cause) = cancel_cause_from_str(code) {
+        return Ok(EndWire::Cancelled {
+            cause,
+            ended_at: need(ended_at, "ended_at")?,
         });
     }
     if let Some(cause) = deadline_cause_from_str(code) {
         return Ok(EndWire::DeadlinePassed {
             cause,
             ended_at: need(ended_at, "ended_at")?,
+        });
+    }
+    if code == "END_JOIN_NOT_MET" {
+        let data = need(data, "END_JOIN_NOT_MET detail")?;
+        let parsed: EndJoinNotMetJson = serde_json::from_str(data.get()).map_err(Er::custom)?;
+        let ended_at = need(ended_at.or(parsed.ended_at), "ended_at")?;
+        return Ok(EndWire::EndJoinNotMet {
+            not_completed: parsed.not_completed_node_ids,
+            total: parsed.total_not_completed,
+            ended_at,
         });
     }
     if let Some(cause) = failure_cause_from_str(code) {
@@ -656,8 +706,11 @@ where
                 .code
                 .as_deref()
                 .ok_or_else(|| de::Error::missing_field("code"))?;
-            let data = raw.data.as_ref().filter(|v| !v.is_null());
-            if let Some(err) = decode_any_error::<E>(code, data).map_err(de::Error::custom)? {
+            let data = raw
+                .data
+                .as_deref()
+                .filter(|data| data.get().trim() != "null");
+            if let Some(err) = decode_any_error_raw::<E>(code, data).map_err(de::Error::custom)? {
                 return Ok(Err(StepError::Failed(err)));
             }
             not_completed(end_wire_of_raw(raw)?)
@@ -725,7 +778,7 @@ struct HookOutcomeWire<T> {
     #[serde(default)]
     message: Option<String>,
     #[serde(default)]
-    data: Option<serde_json::Value>,
+    data: Option<Box<RawValue>>,
 }
 
 /// The end state, end cause, outcome and end time of an end that gave no value and no declared error.
@@ -804,19 +857,36 @@ fn hook_fields_of_end(
     }
 }
 
+fn raw_json_of<T: Serialize>(value: &T) -> Result<Box<RawValue>, String> {
+    let text = serde_json::to_string(value).map_err(|cause| cause.to_string())?;
+    RawValue::from_string(text).map_err(|cause| cause.to_string())
+}
+
+#[derive(Serialize)]
+struct ValueOutcome<'a, T: Serialize> {
+    kind: &'static str,
+    value: &'a T,
+}
+
+#[derive(Serialize)]
+struct DeclaredErrorOutcome<'a> {
+    kind: &'static str,
+    code: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<&'a RawValue>,
+}
+
 /// The outcome object of a declared error.
-fn declared_error_outcome<E: Send + Sync + 'static>(err: &E) -> Result<serde_json::Value, String> {
+fn declared_error_outcome<E: Send + Sync + 'static>(err: &E) -> Result<Box<RawValue>, String> {
     let env = encode_any_error(err)?;
-    let mut out = serde_json::Map::new();
-    out.insert("kind".to_owned(), serde_json::json!("ERROR"));
-    out.insert("code".to_owned(), serde_json::json!(env.code));
-    if let Some(message) = env.message {
-        out.insert("message".to_owned(), serde_json::json!(message));
-    }
-    if let Some(data) = env.data {
-        out.insert("data".to_owned(), data);
-    }
-    Ok(serde_json::Value::Object(out))
+    raw_json_of(&DeclaredErrorOutcome {
+        kind: "ERROR",
+        code: &env.code,
+        message: env.message.as_deref(),
+        data: env.data.as_deref(),
+    })
 }
 
 /// The end state, end cause, outcome and end time of an end that is a value, a declared error or an end reason.
@@ -827,7 +897,7 @@ fn hook_fields_of_outcome<T: Serialize, E: Send + Sync + 'static, N: EndReasonWi
     (
         &'static str,
         serde_json::Value,
-        serde_json::Value,
+        Box<RawValue>,
         DateTime<Utc>,
     ),
     String,
@@ -838,11 +908,14 @@ fn hook_fields_of_outcome<T: Serialize, E: Send + Sync + 'static, N: EndReasonWi
                 HookSubject::Run => "COMPLETED",
                 HookSubject::Step => "SUCCEEDED",
             };
-            let value = serde_json::to_value(value).map_err(|cause| cause.to_string())?;
+            let outcome = raw_json_of(&ValueOutcome {
+                kind: "VALUE",
+                value,
+            })?;
             Ok((
                 state,
                 serde_json::json!({ "kind": "NONE" }),
-                serde_json::json!({ "kind": "VALUE", "value": value }),
+                outcome,
                 Utc::now(),
             ))
         }
@@ -853,9 +926,26 @@ fn hook_fields_of_outcome<T: Serialize, E: Send + Sync + 'static, N: EndReasonWi
             Utc::now(),
         )),
         Err(StepError::NotCompleted(not_completed)) => {
-            hook_fields_of_end(&not_completed.reason.to_wire(), subject)
+            let (state, cause, outcome, ended_at) =
+                hook_fields_of_end(&not_completed.reason.to_wire(), subject)?;
+            Ok((state, cause, raw_json_of(&outcome)?, ended_at))
         }
     }
+}
+
+#[derive(Serialize)]
+struct RunEndHookOut<'a, In: Serialize> {
+    end_hook_input: u8,
+    subject: &'static str,
+    run_id: String,
+    workflow_name: &'a str,
+    workflow_version: u16,
+    input: &'a In,
+    end_kind: &'static str,
+    end_cause: serde_json::Value,
+    outcome: &'a RawValue,
+    ended_at: String,
+    end_request: serde_json::Value,
 }
 
 /// Writes the end hook input of a workflow run end.
@@ -874,20 +964,19 @@ where
 {
     let (end_kind, end_cause, outcome, ended_at) =
         hook_fields_of_outcome(end, HookSubject::Run).map_err(serde::ser::Error::custom)?;
-    let input = serde_json::to_value(input).map_err(serde::ser::Error::custom)?;
-    serde_json::json!({
-        "end_hook_input": END_HOOK_INPUT_VERSION,
-        "subject": "RUN_END",
-        "run_id": run.0.to_core().uuid().to_string(),
-        "workflow_name": run.1,
-        "workflow_version": run.2,
-        "input": input,
-        "end_kind": end_kind,
-        "end_cause": end_cause,
-        "outcome": outcome,
-        "ended_at": micros(&ended_at),
-        "end_request": { "kind": "NOT_REQUESTED" },
-    })
+    RunEndHookOut {
+        end_hook_input: END_HOOK_INPUT_VERSION,
+        subject: "RUN_END",
+        run_id: run.0.to_core().uuid().to_string(),
+        workflow_name: run.1,
+        workflow_version: run.2,
+        input,
+        end_kind,
+        end_cause,
+        outcome: outcome.as_ref(),
+        ended_at: micros(&ended_at),
+        end_request: serde_json::json!({ "kind": "NOT_REQUESTED" }),
+    }
     .serialize(serializer)
 }
 
@@ -1021,8 +1110,11 @@ fn decode_hook_end<T, E: Send + Sync + 'static, N: EndReasonWire, Er: de::Error>
         }
         ("FAILED", _) => {
             let code = need(outcome.code.clone(), "error code")?;
-            let data = outcome.data.as_ref().filter(|data| !data.is_null());
-            if let Some(err) = decode_any_error::<E>(&code, data).map_err(Er::custom)? {
+            let raw_data = outcome.data;
+            let data = raw_data
+                .as_deref()
+                .filter(|data| data.get().trim() != "null");
+            if let Some(err) = decode_any_error_raw::<E>(&code, data).map_err(Er::custom)? {
                 return Ok(Err(StepError::Failed(err)));
             }
             not_completed(end_wire_of_err(
@@ -1034,6 +1126,20 @@ fn decode_hook_end<T, E: Send + Sync + 'static, N: EndReasonWire, Er: de::Error>
         }
         (other, _) => Err(Er::custom(format!("unknown end hook state `{other}`"))),
     }
+}
+
+#[derive(Serialize)]
+struct StepEndHookOut<'a, In: Serialize> {
+    end_hook_input: u8,
+    subject: &'static str,
+    run_id: String,
+    step_seq: u32,
+    step_state: &'static str,
+    end_cause: serde_json::Value,
+    work: serde_json::Value,
+    input: &'a In,
+    outcome: &'a RawValue,
+    ended_at: String,
 }
 
 /// Writes the end hook input of a workflow step end.
@@ -1058,7 +1164,8 @@ where
             "RELEASED",
             serde_json::json!({ "kind": "CHILD_RELEASED" }),
             serde_json::json!({ "kind": "CHILD_RUN", "id": child.to_core().uuid().to_string() }),
-            serde_json::json!({ "kind": "NONE" }),
+            raw_json_of(&serde_json::json!({ "kind": "NONE" }))
+                .map_err(serde::ser::Error::custom)?,
             *released_at,
         ),
         crate::context::StepEnd::Ended(outcome) => {
@@ -1068,19 +1175,18 @@ where
             (state, end_cause, task_work, outcome, ended_at)
         }
     };
-    let input = serde_json::to_value(input).map_err(serde::ser::Error::custom)?;
-    serde_json::json!({
-        "end_hook_input": END_HOOK_INPUT_VERSION,
-        "subject": "STEP_END",
-        "run_id": run.to_core().uuid().to_string(),
-        "step_seq": step,
-        "step_state": state,
-        "end_cause": end_cause,
-        "work": work,
-        "input": input,
-        "outcome": outcome,
-        "ended_at": micros(&ended_at),
-    })
+    StepEndHookOut {
+        end_hook_input: END_HOOK_INPUT_VERSION,
+        subject: "STEP_END",
+        run_id: run.to_core().uuid().to_string(),
+        step_seq: step,
+        step_state: state,
+        end_cause,
+        work,
+        input,
+        outcome: outcome.as_ref(),
+        ended_at: micros(&ended_at),
+    }
     .serialize(serializer)
 }
 
@@ -1616,6 +1722,187 @@ mod tests {
         };
         let refused = serde_json::to_string(&hook).expect_err("a skipped node has no hook input");
         assert!(refused.to_string().contains("skipped node"));
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(tag = "code", content = "data")]
+    enum WideDeclined {
+        #[serde(rename = "WIDE_DECLINED")]
+        Wide { amount: u128, signed: i128 },
+    }
+
+    impl HorsiesError for WideDeclined {
+        const CODES: &'static [&'static str] = &["WIDE_DECLINED"];
+        fn code(&self) -> &'static str {
+            "WIDE_DECLINED"
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    struct WideInput {
+        amount: u128,
+        signed: i128,
+    }
+
+    type WideRunHook = RunEndHookInput<WideInput, u128, WideDeclined>;
+    type WideStepHook = StepEndHookInput<WideInput, u128, WideDeclined, StepEndReason>;
+
+    #[test]
+    fn wide_declared_error_data_decodes_and_writes_from_raw_bytes() {
+        register_error::<WideDeclined>();
+        let vector = r#"{"kind":"err","code":"WIDE_DECLINED","message":null,"data":{"code":"WIDE_DECLINED","data":{"amount":340282366920938463463374607431768211455,"signed":-9223372036854775809}}}"#;
+        let read =
+            serde_json::from_str::<StepError<WideDeclined, StepEndReason>>(vector).expect("reads");
+        let error = WideDeclined::Wide {
+            amount: u128::MAX,
+            signed: -9223372036854775809,
+        };
+        assert_eq!(read, StepError::Failed(error));
+        let written = serde_json::to_string(&read).expect("writes");
+        assert!(
+            written.contains("340282366920938463463374607431768211455"),
+            "{written}"
+        );
+        assert!(written.contains("-9223372036854775809"), "{written}");
+        let back = serde_json::from_str::<StepError<WideDeclined, StepEndReason>>(&written)
+            .expect("reads back");
+        assert_eq!(back, read);
+    }
+
+    #[test]
+    fn wide_end_hook_input_decodes_and_writes_from_raw_bytes() {
+        register_error::<WideDeclined>();
+        let run = run_id();
+        let vector = format!(
+            r#"{{"end_hook_input":2,"subject":"RUN_END","run_id":"{}","workflow_name":"order","workflow_version":3,"input":{{"amount":340282366920938463463374607431768211455,"signed":-9223372036854775809}},"end_kind":"COMPLETED","end_cause":{{"kind":"NONE"}},"outcome":{{"kind":"VALUE","value":340282366920938463463374607431768211455}},"ended_at":"2026-12-19T10:00:00Z","end_request":{{"kind":"NOT_REQUESTED"}}}}"#,
+            run.to_core().uuid()
+        );
+        let read: WideRunHook = serde_json::from_str(&vector).expect("reads");
+        let input = WideInput {
+            amount: u128::MAX,
+            signed: -9223372036854775809,
+        };
+        assert_eq!(read.input, input);
+        assert_eq!(read.end, Ok(u128::MAX));
+        let hook = WideRunHook {
+            run: DurableRunRef::of_parts(run_id(), "order".to_owned(), 3),
+            input: input.clone(),
+            end: Ok(u128::MAX),
+        };
+        let written = serde_json::to_string(&hook).expect("writes");
+        assert!(
+            written.contains("340282366920938463463374607431768211455"),
+            "{written}"
+        );
+        assert!(written.contains("-9223372036854775809"), "{written}");
+        let back: WideRunHook = serde_json::from_str(&written).expect("reads back");
+        assert_eq!(back.input, input);
+        assert_eq!(back.end, Ok(u128::MAX));
+        let failed = WideRunHook {
+            run: DurableRunRef::of_parts(run_id(), "order".to_owned(), 3),
+            input,
+            end: Err(StepError::Failed(WideDeclined::Wide {
+                amount: u128::MAX,
+                signed: -9223372036854775809,
+            })),
+        };
+        let written = serde_json::to_string(&failed).expect("writes");
+        assert!(
+            written.contains("340282366920938463463374607431768211455"),
+            "{written}"
+        );
+        let back: WideRunHook = serde_json::from_str(&written).expect("reads back");
+        assert_eq!(back.end, failed.end);
+        let step: WideStepHook = StepEndHookInput {
+            run: run_id(),
+            step: 1,
+            input: WideInput {
+                amount: u128::MAX,
+                signed: -9223372036854775809,
+            },
+            end: StepEnd::Ended(Ok(u128::MAX)),
+        };
+        let written = serde_json::to_string(&step).expect("writes");
+        assert!(
+            written.contains("340282366920938463463374607431768211455"),
+            "{written}"
+        );
+        let back: WideStepHook = serde_json::from_str(&written).expect("reads back");
+        assert_eq!(back.input, step.input);
+        assert_eq!(back.end, StepEnd::Ended(Ok(u128::MAX)));
+        let failed_step: WideStepHook = StepEndHookInput {
+            run: run_id(),
+            step: 1,
+            input: step.input,
+            end: StepEnd::Ended(Err(StepError::Failed(WideDeclined::Wide {
+                amount: u128::MAX,
+                signed: -9223372036854775809,
+            }))),
+        };
+        let written = serde_json::to_string(&failed_step).expect("writes");
+        assert!(
+            written.contains("340282366920938463463374607431768211455"),
+            "{written}"
+        );
+        let back: WideStepHook = serde_json::from_str(&written).expect("reads back");
+        assert_eq!(back.end, failed_step.end);
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    struct WorkDone {
+        name: String,
+    }
+
+    type GraphChildOutcome = crate::graph::NodeOutcomeValue<WorkDone, NoError, GraphNodeEndReason>;
+    type DurableChildOutcome = crate::graph::NodeOutcomeValue<WorkDone, NoError, NodeEndReason>;
+
+    const STORED_OK: &str = r#"{"kind":"ok","value":{"name":"g_ok"}}"#;
+    const STORED_END_JOIN: &str = r#"{"kind":"err","code":"END_JOIN_NOT_MET","message":"end join not met (BAD_WORK: the task failed with the declared error BAD_WORK)","data":{"not_completed_node_ids":["seal"],"total_not_completed":1,"primary_error_code":"BAD_WORK","primary_error_message":"the task failed with the declared error BAD_WORK"},"ended_at":"2026-12-19T08:22:18.910506Z","cancel_cause":null,"deadline_cause":null}"#;
+    const STORED_FAILED_BY_OPERATOR: &str = r#"{"kind":"err","code":"FAILED_BY_OPERATOR","message":"audit: fail g_failed","data":null,"ended_at":"2026-12-19T08:22:19.242598Z","cancel_cause":null,"deadline_cause":null}"#;
+    const STORED_DEADLINE: &str = r#"{"kind":"err","code":"WORKFLOW_RUN_DEADLINE_PASSED","message":null,"data":null,"ended_at":"2026-12-19T08:22:24.373274Z","cancel_cause":null,"deadline_cause":"WORKFLOW_RUN_DEADLINE_PASSED"}"#;
+    const STORED_FAILED_OUTCOME_RETURNED: &str = r#"{"kind":"err","code":"FAILED_OUTCOME_RETURNED","message":"the code returned the failed outcome StepNotCompleted (UNHANDLED_EXCEPTION) of the call Step","data":null,"ended_at":"2026-12-19T08:22:19.302828Z","cancel_cause":null,"deadline_cause":null}"#;
+    const STORED_CANCELLED: &str = r#"{"kind":"err","code":"CANCELLED_BY_OPERATOR","message":null,"data":null,"ended_at":"2026-12-19T08:22:19.278221Z","cancel_cause":"CANCELLED_BY_OPERATOR","deadline_cause":null}"#;
+
+    #[test]
+    fn the_stored_outcomes_of_a_child_run_that_ended_by_a_failure_a_deadline_or_an_end_join_decode()
+    {
+        for text in [
+            STORED_OK,
+            STORED_END_JOIN,
+            STORED_FAILED_BY_OPERATOR,
+            STORED_DEADLINE,
+        ] {
+            if let Err(error) = serde_json::from_str::<GraphChildOutcome>(text) {
+                panic!("{text}: {error}");
+            }
+        }
+        for text in [STORED_FAILED_OUTCOME_RETURNED, STORED_DEADLINE] {
+            if let Err(error) = serde_json::from_str::<DurableChildOutcome>(text) {
+                panic!("{text}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_stored_outcome_of_a_child_run_that_ended_cancelled_decodes_as_cancelled() {
+        match serde_json::from_str::<GraphChildOutcome>(STORED_CANCELLED)
+            .expect("a graph child outcome decodes")
+            .into_inner()
+        {
+            Err(StepError::NotCompleted(NotCompleted {
+                reason: GraphNodeEndReason::Cancelled(cancelled),
+            })) => assert_eq!(cancelled.code, NodeEndCancel::CancelledByOperator),
+            other => panic!("the graph child outcome decoded to {other:?}"),
+        }
+        match serde_json::from_str::<DurableChildOutcome>(STORED_CANCELLED)
+            .expect("a durable child outcome decodes")
+            .into_inner()
+        {
+            Err(StepError::NotCompleted(NotCompleted {
+                reason: NodeEndReason::Cancelled(cancelled),
+            })) => assert_eq!(cancelled.code, NodeEndCancel::CancelledByOperator),
+            other => panic!("the durable child outcome decoded to {other:?}"),
+        }
     }
 
     #[test]

@@ -699,7 +699,7 @@ impl Attempt {
 }
 
 /// The answer of `attempt.stop_request()`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a stop request answer says whether a stop request came"]
 pub enum StopRequestAnswer {
     StopRequested(StopRequested),
@@ -856,6 +856,39 @@ fn decode_pending_list<A>(pending: &[Pending<A>], members: Vec<WaitAllMemberAnsw
             ),
         })
         .collect()
+}
+
+fn decode_wait_first_list<M: AnyWaitMember>(
+    members: &[M],
+    answer: WaitFirstAnswer,
+    codec: &dyn CoreValueCodec,
+) -> FirstOfList<M::Answer> {
+    match answer {
+        WaitFirstAnswer::TimeReached { reached_at } => {
+            FirstOfList::TimeReached(TimeReached { reached_at })
+        }
+        other => {
+            let member = match &other {
+                WaitFirstAnswer::StepEnded { member, .. }
+                | WaitFirstAnswer::SignalReceived { member, .. }
+                | WaitFirstAnswer::EndRequested { member, .. }
+                | WaitFirstAnswer::Changed { member, .. } => *member,
+                WaitFirstAnswer::TimeReached { .. } => unreachable!("matched above"),
+            };
+            let chosen = members.get(member).unwrap_or_else(|| {
+                crate::link::defect(
+                    "wait_first_list".to_owned(),
+                    format!(
+                        "the member {member} that came first is outside the members of the wait"
+                    ),
+                )
+            });
+            FirstOfList::First {
+                member,
+                answer: chosen.decode_first(other, codec),
+            }
+        }
+    }
 }
 
 /// A step or a child run that the code started and has not waited for yet (`wait_all`, `wait_first`, `stop_steps`).
@@ -1051,6 +1084,15 @@ pub struct SignalReceived<P, R> {
     reply: PhantomData<fn() -> R>,
 }
 
+impl<P: PartialEq, R> PartialEq for SignalReceived<P, R> {
+    fn eq(&self, other: &Self) -> bool {
+        self.payload == other.payload
+            && self.match_key == other.match_key
+            && self.sent_at == other.sent_at
+            && self.core == other.core
+    }
+}
+
 impl<P, R> SignalReceived<P, R> {
     fn of_core(payload: P, core: ReceivedSignal) -> SignalReceived<P, R> {
         SignalReceived {
@@ -1064,7 +1106,7 @@ impl<P, R> SignalReceived<P, R> {
 }
 
 /// A wait took the run's end request. If the run has not ended at `window_ends_at`, it ends cancelled.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct EndRequested {
     pub requested_at: Timestamp,
@@ -1090,7 +1132,7 @@ impl EndRequested {
 }
 
 /// The `until` bound of a wait came first.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct TimeReached {
     pub reached_at: Timestamp,
@@ -1098,7 +1140,7 @@ pub struct TimeReached {
 
 /// `ChangeOf::end` saw the run end with a value over the recorded value maximum; read its outcome outside the run
 /// with `wait`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct RunEndedValueTooLarge {
     pub end: RunEndKind,
@@ -1129,8 +1171,25 @@ where
     }
 }
 
+impl<R: RunRef> PartialEq for RunEndAnswer<R>
+where
+    R::Output: PartialEq,
+    R::Error: PartialEq,
+    R::EndReason: PartialEq,
+{
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Ended(left), Self::Ended(right)) => left == right,
+            (Self::RunEndedValueTooLarge(left), Self::RunEndedValueTooLarge(right)) => {
+                left == right
+            }
+            _ => false,
+        }
+    }
+}
+
 /// The answer of `ChangeOf::reply`: the reply, or no reply can come.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a reply answers Replied or ReplyNotComing"]
 pub enum ReplyAnswer<R> {
     Replied(R),
@@ -1250,7 +1309,7 @@ pub trait WaitAllMembers: Sealed + ops::WaitAllMembersOps<TupleAnswers = Self::A
 
 /// The answer of a `wait_first` of 1 member: the member that came first, in member order, or the `until`
 /// bound.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 #[must_use = "a wait answer says which member came first"]
 pub enum FirstOf1<A> {
     First(A),
@@ -1259,7 +1318,7 @@ pub enum FirstOf1<A> {
 
 /// The answer of a `wait_first` of 2 members: the member that came first, in member order, or the `until`
 /// bound.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 #[must_use = "a wait answer says which member came first"]
 pub enum FirstOf2<A, B> {
     First(A),
@@ -1269,7 +1328,7 @@ pub enum FirstOf2<A, B> {
 
 /// The answer of a `wait_first` of 3 members: the member that came first, in member order, or the `until`
 /// bound.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 #[must_use = "a wait answer says which member came first"]
 pub enum FirstOf3<A, B, C> {
     First(A),
@@ -1280,7 +1339,7 @@ pub enum FirstOf3<A, B, C> {
 
 /// The answer of a `wait_first` of 4 members: the member that came first, in member order, or the `until`
 /// bound.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 #[must_use = "a wait answer says which member came first"]
 pub enum FirstOf4<A, B, C, D> {
     First(A),
@@ -1292,7 +1351,7 @@ pub enum FirstOf4<A, B, C, D> {
 
 /// The answer of a `wait_first` of 5 members: the member that came first, in member order, or the `until`
 /// bound.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 #[must_use = "a wait answer says which member came first"]
 pub enum FirstOf5<A, B, C, D, E> {
     First(A),
@@ -1305,7 +1364,7 @@ pub enum FirstOf5<A, B, C, D, E> {
 
 /// The answer of a `wait_first` of 6 members: the member that came first, in member order, or the `until`
 /// bound.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 #[must_use = "a wait answer says which member came first"]
 pub enum FirstOf6<A, B, C, D, E, F> {
     First(A),
@@ -1319,7 +1378,7 @@ pub enum FirstOf6<A, B, C, D, E, F> {
 
 /// The answer of a `wait_first` of 7 members: the member that came first, in member order, or the `until`
 /// bound.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 #[must_use = "a wait answer says which member came first"]
 pub enum FirstOf7<A, B, C, D, E, F, G> {
     First(A),
@@ -1334,7 +1393,7 @@ pub enum FirstOf7<A, B, C, D, E, F, G> {
 
 /// The answer of a `wait_first` of 8 members: the member that came first, in member order, or the `until`
 /// bound.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 #[must_use = "a wait answer says which member came first"]
 pub enum FirstOf8<A, B, C, D, E, F, G, H> {
     First(A),
@@ -1345,6 +1404,15 @@ pub enum FirstOf8<A, B, C, D, E, F, G, H> {
     Sixth(F),
     Seventh(G),
     Eighth(H),
+    TimeReached(TimeReached),
+}
+
+/// The answer of a `wait_first_list` over a runtime-length list: the member at `member` (0-based) came first with its
+/// `answer`, or the `until` bound.
+#[derive(Debug, PartialEq)]
+#[must_use = "a wait answer says which member came first"]
+pub enum FirstOfList<A> {
+    First { member: usize, answer: A },
     TimeReached(TimeReached),
 }
 
@@ -1443,7 +1511,7 @@ first_of!(FirstOf8 {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// The cancelled end that an end request asked for. Only `EndRequested::end_run_cancelled` makes it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EndRunCancelled {
     requested_at: Timestamp,
 }
@@ -1458,7 +1526,7 @@ impl EndRunCancelled {
 }
 
 /// The roll-over of a long-lived run into a fresh record with the same run id. Only `new_segment` makes it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NewSegment {
     pub(crate) carry_bytes: Vec<u8>,
     pub(crate) target_version: Option<i16>,
@@ -1474,7 +1542,7 @@ impl NewSegment {
 }
 
 /// A step or a child run that did not complete, as the stop of a body names it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum StepNotCompleted {
     /// A task step (queued, inline or database step).
     Step(NotCompleted<StepEndReason>),
@@ -1488,7 +1556,7 @@ macro_rules! call_failure {
     ($($variant:ident($reason:ty)),* $(,)?) => {
         /// The failed outcome of a `ctx` call that a body returns (`?` on the call). The run ends failed with the
         /// built-in code `FailedOutcomeReturned`, and this reason is its cause.
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, PartialEq)]
         pub enum CallFailure {
             $($variant($reason),)*
         }
@@ -1549,7 +1617,7 @@ call_failure!(
 /// `BuiltInCode::FailedOutcomeReturned`. A body that saw a stop request ends cleanly with `Stopped`.
 // A task body may return the failed outcome of one of its calls, a `Maybe…` too,
 // as Python and TypeScript bodies can.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AttemptStop<E> {
     /// The attempt fails with a declared error.
     Failed(E),
@@ -1572,7 +1640,7 @@ impl<E> From<StopRequested> for AttemptStop<E> {
 
 /// The failed outcome of an `attempt.app()` call or an attempt read, as a task body returns it. Only a conversion
 /// from a failed outcome makes one.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AttemptCallFailure {
     /// A `Not…` outcome: the call wrote nothing (or read nothing).
     Not {
@@ -1588,7 +1656,7 @@ pub enum AttemptCallFailure {
 }
 
 /// The facts of the reason of a returned call failure, copied from its typed reason.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ReasonFacts {
     pub code: ReasonCode,
@@ -1708,7 +1776,7 @@ impl<E> From<MaybeApplied> for AttemptStop<E> {
 /// with `.into()`, and so do a step that did not complete (`failure.into()`) and the failed outcome of a `ctx` call.
 /// `?` passes on a step with no declared error (`StepError<NoError>`); for a step with a declared error `?` does not
 /// compile, so a declared error that a task adds later fails the build on that line.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RunStop<E> {
     /// The run fails with a declared error.
     Failed(E),
@@ -1967,6 +2035,26 @@ impl WorkflowContext {
         )
         .await;
         members.decode_wait_first(answer, self.inner.codec.as_ref())
+    }
+    /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
+    /// instant). A wait never stops work: the other members stay as they are.
+    pub async fn wait_first_list<M: AnyWaitMember>(
+        &self,
+        members: Vec<M>,
+        until: impl TimeBound,
+    ) -> FirstOfList<M::Answer> {
+        let wires = members
+            .iter()
+            .map(|member| member.to_wait_member_wire(CallName::Wait, &self.inner.specs))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
+        let answer = durable_calls::run_wait_first(
+            &self.inner,
+            wires,
+            crate::sealed::BoundSource::to_bound(&until),
+        )
+        .await;
+        decode_wait_first_list(&members, answer, self.inner.codec.as_ref())
     }
     /// Waits for every pending member (1 to 8); answers their ends in order.
     pub async fn wait_all<M: WaitAllMembers>(&self, pending: M) -> M::Answers {
@@ -2264,7 +2352,7 @@ impl WorkflowContext {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// The input of a run end hook of a durable function: the run, its input and how it ended.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 #[non_exhaustive]
 pub struct RunEndHookInput<In, T, E> {
     pub run: DurableRunRef<In, T, E>,
@@ -2273,7 +2361,7 @@ pub struct RunEndHookInput<In, T, E> {
 }
 
 /// The input of a run end hook of a graph: the run, its input and how it ended.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 #[non_exhaustive]
 pub struct GraphRunEndHookInput<In, T> {
     pub run: GraphRunRef<In, T>,
@@ -2282,7 +2370,7 @@ pub struct GraphRunEndHookInput<In, T> {
 }
 
 /// How a step ended, as its step end hook sees it.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum StepEnd<T, E, N> {
     /// The step's task run or child run ended.
     Ended(Result<T, StepError<E, N>>),
@@ -2295,7 +2383,7 @@ pub enum StepEnd<T, E, N> {
 
 /// The input of a step end hook: the run, the 1-based step number, the step's input, and how the step ended. `N`:
 /// the reasons of `NotCompleted` of the step's kind (`DurableChildEndReason`, `GraphChildEndReason` for a child).
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 #[non_exhaustive]
 pub struct StepEndHookInput<In, T, E, N = StepEndReason> {
     pub run: WorkflowRunId,
@@ -2646,5 +2734,51 @@ mod first_of_tests {
             .downcast::<crate::HorsiesDefect>()
             .expect("a HorsiesDefect");
         assert_eq!(defect.subject, "wait_first");
+    }
+
+    #[test]
+    fn a_list_wait_names_the_member_by_its_index() {
+        let members = vec![
+            WaitMember::<SignalReceived<u32, ()>>::of_signal("first", None),
+            WaitMember::<SignalReceived<u32, ()>>::of_signal("second", None),
+        ];
+        match decode_wait_first_list(
+            &members,
+            WaitFirstAnswer::SignalReceived {
+                member: 1,
+                signal: received("9"),
+            },
+            crate::bodies::core_codec_of(None).as_ref(),
+        ) {
+            FirstOfList::First { member, answer } => {
+                assert_eq!(member, 1);
+                assert_eq!(answer.payload, 9);
+            }
+            other => panic!("another answer: {other:?}"),
+        }
+        let reached_at = "2026-12-17T10:00:00Z".parse().expect("an instant");
+        assert!(matches!(
+            decode_wait_first_list(
+                &members,
+                WaitFirstAnswer::TimeReached { reached_at },
+                crate::bodies::core_codec_of(None).as_ref(),
+            ),
+            FirstOfList::TimeReached(_)
+        ));
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            decode_wait_first_list(
+                &members,
+                WaitFirstAnswer::SignalReceived {
+                    member: 2,
+                    signal: received("1"),
+                },
+                crate::bodies::core_codec_of(None).as_ref(),
+            )
+        }));
+        let defect = caught
+            .expect_err("a defect")
+            .downcast::<crate::HorsiesDefect>()
+            .expect("a HorsiesDefect");
+        assert_eq!(defect.subject, "wait_first_list");
     }
 }

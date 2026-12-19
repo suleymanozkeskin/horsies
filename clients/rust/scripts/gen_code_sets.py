@@ -526,7 +526,7 @@ def render(model: model_module.Model) -> str:
         uses = ", ".join(f"`{key}`" for key in group.uses)
         out.append("")
         out.append(f"/// The reasons of {uses}.")
-        out.append("#[derive(Debug, Clone)]")
+        out.append("#[derive(Debug, Clone, PartialEq)]")
         out.append(f"pub enum {group.name} {{")
         for reason in group.reasons:
             code_set = group.code_sets.get(reason)

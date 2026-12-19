@@ -885,7 +885,7 @@ pub enum CheckSeverity {
 }
 
 /// One problem or finding: its code, its severity, its subject (a definition or a setting) and what to fix.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ConfigProblem {
     pub code: CheckProblemCode,
@@ -914,7 +914,7 @@ impl std::fmt::Display for CheckSubject {
 /// `check` passed: the definitions checked and the graph builders run on their check inputs. `findings` lists what it
 /// could not check (each with `CheckSeverity::Finding`, for example a body with no source). `Display` lists every
 /// default that a definition uses: queue, retry, retention, cancel grace.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct CheckPassed {
     pub definitions: u32,

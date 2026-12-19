@@ -18,13 +18,13 @@ use crate::sealed::Sealed;
 /// real value here before the later node runs. A stand-in is only for a field of a node input; any other use is a
 /// defect (`NODE_VALUE_USED_OUTSIDE_INPUT`).
 // The Rust form of a node value is `NodeValue<T>`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NodeValue<T> {
     form: NodeValueForm<T>,
 }
 
 /// A node value is a stand-in while the graph is built, and the real value in the body of the later node.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum NodeValueForm<T> {
     StandIn {
         builder_id: u64,
@@ -99,12 +99,12 @@ impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for NodeValue<
 /// that tries one form and then the other guesses.
 // The form of a node value comes from the type. Stub change: `WorkNode::outcome`
 // and `outcomes_of` answer `NodeOutcomeValue<T, E, N>` in place of `NodeValue<NodeOutcome<T, E, N>>`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NodeOutcomeValue<T, E, N = NodeEndReason> {
     form: NodeOutcomeValueForm<T, E, N>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum NodeOutcomeValueForm<T, E, N> {
     StandIn {
         builder_id: u64,
@@ -146,7 +146,12 @@ impl<T: serde::Serialize, E: Send + Sync + 'static, N: crate::error_codec::EndRe
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match &self.form {
             NodeOutcomeValueForm::Real(Ok(value)) => {
-                serde_json::json!({ "kind": "ok", "value": value }).serialize(serializer)
+                #[derive(serde::Serialize)]
+                struct OkWire<'a, V: serde::Serialize> {
+                    kind: &'static str,
+                    value: &'a V,
+                }
+                OkWire { kind: "ok", value }.serialize(serializer)
             }
             NodeOutcomeValueForm::Real(Err(error)) => error.serialize(serializer),
             NodeOutcomeValueForm::StandIn {
@@ -165,7 +170,8 @@ impl<T: serde::Serialize, E: Send + Sync + 'static, N: crate::error_codec::EndRe
     }
 }
 
-/// Reads the core's outcome JSON. A `kind` that the core does not write is refused.
+/// Reads the core's outcome JSON from the raw text, so wide integers keep their digits. A `kind` that the core does
+/// not write is refused.
 impl<
     'de,
     T: serde::de::DeserializeOwned,
@@ -175,21 +181,24 @@ impl<
 {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error as _;
-        let raw = serde_json::Value::deserialize(deserializer)?;
-        let kind = raw
-            .get("kind")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned);
-        let outcome = match kind.as_deref() {
+        #[derive(serde::Deserialize)]
+        struct OutcomeHeader {
+            #[serde(default)]
+            kind: Option<String>,
+            #[serde(default)]
+            value: Option<Box<serde_json::value::RawValue>>,
+        }
+        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+        let header: OutcomeHeader = serde_json::from_str(raw.get()).map_err(D::Error::custom)?;
+        let outcome = match header.kind.as_deref() {
             Some("ok") => {
-                let value = raw
-                    .get("value")
-                    .cloned()
+                let value = header
+                    .value
                     .ok_or_else(|| D::Error::custom("an `ok` outcome has no `value`"))?;
-                Ok(serde_json::from_value::<T>(value).map_err(D::Error::custom)?)
+                Ok(serde_json::from_str::<T>(value.get()).map_err(D::Error::custom)?)
             }
             Some("err" | "cancelled" | "skipped" | "released") => {
-                Err(serde_json::from_value::<StepError<E, N>>(raw).map_err(D::Error::custom)?)
+                Err(serde_json::from_str::<StepError<E, N>>(raw.get()).map_err(D::Error::custom)?)
             }
             Some(other) => {
                 return Err(D::Error::custom(format!(
@@ -696,6 +705,25 @@ mod node_value_tests {
             .expect("reads")
             .into_inner();
         assert_eq!(outcome.expect("completed"), 7);
+    }
+
+    #[test]
+    fn a_node_value_of_an_outcome_reads_wide_integers_from_raw_bytes() {
+        register_error::<Declined>();
+        let max = r#"{"kind":"ok","value":340282366920938463463374607431768211455}"#;
+        let outcome = serde_json::from_str::<NodeOutcomeValue<u128, Declined>>(max)
+            .expect("reads")
+            .into_inner();
+        assert_eq!(outcome.expect("completed"), u128::MAX);
+        let wide = NodeOutcomeValue::<u128, Declined> {
+            form: NodeOutcomeValueForm::Real(Ok(u128::MAX)),
+        };
+        assert_eq!(serde_json::to_string(&wide).expect("writes"), max);
+        let below = r#"{"kind":"ok","value":-9223372036854775809}"#;
+        let outcome = serde_json::from_str::<NodeOutcomeValue<i128, Declined>>(below)
+            .expect("reads")
+            .into_inner();
+        assert_eq!(outcome.expect("completed"), -9223372036854775809i128);
     }
 
     #[test]

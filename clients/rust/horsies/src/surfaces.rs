@@ -1394,7 +1394,10 @@ pub(crate) async fn replay_test(
                 could_not_test,
             };
             Ok(match (groups.is_empty(), clean) {
-                (false, _) => ReplayAnswer::ReplayFoundProblems { groups },
+                (false, _) => ReplayAnswer::ReplayFoundProblems {
+                    groups,
+                    report: replay,
+                },
                 (true, true) => ReplayAnswer::ReplayClean { report: replay },
                 (true, false) => ReplayAnswer::ReplayIncomplete { report: replay },
             })
