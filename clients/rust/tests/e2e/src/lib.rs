@@ -18,9 +18,11 @@ pub mod invariants;
 pub mod ledger;
 pub mod liveness;
 pub mod mix;
+pub mod mix_helpers;
 pub mod mod_helpers;
 pub mod obs_ver_helpers;
 pub mod programs;
+pub mod sch_helpers;
 pub mod selection;
 pub mod wrk_txn_helpers;
 

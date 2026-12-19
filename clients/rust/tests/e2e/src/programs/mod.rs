@@ -65,31 +65,43 @@ macro_rules! blocking_effect_task {
 }
 
 pub mod audit;
+pub mod back_office;
 pub mod batch_import;
+pub mod books;
 pub mod boot_faults;
+pub mod capture;
+pub mod checkout;
 pub mod claim_flow;
+pub mod claims;
 pub mod common;
 pub mod console;
 pub mod deploy_check;
+pub mod dock;
 pub mod draining_nodes;
 pub mod fulfilment;
 pub mod intake;
+pub mod limits;
 pub mod loans;
 pub mod long_inline;
 pub mod lost_replies;
 pub mod monthly_report;
 pub mod noisy;
+pub mod notifications;
 pub mod observed_fulfilment;
 pub mod onboarding;
 pub mod one_seat;
 pub mod orders;
 pub mod poison_wake_up;
 pub mod pricing;
+pub mod queues;
+pub mod records;
 pub mod recovery_bound;
 pub mod recovery_chain;
 pub mod region_sync;
 pub mod render_jobs;
 pub mod rolling_restart;
+pub mod sched_ops;
+pub mod stops;
 pub mod storefront;
 pub mod sweep;
 pub mod topologies;
@@ -112,6 +124,12 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
         )?;
         console::register_notice_handlers(&client);
         return Ok(client);
+    }
+    if matches!(selection.program, Program::BackOffice) {
+        return back_office::create_worker_client(selection, database_url);
+    }
+    if matches!(selection.program, Program::SchedOps) {
+        return sched_ops::create_worker_client(selection, database_url);
     }
     if matches!(selection.program, Program::ObservedFulfilment) {
         let config = observed_fulfilment::configure(
@@ -230,6 +248,54 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
         Program::MonthlyReport => (
             monthly_report::definitions(selection.mode, selection.build),
             monthly_report::worker(selection.mode),
+        ),
+        Program::Claims => (
+            claims::definitions(selection.mode),
+            claims::worker(selection.mode),
+        ),
+        Program::Books => (
+            books::definitions(selection.mode),
+            books::worker(selection.mode),
+        ),
+        Program::Stops => (
+            stops::definitions(selection.mode),
+            stops::worker(selection.mode),
+        ),
+        Program::Limits => (
+            limits::definitions(selection.mode),
+            limits::worker(selection.mode),
+        ),
+        Program::Dock => (
+            dock::definitions(selection.mode),
+            dock::worker(selection.mode),
+        ),
+        Program::Checkout => (
+            checkout::definitions(selection.mode),
+            checkout::worker(selection.mode),
+        ),
+        Program::Queues => (
+            queues::definitions(selection.mode),
+            queues::worker(selection.mode, selection.build),
+        ),
+        Program::BackOffice => (
+            back_office::definitions(selection.mode),
+            back_office::worker(selection.mode),
+        ),
+        Program::SchedOps => (
+            sched_ops::definitions(selection.mode),
+            sched_ops::worker(selection.mode),
+        ),
+        Program::Capture => (
+            capture::definitions(selection.mode),
+            capture::worker(selection.mode),
+        ),
+        Program::Records => (
+            records::definitions(selection.mode),
+            records::worker(selection.mode),
+        ),
+        Program::Notifications => (
+            notifications::definitions(selection.mode),
+            notifications::worker(selection.mode),
         ),
     };
     Client::create(

@@ -1,0 +1,565 @@
+//! Scenario TSK-01: payment capture.
+//!
+//! Task `capture` retries by exponential backoff (4 attempts, base 1 s, no jitter) on the declared error
+//! `GatewayBusy`. Each attempt reads its fencing token twice, writes the output chunks `attempt <n> step <k>`
+//! (k = 1, 2), reads the value that an earlier attempt published, publishes `PROGRESS` as `<n><<value read, or none>`,
+//! and then ends by its case: `recovers`, `exhausts`, `not_listed`, `blocked` or `outlives`. Task `hold` waits at the
+//! gate `tsk01_hold`; `slow_hold` and `late_capture` share the queue `tsk01_capped` (`Cap::AtMost(1)`).
+
+use std::time::Duration;
+
+use horsies::blocking;
+use horsies::{
+    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Cap, Definitions, Execution,
+    HorsiesError, PublishedAnswer, PublishedValue, Queue, Retry, Task, TaskCall, TaskRunRef,
+    TaskSpec, Worker,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::flt_helpers::mixed_worker_seats;
+use crate::programs::common::{
+    GATED_BODY_TIMEOUT, apply, apply_blocking, start_only, start_only_blocking, wait_at_gate,
+    wait_at_gate_blocking,
+};
+use crate::selection::Mode;
+
+pub const RETRY_ATTEMPTS: u32 = 4;
+pub const RETRY_BASE: Duration = Duration::from_secs(1);
+pub const RETRY_MAX_DELAY: Duration = Duration::from_secs(10);
+pub const RECOVERS_ON: u32 = 3;
+pub const WIDE_RETRY_BASE: Duration = Duration::from_secs(4);
+pub const EVERY_ATTEMPT_START_BY: Duration = Duration::from_secs(3);
+pub const FIRST_ATTEMPT_START_BY: Duration = Duration::from_secs(1);
+pub const OUTLIVES_FOR: Duration = Duration::from_secs(3);
+pub const SLOW_FOR: Duration = Duration::from_secs(3);
+pub const BODY_TIMEOUT_LONG: Duration = Duration::from_secs(30);
+pub const HOLD_GATE: &str = "tsk01_hold";
+pub const CAPPED_QUEUE: &str = "tsk01_capped";
+pub const ISOLATED_PROCESSES: u32 = 2;
+pub const SEATS_PER_SHARED_PROCESS: u32 = 4;
+
+pub const CAPPED: Queue = Queue::new(CAPPED_QUEUE, 50).cap(Cap::AtMost(1));
+pub const PROGRESS: PublishedValue<String> = PublishedValue::new("tsk01_progress");
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureIn {
+    pub r#ref: String,
+    pub case: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Captured {
+    pub r#ref: String,
+    pub attempt: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HoldIn {
+    pub r#ref: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    pub r#ref: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+pub enum CaptureError {
+    #[horsies(code = "TSK01_GATEWAY_BUSY")]
+    GatewayBusy { attempt: u32 },
+    #[horsies(code = "TSK01_CARD_DECLINED")]
+    CardDeclined { attempt: u32 },
+}
+
+pub fn progress_text(attempt: u32, earlier: &str) -> String {
+    format!("{attempt}<{earlier}")
+}
+
+pub fn chunk_text(attempt: u32, step: u32) -> Vec<u8> {
+    format!("attempt {attempt} step {step}").into_bytes()
+}
+
+fn ending(value: &CaptureIn, attempt: u32) -> Option<CaptureError> {
+    match value.case.as_str() {
+        "recovers" => {
+            if attempt < RECOVERS_ON {
+                Some(CaptureError::GatewayBusy { attempt })
+            } else {
+                None
+            }
+        }
+        "exhausts" | "blocked" => Some(CaptureError::GatewayBusy { attempt }),
+        "not_listed" => Some(CaptureError::CardDeclined { attempt }),
+        "outlives" => None,
+        unknown => panic!("no such case {unknown}"),
+    }
+}
+
+fn capture_retry() -> Retry<CaptureError> {
+    Retry::exponential(RETRY_ATTEMPTS, RETRY_BASE, RETRY_MAX_DELAY)
+        .on(CaptureError::TSK01_GATEWAY_BUSY)
+}
+
+fn wide_retry() -> Retry<CaptureError> {
+    Retry::exponential(RETRY_ATTEMPTS, WIDE_RETRY_BASE, RETRY_MAX_DELAY)
+        .on(CaptureError::TSK01_GATEWAY_BUSY)
+}
+
+macro_rules! async_program {
+    ($module:ident, $execution:expr) => {
+        pub mod $module {
+            use super::*;
+
+            pub struct Capture;
+            impl Task for Capture {
+                const NAME: &'static str = "tsk01_capture";
+                type Input = CaptureIn;
+                type Output = Captured;
+                type Error = CaptureError;
+
+                fn spec() -> TaskSpec<Self> {
+                    TaskSpec::new($execution, BODY_TIMEOUT_LONG)
+                        .retry(capture_retry())
+                        .publish(PROGRESS)
+                }
+
+                async fn run(
+                    attempt: Attempt,
+                    input: CaptureIn,
+                ) -> Result<Captured, AttemptStop<CaptureError>> {
+                    let first = attempt.fencing_token();
+                    let second = attempt.fencing_token();
+                    if first != second {
+                        panic!("two reads of the fencing token in one attempt: {first}, {second}");
+                    }
+                    start_only("capture", &input.r#ref, &attempt).await;
+                    for step in [1_u32, 2_u32] {
+                        attempt
+                            .output()
+                            .write(&chunk_text(attempt.number(), step))
+                            .await;
+                    }
+                    let earlier_text = match attempt.read_published(PROGRESS).await {
+                        Ok(PublishedAnswer::Published(earlier)) => earlier,
+                        Ok(PublishedAnswer::NotPublishedYet) | Err(_) => "none".to_owned(),
+                    };
+                    attempt
+                        .publish(PROGRESS, progress_text(attempt.number(), &earlier_text))
+                        .await;
+                    if input.case == "outlives" {
+                        tokio::time::sleep(OUTLIVES_FOR).await;
+                    }
+                    if let Some(failure) = ending(&input, attempt.number()) {
+                        return Err(failure.into());
+                    }
+                    apply("capture", &input.r#ref, &attempt).await;
+                    Ok(Captured {
+                        r#ref: input.r#ref,
+                        attempt: attempt.number(),
+                    })
+                }
+            }
+
+            pub struct CaptureWide;
+            impl Task for CaptureWide {
+                const NAME: &'static str = "tsk01_capture_wide";
+                type Input = CaptureIn;
+                type Output = Captured;
+                type Error = CaptureError;
+
+                fn spec() -> TaskSpec<Self> {
+                    TaskSpec::new($execution, BODY_TIMEOUT_LONG)
+                        .retry(wide_retry())
+                        .publish(PROGRESS)
+                }
+
+                async fn run(
+                    attempt: Attempt,
+                    input: CaptureIn,
+                ) -> Result<Captured, AttemptStop<CaptureError>> {
+                    let first = attempt.fencing_token();
+                    let second = attempt.fencing_token();
+                    if first != second {
+                        panic!("two reads of the fencing token in one attempt: {first}, {second}");
+                    }
+                    start_only("capture", &input.r#ref, &attempt).await;
+                    for step in [1_u32, 2_u32] {
+                        attempt
+                            .output()
+                            .write(&chunk_text(attempt.number(), step))
+                            .await;
+                    }
+                    let earlier_text = match attempt.read_published(PROGRESS).await {
+                        Ok(PublishedAnswer::Published(earlier)) => earlier,
+                        Ok(PublishedAnswer::NotPublishedYet) | Err(_) => "none".to_owned(),
+                    };
+                    attempt
+                        .publish(PROGRESS, progress_text(attempt.number(), &earlier_text))
+                        .await;
+                    if let Some(failure) = ending(&input, attempt.number()) {
+                        return Err(failure.into());
+                    }
+                    apply("capture", &input.r#ref, &attempt).await;
+                    Ok(Captured {
+                        r#ref: input.r#ref,
+                        attempt: attempt.number(),
+                    })
+                }
+            }
+
+            pub struct Hold;
+            impl Task for Hold {
+                const NAME: &'static str = "tsk01_hold";
+                type Input = HoldIn;
+                type Output = Held;
+                type Error = horsies::NoError;
+
+                fn spec() -> TaskSpec<Self> {
+                    TaskSpec::new($execution, GATED_BODY_TIMEOUT)
+                }
+
+                async fn run(
+                    attempt: Attempt,
+                    input: HoldIn,
+                ) -> Result<Held, AttemptStop<horsies::NoError>> {
+                    start_only("hold", &input.r#ref, &attempt).await;
+                    wait_at_gate("hold", &input.r#ref, HOLD_GATE).await;
+                    Ok(Held { r#ref: input.r#ref })
+                }
+            }
+
+            pub struct SlowHold;
+            impl Task for SlowHold {
+                const NAME: &'static str = "tsk01_slow_hold";
+                type Input = HoldIn;
+                type Output = Held;
+                type Error = horsies::NoError;
+
+                fn spec() -> TaskSpec<Self> {
+                    TaskSpec::new($execution, BODY_TIMEOUT_LONG).queue(CAPPED)
+                }
+
+                async fn run(
+                    attempt: Attempt,
+                    input: HoldIn,
+                ) -> Result<Held, AttemptStop<horsies::NoError>> {
+                    start_only("slow_hold", &input.r#ref, &attempt).await;
+                    tokio::time::sleep(SLOW_FOR).await;
+                    Ok(Held { r#ref: input.r#ref })
+                }
+            }
+
+            pub struct LateCapture;
+            impl Task for LateCapture {
+                const NAME: &'static str = "tsk01_late_capture";
+                type Input = HoldIn;
+                type Output = Held;
+                type Error = horsies::NoError;
+
+                fn spec() -> TaskSpec<Self> {
+                    TaskSpec::new($execution, BODY_TIMEOUT_LONG).queue(CAPPED)
+                }
+
+                async fn run(
+                    attempt: Attempt,
+                    input: HoldIn,
+                ) -> Result<Held, AttemptStop<horsies::NoError>> {
+                    start_only("late_capture", &input.r#ref, &attempt).await;
+                    apply("late_capture", &input.r#ref, &attempt).await;
+                    Ok(Held { r#ref: input.r#ref })
+                }
+            }
+
+            pub fn definitions() -> Definitions {
+                Definitions::new()
+                    .task::<Capture>()
+                    .task::<CaptureWide>()
+                    .task::<Hold>()
+                    .task::<SlowHold>()
+                    .task::<LateCapture>()
+            }
+
+            pub fn capture_call(input: CaptureIn) -> TaskCall<CaptureIn, Captured, CaptureError> {
+                Capture::call(input)
+            }
+            pub fn capture_wide_call(
+                input: CaptureIn,
+            ) -> TaskCall<CaptureIn, Captured, CaptureError> {
+                CaptureWide::call(input)
+            }
+            pub fn hold_call(input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+                Hold::call(input)
+            }
+            pub fn slow_hold_call(input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+                SlowHold::call(input)
+            }
+            pub fn late_capture_call(input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+                LateCapture::call(input)
+            }
+        }
+    };
+}
+
+pub mod shared_thread {
+    use super::*;
+
+    pub struct Capture;
+    impl BlockingTask for Capture {
+        const NAME: &'static str = "tsk01_capture";
+        type Input = CaptureIn;
+        type Output = Captured;
+        type Error = CaptureError;
+
+        fn spec() -> BlockingTaskSpec<Self> {
+            BlockingTaskSpec::new(Execution::Shared, BODY_TIMEOUT_LONG)
+                .retry(capture_retry())
+                .publish(PROGRESS)
+        }
+
+        fn run(
+            attempt: blocking::Attempt,
+            input: CaptureIn,
+        ) -> Result<Captured, AttemptStop<CaptureError>> {
+            let first = attempt.fencing_token();
+            let second = attempt.fencing_token();
+            if first != second {
+                panic!("two reads of the fencing token in one attempt: {first}, {second}");
+            }
+            start_only_blocking("capture", &input.r#ref, &attempt);
+            for step in [1_u32, 2_u32] {
+                attempt.output().write(&chunk_text(attempt.number(), step));
+            }
+            let earlier_text = match attempt.read_published(PROGRESS) {
+                Ok(PublishedAnswer::Published(earlier)) => earlier,
+                Ok(PublishedAnswer::NotPublishedYet) | Err(_) => "none".to_owned(),
+            };
+            attempt.publish(PROGRESS, progress_text(attempt.number(), &earlier_text));
+            if input.case == "outlives" {
+                std::thread::sleep(OUTLIVES_FOR);
+            }
+            if let Some(failure) = ending(&input, attempt.number()) {
+                return Err(failure.into());
+            }
+            apply_blocking("capture", &input.r#ref, &attempt);
+            Ok(Captured {
+                r#ref: input.r#ref,
+                attempt: attempt.number(),
+            })
+        }
+    }
+
+    pub struct CaptureWide;
+    impl BlockingTask for CaptureWide {
+        const NAME: &'static str = "tsk01_capture_wide";
+        type Input = CaptureIn;
+        type Output = Captured;
+        type Error = CaptureError;
+
+        fn spec() -> BlockingTaskSpec<Self> {
+            BlockingTaskSpec::new(Execution::Shared, BODY_TIMEOUT_LONG)
+                .retry(wide_retry())
+                .publish(PROGRESS)
+        }
+
+        fn run(
+            attempt: blocking::Attempt,
+            input: CaptureIn,
+        ) -> Result<Captured, AttemptStop<CaptureError>> {
+            let first = attempt.fencing_token();
+            let second = attempt.fencing_token();
+            if first != second {
+                panic!("two reads of the fencing token in one attempt: {first}, {second}");
+            }
+            start_only_blocking("capture", &input.r#ref, &attempt);
+            for step in [1_u32, 2_u32] {
+                attempt.output().write(&chunk_text(attempt.number(), step));
+            }
+            let earlier_text = match attempt.read_published(PROGRESS) {
+                Ok(PublishedAnswer::Published(earlier)) => earlier,
+                Ok(PublishedAnswer::NotPublishedYet) | Err(_) => "none".to_owned(),
+            };
+            attempt.publish(PROGRESS, progress_text(attempt.number(), &earlier_text));
+            if let Some(failure) = ending(&input, attempt.number()) {
+                return Err(failure.into());
+            }
+            apply_blocking("capture", &input.r#ref, &attempt);
+            Ok(Captured {
+                r#ref: input.r#ref,
+                attempt: attempt.number(),
+            })
+        }
+    }
+
+    pub struct Hold;
+    impl BlockingTask for Hold {
+        const NAME: &'static str = "tsk01_hold";
+        type Input = HoldIn;
+        type Output = Held;
+        type Error = horsies::NoError;
+
+        fn spec() -> BlockingTaskSpec<Self> {
+            BlockingTaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT)
+        }
+
+        fn run(
+            attempt: blocking::Attempt,
+            input: HoldIn,
+        ) -> Result<Held, AttemptStop<horsies::NoError>> {
+            start_only_blocking("hold", &input.r#ref, &attempt);
+            wait_at_gate_blocking("hold", &input.r#ref, HOLD_GATE);
+            Ok(Held { r#ref: input.r#ref })
+        }
+    }
+
+    pub struct SlowHold;
+    impl BlockingTask for SlowHold {
+        const NAME: &'static str = "tsk01_slow_hold";
+        type Input = HoldIn;
+        type Output = Held;
+        type Error = horsies::NoError;
+
+        fn spec() -> BlockingTaskSpec<Self> {
+            BlockingTaskSpec::new(Execution::Shared, BODY_TIMEOUT_LONG).queue(CAPPED)
+        }
+
+        fn run(
+            attempt: blocking::Attempt,
+            input: HoldIn,
+        ) -> Result<Held, AttemptStop<horsies::NoError>> {
+            start_only_blocking("slow_hold", &input.r#ref, &attempt);
+            std::thread::sleep(SLOW_FOR);
+            Ok(Held { r#ref: input.r#ref })
+        }
+    }
+
+    pub struct LateCapture;
+    impl BlockingTask for LateCapture {
+        const NAME: &'static str = "tsk01_late_capture";
+        type Input = HoldIn;
+        type Output = Held;
+        type Error = horsies::NoError;
+
+        fn spec() -> BlockingTaskSpec<Self> {
+            BlockingTaskSpec::new(Execution::Shared, BODY_TIMEOUT_LONG).queue(CAPPED)
+        }
+
+        fn run(
+            attempt: blocking::Attempt,
+            input: HoldIn,
+        ) -> Result<Held, AttemptStop<horsies::NoError>> {
+            start_only_blocking("late_capture", &input.r#ref, &attempt);
+            apply_blocking("late_capture", &input.r#ref, &attempt);
+            Ok(Held { r#ref: input.r#ref })
+        }
+    }
+
+    pub fn definitions() -> Definitions {
+        Definitions::new()
+            .blocking_task::<Capture>()
+            .blocking_task::<CaptureWide>()
+            .blocking_task::<Hold>()
+            .blocking_task::<SlowHold>()
+            .blocking_task::<LateCapture>()
+    }
+
+    pub fn capture_call(input: CaptureIn) -> TaskCall<CaptureIn, Captured, CaptureError> {
+        Capture::call(input)
+    }
+    pub fn capture_wide_call(input: CaptureIn) -> TaskCall<CaptureIn, Captured, CaptureError> {
+        CaptureWide::call(input)
+    }
+    pub fn hold_call(input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+        Hold::call(input)
+    }
+    pub fn slow_hold_call(input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+        SlowHold::call(input)
+    }
+    pub fn late_capture_call(input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+        LateCapture::call(input)
+    }
+}
+
+async_program!(isolated, Execution::Isolated);
+async_program!(shared_async, Execution::Shared);
+
+pub fn definitions(mode: Mode) -> Definitions {
+    match mode {
+        Mode::Isolated => isolated::definitions(),
+        Mode::SharedAsync => shared_async::definitions(),
+        Mode::SharedThread => shared_thread::definitions(),
+    }
+}
+
+pub fn worker(mode: Mode) -> Worker {
+    mixed_worker_seats(
+        &format!("tsk01-{}", mode.name()),
+        ISOLATED_PROCESSES,
+        SEATS_PER_SHARED_PROCESS,
+    )
+}
+
+pub fn capture_call(mode: Mode, input: CaptureIn) -> TaskCall<CaptureIn, Captured, CaptureError> {
+    match mode {
+        Mode::Isolated => isolated::capture_call(input),
+        Mode::SharedAsync => shared_async::capture_call(input),
+        Mode::SharedThread => shared_thread::capture_call(input),
+    }
+}
+
+pub fn capture_wide_call(
+    mode: Mode,
+    input: CaptureIn,
+) -> TaskCall<CaptureIn, Captured, CaptureError> {
+    match mode {
+        Mode::Isolated => isolated::capture_wide_call(input),
+        Mode::SharedAsync => shared_async::capture_wide_call(input),
+        Mode::SharedThread => shared_thread::capture_wide_call(input),
+    }
+}
+
+pub fn hold_call(mode: Mode, input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+    match mode {
+        Mode::Isolated => isolated::hold_call(input),
+        Mode::SharedAsync => shared_async::hold_call(input),
+        Mode::SharedThread => shared_thread::hold_call(input),
+    }
+}
+
+pub fn slow_hold_call(mode: Mode, input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+    match mode {
+        Mode::Isolated => isolated::slow_hold_call(input),
+        Mode::SharedAsync => shared_async::slow_hold_call(input),
+        Mode::SharedThread => shared_thread::slow_hold_call(input),
+    }
+}
+
+pub fn late_capture_call(mode: Mode, input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+    match mode {
+        Mode::Isolated => isolated::late_capture_call(input),
+        Mode::SharedAsync => shared_async::late_capture_call(input),
+        Mode::SharedThread => shared_thread::late_capture_call(input),
+    }
+}
+
+pub type CaptureRef = TaskRunRef<CaptureIn, Captured, CaptureError>;
+pub type HoldRef = TaskRunRef<HoldIn, Held, horsies::NoError>;
+
+pub fn capture_ref(id: horsies::TaskRunId) -> CaptureRef {
+    isolated::Capture::ref_of(id)
+}
+
+pub fn capture_wide_ref(id: horsies::TaskRunId) -> CaptureRef {
+    isolated::CaptureWide::ref_of(id)
+}
+
+pub fn hold_ref(id: horsies::TaskRunId) -> HoldRef {
+    isolated::Hold::ref_of(id)
+}
+
+pub fn slow_hold_ref(id: horsies::TaskRunId) -> HoldRef {
+    isolated::SlowHold::ref_of(id)
+}
+
+pub fn late_capture_ref(id: horsies::TaskRunId) -> HoldRef {
+    isolated::LateCapture::ref_of(id)
+}

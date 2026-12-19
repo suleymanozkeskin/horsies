@@ -72,6 +72,30 @@ pub enum Program {
     Pricing,
     /// VER-04: reports.
     MonthlyReport,
+    /// MIX-01: claims intake across seat kinds.
+    Claims,
+    /// MIX-02: ledger graph across seat kinds.
+    Books,
+    /// MIX-03: dispatch across seat kinds.
+    Stops,
+    /// LIM-01: vendor API quotas.
+    Limits,
+    /// LIM-02: warehouse dock slots.
+    Dock,
+    /// LIM-03: checkout keys.
+    Checkout,
+    /// QUE-01: shared infrastructure queues.
+    Queues,
+    /// SCH-01: back office schedules.
+    BackOffice,
+    /// SCH-02: schedule operations.
+    SchedOps,
+    /// TSK-01: payment capture.
+    Capture,
+    /// DAT-01: customer records.
+    Records,
+    /// HOK-01: end hooks.
+    Notifications,
 }
 
 impl Program {
@@ -106,6 +130,18 @@ impl Program {
             Program::ClaimFlow => "claim_flow",
             Program::Pricing => "pricing",
             Program::MonthlyReport => "monthly_report",
+            Program::Claims => "claims",
+            Program::Books => "books",
+            Program::Stops => "stops",
+            Program::Limits => "limits",
+            Program::Dock => "dock",
+            Program::Checkout => "checkout",
+            Program::Queues => "queues",
+            Program::BackOffice => "back_office",
+            Program::SchedOps => "sched_ops",
+            Program::Capture => "capture",
+            Program::Records => "records",
+            Program::Notifications => "notifications",
         }
     }
 
@@ -140,6 +176,18 @@ impl Program {
             "claim_flow" => Ok(Program::ClaimFlow),
             "pricing" => Ok(Program::Pricing),
             "monthly_report" => Ok(Program::MonthlyReport),
+            "claims" => Ok(Program::Claims),
+            "books" => Ok(Program::Books),
+            "stops" => Ok(Program::Stops),
+            "limits" => Ok(Program::Limits),
+            "dock" => Ok(Program::Dock),
+            "checkout" => Ok(Program::Checkout),
+            "queues" => Ok(Program::Queues),
+            "back_office" => Ok(Program::BackOffice),
+            "sched_ops" => Ok(Program::SchedOps),
+            "capture" => Ok(Program::Capture),
+            "records" => Ok(Program::Records),
+            "notifications" => Ok(Program::Notifications),
             other => Err(SelectionError::Unknown {
                 variable: PROGRAM_VARIABLE,
                 text: other.to_owned(),
@@ -210,6 +258,8 @@ pub enum Build {
     ReportThreeSections,
     ReportFourSections,
     ReportNoReport,
+    QueOneSeat,
+    QueManySeat,
 }
 
 impl Build {
@@ -231,6 +281,8 @@ impl Build {
             Build::ReportThreeSections => "report_three_sections",
             Build::ReportFourSections => "report_four_sections",
             Build::ReportNoReport => "report_no_report",
+            Build::QueOneSeat => "que_one_seat",
+            Build::QueManySeat => "que_many_seat",
         }
     }
 
@@ -252,6 +304,8 @@ impl Build {
             "report_three_sections" => Ok(Build::ReportThreeSections),
             "report_four_sections" => Ok(Build::ReportFourSections),
             "report_no_report" => Ok(Build::ReportNoReport),
+            "que_one_seat" => Ok(Build::QueOneSeat),
+            "que_many_seat" => Ok(Build::QueManySeat),
             other => Err(SelectionError::Unknown {
                 variable: BUILD_VARIABLE,
                 text: other.to_owned(),
