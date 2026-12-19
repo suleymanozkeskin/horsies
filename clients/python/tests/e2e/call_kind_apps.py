@@ -77,7 +77,9 @@ def worker_app(name: str, definitions: horsies.Definitions) -> horsies.AsyncHors
             shutdown_wait_limit=timedelta(seconds=10),
         ),
     )
-    assert isinstance(created, horsies.Ok), created
+    if isinstance(created, horsies.Err):
+        problems = [(p.code.value, p.subject.text, p.detail) for p in created.error.problems]
+        raise AssertionError(f'the app {name} was refused: {created.error.code.value} {problems}')
     return created.value
 
 

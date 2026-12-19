@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import TYPE_CHECKING, Final, cast
 
 from horsies._class_markers import error_code_mark_of
@@ -21,7 +21,7 @@ from horsies.core.codec import declared_error_classes
 
 if TYPE_CHECKING:
     from horsies._app import ConfigProblem
-    from horsies._definitions import DatabaseStepTask, Definitions, Queue, Retry, Schedule, Task
+    from horsies._definitions import DatabaseStepTask, Definitions, Queue, Retry, Task
 
 TIMEOUT_MINIMUM: Final[timedelta] = timedelta(seconds=1)
 """The least task timeout (the API model: `1 s..49.7 days`)."""
@@ -37,6 +37,11 @@ RETRY_ATTEMPTS_MAXIMUM: Final[int] = 32_767
 
 QUEUE_PRIORITY_MINIMUM: Final[int] = 1
 QUEUE_PRIORITY_MAXIMUM: Final[int] = 100
+
+QUEUE_PRIORITY_WIRE_MAXIMUM: Final[int] = 32_767
+"""The most that the bridge can hand to the core as a queue priority: the queue declarations hold a signed 16-bit
+priority and the worker settings an unsigned 32-bit one, so both hold 0 to 32,767 (a negative priority fits neither). The core refuses the values of this range outside
+1 to 100 itself."""
 
 QUEUE_CAP_MINIMUM: Final[int] = 1
 QUEUE_CAP_MAXIMUM: Final[int] = 2_147_483_647
@@ -54,9 +59,6 @@ WIRE_INTEGER_MAXIMUM: Final[int] = 18_446_744_073_709_551_615
 
 _MICROSECONDS_PER_SECOND: Final[int] = 1_000_000
 
-_PATTERN_PROBE_START: Final[datetime] = datetime(2000, 1, 1, tzinfo=UTC)
-_PATTERN_PROBE_END: Final[datetime] = datetime(2000, 1, 2, tzinfo=UTC)
-"""A day of fire times is asked to read the pattern of a schedule: the read refuses a pattern that cannot be read."""
 
 
 def _problem(code: CheckProblemCode, subject: str, detail: str) -> ConfigProblem:
@@ -86,15 +88,23 @@ def _retry_problems(subject: str, retry: Retry) -> list[ConfigProblem]:
     ]
 
 
+def _queue_priority_problems(queue: Queue) -> list[ConfigProblem]:
+    """A priority that the bridge cannot hand to the core stops in the wire conversion before the core check: it is
+    refused here with the problem of the core (`VALUE_OUT_OF_BOUND` of the queue). A priority inside the wire range is
+    left to the core."""
+    if 0 <= queue._priority <= QUEUE_PRIORITY_WIRE_MAXIMUM:
+        return []
+    return [
+        _out_of_bound(
+            f'queue {queue._name}',
+            f'`priority` is {queue._priority}; the bound is {QUEUE_PRIORITY_MINIMUM}..={QUEUE_PRIORITY_MAXIMUM}',
+        )
+    ]
+
+
 def _queue_problems(queue: Queue) -> list[ConfigProblem]:
     subject = f'queue {queue._name}'
     problems: list[ConfigProblem] = []
-    if not QUEUE_PRIORITY_MINIMUM <= queue._priority <= QUEUE_PRIORITY_MAXIMUM:
-        problems.append(
-            _out_of_bound(
-                subject, f'priority is {queue._priority}; it is {QUEUE_PRIORITY_MINIMUM} to {QUEUE_PRIORITY_MAXIMUM}'
-            )
-        )
     limit = queue._cap._limit
     if limit is not None and not QUEUE_CAP_MINIMUM <= limit <= QUEUE_CAP_MAXIMUM:
         problems.append(_out_of_bound(subject, f'cap is {limit}; it is {QUEUE_CAP_MINIMUM} to {QUEUE_CAP_MAXIMUM}'))
@@ -102,7 +112,8 @@ def _queue_problems(queue: Queue) -> list[ConfigProblem]:
     return problems
 
 
-def _is_unencodable(text: str) -> bool:
+def is_unencodable_text(text: str) -> bool:
+    """`True` when UTF-8 cannot encode `text` (a lone surrogate)."""
     try:
         text.encode('utf-8')
     except UnicodeEncodeError:
@@ -111,7 +122,7 @@ def _is_unencodable(text: str) -> bool:
 
 
 def _name_problems(subject: str, name: str) -> list[ConfigProblem]:
-    return [_unencodable_name(subject)] if _is_unencodable(name) else []
+    return [_unencodable_name(subject)] if is_unencodable_text(name) else []
 
 
 def _unencodable_name(subject: str) -> ConfigProblem:
@@ -143,7 +154,7 @@ def _database_step_problems(step: DatabaseStepTask[object, object, object]) -> l
 @dataclasses.dataclass(frozen=True)
 class DefinitionBounds:
     """The bound problems of the definitions, and whether the core can read the definitions at all. The core cannot
-    read a name that UTF-8 cannot encode or a schedule pattern that does not parse: its check is not asked then."""
+    read a name that UTF-8 cannot encode or a queue priority outside the wire range: its check is not asked then (it would report the same cause again)."""
 
     problems: tuple[ConfigProblem, ...]
     core_can_read: bool
@@ -152,9 +163,9 @@ class DefinitionBounds:
 def definition_bounds(definitions: Definitions, *, queues_checked_by_core: bool = False) -> DefinitionBounds:
     """Every bound problem of the tasks and the queues of `definitions`: a task first, then each distinct queue.
 
-    The core checks the priority and the cap of the queues of a worker when it builds the worker
-    (`queues_checked_by_core`): the queues are then left to it, and a negative value is found by `config_bound_problems`
-    before the core is asked. With no worker the core does not check them, and they are checked here.
+    A queue priority outside the wire range is refused here (`_queue_priority_problems`); the core checks the rest. The
+    core checks the cap of the queues of a worker when it builds the worker (`queues_checked_by_core`): the caps are then left to it.
+    With no worker the core does not check them, and they are checked here.
     """
     from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task
 
@@ -173,21 +184,24 @@ def definition_bounds(definitions: Definitions, *, queues_checked_by_core: bool 
             found.extend(_name_problems(f'workflow {workflow.name}', workflow.name))
             found.extend(_error_code_problems(f'workflow {workflow.name}', typed_workflow._err_type))
             queues.append(typed_workflow._execution._queue)
-    pattern_unreadable = False
     for schedule in definitions._schedules:
         found.extend(_name_problems(f'schedule {schedule._name}', schedule._name))
-        pattern_problem = _schedule_pattern_problem(schedule)
-        if pattern_problem is not None:
-            found.append(pattern_problem)
-            pattern_unreadable = True
     seen: set[tuple[str, int, int | None]] = set()
-    for queue in () if queues_checked_by_core else queues:
+    priority_refused = False
+    for queue in queues:
         identity = (queue._name, queue._priority, queue._cap._limit)
-        if identity not in seen:
-            seen.add(identity)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        priority_problems = _queue_priority_problems(queue)
+        priority_refused = priority_refused or bool(priority_problems)
+        found.extend(priority_problems)
+        if not queues_checked_by_core:
             found.extend(_queue_problems(queue))
     name_unencodable = any(problem.code is CheckProblemCode.NAME_INVALID for problem in found)
-    return DefinitionBounds(problems=tuple(found), core_can_read=not (name_unencodable or pattern_unreadable))
+    return DefinitionBounds(
+        problems=tuple(found), core_can_read=not (name_unencodable or priority_refused)
+    )
 
 
 def _error_code_problems(subject: str, error_type: object) -> list[ConfigProblem]:
@@ -208,17 +222,6 @@ def _error_code_problems(subject: str, error_type: object) -> list[ConfigProblem
     return problems
 
 
-def _schedule_pattern_problem(schedule: Schedule) -> ConfigProblem | None:
-    """A problem when the pattern of a schedule cannot be read: one read of the first fire time asks the core, with
-    no I/O (`SchedulePattern.fire_times`)."""
-    from horsies._outcomes import Err
-
-    read = schedule._pattern.fire_times(schedule._timezone, _PATTERN_PROBE_START, _PATTERN_PROBE_END, 1)
-    if isinstance(read, Err):
-        return _out_of_bound(f'schedule {schedule._name}', read.error.detail)
-    return None
-
-
 def _integer_problems(path: str, value: object, found: list[ConfigProblem]) -> None:
     """A whole number of the compiled settings below 0 or above `WIRE_INTEGER_MAXIMUM`, and the same in a nested list
     or mapping. A boolean is not a number here."""
@@ -237,6 +240,21 @@ def _integer_problems(path: str, value: object, found: list[ConfigProblem]) -> N
             _integer_problems(f'{path}[{index}]', item, found)
 
 
+def _worker_without_queue_priorities(worker: object) -> object:
+    """The compiled worker settings without the priorities of its queues. A priority is a fact of the definitions and
+    `definition_bounds` refuses it once, as the queue; the worker queues carry the same value."""
+    if not isinstance(worker, Mapping):
+        return worker
+    # SAFETY: `isinstance(worker, Mapping)` above; the compiled worker settings are a mapping with text keys.
+    settings: dict[str, object] = dict(cast('Mapping[str, object]', worker))
+    queues = settings.get('queues')
+    if isinstance(queues, Sequence) and not isinstance(queues, (str, bytes)):
+        # SAFETY: `queues` is the list of queue mappings that `_collect_queues` compiled.
+        queue_list = cast('Sequence[Mapping[str, object]]', queues)
+        settings['queues'] = [{key: value for key, value in queue.items() if key != 'priority'} for queue in queue_list]
+    return settings
+
+
 def config_bound_problems(
     config: Mapping[str, object], cluster_settings: Mapping[str, object]
 ) -> list[ConfigProblem]:
@@ -246,8 +264,9 @@ def config_bound_problems(
     from horsies._app import LogFormat
 
     found: list[ConfigProblem] = []
-    for key in ('database', 'worker', 'scheduler', 'app_databases'):
+    for key in ('database', 'scheduler', 'app_databases'):
         _integer_problems(key, config.get(key), found)
+    _integer_problems('worker', _worker_without_queue_priorities(config.get('worker')), found)
     _integer_problems('cluster', cluster_settings, found)
     telemetry = cast('Mapping[str, object]', config['telemetry'])
     logs = telemetry['logs']
@@ -280,7 +299,7 @@ def config_bound_problems(
             )
     database = cast('Mapping[str, object]', config['database'])
     url = database['url']
-    if isinstance(url, str) and _is_unencodable(url):
+    if isinstance(url, str) and is_unencodable_text(url):
         found.append(
             _problem(
                 CheckProblemCode.DATABASE_URL_MALFORMED, 'config database.url', 'the url has a character that UTF-8 cannot encode'
@@ -289,6 +308,6 @@ def config_bound_problems(
     worker = config.get('worker')
     if isinstance(worker, Mapping):
         name = cast('Mapping[str, object]', worker)['name']
-        if isinstance(name, str) and _is_unencodable(name):
+        if isinstance(name, str) and is_unencodable_text(name):
             found.append(_unencodable_name('config worker.name'))
     return found

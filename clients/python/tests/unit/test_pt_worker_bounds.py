@@ -187,12 +187,41 @@ def _queue_task(priority: int) -> Any:
     return task
 
 
-def test_a_queue_priority_of_one_and_of_a_hundred_is_accepted_and_zero_and_101_are_refused_for_a_worker() -> None:
+def _problem_pairs(created: Any) -> list[tuple[horsies.CheckProblemCode, str]]:
+    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+    return [(problem.code, problem.subject.text) for problem in created.error.problems]
+
+
+def _producer_only(definitions: horsies.Definitions) -> Any:
+    return horsies.AsyncHorsies.create(definitions, database=horsies.Database(url='postgresql://u@h/d'))
+
+
+def test_a_queue_priority_of_one_and_of_a_hundred_is_accepted() -> None:
     for accepted in (1, 50, 100):
         assert isinstance(_create(_async_processes(), horsies.Definitions(tasks=(_queue_task(accepted),))), horsies.Ok)
-    for refused in (0, 101):
-        created = _create(_async_processes(), horsies.Definitions(tasks=(_queue_task(refused),)))
-        _refused_setting(created, 'queues[0].priority', '1..=100')
+
+
+@pytest.mark.parametrize('refused', [0, 101])
+def test_a_queue_priority_outside_1_to_100_is_refused_by_the_core_as_the_queue_and_with_a_worker_also_as_the_worker_setting(
+    refused: int,
+) -> None:
+    definitions = horsies.Definitions(tasks=(_queue_task(refused),))
+    out_of_bound = horsies.CheckProblemCode.VALUE_OUT_OF_BOUND
+    assert _problem_pairs(_producer_only(definitions)) == [(out_of_bound, 'queue pt_queue')]
+    assert _problem_pairs(_create(_async_processes(), definitions)) == [
+        (out_of_bound, 'queue pt_queue'),
+        (out_of_bound, 'worker'),
+    ]
+
+
+@pytest.mark.parametrize('refused', [-1, 32_768, 70_000, 2**32, 2**64])
+def test_a_queue_priority_that_the_bridge_cannot_hand_to_the_core_is_refused_once_as_the_queue_not_raised(
+    refused: int,
+) -> None:
+    definitions = horsies.Definitions(tasks=(_queue_task(refused),))
+    expected = [(horsies.CheckProblemCode.VALUE_OUT_OF_BOUND, 'queue pt_queue')]
+    assert _problem_pairs(_producer_only(definitions)) == expected
+    assert _problem_pairs(_create(_async_processes(), definitions)) == expected
 
 
 # --- the largest cluster cap ---------------------------------------------------------------------------------------
@@ -249,6 +278,8 @@ def test_a_child_is_started_with_the_interpreter_of_the_parent_and_the_child_mod
         'log_level': 'INFO',
     }
     monkeypatch.delenv('HORSIES_APP_LOCATOR')
+    # A command-text entry cannot be run again, so the child gets the locator program (`serve()` refuses this entry).
+    monkeypatch.setattr(sys, 'orig_argv', [sys.executable, '-c', 'pass'])
     assert compile_mod._default_child_launch()['command'] == {
         'program': sys.executable,
         'args': ['-m', 'horsies.core.worker.child_main'],
