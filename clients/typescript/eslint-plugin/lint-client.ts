@@ -101,6 +101,72 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
       "rethrows a caught value that is not an I/O error with a code; it can only be a defect.",
   },
   {
+    file: "v9/json_text.ts",
+    function: "numberOfLiteral",
+    reason:
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+  },
+  {
+    file: "v9/json_text.ts",
+    function: "expect",
+    reason:
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+  },
+  {
+    file: "v9/json_text.ts",
+    function: "number",
+    reason:
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+  },
+  {
+    file: "v9/json_text.ts",
+    function: "hex4",
+    reason:
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+  },
+  {
+    file: "v9/json_text.ts",
+    function: "escape",
+    reason:
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+  },
+  {
+    file: "v9/json_text.ts",
+    function: "string",
+    reason:
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+  },
+  {
+    file: "v9/json_text.ts",
+    function: "readMemberKey",
+    reason:
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+  },
+  {
+    file: "v9/json_text.ts",
+    function: "addValue",
+    reason:
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+  },
+  {
+    file: "v9/json_text.ts",
+    function: "closesAfterValue",
+    reason:
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+  },
+  {
+    file: "v9/json_text.ts",
+    function: "readDocument",
+    reason:
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+  },
+  {
+    file: "v9/json_text.ts",
+    function: "parseJsonText",
+    reason:
+      "rethrows an error of the reader that is not a `JsonRefused`; it can only be a defect.",
+  },
+  {
     file: "v9/caller_tx.ts",
     function: "encodeStepParam",
     reason:
