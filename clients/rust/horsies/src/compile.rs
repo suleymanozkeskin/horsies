@@ -754,6 +754,30 @@ fn push_node_targets(
     }
 }
 
+/// The build context of a check input `plain` of the graph `name` at `version`: a root run that a caller sent, with the
+/// input in its stored form (the plain codec byte, then the JSON).
+fn check_input_context(
+    name: &str,
+    version: WorkflowVersionNumber,
+    plain: &[u8],
+) -> horsies_core::host::GraphBuildContext {
+    let mut stored = Vec::with_capacity(1 + plain.len());
+    stored.push(0x00);
+    stored.extend_from_slice(plain);
+    horsies_core::host::GraphBuildContext {
+        workflow_run_id: uuid::Uuid::nil(),
+        root_workflow_run_id: uuid::Uuid::nil(),
+        parent_workflow_run_id: None,
+        workflow_name: name.to_owned(),
+        version: version.get(),
+        origin: horsies_core::host::WorkflowRunOrigin::SentByCaller,
+        root_origin: horsies_core::host::WorkflowRunOrigin::SentByCaller,
+        depth: 0,
+        plain_input: Some(plain.to_vec()),
+        stored_input: stored,
+    }
+}
+
 /// Runs the builder of a graph version on each of its check inputs: each blueprint goes to the check, and the targets
 /// of its nodes are the step targets of the version. A check input that does not encode, or a builder that fails on
 /// one, is a problem of this client. The builder runs only for a version that the code keys hold (`code_version`).
@@ -803,28 +827,14 @@ fn build_check_inputs(
                 continue;
             }
         };
-        let mut stored = Vec::with_capacity(1 + plain.len());
-        stored.push(0x00);
-        stored.extend_from_slice(plain);
-        let ctx = horsies_core::host::GraphBuildContext {
-            workflow_run_id: uuid::Uuid::nil(),
-            root_workflow_run_id: uuid::Uuid::nil(),
-            parent_workflow_run_id: None,
-            workflow_name: entry.name.to_owned(),
-            version: version.get(),
-            origin: horsies_core::host::WorkflowRunOrigin::SentByCaller,
-            root_origin: horsies_core::host::WorkflowRunOrigin::SentByCaller,
-            depth: 0,
-            plain_input: Some(plain.clone()),
-            stored_input: stored.clone(),
-        };
+        let ctx = check_input_context(entry.name, version, plain);
         match build_check(out.specs, &ctx) {
             Ok(blueprint) => {
                 push_node_targets(&mut step_targets, &blueprint);
                 out.blueprints.push(BuiltBlueprint {
                     workflow_name: entry.name.to_owned(),
                     version: declared_version(entry.version),
-                    check_input: stored,
+                    check_input: ctx.stored_input,
                     blueprint,
                 });
             }
@@ -843,8 +853,8 @@ fn build_check_inputs(
 /// The body of a workflow version as declared, with its code registered under its key and its step targets.
 ///
 /// A durable body is registered only with a segment limit inside its bound: the code holds the limit as a
-/// `SegmentStepLimit`. For a limit outside it, the check refuses the declared limit (`VALUE_OUT_OF_BOUND`) and lists
-/// the version as having no body (`IMPLEMENTATION_NOT_LISTED`); this client makes no limit up.
+/// `SegmentStepLimit`. For a limit outside it, no body is registered and the check refuses the declared limit
+/// (`VALUE_OUT_OF_BOUND`); this client makes no limit up.
 fn version_body(
     registry: &Registry,
     entry: &WorkflowEntry,
@@ -1120,10 +1130,11 @@ fn declared_cluster_settings(cluster: &Cluster) -> DeclaredClusterSettings {
 // The app
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The declared tasks of the registry (its queued tasks, then its database step tasks) and the stored options text of
-/// each task for its inline and database steps (`step_options_text`).
+/// The declared tasks of the registry (its queued tasks, then its database step tasks), the error codes that they
+/// declare, and the stored options text of each task for its inline and database steps (`step_options_text`).
 struct DeclaredTasks {
     tasks: Vec<DeclaredTask>,
+    error_codes: Vec<String>,
     task_option_texts: HashMap<&'static str, String>,
     db_step_option_texts: HashMap<&'static str, String>,
 }
@@ -1136,6 +1147,7 @@ fn declared_tasks(
 ) -> DeclaredTasks {
     let mut declared = DeclaredTasks {
         tasks: Vec::new(),
+        error_codes: Vec::new(),
         task_option_texts: HashMap::new(),
         db_step_option_texts: HashMap::new(),
     };
@@ -1144,6 +1156,7 @@ fn declared_tasks(
             collect_run_limit(limit, run_limits, problems);
         }
         client_problems.extend(cancel_grace_problem(entry));
+        push_unique_error_codes(&mut declared.error_codes, entry.error_codes);
         let task = declared_task(entry, problems);
         if let Some(text) = step_options_text(&task) {
             declared.task_option_texts.insert(entry.name, text);
@@ -1151,6 +1164,7 @@ fn declared_tasks(
         declared.tasks.push(task);
     }
     for entry in &registry.database_steps {
+        push_unique_error_codes(&mut declared.error_codes, entry.error_codes);
         let task = declared_database_step(entry, problems);
         if let Some(text) = step_options_text(&task) {
             declared.db_step_option_texts.insert(entry.name, text);
@@ -1221,6 +1235,23 @@ fn task_bodies(
     (registered, database_steps)
 }
 
+/// The call specs that the bodies of the app read: the stored options texts of the steps and the stored value limit of
+/// the cluster. A limit that does not fit `usize` (a target narrower than 64 bits) is above `STORED_VALUE_MAXIMUM`,
+/// which the check refuses, so no body of this app runs and the limit of the specs is that maximum.
+fn call_specs_of(
+    registry: &Registry,
+    declared: &DeclaredTasks,
+    cluster: &Cluster,
+) -> Arc<CallSpecs> {
+    let stored_value_limit = usize::try_from(cluster.stored_value_limit_bytes)
+        .unwrap_or(horsies_core::values::STORED_VALUE_MAXIMUM);
+    Arc::new(registry.call_specs_with(
+        &declared.task_option_texts,
+        &declared.db_step_option_texts,
+        stored_value_limit,
+    ))
+}
+
 /// Makes the declared definitions and the code parts of `registry`, under the cluster settings `cluster`, optional
 /// value codec `codec`, and optional child start hook `child_start`.
 pub(crate) fn compile(
@@ -1231,31 +1262,17 @@ pub(crate) fn compile(
 ) -> Compiled {
     let mut problems: Vec<CheckProblem> = Vec::new();
     let mut client_problems: Vec<ClientCheckProblem> = Vec::new();
-    let mut error_codes: Vec<String> = Vec::new();
     let mut run_limits: Vec<DeclaredRunLimit> = Vec::new();
     let mut value_types: ValueTypes = BTreeMap::new();
 
     check_queues(registry, &mut problems);
-    let declared = declared_tasks(
+    let mut declared = declared_tasks(
         registry,
         &mut run_limits,
         &mut problems,
         &mut client_problems,
     );
-    for entry in &registry.tasks {
-        push_unique_error_codes(&mut error_codes, entry.error_codes);
-    }
-    for entry in &registry.database_steps {
-        push_unique_error_codes(&mut error_codes, entry.error_codes);
-    }
-
-    let stored_value_limit = usize::try_from(cluster.stored_value_limit_bytes)
-        .unwrap_or(horsies_core::values::STORED_VALUE_MAXIMUM);
-    let specs = Arc::new(registry.call_specs_with(
-        &declared.task_option_texts,
-        &declared.db_step_option_texts,
-        stored_value_limit,
-    ));
+    let specs = call_specs_of(registry, &declared, cluster);
     let core_codec = crate::bodies::core_codec_of(codec);
     let (tasks, database_steps) = task_bodies(registry, &specs, &mut value_types, &mut problems);
 
@@ -1263,7 +1280,7 @@ pub(crate) fn compile(
         specs: &specs,
         core_codec: &core_codec,
         run_limits: &mut run_limits,
-        error_codes: &mut error_codes,
+        error_codes: &mut declared.error_codes,
         workflow_code: WorkflowCode::new(),
         value_types: &mut value_types,
         blueprints: Vec::new(),
@@ -1288,7 +1305,7 @@ pub(crate) fn compile(
     let definitions = DeclaredDefinitions {
         queues: registry.queues().iter().map(declared_queue).collect(),
         retention_classes: retention_classes(registry, &code_schedules),
-        error_codes,
+        error_codes: declared.error_codes,
         run_limits,
         tasks: declared.tasks,
         workflows,
