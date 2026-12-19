@@ -82,7 +82,7 @@ async def run_case(case: Case) -> CaseObserved | CaseNotObserved:
             driven_at = time.monotonic()
             if not isinstance(driven, Driven):
                 return CaseNotObserved(driven, case.seed, CaseTimes(created_at - started, driven_at - created_at, 0.0, 0.0))
-            observation = await observe(case, pal, runtime, url, driven)
+            observation = await observe(case, pal, runtime.app, url, driven)
             observed_at = time.monotonic()
             if isinstance(observation, EngineFailure):
                 return CaseNotObserved(

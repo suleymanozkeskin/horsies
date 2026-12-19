@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 import horsies
+from tests.e2e.generated.bounds import MAX_RUNS
 from tests.e2e.generated.palette import Palette
 from tests.e2e.generated.palette_types import RunIn
 from tests.e2e.generated.program_text import parse_run
@@ -115,8 +116,23 @@ async def _path_of_task(app: horsies.AsyncHorsies, ref: horsies.TaskRunRef[objec
     return path
 
 
+@dataclass(frozen=True, slots=True)
+class _RunMadeDuringIndexing:
+    """A live engine made a run between two lists of one indexing pass; the pass starts again."""
+
+
 async def index_runs(app: horsies.AsyncHorsies, pal: Palette) -> dict[str, RunHandle] | EngineFailure:
-    """Every run of the case that exists now, by path."""
+    """Every run of the case that exists now, by path. On live workers a run may appear while the lists are read: the pass
+    then starts again. Each repeat sees at least one more run, and a case makes at most `MAX_RUNS` of them, so
+    `MAX_RUNS + 1` passes end the loop."""
+    for _ in range(MAX_RUNS + 1):
+        indexed = await _index_pass(app, pal)
+        if not isinstance(indexed, _RunMadeDuringIndexing):
+            return indexed
+    return EngineFailure('index_runs', f'the set of runs changed in each of {MAX_RUNS + 1} passes')
+
+
+async def _index_pass(app: horsies.AsyncHorsies, pal: Palette) -> dict[str, RunHandle] | EngineFailure | _RunMadeDuringIndexing:
     listed = await _pages(app, horsies.RunFilter.workflow_runs())
     if isinstance(listed, EngineFailure):
         return listed
@@ -143,7 +159,7 @@ async def index_runs(app: horsies.AsyncHorsies, pal: Palette) -> dict[str, RunHa
         if isinstance(added, EngineFailure):
             return added
         marked = await _mark_children(app, found, path_of_run, maker, ref)
-        if isinstance(marked, EngineFailure):
+        if isinstance(marked, (EngineFailure, _RunMadeDuringIndexing)):
             return marked
     for started in pal.start_log.records():
         # a started run is a root of its own tree: `children_of` does not list it, the log names its maker
@@ -161,12 +177,14 @@ async def _mark_children(
     path_of_run: dict[object, str],
     maker: str,
     ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
-) -> EngineFailure | None:
+) -> EngineFailure | _RunMadeDuringIndexing | None:
     children = await _pages(app, horsies.RunFilter.children_of(ref))
     if isinstance(children, EngineFailure):
         return children
     for item in children:
         assert isinstance(item, horsies.WorkflowRunSummary), item
+        if item.run not in path_of_run:
+            return _RunMadeDuringIndexing()
         path = path_of_run[item.run]
         handle = found[path]
         found[path] = RunHandle(handle.path, handle.kind, handle.name, handle.workflow_ref, handle.task_ref, maker)

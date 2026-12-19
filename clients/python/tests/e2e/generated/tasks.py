@@ -14,6 +14,7 @@ from typing import Final
 
 import horsies
 from tests.e2e.generated.bounds import RUN_LIMIT_PLACES
+from tests.e2e.generated.live_hold import PlantedBug, body_timeout, hold_async, hold_blocking, planted_bug
 from tests.e2e.generated.palette_plan import ModePlan, Placement
 from tests.e2e.generated.palette_spec import (
     DATABASE_TASKS,
@@ -27,7 +28,7 @@ from tests.e2e.generated.palette_spec import (
 from tests.e2e.generated.palette_types import GenError, WorkIn, WorkOut
 from tests.e2e.generated.views import digest_of_bound
 from tests.e2e.scenarios import ledger
-from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, LOSS_CODES, facts_of
+from tests.e2e.scenarios.programs.common import LOSS_CODES, facts_of
 
 DB_ROWS_TABLE: Final = 'public.e2e_db_rows'
 """The table of the database steps. In the public schema: the test runtime puts the engine in a schema of its own."""
@@ -71,18 +72,22 @@ async def async_body(attempt: horsies.AsyncAttempt, value: WorkIn) -> horsies.Ta
     await ledger.record_start_async(
         value.step_kind, value.path, facts, task_run_id=str(attempt.run), input_digest=_digest(value)
     )
+    await hold_async('before_effect', value.path)
     result = scripted_result(value, attempt.number)
     if isinstance(result, horsies.Ok):
         await ledger.apply_effect_async(value.step_kind, value.path, facts)
+        await hold_async('after_effect', value.path)
     return result
 
 
 def blocking_body(attempt: horsies.Attempt, value: WorkIn) -> horsies.TaskResult[WorkOut, GenError]:
     facts = facts_of(attempt)
     ledger.record_start(value.step_kind, value.path, facts, task_run_id=str(attempt.run), input_digest=_digest(value))
+    hold_blocking('before_effect', value.path)
     result = scripted_result(value, attempt.number)
     if isinstance(result, horsies.Ok):
         ledger.apply_effect(value.step_kind, value.path, facts)
+        hold_blocking('after_effect', value.path)
     return result
 
 
@@ -108,6 +113,8 @@ def retry_of(name: PaletteTask) -> horsies.Retry:
     if spec.max_attempts == 1:
         return horsies.Retry.none()
     on = _retry_on(spec)
+    if planted_bug() is PlantedBug.NO_LOSS_RETRY and spec.retry_on & LOSS_ONLY:
+        return horsies.Retry.none()
     delay = TIME_UNIT * spec.delay_units if spec.delay_units else FAST_RETRY_DELAY
     if name == 'gen_task_exponential':
         return horsies.Retry.exponential(
@@ -150,7 +157,7 @@ def define_task(name: PaletteTask, placement: Placement) -> horsies.Task[WorkIn,
     decorator = horsies.task(
         name,
         execution=placement.execution,
-        timeout=BODY_TIMEOUT,
+        timeout=body_timeout(),
         retry=retry_of(name),
         run_limit=run_limit_of(name),
     )
@@ -172,7 +179,7 @@ def define_task(name: PaletteTask, placement: Placement) -> horsies.Task[WorkIn,
 def define_database_task(name: PaletteTask, placement: Placement) -> horsies.DatabaseStepTask[WorkIn, WorkOut, GenError]:
     """One database step task. The body form follows the placement; a database step has no execution word."""
     assert name in DATABASE_TASKS, f'{name} is not a database step'
-    decorator = horsies.database_step_task(name, timeout=BODY_TIMEOUT, retry=retry_of(name))
+    decorator = horsies.database_step_task(name, timeout=body_timeout(), retry=retry_of(name))
     if placement.blocking:
 
         @decorator

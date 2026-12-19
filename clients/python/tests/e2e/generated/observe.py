@@ -351,10 +351,10 @@ def _durable_spec(program: Run, path: str) -> Durable | None:
 
 
 async def observe(
-    case: Case, pal: Palette, runtime: horsies.TestRuntime, url: str, driven: Driven
+    case: Case, pal: Palette, app: horsies.AsyncHorsies, url: str, driven: Driven
 ) -> JsonObject | EngineFailure:
-    """The observation of a driven case. Reads only; changes nothing."""
-    app = runtime.app
+    """The observation of a driven case, read through `app` (the app of the test runtime, or of a live caller). Reads only;
+    changes nothing."""
     indexed = await index_runs(app, pal)
     if isinstance(indexed, EngineFailure):
         return indexed
