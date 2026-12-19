@@ -54,7 +54,9 @@ fn stored_code_sizes() -> Vec<EnumSize> {
 const PINNED_SIZES: &[(i64, &[EnumSize])] = &[(
     1,
     &[
-        ("BuiltInCode", 28),
+        // 25 since the three DEADLINE_PASSED_* codes became deadline causes only: their texts are still written
+        // (`horsies_error_codes` stores the text), so a build of this minimum reads every code that a newer one writes.
+        ("BuiltInCode", 25),
         ("QuarantineReason", 16),
         ("RunEndKind", 4),
         ("AttemptEndedBy", 8),
@@ -127,7 +129,7 @@ fn a_grown_enum_is_a_mismatch_and_a_new_enum_has_no_pin() {
     grown[0].1 += 1;
     let difference = pin_mismatch(&grown, pinned).expect("a grown enum does not match");
     assert!(
-        difference.contains("BuiltInCode has 29 variants, the pin 28"),
+        difference.contains("BuiltInCode has 26 variants, the pin 25"),
         "{difference}"
     );
     let mut added = stored_code_sizes();
