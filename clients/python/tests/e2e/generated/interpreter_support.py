@@ -121,7 +121,8 @@ class HookRecord:
 
 
 class HookLog:
-    """The end hook task runs of one case (test runtime only); the runner clears it before each case."""
+    """The end hook task runs of one case that runs its bodies in this process (test runtime); the test runtime runner and
+    the live driver clear it before each case."""
 
     def __init__(self) -> None:
         self._records: list[HookRecord] = []

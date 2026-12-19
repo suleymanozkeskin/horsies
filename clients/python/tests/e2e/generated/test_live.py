@@ -154,6 +154,23 @@ async def test_a_live_keyed_start_answers_a_repeat_with_the_same_input_replayed_
     judged(case, result)
 
 
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_live_case_does_not_read_the_end_hook_runs_that_an_earlier_test_runtime_case_left_in_the_process() -> None:
+    """A test-runtime case with an end hook runs the hook task in this process and leaves its run in the hook log of the
+    palette; a live case of that mode must not read that run (it belongs to another database: `app.attempts` answers
+    `RUN_NOT_FOUND_MAY_STILL_COMMIT` and the live run gives no observation)."""
+    work = Work('r.s0', 'gen_task_none', (ScriptOk(),), hook=True)
+    body = (RunStep('queued', work, OnFailContinue()),)
+    earlier = Case(GEN_VERSION, '00000000000000c2', 'test_runtime', 'isolated', Durable('r', 1, body, ReturnOk()), (), ())
+    observed = await run_case(earlier)
+    assert isinstance(observed, CaseObserved), observed
+    assert 'r.s0.hook' in observed.observation['works'], 'the earlier case must leave an end hook run in the log'
+    case = live_case(LIVE_SEEDS['isolated'][0])
+    assert case.mode == 'isolated'
+    judged(case, await run_live_case(live_plan(case)))
+
+
 def planted_case() -> Case:
     """One step on a task that retries a process loss; a kill takes its attempt after the effect (the crash point
     `BEFORE_END_COMMIT`), so the model expects a lost attempt, a retry and a completed run."""

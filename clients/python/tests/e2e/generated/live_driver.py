@@ -371,6 +371,7 @@ async def drive_live(plan: LivePlan, url: str, workers: Workers, planted: Plante
     pal.read_log.clear()
     pal.send_log.clear()
     pal.start_log.clear()
+    pal.hook_log.clear()
     worker_env: dict[str, str] = {PLANT_VARIABLE: planted.value}
     if plan.held_gates:
         worker_env[HOLD_VARIABLE] = hold_text(plan.held_gates)
