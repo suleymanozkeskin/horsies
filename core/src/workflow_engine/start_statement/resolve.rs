@@ -220,8 +220,7 @@ fn check_run_id_clock(
         }
         .into());
     };
-    let max_skew =
-        ChronoDuration::seconds(i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or(300));
+    let max_skew = ChronoDuration::seconds(MAX_CLIENT_CLOCK_SKEW_SECS);
     let skewed = (id_time - db_now).abs() > max_skew;
     match (mode, skewed) {
         (StartMode::Fresh, true) => Err(StartWorkflowError::ClientClockSkewTooLarge {

@@ -897,11 +897,10 @@ pub async fn set_max_open(
     let old_max_open: i32 =
         column(limit_row, &LOCK_RUN_LIMIT_BY_NAME, "max_open").map_err(BrokerError::from)?;
 
-    let skew_secs = i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or(300);
     let probe_stmt = PROBE_SET_MAX_OPEN_COMMAND
         .bind()
         .value(&request.command_id)
-        .value(&skew_secs)
+        .value(&MAX_CLIENT_CLOCK_SKEW_SECS)
         .finish();
     let probe_rows = query_in(&mut tx, log, &probe_stmt, deadline)
         .await

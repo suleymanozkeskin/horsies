@@ -84,7 +84,7 @@ pub const LEAVES_PER_PERIOD: u16 = 16;
 pub const LEAF_LEAD_TIME_LEAVES: u16 = 2;
 
 /// Maximum tolerated client clock skew in seconds (5 minutes).
-pub const MAX_CLIENT_CLOCK_SKEW_SECS: u64 = 300;
+pub const MAX_CLIENT_CLOCK_SKEW_SECS: i64 = 300;
 
 /// Default retention window for `horsies_worker_states` snapshots in days.
 pub const DEFAULT_WORKER_SNAPSHOT_DAYS: u16 = 7;

@@ -215,13 +215,10 @@ pub(crate) async fn probe_command_id_in(
     command: &CommandRecordKey,
     deadline: WorkDeadline,
 ) -> Result<CommandProbe, BrokerError> {
-    let skew_secs = i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or_else(|_| {
-        panic!("MAX_CLIENT_CLOCK_SKEW_SECS {MAX_CLIENT_CLOCK_SKEW_SECS} passes i64")
-    });
     let statement = PROBE_COMMAND_ID
         .bind()
         .value(&command.command_id)
-        .value(&skew_secs)
+        .value(&MAX_CLIENT_CLOCK_SKEW_SECS)
         .value(&OPERATOR_COMMAND_SWEEP_MARK)
         .finish();
     let rows = query_in(tx, log, &statement, deadline).await?;

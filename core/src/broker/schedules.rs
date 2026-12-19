@@ -1861,14 +1861,13 @@ async fn probe_operator_command_in_tx(
     expected_subject: Option<i32>,
     deadline: WorkDeadline,
 ) -> Result<OperatorCommandProbe, ScheduleError> {
-    let skew_secs = i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or(300);
     let rows = query_in(
         tx,
         log,
         &PROBE_SCHEDULE_OPERATOR_COMMAND
             .bind()
             .value(&command_id)
-            .value(&skew_secs)
+            .value(&MAX_CLIENT_CLOCK_SKEW_SECS)
             .finish(),
         deadline,
     )

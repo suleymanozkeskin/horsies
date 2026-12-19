@@ -301,7 +301,7 @@ pub(crate) fn check_call_id_skew(
     let Some(id_time) = uuid7_birth_at(command_id) else {
         return Err(HeldSignalCallError::CallIdNotUuid7 { command_id });
     };
-    let skew = ChronoDuration::seconds(i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or(300));
+    let skew = ChronoDuration::seconds(MAX_CLIENT_CLOCK_SKEW_SECS);
     if (id_time - db_now).abs() > skew {
         return Err(HeldSignalCallError::ClientClockSkewTooLarge {
             command_id,

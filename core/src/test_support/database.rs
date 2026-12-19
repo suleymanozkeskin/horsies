@@ -27,6 +27,7 @@
 //! uses only its public API.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use horsies_core::db::{
@@ -191,6 +192,34 @@ pub(crate) fn with_database(url: &str, database: &str) -> String {
         Some((_, query)) => format!("{scheme}://{authority}/{database}?{query}"),
         None => format!("{scheme}://{authority}/{database}"),
     }
+}
+
+/// `url` with its host and port replaced by `proxy_addr` and `sslmode=disable`
+/// set, for a byte-level proxy between the client and PostgreSQL: the proxy
+/// reads plaintext protocol frames whatever the server's TLS setting. Other
+/// query parameters stay.
+pub(crate) fn proxied_url(url: &str, proxy_addr: SocketAddr) -> String {
+    let (scheme, rest) = url.split_once("://").expect("the test URL has a scheme");
+    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, remainder) = rest.split_at(authority_end);
+    let host = match authority.rsplit_once('@') {
+        Some((userinfo, _)) => format!("{userinfo}@{proxy_addr}"),
+        None => proxy_addr.to_string(),
+    };
+    let (path, query) = match remainder.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (remainder, None),
+    };
+    let mut parameters: Vec<&str> = query
+        .map(|query| {
+            query
+                .split('&')
+                .filter(|parameter| !parameter.is_empty() && !parameter.starts_with("sslmode="))
+                .collect()
+        })
+        .unwrap_or_default();
+    parameters.push("sslmode=disable");
+    format!("{scheme}://{host}{path}?{}", parameters.join("&"))
 }
 
 /// Opens one direct connection to `url`. Its driver runs as a task of the
