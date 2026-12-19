@@ -35,6 +35,7 @@ from tests.e2e.generated.case import (
     ArrivalMember,
     AtParentEnd,
     Behaviour,
+    BodyRaises,
     Bound,
     Case,
     ChildNode,
@@ -76,6 +77,7 @@ from tests.e2e.generated.case import (
     Record,
     Send,
     SendKey,
+    StartRun,
     RunningStepsName,
     Sleep,
     SleepNode,
@@ -112,6 +114,7 @@ from tests.e2e.generated.validate import (
     consumers_of,
     declared_signals,
     iter_runs,
+    closing_window,
     validate,
     worst_length,
     works_of,
@@ -133,6 +136,7 @@ SWARM_GROUPS: Final[tuple[str, ...]] = (
     'sends',
     'keys',
     'limits',
+    'quarantine',
 )
 
 # Every decision site and its weights. Generator tuning: a weight changes the share of a shape, never a verdict.
@@ -158,6 +162,7 @@ WEIGHTS: Final[Mapping[str, Mapping[str, int]]] = {
         'read': 2,
         'record': 1,
         'send': 4,
+        'start_run': 3,
     },
     'send_task': {
         'gen_task_none': 3,
@@ -182,7 +187,7 @@ WEIGHTS: Final[Mapping[str, Mapping[str, int]]] = {
     'database_task': {'gen_db_step': 3, 'gen_db_step_retry': 2},
     'behaviour': {'ok': 6, 'declared_error': 3, 'raises': 1},
     'on_fail': {'continue': 6, 'return_err': 2, 'return_outcome': 2},
-    'ending': {'ok': 5, 'err': 1},
+    'ending': {'ok': 5, 'err': 1, 'raises': 1},
     'at_parent_end': {'CANCEL': 1, 'KEEP_RUNNING': 1},
     'list_limit': {'per_creating_run': 1, 'none': 1},
     'wait_member': {'pending': 3, 'arrival': 2},
@@ -226,8 +231,9 @@ class _Scope:
     labels_made: int = 0
     path: str = 'r'
     keys_made: int = 0
-    sent_with_key: dict[str, Send] = field(default_factory=lambda: {})
-    """The first `Send` of each key text of this body: a replay repeats it, a conflict sends another work of its task."""
+    sent_with_key: dict[str, Send | StartRun] = field(default_factory=lambda: {})
+    """The first `Send` or `StartRun` of each key text of this body: a replay repeats it, a conflict makes another work of its
+    palette task or another run of its form."""
 
 
 class _Generator:
@@ -326,15 +332,24 @@ class _Generator:
         """A durable run whose worst length is at most `time_left` units."""
         scope = _Scope(path=path)
         body: list[Stmt] = []
+        blocked_endings: set[str] = set() if depth == 1 and self.groups['quarantine'] else {'raises'}
+        ending_word = self.rng.pick_text('ending', self._gated('ending', blocked_endings))
+        if ending_word == 'raises':
+            time_left = min(time_left, LAST_WINDOW - 1)  # the closing cancel needs one window after the body
         count = self.rng.between('body_len', 1, MAX_STATEMENTS)
         for index in range(count):
             stmt = self._statement(path, index, depth, time_left, tuple(body), scope)
             if stmt is None:
                 break
             body.append(stmt)
-        ending: Ending = ReturnOk()
-        if self.rng.pick_text('ending', WEIGHTS['ending']) == 'err':
-            ending = ReturnErr(self._code())
+        ending: Ending
+        match ending_word:
+            case 'err':
+                ending = ReturnErr(self._code())
+            case 'raises':
+                ending = BodyRaises()
+            case _:
+                ending = ReturnOk()
         return Durable(path, 1, tuple(body), ending)
 
     def _statement(
@@ -379,6 +394,8 @@ class _Generator:
             blocked.update({'publish', 'read', 'record'})
         if not self.groups['sends'] or self.runs_left < 1:
             blocked.add('send')
+        if not self.groups['sends'] or self.runs_left < 1 or not self.groups['children'] or depth >= MAX_RUN_DEPTH:
+            blocked.add('start_run')
         if room < 1 or not self.groups['timers']:
             blocked.update({'sleep', 'wait_first'})
         return blocked
@@ -424,36 +441,67 @@ class _Generator:
                 return Record(where)
             case 'send':
                 return self._send(where, room, scope)
+            case 'start_run':
+                return self._start_run(where, depth, room, scope)
             case _:
                 raise AssertionError(f'unknown statement kind {kind}')
 
-    def _send(self, where: str, room: int, scope: _Scope) -> Stmt:
-        """A `Send`: a fresh run (keyed or not), the repeat of an earlier keyed send, or a keyed send of another work."""
+    def _key_use(self, scope: _Scope, repeatable: list[str]) -> str:
+        """`none`, `fresh`, or (when `repeatable` holds a key of the right kind) `replay` or `conflict`."""
         blocked: set[str] = set()
         if not self.groups['keys']:
             blocked.update({'fresh', 'replay', 'conflict'})
-        if not scope.sent_with_key:
+        if not repeatable:
             blocked.update({'replay', 'conflict'})
-        use = self.rng.pick_text('send_key', self._gated('send_key', blocked))
+        return self.rng.pick_text('send_key', self._gated('send_key', blocked))
+
+    def _new_key(self, scope: _Scope) -> SendKey:
+        scope.keys_made += 1
+        keep = 'forever' if self.rng.pick_text('key_keep', WEIGHTS['key_keep']) == 'forever' else 'long'
+        return SendKey(f'{scope.path}#k{scope.keys_made}', keep)
+
+    def _earlier_keyed(self, scope: _Scope, kind: type[Send] | type[StartRun], texts: list[str]) -> Send | StartRun:
+        earlier = scope.sent_with_key[texts[self.rng.choose_index('send_key_pick', len(texts))]]
+        assert isinstance(earlier, kind) and earlier.key is not None
+        return earlier
+
+    def _send(self, where: str, room: int, scope: _Scope) -> Stmt:
+        """A `Send`: a fresh run (keyed or not), the repeat of an earlier keyed send, or a keyed send of another work."""
+        texts = sorted(t for t, s in scope.sent_with_key.items() if isinstance(s, Send))
+        use = self._key_use(scope, texts)
         if use in ('replay', 'conflict'):
-            texts = sorted(scope.sent_with_key)
-            first = scope.sent_with_key[texts[self.rng.choose_index('send_key_pick', len(texts))]]
-            assert first.key is not None
+            first = self._earlier_keyed(scope, Send, texts)
+            assert isinstance(first, Send) and first.key is not None
             if use == 'replay':
                 return first
             self.runs_left -= 1
             return Send(self._send_work(where, first.work.palette_task), first.key)
         task = self._send_task(scope, room)
         self.runs_left -= 1
-        key: SendKey | None = None
-        if use == 'fresh':
-            scope.keys_made += 1
-            keep = 'forever' if self.rng.pick_text('key_keep', WEIGHTS['key_keep']) == 'forever' else 'long'
-            key = SendKey(f'{scope.path}#k{scope.keys_made}', keep)
+        key = self._new_key(scope) if use == 'fresh' else None
         send = Send(self._send_work(where, task), key)
         if key is not None:
             scope.sent_with_key[key.text] = send
         return send
+
+    def _start_run(self, where: str, depth: int, room: int, scope: _Scope) -> Stmt:
+        """A `StartRun`: a fresh run (keyed or not), the repeat of an earlier keyed start, or a keyed start of another run of
+        the same form."""
+        texts = sorted(t for t, s in scope.sent_with_key.items() if isinstance(s, StartRun))
+        use = self._key_use(scope, texts)
+        if use in ('replay', 'conflict'):
+            first = self._earlier_keyed(scope, StartRun, texts)
+            assert isinstance(first, StartRun) and first.key is not None
+            if use == 'replay' or (isinstance(first.child, Graph) and self.runs_left < 2):
+                return first  # a conflicting graph needs its own run and one node
+            self.runs_left -= 1
+            other = self.graph(where, depth + 1, room) if isinstance(first.child, Graph) else self.durable(where, depth + 1, room)
+            return StartRun(other, first.key)
+        key = self._new_key(scope) if use == 'fresh' else None
+        start = StartRun(self._child(where, depth, room), key)
+        if key is not None:
+            scope.sent_with_key[key.text] = start
+        return start
 
     def _send_task(self, scope: _Scope, room: int) -> PaletteTaskName:
         blocked: set[str] = set()
@@ -686,6 +734,16 @@ class _Generator:
     def events(self, program: Run) -> tuple[Event, ...]:
         signals = self.signal_events(program) if self.groups['signals'] else ()
         cancels = self.cancel_events(program, signals) if self.groups['commands'] else ()
+        closing: tuple[Event, ...] = ()
+        if isinstance(program, Durable) and isinstance(program.ending, BodyRaises):
+            # a blocked root has no end: one cancel after the body can have raised closes it, alone in its window, and no
+            # other event names the root (validate: `quarantine`)
+            policy = self.rng.pick_text('running_steps', WEIGHTS['running_steps'])
+            steps: RunningStepsName = 'LET_RUNNING_STEPS_FINISH' if policy == 'LET_RUNNING_STEPS_FINISH' else 'STOP_RUNNING_STEPS'
+            closing = (Event(closing_window(program), CancelRun(program.path, steps)),)
+            signals = tuple(e for e in signals if e.kind.path != program.path)
+            cancels = tuple(e for e in cancels if e.kind.path != program.path)
+        cancels = (*(e for e in cancels if e.window not in {c.window for c in closing}), *closing)
         taken = {e.window for e in cancels}
         kept = tuple(e for e in signals if e.window not in taken)[: MAX_EVENTS - len(cancels)]
         return tuple(sorted((*kept, *cancels), key=lambda event: event.window))

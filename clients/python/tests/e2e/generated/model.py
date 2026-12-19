@@ -32,6 +32,7 @@ from tests.e2e.generated.case import (
     AllOf,
     AnyOf,
     ArrivalMember,
+    BodyRaises,
     CancelRun,
     Case,
     ChildNode,
@@ -66,6 +67,7 @@ from tests.e2e.generated.case import (
     Sleep,
     SleepNode,
     StartChild,
+    StartRun,
     StartStep,
     StartStepList,
     StepKindName,
@@ -486,6 +488,9 @@ Q_KEY_AFTER_REFUSED_SEND: Final[str] = 'Q-KEY-AFTER-REFUSED-SEND'
 Q_WAIT_TASK_RETRY: Final[str] = 'Q-WAIT-LIMIT-TASK-RETRY'
 """Design 1.2 lists no retry policy for `gen_task_wait`; the palette gives it two attempts, one unit apart, on the declared error,
 so that a waiter waits across a window. The place stays held across the retry (durable-reach-design.md, run limits)."""
+Q_OPEN_HANDLES_OF_BLOCKED_RUN: Final[str] = 'Q-OPEN-HANDLES-OF-A-BLOCKED-RUN'
+"""A body that raises blocks its run (D34). No promise says whether the steps and `CANCEL` children that the body had started and
+not waited for are cancelled at the block (as at a return, D16) or go on. The model applies D16."""
 Q_OPERATOR_CANCEL_POLICY: Final[str] = 'Q-OPERATOR-CANCEL-RUNNING-STEPS-POLICY-NO-OPEN-ATTEMPT'
 """R31 gives two policies for the steps that are running at a cancel. A cancel is sent at the start of a window, when no
 attempt of the test runtime is running (every attempt ends inside the window that starts it): both policies give one result."""
@@ -603,7 +608,14 @@ class _HandlesBlock:
     entry: dict[str, object]
 
 
-_Block: TypeAlias = _WaitBlock | _SleepBlock | _HandlesBlock
+@dataclass(slots=True)
+class _QuarantineBlock:
+    """The body raised after its last statement: the run is blocked (D34) and has no end until an outside cancel (R33)."""
+
+    window: int
+
+
+_Block: TypeAlias = _WaitBlock | _SleepBlock | _HandlesBlock | _QuarantineBlock
 
 
 @dataclass(slots=True)
@@ -666,6 +678,8 @@ class _Run:
     children_started: list[_Run] = field(default_factory=lambda: [])
     steps: list[_Step] = field(default_factory=lambda: [])
     sent: list[_Sent] = field(default_factory=lambda: [])
+    started: list[_Run] = field(default_factory=lambda: [])
+    starter: _Run | None = None
     published: list[str] = field(default_factory=lambda: [])
     reads: list[tuple[int, str]] = field(default_factory=lambda: [])
 
@@ -818,7 +832,7 @@ class _World:
         self.next_group = 0
         self.rank = 0
         self.sent: list[_Sent] = []
-        self.keys: dict[str, Work] = {}
+        self.keys: dict[str, Work | Run] = {}
 
     def next_rank(self) -> int:
         """The next rank of a queued attempt or dispatch: one counter for the whole case, so ranks of runs compare."""
@@ -842,8 +856,12 @@ class _World:
 
     # --- run starts ------------------------------------------------------------------------------------------
 
-    def start_run(self, spec: Run, parent: _Run | None, keep_running: bool, start_pass: int = 0) -> _Run:
-        run = _Run(spec, parent, self.window, keep_running)
+    def start_run(
+        self, spec: Run, parent: _Run | None, keep_running: bool, start_pass: int = 0, starter: _Run | None = None
+    ) -> _Run:
+        """A run begins. `parent`: the run whose step or node it is. `starter`: the run whose `StartRun` made it, a root of its
+        own tree that no end of the starter reaches."""
+        run = _Run(spec, parent, self.window, keep_running, starter=starter)
         run.start_key = (self.window, start_pass, self.next_rank())
         self.runs.append(run)
         self.by_path[spec.path] = run
@@ -899,6 +917,18 @@ class _World:
         if key is not None:
             self.keys[key.text] = work
         return 'sent'
+
+    def start_root(self, run: _Run, child: Run, key: SendKey | None) -> str:
+        """The answer word of one `StartRun`: `started`, `replayed` (the key names a run of an equal earlier start) or
+        `key_conflict`. The started run is a root of its own tree: the end of `run` does not reach it, and its end does not
+        wake `run`."""
+        if key is not None and key.text in self.keys:
+            return 'replayed' if self.keys[key.text] == child else 'key_conflict'
+        made = self.start_run(child, None, True, starter=run)
+        run.started.append(made)
+        if key is not None:
+            self.keys[key.text] = child
+        return 'started'
 
     def holders_of(self, work: Work) -> list[_Sent]:
         return [s for s in self.sent if s.step.work.palette_task == work.palette_task]
@@ -1114,7 +1144,7 @@ class _World:
         while run.end is None:
             block = run.block
             match block:
-                case _WaitBlock():
+                case _WaitBlock() | _QuarantineBlock():
                     return progressed
                 case _SleepBlock(until=until):
                     if self.window < until:
@@ -1143,6 +1173,14 @@ class _World:
                 self.finish(run, EndCompleted(None))
             case ReturnErr(code=code):
                 self.finish(run, EndFailed(ViewDeclared(code)))
+            case BodyRaises():
+                # D34: the run blocks and has no end. No promise says what happens to its open steps and `CANCEL` children
+                # (Q-OPEN-HANDLES-OF-A-BLOCKED-RUN); the model applies the rule of a return (D16): they are cancelled in this
+                # window, `KEEP_RUNNING` children go on.
+                self.assumptions.add(Q_OPEN_HANDLES_OF_BLOCKED_RUN)
+                run.block = _QuarantineBlock(self.window)
+                run.consumers = []
+                self.cancel_open_handles(run)
 
     def finish(self, run: _Run, end: RunEnd) -> None:
         """Ends `run` in this window. Its open handles are cancelled at the window's end (D16, D18, R32)."""
@@ -1150,6 +1188,10 @@ class _World:
         run.end_window = self.window
         run.block = None
         run.consumers = []
+        self.cancel_open_handles(run)
+
+    def cancel_open_handles(self, run: _Run) -> None:
+        """D16, D18, R32: the steps and `CANCEL` children that no wait or stop used are cancelled at the end of the window."""
         for handle in run.handles.values():
             if handle.consumed or handle.stopped:
                 continue
@@ -1237,6 +1279,11 @@ class _World:
             case Send(work=work, key=key):
                 entry['s'] = 'send'
                 entry['answer'] = self.send(run, work, key, index)
+                run.entries.append(entry)
+                run.pc += 1
+            case StartRun(child=child, key=key):
+                entry['s'] = 'start_run'
+                entry['answer'] = self.start_root(run, child, key)
                 run.entries.append(entry)
                 run.pc += 1
             case _:
@@ -1738,6 +1785,8 @@ class _World:
         for sent in run.sent:
             if sent.created == window:
                 sent.step.possible = True
+        for started in run.started:
+            self.mark_possible(started, window)
         for child in run.children_started:
             if child.keep_running:
                 self.mark_possible(child, window)
@@ -1753,6 +1802,8 @@ class _World:
         for sent in run.sent:
             if sent.created == window:
                 sent.step.possible = True
+        for started in run.started:
+            self.mark_possible(started, window)
         for child in run.children_started:
             self.mark_possible(child, window)
 
@@ -1834,7 +1885,7 @@ class _World:
                 end = EndCompleted(self.run_value(run))
             wakes = self.wake_causes(run)
             form: Literal['durable', 'graph'] = 'durable' if isinstance(run.spec, Durable) else 'graph'
-            maker = None if run.parent is None else run.parent.path
+            maker = run.starter.path if run.starter is not None else (None if run.parent is None else run.parent.path)
             runs[run.path] = RunExpectation(
                 run.path, form, run.start, end, run.end_window, run.possible, wakes, maker, self.published_of(run, end), tuple(run.reads)
             )

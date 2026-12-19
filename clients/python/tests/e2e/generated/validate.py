@@ -33,6 +33,7 @@ from tests.e2e.generated.case import (
     AllOf,
     AnyOf,
     ArrivalMember,
+    BodyRaises,
     Case,
     ChildNode,
     Durable,
@@ -66,6 +67,7 @@ from tests.e2e.generated.case import (
     Record,
     Send,
     SendSignal,
+    StartRun,
     TaskNode,
     ValueOf,
     WaitAll,
@@ -103,6 +105,7 @@ Rule = Literal[
     'binding',
     'graph_end',
     'signal',
+    'quarantine',
     'key',
     'limit',
     'event',
@@ -134,9 +137,20 @@ def iter_runs(run: Run) -> Iterator[tuple[Run, int]]:
 
 
 def child_runs(run: Run) -> tuple[Run, ...]:
+    """The runs below `run`: its children and the runs that its body starts. A `StartRun` that repeats an earlier keyed start
+    names the same run, so it is listed once."""
     match run:
         case Durable(body=body):
-            return tuple(s.child for s in body if isinstance(s, (RunChild, StartChild)))
+            found: list[Run] = []
+            for s in body:
+                match s:
+                    case RunChild(child=child) | StartChild(child=child):
+                        found.append(child)
+                    case StartRun(child=child) if child not in found:
+                        found.append(child)
+                    case _:
+                        pass
+            return tuple(found)
         case Graph(nodes=nodes):
             return tuple(n.child for n in nodes if isinstance(n, ChildNode))
 
@@ -210,6 +224,8 @@ def _durable_worst(body: tuple[object, ...]) -> int:
     line_end: dict[str, int] = {}
     for stmt in body:
         match stmt:
+            case StartRun(child=child):
+                kept_end = max(kept_end, now + worst_length(child))
             case Send(work=work):
                 # a run that waits for a place starts when the run before it in the line ends (a retry keeps the place)
                 start = now
@@ -276,6 +292,7 @@ def validate(case: Case) -> tuple[Violation, ...]:
     _check_header(case, found)
     _check_tree(case, found)
     _check_events(case, found)
+    _check_quarantine(case, found)
     _check_faults(case, found)
     return tuple(found)
 
@@ -329,11 +346,10 @@ def _check_send_scopes(runs: list[tuple[Run, int]], found: list[Violation]) -> N
         if not isinstance(run, Durable):
             continue
         for stmt in run.body:
-            if not isinstance(stmt, Send):
-                continue
-            if stmt.key is not None and key_owner.setdefault(stmt.key.text, run.path) != run.path:
-                found.append(Violation('key', stmt.key.text, f'used by {key_owner[stmt.key.text]} and by {run.path}'))
-            if stmt.work.palette_task in LIMITED_TASKS:
+            key = stmt.key if isinstance(stmt, (Send, StartRun)) else None
+            if key is not None and key_owner.setdefault(key.text, run.path) != run.path:
+                found.append(Violation('key', key.text, f'used by {key_owner[key.text]} and by {run.path}'))
+            if isinstance(stmt, Send) and stmt.work.palette_task in LIMITED_TASKS:
                 limit_senders.add(run.path)
     if len(limit_senders) > 1:
         found.append(Violation('limit', 'limited tasks', f'sent by {sorted(limit_senders)}: one run sends them all'))
@@ -420,10 +436,12 @@ def _check_durable(run: Durable, mode: Mode, found: list[Violation]) -> None:
                 pass
             case Send(work=work, key=key):
                 _check_send(work, key, where, found)
+            case StartRun(key=key):
+                _check_key_text(key, where, found)
     match run.ending:
         case ReturnErr(code=code):
             _check_code(code, run.path, found)
-        case ReturnOk():
+        case ReturnOk() | BodyRaises():
             pass
 
 
@@ -435,34 +453,56 @@ def _check_send(work: Work, key: SendKey | None, where: str, found: list[Violati
     for behaviour in work.script:
         if isinstance(behaviour, ScriptDeclaredError) and behaviour.code not in ERROR_CODES:
             found.append(Violation('script', work.path, f'unknown error code {behaviour.code}'))
+    _check_key_text(key, where, found)
+
+
+def _check_key_text(key: SendKey | None, where: str, found: list[Violation]) -> None:
     if key is not None and not 1 <= len(key.text.encode('ascii', errors='replace')) <= KEY_BYTES_MAXIMUM:
         found.append(Violation('key', where, f'key {key.text!r} has no 1 to {KEY_BYTES_MAXIMUM} ASCII bytes'))
     if key is not None and not key.text.isascii():
         found.append(Violation('key', where, f'key {key.text!r} is not ASCII'))
 
 
+def _kind_of_keyed(subject: Work | Run) -> str:
+    """What a key names: the palette task of a sent work, or the form of a started run. A key shared by two kinds is not
+    generated: the scope of a key is not modelled."""
+    match subject:
+        case Work(palette_task=task):
+            return task
+        case Durable():
+            return 'durable'
+        case Graph():
+            return 'graph'
+
+
 def _check_keys_and_limits(run: Durable, found: list[Violation]) -> None:
-    """A key names one work: the same key with an equal work repeats the send, with another work of the same palette task it
-    conflicts (a key shared by two palette tasks is not generated: the scope of a key is not modelled). The order of two
-    sends is the statement order, so a key is used in the body of one run only (checked by `_check_tree`)."""
-    first: dict[str, Work] = {}
+    """A key names one work or one started run: the same key with an equal subject repeats the call, with another subject of the
+    same kind it conflicts. The order of two calls is the statement order, so a key is used in the body of one run only
+    (checked by `_check_send_scopes`)."""
+    first: dict[str, Work | Run] = {}
     keys: dict[str, SendKey] = {}
-    keyed_works: dict[Work, SendKey | None] = {}
+    repeated: dict[Work | Run, SendKey | None] = {}
     for index, stmt in enumerate(run.body):
-        if not isinstance(stmt, Send):
+        match stmt:
+            case Send(work=subject, key=key):
+                pass
+            case StartRun(child=subject, key=key):
+                pass
+            case _:
+                continue
+        where = f'{run.path}.stmt{index}'
+        if subject in repeated and (key is None or repeated[subject] != key):
+            found.append(Violation('key', where, f'{subject.path} is made again without its key'))
+        repeated.setdefault(subject, key)
+        if key is None:
             continue
-        if stmt.work in keyed_works and (stmt.key is None or keyed_works[stmt.work] != stmt.key):
-            found.append(Violation('key', f'{run.path}.stmt{index}', f'work {stmt.work.path} is sent again without its key'))
-        keyed_works.setdefault(stmt.work, stmt.key)
-        if stmt.key is None:
-            continue
-        if keys.setdefault(stmt.key.text, stmt.key) != stmt.key:
-            found.append(Violation('key', f'{run.path}.stmt{index}', f'key {stmt.key.text} is used with two keep words'))
-        earlier = first.setdefault(stmt.key.text, stmt.work)
-        if earlier != stmt.work and earlier.palette_task != stmt.work.palette_task:
-            found.append(Violation('key', f'{run.path}.stmt{index}', f'key {stmt.key.text} is used for two palette tasks'))
-        if earlier != stmt.work and earlier.path == stmt.work.path:
-            found.append(Violation('key', f'{run.path}.stmt{index}', f'key {stmt.key.text} repeats a path with another work'))
+        if keys.setdefault(key.text, key) != key:
+            found.append(Violation('key', where, f'key {key.text} is used with two keep words'))
+        earlier = first.setdefault(key.text, subject)
+        if earlier != subject and _kind_of_keyed(earlier) != _kind_of_keyed(subject):
+            found.append(Violation('key', where, f'key {key.text} is used for two kinds: {_kind_of_keyed(earlier)}, {_kind_of_keyed(subject)}'))
+        if earlier != subject and earlier.path == subject.path:
+            found.append(Violation('key', where, f'key {key.text} repeats a path with another subject'))
 
 
 def _check_on_fail(on_fail: OnFail, where: str, found: list[Violation]) -> None:
@@ -683,6 +723,31 @@ def _check_signal_event(
         scope = (sent.path, sent.signal)
         if key_scope.setdefault(sent.dedup_key, scope) != scope:
             found.append(Violation('event', subject, f'dedup key {sent.dedup_key} is reused for another run or signal'))
+
+
+def closing_window(program: Run) -> int:
+    """The first window in which an outside cancel of a root that ends with `BodyRaises` finds it blocked: the window after
+    the last window in which the body can run (`worst_length`)."""
+    return worst_length(program) + 1
+
+
+def _check_quarantine(case: Case, found: list[Violation]) -> None:
+    """A body that raises blocks its run until an outside cancel. Only the root may raise, so no other run waits for a run that
+    does not end; the root has one closing cancel after the body can have raised and no signal (the answer of a blocked run to a
+    signal is not modelled)."""
+    for run, _ in iter_runs(case.program):
+        if isinstance(run, Durable) and isinstance(run.ending, BodyRaises) and run is not case.program:
+            found.append(Violation('quarantine', run.path, 'only the root run may end with a raise'))
+    program = case.program
+    if not (isinstance(program, Durable) and isinstance(program.ending, BodyRaises)):
+        return
+    closing = [e for e in case.events if isinstance(e.kind, CancelRun) and e.kind.path == program.path]
+    if len(closing) != 1:
+        found.append(Violation('quarantine', program.path, f'{len(closing)} cancels of the blocked root; one closes it'))
+    elif closing[0].window < closing_window(program):
+        found.append(Violation('quarantine', program.path, f'the cancel in window {closing[0].window} is before window {closing_window(program)}'))
+    if any(isinstance(e.kind, SendSignal) and e.kind.path == program.path for e in case.events):
+        found.append(Violation('quarantine', program.path, 'a signal to a blocked root is not modelled'))
 
 
 def _check_faults(case: Case, found: list[Violation]) -> None:

@@ -233,6 +233,17 @@ class Send:
     key: SendKey | None
 
 
+@dataclass(frozen=True, slots=True)
+class StartRun:
+    """Start a workflow run that this run does not wait for and does not own (`ctx.start`, or `ctx.start_keyed` with a key): a
+    root of its own tree, so the end of this run does not reach it. The summary records the answer: `started`, `replayed` (the
+    key named the run of an earlier, equal start; `child` equals that start's child), `key_conflict` (the key names a run made
+    from another child). A key text names one send or one start."""
+
+    child: Run
+    key: SendKey | None
+
+
 Stmt: TypeAlias = (
     RunStep
     | StartStep
@@ -248,6 +259,7 @@ Stmt: TypeAlias = (
     | Read
     | Record
     | Send
+    | StartRun
 )
 
 
@@ -263,7 +275,14 @@ class ReturnErr:
     code: str
 
 
-Ending: TypeAlias = ReturnOk | ReturnErr
+@dataclass(frozen=True, slots=True)
+class BodyRaises:
+    """The body raises after its last statement. The engine blocks the run (D34, R39 `UNHANDLED_EXCEPTION`): it stays open, with
+    no end, until an outside cancel closes it (R33). Only the root may end this way; the case holds one cancel of the root in a
+    window after the body can have raised, and no signal to the root."""
+
+
+Ending: TypeAlias = ReturnOk | ReturnErr | BodyRaises
 
 
 @dataclass(frozen=True, slots=True)

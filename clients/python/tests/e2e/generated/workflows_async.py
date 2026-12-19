@@ -23,6 +23,7 @@ from tests.e2e.generated.case import (
     AllOf,
     AnyOf,
     ArrivalMember,
+    BodyRaises,
     ChildNode,
     Durable,
     Graph,
@@ -49,6 +50,7 @@ from tests.e2e.generated.case import (
     Sleep,
     SleepNode,
     StartChild,
+    StartRun,
     StartStep,
     StartStepList,
     StepKindName,
@@ -88,10 +90,13 @@ from tests.e2e.generated.program_text import (
 from tests.e2e.generated.interpreter_support import (
     JsonEntry,
     ReadLog,
+    BodyRaised,
     ReadRecord,
     RunState,
     SendLog,
     SendRecord,
+    StartLog,
+    StartRecord,
     WorkflowSet,
     payload_text,
     trail_of,
@@ -101,9 +106,9 @@ from tests.e2e.generated.tasks import TaskSet
 from tests.e2e.generated.views import view_of_outcome
 
 def build_workflows(
-    tasks: TaskSet, durable: Placement, graph: Placement, inline_allowed: bool, read_log: ReadLog, send_log: SendLog
+    tasks: TaskSet, durable: Placement, graph: Placement, inline_allowed: bool, read_log: ReadLog, send_log: SendLog, start_log: StartLog
 ) -> WorkflowSet:
-    """The durable and graph definitions, calling `tasks`. Each read of a body adds a record to `read_log`, each send that made or named a task run adds one to `send_log`. `inline_allowed`: every task of the inline arms runs in the seat
+    """The durable and graph definitions, calling `tasks`. Each read of a body adds a record to `read_log`, each send that made or named a task run adds one to `send_log`, each start of a run adds one to `start_log`. `inline_allowed`: every task of the inline arms runs in the seat
     kind of the wake-up (the check refuses an inline step of any other kind); a plan that does not allow it has no inline arms."""
 
     async def step_call(ctx: horsies.AsyncWorkflowContext, kind: StepKindName, work: Work) -> Any:
@@ -243,6 +248,30 @@ def build_workflows(
             case _:
                 return f'unmodelled {outcome!r}'
 
+    async def start_root_call(ctx: horsies.AsyncWorkflowContext, child: Durable | Graph, key: SendKey | None, sender: str) -> str:
+        """The answer word of one `StartRun`: `started`, `replayed`, `key_conflict`. A start that made or named a run adds its
+        maker to the start log."""
+        step_in = run_input(child)
+        match child:
+            case Durable():
+                outcome = await (
+                    ctx.start(gen_durable_v1, step_in)
+                    if key is None
+                    else ctx.start_keyed(gen_durable_v1, step_in, key=once_of(key))
+                )
+            case Graph():
+                outcome = await (
+                    ctx.start(gen_graph, step_in) if key is None else ctx.start_keyed(gen_graph, step_in, key=once_of(key))
+                )
+        match outcome:
+            case horsies.Started(already_started=already_started):
+                start_log.append(StartRecord(sender, child.path))
+                return 'replayed' if already_started else 'started'
+            case horsies.KeyConflict(run=_):
+                return 'key_conflict'
+            case _:
+                return f'unmodelled {outcome!r}'
+
     async def run_child_call(ctx: horsies.AsyncWorkflowContext, child: Durable | Graph) -> Any:
         match child:
             case Durable():
@@ -373,6 +402,10 @@ def build_workflows(
                 entry['s'] = 'send'
                 entry['answer'] = await send_call(ctx, work, key, path)
                 state.entries.append(entry)
+            case StartRun(child=child, key=key):
+                entry['s'] = 'start_run'
+                entry['answer'] = await start_root_call(ctx, child, key, path)
+                state.entries.append(entry)
             case Record(text=text):
                 recorded = await ctx.record(lambda: text)
                 assert isinstance(recorded, horsies.Ok), recorded
@@ -396,6 +429,8 @@ def build_workflows(
                 return horsies.Ok(RunSummary(path=spec.path, entries=tuple(entry_text(e) for e in state.entries)))
             case ReturnErr(code=code):
                 return horsies.Err(GenError(error_code=code, path=spec.path, trail=trail_of(state)))
+            case BodyRaises():
+                raise BodyRaised(f'{spec.path}: the body raises after its last statement')
 
     def join_of(join: Join, nodes: dict[str, Any]) -> Any:
         members = [nodes[ref.node].ended() if ref.ended else nodes[ref.node] for ref in join.refs]

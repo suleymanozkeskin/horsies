@@ -13,6 +13,7 @@ from tests.e2e.generated import bounds
 from tests.e2e.generated.case import (
     Send,
     SendSignal,
+    StartRun,
     Case,
     CaseTextError,
     Durable,
@@ -48,11 +49,11 @@ REFERENCE_SEED_1234567: Final[tuple[int, ...]] = (
 # Pinned hashes of seeds 1 to 5: a change of the generator shows here. Bump `GEN_VERSION` and these together.
 # The values come from the first complete run of this generator (a tripwire, not an oracle).
 EXPECTED_HASHES: Final[tuple[str, ...]] = (
-    '97a1dafd9258abc0',
-    '2fb2b4fb4d75e30b',
-    '8ab1606b89eb1daf',
-    '77cee0b094ee574b',
-    'f092110570211631',
+    '1aaf7a038fc7a488',
+    '1524602d581260c1',
+    '06752e4775539273',
+    'e8c3387d84024726',
+    '03c5b2b1e4b14c6c',
 )
 
 
@@ -144,22 +145,28 @@ def _walk(value: object, counts: Counter[str]) -> None:
             _walk(item, counts)
 
 
-SEND_SHAPES: Final[tuple[str, ...]] = ('unkeyed', 'keyed', 'replay', 'conflict', 'refuse_task', 'wait_task')
+SEND_SHAPES: Final[tuple[str, ...]] = (
+    'unkeyed', 'keyed', 'replay', 'conflict', 'refuse_task', 'wait_task', 'start_unkeyed', 'start_keyed', 'start_replay', 'start_conflict',
+)
 
 
 def _count_send_shapes(case: Case, shapes: Counter[str]) -> None:
     for run, _ in iter_runs(case.program):
         if not isinstance(run, Durable):
             continue
-        first: dict[str, Send] = {}
+        first: dict[str, Send | StartRun] = {}
         for stmt in run.body:
-            if not isinstance(stmt, Send):
+            if not isinstance(stmt, (Send, StartRun)):
                 continue
-            shapes['unkeyed' if stmt.key is None else 'keyed'] += 1
-            shapes[{'gen_task_refuse': 'refuse_task', 'gen_task_wait': 'wait_task'}.get(stmt.work.palette_task, 'other_task')] += 1
+            prefix = '' if isinstance(stmt, Send) else 'start_'
+            shapes[prefix + ('unkeyed' if stmt.key is None else 'keyed')] += 1
+            if isinstance(stmt, Send):
+                shapes[{'gen_task_refuse': 'refuse_task', 'gen_task_wait': 'wait_task'}.get(stmt.work.palette_task, 'other_task')] += 1
             if stmt.key is not None:
                 if stmt.key.text in first:
-                    shapes['replay' if first[stmt.key.text].work == stmt.work else 'conflict'] += 1
+                    earlier = first[stmt.key.text]
+                    same = earlier == stmt
+                    shapes[prefix + ('replay' if same else 'conflict')] += 1
                 else:
                     first[stmt.key.text] = stmt
 
@@ -182,7 +189,7 @@ def test_every_production_is_reachable_and_counts_are_printed() -> None:
         'WaitAllList', 'StopSteps', 'Sleep', 'TaskNode', 'ChildNode', 'SignalWaitNode', 'SleepNode', 'JoinNode',
         'AllOf', 'AnyOf', 'QuorumOf', 'ValueOf', 'OutcomeOf', 'PendingMember', 'ArrivalMember', 'ScriptOk',
         'ScriptDeclaredError', 'ScriptRaises', 'OnFailContinue', 'OnFailReturnErr', 'OnFailReturnOutcome', 'ReturnOk',
-        'ReturnErr', 'SendSignal', 'Fault', 'Publish', 'Read', 'Record', 'CancelRun', 'Send', 'SendKey',
+        'ReturnErr', 'SendSignal', 'Fault', 'Publish', 'Read', 'Record', 'CancelRun', 'Send', 'SendKey', 'StartRun', 'BodyRaises',
         'kind=queued', 'kind=inline', 'kind=database', 'at_parent_end=CANCEL', 'at_parent_end=KEEP_RUNNING',
         'limit=per_creating_run', 'limit=none', 'keep=forever', 'keep=long', 'signal=GenNote', 'signal=GenTight', 'signal=GenAsk',
         'mode=isolated', 'mode=shared_async', 'mode=shared_thread', 'mode=mixed',

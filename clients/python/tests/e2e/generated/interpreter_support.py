@@ -12,6 +12,10 @@ from tests.e2e.generated.palette_types import GenAsk, GenError, GenNote, GenTigh
 
 JsonEntry = dict[str, object]
 
+
+class BodyRaised(Exception):
+    """The scripted raise of a body that ends with `BodyRaises`: the run blocks (D34)."""
+
 WAIT_ANSWERS = (
     horsies.First,
     horsies.Second,
@@ -79,6 +83,31 @@ class SendLog:
         self._records.clear()
 
     def records(self) -> tuple[SendRecord, ...]:
+        return tuple(self._records)
+
+
+@dataclass(frozen=True, slots=True)
+class StartRecord:
+    """One execution of a `StartRun`: the path of the run whose body started the run at `child_path`. A started run is a root
+    of its own tree, so no list read names its maker; the observer reads it here."""
+
+    sender: str
+    child_path: str
+
+
+class StartLog:
+    """The workflow runs that the bodies of one case started (design 4); the runner clears it before each case."""
+
+    def __init__(self) -> None:
+        self._records: list[StartRecord] = []
+
+    def append(self, record: StartRecord) -> None:
+        self._records.append(record)
+
+    def clear(self) -> None:
+        self._records.clear()
+
+    def records(self) -> tuple[StartRecord, ...]:
         return tuple(self._records)
 
 

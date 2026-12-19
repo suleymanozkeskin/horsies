@@ -145,6 +145,13 @@ async def index_runs(app: horsies.AsyncHorsies, pal: Palette) -> dict[str, RunHa
         marked = await _mark_children(app, found, path_of_run, maker, ref)
         if isinstance(marked, EngineFailure):
             return marked
+    for started in pal.start_log.records():
+        # a started run is a root of its own tree: `children_of` does not list it, the log names its maker
+        handle = found.get(started.child_path)
+        if handle is not None:
+            found[started.child_path] = RunHandle(
+                handle.path, handle.kind, handle.name, handle.workflow_ref, handle.task_ref, started.sender
+            )
     return found
 
 

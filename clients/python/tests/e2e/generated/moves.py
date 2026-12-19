@@ -37,7 +37,6 @@ from tests.e2e.generated.case import (
     OnFailContinue,
     PendingMember,
     QuorumOf,
-    ReturnErr,
     ReturnOk,
     Run,
     RunChild,
@@ -53,6 +52,7 @@ from tests.e2e.generated.case import (
     Sleep,
     SleepNode,
     StartChild,
+    StartRun,
     StartStep,
     StartStepList,
     Stmt,
@@ -111,6 +111,8 @@ def stmt_size(stmt: Stmt) -> int:
             return ELEMENT_UNITS
         case Send(work=work, key=key):
             return ELEMENT_UNITS + work_size(work) + (0 if key is None else 1)
+        case StartRun(child=child, key=key):
+            return ELEMENT_UNITS + run_size(child) + (0 if key is None else 1)
 
 
 def node_size(node: Node) -> int:
@@ -170,7 +172,7 @@ def with_children(run: Run, rewrite_child: Callable[[Run], Iterator[Run]]) -> It
         case Durable(body=body):
             for index, stmt in enumerate(body):
                 match stmt:
-                    case RunChild(child=child) | StartChild(child=child):
+                    case RunChild(child=child) | StartChild(child=child) | StartRun(child=child):
                         for variant in rewrite_child(child):
                             yield dataclasses.replace(
                                 run, body=(*body[:index], dataclasses.replace(stmt, child=variant), *body[index + 1 :])
@@ -265,7 +267,7 @@ def labels_made_by(stmt: Stmt) -> tuple[str, ...]:
             return (label,)
         case WaitFirst(members=members):
             return tuple(m.label for m in members if isinstance(m, ArrivalMember))
-        case RunStep() | RunChild() | WaitAll() | WaitAllList() | StopSteps() | Sleep() | Publish() | Read() | Record() | Send():
+        case RunStep() | RunChild() | WaitAll() | WaitAllList() | StopSteps() | Sleep() | Publish() | Read() | Record() | Send() | StartRun():
             return ()
 
 
@@ -312,7 +314,7 @@ def child_edits(run: Run) -> Iterator[Run]:
         case Durable(body=body):
             for index, stmt in enumerate(body):
                 match stmt:
-                    case RunChild() | StartChild():
+                    case RunChild() | StartChild() | StartRun():
                         yield dataclasses.replace(run, body=body_without(body, frozenset({index})))
                     case _:
                         pass
@@ -325,6 +327,8 @@ def child_edits(run: Run) -> Iterator[Run]:
                         yield dataclasses.replace(
                             run, body=(*body[:index], StartStep(label=label, work=stand_in(child)), *body[index + 1 :])
                         )
+                    case StartRun(child=child, key=key):
+                        yield dataclasses.replace(run, body=(*body[:index], Send(stand_in(child), key), *body[index + 1 :]))
                     case _:
                         pass
         case Graph(nodes=nodes):
@@ -363,7 +367,7 @@ def hoist_edits(run: Run) -> Iterator[Run]:
         case Durable(body=body):
             for index, stmt in enumerate(body):
                 match stmt:
-                    case RunChild(child=child) | StartChild(child=child):
+                    case RunChild(child=child) | StartChild(child=child) | StartRun(child=child):
                         for grandchild in child_runs(child):
                             yield dataclasses.replace(
                                 run, body=(*body[:index], dataclasses.replace(stmt, child=grandchild), *body[index + 1 :])
@@ -431,7 +435,7 @@ def _stmt_edits(stmt: Stmt) -> Iterator[Stmt]:
         case Sleep(units=units):
             for value in smaller_units(units):
                 yield Sleep(value)
-        case StartChild() | WaitAll() | WaitAllList() | StopSteps() | Publish() | Read() | Record():
+        case StartChild() | StartRun() | WaitAll() | WaitAllList() | StopSteps() | Publish() | Read() | Record():
             return
 
 
@@ -459,7 +463,7 @@ def simplify_edits(run: Run) -> Iterator[Run]:
             for index, stmt in enumerate(body):
                 for smaller in _stmt_edits(stmt):
                     yield dataclasses.replace(run, body=(*body[:index], smaller, *body[index + 1 :]))
-            if isinstance(ending, ReturnErr):
+            if not isinstance(ending, ReturnOk):
                 yield dataclasses.replace(run, ending=ReturnOk())
         case Graph(nodes=nodes):
             for index, node in enumerate(nodes):

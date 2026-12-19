@@ -18,7 +18,7 @@
     "t": "Fault"
    }
   ],
-  "gen_version": 4,
+  "gen_version": 6,
   "mode": "isolated",
   "program": {
    "body": [
@@ -254,7 +254,7 @@
     "superseded": false
    }
   ],
-  "gen_version": 4,
+  "gen_version": 6,
   "ledger": {
    "db_rows": {},
    "effects": [

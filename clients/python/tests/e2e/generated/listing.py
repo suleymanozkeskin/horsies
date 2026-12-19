@@ -11,6 +11,7 @@ from tests.e2e.generated.case import (
     AnyOf,
     ArrivalMember,
     Behaviour,
+    BodyRaises,
     Case,
     ChildNode,
     Durable,
@@ -45,6 +46,7 @@ from tests.e2e.generated.case import (
     Sleep,
     SleepNode,
     StartChild,
+    StartRun,
     StartStep,
     StartStepList,
     Stmt,
@@ -133,6 +135,9 @@ def stmt_lines(index: int, stmt: Stmt, depth: int) -> list[str]:
         case Send(work=work, key=key):
             keyed = 'no key' if key is None else f'key {key.text} (keep {key.keep})'
             return [f'{pad}{index}: send (not waited) {work_text(work)}; {keyed}']
+        case StartRun(child=child, key=key):
+            keyed = 'no key' if key is None else f'key {key.text} (keep {key.keep})'
+            return [f'{pad}{index}: start a run of its own (not waited); {keyed}', *child_lines(child, depth + 1)]
 
 
 def ref_text(ref: Ref) -> str:
@@ -180,6 +185,8 @@ def run_lines(run: Run, depth: int) -> list[str]:
                     lines.append(f'{pad}{INDENT}ends: return ok')
                 case ReturnErr(code=code):
                     lines.append(f'{pad}{INDENT}ends: return err {code}')
+                case BodyRaises():
+                    lines.append(f'{pad}{INDENT}ends: the body raises (the run is blocked until an outside cancel)')
             return lines
         case Graph(path=path, nodes=nodes, end=end):
             lines = [f'{pad}graph {path}:']
