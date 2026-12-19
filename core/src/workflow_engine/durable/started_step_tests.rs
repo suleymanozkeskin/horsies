@@ -146,7 +146,7 @@ async fn a_durable_run_row_without_its_segment_is_a_shape_error_and_a_child_read
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("a transaction");
-    erase_the_segment_in(&mut tx, &run_leaf, run, deadline).await;
+    erase_the_segment_in(&mut tx, run, deadline).await;
 
     let durable = load_durable_run_row_in(
         &mut tx,
@@ -185,10 +185,10 @@ async fn a_durable_run_row_without_its_segment_is_a_shape_error_and_a_child_read
 
 /// Writes the defect in `tx`: the CHECK holds the segment of a durable run,
 /// so `tx` drops it and erases the segment and the first step of `run`; the
-/// rollback of `tx` restores both.
+/// rollback of `tx` restores both. The update names the partitioned table,
+/// which routes it to the leaf of `run`, and sets no partition key.
 async fn erase_the_segment_in(
     tx: &mut crate::db::Transaction<'_>,
-    run_leaf: &str,
     run: uuid::Uuid,
     deadline: crate::db::WorkDeadline,
 ) {
@@ -208,9 +208,8 @@ async fn erase_the_segment_in(
         tx,
         StatementLog::Off,
         "test_erase_segment",
-        &format!(
-            "UPDATE horsies.{run_leaf} SET segment = NULL, segment_first_seq = NULL WHERE id = $1"
-        ),
+        "UPDATE horsies.horsies_workflow_runs \
+         SET segment = NULL, segment_first_seq = NULL WHERE id = $1",
         &[ParameterType::Uuid],
         &[&run],
         deadline,
