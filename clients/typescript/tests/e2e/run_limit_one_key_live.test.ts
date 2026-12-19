@@ -102,11 +102,14 @@ async function until<T>(read: () => Promise<T | undefined>, label: string, stder
   }
 }
 
-/** The limit key that the task run `id` stores. */
-async function storedKey(pg: Client, id: string): Promise<string> {
-  const rows = await pg.query("SELECT limit_key_digest::text AS key FROM horsies.horsies_task_runs WHERE id = $1::uuid", [id]);
+/** The limit keys that the task runs of the work store, one per run. */
+async function storedKeys(pg: Client): Promise<string[]> {
+  const rows = await pg.query(
+    "SELECT t.limit_key_digest::text AS key FROM horsies.horsies_task_runs t JOIN horsies.horsies_task_names n ON n.task_name_id = t.task_name_id WHERE n.name = $1",
+    ["ts_one_key_work"],
+  );
 
-  return String(rows.rows[0]?.key);
+  return rows.rows.map((row: { readonly key: string }) => row.key);
 }
 
 describe("a run limit keyed by an input field, on a live worker", () => {
@@ -161,7 +164,10 @@ describe("a run limit keyed by an input field, on a live worker", () => {
 
           assert.notEqual(stepId, sentId);
           assert.deepEqual(await runsAt(client, "HOLDS_PLACE"), [sentId]);
-          assert.equal(await storedKey(pg, stepId), await storedKey(pg, sentId), "one key value, one stored key");
+          const keys = await storedKeys(pg);
+
+          assert.equal(keys.length, 2, "the sent run and the step");
+          assert.equal(keys[0], keys[1], "one key value, one stored key");
 
           const cancelled = await client.cancel(sent.run, { scope: "STOP_IF_RUNNING", reason: "free the place" });
 
