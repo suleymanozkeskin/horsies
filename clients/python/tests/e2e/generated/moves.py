@@ -45,6 +45,9 @@ from tests.e2e.generated.case import (
     ScriptOk,
     SendSignal,
     SignalWaitNode,
+    Publish,
+    Read,
+    Record,
     Sleep,
     SleepNode,
     StartChild,
@@ -102,6 +105,8 @@ def stmt_size(stmt: Stmt) -> int:
             return ELEMENT_UNITS
         case Sleep(units=units):
             return ELEMENT_UNITS + units
+        case Publish() | Read() | Record():
+            return ELEMENT_UNITS
 
 
 def node_size(node: Node) -> int:
@@ -253,7 +258,7 @@ def labels_made_by(stmt: Stmt) -> tuple[str, ...]:
             return (label,)
         case WaitFirst(members=members):
             return tuple(m.label for m in members if isinstance(m, ArrivalMember))
-        case RunStep() | RunChild() | WaitAll() | WaitAllList() | StopSteps() | Sleep():
+        case RunStep() | RunChild() | WaitAll() | WaitAllList() | StopSteps() | Sleep() | Publish() | Read() | Record():
             return ()
 
 
@@ -414,7 +419,7 @@ def _stmt_edits(stmt: Stmt) -> Iterator[Stmt]:
         case Sleep(units=units):
             for value in smaller_units(units):
                 yield Sleep(value)
-        case StartChild() | WaitAll() | WaitAllList() | StopSteps():
+        case StartChild() | WaitAll() | WaitAllList() | StopSteps() | Publish() | Read() | Record():
             return
 
 

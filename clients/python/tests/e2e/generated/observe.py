@@ -12,6 +12,8 @@ Observation schema (all keys are text, all values JSON; no id, no time and no pr
   `{'end': 'OPEN'}`), `state`, `history` (event kinds with their facts), `steps` (what `app.steps` lists)
 - `works`: by path, a task run: `name`, `maker`, `view` (the form of `model.view_json`), `state`, `attempts`
 - `ledger`: `starts` (in start order), `effects`, `repeats`, `db_rows`
+- `reads`: by (path, statement position, kind): `executions`, `distinct` answers, and the text of a `record`
+- `runs[path].published`: durable runs only: what `app.published` gave (`state` `published` with `text`, `none`, or `UNREADABLE`)
 - `begin_ranks`: by task run path, the position of the first attempt's begin among all first begins (the start order of siblings)
 - `open_runs`: the paths of the runs that have not ended
 - `read_defects`: every read that raised a `HorsiesDefect`: `call`, `subject`, `text` (the read gives `null`)
@@ -32,7 +34,8 @@ from tests.e2e.generated.bounds import GEN_VERSION
 from tests.e2e.generated.case import Case, Durable, Run, StartStep, StopSteps
 from tests.e2e.generated.driver import Driven
 from tests.e2e.generated.palette import Palette
-from tests.e2e.generated.palette_types import GenError
+from tests.e2e.generated.interpreter_support import ReadRecord
+from tests.e2e.generated.palette_types import GEN_PUBLISHED, GenError
 from tests.e2e.generated.runs import EngineFailure, RunHandle, index_runs
 from tests.e2e.generated.tasks import DB_ROWS_TABLE
 from tests.e2e.generated.validate import iter_runs
@@ -198,6 +201,7 @@ async def _observe_workflow(app: horsies.AsyncHorsies, handle: RunHandle, defect
     if isinstance(steps, EngineFailure):
         return steps
     state = await _read(defects, 'app.state', handle.path, lambda: app.state(ref))
+    published = None if handle.kind == 'graph' else await _published(app, ref, defects, handle.path)
     return {
         'form': handle.kind,
         'name': handle.name,
@@ -208,7 +212,42 @@ async def _observe_workflow(app: horsies.AsyncHorsies, handle: RunHandle, defect
         'state': None if state is None else _state_json(state),
         'history': history,
         'steps': steps,
+        'published': published,
     }
+
+
+async def _published(app: horsies.AsyncHorsies, ref: Any, defects: ReadDefects, subject: str) -> JsonObject:
+    """What `app.published` gives for the palette's published value: `{'state': 'published', 'text': T}`, `{'state': 'none'}`
+    (`NotPublishedYet`), or `{'state': 'UNREADABLE', 'text': R}`."""
+    found = await _read(defects, 'app.published', subject, lambda: app.published(ref, GEN_PUBLISHED))
+    match found:
+        case horsies.Published(value=value):
+            return {'state': 'published', 'text': value.text}
+        case horsies.NotPublishedYet():
+            return {'state': 'none'}
+        case _:
+            return {'state': 'UNREADABLE', 'text': repr(found)}
+
+
+def reads_json(records: tuple[ReadRecord, ...]) -> list[JsonObject]:
+    """The read log by statement: how many times it ran and how many different answers it gave. For a `record` the answer
+    text is kept too (the model knows it). Answers of `now` and `new_id` are not kept: they differ between two runs."""
+    grouped: dict[tuple[str, int, str], list[str]] = {}
+    for record in records:
+        grouped.setdefault((record.path, record.position, record.kind), []).append(record.answer)
+    found: list[JsonObject] = []
+    for (path, position, kind), answers in sorted(grouped.items()):
+        found.append(
+            {
+                'path': path,
+                'position': position,
+                'kind': kind,
+                'executions': len(answers),
+                'distinct': len(set(answers)),
+                'record': answers[0] if kind == 'record' else None,
+            }
+        )
+    return found
 
 
 async def _observe_task(
@@ -355,6 +394,7 @@ async def observe(
         'works': works,
         'ledger': ledger_json(url),
         'begin_ranks': begin_ranks_of(first_begins),
+        'reads': reads_json(pal.read_log.records()),
         'open_runs': open_runs,
         'read_defects': defects,
     }

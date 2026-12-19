@@ -2,7 +2,7 @@
  "case": {
   "events": [],
   "faults": [],
-  "gen_version": 2,
+  "gen_version": 3,
   "mode": "shared_async",
   "program": {
    "end": {
@@ -150,7 +150,7 @@
   },
   "events": [],
   "faults": [],
-  "gen_version": 2,
+  "gen_version": 3,
   "ledger": {
    "db_rows": {},
    "effects": [],
@@ -169,6 +169,7 @@
   "mode": "shared_async",
   "open_runs": [],
   "read_defects": [],
+  "reads": [],
   "runs": {
    "r": {
     "end": {
@@ -213,6 +214,7 @@
     ],
     "maker": null,
     "name": "gen_graph",
+    "published": null,
     "state": {
      "end": "FAILED",
      "state": "RunEnded"

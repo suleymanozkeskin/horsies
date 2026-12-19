@@ -25,6 +25,34 @@ WAIT_ANSWERS = (
 """The answer classes of `wait_first`, in member order. `MAX_WAIT_MEMBERS` of the generator is below their count."""
 
 
+@dataclass(frozen=True, slots=True)
+class ReadRecord:
+    """One execution of a `Read` or `Record` statement: where it ran (`path`, statement `position`), what it read and the text of
+    its answer. Every execution of a body (the first and each replay) adds one record."""
+
+    path: str
+    position: int
+    kind: str
+    answer: str
+
+
+class ReadLog:
+    """The answers of every context read of one case, in the order they were given (design 4, `replay_stable_reads`). The test
+    runtime runs the bodies in the test process, so the interpreters append here. The runner clears it before each case."""
+
+    def __init__(self) -> None:
+        self._records: list[ReadRecord] = []
+
+    def append(self, record: ReadRecord) -> None:
+        self._records.append(record)
+
+    def clear(self) -> None:
+        self._records.clear()
+
+    def records(self) -> tuple[ReadRecord, ...]:
+        return tuple(self._records)
+
+
 @dataclass(slots=True)
 class RunState:
     """What one execution of a durable body has made so far: the handles by label and the summary entries."""

@@ -32,6 +32,9 @@ StepKindName = Literal['queued', 'inline', 'database']
 SignalNameText = Literal['GenNote', 'GenTight', 'GenAsk']
 ListLimit = Literal['per_creating_run', 'none']
 AtParentEnd = Literal['CANCEL', 'KEEP_RUNNING']
+ReadKindName = Literal['now', 'new_id', 'origin', 'root_origin', 'segment_steps_left']
+"""The context reads that the model cannot give an answer for. Their answer must be the same on every execution of the body
+at the same position (D29, DUR-16, DUR-18, DUR-25)."""
 
 # --- Work and its script ---------------------------------------------------------------------------------------
 
@@ -186,8 +189,41 @@ class Sleep:
     units: int
 
 
+@dataclass(frozen=True, slots=True)
+class Publish:
+    """Publish `text` as the value `gen_published` of this run (DUR-15). Readers see the latest published value."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class Read:
+    """Read the context value `kind`. The body records no answer in its summary: the answers of all executions are logged."""
+
+    kind: ReadKindName
+
+
+@dataclass(frozen=True, slots=True)
+class Record:
+    """Record `text` with `ctx.record` (DUR-16). The summary holds the answer, which is `text`."""
+
+    text: str
+
+
 Stmt: TypeAlias = (
-    RunStep | StartStep | StartStepList | RunChild | StartChild | WaitFirst | WaitAll | WaitAllList | StopSteps | Sleep
+    RunStep
+    | StartStep
+    | StartStepList
+    | RunChild
+    | StartChild
+    | WaitFirst
+    | WaitAll
+    | WaitAllList
+    | StopSteps
+    | Sleep
+    | Publish
+    | Read
+    | Record
 )
 
 

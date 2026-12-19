@@ -18,7 +18,7 @@
     "t": "Fault"
    }
   ],
-  "gen_version": 2,
+  "gen_version": 3,
   "mode": "isolated",
   "program": {
    "body": [
@@ -254,7 +254,7 @@
     "superseded": false
    }
   ],
-  "gen_version": 2,
+  "gen_version": 3,
   "ledger": {
    "db_rows": {},
    "effects": [
@@ -366,6 +366,7 @@
   "mode": "isolated",
   "open_runs": [],
   "read_defects": [],
+  "reads": [],
   "runs": {
    "r": {
     "end": {
@@ -550,6 +551,9 @@
     ],
     "maker": null,
     "name": "gen_durable",
+    "published": {
+     "state": "none"
+    },
     "state": {
      "end": "COMPLETED",
      "state": "RunEnded"

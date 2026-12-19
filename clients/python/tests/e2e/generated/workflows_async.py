@@ -35,11 +35,15 @@ from tests.e2e.generated.case import (
     OnFailReturnOutcome,
     PendingMember,
     QuorumOf,
+    ReadKindName,
     ReturnErr,
     ReturnOk,
     RunChild,
     RunStep,
     SignalWaitNode,
+    Publish,
+    Read,
+    Record,
     Sleep,
     SleepNode,
     StartChild,
@@ -57,10 +61,12 @@ from tests.e2e.generated.case import (
 from tests.e2e.generated.check_inputs import CHECK_INPUTS
 from tests.e2e.generated.palette_plan import Placement
 from tests.e2e.generated.palette_types import (
+    GEN_PUBLISHED,
     BoundSpec,
     GenAsk,
     GenError,
     GenNote,
+    GenPublished,
     GenTight,
     NodeValue,
     RunIn,
@@ -76,12 +82,23 @@ from tests.e2e.generated.program_text import (
     units,
     work_input,
 )
-from tests.e2e.generated.interpreter_support import JsonEntry, RunState, WorkflowSet, payload_text, trail_of, wait_answer
+from tests.e2e.generated.interpreter_support import (
+    JsonEntry,
+    ReadLog,
+    ReadRecord,
+    RunState,
+    WorkflowSet,
+    payload_text,
+    trail_of,
+    wait_answer,
+)
 from tests.e2e.generated.tasks import TaskSet
 from tests.e2e.generated.views import view_of_outcome
 
-def build_workflows(tasks: TaskSet, durable: Placement, graph: Placement, inline_allowed: bool) -> WorkflowSet:
-    """The durable and graph definitions, calling `tasks`. `inline_allowed`: every task of the inline arms runs in the seat
+def build_workflows(
+    tasks: TaskSet, durable: Placement, graph: Placement, inline_allowed: bool, read_log: ReadLog
+) -> WorkflowSet:
+    """The durable and graph definitions, calling `tasks`. Each read of a body adds a record to `read_log`. `inline_allowed`: every task of the inline arms runs in the seat
     kind of the wake-up (the check refuses an inline step of any other kind); a plan that does not allow it has no inline arms."""
 
     async def step_call(ctx: horsies.AsyncWorkflowContext, kind: StepKindName, work: Work) -> Any:
@@ -219,6 +236,20 @@ def build_workflows(tasks: TaskSet, durable: Placement, graph: Placement, inline
                 entry['signal'] = signal
                 entry['payload'] = payload_text(inner.payload)
 
+    async def read_call(ctx: horsies.AsyncWorkflowContext, kind: ReadKindName) -> str:
+        """The answer of a context read, as text."""
+        match kind:
+            case 'now':
+                return (await ctx.now()).isoformat()
+            case 'new_id':
+                return str(await ctx.new_id())
+            case 'origin':
+                return repr(ctx.origin())
+            case 'root_origin':
+                return repr(ctx.root_origin())
+            case 'segment_steps_left':
+                return str(ctx.segment_steps_left())
+
     async def execute(ctx: horsies.AsyncWorkflowContext, state: RunState, index: int, stmt: object, path: str) -> Any:
         """Runs one statement. Gives `None` to go on, or the end of the body."""
         entry: JsonEntry = {'i': index}
@@ -261,6 +292,23 @@ def build_workflows(tasks: TaskSet, durable: Placement, graph: Placement, inline
             case Sleep(units=count):
                 await ctx.sleep(units(count))
                 entry['s'] = 'sleep'
+                state.entries.append(entry)
+            case Publish(text=text):
+                await ctx.publish(GEN_PUBLISHED, GenPublished(text=text))
+                entry['s'] = 'publish'
+                state.entries.append(entry)
+            case Read(kind=kind):
+                answer = await read_call(ctx, kind)
+                read_log.append(ReadRecord(path, index, kind, answer))
+                entry['s'] = 'read'
+                entry['kind'] = kind
+                state.entries.append(entry)
+            case Record(text=text):
+                recorded = await ctx.record(lambda: text)
+                assert isinstance(recorded, horsies.Ok), recorded
+                read_log.append(ReadRecord(path, index, 'record', recorded.value))
+                entry['s'] = 'record'
+                entry['value'] = recorded.value
                 state.entries.append(entry)
             case _:
                 raise AssertionError(f'{path}: unknown statement {stmt!r}')
@@ -364,13 +412,15 @@ def build_workflows(tasks: TaskSet, durable: Placement, graph: Placement, inline
         return g.end(output=nodes[spec.end.output], completes_when=join_of(spec.end.completes_when, nodes))
 
     @horsies.durable_function(
-        'gen_durable', version=1, execution=durable.execution, deadline=None, signals=(GenNote, GenTight, GenAsk)
+        'gen_durable', version=1, execution=durable.execution, deadline=None, signals=(GenNote, GenTight, GenAsk),
+        published=(GEN_PUBLISHED,),
     )
     async def gen_durable_v1(ctx: horsies.AsyncWorkflowContext, value: RunIn) -> horsies.WorkflowResult[RunSummary, GenError]:
         return await interpret_durable(ctx, value)
 
     @horsies.durable_function(
-        'gen_durable', version=2, execution=durable.execution, deadline=None, signals=(GenNote, GenTight, GenAsk)
+        'gen_durable', version=2, execution=durable.execution, deadline=None, signals=(GenNote, GenTight, GenAsk),
+        published=(GEN_PUBLISHED,),
     )
     async def gen_durable_v2(ctx: horsies.AsyncWorkflowContext, value: RunIn) -> horsies.WorkflowResult[RunSummary, GenError]:
         return await interpret_durable(ctx, value)

@@ -76,6 +76,17 @@ class WorkOut:
 
 
 @dataclass(frozen=True)
+class GenPublished:
+    """The value that a durable body publishes (`Publish`). The field name `text` is not a field of another value type."""
+
+    text: str
+
+
+GEN_PUBLISHED: Final = horsies.PublishedValue('gen_published', GenPublished)
+"""The one published value of the palette. The durable definitions declare it (DEF-12, DEF-18)."""
+
+
+@dataclass(frozen=True)
 class RunSummary:
     """What a durable body returns: `entries` are canonical JSON texts, one per statement that records one."""
 

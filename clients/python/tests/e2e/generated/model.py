@@ -56,6 +56,9 @@ from tests.e2e.generated.case import (
     ScriptRaises,
     SendSignal,
     SignalWaitNode,
+    Publish,
+    Read,
+    Record,
     Sleep,
     SleepNode,
     StartChild,
@@ -351,6 +354,30 @@ DeliveryOutcome = Literal['delivered', 'buffered', 'duplicate', 'conflict', 'buf
 
 
 @dataclass(frozen=True, slots=True)
+class PublishedLatest:
+    """The run executed `Publish` statements and nothing can have undone them: readers see exactly the latest text
+    (DUR-15, `PublishedValue`: "readers see the latest published value")."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class PublishedNone:
+    """No `Publish` statement ran: a read gives `NotPublishedYet` (R17)."""
+
+
+@dataclass(frozen=True, slots=True)
+class PublishedAnyPrefix:
+    """The run ended cancelled or was made in a cancel window: the cancel may have come before any of the `Publish` statements
+    that the model ran. A read gives `NotPublishedYet` or the text of one of them (`texts`, in order)."""
+
+    texts: tuple[str, ...]
+
+
+PublishedExpectation: TypeAlias = PublishedLatest | PublishedNone | PublishedAnyPrefix
+
+
+@dataclass(frozen=True, slots=True)
 class RunExpectation:
     """What must hold for one run. `possible`: a cancel in the window the run started may have stopped it first."""
 
@@ -362,6 +389,8 @@ class RunExpectation:
     possible: bool
     wake_causes: int
     maker: str | None
+    published: PublishedExpectation
+    reads: tuple[tuple[int, str], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -583,8 +612,12 @@ class _Run:
     refused_dedup: set[str] = field(default_factory=lambda: set())
     consumers: list[_Consumer] = field(default_factory=lambda: [])
     delivered_groups: set[int] = field(default_factory=lambda: set())
+    published: list[str] = field(default_factory=lambda: [])
+    reads: list[tuple[int, str]] = field(default_factory=lambda: [])
     children_started: list[_Run] = field(default_factory=lambda: [])
     steps: list[_Step] = field(default_factory=lambda: [])
+    published: list[str] = field(default_factory=lambda: [])
+    reads: list[tuple[int, str]] = field(default_factory=lambda: [])
 
     @property
     def path(self) -> str:
@@ -1015,6 +1048,23 @@ class _World:
                 entry['s'] = 'sleep'
                 run.entries.append(entry)
                 run.block = _SleepBlock(self.window + units)
+            case Publish(text=text):
+                entry['s'] = 'publish'
+                run.published.append(text)
+                run.entries.append(entry)
+                run.pc += 1
+            case Read(kind=kind):
+                entry['s'] = 'read'
+                entry['kind'] = kind
+                run.reads.append((index, kind))
+                run.entries.append(entry)
+                run.pc += 1
+            case Record(text=text):
+                entry['s'] = 'record'
+                entry['value'] = text
+                run.reads.append((index, 'record'))
+                run.entries.append(entry)
+                run.pc += 1
             case _:
                 raise AssertionError(f'unknown statement {stmt!r} in {spec.path}')
 
@@ -1605,7 +1655,9 @@ class _World:
             wakes = self.wake_causes(run)
             form: Literal['durable', 'graph'] = 'durable' if isinstance(run.spec, Durable) else 'graph'
             maker = None if run.parent is None else run.parent.path
-            runs[run.path] = RunExpectation(run.path, form, run.start, end, run.end_window, run.possible, wakes, maker)
+            runs[run.path] = RunExpectation(
+                run.path, form, run.start, end, run.end_window, run.possible, wakes, maker, self.published_of(run, end), tuple(run.reads)
+            )
             for step in run.steps:
                 works[step.work.path] = self.work_expectation(step)
         self.check_lost_attempts_used(works)
@@ -1619,6 +1671,14 @@ class _World:
             assumptions=frozenset(self.assumptions),
             open_runs=frozenset(open_runs),
         )
+
+    def published_of(self, run: _Run, end: RunEnd) -> PublishedExpectation:
+        """What a read of the published value gives after the run ended."""
+        if not run.published:
+            return PublishedNone()
+        if run.possible or isinstance(end, EndCancelled):
+            return PublishedAnyPrefix(tuple(run.published))
+        return PublishedLatest(run.published[-1])
 
     def wake_causes(self, run: _Run) -> int:
         """The causes that wake `run` (G18: the end of a step, a child or an outside signal writes its inbox item and its

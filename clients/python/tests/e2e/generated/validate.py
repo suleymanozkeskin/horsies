@@ -26,6 +26,7 @@ from tests.e2e.generated.bounds import (
     MAX_RUNS,
     MAX_SIGNALS_PER_RUN,
     MAX_STATEMENTS,
+    MAX_STATEMENT_TEXT_BYTES,
     MAX_WAIT_MEMBERS,
 )
 from tests.e2e.generated.case import (
@@ -58,6 +59,9 @@ from tests.e2e.generated.case import (
     StartStepList,
     StopSteps,
     Sleep,
+    Publish,
+    Read,
+    Record,
     TaskNode,
     ValueOf,
     WaitAll,
@@ -368,6 +372,10 @@ def _check_durable(run: Durable, mode: Mode, found: list[Violation]) -> None:
                     found.append(Violation('wait', where, f'{len(labels)} labels outside 1..{MAX_WAIT_MEMBERS}'))
             case Sleep(units=units):
                 _check_units(units, where, found)
+            case Publish(text=text) | Record(text=text):
+                _check_statement_text(text, where, found)
+            case Read():
+                pass
     match run.ending:
         case ReturnErr(code=code):
             _check_code(code, run.path, found)
@@ -381,6 +389,11 @@ def _check_on_fail(on_fail: OnFail, where: str, found: list[Violation]) -> None:
             _check_code(code, where, found)
         case OnFailContinue() | OnFailReturnOutcome():
             pass
+
+
+def _check_statement_text(text: str, where: str, found: list[Violation]) -> None:
+    if not text or len(text.encode('ascii', errors='replace')) > MAX_STATEMENT_TEXT_BYTES or not text.isascii():
+        found.append(Violation('bound', where, f'text {text!r} is empty, not ASCII or longer than {MAX_STATEMENT_TEXT_BYTES} bytes'))
 
 
 def _check_units(units: int, where: str, found: list[Violation]) -> None:

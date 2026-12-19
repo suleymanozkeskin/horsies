@@ -28,7 +28,13 @@ from tests.e2e.generated.model import (
     LOST_WITH_WORKER,
     ChoiceRefused,
     ChoicePoint,
+    EndCancelled,
+    EndCompleted,
     Expectation,
+    PublishedAnyPrefix,
+    PublishedLatest,
+    PublishedNone,
+    RunExpectation,
     end_json,
     expect,
     loss_code_of_crash_point,
@@ -46,6 +52,7 @@ InvariantName = Literal[
     'bodies_bounded',
     'history_matches_effects',
     'history_consistent',
+    'replay_stable_reads',
     'signals_once',
     'choice_allowed',
     'wake_ups_bounded',
@@ -58,7 +65,6 @@ CHECKED_INVARIANTS: Final[tuple[InvariantName, ...]] = get_args(InvariantName)
 """The invariants that run, in the order of design 4 (the report order)."""
 
 UNCHECKED_INVARIANTS: Final[dict[str, str]] = {
-    'replay_stable_reads': 'needs the read log of the interpreter; the grammar of this stage has no context read',
     'no_overlap': 'needs the fencing token of each attempt; the observation does not carry it',
     'causal_order': 'needs the time of each effect and each start; the observation keeps no time',
 }
@@ -265,6 +271,7 @@ def model_end(expectation: Expectation, observation: JsonObject) -> list[Finding
         observed, expected = _object(_object(seen)['end']), end_json(run.end)
         if observed.get('end') != 'UNREADABLE' and _loosen(observed) != _loosen(expected):
             found.append(Finding('model_end', path, expected, observed, run.end_window))
+        found.extend(_published_findings(run, _object(seen)))
     for path, run in runs.items():
         if path not in expectation.runs and path not in expectation.open_runs:
             found.append(Finding('model_end', path, 'no such run', _object(_object(run)['end']), None))
@@ -284,6 +291,27 @@ def model_end(expectation: Expectation, observation: JsonObject) -> list[Finding
         if path not in expectation.works:
             found.append(Finding('model_end', path, 'no such task run', _object(work)['view'], None))
     return found
+
+
+def _published_findings(run: RunExpectation, seen: JsonObject) -> list[Finding]:
+    """What `app.published` gave after the end equals what the run published (DUR-15: readers see the latest published value).
+    A graph publishes nothing and is not read."""
+    read = seen.get('published')
+    if run.form == 'graph':
+        return [] if read is None else [Finding('model_end', f'{run.path} published', 'no read of a graph', read, run.end_window)]
+    assert isinstance(read, dict), (run.path, read)
+    if read['state'] == 'UNREADABLE':
+        return []  # the defect is in `read_defects` (`engine_clean`)
+    match run.published:
+        case PublishedNone():
+            allowed: list[JsonObject] = [{'state': 'none'}]
+        case PublishedLatest(text=text):
+            allowed = [{'state': 'published', 'text': text}]
+        case PublishedAnyPrefix(texts=texts):
+            allowed = [{'state': 'none'}, *({'state': 'published', 'text': t} for t in texts)]
+    if read in allowed:
+        return []
+    return [Finding('model_end', f'{run.path} published', allowed, read, run.end_window)]
 
 
 def _view_of_end(end: JsonObject) -> JsonObject:
@@ -500,6 +528,55 @@ def history_consistent(expectation: Expectation, observation: JsonObject) -> lis
     return found
 
 
+def replay_stable_reads(expectation: Expectation, observation: JsonObject) -> list[Finding]:
+    """Every context read gives the same answer on every execution of the body at the same position (D29: a replay returns the
+    stored value); a `record` gives the text that it was given (DUR-16); each read that the model ran is in the log, unless the
+    run may never have started it (a run made in a cancel window, or one that ended cancelled)."""
+    found: list[Finding] = []
+    logged: set[tuple[str, int, str]] = set()
+    for item in map(_object, _list(observation['reads'])):
+        key = (str(item['path']), int(item['position']), str(item['kind']))
+        logged.add(key)
+        subject = f'{key[0]} statement {key[1]} read {key[2]}'
+        window = expectation.runs[key[0]].end_window if key[0] in expectation.runs else None
+        if item['distinct'] != 1:
+            found.append(Finding('replay_stable_reads', subject, 'one answer on every execution', f'{item["distinct"]} answers in {item["executions"]} executions', window))
+    for path, run in expectation.runs.items():
+        for position, kind in run.reads:
+            if not run.possible and not isinstance(run.end, EndCancelled) and (path, position, kind) not in logged:
+                found.append(Finding('replay_stable_reads', f'{path} statement {position} read {kind}', 'read at least once', 'never read', run.end_window))
+    found.extend(_record_findings(expectation, observation))
+    return found
+
+
+def _record_findings(expectation: Expectation, observation: JsonObject) -> list[Finding]:
+    found: list[Finding] = []
+    for item in map(_object, _list(observation['reads'])):
+        if item['kind'] != 'record':
+            continue
+        path, position = str(item['path']), int(item['position'])
+        run = expectation.runs.get(path)
+        if run is None:
+            continue
+        wanted = _recorded_text(run, position)
+        if wanted is not None and item['record'] != wanted:
+            found.append(Finding('replay_stable_reads', f'{path} statement {position} record', wanted, item['record'], run.end_window))
+    return found
+
+
+def _recorded_text(run: RunExpectation, position: int) -> str | None:
+    """The text that the model's entry for a `record` at `position` holds, or `None` where the model's end shows no entry."""
+    if not isinstance(run.end, EndCompleted) or not isinstance(run.end.value, dict):
+        return None
+    entries = run.end.value.get('entries')
+    if not isinstance(entries, list):
+        return None
+    for entry in entries:
+        if entry.get('i') == position and entry.get('s') == 'record':
+            return str(entry['value'])
+    return None
+
+
 def signals_once(case: Case, expectation: Expectation, observation: JsonObject) -> list[Finding]:
     """Each outside signal got the delivery word that the model gives; each accepted signal is consumed once or left."""
     found: list[Finding] = []
@@ -622,6 +699,7 @@ def check(case: Case, observation: JsonObject, expectation: Expectation | Choice
         found.extend(bodies_bounded(expectation, observation))
         found.extend(history_matches_effects(expectation, observation))
         found.extend(history_consistent(expectation, observation))
+        found.extend(replay_stable_reads(expectation, observation))
         found.extend(signals_once(case, expectation, observation))
         found.extend(wake_ups_bounded(expectation, observation))
         found.extend(no_stuck_run(expectation, observation))

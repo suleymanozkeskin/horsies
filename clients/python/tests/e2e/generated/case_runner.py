@@ -62,6 +62,7 @@ class CaseNotObserved:
 async def run_case(case: Case) -> CaseObserved | CaseNotObserved:
     """Runs `case` in a fresh database. The process variable `DATABASE_URL` names that database while the case runs."""
     pal = palette(case.mode)
+    pal.read_log.clear()
     started = time.monotonic()
     admin_url, name, url = create_temp_database()
     try:

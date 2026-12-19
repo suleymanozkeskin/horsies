@@ -1,0 +1,47 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 3,
+    "mode": "isolated",
+    "program": {
+      "body": [
+        {
+          "kind": "segment_steps_left",
+          "t": "Read"
+        },
+        {
+          "t": "Sleep",
+          "units": 1
+        }
+      ],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "runtime": "test_runtime",
+    "seed": "0000000000000000",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "replay_stable_reads",
+      "subject_kind": "PATH statement N read segment_steps_left"
+    }
+  ],
+  "name": "segment_steps_left_changes_on_replay",
+  "reason": "ctx.segment_steps_left() gives another number on a replay of the same position (DUR-18, D29; the product bug B1 of the g scenarios, test_dur_05_repro_segment_steps_left_gives_the_same_number_on_every_replay). A body that branches on it is quarantined JOURNAL_MISMATCH.",
+  "saved_on": "2026-12-19",
+  "status": "open",
+  "target": {
+    "difference": null,
+    "engine_code": null,
+    "invariant": "replay_stable_reads",
+    "subject_kind": "PATH statement N read segment_steps_left"
+  }
+}

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Final
+from typing import Final, get_args
 
 from tests.e2e.generated.bounds import (
     DEPTH_CHAIN_ONE_IN,
@@ -69,6 +69,10 @@ from tests.e2e.generated.case import (
     SendSignal,
     SignalWaitNode,
     SignalNameText,
+    Publish,
+    Read,
+    ReadKindName,
+    Record,
     Sleep,
     SleepNode,
     StartChild,
@@ -119,6 +123,7 @@ SWARM_GROUPS: Final[tuple[str, ...]] = (
     'retries',
     'lists',
     'steps_other',
+    'context',
 )
 
 # Every decision site and its weights. Generator tuning: a weight changes the share of a shape, never a verdict.
@@ -140,7 +145,11 @@ WEIGHTS: Final[Mapping[str, Mapping[str, int]]] = {
         'wait_all_list': 2,
         'stop_steps': 2,
         'sleep': 3,
+        'publish': 2,
+        'read': 2,
+        'record': 1,
     },
+    'read_kind': {'now': 2, 'new_id': 2, 'origin': 1, 'root_origin': 1, 'segment_steps_left': 2},
     'step_kind': {'queued': 6, 'inline': 2, 'database': 2},
     'queued_task': {
         'gen_task_none': 3,
@@ -336,6 +345,8 @@ class _Generator:
             blocked.add('wait_all_list')
         if not scope.open_steps:
             blocked.add('stop_steps')
+        if not self.groups['context']:
+            blocked.update({'publish', 'read', 'record'})
         if room < 1 or not self.groups['timers']:
             blocked.update({'sleep', 'wait_first'})
         return blocked
@@ -373,8 +384,21 @@ class _Generator:
                 return self._stop_steps(scope)
             case 'sleep':
                 return Sleep(self._units('sleep_units', room))
+            case 'publish':
+                return Publish(where)
+            case 'read':
+                return Read(self._read_kind())
+            case 'record':
+                return Record(where)
             case _:
                 raise AssertionError(f'unknown statement kind {kind}')
+
+    def _read_kind(self) -> ReadKindName:
+        text = self.rng.pick_text('read_kind', WEIGHTS['read_kind'])
+        for kind in get_args(ReadKindName):
+            if kind == text:
+                return kind
+        raise AssertionError(f'site read_kind gave {text}')
 
     def _at_parent_end(self) -> AtParentEnd:
         return 'CANCEL' if self.rng.pick_text('at_parent_end', WEIGHTS['at_parent_end']) == 'CANCEL' else 'KEEP_RUNNING'

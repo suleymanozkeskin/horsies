@@ -44,6 +44,10 @@ MAX_WINDOWS: Final[int] = 12
 # The last window a timer, a run or an event may use. Derived: windows are numbered from 0.
 LAST_WINDOW: Final[int] = MAX_WINDOWS - 1
 
+# Generator tuning: the text of a `Publish` or a `Record` is the path of its statement (unique, short). Nothing in the
+# engine bounds it below the value limits; a longer text changes only the cost of a case.
+MAX_STATEMENT_TEXT_BYTES: Final[int] = 64
+
 # Generator tuning; 3 events in one window make the concurrent-order cases.
 MAX_EVENTS: Final[int] = 6
 MAX_EVENTS_PER_WINDOW: Final[int] = 3
@@ -65,7 +69,7 @@ RUN_BUDGET_SMALL: Final[int] = 6
 RUN_BUDGET_LARGE: Final[int] = MAX_RUNS
 
 # Source of the generator version: bump when a seed gives another text.
-GEN_VERSION: Final[int] = 2
+GEN_VERSION: Final[int] = 3
 
 # --- The time grid and the driver (design 3.2, 3.3) ---
 

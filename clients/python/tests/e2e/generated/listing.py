@@ -36,6 +36,9 @@ from tests.e2e.generated.case import (
     ScriptRaises,
     SendSignal,
     SignalWaitNode,
+    Publish,
+    Read,
+    Record,
     Sleep,
     SleepNode,
     StartChild,
@@ -118,6 +121,12 @@ def stmt_lines(index: int, stmt: Stmt, depth: int) -> list[str]:
             return [f'{pad}{index}: stop [{", ".join(labels)}]']
         case Sleep(units=units):
             return [f'{pad}{index}: sleep {units}']
+        case Publish(text=text):
+            return [f'{pad}{index}: publish {text}']
+        case Read(kind=kind):
+            return [f'{pad}{index}: read {kind}']
+        case Record(text=text):
+            return [f'{pad}{index}: record {text}']
 
 
 def ref_text(ref: Ref) -> str:

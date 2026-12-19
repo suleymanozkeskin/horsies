@@ -4,8 +4,8 @@
 `gen_graph`. `definitions_<mode>` (a module attribute for each mode) is the locator that `horsies check` reads:
 `horsies check tests.e2e.generated.palette:definitions_mixed`.
 
-The palette holds no module state beyond its cache of one palette per mode: the interpreters keep their state in the
-body that runs them.
+The palette holds no module state beyond its cache of one palette per mode and the read log of that palette (one per mode):
+the interpreters keep their state in the body that runs them; the runner clears the read log before each case.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from tests.e2e.generated import workflows_async, workflows_blocking
 from tests.e2e.generated.case import Mode
 from tests.e2e.generated.palette_plan import inline_allowed, plan_of
 from tests.e2e.generated.tasks import TaskSet, build_tasks
-from tests.e2e.generated.interpreter_support import WorkflowSet
+from tests.e2e.generated.interpreter_support import ReadLog, WorkflowSet
 
 MODES: Final[tuple[str, ...]] = get_args(Mode)
 
@@ -32,6 +32,7 @@ class Palette:
     definitions: horsies.Definitions
     tasks: TaskSet
     workflows: WorkflowSet
+    read_log: ReadLog
 
 
 @functools.cache
@@ -40,7 +41,8 @@ def palette(mode: Mode) -> Palette:
     plan = plan_of(mode)
     tasks = build_tasks(plan)
     build = workflows_blocking.build_workflows if plan.durable.blocking else workflows_async.build_workflows
-    workflows = build(tasks, plan.durable, plan.graph, inline_allowed(plan))
+    read_log = ReadLog()
+    workflows = build(tasks, plan.durable, plan.graph, inline_allowed(plan), read_log)
     definitions = horsies.Definitions(
         tasks=(
             tasks.gen_task_none,
@@ -54,7 +56,7 @@ def palette(mode: Mode) -> Palette:
         ),
         workflows=(workflows.durable_v1, workflows.durable_v2, workflows.graph),
     )
-    return Palette(mode=mode, definitions=definitions, tasks=tasks, workflows=workflows)
+    return Palette(mode=mode, definitions=definitions, tasks=tasks, workflows=workflows, read_log=read_log)
 
 
 def __getattr__(name: str) -> horsies.Definitions:
