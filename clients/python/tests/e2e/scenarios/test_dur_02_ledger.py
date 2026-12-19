@@ -143,9 +143,10 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
         id_w2 = await live_worker_id(app, w2.pid)
         ledger.open_gate(scenario.url, lp.GATE_SIGN)
 
+        # stamp starts in a wake-up after the recovery of kill 1: the lost wake-up of w1 is in the history from then on.
+        stamp_starts = await wait_for_body(app, run, scenario.url, 'stamp', count=1, what='stamp standing at its gate')
         lost_wake_ups_w1 = await inv.check_lost_wake_ups(app, run, id_w1, require_loss=True)
         assert lost_wake_ups_w1 == 1, f'kill 1 lost {lost_wake_ups_w1} wake-ups of the run, expected 1'
-        stamp_starts = await wait_for_body(app, run, scenario.url, 'stamp', count=1, what='stamp standing at its gate')
         w3, pids_w2 = await kill_and_replace(scenario, app, w2, locator, 'w3')
         assert stamp_starts[0].pid in pids_w2
         await live_worker_id(app, w3.pid)
