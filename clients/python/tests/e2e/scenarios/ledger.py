@@ -159,10 +159,10 @@ def detailed_body_starts(url: str) -> list[DetailedBodyStart]:
     """Every body start in start order, with its run id and input digest."""
     with psycopg.connect(url, autocommit=True) as connection:
         rows = connection.execute(
-            'SELECT body, key, operation_key, attempt, fencing_token, pid, task_run_id, input_digest'
+            'SELECT body, key, operation_key, attempt, fencing_token, pid, started_at, task_run_id, input_digest'
             ' FROM e2e_body_starts ORDER BY id'
         ).fetchall()
-    return [DetailedBodyStart(BodyStart(r[0], r[1], r[2], r[3], r[4], r[5]), r[6], r[7]) for r in rows]
+    return [DetailedBodyStart(BodyStart(r[0], r[1], r[2], r[3], r[4], r[5], r[6]), r[7], r[8]) for r in rows]
 
 
 def effects(url: str) -> list[Effect]:
