@@ -144,7 +144,7 @@ quote-style = "single"
 
 
 [tool.ruff.lint.flake8-quotes]
-docstring-quotes = "single"
+inline-quotes = "single"
 
 
 # kein-slop 0.2.1, run from outside the project environment:
