@@ -205,7 +205,7 @@ core/src/core/defaults.rs	50	DEDUP_KEY_PLAIN_MAXIMUM	usize	255	no
 core/src/core/defaults.rs	53	OPERATOR_REASON_MAXIMUM	usize	1_024	no
 core/src/core/defaults.rs	59	COMMAND_ANSWER_DETAIL_MAXIMUM	usize	32_768	no
 core/src/core/defaults.rs	65	QUEUE_NAME_MAX_BYTES	usize	255	no
-core/src/core/defaults.rs	68	DEFINITION_NAME_MAX_BYTES	usize	255	no
+core/src/core/defaults.rs	68	DEFINITION_NAME_MAX_BYTES	usize	255	yes
 core/src/core/defaults.rs	71	DECLARED_ERROR_CODE_MAX_BYTES	usize	64	yes
 core/src/core/defaults.rs	78	RETENTION_PERIOD_MAXIMUM_DAYS	u16	18_250	no
 core/src/core/defaults.rs	81	LEAVES_PER_PERIOD	u16	16	no
@@ -246,7 +246,7 @@ core/src/core/defaults.rs	202	GRAPH_NODE_COUNT_MAXIMUM	usize	10_000	no
 core/src/core/defaults.rs	205	GRAPH_JOIN_TREE_MAX_DEPTH	usize	16	no
 core/src/core/defaults.rs	208	GRAPH_JOIN_TREE_MAX_NODES	usize	16_384	no
 core/src/core/defaults.rs	211	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
-core/src/core/defaults.rs	214	MAX_STEPS_PER_SEGMENT_MAXIMUM	u32	10_000	no
+core/src/core/defaults.rs	214	MAX_STEPS_PER_SEGMENT_MAXIMUM	u32	10_000	yes
 core/src/core/defaults.rs	217	WAIT_MEMBER_MAXIMUM	usize	10_000	no
 core/src/core/defaults.rs	220	STOP_STEPS_MAXIMUM	usize	1_000	no
 core/src/core/defaults.rs	223	SIGNAL_BUFFER_LIMIT_MAXIMUM	u32	10_000	no
@@ -405,7 +405,7 @@ core/src/core/value_codec.rs	54	MATCH_KEY_STORED_MAXIMUM	usize	1_024	no
 core/src/core/value_codec.rs	57	OUTPUT_CHUNK_BYTES_MAXIMUM	usize	65_536	no
 core/src/core/value_codec.rs	60	RECORDED_VALUE_MAXIMUM	usize	1_048_576	no
 core/src/core/workflow/definition.rs	22	MIN_WORKFLOW_VERSION	i16	1	no
-core/src/core/workflow/definition.rs	25	MAX_WORKFLOW_VERSION	i16	i16::MAX	no
+core/src/core/workflow/definition.rs	25	MAX_WORKFLOW_VERSION	i16	i16::MAX	yes
 core/src/core/workflow/definition.rs	28	MIN_WAKE_UP_PRIORITY	i16	1	no
 core/src/core/workflow/definition.rs	31	MAX_WAKE_UP_PRIORITY	i16	100	no
 core/src/db/connect.rs	41	DEFAULT_KEEPALIVES_IDLE	Duration	Duration::from_secs(30)	no
