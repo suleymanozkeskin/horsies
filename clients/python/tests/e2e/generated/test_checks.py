@@ -333,3 +333,13 @@ def test_a_pick_that_differs_between_two_runs_is_a_difference() -> None:
     other = dataclasses.replace(first, choice_points=(PickChoice('wait_first:r:1', options, 'TIME_REACHED', False),))
     difference = repeat_difference(one, other)
     assert difference is not None and 'picks differ' in difference
+
+
+def test_a_run_that_completed_with_a_text_value_shows_no_summary_entries() -> None:
+    """A graph run whose output node waits for a signal completes with the payload of that signal (a text)."""
+    from tests.e2e.generated.choices import entries_of
+
+    assert entries_of({'end': {'end': 'COMPLETED', 'value': 'p0'}}) == []
+    assert entries_of({'end': {'end': 'COMPLETED', 'value': {'path': 'r', 'entries': [{'i': 1, 's': 'sleep'}]}}}) == [
+        {'i': 1, 's': 'sleep'}
+    ]

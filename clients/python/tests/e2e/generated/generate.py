@@ -588,6 +588,7 @@ class _Generator:
         per_window: dict[int, int] = {}
         per_run: dict[str, int] = {}
         dedup_of: dict[tuple[str, str], str] = {}
+        first_content: dict[str, tuple[str, str | None]] = {}
         for index in range(self.rng.between('event_count', 0, MAX_EVENTS)):
             target, signal, key = self._event_target(runs)
             window = self.rng.between('event_window', 0, horizon)
@@ -596,7 +597,12 @@ class _Generator:
             dedup = self._dedup(index, target.path, signal, dedup_of)
             per_window[window] = per_window.get(window, 0) + 1
             per_run[target.path] = per_run.get(target.path, 0) + 1
-            made.append(Event(window, SendSignal(target.path, signal, f'p{index}', key, dedup)))
+            payload = f'p{index}'
+            if dedup is not None:
+                # The same key with other content is a conflict, not a duplicate (the engine refuses it with
+                # `SignalDedupKeyConflict`): a duplicate on purpose repeats the content of the first send.
+                payload, key = first_content.setdefault(dedup, (payload, key))
+            made.append(Event(window, SendSignal(target.path, signal, payload, key, dedup)))
         return tuple(sorted(made, key=lambda event: event.window))
 
     def _event_target(self, runs: list[Run]) -> tuple[Run, SignalNameText, str | None]:

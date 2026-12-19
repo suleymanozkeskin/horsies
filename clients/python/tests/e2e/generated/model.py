@@ -412,6 +412,9 @@ ModelResult: TypeAlias = Expectation | ChoiceRefused
 Q_LOSER_HANDLE: Final[str] = 'Q-WAIT-LOSER-CANCELLED-AT-RETURN'
 Q_CANCEL_CODE: Final[str] = 'Q-CANCEL-BY-PARENT-END-CODE'
 Q_DEDUP_REFUSED: Final[str] = 'Q-DEDUP-AFTER-REFUSED-SEND'
+Q_DUPLICATE_AFTER_END: Final[str] = 'Q-DUPLICATE-AFTER-RUN-END'
+"""A send whose dedup key was accepted before, to a run that has ended since: the engine answers `duplicate` (the key is
+known), not `run_ended`. Found by landing seed 125; no promise orders the two answers."""
 Q_MATCH_KEY: Final[str] = 'Q-MATCH-KEY-EXACT-EQUALITY'
 Q_LIST_LIMIT: Final[str] = 'Q-LIST-LIMIT-CHANGES-NO-OUTCOME'
 Q_TIE_BUFFER: Final[str] = 'Q-SIGNAL-LOSES-TIE-TO-TIMER-IS-BUFFERED'
@@ -814,15 +817,17 @@ class _World:
         self.facts[index] = fact
         if run is None:
             return
+        scope = (kind.signal, kind.dedup_key) if kind.dedup_key is not None else None
+        if scope is not None and scope in run.dedup_seen:
+            if run.end is not None:
+                self.assumptions.add(Q_DUPLICATE_AFTER_END)
+            fact.outcome = 'duplicate'
+            return
         if run.end is not None:
             fact.outcome = 'run_ended'
             return
         if kind.signal == 'GenAsk':
             self.assumptions.add(Q_GEN_ASK_LIMIT)
-        scope = (kind.signal, kind.dedup_key) if kind.dedup_key is not None else None
-        if scope is not None and scope in run.dedup_seen:
-            fact.outcome = 'duplicate'
-            return
         if scope is not None and scope in run.refused_dedup:
             self.assumptions.add(Q_DEDUP_REFUSED)
         consumer = self.open_consumer(run, kind)

@@ -384,6 +384,17 @@ def test_g25_a_signal_to_an_ended_run_is_refused() -> None:
     assert [f.outcome for f in found.signals['r']] == ['run_ended']
 
 
+def test_g55_a_known_dedup_key_gives_duplicate_even_after_the_run_ended() -> None:
+    """R14 (a dedup key that was accepted gives Duplicate): the run ends in window 0, the same send comes again in window 1.
+    The engine answers `duplicate` for the known key (landing seed 125); the model lists `Q-DUPLICATE-AFTER-RUN-END`."""
+    send = dict(dedup='d', key=None)
+    found = result(case_of(durable('r'), signal(0, 'r', 'GenNote', 'p0', **send), signal(1, 'r', 'GenNote', 'p0', **send)))
+    assert [f.outcome for f in found.signals['r']] == ['buffered', 'duplicate']
+    assert 'Q-DUPLICATE-AFTER-RUN-END' in found.assumptions
+    fresh = result(case_of(durable('r'), signal(1, 'r', 'GenNote', 'p0', dedup='d')))
+    assert [f.outcome for f in fresh.signals['r']] == ['run_ended']
+
+
 def test_g26_a_signal_with_another_match_key_stays_buffered() -> None:
     """R15 (FIFO per name and match key), catalog SIG-01: the wait wants key k1; the send carries k2, so the wait ends by its
     timeout and the signal is left at the end."""

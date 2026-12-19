@@ -74,7 +74,9 @@ def entries_of(run: JsonObject) -> list[JsonObject]:
     """The summary entries that the observation shows for a durable run: its value, or the trail of its declared error."""
     end = _object(run['end'])
     if end.get('end') == 'COMPLETED':
-        value = _object(end['value'])
+        value = end['value']
+        if not isinstance(value, dict):
+            return []  # a graph run can complete with the payload of a signal: it has no summary
         entries = value.get('entries')
         return [_object(e) for e in entries] if isinstance(entries, list) else []
     trail = run.get('trail')
