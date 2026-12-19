@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::worker::executor::protocol::{
-    ChildConnection, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl, IsolatedChild,
-    PoolMaxSize, PoolMinSize,
+    ChildConnection, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
+    DatabaseUrl, IsolatedChild, PoolMaxSize, PoolMinSize,
 };
 use crate::worker::executor::supervisor::exit::{ChildExit, ReapedExit};
 use crate::worker::executor::supervisor::spawner::{
@@ -210,8 +210,10 @@ fn init() -> InitFrame {
     InitFrame {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
-        database_url: DatabaseUrl::new("postgresql://preload@localhost/test".to_owned()),
-        connection: ChildConnection::default(),
+        database: Some(ChildDatabaseInit {
+            database_url: DatabaseUrl::new("postgresql://preload@localhost/test".to_owned()),
+            connection: ChildConnection::default(),
+        }),
         process_name: "horsies-child".to_owned(),
         start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
         stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
@@ -225,6 +227,8 @@ fn init() -> InitFrame {
                 check: false,
             },
         }),
+        notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
+        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
     }
 }
 
