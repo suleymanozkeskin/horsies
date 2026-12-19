@@ -40,7 +40,7 @@ use crate::catalog::{
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::commands::CoverageOptions;
 use crate::core::history::enqueue::{
-    prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
+    prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendDue, TaskSendItem,
 };
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::lifecycle::AttemptFence;
@@ -609,20 +609,25 @@ pub(super) fn recorded_now_step(step_seq: i32) -> RecordedStepRow {
 }
 
 /// `segment_steps_left` counts the steps of the active segment from its
-/// first step number: a replayed step and a new recorded step each take one,
-/// it reaches 0 at the segment's last step, and the next call is
-/// `SEGMENT_FULL`.
+/// first step number: the replay position before the first call has all
+/// steps left, a replayed step and a new recorded step each take one, it
+/// reaches 0 at the segment's last step, and the next call is `SEGMENT_FULL`.
 #[test]
 fn the_steps_left_in_a_segment_count_down_to_zero_at_its_last_step() {
     let mut cursor = ReplayCursor::new(2, 7, Some(3), vec![recorded_now_step(8)], vec![]);
     assert_eq!(
         cursor.segment_steps_left(),
-        2,
-        "the replayed step 8 is used"
+        3,
+        "a recorded step after the replay position is not used yet"
     );
     let ReplayDecision::Replayed(_) = cursor.advance(&DurableReplayOp::Now).expect("step 8") else {
         panic!("step 8 replays");
     };
+    assert_eq!(
+        cursor.segment_steps_left(),
+        2,
+        "the replayed step 8 is used"
+    );
     for (step_seq, left) in [(9, 1), (10, 0)] {
         let decision = cursor.advance(&DurableReplayOp::Now).expect("a new step");
         assert_eq!(decision, ReplayDecision::NewStep { step_seq });
@@ -634,6 +639,44 @@ fn the_steps_left_in_a_segment_count_down_to_zero_at_its_last_step() {
         .expect_err("the segment is full");
     assert_eq!(full.reason(), QuarantineReason::SegmentFull);
     assert_eq!(cursor.segment_steps_left(), 0);
+}
+
+/// The steps left at the replay position are the same on a fresh execution
+/// and on every replay with the same recorded history, whether the recorded
+/// steps lie before or after the cursor.
+#[test]
+fn the_steps_left_in_a_segment_are_those_of_the_replay_position() {
+    for (first_seq, max_steps, recorded_seqs) in [
+        (0, 5, vec![1, 2]),
+        (7, 3, vec![8]),
+        (4, 4, vec![5, 6, 7, 8]),
+    ] {
+        let recorded: Vec<_> = recorded_seqs
+            .iter()
+            .copied()
+            .map(recorded_now_step)
+            .collect();
+        let mut cursor = ReplayCursor::new(2, first_seq, Some(max_steps), recorded, vec![]);
+        let mut expected = max_steps;
+        assert_eq!(cursor.segment_steps_left(), expected);
+        for step_seq in (first_seq + 1)..=(first_seq + max_steps) {
+            let decision = cursor.advance(&DurableReplayOp::Now).expect("a step");
+            match decision {
+                ReplayDecision::Replayed(_) => {}
+                ReplayDecision::NewStep { step_seq: seq } => {
+                    assert_eq!(seq, step_seq);
+                    cursor.register_persisted_step(recorded_now_step(seq), None);
+                }
+            }
+            expected -= 1;
+            assert_eq!(
+                cursor.segment_steps_left(),
+                expected,
+                "after step {step_seq} in segment first {first_seq}"
+            );
+        }
+        assert_eq!(cursor.segment_steps_left(), 0);
+    }
 }
 
 #[test]
@@ -4077,6 +4120,109 @@ async fn a_run_with_every_recorded_call_and_both_waits_reads_back_step_by_step()
         fx.quarantine_text(run).await
     );
     assert_steps_read_back(&fx, run, 0).await;
+}
+
+/// Sends a task with a deadline that is not after its due time, so the send
+/// is a recorded refusal, then sleeps so its next wake-up replays the refusal.
+async fn send_with_refused_deadline(
+    ctx: &mut DurableContext,
+    task_class_id: i16,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    use crate::workflow_engine::durable::recorded_calls::{RecordedRunRefusal, RecordedSend};
+    let due: chrono::DateTime<Utc> = "2023-11-14T22:13:20Z".parse().expect("fixed timestamp");
+    let mut item = TaskSendItem::new("work.echo", task_class_id, b"1".to_vec());
+    item.due = TaskSendDue::At(due);
+    item.deadline = Some(TaskSendDeadline::At {
+        instant: due,
+        scope: DeadlineScope::BeforeFirstAttempt,
+    });
+    let sent = ctx.send(item).await?;
+    assert!(
+        matches!(
+            sent,
+            RecordedSend::Refused(RecordedRunRefusal::InputRefused { .. })
+        ),
+        "the send is a recorded refusal, got {sent:?}"
+    );
+    ctx.sleep(DurableSleepRequest::after(Duration::from_secs(60)))
+        .await?;
+    Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+}
+
+/// A run that recorded a refused send reads back step by step after the
+/// refusal's detail is replayed: its stored detail has the plain value codec
+/// header, so the step read decodes it as a stored value.
+#[tokio::test]
+async fn a_run_with_a_recorded_send_refusal_reads_back_step_by_step() {
+    use crate::broker::workflow_reads::{
+        read_workflow_steps, WorkflowStepOutcomeRead, WorkflowStepsReadOutcome,
+    };
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let task_class_id = fx.task_rc_id;
+    let first = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first,
+        &options,
+        move |ctx| Box::pin(send_with_refused_deadline(ctx, task_class_id)),
+    )
+    .await
+    .expect("the first wake-up runs");
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}: {}",
+        report.outcome,
+        fx.quarantine_text(run).await
+    );
+    fx.db
+        .client()
+        .query_one(
+            "SELECT horsies.horsies_test_clock_advance(interval '61 seconds')",
+            &[],
+        )
+        .await
+        .expect("the test clock advances");
+    let second = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &second,
+        &options,
+        move |ctx| Box::pin(send_with_refused_deadline(ctx, task_class_id)),
+    )
+    .await
+    .expect("the second wake-up runs");
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}: {}",
+        report.outcome,
+        fx.quarantine_text(run).await
+    );
+    let steps = match read_workflow_steps(
+        &fx.pool,
+        StatementLog::Off,
+        run,
+        Some(fx.wf_rc_id),
+        Some(&NoValueCodec),
+    )
+    .await
+    .expect("the steps read")
+    {
+        WorkflowStepsReadOutcome::Found(steps) => steps,
+        other => panic!("expected the steps, got {other:?}"),
+    };
+    assert_eq!(steps.len(), 2, "{steps:?}");
+    match steps[0].outcome.as_ref() {
+        Some(WorkflowStepOutcomeRead::SystemFailure {
+            code:
+                crate::broker::workflow_reads::StepFailureCode::BuiltIn(BuiltInCode::StepInputRefused),
+            ..
+        }) => {}
+        other => panic!("expected the recorded refusal, got {other:?}"),
+    }
 }
 
 fn refuse_then_wait(

@@ -571,12 +571,28 @@ impl NoticePump {
             let started = Instant::now();
             let statuses = read_statuses(owner.pool(), &due).await;
             add(&owner.pump().counters.watch_reads, 1);
+            if matches!(&statuses, Err(StatusReadError::Statement(failure)) if failure.pool_is_closed())
+            {
+                owner.pump().end_watches_on_closed_pool();
+                return;
+            }
             let read_took = started.elapsed();
             let committed = owner.pump().settle_watch(&due, statuses, read_took);
             if committed {
                 Self::poke(&owner);
             }
         }
+    }
+
+    /// Ends every watch because the pool of the pump is closed: no later
+    /// read can see a commit, so the watch task ends and a later watch starts
+    /// a new task. Each ended watch counts as ended without a commit.
+    fn end_watches_on_closed_pool(&self) {
+        let mut list = lock(&self.watch);
+        let ended = u64::try_from(list.entries.len()).unwrap_or(u64::MAX);
+        list.entries.clear();
+        list.task_running = false;
+        add(&self.counters.watches_ended_without_commit, ended);
     }
 
     /// The next step of the watch task. An empty list ends the task here,

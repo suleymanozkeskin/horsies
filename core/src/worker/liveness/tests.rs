@@ -987,17 +987,15 @@ async fn a_beat_that_reads_a_minimum_above_the_build_stops_the_worker_without_th
     runtime.stop();
 }
 
-/// The exit code of a schema stop is the deployment-problem code of the
-/// worker CLI.
+/// The exit code of a schema stop is the worker's own
+/// `SELF_STOPPED_BY_SCHEMA` code (`7`).
 #[test]
-fn a_schema_stop_has_the_exit_code_of_a_deployment_problem() {
+fn a_schema_stop_has_its_own_self_stopped_by_schema_exit_code() {
     let stop = SchemaStop {
         newest_version: 2,
         own_version: 1,
         minimum_compatible: 2,
     };
-    assert_eq!(
-        SelfStopReason::SchemaMinimumAboveBuild(stop).exit_code(),
-        crate::worker::run_end::WorkerExitCode::DeploymentProblem.code()
-    );
+    assert_eq!(SCHEMA_STOPPED_EXIT_CODE, 7);
+    assert_eq!(SelfStopReason::SchemaMinimumAboveBuild(stop).exit_code(), 7);
 }

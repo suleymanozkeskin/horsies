@@ -89,7 +89,7 @@ pub enum PoolFailure {
 impl std::fmt::Display for PoolFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ChildHookFailed => f.write_str("an on_child_start hook failed"),
+            Self::ChildHookFailed => f.write_str("the child_process_start hook failed"),
             Self::BootAttemptsExhausted { attempts, last } => {
                 write!(
                     f,
@@ -859,5 +859,19 @@ impl PoolBoard {
     /// Whether a slot may not take a task: the pools stop or failed.
     pub fn not_serving(&self) -> bool {
         self.stop.is_cancelled() || self.failed.is_cancelled()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A child hook failure on the board names the current start hook, never
+    /// the removed `on_child_start` name.
+    #[test]
+    fn the_board_child_hook_failure_names_the_child_process_start_hook() {
+        let displayed = PoolFailure::ChildHookFailed.to_string();
+        assert!(displayed.contains("child_process_start"), "{displayed}");
+        assert!(!displayed.contains("on_child_start"), "{displayed}");
     }
 }

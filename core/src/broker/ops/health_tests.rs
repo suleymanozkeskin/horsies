@@ -540,18 +540,21 @@ async fn health_and_database_time() {
     assert!(database_time >= before - slack && database_time <= after + slack);
 }
 
-/// A declared-dead worker is listed with its state.
+/// A declared-dead worker that the recovery pass has already reaped is
+/// listed with its state.
 #[tokio::test]
 async fn health_lists_a_declared_dead_worker_with_its_state() {
     let fixture = TaskSendFixture::new().await;
     let client = crate::test_support::connect(fixture.pool.url()).await;
     client
         .execute(
-            "UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now() WHERE worker_id = $1",
+            "UPDATE horsies.horsies_workers \
+             SET dead_at = horsies.horsies_now(), reaped_at = horsies.horsies_now() \
+             WHERE worker_id = $1",
             &[&fixture.ids.worker_id],
         )
         .await
-        .expect("declare the worker dead");
+        .expect("declare and reap the worker dead");
     let watch = FeedSequencerWatch::new();
     let report = read_health(&fixture.core, StatementLog::Off, settings(&watch, 0))
         .await

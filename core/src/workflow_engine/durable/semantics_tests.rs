@@ -1455,3 +1455,250 @@ async fn a_scheduled_durable_run_reads_its_schedule_name_and_fire_time_from_its_
     assert_eq!(origins, (expected.clone(), expected));
     h.teardown().await;
 }
+
+/// Every synchronous read of the context and every recorded read of it give
+/// the same answer on a replay at the same position as when they were first
+/// made. The body reads them at the start, after its recorded calls and after
+/// a replay of its sleep; the same wake-up runs three times.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ContextReads {
+    input: Vec<u8>,
+    workflow_run_id: Uuid,
+    root_workflow_run_id: Uuid,
+    origin: WorkflowRunOrigin,
+    root_origin: WorkflowRunOrigin,
+    segment: i32,
+    segment_first_seq: i32,
+    segment_steps_left: i32,
+    open_steps: i32,
+    own_workflow_name: String,
+}
+
+fn context_reads(ctx: &DurableContext) -> ContextReads {
+    ContextReads {
+        input: ctx.input().to_vec(),
+        workflow_run_id: ctx.workflow_run_id(),
+        root_workflow_run_id: ctx.root_workflow_run_id(),
+        origin: ctx.origin().clone(),
+        root_origin: ctx.root_origin().clone(),
+        segment: ctx.segment(),
+        segment_first_seq: ctx.segment_first_seq(),
+        segment_steps_left: ctx.segment_steps_left(),
+        open_steps: ctx.open_steps(),
+        own_workflow_name: ctx.own_workflow_name().to_owned(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RecordedReads {
+    now: DateTime<Utc>,
+    new_id: Uuid,
+    patch: bool,
+    record: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadPoint {
+    Start,
+    AfterRecorded,
+    AfterSleep,
+    AfterTask,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ObservedReads {
+    wake: usize,
+    point: ReadPoint,
+    reads: ContextReads,
+    recorded: Option<RecordedReads>,
+}
+
+fn push_observed(
+    seen: &Arc<Mutex<Vec<ObservedReads>>>,
+    wake: usize,
+    point: ReadPoint,
+    reads: ContextReads,
+    recorded: Option<RecordedReads>,
+) {
+    seen.lock().expect("lock").push(ObservedReads {
+        wake,
+        point,
+        reads,
+        recorded,
+    });
+}
+
+/// One wake-up of the context-read determinism body: reads every synchronous
+/// fact at the start and after its recorded calls, takes every recorded read,
+/// sleeps, reads the synchronous facts again after the sleep, and runs a task
+/// step so the next wake-up has history to replay. Points are pushed before
+/// an awaited call can suspend, so every wake-up contributes its observations.
+async fn read_every_context_fact(
+    ctx: &mut DurableContext,
+    record_calls: &Arc<AtomicUsize>,
+    body_runs: &Arc<AtomicUsize>,
+    seen: &Arc<Mutex<Vec<ObservedReads>>>,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let wake = body_runs.fetch_add(1, Ordering::SeqCst);
+    push_observed(seen, wake, ReadPoint::Start, context_reads(ctx), None);
+    let now = ctx.now().await?;
+    let new_id = ctx.new_id().await?;
+    let patch = ctx.patch("use_new_context_reads").await?;
+    let compute_calls = Arc::clone(record_calls);
+    let record = ctx
+        .record(move || {
+            compute_calls.fetch_add(1, Ordering::SeqCst);
+            b"\"reads\"".to_vec()
+        })
+        .await?;
+    let DurableStepOutcome::Succeeded(record) = record else {
+        panic!("the recorded value did not succeed: {record:?}");
+    };
+    push_observed(
+        seen,
+        wake,
+        ReadPoint::AfterRecorded,
+        context_reads(ctx),
+        Some(RecordedReads {
+            now,
+            new_id,
+            patch,
+            record,
+        }),
+    );
+    ctx.sleep(DurableSleepRequest::after(Duration::from_secs(60)))
+        .await?;
+    push_observed(seen, wake, ReadPoint::AfterSleep, context_reads(ctx), None);
+    let _task = ctx
+        .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
+        .await?;
+    push_observed(seen, wake, ReadPoint::AfterTask, context_reads(ctx), None);
+    Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+}
+
+/// Asserts that every context read point has the same answers on every
+/// wake-up that reaches it.
+fn assert_context_reads_replay(observed: &[ObservedReads]) {
+    for point in [
+        ReadPoint::Start,
+        ReadPoint::AfterRecorded,
+        ReadPoint::AfterSleep,
+        ReadPoint::AfterTask,
+    ] {
+        let reads: Vec<&ObservedReads> = observed
+            .iter()
+            .filter(|entry| entry.point == point)
+            .collect();
+        let expected_wakes: &[usize] = match point {
+            ReadPoint::Start | ReadPoint::AfterRecorded => &[0, 1, 2],
+            ReadPoint::AfterSleep => &[1, 2],
+            ReadPoint::AfterTask => &[2],
+        };
+        assert_eq!(
+            reads.iter().map(|entry| entry.wake).collect::<Vec<_>>(),
+            expected_wakes,
+            "wakes at {point:?}"
+        );
+        for entry in &reads[1..] {
+            assert_eq!(
+                entry.reads, reads[0].reads,
+                "the context reads at {point:?} differ on wake {}",
+                entry.wake
+            );
+        }
+    }
+}
+
+/// Asserts that the recorded reads `now`, `new_id`, `patch` and `record`
+/// have the same answers on every wake-up.
+fn assert_recorded_reads_replay(observed: &[ObservedReads]) {
+    let recorded: Vec<&RecordedReads> = observed
+        .iter()
+        .filter_map(|entry| entry.recorded.as_ref())
+        .collect();
+    assert_eq!(recorded.len(), 3, "one recorded read per wake-up");
+    for entry in &recorded[1..] {
+        assert_eq!(*entry, recorded[0], "a recorded read changed on replay");
+    }
+}
+
+async fn wake_up(
+    fx: &DurableFixture,
+    seen: &Arc<Mutex<Vec<ObservedReads>>>,
+    record_calls: &Arc<AtomicUsize>,
+    body_runs: &Arc<AtomicUsize>,
+) -> DurableWakeUpReport {
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let seen = Arc::clone(seen);
+    let record_calls = Arc::clone(record_calls);
+    let body_runs = Arc::clone(body_runs);
+    run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begun,
+        &options,
+        move |ctx| {
+            let seen = Arc::clone(&seen);
+            let record_calls = Arc::clone(&record_calls);
+            let body_runs = Arc::clone(&body_runs);
+            Box::pin(
+                async move { read_every_context_fact(ctx, &record_calls, &body_runs, &seen).await },
+            )
+        },
+    )
+    .await
+    .expect("the wake-up runs")
+}
+
+#[tokio::test]
+async fn every_context_read_gives_the_same_answer_on_every_replay() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{\"job\":\"context-reads\"}").await;
+    let record_calls = Arc::new(AtomicUsize::new(0));
+    let body_runs = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::new(Mutex::new(Vec::<ObservedReads>::new()));
+    let first = wake_up(&fx, &seen, &record_calls, &body_runs).await;
+    assert!(
+        matches!(first.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}: {}",
+        first.outcome,
+        fx.quarantine_text(run).await
+    );
+    advance_clock(&fx, 61).await;
+    let second = wake_up(&fx, &seen, &record_calls, &body_runs).await;
+    assert!(
+        matches!(second.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}: {}",
+        second.outcome,
+        fx.quarantine_text(run).await
+    );
+    let _ = fx.complete_one_queued_task(b"\"echoed\"").await;
+    let third = wake_up(&fx, &seen, &record_calls, &body_runs).await;
+    assert!(
+        matches!(third.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}: {}",
+        third.outcome,
+        fx.quarantine_text(run).await
+    );
+    assert_eq!(
+        record_calls.load(Ordering::SeqCst),
+        1,
+        "the recorded read computes once"
+    );
+    assert_eq!(
+        body_runs.load(Ordering::SeqCst),
+        3,
+        "three wake-ups ran the body"
+    );
+    {
+        let observed = seen.lock().expect("lock");
+        assert_context_reads_replay(&observed);
+        assert_recorded_reads_replay(&observed);
+    }
+    let (state, quarantine) = fx.read_run_state_and_quarantine(run).await;
+    assert_eq!(
+        (state, quarantine),
+        (WorkflowRunState::Completed.to_db_code(), None)
+    );
+}
