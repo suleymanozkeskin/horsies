@@ -250,10 +250,10 @@ def test_a_number_of_more_digits_than_python_writes_is_named_by_its_bits_and_ref
     digits_limit = sys.get_int_max_str_digits()
     assert digits_limit > 0, 'the interpreter writes ints of any size: the case needs its digit limit'
     for number, name in ((10**digits_limit, 'an int'), (-(10**digits_limit), 'a negative int')):
-        text = f'{name} of {number.bit_length()} bits'
-        refusal = _retry_attempts(number)
-        detail = f'`max_attempts` is {text}; the bound is {ATTEMPTS_BOUND}'
-        _refused_once_at_check_and_create(Refusal(refusal.definitions, refusal.subject, detail))
+        retry = horsies.Retry.fixed(max_attempts=number, delay=SECOND, on=(horsies.BuiltInCode.TASK_TIMEOUT,))
+        task = _task('decl_attempts', retry=retry)
+        detail = f'`max_attempts` is {name} of {number.bit_length()} bits; the bound is {ATTEMPTS_BOUND}'
+        _refused_once_at_check_and_create(Refusal(horsies.Definitions(tasks=(task,)), 'task decl_attempts', detail))
 
 
 def test_a_task_timeout_longer_than_64_bits_of_microseconds_is_one_value_out_of_bound_at_check_and_at_create() -> None:
