@@ -344,15 +344,6 @@ async def test_mix_01_a_blocked_shared_loop_costs_only_its_own_child_and_intake_
     assert len(found.wake_up_losses) <= 1, found.wake_up_losses
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        'a blocked loop of a shared child names the culprit: the culprit attempt ends TASK_BLOCKED_EVENT_LOOP and the '
-        'neighbour attempt ends NEIGHBOUR_BLOCKED_LOOP; the worker gives ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS to '
-        'both (suspected: the LoopBlocked frame in core/src/worker/executor/slots/shared_slot.rs, holder and culprit '
-        'naming; the same defect as the strict xfail in test_task_shared_children_live)'
-    ),
-)
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_mix_01_a_blocked_shared_loop_names_the_culprit_and_the_neighbour(scenario: Scenario) -> None:
@@ -599,15 +590,6 @@ async def test_mix_02_a_blocked_shared_loop_costs_only_the_node_that_blocks_it(s
     assert end.code in SHARED_CHILD_DEATH_CODES | {horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP}, found.culprit_first_attempt
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        'a blocked loop of a shared child names the culprit: the attempt of the node that blocked the loop ends '
-        'TASK_BLOCKED_EVENT_LOOP; the worker gives ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS (suspected: the LoopBlocked '
-        'frame in core/src/worker/executor/slots/shared_slot.rs, holder and culprit naming; the same defect as the '
-        'blocked-loop xfail of MIX-01)'
-    ),
-)
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_mix_02_a_blocked_shared_loop_names_the_node_that_blocked_it(scenario: Scenario) -> None:
@@ -969,15 +951,6 @@ async def test_mix_03_a_blocked_shared_loop_costs_only_its_own_child_and_the_thr
     assert len(found.pack_order_wake_up_losses) <= 1, found.pack_order_wake_up_losses
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        'a blocked loop of a shared child names the culprit: the culprit attempt ends TASK_BLOCKED_EVENT_LOOP and the '
-        'neighbour attempt ends NEIGHBOUR_BLOCKED_LOOP; the worker gives ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS to '
-        'both (suspected: the LoopBlocked frame in core/src/worker/executor/slots/shared_slot.rs, holder and culprit '
-        'naming; the same defect as the blocked-loop xfails of MIX-01 and MIX-02)'
-    ),
-)
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_mix_03_a_blocked_shared_loop_names_the_culprit_and_the_neighbour(scenario: Scenario) -> None:

@@ -275,7 +275,6 @@ async def test_dur_02_repro_inline_and_database_step_retries_follow_the_task_pol
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, reason=BUG_TX_START)
 async def test_dur_02_repro_database_step_starts_a_workflow_in_its_transaction(scenario: Scenario) -> None:
     """Smallest reproduction of BUG_TX_START: no kill. post_entry sends a task and starts reconcile in its step
     transaction and must complete; exactly one reconcile run must exist afterwards."""

@@ -219,14 +219,6 @@ async def test_cmp_08_release_train_joins_skips_and_nested_failures_through_a_wo
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        'a node behind an any-of join reads a member that has not ended as NodeNotEnded (spec: calls-bodies.toml, '
-        'bug B12); the Python client of this branch has no NodeNotEnded, so the node cannot read its input. '
-        'Lands with the client-results branch (NodeNotEnded in Python and TypeScript).'
-    ),
-)
 async def test_cmp_08_bug_a_node_behind_an_any_of_join_reads_a_member_that_has_not_ended(scenario: Scenario) -> None:
     """Smallest reproduction of the cell `x:any_of_not_ended_member`: `fast` completes, `held` waits for a signal, and
     the node `first` (AnyOf(fast, held)) starts and reads `held` as not ended."""
