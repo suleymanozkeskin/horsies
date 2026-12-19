@@ -30,12 +30,12 @@ from typing import Final, Literal
 import horsies
 import psycopg
 from tests.conftest import create_temp_database, drop_temp_database
-from tests.e2e.generated.case import Durable, Mode
+from tests.e2e.generated.case import Case, Durable, Mode
 from tests.e2e.generated.driver import Driven, EventReport, FaultReport, WindowReport, send_event
 from tests.e2e.generated.live_app import locator_of
 from tests.e2e.generated.live_filter import LiveFault, LivePlan
 from tests.e2e.generated.live_hold import HOLD_VARIABLE, PLANT_VARIABLE, PlantedBug, gate_name, hold_text
-from tests.e2e.generated.live_quiet import Busy, Quiet, QuietDefect, read_quiet
+from tests.e2e.generated.live_quiet import Busy, Quiet, QuietDefect, in_flight_task_runs, read_quiet
 from tests.e2e.generated.observe import observe
 from tests.e2e.generated.palette import Palette, palette
 from tests.e2e.generated.program_text import run_input
@@ -162,15 +162,24 @@ class _Faults:
     def _open_gate(self, fault: LiveFault) -> None:
         ledger.open_gate(self.url, gate_name(fault.stage, fault.path))
 
-    async def fire_due(self) -> LiveStuck | None:
-        """Fires every fault whose body stands at its gate. Gives `LiveStuck` when the second worker does not come up."""
-        for fault in list(self.pending):
+    async def fire_due(self) -> LiveStuck | EngineFailure | None:
+        """Fires the faults whose bodies stand at their gates, all together, once no other attempt is in flight: a kill of a
+        worker takes every attempt it holds, so a held body must be the only attempt that a worker holds (each fault takes
+        one attempt, design 3.5). Gives `LiveStuck` when the second worker does not come up."""
+        ready: list[tuple[LiveFault, WorkerProcess, int]] = []
+        for fault in self.pending:
             pid = self._at_gate(fault)
-            if pid is None:
-                continue
-            owner = self._owner_of(pid)
-            if owner is None:
-                continue  # the body ended between the two reads; it is no longer at its gate
+            owner = None if pid is None else self._owner_of(pid)
+            if pid is not None and owner is not None:  # no owner: the body ended between the two reads
+                ready.append((fault, owner, pid))
+        if not ready:
+            return None
+        in_flight = await in_flight_task_runs(self.app)
+        if isinstance(in_flight, EngineFailure):
+            return in_flight
+        if in_flight != len(ready):
+            return None  # another attempt is in flight: wait until the held bodies stand alone
+        for fault, owner, pid in ready:
             self.pending.remove(fault)
             stuck = await self._kill(fault, owner, pid)
             if stuck is not None:
@@ -183,15 +192,16 @@ class _Faults:
         self.kills += 1
         match fault.form:
             case 'kill_worker_tree_before_effect' | 'kill_worker_tree_after_effect':
-                owner.kill_tree()
-                self.replacements += 1
-                second = self.workers.start(
-                    locator_of(self.mode), name=f'replacement{self.replacements}', env=self.worker_env
-                )
-                try:
-                    await live_worker_id(self.app, second.pid)
-                except AssertionError as late:
-                    return LiveStuck(0, 'second_worker', str(late))
+                if owner.alive():  # an earlier fault of this firing may have taken this worker's tree already
+                    owner.kill_tree()
+                    self.replacements += 1
+                    second = self.workers.start(
+                        locator_of(self.mode), name=f'replacement{self.replacements}', env=self.worker_env
+                    )
+                    try:
+                        await live_worker_id(self.app, second.pid)
+                    except AssertionError as late:
+                        return LiveStuck(0, 'second_worker', str(late))
             case 'kill_child_before_effect':
                 kill_child(owner, pid)
         self._open_gate(fault)
@@ -243,28 +253,54 @@ def _panic_lines(workers: Workers) -> list[JsonObject]:
     return found
 
 
-async def _drive(
-    plan: LivePlan, pal: Palette, app: horsies.AsyncHorsies, faults: _Faults
-) -> Driven | LiveStuck | EngineFailure:
+async def _start_root(plan: LivePlan, pal: Palette, app: horsies.AsyncHorsies) -> horsies.Started | EngineFailure:
+    """Starts the root run; waits while a fresh database has no id range open yet."""
     case = plan.case
     workflow = pal.workflows.durable_v1 if isinstance(case.program, Durable) else pal.workflows.graph
     started = await when_range_open(lambda: app.start(workflow, run_input(case.program)))
     if not isinstance(started, horsies.Started):
         return EngineFailure('app.start', repr(started))
+    return started
+
+
+async def _send_window(app: horsies.AsyncHorsies, pal: Palette, case: Case, window: int) -> list[EventReport] | EngineFailure:
+    """Sends the outside events of `window` in case order."""
+    sent: list[EventReport] = []
+    for index, event in enumerate(case.events):
+        if event.window == window:
+            report = await send_event(app, pal, index, event)
+            if isinstance(report, EngineFailure):
+                return report
+            sent.append(report)
+    return sent
+
+
+async def _drive(
+    plan: LivePlan,
+    pal: Palette,
+    app: horsies.AsyncHorsies,
+    faults: _Faults,
+    started: horsies.Started,
+    window_zero: list[EventReport],
+) -> Driven | LiveStuck | EngineFailure:
+    """Walks the windows after the root started. `window_zero`: the events of window 0, which `drive_live` sent before the
+    workers ran (a window-0 event reaches a run that has not worked yet, as on the test runtime)."""
+    case = plan.case
     reports: list[WindowReport] = []
-    events: list[EventReport] = []
+    events: list[EventReport] = list(window_zero)
     event_windows = sorted({event.window for event in case.events})
     for window in event_windows:
+        if window == 0:
+            reports.append(WindowReport(0, 0, 0, 0))
+            continue
         began = time.monotonic()
         quiet = await _wait_quiet(app, pal, faults, window)
         if isinstance(quiet, (LiveStuck, EngineFailure)):
             return quiet
-        for index, event in enumerate(case.events):
-            if event.window == window:
-                sent = await send_event(app, pal, index, event)
-                if isinstance(sent, EngineFailure):
-                    return sent
-                events.append(sent)
+        sent = await _send_window(app, pal, case, window)
+        if isinstance(sent, EngineFailure):
+            return sent
+        events.extend(sent)
         reports.append(WindowReport(window, 0, 0, round(time.monotonic() - began)))
     final_window = event_windows[-1] + 1 if event_windows else 0
     began = time.monotonic()
@@ -291,6 +327,36 @@ async def _drive(
     )
 
 
+async def _boot_and_start(
+    plan: LivePlan, pal: Palette, app: horsies.AsyncHorsies, workers: Workers, worker_env: dict[str, str]
+) -> tuple[horsies.Started, list[EventReport]] | EngineFailure:
+    """Boots the first worker, starts the root and sends the events of window 0. Gives the started root and the reports of
+    the window-0 events.
+
+    With no window-0 event the worker boots first. With one, a worker boots only to open the id range of the database
+    (a fresh database has none) and stops; the root starts and the events are sent while no worker runs, and then the
+    worker that serves the case boots. So a window-0 event reaches a run that has not worked yet, as on the test runtime."""
+    case = plan.case
+    locator = locator_of(case.mode)
+    if not any(event.window == 0 for event in case.events):
+        workers.start(locator, name='first', env=worker_env)
+        await wait_for_workers(app, 1)
+        started = await _start_root(plan, pal, app)
+        return started if isinstance(started, EngineFailure) else (started, [])
+    opener = workers.start(locator, name='range_opener', env=worker_env)
+    await live_worker_id(app, opener.pid)
+    opener.terminate()
+    started = await _start_root(plan, pal, app)
+    if isinstance(started, EngineFailure):
+        return started
+    sent = await _send_window(app, pal, case, 0)
+    if isinstance(sent, EngineFailure):
+        return sent
+    first = workers.start(locator, name='first', env=worker_env)
+    await live_worker_id(app, first.pid)
+    return started, sent
+
+
 async def drive_live(plan: LivePlan, url: str, workers: Workers, planted: PlantedBug) -> LiveResult:
     """Runs the case of `plan` on live workers in the database `url` and observes it. The caller owns the database, the
     workers' folder and the stop of the workers (`run_live_case` does all three)."""
@@ -303,13 +369,15 @@ async def drive_live(plan: LivePlan, url: str, workers: Workers, planted: Plante
     started = time.monotonic()
     with psycopg.connect(url, autocommit=True) as connection:
         connection.execute(DB_ROWS_SCHEMA)
-    workers.start(locator_of(case.mode), name='first', env=worker_env)
     app = producer(pal.definitions, url)
     async with app:
-        await wait_for_workers(app, 1)
+        booting = await _boot_and_start(plan, pal, app, workers, worker_env)
         booted = time.monotonic()
+        if isinstance(booting, EngineFailure):
+            return LiveNotObserved(booting, case.seed, LiveTimes(booted - started, 0.0, 0.0, 0.0), workers.tails())
+        root_started, window_zero = booting
         faults = _Faults(plan, url, workers, app, worker_env)
-        driven = await _drive(plan, pal, app, faults)
+        driven = await _drive(plan, pal, app, faults, root_started, window_zero)
         driven_at = time.monotonic()
         if not isinstance(driven, Driven):
             return LiveNotObserved(driven, case.seed, LiveTimes(booted - started, driven_at - booted, 0.0, 0.0), workers.tails())

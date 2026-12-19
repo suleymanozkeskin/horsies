@@ -25,9 +25,11 @@ from tests.e2e.generated.case import (
     RunStep,
     ScriptDeclaredError,
     ScriptOk,
+    Send,
     SendSignal,
     Sleep,
     StartChild,
+    StartRun,
     StartStep,
     StartStepList,
     StopSteps,
@@ -80,11 +82,6 @@ def test_a_case_of_steps_with_no_timer_and_no_fault_is_live() -> None:
     assert plan.held_gates == frozenset()
 
 
-def test_an_event_of_window_zero_is_not_live_because_the_run_works_before_a_live_caller_can_send() -> None:
-    verdict = not_live(case_of((RunStep('queued', work('r.s0'), OnFailContinue()),), events=(signal(0),)))
-    assert verdict.reason == 'event_before_first_work'
-
-
 def test_a_signal_that_a_wait_takes_in_a_later_window_is_live() -> None:
     body = (WaitFirst((ArrivalMember('A', 'GenNote', None),), 2),)
     plan = plan_of(case_of(body, events=(signal(1),)))
@@ -121,22 +118,6 @@ def test_a_run_that_the_model_leaves_open_is_not_live() -> None:
     assert (verdict.reason, verdict.detail) == ('run_left_open', 'r')
 
 
-def test_a_step_that_the_body_never_waits_for_is_not_live_because_the_runs_end_races_it() -> None:
-    verdict = not_live(case_of((StartStep('A', work('r.s0')),)))
-    assert (verdict.reason, verdict.detail) == ('work_open_at_a_run_end', 'r A')
-
-
-def test_a_step_list_that_the_body_never_waits_for_is_not_live() -> None:
-    verdict = not_live(case_of((StartStepList('L', (work('r.s0'), work('r.s1')), 'none'),)))
-    assert (verdict.reason, verdict.detail) == ('work_open_at_a_run_end', 'r L')
-
-
-def test_a_cancel_child_that_the_body_never_waits_for_is_not_live() -> None:
-    child = Durable('r.s0', 1, (RunStep('queued', work('r.s0.s0'), OnFailContinue()),), ReturnOk())
-    verdict = not_live(case_of((StartChild('C', child, 'CANCEL'),)))
-    assert (verdict.reason, verdict.detail) == ('work_open_at_a_run_end', 'r C')
-
-
 def test_work_that_the_body_waits_for_or_stops_is_live() -> None:
     plan_of(case_of((StartStep('A', work('r.s0')), WaitAll(('A',)))))
     plan_of(case_of((StartStepList('L', (work('r.s0'),), 'none'), WaitAllList('L'))))
@@ -146,14 +127,6 @@ def test_work_that_the_body_waits_for_or_stops_is_live() -> None:
 def test_a_keep_running_child_is_no_work_that_the_parents_end_cancels() -> None:
     child = Durable('r.s0', 1, (RunStep('queued', work('r.s0.s0'), OnFailContinue()),), ReturnOk())
     plan_of(case_of((StartChild('C', child, 'KEEP_RUNNING'),)))
-
-
-def test_a_graph_that_ends_because_its_end_join_cannot_hold_is_not_live() -> None:
-    node = TaskNode('n0', work('r.n0', 'gen_task_none', ScriptDeclaredError('ERR_A')), None, ())
-    graph = Graph('r', (node,), GraphEnd('n0', AllOf((Ref('n0', False),))))
-    case = Case(GEN_VERSION, '00000000000000a2', 'live', 'isolated', graph, (), ())
-    verdict = not_live(case)
-    assert (verdict.reason, verdict.detail) == ('graph_ending_races_its_nodes', 'r')
 
 
 def test_a_graph_that_completes_is_live() -> None:
@@ -279,3 +252,35 @@ def test_the_mixed_mode_counts_as_a_live_only_value() -> None:
 def test_a_mode_with_fewer_passing_cases_gives_all_it_has() -> None:
     chosen = choose_live_cases([candidate(1, 'mixed'), candidate(2, 'mixed', passed=False)], 3)
     assert [c.mode for c in chosen] == ['mixed']
+
+
+def test_an_event_of_window_zero_is_live_because_it_is_sent_before_the_workers_run() -> None:
+    plan = plan_of(case_of((RunStep('queued', work('r.s0'), OnFailContinue()),), events=(signal(0),)))
+    assert [event.window for event in plan.case.events] == [0]
+
+
+def test_a_step_that_the_body_never_waits_for_is_live() -> None:
+    plan_of(case_of((StartStep('A', work('r.s0')),)))
+    plan_of(case_of((StartStepList('L', (work('r.s0'), work('r.s1')), 'none'),)))
+
+
+def test_a_cancel_child_that_the_body_never_waits_for_is_live() -> None:
+    child = Durable('r.s0', 1, (RunStep('queued', work('r.s0.s0'), OnFailContinue()),), ReturnOk())
+    plan_of(case_of((StartChild('C', child, 'CANCEL'),)))
+
+
+def test_a_graph_that_ends_because_its_end_join_cannot_hold_is_live() -> None:
+    node = TaskNode('n0', work('r.n0', 'gen_task_none', ScriptDeclaredError('ERR_A')), None, ())
+    graph = Graph('r', (node,), GraphEnd('n0', AllOf((Ref('n0', False),))))
+    plan_of(Case(GEN_VERSION, '00000000000000a2', 'live', 'isolated', graph, (), ()))
+
+
+def test_a_send_is_not_live_because_the_observer_finds_the_sent_run_through_a_log_of_the_workers_process() -> None:
+    verdict = not_live(case_of((Send(work('r.s0'), None),)))
+    assert (verdict.reason, verdict.detail) == ('sent_or_started_run_log', 'r statement 0')
+
+
+def test_a_workflow_start_is_not_live_for_the_same_reason() -> None:
+    child = Durable('r.c0', 1, (), ReturnOk())
+    verdict = not_live(case_of((StartRun(child, None),)))
+    assert (verdict.reason, verdict.detail) == ('sent_or_started_run_log', 'r statement 0')

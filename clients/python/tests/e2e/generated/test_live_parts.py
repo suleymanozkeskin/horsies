@@ -7,6 +7,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any, get_args
 
+import uuid
+
 import horsies
 import pytest
 from tests.e2e.generated.case import Mode
@@ -23,7 +25,7 @@ from tests.e2e.generated.live_hold import (
     hold_text,
     planted_bug,
 )
-from tests.e2e.generated.live_quiet import Busy, Quiet, Sweep, judge_sweep
+from tests.e2e.generated.live_quiet import Busy, Quiet, Sweep, judge_sweep, waits_for_its_workflow_run
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, GATED_BODY_TIMEOUT
 
@@ -157,6 +159,11 @@ def test_a_wake_up_that_ended_by_re_arming_for_a_later_timer_is_quiet() -> None:
     assert result == Quiet(frozenset({'r'}))
 
 
+def test_a_wake_up_that_quarantined_the_run_is_quiet_because_the_run_waits_for_an_outside_cancel() -> None:
+    result = judge_sweep(sweep({'r': [started(), wake_up(5, horsies.WakeUpEndCode.QUARANTINED_WORKFLOW_RUN)]}))
+    assert result == Quiet(frozenset({'r'}))
+
+
 def test_a_wake_up_that_yielded_has_more_work_now_and_is_not_quiet() -> None:
     result = judge_sweep(sweep({'r': [started(), wake_up(5, horsies.WakeUpEndCode.YIELDED)]}))
     assert result == Busy('r', 'the last wake-up ended YIELDED')
@@ -172,6 +179,17 @@ def test_a_task_that_ended_after_the_last_wake_up_began_is_not_quiet() -> None:
         sweep({'r': [started(), wake_up(5)]}, task_ends={'r.s0': at(6)}, makers={'r': None, 'r.s0': 'r'})
     )
     assert result == Busy('r', 'a cause came after the last wake-up began')
+
+
+def test_a_task_that_ended_after_a_quarantining_wake_up_began_is_quiet_because_a_blocked_run_takes_no_wake_up_for_it() -> None:
+    result = judge_sweep(
+        sweep(
+            {'r': [started(), wake_up(5, horsies.WakeUpEndCode.QUARANTINED_WORKFLOW_RUN)]},
+            task_ends={'r.s0': at(6)},
+            makers={'r': None, 'r.s0': 'r'},
+        )
+    )
+    assert result == Quiet(frozenset({'r'}))
 
 
 def test_a_task_that_ended_before_the_last_wake_up_began_is_quiet() -> None:
@@ -213,3 +231,18 @@ def test_a_child_that_ended_after_the_parents_last_wake_up_began_is_not_quiet() 
 def test_an_ended_run_is_no_waiting_run_and_needs_no_wake_up() -> None:
     result = judge_sweep(sweep({'r': [started(), wake_up(5), ended()]}))
     assert result == Quiet(frozenset())
+
+
+def _task_run_in(state: horsies.TaskRunStateCode) -> horsies.TaskRunSummary:
+    return horsies.TaskRunSummary(
+        horsies.TaskRunId(uuid.UUID(int=1)), horsies.RunForm.TASK, 'gen_task_none', horsies.TaskRunOpen(state), T0  # type: ignore[arg-type]
+    )
+
+
+def test_a_task_run_that_waits_for_its_workflow_run_is_not_one_that_a_worker_or_a_timer_will_move() -> None:
+    assert waits_for_its_workflow_run(_task_run_in(horsies.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN))
+
+
+@pytest.mark.parametrize('code', [horsies.TaskRunStateCode.WAITING, horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING])
+def test_a_task_run_in_another_open_state_is_still_work(code: horsies.TaskRunStateCode) -> None:
+    assert not waits_for_its_workflow_run(_task_run_in(code))

@@ -25,7 +25,10 @@ from tests.e2e.generated.palette_types import (
 JsonObject = dict[str, Any]
 """A JSON object of the observation. Its values are JSON data of forms that this module and the model define."""
 
-_PARENT_ENDED_CAUSES: Final[frozenset[str]] = frozenset({'CANCELLED_BY_WORKFLOW_ENDING', 'CANCELLED_BY_PARENT'})
+_PARENT_ENDED_CAUSES: Final[frozenset[str]] = frozenset({'CANCELLED_BY_WORKFLOW_ENDING', 'CANCELLED_BY_PARENT', 'CANCELLED_BY_RUN'})
+"""The cancel causes that mean "the run that made it ended": D16 says only that a handle no wait uses is cancelled at the return
+and names no code; a live worker ends such a task run `CANCELLED_BY_RUN` (the test runtime never stops one at the return, because a
+begun attempt finishes first). Open question `Q-CANCEL-BY-PARENT-END-CODE` (model): which of these codes a promise gives."""
 _STOPPED_CAUSES: Final[frozenset[str]] = frozenset({'STOPPED_BY_WORKFLOW_CODE'})
 _OPERATOR_CAUSES: Final[frozenset[str]] = frozenset({'CANCELLED_BY_OPERATOR'})
 GEN_ERROR_CODE: Final = 'GEN_ERROR'

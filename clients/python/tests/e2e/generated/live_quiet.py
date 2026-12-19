@@ -6,7 +6,7 @@ a window by stepping the engine until no step does work. A live engine has no su
 public surfaces:
 
 1. no task run is open (queued, claimed, running or waiting for a retry);
-2. every open workflow run has a last history event that is a wake-up that ended `SUSPENDED` or `RE_ARMED`, and that wake-up began after
+2. every open workflow run has a last history event that is a wake-up that ended `SUSPENDED`, `RE_ARMED` or `QUARANTINED_WORKFLOW_RUN`, and that wake-up began after
    the latest cause that the run can have: an accepted signal in its own history, the end of a task run that it made, the end
    of a child run that it made. A cause that came later has no wake-up yet, so the run is not yet at its wait.
 
@@ -53,19 +53,48 @@ class QuietDefect:
 QuietRead = Quiet | Busy | QuietDefect | EngineFailure
 
 WAITING_WAKE_UP_ENDS: Final[frozenset[horsies.WakeUpEndCode]] = frozenset(
-    {horsies.WakeUpEndCode.SUSPENDED, horsies.WakeUpEndCode.RE_ARMED}
+    {horsies.WakeUpEndCode.SUSPENDED, horsies.WakeUpEndCode.RE_ARMED, horsies.WakeUpEndCode.QUARANTINED_WORKFLOW_RUN}
 )
 """The ends of a wake-up after which the run waits for a cause: `SUSPENDED` (nothing due) and `RE_ARMED` (a timer is due later,
-for example the time limit of a signal wait). A wake-up that ended `YIELDED` has more work now; every other end is a loss or
+for example the time limit of a signal wait) and `QUARANTINED_WORKFLOW_RUN` (the engine blocked the run: it waits for an outside
+cancel; the ends of its own steps, which its block cancelled, wake it no more). A wake-up that ended `YIELDED` has more work now; every other end is a loss or
 the end of the run, and a recovery follows."""
 
 
 async def _open_task_runs(app: horsies.AsyncHorsies) -> tuple[str, ...] | EngineFailure:
-    """The open task runs, each as its task name and state text."""
+    """The open task runs that a worker or a timer will move, each as its task name and state text. A task run that waits for
+    its workflow run (`WAITS_FOR_WORKFLOW_RUN`, for example a retry of a step whose run the engine blocked) waits for an outside
+    cause of that run: the judge reads the state of the workflow run, not of this task run."""
     found = await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=PAGE_SIZE)
     if not isinstance(found, horsies.Found):
         return EngineFailure('ops.list_runs', repr(found))
-    return tuple(f'{item.name} {item.state}' for item in found.value.items if isinstance(item, horsies.TaskRunSummary))
+    return tuple(
+        f'{item.name} {item.state}'
+        for item in found.value.items
+        if isinstance(item, horsies.TaskRunSummary) and not waits_for_its_workflow_run(item)
+    )
+
+
+def waits_for_its_workflow_run(item: horsies.TaskRunSummary) -> bool:
+    return isinstance(item.state, horsies.TaskRunOpen) and item.state.code is horsies.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN
+
+
+IN_FLIGHT_CODES: Final[frozenset[horsies.TaskRunStateCode]] = frozenset(
+    {horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING}
+)
+"""The open states of a task run whose attempt a worker holds: a kill of that worker takes the attempt."""
+
+
+async def in_flight_task_runs(app: horsies.AsyncHorsies) -> int | EngineFailure:
+    """How many task runs have an attempt that a worker holds now (claimed, running, or being stopped)."""
+    found = await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=PAGE_SIZE)
+    if not isinstance(found, horsies.Found):
+        return EngineFailure('ops.list_runs', repr(found))
+    return sum(
+        1
+        for item in found.value.items
+        if isinstance(item, horsies.TaskRunSummary) and isinstance(item.state, horsies.TaskRunOpen) and item.state.code in IN_FLIGHT_CODES
+    )
 
 
 async def _history(app: horsies.AsyncHorsies, handle: RunHandle) -> list[tuple[datetime, object]] | QuietDefect | EngineFailure:
@@ -171,6 +200,9 @@ def judge_sweep(sweep: Sweep) -> Quiet | Busy:
             return Busy(path, 'the last history event is not a wake-up end')
         if last.ended_how not in WAITING_WAKE_UP_ENDS:
             return Busy(path, f'the last wake-up ended {last.ended_how.name}')
+        if last.ended_how is horsies.WakeUpEndCode.QUARANTINED_WORKFLOW_RUN:
+            waiting.add(path)  # a blocked run takes no wake-up for the end of a step or a child: only an outside cancel ends it
+            continue
         if causes[path] and last.began_at <= max(causes[path]):
             return Busy(path, 'a cause came after the last wake-up began')
         waiting.add(path)

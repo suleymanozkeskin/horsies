@@ -12,6 +12,8 @@ that the pick is allowed. This module reads the picks from the observation, neve
 - `cancel_race:<path>`: `cancelled` when the step or run ended cancelled, else `natural`;
 - `send_limit:<run>:<statement>`: `sent` or `run_limit_full`, the answer that the body recorded for a send of a REFUSE-limited task
   whose place a run of an earlier execution may or may not still have held;
+- `ending_attempts:<path>` and `ending_end:<path>`: the attempts of a task node that began, and how the last one ended, when the
+  ending of its graph reached the node (a live case may have one more attempt than a test-runtime case);
 - `signal_wait:<run>.<node>`: `signal` when the signal-wait node completed, else `timeout`;
 - `ended_set:<run>:<node>`: the join members that had ended when a node started, when every member is a bound outcome.
 
@@ -96,6 +98,21 @@ def _cancel_races(runs: JsonObject, works: JsonObject) -> dict[str, str]:
     return picks
 
 
+def _ending_races(works: JsonObject) -> dict[str, str]:
+    """`ending_attempts:<path>` and `ending_end:<path>`: how many attempts of a task run began, and whether the last of them
+    ended cancelled (`stopped`) or by itself (`ran_to_end`)."""
+    picks: dict[str, str] = {}
+    for path, work in works.items():
+        attempts = _object(work)['attempts']
+        if attempts is None:
+            continue
+        assert isinstance(attempts, list)
+        picks[f'ending_attempts:{path}'] = str(len(attempts))
+        stopped = bool(attempts) and _object(attempts[-1]).get('end') == 'cancelled'
+        picks[f'ending_end:{path}'] = 'stopped' if stopped else 'ran_to_end'
+    return picks
+
+
 def _existence(case: Case, runs: JsonObject) -> dict[str, str]:
     """`exists` for each run of the case that the observation lists, else `never_existed` (a start refused in a cancel window)."""
     return {
@@ -165,7 +182,7 @@ def choices_of(case: Case, observation: JsonObject) -> Choices:
     """The engine's picks of a case, read from its observation."""
     runs = _object(observation['runs'])
     works = _object(observation['works'])
-    picks = {**_cancel_races(runs, works), **_waits(runs), **_send_limits(runs), **_signal_nodes(runs), **_existence(case, runs), **_cancel_answers(case, observation)}
+    picks = {**_cancel_races(runs, works), **_ending_races(works), **_waits(runs), **_send_limits(runs), **_signal_nodes(runs), **_existence(case, runs), **_cancel_answers(case, observation)}
     return Choices(
         lost_attempts=lost_attempts_of(works),
         picks=picks,

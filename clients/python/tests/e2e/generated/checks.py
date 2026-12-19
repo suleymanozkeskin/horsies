@@ -35,6 +35,7 @@ from tests.e2e.generated.model import (
     PublishedLatest,
     PublishedNone,
     RunExpectation,
+    ViewCancelled,
     end_json,
     expect,
     loss_code_of_crash_point,
@@ -77,6 +78,9 @@ PROCESS_LOSS_CODES: Final[frozenset[str]] = frozenset(
 
 LOST_END_TEXT: Final[str] = 'ended_by_horsies'
 """The `end` word of an attempt that the engine ended (a loss, a raise, a cancel): the observation's `_attempt_json`."""
+
+CANCELLED_END_TEXT: Final[str] = 'cancelled'
+"""The `end` word of an attempt that a stop request reached (`observe._attempt_json`)."""
 
 CRASH_AT_BODY_POINT: Final[str] = 'CHILD_PROCESS_DIES_IN_BODY'
 """The point whose firing the driver cannot see; the attempts show it."""
@@ -441,16 +445,19 @@ def bodies_bounded(expectation: Expectation, observation: JsonObject) -> list[Fi
         if not work.attempts_min <= len(attempts) <= work.attempts_max:
             found.append(Finding('bodies_bounded', path, [work.attempts_min, work.attempts_max], len(attempts), work.start_window))
         lost = sum(1 for a in attempts if a['end'] == LOST_END_TEXT and a['code'] in PROCESS_LOSS_CODES)
-        if starts[path] > len(attempts) + extra or starts[path] < len(attempts) - lost:
+        unstarted = lost + work.stopped_attempts  # a lost attempt or a stopped one may not have started its body
+        if starts[path] > len(attempts) + extra or starts[path] < len(attempts) - unstarted:
             found.append(
-                Finding('bodies_bounded', path, f'{len(attempts) - lost} to {len(attempts) + extra} body starts', starts[path], work.start_window)
+                Finding('bodies_bounded', path, f'{len(attempts) - unstarted} to {len(attempts) + extra} body starts', starts[path], work.start_window)
             )
     return found
 
 
 def history_matches_effects(expectation: Expectation, observation: JsonObject) -> list[Finding]:
     """Each effect has an attempt of its step that ran the body to its end: a completed one, or one that a process loss took
-    after the body (design 3.5 `BEFORE_END_COMMIT`); each attempt that the engine ended carries its code."""
+    after the body (design 3.5 `BEFORE_END_COMMIT`), or, for a step that the model says was cancelled with the effect possible,
+    one that the stop reached after the body applied its effect (the stop is cooperative: the engine cannot undo a body's
+    effect). Each attempt that the engine ended carries its code."""
     works = _works(observation)
     ledger = _object(observation['ledger'])
     paths = {e['path'] for e in map(_object, _list(ledger['effects']))} | set(_object(ledger['db_rows']))
@@ -458,7 +465,15 @@ def history_matches_effects(expectation: Expectation, observation: JsonObject) -
     for path in sorted(paths):
         seen = works.get(path)
         attempts = None if seen is None else _attempts(seen)
-        ran_body = [a for a in attempts or [] if a['end'] == 'completed' or (a['end'] == LOST_END_TEXT and a['code'] in PROCESS_LOSS_CODES)]
+        expected = expectation.works.get(path)
+        stopped_after_effect = expected is not None and isinstance(expected.view, ViewCancelled) and expected.effect == 'possible'
+        ran_body = [
+            a
+            for a in attempts or []
+            if a['end'] == 'completed'
+            or (a['end'] == LOST_END_TEXT and a['code'] in PROCESS_LOSS_CODES)
+            or (stopped_after_effect and a['end'] == CANCELLED_END_TEXT)
+        ]
         if attempts is not None and not ran_body:
             found.append(
                 Finding(

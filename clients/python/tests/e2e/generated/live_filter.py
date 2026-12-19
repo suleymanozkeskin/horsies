@@ -20,14 +20,10 @@ from tests.e2e.generated.case import (
     Durable,
     Graph,
     Mode,
+    Send,
     Sleep,
     SleepNode,
-    StartChild,
-    StartStep,
-    StartStepList,
-    StopSteps,
-    WaitAll,
-    WaitAllList,
+    StartRun,
     Work,
     ScriptOk,
 )
@@ -37,7 +33,6 @@ from tests.e2e.generated.model import (
     TIME_REACHED,
     ChoiceRefused,
     Expectation,
-    ViewEndJoinNotMet,
     end_json,
     expect,
     view_json,
@@ -59,18 +54,13 @@ LIVE_FORM_OF_POINT: Final[dict[str, KillForm]] = {
 """The crash points that a live worker can take (design 6.3). Every other point is an engine commit point that only the test
 runtime can place: a live run cannot stop a process between two commits of the engine."""
 
-END_JOIN_NOT_MET: Final[str] = view_json(ViewEndJoinNotMet())['class']  # type: ignore[assignment]
-"""The class word of a graph run that ended because its end join could not hold."""
-
 NotLiveReason = Literal[
-    'event_before_first_work',
     'sleep',
     'timer_decides_a_wait',
     'slow_retry',
-    'work_open_at_a_run_end',
-    'graph_ending_races_its_nodes',
     'run_left_open',
     'context_reads',
+    'sent_or_started_run_log',
     'fault_without_live_form',
     'fault_without_target',
 ]
@@ -162,6 +152,18 @@ def _statement_or_node_that_sleeps(case: Case) -> str | None:
     return None
 
 
+def _statement_that_sends_or_starts(case: Case) -> str | None:
+    """A body that sends a task run or starts a workflow run it does not wait for: the observer finds that run through a log
+    that the body fills inside its own process (`SendLog`, `StartLog`). A live body runs in a worker process, so the log of
+    the observer stays empty."""
+    for run, _ in iter_runs(case.program):
+        if isinstance(run, Durable):
+            for position, statement in enumerate(run.body):
+                if isinstance(statement, (Send, StartRun)):
+                    return f'{run.path} statement {position}'
+    return None
+
+
 def _statement_that_reads(expectation: Expectation) -> str | None:
     for path, run in sorted(expectation.runs.items()):
         if run.reads:
@@ -175,40 +177,6 @@ def _slow_retry(case: Case) -> str | None:
         for work in works_of(run):
             if work.palette_task == 'gen_task_slow' and any(not isinstance(entry, ScriptOk) for entry in work.script):
                 return work.path
-    return None
-
-
-def _work_open_at_a_run_end(case: Case) -> str | None:
-    """A durable body that starts a step, a step list or a `CANCEL` child and never waits for it or stops it: the run's end
-    cancels the work (D16), and on live workers the work may or may not have begun by then. The model orders these by the
-    stepping order of the test runtime, so a live run cannot judge the result."""
-    for run, _ in iter_runs(case.program):
-        if not isinstance(run, Durable):
-            continue
-        started: list[str] = []
-        closed: set[str] = set()
-        for statement in run.body:
-            match statement:
-                case StartStep(label=label) | StartStepList(label=label) | StartChild(label=label, at_parent_end='CANCEL'):
-                    started.append(label)
-                case WaitAll(labels=labels) | StopSteps(labels=labels):
-                    closed.update(labels)
-                case WaitAllList(label=label):
-                    closed.add(label)
-                case _:
-                    pass
-        open_labels = [label for label in started if label not in closed]
-        if open_labels:
-            return f'{run.path} {open_labels[0]}'
-    return None
-
-
-def _graph_ending(expectation: Expectation) -> str | None:
-    """The path of a run that ends because its end join cannot hold: the ending cancels the nodes that have not ended, and on
-    live workers a node may be running at that instant (the model assumes the test runtime's stepping order)."""
-    for path, run in sorted(expectation.runs.items()):
-        if END_JOIN_NOT_MET in _strings(end_json(run.end)):
-            return path
     return None
 
 
@@ -263,17 +231,12 @@ def _fault_plan(case: Case, expectation: Expectation) -> tuple[LiveFault, ...] |
 def plan_live(case: Case) -> LiveVerdict:
     """The live plan of `case`, or the first reason that a live run cannot judge it. The model runs without the faults'
     effects: a fault takes an attempt, and the checker reads which attempt from the engine after the run."""
-    if any(event.window == 0 for event in case.events):
-        return NotLive('event_before_first_work', 'an event of window 0 reaches a run that has not worked yet; a live caller cannot send before the workers run')
     sleeping = _statement_or_node_that_sleeps(case)
     if sleeping is not None:
         return NotLive('sleep', sleeping)
     slow = _slow_retry(case)
     if slow is not None:
         return NotLive('slow_retry', slow)
-    open_work = _work_open_at_a_run_end(case)
-    if open_work is not None:
-        return NotLive('work_open_at_a_run_end', open_work)
     expectation = expect(case, NO_CHOICES)
     assert not isinstance(expectation, ChoiceRefused), (
         f'seed {case.seed}: the model refused a case with no choices: {expectation.subject}: {expectation.cause}'
@@ -281,11 +244,11 @@ def plan_live(case: Case) -> LiveVerdict:
     timed = _timer_decides(expectation)
     if timed is not None:
         return NotLive('timer_decides_a_wait', timed)
-    ending = _graph_ending(expectation)
-    if ending is not None:
-        return NotLive('graph_ending_races_its_nodes', ending)
     if expectation.open_runs:
         return NotLive('run_left_open', ', '.join(sorted(expectation.open_runs)))
+    logged = _statement_that_sends_or_starts(case)
+    if logged is not None:
+        return NotLive('sent_or_started_run_log', logged)
     reading = _statement_that_reads(expectation)
     if reading is not None:
         return NotLive('context_reads', reading)
