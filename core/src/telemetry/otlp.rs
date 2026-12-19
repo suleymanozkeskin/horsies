@@ -63,7 +63,7 @@ const ISOLATED_FLUSH_BOUND: Duration = Duration::from_secs(2);
 
 /// How long a child waits for the export of its last spans when it stops.
 /// Bounded for the same reason as [`ISOLATED_FLUSH_BOUND`].
-const STOP_FLUSH_BOUND: Duration = Duration::from_secs(2);
+pub(crate) const STOP_FLUSH_BOUND: Duration = Duration::from_secs(2);
 
 /// Why the OTLP trace exporter failed to build, flush, or shut down.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

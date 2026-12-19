@@ -204,6 +204,7 @@ TREE_ATTRIBUTE_KEYS: Final = frozenset({
     'horsies.workflow.node_index',
     'horsies.wait.kind',
     'horsies.wait.outcome',
+    'error.type',
 })
 
 

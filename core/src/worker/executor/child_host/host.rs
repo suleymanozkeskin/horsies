@@ -1046,6 +1046,7 @@ fn boot_and_serve_tasks(
         }
     });
     scope_at_stop.finish();
+    crate::telemetry::hierarchy::flush();
     // The process runtime is never shut down: the binary exits with the
     // code, so work that still runs (a stuck body) does not hold the exit.
     match end {

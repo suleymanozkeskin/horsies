@@ -120,6 +120,24 @@ pub(crate) fn checked_giving_up_after(
     definitions: AppDefinitions,
     give_up_after: crate::client::GiveUpAfter,
 ) -> CheckedClient {
+    checked_with_telemetry(
+        config,
+        sends,
+        worker,
+        definitions,
+        give_up_after,
+        OtlpEndpoint::Off,
+    )
+}
+
+fn checked_with_telemetry(
+    config: PostgresConfig,
+    sends: SendsAndStarts,
+    worker: CheckedWorker,
+    definitions: AppDefinitions,
+    give_up_after: crate::client::GiveUpAfter,
+    otlp_trace: OtlpEndpoint,
+) -> CheckedClient {
     let data = ClientConfigData {
         database: crate::client::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url(&config.database_url),
@@ -133,7 +151,7 @@ pub(crate) fn checked_giving_up_after(
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,
-            otlp_trace: OtlpEndpoint::Off,
+            otlp_trace,
         },
         codec: AppCodec::PlainValues,
         sends_and_starts: sends,
@@ -148,6 +166,28 @@ pub(crate) fn checked_giving_up_after(
         definitions,
         app_code(),
     )
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn creating_a_client_with_a_trace_endpoint_installs_the_span_sink() {
+    let _captured = crate::telemetry::hierarchy::capture_into();
+    assert_eq!(crate::telemetry::hierarchy::installed_endpoint(), None);
+    let endpoint = crate::client::OtlpEndpointText::new("http://127.0.0.1:1/v1/traces".to_owned())
+        .expect("an endpoint");
+    let client = ClientCore::create(checked_with_telemetry(
+        small_config("postgresql://postgres@127.0.0.1:1/postgres"),
+        SendsAndStarts::Allowed,
+        CheckedWorker::NoWorker,
+        empty_definitions(),
+        crate::client::GiveUpAfter::default(),
+        OtlpEndpoint::Endpoint(endpoint.clone()),
+    ));
+    assert_eq!(
+        crate::telemetry::hierarchy::installed_endpoint().as_deref(),
+        Some(endpoint.as_str())
+    );
+    let _closed = client.close().await;
 }
 
 fn client_on(url: &str) -> ClientCore {

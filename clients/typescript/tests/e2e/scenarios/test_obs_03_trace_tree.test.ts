@@ -213,6 +213,7 @@ const TREE_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "horsies.workflow.node_index",
   "horsies.wait.kind",
   "horsies.wait.outcome",
+  "error.type",
 ]);
 
 function checkTraceTree(spans: readonly SpanFacts[], rootTrace: string, rootSpanId: string, rootRunText: string): void {

@@ -1088,6 +1088,7 @@ async fn finish_inline_success_tx(
         )
         .await?;
 
+        tx.watch_spans(req.workflow_run_id, req.retention_class_id);
         let upd_step_sql = format!(
             "UPDATE horsies.{steps_leaf} \
              SET state = 4::smallint, \
@@ -1407,6 +1408,7 @@ async fn finish_inline_failure_tx(
         )
         .await?;
 
+        tx.watch_spans(req.workflow_run_id, req.retention_class_id);
         let upd_step_sql = format!(
             "UPDATE horsies.{steps_leaf} \
              SET state = 5::smallint, \
@@ -2112,6 +2114,7 @@ async fn mark_lost_step_failed(
     ended: &EndedLostStep,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
+    tx.watch_spans(run.workflow_run_id, run.retention_class_id);
     let sql = format!(
         "UPDATE horsies.{steps_leaf} \
          SET state = 5::smallint, \

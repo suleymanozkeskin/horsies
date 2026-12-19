@@ -106,9 +106,18 @@ pub(crate) fn context_trace(
 mod tests {
     use opentelemetry::propagation::text_map_propagator::FieldIter;
     use opentelemetry::propagation::{Extractor, TextMapPropagator};
+    use opentelemetry::trace::noop::NoopTextMapPropagator;
     use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceId, TraceState};
 
     use super::*;
+
+    struct PropagatorReset;
+
+    impl Drop for PropagatorReset {
+        fn drop(&mut self) {
+            global::set_text_map_propagator(NoopTextMapPropagator::new());
+        }
+    }
 
     #[derive(Debug)]
     struct TestPropagator;
@@ -171,6 +180,7 @@ mod tests {
             TraceState::default(),
         );
         let context = Context::new().with_remote_span_context(span_context);
+        let _reset = PropagatorReset;
         global::set_text_map_propagator(TestPropagator);
         let _current = context.clone().attach();
         let trace = send_trace(CallName::Send, "input")

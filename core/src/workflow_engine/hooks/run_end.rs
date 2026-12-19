@@ -276,6 +276,7 @@ pub(crate) async fn end_workflow_run_with_plan_in(
         plan.owner.run.workflow_run_id,
         end.run.workflow_run_id
     );
+    tx.watch_spans(end.run.workflow_run_id, end.run.retention_class_id);
     let (status, ended_at) = call_end_function_in(tx, log, end, plan, deadline).await?;
     match (status.as_str(), ended_at) {
         ("ENDED", Some(ended_at)) => {

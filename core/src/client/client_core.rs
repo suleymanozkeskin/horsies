@@ -121,6 +121,11 @@ impl ClientCore {
         faults: FaultSeam,
         ids: IdClock,
     ) -> ClientCore {
+        if let crate::client::config::OtlpEndpoint::Endpoint(endpoint) =
+            &checked.config().telemetry.otlp_trace
+        {
+            crate::telemetry::hierarchy::install_otlp_sink(endpoint.as_str().to_owned());
+        }
         ClientCore {
             shared: Arc::new(ClientShared {
                 checked,
@@ -496,7 +501,7 @@ impl ClientCore {
     /// its writes (bound `CLOSE_WRITE_BOUND`), drains the owed notices
     /// (bound `CLOSE_NOTICE_DRAIN_BOUND`) and closes its pools.
     pub async fn close(&self) -> CloseOutcome {
-        match self.shared.stage.take_for_close() {
+        let outcome = match self.shared.stage.take_for_close() {
             ClientStage::NotConnected => CloseOutcome::NeverConnected,
             ClientStage::Closed => CloseOutcome::AlreadyClosed,
             ClientStage::Connecting(attempt) => match attempt.end_by_close().await {
@@ -515,7 +520,9 @@ impl ClientCore {
                 };
                 CloseOutcome::Closed { pools }
             }
-        }
+        };
+        crate::telemetry::hierarchy::flush();
+        outcome
     }
 }
 

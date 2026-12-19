@@ -1363,6 +1363,7 @@ impl DurableContext {
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
+        tx.watch_spans(self.begun.workflow_run_id, self.begun.retention_class_id);
 
         let result = async {
             let run = self.lock_and_fence_in_tx(&mut tx, deadline).await?;
@@ -1995,6 +1996,7 @@ impl DurableContext {
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
+        tx.watch_spans(self.begun.workflow_run_id, self.begun.retention_class_id);
 
         let result = async {
             let run = self.lock_and_fence_in_tx(&mut tx, deadline).await?;
@@ -2530,6 +2532,7 @@ impl DurableContext {
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
+        tx.watch_spans(self.begun.workflow_run_id, self.begun.retention_class_id);
 
         let result = async {
             let run = self.lock_and_fence_in_tx(&mut tx, deadline).await?;
@@ -2803,6 +2806,7 @@ impl DurableContext {
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
+        tx.watch_spans(self.begun.workflow_run_id, self.begun.retention_class_id);
 
         let mut cascades: Vec<ChildCascadeAction> = Vec::new();
         let mut newly_cancelled_members: Vec<(i32, DateTime<Utc>, i32)> = Vec::new();
@@ -3671,6 +3675,7 @@ impl DurableContext {
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
+        tx.watch_spans(self.begun.workflow_run_id, self.begun.retention_class_id);
 
         let result = async {
             let run = self.lock_and_fence_in_tx(&mut tx, deadline).await?;
@@ -4663,6 +4668,7 @@ impl DurableContext {
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
+        tx.watch_spans(self.begun.workflow_run_id, self.begun.retention_class_id);
 
         let result = async {
             let run = self.lock_and_fence_in_tx(&mut tx, deadline).await?;
@@ -5087,6 +5093,7 @@ where
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
+        tx.watch_spans(begun.workflow_run_id, begun.retention_class_id);
         match phase1_reconcile_in_tx(
             &mut tx,
             &Phase1Input {
@@ -5897,6 +5904,7 @@ async fn settle_durable_terminal_return(
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
+    tx.watch_spans(begun.workflow_run_id, begun.retention_class_id);
     let meets = match return_meets_in(&mut tx, log, leaves, begun, deadline).await {
         Ok(meets) => meets,
         Err(err) => {
@@ -6089,6 +6097,7 @@ async fn drive_ending_drain(
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
+        tx.watch_spans(begun.workflow_run_id, begun.retention_class_id);
 
         let res = async {
             let Some(mut run) = load_durable_run_row_in(
@@ -6757,10 +6766,7 @@ async fn commit_durable_run_end(
             return Err(err);
         }
     };
-    let span_records =
-        crate::telemetry::hierarchy::collect_run_spans_in(&mut tx, log, end.run, deadline).await?;
     tx.commit(deadline).await.map_err(BrokerError::from)?;
-    crate::telemetry::hierarchy::submit(span_records);
     crash_site(CrashPoint::AfterRunEndBeforeNotice);
     if let Some(open_pools) = notice_pump {
         NoticePump::poke(open_pools);

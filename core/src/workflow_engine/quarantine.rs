@@ -281,6 +281,7 @@ pub(crate) async fn quarantine_run_in(
     request: &QuarantineRequest<'_>,
     deadline: WorkDeadline,
 ) -> Result<QuarantineWrite, BrokerError> {
+    tx.watch_spans(request.run.workflow_run_id, request.run.retention_class_id);
     let run_id = request.run.workflow_run_id;
     let WakeUpFence {
         worker_id,

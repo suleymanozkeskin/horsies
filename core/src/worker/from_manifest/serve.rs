@@ -1379,6 +1379,7 @@ async fn stop_serving(
     };
     drop(coordinator);
     let pools = connection.close().await;
+    crate::telemetry::hierarchy::flush();
     WorkerStopped {
         wake_ups,
         app_outbox_relays: services.app_outbox_relays,

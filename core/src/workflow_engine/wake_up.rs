@@ -673,6 +673,7 @@ async fn invoke_release_wake_up(
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_RELEASE_WAKE_UP, deadline).await?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    tx.watch_spans(workflow_run_id, retention_class_id);
     let stmt = CALL_RELEASE_WAKE_UP
         .bind()
         .value(&workflow_run_id)
@@ -1029,6 +1030,7 @@ pub async fn keep_wake_up_for_fresh_confirmation(
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_KEEP_FOR_FRESH_CONFIRMATION, deadline).await?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    tx.watch_spans(request.workflow_run_id, request.retention_class_id);
     let stmt = CALL_KEEP_FOR_FRESH_CONFIRMATION
         .bind()
         .value(&request.workflow_run_id)

@@ -1883,6 +1883,7 @@ async fn write_step_end_in(
     deadline: WorkDeadline,
 ) -> Result<(), DurableBodyError> {
     let req = call.req;
+    tx.watch_spans(req.workflow_run_id, req.retention_class_id);
     match open.attempt {
         1 => insert_ended_step_in(tx, call, step, open, end, deadline).await?,
         _ => end_started_step_in(tx, call, step, open.next_rank, end, deadline).await?,

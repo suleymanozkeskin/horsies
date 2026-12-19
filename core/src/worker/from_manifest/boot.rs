@@ -754,6 +754,11 @@ pub(super) async fn boot_worker(
     schedule: &StartRetrySchedule,
     stop: &CancellationToken,
 ) -> Result<Booted, WorkerStartRefused> {
+    if let crate::worker_manifest::WorkerEndedSpans::MakeSpans { endpoint } =
+        &start.manifest.worker_ended_spans
+    {
+        crate::telemetry::hierarchy::install_otlp_sink(endpoint.as_str().to_owned());
+    }
     let plan = plan_of(&start.manifest, &start.definitions)?;
     log_boot_step(BootStep::MemoryFit);
     let _memory = log_memory_fit_at_boot(&plan.selected);

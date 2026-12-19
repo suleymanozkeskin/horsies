@@ -338,6 +338,7 @@ pub(super) async fn write_wait_answer_in_tx(
     write: &WaitAnswerWrite<'_>,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
+    tx.watch_spans(write.run.workflow_run_id, write.run.retention_class_id);
     let step_sql = format!(
         "UPDATE horsies.{} SET state = 4::smallint, ended_at = $4, ended_rank = $5, \
              remaining_members = CASE WHEN $6 THEN 0 ELSE remaining_members END \
