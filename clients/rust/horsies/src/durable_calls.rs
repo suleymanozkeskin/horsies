@@ -187,43 +187,26 @@ pub(crate) fn subject_none(call: CallName) -> ReasonSubject {
 
 fn invalid_from_durable(call: CallName, invalid: &InvalidDurableCall) -> InvalidCall {
     let detail = invalid.to_string();
-    let (code, field) = match invalid {
-        InvalidDurableCall::WireValueRefused { code, field, .. } => (
-            crate::link::invalid_call_code_of_core(*code),
-            format!("{field:?}"),
-        ),
-        InvalidDurableCall::PublishedValueTooLarge { .. } => {
-            (InvalidCallCode::ValueTooLarge, "current".to_owned())
-        }
-        InvalidDurableCall::PublishedValueNotDeclared { .. } => (
-            InvalidCallCode::PublishedValueNotDeclared,
-            "value".to_owned(),
-        ),
-        InvalidDurableCall::RunLimitKeyMissingAtRun { .. } => {
-            (InvalidCallCode::InputRefused, "input".to_owned())
-        }
-        InvalidDurableCall::SignalRefused(refused) => {
-            let (code, field) = refused.invalid_call();
-            (
-                crate::link::invalid_call_code_of_core(code),
-                field.text(horsies_core::client::ClientFamily::Rust),
-            )
-        }
-        _ => (InvalidCallCode::InputRefused, "call".to_owned()),
-    };
+    let coded = invalid.coded_argument();
     InvalidCall {
-        code,
-        field,
+        code: crate::link::invalid_call_code_of_core(coded.code),
+        field: coded.field.text(horsies_core::client::ClientFamily::Rust),
         subject: subject_none(call),
         detail,
     }
 }
 
-/// A refused call of a method that the API gives no failure is a defect of the body.
+/// A refused call of a method that the API gives no failure is a defect of the body. The subject and the cause
+/// have the Python text: `ctx.PUBLISH` and `VALUE_TOO_LARGE (value): <detail>`.
 pub(crate) fn defect_on_invalid(call: CallName, invalid: InvalidCall) -> ! {
     crate::link::defect(
-        format!("{call:?}"),
-        format!("{}: {}", invalid.field, invalid.detail),
+        format!("ctx.{}", call.wire_text()),
+        format!(
+            "{} ({}): {}",
+            invalid.code.text(),
+            invalid.field,
+            invalid.detail
+        ),
     )
 }
 
@@ -752,11 +735,17 @@ pub(crate) async fn record<V: Value>(
                         format!("the computed value does not encode: {cause}"),
                     ),
                 },
-                Err(payload) => RecordComputed::Raised {
-                    error_type: horsies_core::refusal::BoundedText::new("panic"),
-                    message: horsies_core::refusal::BoundedText::new(&panic_payload_text(
-                        payload.as_ref(),
-                    )),
+                Err(payload) => match crate::panics::defect_of_payload(payload.as_ref()) {
+                    Some(defect) => RecordComputed::Raised {
+                        error_type: horsies_core::refusal::BoundedText::new(&defect.error_type),
+                        message: horsies_core::refusal::BoundedText::new(&defect.message),
+                    },
+                    None => RecordComputed::Raised {
+                        error_type: horsies_core::refusal::BoundedText::new("panic"),
+                        message: horsies_core::refusal::BoundedText::new(&panic_payload_text(
+                            payload.as_ref(),
+                        )),
+                    },
                 },
             };
             inner
@@ -1064,14 +1053,33 @@ mod tests {
             actual: 9,
             limit: 4,
         };
-        let invalid = invalid_from_durable(CallName::Published, &refused);
+        let invalid = invalid_from_durable(CallName::Publish, &refused);
         assert_eq!(invalid.code, InvalidCallCode::ValueTooLarge);
-        assert_eq!(invalid.field, "current");
-        assert_eq!(invalid.subject.call, CallName::Published);
+        assert_eq!(invalid.field, "value");
+        assert_eq!(invalid.subject.call, CallName::Publish);
         assert!(
             invalid.detail.contains('9') && invalid.detail.contains('4'),
             "{}",
             invalid.detail
+        );
+    }
+
+    #[test]
+    fn a_defect_of_a_refused_body_call_names_the_call_and_its_code_as_python() {
+        let refused = InvalidDurableCall::PublishedValueTooLarge {
+            actual: 9,
+            limit: 4,
+        };
+        let invalid = invalid_from_durable(CallName::Publish, &refused);
+        let caught = std::panic::catch_unwind(|| defect_on_invalid(CallName::Publish, invalid));
+        let defect = caught
+            .expect_err("a defect")
+            .downcast::<crate::HorsiesDefect>()
+            .expect("a HorsiesDefect");
+        assert_eq!(defect.subject, "ctx.PUBLISH");
+        assert_eq!(
+            defect.cause,
+            "VALUE_TOO_LARGE (value): the published value of 9 bytes is above the limit of 4 bytes"
         );
     }
 

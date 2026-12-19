@@ -580,6 +580,15 @@ impl<'a> DeclaredErrorWire<'a> {
     }
 }
 
+/// Writes a declared error as the failed half of an outcome (`kind: "err"` with the code of `E`).
+pub(crate) fn serialize_failed_error<E: Send + Sync + 'static, S: Serializer>(
+    err: &E,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let env = encode_any_error(err).map_err(serde::ser::Error::custom)?;
+    DeclaredErrorWire::of(&env).serialize(serializer)
+}
+
 /// Writes a step error: the failed half of a step outcome (a declared error, or an end reason).
 pub(crate) fn serialize_step_error<E, N, S>(
     error: &StepError<E, N>,
@@ -768,11 +777,10 @@ struct EndCauseWire {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(bound(deserialize = "T: Deserialize<'de>"))]
-struct HookOutcomeWire<T> {
+struct HookOutcomeWire {
     kind: String,
-    #[serde(default = "option_none")]
-    value: Option<T>,
+    #[serde(default)]
+    value: Option<Box<RawValue>>,
     #[serde(default)]
     code: Option<String>,
     #[serde(default)]
@@ -981,16 +989,16 @@ where
 }
 
 #[derive(Debug, Deserialize)]
-struct RunEndHookWire<In, T> {
+struct RunEndHookWire {
     end_hook_input: u8,
     subject: String,
     run_id: String,
     workflow_name: String,
     workflow_version: u16,
-    input: In,
+    input: Box<RawValue>,
     end_kind: String,
     end_cause: EndCauseWire,
-    outcome: HookOutcomeWire<T>,
+    outcome: HookOutcomeWire,
     ended_at: DateTime<Utc>,
 }
 
@@ -1008,27 +1016,29 @@ pub(crate) fn deserialize_run_end_hook<'de, In, T, E, N, D>(
     deserializer: D,
 ) -> Result<RunEndHookParts<In, T, E, N>, D::Error>
 where
-    In: Deserialize<'de>,
-    T: Deserialize<'de>,
+    In: DeserializeOwned,
+    T: DeserializeOwned,
     E: Send + Sync + 'static,
     N: EndReasonWire,
     D: Deserializer<'de>,
 {
-    let raw = RunEndHookWire::<In, T>::deserialize(deserializer)?;
-    check_hook_envelope::<D::Error>(raw.end_hook_input, &raw.subject, "RUN_END")?;
-    let run_id = parse_hook_run_id::<D::Error>(&raw.run_id)?;
+    let raw = Box::<RawValue>::deserialize(deserializer)?;
+    let header: RunEndHookWire = serde_json::from_str(raw.get()).map_err(de::Error::custom)?;
+    check_hook_envelope::<D::Error>(header.end_hook_input, &header.subject, "RUN_END")?;
+    let run_id = parse_hook_run_id::<D::Error>(&header.run_id)?;
     let end = decode_hook_end::<T, E, N, D::Error>(
-        raw.end_kind.as_str(),
+        header.end_kind.as_str(),
         HookSubject::Run,
-        raw.end_cause,
-        raw.outcome,
-        raw.ended_at,
+        header.end_cause,
+        header.outcome,
+        header.ended_at,
     )?;
+    let input: In = serde_json::from_str(header.input.get()).map_err(de::Error::custom)?;
     Ok(RunEndHookParts {
         run_id,
-        workflow_name: raw.workflow_name,
-        workflow_version: raw.workflow_version,
-        input: raw.input,
+        workflow_name: header.workflow_name,
+        workflow_version: header.workflow_version,
+        input,
         end,
     })
 }
@@ -1058,11 +1068,16 @@ fn parse_hook_run_id<Er: de::Error>(text: &str) -> Result<WorkflowRunId, Er> {
 }
 
 /// The end of a hook input as the value, the declared error or the end reason it holds.
-fn decode_hook_end<T, E: Send + Sync + 'static, N: EndReasonWire, Er: de::Error>(
+fn decode_hook_end<
+    T: DeserializeOwned,
+    E: Send + Sync + 'static,
+    N: EndReasonWire,
+    Er: de::Error,
+>(
     state: &str,
     subject: HookSubject,
     end_cause: EndCauseWire,
-    outcome: HookOutcomeWire<T>,
+    outcome: HookOutcomeWire,
     ended_at: DateTime<Utc>,
 ) -> Result<Result<T, StepError<E, N>>, Er> {
     let value_state = match subject {
@@ -1080,10 +1095,12 @@ fn decode_hook_end<T, E: Send + Sync + 'static, N: EndReasonWire, Er: de::Error>
                 outcome.kind
             )));
         }
-        return outcome
+        let value = outcome
             .value
+            .ok_or_else(|| Er::custom(format!("{state} end hook has no value")))?;
+        return serde_json::from_str::<T>(value.get())
             .map(Ok)
-            .ok_or_else(|| Er::custom(format!("{state} end hook has no value")));
+            .map_err(Er::custom);
     }
     match (state, end_cause.kind.as_str()) {
         ("CANCELLED", _) => {
@@ -1196,7 +1213,7 @@ struct StepWorkWire {
 }
 
 #[derive(Debug, Deserialize)]
-struct StepEndHookWire<In, T> {
+struct StepEndHookWire {
     end_hook_input: u8,
     subject: String,
     run_id: String,
@@ -1204,8 +1221,8 @@ struct StepEndHookWire<In, T> {
     step_state: String,
     end_cause: EndCauseWire,
     work: StepWorkWire,
-    input: In,
-    outcome: HookOutcomeWire<T>,
+    input: Box<RawValue>,
+    outcome: HookOutcomeWire,
     ended_at: DateTime<Utc>,
 }
 
@@ -1214,33 +1231,35 @@ pub(crate) fn deserialize_step_end_hook<'de, In, T, E, N, D>(
     deserializer: D,
 ) -> Result<(WorkflowRunId, u32, In, crate::context::StepEnd<T, E, N>), D::Error>
 where
-    In: Deserialize<'de>,
-    T: Deserialize<'de>,
+    In: DeserializeOwned,
+    T: DeserializeOwned,
     E: Send + Sync + 'static,
     N: EndReasonWire,
     D: Deserializer<'de>,
 {
-    let raw = StepEndHookWire::<In, T>::deserialize(deserializer)?;
-    check_hook_envelope::<D::Error>(raw.end_hook_input, &raw.subject, "STEP_END")?;
-    let run = parse_hook_run_id::<D::Error>(&raw.run_id)?;
-    let step = u32::try_from(raw.step_seq)
-        .map_err(|_| de::Error::custom(format!("invalid step_seq {}", raw.step_seq)))?;
-    let end = if raw.step_state == "RELEASED" {
-        let child = parse_hook_run_id::<D::Error>(&raw.work.id)?;
+    let raw = Box::<RawValue>::deserialize(deserializer)?;
+    let header: StepEndHookWire = serde_json::from_str(raw.get()).map_err(de::Error::custom)?;
+    check_hook_envelope::<D::Error>(header.end_hook_input, &header.subject, "STEP_END")?;
+    let run = parse_hook_run_id::<D::Error>(&header.run_id)?;
+    let step = u32::try_from(header.step_seq)
+        .map_err(|_| de::Error::custom(format!("invalid step_seq {}", header.step_seq)))?;
+    let end = if header.step_state == "RELEASED" {
+        let child = parse_hook_run_id::<D::Error>(&header.work.id)?;
         crate::context::StepEnd::ChildReleased {
             child,
-            released_at: raw.ended_at,
+            released_at: header.ended_at,
         }
     } else {
         crate::context::StepEnd::Ended(decode_hook_end::<T, E, N, D::Error>(
-            raw.step_state.as_str(),
+            header.step_state.as_str(),
             HookSubject::Step,
-            raw.end_cause,
-            raw.outcome,
-            raw.ended_at,
+            header.end_cause,
+            header.outcome,
+            header.ended_at,
         )?)
     };
-    Ok((run, step, raw.input, end))
+    let input: In = serde_json::from_str(header.input.get()).map_err(de::Error::custom)?;
+    Ok((run, step, input, end))
 }
 
 #[cfg(test)]
@@ -1889,18 +1908,18 @@ mod tests {
             .expect("a graph child outcome decodes")
             .into_inner()
         {
-            Err(StepError::NotCompleted(NotCompleted {
+            crate::outcomes::NodeOutcome::NotCompleted(NotCompleted {
                 reason: GraphNodeEndReason::Cancelled(cancelled),
-            })) => assert_eq!(cancelled.code, NodeEndCancel::CancelledByOperator),
+            }) => assert_eq!(cancelled.code, NodeEndCancel::CancelledByOperator),
             other => panic!("the graph child outcome decoded to {other:?}"),
         }
         match serde_json::from_str::<DurableChildOutcome>(STORED_CANCELLED)
             .expect("a durable child outcome decodes")
             .into_inner()
         {
-            Err(StepError::NotCompleted(NotCompleted {
+            crate::outcomes::NodeOutcome::NotCompleted(NotCompleted {
                 reason: NodeEndReason::Cancelled(cancelled),
-            })) => assert_eq!(cancelled.code, NodeEndCancel::CancelledByOperator),
+            }) => assert_eq!(cancelled.code, NodeEndCancel::CancelledByOperator),
             other => panic!("the durable child outcome decoded to {other:?}"),
         }
     }
@@ -1919,5 +1938,63 @@ mod tests {
             (back.builder_id, back.step_seq, back.of),
             (7, 3, PlaceholderOf::Outcome)
         );
+    }
+
+    #[test]
+    fn a_node_whose_deadline_passed_before_an_attempt_decodes_as_deadline_passed() {
+        type Outcome = crate::graph::NodeOutcomeValue<u32, NoError, NodeEndReason>;
+        let text = r#"{"kind":"err","code":"DEADLINE_PASSED_BEFORE_ATTEMPT","message":"the deadline passed before the attempt","data":null,"ended_at":"2026-12-19T10:00:00Z"}"#;
+        let outcome = serde_json::from_str::<Outcome>(text)
+            .expect("the deadline outcome reads")
+            .into_inner();
+        match outcome {
+            crate::outcomes::NodeOutcome::NotCompleted(NotCompleted {
+                reason: NodeEndReason::DeadlinePassed(passed),
+            }) => assert_eq!(passed.code, NodeEndDeadline::DeadlinePassedBeforeAttempt),
+            other => panic!("another outcome: {other:?}"),
+        }
+    }
+
+    fn run_end_text(input: &str) -> String {
+        format!(
+            r#"{{"end_hook_input":2,"subject":"RUN_END","run_id":"00000000-0000-0000-0000-000000000001","workflow_name":"chain","workflow_version":1,"input":{input},"end_kind":"COMPLETED","end_cause":{{"kind":"NONE"}},"outcome":{{"kind":"VALUE","value":7}},"ended_at":"2026-12-19T10:00:00Z"}}"#
+        )
+    }
+
+    #[test]
+    fn a_chain_of_run_end_hook_inputs_at_the_tree_depth_limit_encodes_and_decodes_on_a_child_stack()
+    {
+        use crate::context::RunEndHookInput;
+
+        macro_rules! chain_types {
+            ($previous:ident; $next:ident $(, $rest:ident)*) => {
+                type $next = RunEndHookInput<$previous, u32, NoError>;
+                chain_types!($next; $($rest),*);
+            };
+            ($previous:ident;) => {};
+        }
+        type C0 = u32;
+        chain_types!(
+            C0; C1, C2, C3, C4, C5, C6, C7, C8, C9, C10, C11, C12, C13, C14, C15, C16, C17,
+            C18, C19, C20, C21, C22, C23, C24, C25, C26, C27, C28, C29, C30, C31, C32
+        );
+        // C32 holds 32 nested hook inputs: the deepest hook chain of a tree at the depth limit of 32.
+        let mut text = "7".to_owned();
+        for _ in 0..32 {
+            text = run_end_text(&text);
+        }
+        let handle = std::thread::Builder::new()
+            .name("hook-chain-decode".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                let parsed: C32 = serde_json::from_str(&text).expect("the chain decodes");
+                let written = serde_json::to_string(&parsed).expect("the chain encodes");
+                let back: C32 = serde_json::from_str(&written).expect("the chain reads back");
+                assert_eq!(back, parsed);
+            })
+            .expect("the thread starts");
+        handle
+            .join()
+            .expect("the chain fits the tree depth limit stack");
     }
 }

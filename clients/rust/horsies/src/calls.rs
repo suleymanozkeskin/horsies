@@ -1392,6 +1392,41 @@ mod tests {
     }
 
     #[test]
+    fn a_malformed_pattern_refusal_is_the_invalid_call_of_schedule_create_and_change() {
+        let invalid = crate::wire::invalid_call(
+            CallName::CreateSchedule,
+            InvalidCallCode::TextFormMalformed,
+            "pattern",
+            "invalid schedule pattern: interval must be at least 1 second",
+        );
+        match reason_of_invalid::<ScheduleCreateReason>(invalid) {
+            ScheduleCreateReason::InvalidCall(reason) => {
+                assert_eq!(reason.code, ScheduleCreateInvalid::TextFormMalformed);
+                assert_eq!(reason.field, "pattern");
+                assert_eq!(
+                    reason.code.text(),
+                    "TEXT_FORM_MALFORMED",
+                    "the code text of the refusal"
+                );
+            }
+            other => panic!("a malformed pattern is an InvalidCall, got {other:?}"),
+        }
+        let invalid = crate::wire::invalid_call(
+            CallName::ChangeSchedule,
+            InvalidCallCode::TextFormMalformed,
+            "pattern",
+            "invalid schedule pattern: interval must be at least 1 second",
+        );
+        match reason_of_invalid::<ScheduleChangeReason>(invalid) {
+            ScheduleChangeReason::InvalidCall(reason) => {
+                assert_eq!(reason.code, ScheduleChangeInvalid::TextFormMalformed);
+                assert_eq!(reason.field, "pattern");
+            }
+            other => panic!("a malformed pattern is an InvalidCall, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn the_lost_reply_of_a_send_without_key_is_repaired_only_by_repeat() {
         let split = Split::Lost {
             reply: lost_reply(RetryCondition::OnlyAsRepeat),

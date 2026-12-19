@@ -2468,7 +2468,7 @@ impl<In: serde::Serialize, T: serde::Serialize, E: Send + Sync + 'static> serde:
         )
     }
 }
-impl<'de, In: serde::Deserialize<'de>, T: serde::Deserialize<'de>, E: Send + Sync + 'static>
+impl<'de, In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: Send + Sync + 'static>
     serde::Deserialize<'de> for RunEndHookInput<In, T, E>
 {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -2496,7 +2496,7 @@ impl<In: serde::Serialize, T: serde::Serialize> serde::Serialize for GraphRunEnd
         )
     }
 }
-impl<'de, In: serde::Deserialize<'de>, T: serde::Deserialize<'de>> serde::Deserialize<'de>
+impl<'de, In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned> serde::Deserialize<'de>
     for GraphRunEndHookInput<In, T>
 {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -2530,8 +2530,8 @@ impl<
 }
 impl<
     'de,
-    In: serde::Deserialize<'de>,
-    T: serde::Deserialize<'de>,
+    In: serde::de::DeserializeOwned,
+    T: serde::de::DeserializeOwned,
     E: Send + Sync + 'static,
     N: crate::error_codec::EndReasonWire,
 > serde::Deserialize<'de> for StepEndHookInput<In, T, E, N>
