@@ -15,7 +15,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers
-from tests.e2e.scenarios.helpers_a import check_fresh_app_reads
+from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads
 from tests.e2e.scenarios.helpers_f import child_ref, start_workflow, wait_body_started, wait_end
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.gated import Done, gate_name
@@ -82,11 +82,17 @@ async def test_sig_05_end_requests_reach_durable_parents_with_every_kind_of_open
         for job in JOBS:
             await wait_end(app, kids[job]['keep'])
 
+        fresh_reads: list[tuple[Any, object]] = []
+        task_runs: dict[tuple[str, str], Any] = {}
+        task_origins: dict[tuple[str, str], Any] = {}
+        flush_run: Any = None
+        flush_run_seen = False
         for job, root in roots.items():
             cancel_code, ending_cause = END_OF[job]
             await inv.check_workflow_not_completed(
                 app, root, horsies.RunEndKind.CANCELLED, horsies.Cancelled, cancel_code
             )
+            fresh_reads.append((root, await app.wait(root, max_wait=timedelta(0))))
             events = await inv.history(app, root)
             assert len(inv.events_of(events, horsies.EndRequestedEvent)) == 1, f'{job}: end requests recorded'
             assert (await inv.state_causes(app, root)).count(ending_cause) == 1, job
@@ -100,28 +106,63 @@ async def test_sig_05_end_requests_reach_durable_parents_with_every_kind_of_open
                 assert isinstance(flush_step, horsies.Found) and isinstance(flush_step.value.outcome, horsies.Completed), flush_step
                 ended_at = next(at for at, e in events if isinstance(e, horsies.WorkflowRunEndedEvent))
                 assert flush_steps[0].recorded_at <= ended_at, (flush_steps[0].recorded_at, ended_at)
+                flush_effect_at = next(at for at, e in events if isinstance(e, horsies.WorkflowRunEndedEvent))
+                ledger_end = ledger.effect_times(url, 'flush').get('JA')
+                assert ledger_end is not None and ledger_end <= flush_effect_at, (ledger_end, flush_effect_at)
+                assert isinstance(flush_step.value.facts.run, horsies.StepHasRun), flush_step.value.facts
+                flush_run = prog.flush.ref(flush_step.value.facts.run.run)
+                flush_run_seen = True
+                task_runs[('flush', 'JA')] = flush_run
+                task_origins[('flush', 'JA')] = horsies.SentByRun(run=root.id, step=flush_steps[0].number)
             for role in ('cancel', 'waited'):
+                child = kids[job][role]
                 await inv.check_workflow_not_completed(
-                    app, kids[job][role], horsies.RunEndKind.CANCELLED, horsies.Cancelled,
+                    app, child, horsies.RunEndKind.CANCELLED, horsies.Cancelled,
                     horsies.CancelCause.CANCELLED_BY_PARENT,
                 )
+                fresh_reads.append((child, await app.wait(child, max_wait=timedelta(0))))
+                child_step = await app.step(
+                    child, 'child' if JOBS[job].child_form is ChildForm.GRAPH else 1, prog.child_step
+                )
+                assert isinstance(child_step, horsies.Found) and isinstance(child_step.value.facts, horsies.StepEnded), (
+                    job, role, child_step,
+                )
+                if isinstance(child_step.value.facts.run, horsies.StepHasRun):
+                    task_runs[('child', child_label(job, role))] = prog.child_step.ref(child_step.value.facts.run.run)
+                    task_origins[('child', child_label(job, role))] = horsies.SentByRun(
+                        run=child.id, step=child_step.value.facts.number
+                    )
             keep = kids[job]['keep']
             done = await app.wait(keep, max_wait=timedelta(0))
             assert done == horsies.Completed(Done(stage='child', label=child_label(job, 'keep'))), done
             await inv.check_workflow_end(app, keep, horsies.RunEndKind.COMPLETED, done)
+            fresh_reads.append((keep, done))
+            keep_step = await app.step(
+                keep, 'child' if JOBS[job].child_form is ChildForm.GRAPH else 1, prog.child_step
+            )
+            assert isinstance(keep_step, horsies.Found) and isinstance(keep_step.value.facts, horsies.StepEnded), keep_step
+            assert isinstance(keep_step.value.facts.run, horsies.StepHasRun), keep_step.value.facts
+            task_runs[('child', child_label(job, 'keep'))] = prog.child_step.ref(keep_step.value.facts.run.run)
+            task_origins[('child', child_label(job, 'keep'))] = horsies.SentByRun(
+                run=keep.id, step=keep_step.value.facts.number
+            )
             step = await app.step(root, CHILD_STEP_NUMBER['keep'], prog.child_definition(JOBS[job].child_form))
             assert isinstance(step, horsies.Found) and isinstance(step.value.facts, horsies.StepReleased), step
             assert step.value.facts.child == keep.id, f'{job}: released {step.value.facts.child}'
             for role, child in kids[job].items():
                 await inv.check_origin(app, child, horsies.SentByRun(run=root.id, step=CHILD_STEP_NUMBER[role]))
             await inv.check_origin(app, root, horsies.SentByCaller())
+        assert flush_run_seen and flush_run is not None
+        for key, run in task_runs.items():
+            await inv.check_origin(app, run, task_origins[key])
 
         # The accepting job ran its flush step once, before it ended; the others ran none.
         inv.check_effects_once(url, {'child': {child_label(job, 'keep') for job in JOBS}, 'flush': {'JA'}})
         starts: dict[tuple[str, str], int] = {('child', child_label(j, r)): 1 for j in JOBS for r in ROLES}
         starts[('flush', 'JA')] = 1
         inv.check_body_starts(url, starts)
-        await check_fresh_app_reads(prog.definitions, url, [(kids[job]['keep'], horsies.Completed(Done(stage='child', label=child_label(job, 'keep')))) for job in JOBS])
+        await check_attempts_match_ledger(app, url, task_runs)
+        await check_fresh_app_reads(prog.definitions, url, fresh_reads)
         await inv.check_no_stuck_run(app)
 
 

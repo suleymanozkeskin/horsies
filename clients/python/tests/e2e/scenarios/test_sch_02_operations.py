@@ -14,7 +14,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
-from tests.e2e.scenarios.helpers_a import STEP_BOUND, live_worker_id
+from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_fresh_app_reads, live_worker_id
 from tests.e2e.scenarios.helpers_g import (
     UTC,
     database_time,
@@ -158,7 +158,8 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
         tick_fires = await fires_of(app, 'tick')
         nightly_fires = await fires_of(app, 'nightly')
         # Every fire of every schedule is listed once with its run, and every fired run ended COMPLETED with the
-        # ScheduledFire origin of its fire time.
+        # ScheduledFire origin of its fire time, on every end surface and on a fresh app.
+        fresh_reads: list[tuple[Any, object]] = []
         for name, fires, target in (
             ('tick', tick_fires, prog.tick), ('nightly', nightly_fires, prog.nightly_graph), ('audit', audit_fires, prog.audit),
         ):
@@ -167,8 +168,17 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
             for fire in fires:
                 ref = target.ref(fire.run)
                 await inv.check_origin(app, ref, horsies.ScheduledFire(schedule=name, fire_time=fire.fire_time))
-                ended = await app.wait(ref, max_wait=timedelta(0))
-                assert ended == horsies.Completed(Done(label=name)), (name, fire, ended)
+                expected = horsies.Completed(Done(label=name))
+                if name == 'tick':
+                    assert await app.wait(ref, max_wait=timedelta(0)) == expected, (fire, expected)
+                    state = await app.state(ref)
+                    assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(
+                        end=horsies.RunEndKind.COMPLETED
+                    ), (fire, state)
+                else:
+                    await inv.check_workflow_end(app, ref, horsies.RunEndKind.COMPLETED, expected)
+                fresh_reads.append((ref, expected))
+        await check_fresh_app_reads(prog.definitions, scenario.url, fresh_reads)
         audit_effects = {e.key for e in ledger.effects(scenario.url) if e.effect == 'audit'}
         assert len(audit_effects) == audit_fires_after_change, (audit_effects, audit_fires_after_change)
         expected: dict[str, set[str]] = {

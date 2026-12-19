@@ -15,7 +15,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
-from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_attempts_match_ledger, live_worker_id
+from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_attempts_match_ledger, check_fresh_app_reads, live_worker_id
 from tests.e2e.scenarios.programs.capture import (
     EVERY_ATTEMPT_START_BY,
     FIRST_ATTEMPT_START_BY,
@@ -183,6 +183,26 @@ async def test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output
             ended = await app.state(runs[case])
             assert isinstance(ended, horsies.Found), ended
             assert ended.value.state == horsies.RunEnded(end=horsies.RunEndKind.FAILED), (case, ended.value.state)
+        outlives_state = await app.state(runs['outlives'])
+        assert isinstance(outlives_state, horsies.Found) and outlives_state.value.state == horsies.RunEnded(
+            end=horsies.RunEndKind.COMPLETED
+        ), outlives_state
+        slow_end = await app.wait(slow.run, max_wait=timedelta(0))
+        assert slow_end == horsies.Completed(Held(ref='slow')), slow_end
+        hold_attempts = await inv.attempts(app, held.run)
+        slow_attempts = await inv.attempts(app, slow.run)
+        for name, attempts in (('hold', hold_attempts), ('slow_hold', slow_attempts)):
+            assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), (name, attempts)
+            assert isinstance(attempts[0].end, horsies.AttemptCompleted), (name, attempts[0])
+        await check_fresh_app_reads(
+            prog.definitions, scenario.url,
+            [
+                (runs['recovers'], ends['recovers']), (runs['exhausts'], ends['exhausts']),
+                (runs['not_listed'], ends['not_listed']), (runs['blocked'], ends['blocked']),
+                (runs['outlives'], ends['outlives']), (late.run, late_end),
+                (held.run, horsies.Completed(Held(ref='open'))), (slow.run, slow_end),
+            ],
+        )
 
         # effects_once, bodies_bounded, history_matches_effects, no_overlap.
         inv.check_effects_once(

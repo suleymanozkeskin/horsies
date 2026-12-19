@@ -14,6 +14,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers, when_range_open
+from tests.e2e.scenarios.helpers_a import check_fresh_app_reads
 from tests.e2e.scenarios.helpers_f import start_workflow, wait_body_started, wait_end
 from tests.e2e.scenarios.programs.gated import Done, Label
 from tests.e2e.scenarios.programs.refunds import RefundDeclined, Refunded, program
@@ -109,6 +110,8 @@ async def test_ctl_07_reruns_of_a_failed_graph_and_a_cancelled_durable_run(scena
         await check_listed(app, graph_source, {graph_rerun1.id})
         await check_listed(app, graph_rerun1, {graph_rerun2.id})
         await check_listed(app, flow_source, {flow_rerun.id})
+        await inv.check_origin(app, graph_source, horsies.SentByCaller())
+        await inv.check_origin(app, flow_source, horsies.SentByCaller())
         for rerun, source in (
             (graph_rerun1, graph_source), (graph_rerun2, graph_rerun1), (flow_rerun, flow_source),
         ):
@@ -116,6 +119,61 @@ async def test_ctl_07_reruns_of_a_failed_graph_and_a_cancelled_durable_run(scena
             source_input = await app.input(source)
             assert isinstance(rerun_input, horsies.Found) and isinstance(source_input, horsies.Found), (rerun, source)
             assert rerun_input.value == source_input.value, (rerun, rerun_input, source_input)
+
+        # outcome_everywhere: every source and rerun on wait, state, end event and a fresh app.
+        def is_end_join_not_met(waited: Any) -> bool:
+            return (
+                isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.EndJoinNotMet)
+                and waited.reason.code is horsies.ReasonCode.END_JOIN_NOT_MET
+            )
+
+        def is_cancelled_by_operator(waited: Any) -> bool:
+            return (
+                isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled)
+                and waited.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR
+            )
+
+        await inv.check_end_reads(app, graph_source, horsies.RunEndKind.FAILED, is_end_join_not_met, subject='graph source')
+        await inv.check_end_reads(app, graph_rerun1, horsies.RunEndKind.FAILED, is_end_join_not_met, subject='graph rerun 1')
+        await inv.check_workflow_end(
+            app, graph_rerun2, horsies.RunEndKind.COMPLETED, horsies.Completed(Refunded(label=GRAPH))
+        )
+        await inv.check_end_reads(app, flow_source, horsies.RunEndKind.CANCELLED, is_cancelled_by_operator, subject='flow source')
+        flow_rerun_end = await app.wait(flow_rerun, max_wait=timedelta(0))
+        await inv.check_workflow_end(app, flow_rerun, horsies.RunEndKind.COMPLETED, flow_rerun_end)
+        fresh_reads: list[tuple[Any, object]] = [
+            (graph_rerun2, horsies.Completed(Refunded(label=GRAPH))), (flow_rerun, flow_rerun_end),
+        ]
+        for run in (graph_source, graph_rerun1, flow_source):
+            fresh_reads.append((run, await app.wait(run, max_wait=timedelta(0))))
+
+        # history_matches_effects: the task runs of every graph and flow, their attempts and their origins.
+        for label, run, node_id, task, body, step, expected in (
+            ('graph_source', graph_source, 'pay', prog.refund_node, 'pay', 1, 'failed'),
+            ('graph_rerun1', graph_rerun1, 'pay', prog.refund_node, 'pay', 1, 'failed'),
+            ('graph_rerun2', graph_rerun2, 'pay', prog.refund_node, 'pay', 1, 'completed'),
+            ('flow_source', flow_source, 1, prog.flow_step, 'flow', 1, 'not_completed'),
+            ('flow_rerun', flow_rerun, 1, prog.flow_step, 'flow', 1, 'completed'),
+        ):
+            read = await app.step(run, node_id, task)
+            assert isinstance(read, horsies.Found), (label, read)
+            assert isinstance(read.value.facts.run, horsies.StepHasRun), (label, read.value.facts)
+            task_run = task.ref(read.value.facts.run.run)
+            await inv.check_origin(app, task_run, horsies.SentByRun(run=run.id, step=read.value.facts.number))
+            attempts = await inv.attempts(app, task_run)
+            assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), (label, attempts)
+            match expected:
+                case 'completed':
+                    assert isinstance(attempts[0].end, horsies.AttemptCompleted), (label, attempts[0])
+                case 'failed':
+                    assert isinstance(attempts[0].end, horsies.AttemptFailed), (label, attempts[0])
+                    assert attempts[0].end.error.code == 'REFUND_DECLINED', (label, attempts[0])
+                case 'not_completed':
+                    assert isinstance(attempts[0].end, (horsies.AttemptCompleted, horsies.AttemptCancelled)), (
+                        label, attempts[0],
+                    )
+            fresh_reads.append((task_run, await app.wait(task_run, max_wait=timedelta(0))))
+        await check_fresh_app_reads(prog.definitions, url, fresh_reads)
 
         # What the bodies saw: the origin of each start (the node's origin is the step of its graph run).
         origins = sorted(e.key for e in ledger.effects(url) if e.effect == 'origin' and e.key.startswith(GRAPH))

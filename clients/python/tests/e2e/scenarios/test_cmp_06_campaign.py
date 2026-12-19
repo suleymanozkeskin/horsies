@@ -20,6 +20,7 @@ from tests.e2e.scenarios.programs.campaign import (
     CAMPAIGN_ID,
     WAVE_LABELS,
     Campaign,
+    HookDone,
     Launched,
     Program,
     hook_key,
@@ -71,6 +72,8 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
 
         # The cancel children end CANCELLED_BY_PARENT; the keep children are open, and the parent's steps read RELEASED
         # with the child id; the parent's history records the release twice.
+        all_outcomes: list[tuple[Any, object]] = [(root, end)]
+        cancelled_outcomes: dict[str, object] = {}
         for label in CANCELLED:
 
             async def ended(label: str = label) -> object | None:
@@ -80,6 +83,8 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
             waited = await wait_until(ended, bound=STEP_BOUND, what=f'{label} cancelled by its parent')
             assert isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled), waited
             assert waited.reason.code is horsies.CancelCause.CANCELLED_BY_PARENT, waited
+            cancelled_outcomes[label] = waited
+            all_outcomes.append((children[label], waited))
             await inv.check_end_reads(
                 app, children[label], horsies.RunEndKind.CANCELLED,
                 lambda o: isinstance(o, horsies.NotCompleted) and isinstance(o.reason, horsies.Cancelled), subject=label,
@@ -110,13 +115,44 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
         await wait_effect_keys(scenario.url, 'hook_record', hook_keys)
         for label in KEPT:
             ledger.open_gate(scenario.url, gate_name('wave', label))
-        finished: list[tuple[Any, object]] = [(root, end)]
+        finished: list[tuple[Any, object]] = [(root, end), *[(children[label], outcome) for label, outcome in cancelled_outcomes.items()]]
         for label in KEPT:
             done = await app.wait(children[label], max_wait=STEP_BOUND)
             assert done == horsies.Completed(Done(stage='wave', label=label)), f'{label}: {done}'
             await inv.check_workflow_end(app, children[label], horsies.RunEndKind.COMPLETED, done)
             finished.append((children[label], done))
+            found_hooks = await app.end_hooks(root, step=STEP_OF[label])
+            assert isinstance(found_hooks, horsies.Found) and len(found_hooks.value.runs) == 1, (label, found_hooks)
+            hook_ref = prog.record_child_end.ref(found_hooks.value.runs[0])
+            hook_end = await app.wait(hook_ref, max_wait=STEP_BOUND)
+            assert hook_end == horsies.Completed(HookDone(hook=hook_key(STEP_OF[label], children[label].id.to_text()))), (
+                label, hook_end,
+            )
+            await inv.check_origin(app, hook_ref, horsies.EndHookOf(run=root.id, step=STEP_OF[label]))
+            finished.append((hook_ref, hook_end))
         await check_fresh_app_reads(prog.definitions, scenario.url, finished)
+
+        # history_matches_effects: every wave task run and the announce step made one ended attempt and its origin.
+        for label, child in children.items():
+            if label in ('report', 'audit_report'):
+                step = await app.step(child, 'wave', prog.wave_node)
+            else:
+                step = await app.step(child, 1, prog.wave_step)
+            assert isinstance(step, horsies.Found) and isinstance(step.value.facts, horsies.StepEnded), (label, step)
+            assert isinstance(step.value.facts.run, horsies.StepHasRun), (label, step.value.facts)
+            task_def = prog.wave_node if (label == 'report' or label == 'audit_report') else prog.wave_step
+            task_ref = task_def.ref(step.value.facts.run.run)
+            attempts = await inv.attempts(app, task_ref)
+            assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), (label, attempts)
+            await inv.check_origin(app, task_ref, horsies.SentByRun(run=child.id, step=step.value.facts.number))
+        announce_steps = [s for s in await inv.steps(app, root) if s.kind is horsies.StepKind.TASK]
+        assert len(announce_steps) == 1, announce_steps
+        announce_step = await app.step(root, announce_steps[0].number, prog.announce_step)
+        assert isinstance(announce_step, horsies.Found) and isinstance(announce_step.value.facts.run, horsies.StepHasRun)
+        announce_ref = prog.announce_step.ref(announce_step.value.facts.run.run)
+        announce_attempts = await inv.attempts(app, announce_ref)
+        assert len(announce_attempts) == 1 and isinstance(announce_attempts[0].end, horsies.AttemptCompleted), announce_attempts
+        await inv.check_origin(app, announce_ref, horsies.SentByRun(run=root.id, step=announce_steps[0].number))
         # The released steps of the parent stay RELEASED after their children complete.
         for label in KEPT:
             released_after = await app.step(root, STEP_OF[label], definition_of(prog, label))

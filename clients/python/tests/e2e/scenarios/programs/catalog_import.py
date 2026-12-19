@@ -130,6 +130,10 @@ class Program:
     rebuild_index: horsies.DurableFunction[Rebuild, Rebuilt, Any]
     normalize_item: horsies.DurableFunction[Item, Normalized, Any]
     shard_index: horsies.Graph[ShardIn, Sharded]
+    normalize_step: horsies.Task[Item, Normalized, Any]
+    shard_task: horsies.Task[ShardTaskIn, ShardPart, Any]
+    collect_task: horsies.Task[CollectIn, Sharded, Any]
+    report_task: horsies.Task[ReportIn, Report, Any]
 
 
 @functools.cache
@@ -220,7 +224,8 @@ def program(mode: Mode) -> Program:
     )
     return Program(
         mode=mode, definitions=definitions, import_catalog=import_catalog, rebuild_index=rebuild_index,
-        normalize_item=normalize_item, shard_index=shard_index,
+        normalize_item=normalize_item, shard_index=shard_index, normalize_step=normalize_step, shard_task=shard_task,
+        collect_task=collect_task, report_task=report_task,
     )
 
 

@@ -178,6 +178,59 @@ async def test_cmp_03_audit_graph_reads_every_end_of_child_graphs_and_child_dura
         inv.check_effects_once(scenario.url, {'tally': {AUDIT_ID}})
         inv.check_body_starts(scenario.url, {('tally', AUDIT_ID): 1})
 
+        # history_matches_effects: each task run of a child names its one attempt and its end; a skipped task node
+        # made no run. The ok and bad nodes of the child graphs, the raising step of d_failed and tally.
+        task_runs: dict[str, Any] = {}
+        task_ends: dict[str, horsies.RunEndKind] = {}
+        task_origins: dict[str, Any] = {}
+        for child_name, graph, node_id, task in (
+            ('g_ok', children['g_ok'], 'work', prog.ok_work),
+            ('g_join', children['g_join'], 'bad', prog.bad_work),
+        ):
+            step = await app.step(graph, node_id, task)
+            assert isinstance(step, horsies.Found) and isinstance(step.value.facts, horsies.StepEnded), step
+            assert isinstance(step.value.facts.run, horsies.StepHasRun), step.value.facts
+            task_runs[child_name] = task.ref(step.value.facts.run.run)
+            task_ends[child_name] = horsies.RunEndKind.COMPLETED if child_name == 'g_ok' else horsies.RunEndKind.FAILED
+            task_origins[child_name] = horsies.SentByRun(run=graph.id, step=step.value.facts.number)
+        d_failed_node = await app.step(children['d_failed'], 1, prog.explode)
+        assert isinstance(d_failed_node, horsies.Found) and isinstance(d_failed_node.value.facts, horsies.StepEnded), d_failed_node
+        assert isinstance(d_failed_node.value.facts.run, horsies.StepHasRun), d_failed_node.value.facts
+        task_runs['d_failed'] = prog.explode.ref(d_failed_node.value.facts.run.run)
+        task_ends['d_failed'] = horsies.RunEndKind.FAILED
+        task_origins['d_failed'] = horsies.SentByRun(run=children['d_failed'].id, step=1)
+        tally_node = await app.step(root, 'tally', prog.tally_task)
+        assert isinstance(tally_node, horsies.Found) and isinstance(tally_node.value.facts, horsies.StepEnded), tally_node
+        assert isinstance(tally_node.value.facts.run, horsies.StepHasRun), tally_node.value.facts
+        task_runs['tally'] = prog.tally_task.ref(tally_node.value.facts.run.run)
+        task_ends['tally'] = horsies.RunEndKind.COMPLETED
+        task_origins['tally'] = horsies.SentByRun(run=root.id, step=tally_node.value.facts.number)
+        task_expected: dict[str, tuple[int, str | None]] = {
+            'g_ok': (1, None), 'g_join': (1, 'BAD_WORK'), 'd_failed': (1, 'UNHANDLED_EXCEPTION'), 'tally': (1, None),
+        }
+        for name, run in task_runs.items():
+            attempts = await inv.attempts(app, run)
+            expected_count, expected_code = task_expected[name]
+            assert len(attempts) == expected_count and isinstance(attempts[0], horsies.AttemptEnded), (name, attempts)
+            attempt = attempts[0]
+            if expected_code is None:
+                assert isinstance(attempt.end, horsies.AttemptCompleted), (name, attempt)
+            elif expected_code == 'BAD_WORK':
+                assert isinstance(attempt.end, horsies.AttemptFailed) and attempt.end.error.code == 'BAD_WORK', (name, attempt)
+            else:
+                assert isinstance(attempt.end, horsies.AttemptEndedByHorsies), (name, attempt)
+                assert attempt.end.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION, (name, attempt)
+            state = await app.state(run)
+            assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(end=task_ends[name]), (
+                name, state,
+            )
+            await inv.check_origin(app, run, task_origins[name])
+        for name in ('g_failed', 'g_cancel', 'g_late'):
+            graph = children[name]
+            skipped_finish = await app.step(graph, 'finish', prog.ok_work)
+            assert isinstance(skipped_finish, horsies.Found) and isinstance(skipped_finish.value.facts, horsies.StepSkipped), skipped_finish
+            assert await inv.step_run_id(app, graph, 'finish', prog.ok_work) is None
+
         # lineage and no_stuck_run: every child names its node as its origin.
         for position, (name, child) in enumerate(children.items(), start=1):
             node = await app.step(root, name, definition_of(prog, name))

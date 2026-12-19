@@ -210,9 +210,13 @@ class Program:
     announce_docs: horsies.DurableFunction[DocsIn, Built, Never]
     deep_graph: horsies.Graph[BuildIn, Built]
     inner_graph: horsies.Graph[BuildIn, Built]
+    build_task: Any
     break_task: Any
+    inner_break_task: Any
     note_task: Any
+    test_ok_step: Any
     test_gated_step: Any
+    quorum_task: Any
     lint_task: Any
     publish_task: Any
     audit_task: Any
@@ -429,9 +433,10 @@ def program(mode: Mode) -> Program:
     return Program(
         mode=mode, definitions=definitions, release_train=release_train, build_ok=build_ok, build_hold=build_hold,
         build_fail=build_fail, run_test=run_test, docs_graph=docs_graph, announce_docs=announce_docs,
-        deep_graph=deep_graph, inner_graph=inner_graph, break_task=break_task, note_task=note_task,
-        test_gated_step=test_gated_step, lint_task=lint_task, publish_task=publish_task, audit_task=audit_task,
-        any_probe=any_probe, probe_note_task=probe_note_task,
+        deep_graph=deep_graph, inner_graph=inner_graph, build_task=build_task, break_task=break_task,
+        inner_break_task=inner_break_task, note_task=note_task, test_ok_step=test_ok_step,
+        test_gated_step=test_gated_step, quorum_task=quorum_task, lint_task=lint_task, publish_task=publish_task,
+        audit_task=audit_task, any_probe=any_probe, probe_note_task=probe_note_task,
     )
 
 

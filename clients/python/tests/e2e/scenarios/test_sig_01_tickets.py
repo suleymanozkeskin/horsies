@@ -204,11 +204,14 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
 
         # crash_traceable: both tickets waited with no seat at the kill, so no wake-up and no attempt was lost.
         for run in runs.values():
-            await inv.check_lost_wake_ups(app, run, killed_worker)
+            await inv.check_lost_wake_ups(app, run, killed_worker, require_loss=False)
             for event in inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent):
                 assert event.ended_how is not horsies.WakeUpEndCode.WORKER_LOST, f'a ticket held a seat at the kill: {event}'
-        for run in task_runs.values():
-            for attempt in await inv.attempts(app, run):
+        for (body, key), run in task_runs.items():
+            attempts = await inv.attempts(app, run)
+            expected_starts = EXPECTED_BODY_STARTS[(body, key)]
+            assert len(attempts) == expected_starts, (body, key, attempts)
+            for attempt in attempts:
                 assert isinstance(attempt, horsies.AttemptEnded) and isinstance(attempt.end, horsies.AttemptCompleted), attempt
         await inv.check_origin(app, runs[T1], horsies.SentByCaller())
         await inv.check_origin(app, runs[T2], horsies.SentByCaller())

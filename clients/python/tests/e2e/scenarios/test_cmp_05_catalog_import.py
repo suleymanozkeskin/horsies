@@ -14,7 +14,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
-from tests.e2e.scenarios.helpers_a import check_fresh_app_reads, live_worker_id
+from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads, live_worker_id
 from tests.e2e.scenarios.helpers_e import STEP_BOUND, child_run
 from tests.e2e.scenarios.programs.catalog_import import (
     BUILD_FIXED,
@@ -28,6 +28,7 @@ from tests.e2e.scenarios.programs.catalog_import import (
     Rebuild,
     Rebuilt,
     Report,
+    ShardPart,
     Sharded,
     program,
 )
@@ -148,9 +149,68 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
             assert isinstance(waited, horsies.Completed), f'{name}: {waited}'
             await inv.check_workflow_end(app, child, horsies.RunEndKind.COMPLETED, waited)
             ends.append((child, waited))
-        node = await app.step(import_run, 'n_X2', prog.normalize_item)
-        assert isinstance(node, horsies.Found) and node.value.outcome == horsies.Completed(Normalized('X2', 'normalized:X2'))
-        await check_fresh_app_reads(prog.definitions, scenario.url, ends)
+        expected_nodes: dict[str, tuple[Any, object]] = {
+            'n_A1': (prog.normalize_item, horsies.Completed(Normalized('A1', 'normalized:A1'))),
+            'n_X2': (prog.normalize_item, horsies.Completed(Normalized('X2', 'normalized:X2'))),
+            'n_X3': (prog.normalize_item, horsies.Completed(Normalized('X3', 'normalized:X3'))),
+            'shards': (prog.shard_index, horsies.Completed(Sharded(label='import', parts=(0, 1, 2)))),
+        }
+        for node_id, (definition, expected) in expected_nodes.items():
+            node = await app.step(import_run, node_id, definition)
+            assert isinstance(node, horsies.Found) and node.value.outcome == expected, (node_id, node)
+        shard_step = await app.step(rebuild_run, 1, prog.shard_index)
+        assert isinstance(shard_step, horsies.Found) and shard_step.value.outcome == horsies.Completed(
+            Sharded(label='rebuild', parts=(0, 1, 2))
+        ), shard_step
+        item_step = await app.step(rebuild_run, 2, prog.normalize_item)
+        assert isinstance(item_step, horsies.Found) and item_step.value.outcome == horsies.Completed(
+            Normalized('X4', 'normalized:X4')
+        ), item_step
+
+        # history_matches_effects: every task run of the shape has one completed attempt and its origin, and its
+        # body start and effect count.
+        task_runs: dict[tuple[str, str], Any] = {}
+        task_outcomes: list[tuple[Any, object]] = []
+        task_origins: list[tuple[Any, object]] = []
+        for name, sku in (('import/A1', 'A1'), ('import/X2', 'X2'), ('import/X3', 'X3'), ('rebuild/X4', 'X4')):
+            child = children[name]
+            step = await app.step(child, 1, prog.normalize_step)
+            assert isinstance(step, horsies.Found) and isinstance(step.value.facts.run, horsies.StepHasRun), (name, step)
+            ref = prog.normalize_step.ref(step.value.facts.run.run)
+            expected = horsies.Completed(Normalized(sku, f'normalized:{sku}'))
+            task_runs[('normalize', sku)] = ref
+            task_outcomes.append((ref, expected))
+            task_origins.append((ref, horsies.SentByRun(run=child.id, step=1)))
+        for graph_name, label in (('import/shards', 'import'), ('rebuild/shards', 'rebuild')):
+            graph = children[graph_name]
+            for number in range(SHARDS):
+                node_id = f'shard_{number}'
+                step = await app.step(graph, node_id, prog.shard_task)
+                assert isinstance(step, horsies.Found) and isinstance(step.value.facts.run, horsies.StepHasRun), (graph_name, node_id, step)
+                ref = prog.shard_task.ref(step.value.facts.run.run)
+                key = f'{label}:{number}'
+                task_runs[('shard', key)] = ref
+                task_outcomes.append((ref, horsies.Completed(ShardPart(label=label, number=number))))
+                task_origins.append((ref, horsies.SentByRun(run=graph.id, step=step.value.facts.number)))
+            collect_step = await app.step(graph, 'collect', prog.collect_task)
+            assert isinstance(collect_step, horsies.Found) and isinstance(collect_step.value.facts.run, horsies.StepHasRun), collect_step
+            ref = prog.collect_task.ref(collect_step.value.facts.run.run)
+            task_runs[('collect', label)] = ref
+            task_outcomes.append((ref, horsies.Completed(Sharded(label=label, parts=(0, 1, 2)))))
+            task_origins.append((ref, horsies.SentByRun(run=graph.id, step=collect_step.value.facts.number)))
+        report_step = await app.step(import_run, 'report', prog.report_task)
+        assert isinstance(report_step, horsies.Found) and isinstance(report_step.value.facts.run, horsies.StepHasRun), report_step
+        report_ref = prog.report_task.ref(report_step.value.facts.run.run)
+        task_runs[('report', CATALOG_ID)] = report_ref
+        task_outcomes.append((report_ref, EXPECTED_IMPORT))
+        task_origins.append((report_ref, horsies.SentByRun(run=import_run.id, step=report_step.value.facts.number)))
+        await check_attempts_match_ledger(app, scenario.url, task_runs)
+        for ref, outcome in task_outcomes:
+            waited_task = await app.wait(ref, max_wait=timedelta(0))
+            assert waited_task == outcome, (ref, waited_task, outcome)
+        for ref, origin in task_origins:
+            await inv.check_origin(app, ref, origin)
+        await check_fresh_app_reads(prog.definitions, scenario.url, ends + task_outcomes)
 
         # history: each quarantined child records its quarantine with the reason, then the operator's unblock, then ends.
         for name, reason in QUARANTINED.items():

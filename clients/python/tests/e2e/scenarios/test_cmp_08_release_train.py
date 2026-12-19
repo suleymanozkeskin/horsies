@@ -17,6 +17,7 @@ from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import (
     RECOVERY_BOUND,
+    check_attempts_match_ledger,
     check_fresh_app_reads,
     describe_run,
     live_worker_id,
@@ -195,20 +196,80 @@ async def test_cmp_08_release_train_joins_skips_and_nested_failures_through_a_wo
                 ('lint_attempts', TRAIN_ID): 1, ('audit', TRAIN_ID): 1,
             },
         )
-        for body in ('break', 'test'):
-            inv.check_tokens_grow(scenario.url, body)
+        # history_matches_effects: every task run of the train has its attempts, its origin and its effect.
+        task_runs: dict[tuple[str, str], Any] = {}
+        task_origins: dict[tuple[str, str], Any] = {}
+        def _task_ref(key: tuple[str, str], definition: Any, run_id: Any, origin: object) -> Any:
+            ref = definition.ref(run_id)
+            task_runs[key] = ref
+            task_origins[key] = origin
+            return ref
+        for child_name, graph, node_id, task, key in (
+            ('build_a', children['build_a'], 'work', prog.build_task, ('build', 'a')),
+            ('build_b', children['build_b'], 'work', prog.build_task, ('build', 'b')),
+        ):
+            step = await app.step(graph, node_id, task)
+            assert isinstance(step, horsies.Found) and isinstance(step.value.facts, horsies.StepEnded), (child_name, step)
+            assert isinstance(step.value.facts.run, horsies.StepHasRun), step.value.facts
+            _task_ref(key, task, step.value.facts.run.run, horsies.SentByRun(run=graph.id, step=step.value.facts.number))
+        break_step = await app.step(children['build_c'], 'broken', prog.break_task)
+        assert isinstance(break_step, horsies.Found) and isinstance(break_step.value.facts.run, horsies.StepHasRun), break_step
+        break_run = _task_ref(
+            ('break', 'c'), prog.break_task, break_step.value.facts.run.run,
+            horsies.SentByRun(run=children['build_c'].id, step=break_step.value.facts.number),
+        )
+        inner = await child_run(app, children['deep'], 'inner', prog.inner_graph, what='the run of the inner graph')
+        inner_step = await app.step(inner, 'broken', prog.inner_break_task)
+        assert isinstance(inner_step, horsies.Found) and isinstance(inner_step.value.facts.run, horsies.StepHasRun), inner_step
+        _task_ref(
+            ('inner_break', 'deep-inner'), prog.inner_break_task, inner_step.value.facts.run.run,
+            horsies.SentByRun(run=inner.id, step=inner_step.value.facts.number),
+        )
+        for node_id, task, key in (
+            ('first_build', prog.note_task, ('note', TRAIN_ID)),
+            ('quorum', prog.quorum_task, ('quorum', TRAIN_ID)),
+            ('audit', prog.audit_task, ('audit', TRAIN_ID)),
+        ):
+            step = await app.step(root, node_id, task)
+            assert isinstance(step, horsies.Found) and isinstance(step.value.facts.run, horsies.StepHasRun), (node_id, step)
+            _task_ref(key, task, step.value.facts.run.run, horsies.SentByRun(run=root.id, step=step.value.facts.number))
+        lint_step = await app.step(root, 'lint', prog.lint_task)
+        assert isinstance(lint_step, horsies.Found) and isinstance(lint_step.value.facts.run, horsies.StepHasRun), lint_step
+        lint_run = prog.lint_task.ref(lint_step.value.facts.run.run)
+        lint_attempts = await inv.attempts(app, lint_run)
+        assert len(lint_attempts) == 1 and isinstance(lint_attempts[0], horsies.AttemptEnded), lint_attempts
+        assert isinstance(lint_attempts[0].end, horsies.AttemptFailed), lint_attempts[0]
+        assert lint_attempts[0].end.error.code == 'LINT_FAILED', lint_attempts[0]
+        await inv.check_origin(app, lint_run, horsies.SentByRun(run=root.id, step=lint_step.value.facts.number))
+        x_step = await child_run(app, children['test_x'], 1, prog.test_gated_step, what='the step of test_x')
+        task_runs[('test', 'x')] = x_step
+        x_step_facts = await app.step(children['test_x'], 1, prog.test_gated_step)
+        assert isinstance(x_step_facts, horsies.Found), x_step_facts
+        task_origins[('test', 'x')] = horsies.SentByRun(run=children['test_x'].id, step=x_step_facts.value.facts.number)
+        y_step = await child_run(app, children['test_y'], 1, prog.test_ok_step, what='the step of test_y')
+        task_runs[('test', 'y')] = y_step
+        y_step_facts = await app.step(children['test_y'], 1, prog.test_ok_step)
+        assert isinstance(y_step_facts, horsies.Found), y_step_facts
+        task_origins[('test', 'y')] = horsies.SentByRun(run=children['test_y'].id, step=y_step_facts.value.facts.number)
+        await check_attempts_match_ledger(app, scenario.url, task_runs)
+        for key, task_run in task_runs.items():
+            await inv.check_origin(app, task_run, task_origins[key])
+        inv.check_tokens_grow(
+            scenario.url, 'break', attempts_by_key={'c': tuple(await inv.attempts(app, break_run))},
+        )
+        inv.check_tokens_grow(
+            scenario.url, 'test', attempts_by_key={'x': tuple(await inv.attempts(app, x_step))},
+        )
 
         # crash_traceable: the two gated tasks lost one attempt on the killed worker; no wake-up read a loss elsewhere.
-        break_run = await child_run(app, children['build_c'], 'broken', prog.break_task, what='the run of broken')
         lost = inv.check_lost_then_retried(
             await inv.attempts(app, break_run), worker=killed_worker, subject='build_c broken', last_completed=False
         )
         assert lost == 1
-        x_step = await child_run(app, children['test_x'], 1, prog.test_gated_step, what='the step of test_x')
         lost = inv.check_lost_then_retried(await inv.attempts(app, x_step), worker=killed_worker, subject='test_x step')
         assert lost == 1
         for run in (root, *children.values()):
-            await inv.check_lost_wake_ups(app, run, killed_worker)
+            await inv.check_lost_wake_ups(app, run, killed_worker, require_loss=False)
 
         # signals_once, lineage, no_stuck_run.
         await inv.check_signals_once(

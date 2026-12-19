@@ -268,7 +268,7 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
         )
         await inv.check_signals_once(app, orders['o3'], [])
         for run in (root, *orders.values()):
-            await inv.check_lost_wake_ups(app, run, killed_worker)
+            await inv.check_lost_wake_ups(app, run, killed_worker, require_loss=False)
         for order_id, run in orders.items():
             node_step = await app.step(root, f'order_{order_id}', prog.fulfil_order)
             assert isinstance(node_step, horsies.Found), node_step

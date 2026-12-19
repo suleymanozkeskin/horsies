@@ -196,7 +196,10 @@ async def test_lim_03_once_keys_replay_conflict_expire_and_name_the_newest_run_o
             made_by_form[form.name] = made_runs
             expected[form.effect] = keys
             for suffix, run in made_runs:
-                fresh_reads.append((run, horsies.Completed(Charged(ref=f'{form.name}-{suffix}'))))
+                outcome = horsies.Completed(Charged(ref=f'{form.name}-{suffix}'))
+                fresh_reads.append((run, outcome))
+                if form.name in ('graph', 'durable'):
+                    await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, outcome)
             if form.name in ('graph', 'durable'):
                 for _suffix, run in made_runs:
                     events = await inv.history(app, run)

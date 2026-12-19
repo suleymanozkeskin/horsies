@@ -13,6 +13,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers, wait_until, when_range_open
+from tests.e2e.scenarios.helpers_a import check_fresh_app_reads
 from tests.e2e.scenarios.programs import notifications as hook_program
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.notifications import (
@@ -173,13 +174,29 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
         assert (refused[0].step, refused[0].code) == (None, 'RUN_LIMIT_FULL'), refused[0]
         assert inv.events_of(await inv.history(app, o1), horsies.EndHookNotStartedEvent) == []
 
-        # The retry of the graph end hook: attempt 1 raised, attempt 2 completed.
+        # The attempts of the hooks: the graph end hook retried after its first attempt raised; the label hook
+        # failed with the unhandled exception; the charge and audit hooks each completed in one attempt.
         for order_id, runs in graph_hooks.items():
             facts = await inv.attempts(app, prog.notify_graph_end.ref(runs[0]))
             assert len(facts) == 2, f'{order_id}: graph end hook attempts {facts}'
             first_end = facts[0].end
             assert isinstance(first_end, horsies.AttemptEndedByHorsies), facts[0]
             assert first_end.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION, facts[0]
+            assert isinstance(facts[1], horsies.AttemptEnded) and isinstance(facts[1].end, horsies.AttemptCompleted), facts[1]
+        for order_id, runs in label_hooks.items():
+            facts = await inv.attempts(app, prog.notify_label.ref(runs[0]))
+            assert len(facts) == 1 and isinstance(facts[0], horsies.AttemptEnded), (order_id, facts)
+            assert isinstance(facts[0].end, horsies.AttemptEndedByHorsies), facts[0]
+            assert facts[0].end.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION, facts[0]
+        for order_id, runs in charge_hooks.items():
+            facts = await inv.attempts(app, prog.notify_charge.ref(runs[0]))
+            assert len(facts) == 1 and isinstance(facts[0].end, horsies.AttemptCompleted), (order_id, facts)
+        for order_id, runs in order_hooks.items():
+            hook_run = prog.audit_trail.ref(runs[0])
+            step = await app.step(hook_run, 1, prog.audit_step)
+            assert isinstance(step, horsies.Found) and isinstance(step.value.facts.run, horsies.StepHasRun), (order_id, step)
+            facts = await inv.attempts(app, prog.audit_step.ref(step.value.facts.run.run))
+            assert len(facts) == 1 and isinstance(facts[0].end, horsies.AttemptCompleted), (order_id, facts)
         # The kill of slow_hook: attempt 1 lost with the killed worker, attempt 2 completed.
         slow_attempts = await inv.attempts(app, slow)
         assert inv.check_lost_then_retried(slow_attempts, worker=killed_worker, subject='slow_hook o1') == 1
@@ -217,4 +234,44 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
         })
         total = sum(len(r) for r in (*graph_hooks.values(), *label_hooks.values(), *charge_hooks.values(), *order_hooks.values()))
         assert total == EXPECTED_HOOK_RUNS - 0, f'hook runs started: {total}, expected {EXPECTED_HOOK_RUNS}'
+
+        # outcome_everywhere: every hook run and every subject through a fresh app. Every subject task run names
+        # its parent and step as its origin.
+        fresh_reads: list[tuple[Any, object]] = [
+            (g1, end_g1), (g2, end_g2), (o1, end_o1), (o2, end_o2),
+            (prog.notify_graph_end.ref(graph_hooks['g1'][0]), horsies.Completed(HookDone(hook='graph_end'))),
+            (prog.notify_graph_end.ref(graph_hooks['g2'][0]), horsies.Completed(HookDone(hook='graph_end'))),
+            (prog.notify_charge.ref(charge_hooks['o1'][0]), horsies.Completed(HookDone(hook='charge'))),
+            (prog.notify_charge.ref(charge_hooks['o2'][0]), horsies.Completed(HookDone(hook='charge'))),
+            (prog.audit_trail.ref(order_hooks['o1'][0]), horsies.Completed(Audited(order_id='o1'))),
+            (prog.audit_trail.ref(order_hooks['o2'][0]), horsies.Completed(Audited(order_id='o2'))),
+            (slow, horsies.Completed(HookDone(hook='slow'))),
+        ]
+        for order_id, g in (('g1', g1), ('g2', g2)):
+            fresh_reads.append((prog.notify_label.ref(label_hooks[order_id][0]), await app.wait(prog.notify_label.ref(label_hooks[order_id][0]), max_wait=timedelta(0))))
+            label_read = await app.step(g, 'label', prog.label_task)
+            assert isinstance(label_read, horsies.Found) and isinstance(label_read.value.facts.run, horsies.StepHasRun)
+            await inv.check_origin(
+                app, prog.label_task.ref(label_read.value.facts.run.run),
+                horsies.SentByRun(run=g.id, step=label_read.value.facts.number),
+            )
+            dispatch_read = await app.step(g, 'dispatch', prog.dispatch_task)
+            assert isinstance(dispatch_read, horsies.Found), dispatch_read
+            if isinstance(dispatch_read.value.facts, horsies.StepSkipped):
+                assert order_id == 'g2', dispatch_read.value.facts
+                assert await inv.step_run_id(app, g, 'dispatch', prog.dispatch_task) is None
+            else:
+                assert isinstance(dispatch_read.value.facts.run, horsies.StepHasRun), dispatch_read.value.facts
+                await inv.check_origin(
+                    app, prog.dispatch_task.ref(dispatch_read.value.facts.run.run),
+                    horsies.SentByRun(run=g.id, step=dispatch_read.value.facts.number),
+                )
+        for order_id, o in (('o1', o1), ('o2', o2)):
+            charge_read = await app.step(o, 1, prog.charge_task)
+            assert isinstance(charge_read, horsies.Found) and isinstance(charge_read.value.facts.run, horsies.StepHasRun)
+            await inv.check_origin(
+                app, prog.charge_task.ref(charge_read.value.facts.run.run),
+                horsies.SentByRun(run=o.id, step=charge_read.value.facts.number),
+            )
+        await check_fresh_app_reads(prog.definitions, url, fresh_reads)
         await inv.check_no_stuck_run(app)

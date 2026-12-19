@@ -14,7 +14,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
-from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_fresh_app_reads, describe_run, live_worker_id, wait_for_end
+from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_attempts_match_ledger, check_fresh_app_reads, describe_run, live_worker_id, wait_for_end
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.dock import (
     COOL_NAME,
@@ -27,8 +27,12 @@ from tests.e2e.scenarios.programs.dock import (
     DoorOut,
     ParentIn,
     SessionIn,
+    Logged,
     SessionOut,
     UnloadIn,
+    Unloaded,
+    Cooled,
+    DoorOut,
     dock_gate,
     door_gate,
     program,
@@ -129,8 +133,17 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         assert isinstance(late_session, horsies.Started), late_session
         late_unload_end = await app.wait(late_unload.run, max_wait=STEP_BOUND)
         assert deadline_code(late_unload_end) == 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', late_unload_end
+        late_unload_state = await app.state(late_unload.run)
+        assert isinstance(late_unload_state, horsies.Found) and late_unload_state.value.state == horsies.RunEnded(
+            end=horsies.RunEndKind.DEADLINE_PASSED
+        ), late_unload_state
         late_session_end = await wait_for_end(app, late_session.run, bound=STEP_BOUND)
         assert deadline_code(late_session_end) == 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', late_session_end
+        await inv.check_end_reads(
+            app, late_session.run, horsies.RunEndKind.DEADLINE_PASSED,
+            lambda o: isinstance(o, horsies.NotCompleted) and o.reason.code.value == 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE',
+            subject='late session',
+        )
         assert await place_of(app, late_unload.run) is horsies.LimitPlace.PLACE_RELEASED
 
         # limit_where wait|child_start and wait|graph_child_node: a durable and a graph start a dock_session each.
@@ -179,8 +192,11 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         graph_end = await wait_for_end(app, graph.run, bound=STEP_BOUND)
         assert parent_end == horsies.Completed(SessionOut(ref='pd')), f'{parent_end}: {await describe_run(app, parent.run)}'
         assert graph_end == horsies.Completed(SessionOut(ref='pg')), f'{graph_end}: {await describe_run(app, graph.run)}'
-        for run in unloads:
-            assert isinstance(await app.wait(run, max_wait=STEP_BOUND), horsies.Completed)
+        unload_ends: list[object] = []
+        for number, run in enumerate(unloads, start=1):
+            unload_end = await app.wait(run, max_wait=STEP_BOUND)
+            assert unload_end == horsies.Completed(Unloaded(ref=f'u{number}')), (number, unload_end)
+            unload_ends.append(unload_end)
         session_starts = ledger.start_times(scenario.url, 'session')
         assert session_starts['pd'][0] < session_starts['pg'][0], session_starts
         assert await holders(app, DOCK_NAME, horsies.LimitPlace.HOLDS_PLACE) == []
@@ -206,9 +222,15 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         assert await place_of(app, doors['A:2']) is horsies.LimitPlace.HOLDS_PLACE
         ledger.open_gate(scenario.url, door_gate('A', 2))
         ledger.open_gate(scenario.url, door_gate('B', 1))
+        door_ends: dict[str, object] = {}
         for label, run in doors.items():
             door, number = label.split(':')
-            assert await wait_for_end(app, run, bound=STEP_BOUND) == horsies.Completed(DoorOut(door=door, number=int(number)))
+            door_end = await wait_for_end(app, run, bound=STEP_BOUND)
+            assert door_end == horsies.Completed(DoorOut(door=door, number=int(number))), (label, door_end)
+            await inv.check_workflow_end(
+                app, run, horsies.RunEndKind.COMPLETED, horsies.Completed(DoorOut(door=door, number=int(number)))
+            )
+            door_ends[label] = door_end
 
         # limit_where held_by_quarantined|caller_start: a session that raises is quarantined and keeps its place.
         bad = await app.start(prog.dock_session, SessionIn(ref='bad', raises=True))
@@ -226,6 +248,12 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         bad_end = await wait_for_end(app, bad.run, bound=STEP_BOUND)
         assert isinstance(bad_end, horsies.NotCompleted) and isinstance(bad_end.reason, horsies.Cancelled), bad_end
         assert bad_end.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR, bad_end
+        await inv.check_end_reads(
+            app, bad.run, horsies.RunEndKind.CANCELLED,
+            lambda o: isinstance(o, horsies.NotCompleted) and isinstance(o.reason, horsies.Cancelled)
+            and o.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR,
+            subject='bad session',
+        )
         assert await holders(app, DOCK_NAME, horsies.LimitPlace.HOLDS_PLACE) == []
         assert await place_of(app, bad.run) is horsies.LimitPlace.PLACE_RELEASED
 
@@ -234,8 +262,10 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         first_cool = await app.send(prog.cool_down, CoolIn(ref='c1'))
         second_cool = await app.send(prog.cool_down, CoolIn(ref='c2'))
         assert isinstance(first_cool, horsies.Sent) and isinstance(second_cool, horsies.Sent), (first_cool, second_cool)
-        assert await app.wait(first_cool.run, max_wait=STEP_BOUND) == horsies.Completed(prog_cooled('c1'))
-        assert await app.wait(second_cool.run, max_wait=STEP_BOUND) == horsies.Completed(prog_cooled('c2'))
+        first_cool_end = await app.wait(first_cool.run, max_wait=STEP_BOUND)
+        second_cool_end = await app.wait(second_cool.run, max_wait=STEP_BOUND)
+        assert first_cool_end == horsies.Completed(prog_cooled('c1')), first_cool_end
+        assert second_cool_end == horsies.Completed(prog_cooled('c2')), second_cool_end
         first_state = await app.state(first_cool.run)
         assert isinstance(first_state, horsies.Found), first_state
         cool_starts = ledger.start_times(scenario.url, 'cool')
@@ -255,7 +285,77 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         # outcome_everywhere and lineage.
         await inv.check_workflow_end(app, parent.run, horsies.RunEndKind.COMPLETED, parent_end)
         await inv.check_workflow_end(app, graph.run, horsies.RunEndKind.COMPLETED, graph_end)
-        await check_fresh_app_reads(prog.definitions, scenario.url, [(parent.run, parent_end), (graph.run, graph_end)])
+        pd_ref = prog.dock_session.ref(pd_id)
+        pg_ref = prog.dock_session.ref(pg_id)
+        pd_end = await app.wait(pd_ref, max_wait=timedelta(0))
+        pg_end = await app.wait(pg_ref, max_wait=timedelta(0))
+        assert pd_end == horsies.Completed(SessionOut(ref='pd')), pd_end
+        assert pg_end == horsies.Completed(SessionOut(ref='pg')), pg_end
+        await inv.check_workflow_end(app, pd_ref, horsies.RunEndKind.COMPLETED, pd_end)
+        await inv.check_workflow_end(app, pg_ref, horsies.RunEndKind.COMPLETED, pg_end)
+        for run, origin in (
+            (parent.run, horsies.SentByCaller()), (graph.run, horsies.SentByCaller()),
+            (late_session.run, horsies.SentByCaller()), (bad.run, horsies.SentByCaller()),
+        ):
+            await inv.check_origin(app, run, origin)
+        for child_run, parent_ref, parent_step_number in (
+            (pd_ref, parent.run, 1), (pg_ref, graph.run, 'session'),
+        ):
+            parent_step = await app.step(parent_ref, parent_step_number, prog.dock_session)
+            assert isinstance(parent_step, horsies.Found) and isinstance(parent_step.value.facts, horsies.StepEnded), parent_step
+            await inv.check_origin(app, child_run, horsies.SentByRun(run=parent_ref.id, step=parent_step.value.facts.number))
+
+        # history_matches_effects: the task run of every unload, session, door and cool body has one completed attempt,
+        # its origin, and its effect; the late unload and sessions have no attempt.
+        task_runs: dict[tuple[str, str], Any] = {}
+        task_origins: dict[tuple[str, str], Any] = {}
+        task_reads: list[tuple[Any, object]] = []
+        for number, run in enumerate(unloads, start=1):
+            attempts = await inv.attempts(app, run)
+            assert len(attempts) == 1 and isinstance(attempts[0].end, horsies.AttemptCompleted), (number, attempts)
+            await inv.check_origin(app, run, horsies.SentByCaller())
+            task_runs[('unload', f'u{number}')] = run
+            task_origins[('unload', f'u{number}')] = horsies.SentByCaller()
+            task_reads.append((run, unload_ends[number - 1]))
+        for label, run in doors.items():
+            door, number = label.split(':')
+            step = await app.step(run, 1, prog.door_hold)
+            assert isinstance(step, horsies.Found) and isinstance(step.value.facts.run, horsies.StepHasRun), (label, step)
+            task_run = prog.door_hold.ref(step.value.facts.run.run)
+            attempts = await inv.attempts(app, task_run)
+            assert len(attempts) == 1 and isinstance(attempts[0].end, horsies.AttemptCompleted), (label, attempts)
+            task_runs[('door', label)] = task_run
+            task_origins[('door', label)] = horsies.SentByRun(run=run.id, step=step.value.facts.number)
+            task_reads.append((task_run, door_ends[label]))
+        for ref, key, outcome in ((pd_ref, 'pd', pd_end), (pg_ref, 'pg', pg_end)):
+            step = await app.step(ref, 1, prog.log_session)
+            assert isinstance(step, horsies.Found) and isinstance(step.value.facts.run, horsies.StepHasRun), (key, step)
+            task_run = prog.log_session.ref(step.value.facts.run.run)
+            attempts = await inv.attempts(app, task_run)
+            assert len(attempts) == 1 and isinstance(attempts[0].end, horsies.AttemptCompleted), (key, attempts)
+            assert await app.wait(task_run, max_wait=timedelta(0)) == horsies.Completed(Logged(ref=key))
+            task_runs[('session', key)] = task_run
+            task_origins[('session', key)] = horsies.SentByRun(run=ref.id, step=step.value.facts.number)
+            task_reads.append((task_run, horsies.Completed(Logged(ref=key))))
+        for run, check, outcome in ((first_cool.run, 'c1', first_cool_end), (second_cool.run, 'c2', second_cool_end)):
+            attempts = await inv.attempts(app, run)
+            assert len(attempts) == 1 and isinstance(attempts[0].end, horsies.AttemptCompleted), (check, attempts)
+            await inv.check_origin(app, run, horsies.SentByCaller())
+            task_runs[('cool', check)] = run
+            task_origins[('cool', check)] = horsies.SentByCaller()
+            task_reads.append((run, outcome))
+        assert await inv.attempts(app, late_unload.run) == ()
+        await check_attempts_match_ledger(app, scenario.url, task_runs)
+        for key, task_run in task_runs.items():
+            await inv.check_origin(app, task_run, task_origins[key])
+        await check_fresh_app_reads(
+            prog.definitions, scenario.url,
+            [
+                (parent.run, parent_end), (graph.run, graph_end), (pd_ref, pd_end), (pg_ref, pg_end),
+                (late_unload.run, late_unload_end), (late_session.run, late_session_end), (bad.run, bad_end),
+                *task_reads,
+            ],
+        )
 
         # effects_once and bodies_bounded: every begun run ran once; the late runs never began.
         inv.check_effects_once(
@@ -273,6 +373,4 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
 
 
 def prog_cooled(ref: str) -> Any:
-    from tests.e2e.scenarios.programs.dock import Cooled
-
     return Cooled(ref=ref)

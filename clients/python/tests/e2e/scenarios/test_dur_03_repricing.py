@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any, Final
 
 import pytest
@@ -145,17 +146,41 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
         expected_starts: dict[tuple[str, str], int] = {('price', sku): (2 if sku in lost_skus else 1) for sku in ALL_SKUS}
         expected_starts.update({('probe', region): 1 for region in COMPLETING_PROBE_REGIONS | HELD_PROBE_REGIONS})
         inv.check_body_starts(scenario.url, expected_starts)
-        inv.check_tokens_grow(scenario.url, 'price')
+        price_attempts = {str(sku): await inv.attempts(app, ref) for sku, ref in enumerate(price_refs)}
+        inv.check_tokens_grow(scenario.url, 'price', attempts_by_key=price_attempts)
 
-        # history_matches_effects: attempts per price run equal the body starts; the completed attempts equal the effects.
+        # history_matches_effects: attempts per price run and every probe run equal the body starts; the completed
+        # attempts equal the effects. Held probes are cancelled with no effect.
         runs = {('price', str(sku)): ref for sku, ref in enumerate(price_refs)}
-        runs.update({('probe', str(region)): ref for region, ref in enumerate(probe_refs) if str(region) in COMPLETING_PROBE_REGIONS})
+        runs.update({('probe', str(region)): ref for region, ref in enumerate(probe_refs)})
         await check_attempts_match_ledger(app, scenario.url, runs)
+        for region, ref in enumerate(probe_refs):
+            waited = await app.wait(ref, max_wait=timedelta(0))
+            step_outcome = probe_ends[str(region)].outcome
+            if str(region) in COMPLETING_PROBE_REGIONS:
+                assert isinstance(waited, horsies.Completed) and isinstance(step_outcome, horsies.Completed), (
+                    region, waited, step_outcome,
+                )
+                assert type(waited.value) is type(step_outcome.value), (region, waited, step_outcome)
+            else:
+                assert isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled), (region, waited)
+                assert isinstance(step_outcome, horsies.NotCompleted) and isinstance(step_outcome.reason, horsies.Cancelled), (
+                    region, step_outcome,
+                )
+                assert waited.reason.code is horsies.CancelCause.STOPPED_BY_WORKFLOW_CODE, (region, waited)
+                assert step_outcome.reason.code is waited.reason.code, (region, waited, step_outcome)
+            state = await app.state(ref)
+            expected_end = (
+                horsies.RunEndKind.COMPLETED if str(region) in COMPLETING_PROBE_REGIONS else horsies.RunEndKind.CANCELLED
+            )
+            assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(end=expected_end), (
+                region, state,
+            )
 
         # crash_traceable: each lost body's first attempt reads ATTEMPT_LOST_WITH_WORKER on the killed worker.
         lost_count = 0
         for sku, ref in enumerate(price_refs):
-            facts = await inv.attempts(app, ref)
+            facts = price_attempts[str(sku)]
             if str(sku) in lost_skus:
                 assert len(facts) == 2, (sku, facts)
                 lost_count += inv.check_lost_then_retried(facts, worker=killed_worker, subject=f'price {sku}')
@@ -165,7 +190,7 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
             else:
                 assert len(facts) == 1 and isinstance(facts[0], horsies.AttemptEnded), (sku, facts)
         assert lost_count == len(lost_skus), (lost_count, lost_skus)
-        await inv.check_lost_wake_ups(app, run, killed_worker)
+        await inv.check_lost_wake_ups(app, run, killed_worker, require_loss=False)
 
         # The wait_all_list step ended once, after the last price effect; the wake-ups ran on the three workers only.
         last_effect = max(applied.values())
@@ -184,7 +209,7 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
 
         # lineage and no_stuck_run.
         await inv.check_origin(app, run, horsies.SentByCaller())
-        for number, ref in zip(task_numbers[:SKU_COUNT], price_refs, strict=True):
+        for number, ref in zip(task_numbers, (*price_refs, *probe_refs), strict=True):
             state = await app.state(ref)
             assert isinstance(state, horsies.Found), state
             assert state.value.origin == horsies.SentByRun(run=run.id, step=number), (number, state.value.origin)

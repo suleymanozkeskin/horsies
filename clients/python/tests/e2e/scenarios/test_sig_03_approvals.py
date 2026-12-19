@@ -14,9 +14,18 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers
-from tests.e2e.scenarios.helpers_a import check_fresh_app_reads
+from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads
 from tests.e2e.scenarios.helpers_f import start_workflow, wait_body_started, wait_end
-from tests.e2e.scenarios.programs.approvals import COOL_OFF, Audited, Expense, FinanceApproval, ManagerApproval, Payment, program
+from tests.e2e.scenarios.programs.approvals import (
+    COOL_OFF,
+    Audited,
+    Done,
+    Expense,
+    FinanceApproval,
+    ManagerApproval,
+    Payment,
+    program,
+)
 from tests.e2e.scenarios.programs.common import Mode
 
 MODE_PARAMS: Final = [pytest.param(Mode.ISOLATED, id='isolated'), pytest.param(Mode.SHARED_ASYNC, id='shared_async')]
@@ -69,7 +78,12 @@ async def test_sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_t
         await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
         cancelled = await app.cancel(second, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='buffer test done')
         assert isinstance(cancelled, horsies.Applied), cancelled
-        await wait_end(app, second)
+        second_end = await wait_end(app, second)
+        assert isinstance(second_end, horsies.NotCompleted) and isinstance(second_end.reason, horsies.Cancelled), second_end
+        assert second_end.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR, second_end
+        await inv.check_workflow_not_completed(
+            app, second, horsies.RunEndKind.CANCELLED, horsies.Cancelled, horsies.CancelCause.CANCELLED_BY_OPERATOR
+        )
         ledger.open_gate(url, f'submit:{EB}')
 
         # Nodes: finance timed out with SIGNAL_WAIT_TIMED_OUT, book skipped, the sleep node waited its length from
@@ -103,6 +117,13 @@ async def test_sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_t
         assert ended - began >= COOL_OFF - timedelta(0), f'the sleep node ended after {ended - began}'
         audit_step = await app.step(run, 'audit', prog.audit)
         assert isinstance(audit_step, horsies.Found) and audit_step.value.outcome == horsies.Completed(Audited(expense_id=E1)), audit_step
+        node_steps = {getattr(step, 'node', None): step for step in await inv.steps(app, run)}
+        assert {'manager', 'cool_off', 'pay', 'audit', 'book'} <= set(node_steps), node_steps
+        for node_id in ('manager', 'cool_off', 'pay', 'audit'):
+            read = node_steps[node_id]
+            assert isinstance(read, horsies.StepEnded), (node_id, read)
+            assert read.end is horsies.RunEndKind.COMPLETED, (node_id, read)
+        assert isinstance(node_steps['book'], horsies.StepSkipped), node_steps['book']
 
         # signals_once: the accepted signals of the first run, the consumed one, the one of the other key left over;
         # the second run's one buffered FinanceApproval is left unconsumed at its end.
@@ -113,8 +134,36 @@ async def test_sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_t
         await inv.check_signals_once(app, second, [(buffered, inv.SignalResolution.NOT_CONSUMED_AT_END)])
         assert len(inv.events_of(await inv.history(app, second), horsies.SignalNotConsumedAtEndEvent)) == 1
 
-        # outcome_everywhere, effects_once, bodies_bounded, no_stuck_run.
-        await check_fresh_app_reads(prog.definitions, url, [(run, end)])
+        # outcome_everywhere, effects_once, bodies_bounded, history_matches_effects, lineage, no_stuck_run.
+        task_runs: dict[tuple[str, str], Any] = {}
+        task_origins: dict[tuple[str, str], Any] = {}
+        task_ends: dict[tuple[str, str], object] = {}
+        for label, target, node_id, task, key in (
+            ('E1', run, 'submit', prog.submit, E1),
+            ('E1', run, 'pay', prog.pay, E1),
+            ('E1', run, 'audit', prog.audit, E1),
+            ('EB', second, 'submit', prog.submit, EB),
+        ):
+            node_step = await app.step(target, node_id, task)
+            assert isinstance(node_step, horsies.Found), (label, node_id, node_step)
+            assert isinstance(node_step.value.facts.run, horsies.StepHasRun), (label, node_id, node_step.value.facts)
+            ref = task.ref(node_step.value.facts.run.run)
+            task_runs[(node_id, key)] = ref
+            task_origins[(node_id, key)] = horsies.SentByRun(run=target.id, step=node_step.value.facts.number)
+        for key, ref in task_runs.items():
+            await inv.check_origin(app, ref, task_origins[key])
+        task_ends[('submit', E1)] = horsies.Completed(Done(stage='submit', label=E1))
+        task_ends[('pay', E1)] = horsies.Completed(Payment(expense_id=E1, approver='manager-a'))
+        task_ends[('audit', E1)] = horsies.Completed(Audited(expense_id=E1))
+        task_reads: list[tuple[Any, object]] = [(run, end)]
+        for key, expected in task_ends.items():
+            waited = await app.wait(task_runs[key], max_wait=timedelta(0))
+            assert waited == expected, (key, waited, expected)
+            task_reads.append((task_runs[key], expected))
+        await check_attempts_match_ledger(app, url, task_runs)
+        second_waited = await app.wait(second, max_wait=timedelta(0))
+        task_reads.append((second, second_waited))
+        await check_fresh_app_reads(prog.definitions, url, task_reads)
         inv.check_effects_once(url, {'submit': {E1}, 'pay': {E1}, 'audit': {E1}})
         inv.check_body_starts(url, {('submit', E1): 1, ('submit', EB): 1, ('pay', E1): 1, ('audit', E1): 1})
         await inv.check_no_stuck_run(app)

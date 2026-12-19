@@ -12,6 +12,7 @@ import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
+from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads
 from tests.e2e.scenarios.harness import live_worker_id, open_app, wait_until, when_range_open
 from tests.e2e.scenarios.programs.common import RETRY_DELAY, Mode
 from tests.e2e.scenarios.programs.invoices import (
@@ -202,6 +203,7 @@ async def check_attempts(app: horsies.AsyncHorsies, url: str, runs: dict[str, An
         if node == 'rate_lookup':
             assert len(attempts) == RATE_ATTEMPTS, attempts
             assert all(isinstance(a.end, horsies.AttemptFailed) for a in attempts), attempts
+            assert all(a.end.error.code == RATE_BUSY for a in attempts), attempts
         elif node == 'bad_tax':
             assert len(attempts) == 1 and not isinstance(attempts[0].end, horsies.AttemptCompleted), attempts
         else:
@@ -253,6 +255,8 @@ async def test_grf_01_invoice_graphs_run_every_shape_and_every_node_reads_back_i
         assert sorted(dag_runs) == sorted(n for n in ALL_DAG_NODES if n not in SKIPPED_NODES)
         solo = await read_node(app, solo_started.run, 'solo', prog.chain_step)
         assert solo.outcome == horsies.Completed(42), solo
+        assert isinstance(solo.facts, horsies.StepEnded) and isinstance(solo.facts.run, horsies.StepHasRun), solo.facts
+        solo_run = prog.chain_step.ref(solo.facts.run.run)
         chain_runs: dict[str, Any] = {}
         for node, definition in (('c1', prog.chain_step), ('c2', prog.tax_raiser), ('c3', prog.chain_step), ('c4', prog.chain_step)):
             state = await read_node(app, chain_started.run, node, definition)
@@ -280,6 +284,16 @@ async def test_grf_01_invoice_graphs_run_every_shape_and_every_node_reads_back_i
         inv.check_body_starts(scenario.url, starts)
         await check_join_order(app, scenario.url, dag)
 
-        # history_matches_effects.
+        # history_matches_effects: attempts of every task run (the DAG nodes, solo and the two chain nodes) against
+        # the ledger, and a fresh app reads each workflow end.
         await check_attempts(app, scenario.url, dag_runs)
+        all_runs: dict[tuple[str, str], Any] = {('node', key_of(DAG, node)): run for node, run in dag_runs.items()}
+        all_runs[('node', key_of(SOLO, 'solo'))] = solo_run
+        for node, run in chain_runs.items():
+            all_runs[('node', key_of(CHAIN, node))] = run
+        await check_attempts_match_ledger(app, scenario.url, all_runs)
+        await check_fresh_app_reads(
+            prog.definitions, scenario.url,
+            [(dag, end), (solo_started.run, solo_end), (chain_started.run, chain_end)],
+        )
         await inv.check_no_stuck_run(app)

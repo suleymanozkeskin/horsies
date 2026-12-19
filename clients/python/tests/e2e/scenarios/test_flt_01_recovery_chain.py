@@ -105,7 +105,7 @@ async def test_flt_01_a_graph_that_loses_its_worker_with_two_slow_nodes_in_fligh
         for node_id in ('C', 'D'):
             await check_lost_once(app, runs[('slow', node_id)], worker=killed, subject=node_id)
         await check_attempts_match_ledger(app, scenario.url, runs)
-        await inv.check_lost_wake_ups(app, root, killed)
+        await inv.check_lost_wake_ups(app, root, killed, require_loss=False)
 
         # E and F ran on the capped queue, one at a time (E ended before F began).
         for name in ('E', 'F'):

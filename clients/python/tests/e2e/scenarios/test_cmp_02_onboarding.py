@@ -15,6 +15,7 @@ from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import (
     RECOVERY_BOUND,
+    check_attempts_match_ledger,
     check_fresh_app_reads,
     last_wake_up_suspended,
     live_worker_id,
@@ -26,12 +27,17 @@ from tests.e2e.scenarios.programs.onboarding import (
     PHASE,
     PHASE_PROVISIONED,
     SERVICE_GATE,
+    DnsRecord,
+    MigrateDone,
     Migrated,
+    Notified,
     Onboarded,
     Program,
     ServiceReady,
     Smoked,
+    StepDone,
     Tenant,
+    Validated,
     host_of,
     install_tenant_rows,
     program,
@@ -150,22 +156,89 @@ async def test_cmp_02_onboarding_three_levels_deep_survives_a_worker_kill(scenar
         # effects_once, bodies_bounded, no_overlap.
         inv.check_effects_once(scenario.url, expected_effects())
         inv.check_body_starts(scenario.url, expected_body_starts())
-        for body in ('schema', 'seed'):
-            inv.check_tokens_grow(scenario.url, body)
 
-        # history_matches_effects and crash_traceable: each step that stood at the gate lost one attempt on the killed
-        # worker and completed on the retry; no other attempt is a loss.
+        # history_matches_effects: every task run of the tree has as many attempts as its body starts, and each
+        # completed attempt is its applied effect. The four steps that stood at the gate lost one attempt on the
+        # killed worker and completed on the retry; no other attempt is a loss.
+        task_runs: dict[tuple[str, str], Any] = {}
+        task_outcomes: dict[tuple[str, str], object] = {}
+        task_origin: dict[tuple[str, str], Any] = {}
+        for step in await inv.steps(app, root):
+            if isinstance(step, horsies.StepEnded) and step.kind in (horsies.StepKind.INLINE_TASK, horsies.StepKind.TASK):
+                found = await app.step(root, step.number, prog.validate_tenant if step.kind is horsies.StepKind.INLINE_TASK else prog.notify_owner)
+                assert isinstance(found, horsies.Found), found
+                made = await inv.step_run_id(app, root, step.number, prog.validate_tenant if step.kind is horsies.StepKind.INLINE_TASK else prog.notify_owner)
+                assert made is not None, step
+                if step.kind is horsies.StepKind.INLINE_TASK:
+                    task_runs[('validate', 't1')] = prog.validate_tenant.ref(made)
+                    task_outcomes[('validate', 't1')] = horsies.Completed(Validated(tenant_id='t1'))
+                    task_origin[('validate', 't1')] = horsies.SentByRun(run=root.id, step=step.number)
+                else:
+                    task_runs[('notify', 't1')] = prog.notify_owner.ref(made)
+                    task_outcomes[('notify', 't1')] = horsies.Completed(Notified(tenant_id='t1'))
+                    task_origin[('notify', 't1')] = horsies.SentByRun(run=root.id, step=step.number)
+        dns_step = await app.step(provision, 'dns', prog.allocate_dns)
+        assert isinstance(dns_step, horsies.Found), dns_step
+        dns_id = await inv.step_run_id(app, provision, 'dns', prog.allocate_dns)
+        assert dns_id is not None
+        task_runs[('dns', 't1')] = prog.allocate_dns.ref(dns_id)
+        task_outcomes[('dns', 't1')] = horsies.Completed(DnsRecord(tenant_id='t1', host=host_of('t1')))
+        task_origin[('dns', 't1')] = horsies.SentByRun(run=provision.id, step=dns_step.value.facts.number)
+        smoke_step = await app.step(provision, 'smoke', prog.smoke_test)
+        assert isinstance(smoke_step, horsies.Found), smoke_step
+        smoke_id = await inv.step_run_id(app, provision, 'smoke', prog.smoke_test)
+        assert smoke_id is not None
+        task_runs[('smoke', 't1')] = prog.smoke_test.ref(smoke_id)
+        task_outcomes[('smoke', 't1')] = EXPECTED_PROVISION
+        task_origin[('smoke', 't1')] = horsies.SentByRun(run=provision.id, step=smoke_step.value.facts.number)
         for name, run in services.items():
-            for number, task in ((1, prog.create_schema), (2, prog.seed_data)):
+            for number, body, task, outcome in (
+                (1, 'schema', prog.create_schema, horsies.Completed(StepDone(tenant_id='t1', name=name))),
+                (2, 'seed', prog.seed_data, horsies.Completed(StepDone(tenant_id='t1', name=name))),
+            ):
                 task_run = await child_run(app, run, number, task, what=f'the run of step {number} of {name}')
+                task_runs[(body, f't1:{name}')] = task_run
+                task_outcomes[(body, f't1:{name}')] = outcome
+                task_origin[(body, f't1:{name}')] = horsies.SentByRun(run=run.id, step=number)
                 facts = await inv.attempts(app, task_run)
                 lost = inv.check_lost_then_retried(facts, worker=killed_worker, subject=f'{name} step {number}')
                 assert lost == 1, f'{name} step {number}: {lost} lost attempts'
                 assert len(facts) == 2
+            for node_id, task, outcome in (
+                ('migrate_up', prog.migrate_up, horsies.Completed(MigrateDone(tenant_id='t1', name=name))),
+                ('verify', prog.verify, horsies.Completed(Migrated(tenant_id='t1', name=name))),
+            ):
+                node = await app.step(migrates[name], node_id, task)
+                assert isinstance(node, horsies.Found), node
+                made = await inv.step_run_id(app, migrates[name], node_id, task)
+                assert made is not None, node
+                task_runs[(node_id, f't1:{name}')] = task.ref(made)
+                task_outcomes[(node_id, f't1:{name}')] = outcome
+                task_origin[(node_id, f't1:{name}')] = horsies.SentByRun(run=migrates[name].id, step=node.value.facts.number)
+        await check_attempts_match_ledger(app, scenario.url, task_runs)
+        inv.check_tokens_grow(
+            scenario.url, 'schema',
+            attempts_by_key={f't1:{name}': await inv.attempts(app, task_runs[('schema', f't1:{name}')]) for name in TENANT.services},
+        )
+        inv.check_tokens_grow(
+            scenario.url, 'seed',
+            attempts_by_key={f't1:{name}': await inv.attempts(app, task_runs[('seed', f't1:{name}')]) for name in TENANT.services},
+        )
+        task_reads: list[tuple[Any, object]] = []
+        for (body, key), task_run in task_runs.items():
+            expected = task_outcomes[(body, key)]
+            waited = await app.wait(task_run, max_wait=timedelta(0))
+            assert waited == expected, f'{body} {key}: task wait {waited}, expected {expected}'
+            state = await app.state(task_run)
+            assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(
+                end=horsies.RunEndKind.COMPLETED
+            ), (body, key, state)
+            task_reads.append((task_run, expected))
+        await check_fresh_app_reads(prog.definitions, scenario.url, task_reads)
         for run in (root, provision, *services.values(), *migrates.values()):
-            await inv.check_lost_wake_ups(app, run, killed_worker)
+            await inv.check_lost_wake_ups(app, run, killed_worker, require_loss=False)
 
-        # lineage: each level names the step or node that made it.
+        # lineage: each workflow, child and task run names the step or node that made it.
         await inv.check_origin(app, root, horsies.SentByCaller())
         await inv.check_origin(app, provision, horsies.SentByRun(run=root.id, step=3))
         for name, run in services.items():
@@ -173,8 +246,6 @@ async def test_cmp_02_onboarding_three_levels_deep_survives_a_worker_kill(scenar
             assert isinstance(node, horsies.Found)
             await inv.check_origin(app, run, horsies.SentByRun(run=provision.id, step=node.value.facts.number))
             await inv.check_origin(app, migrates[name], horsies.SentByRun(run=run.id, step=4))
-            created = await child_run(app, run, 1, prog.create_schema, what='create_schema run')
-            await inv.check_origin(app, created, horsies.SentByRun(run=run.id, step=1))
-            first_node = await child_run(app, migrates[name], 'migrate_up', prog.migrate_up, what='migrate_up run')
-            await inv.check_origin(app, first_node, horsies.SentByRun(run=migrates[name].id, step=1))
+        for (body, key), task_run in task_runs.items():
+            await inv.check_origin(app, task_run, task_origin[(body, key)])
         await inv.check_no_stuck_run(app)

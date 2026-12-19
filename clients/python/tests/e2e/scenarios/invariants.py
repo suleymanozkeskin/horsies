@@ -103,12 +103,22 @@ def check_body_starts(url: str, expected: dict[tuple[str, str], int]) -> None:
     assert dict(counted) == expected, f'body starts: {dict(counted)}, expected {expected}'
 
 
-def check_tokens_grow(url: str, body: str, *, attempts: Iterable[tuple[Any, ...]] = ()) -> None:
+def check_tokens_grow(
+    url: str,
+    body: str,
+    *,
+    attempts: Iterable[tuple[Any, ...]] = (),
+    attempts_by_key: Mapping[str, tuple[Any, ...]] = {},
+) -> None:
     """no_overlap, from the ledger: the fencing tokens of the starts of one key strictly grow, attempt by attempt,
-    and the body of a later attempt never started before the body of the attempt before it.
+    and the body of a later attempt never started before the attempt before it ended, nor before its process was gone
+    when a loss ended that attempt (README rule 5).
 
     `attempts`: optional attempt fact tuples of `app.attempts`; each is also checked with
-    `check_attempt_sequence` (the read's begin/end facts)."""
+    `check_attempt_sequence` (the read's begin/end facts). `attempts_by_key`: optional attempt fact tuples by key;
+    each key's body starts are also checked against its attempt end times. A loss that ended by recovery or by the
+    child process's death ended after that process was gone, so a retry's body start must be at or after that end
+    and must run in another process (different pid)."""
     by_key: dict[str, list[ledger.BodyStart]] = {}
     for start in ledger.body_starts(url, body):
         by_key.setdefault(start.key, []).append(start)
@@ -125,6 +135,68 @@ def check_tokens_grow(url: str, body: str, *, attempts: Iterable[tuple[Any, ...]
             )
     for facts in attempts:
         check_attempt_sequence(facts, subject=f'{body} attempts')
+    for key, facts in attempts_by_key.items():
+        check_attempt_sequence(facts, subject=f'{body} {key} attempts')
+        if key in by_key:
+            check_attempt_starts(by_key[key], facts, subject=f'{body} {key}')
+
+
+LOSS_ATTEMPT_CODES: Final = frozenset({
+    horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER,
+    horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS,
+    horsies.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
+    horsies.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
+    horsies.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
+    horsies.BuiltInCode.ATTEMPT_LOST_SEAT_LEASE_EXPIRED,
+    horsies.BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
+    horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
+    horsies.BuiltInCode.NEIGHBOUR_STUCK,
+})
+"""The attempt end codes that a process loss ended; the process of such an attempt is gone when its end is written."""
+
+
+def check_attempt_starts(
+    starts: Iterable[ledger.BodyStart], facts: tuple[Any, ...], *, subject: str
+) -> None:
+    """no_overlap, from the ledger's starts and the attempt facts: every body start names an attempt of the task run;
+    no body of a later attempt began before the attempt before it ended; and when a loss ended an attempt (by recovery
+    or by its child process's death), the retry's body began in another process after that end (the process of the
+    previous attempt was gone)."""
+    ordered = sorted(starts, key=lambda s: s.attempt)
+    numbers = {getattr(attempt, 'number', None) for attempt in facts}
+    for start in ordered:
+        assert start.attempt in numbers, f'{subject}: body start attempt {start.attempt} is not an attempt of the run: {facts}'
+    by_attempt = {start.attempt: start for start in ordered}
+    for previous, current in zip(facts, facts[1:], strict=False):
+        previous_number = getattr(previous, 'number', None)
+        current_number = getattr(current, 'number', None)
+        if not isinstance(previous, horsies.AttemptEnded) or previous_number == current_number:
+            continue
+        previous_end = previous.end.ended_at
+        current_claimed = getattr(current, 'claimed_at', None)
+        if isinstance(current_claimed, datetime):
+            assert current_claimed >= previous_end, (
+                f'{subject}: attempt {current_number} was claimed at {current_claimed}, '
+                f'before attempt {previous_number} ended at {previous_end}'
+            )
+        if previous_number not in by_attempt or current_number not in by_attempt:
+            continue
+        previous_start = by_attempt[previous_number]
+        current_start = by_attempt[current_number]
+        assert current_start.started_at >= previous_end, (
+            f'{subject}: attempt {current_number} body started at {current_start.started_at}, '
+            f'before attempt {previous_number} ended at {previous_end}'
+        )
+        loss = (
+            isinstance(previous.end, horsies.AttemptEndedByHorsies)
+            and previous.end.code in LOSS_ATTEMPT_CODES
+            and previous.end.ended_by in (horsies.EndedBy.RECOVERY, horsies.EndedBy.WORKER)
+        )
+        if loss:
+            assert current_start.pid != previous_start.pid, (
+                f'{subject}: attempt {current_number} body ran in process {current_start.pid}, '
+                f'the process of the lost attempt {previous_number} ({previous_start.pid}) was not gone'
+            )
 
 
 async def check_no_stuck_run(app: horsies.AsyncHorsies) -> None:
@@ -368,6 +440,8 @@ def check_attempt_sequence(facts: tuple[Any, ...], *, subject: str) -> None:
         return
     previous_end: datetime | None = None
     previous_number: int | None = None
+    previous_worker: Any = None
+    previous_recovery_loss = False
     for attempt in facts:
         number = getattr(attempt, 'number', None)
         assert isinstance(number, int), f'{subject}: attempt without a number: {attempt}'
@@ -396,7 +470,18 @@ def check_attempt_sequence(facts: tuple[Any, ...], *, subject: str) -> None:
                 assert began >= previous_end, (
                     f'{subject}: attempt {number} began at {began}, before attempt {number - 1} ended at {previous_end}'
                 )
+            if previous_recovery_loss:
+                assert attempt.worker != previous_worker, (
+                    f'{subject}: attempt {number} ran on worker {attempt.worker}, '
+                    f'the worker of the lost attempt {number - 1} was not gone'
+                )
         previous_end = ended
+        previous_worker = getattr(attempt, 'worker', None)
+        previous_recovery_loss = (
+            isinstance(attempt, horsies.AttemptEnded)
+            and isinstance(attempt.end, horsies.AttemptEndedByHorsies)
+            and attempt.end.ended_by is horsies.EndedBy.RECOVERY
+        )
 
 
 def check_lost_then_retried(
@@ -454,16 +539,15 @@ async def check_lost_wake_ups(
     *,
     expected_code: horsies.WakeUpEndCode = horsies.WakeUpEndCode.WORKER_LOST,
     attempts: Iterable[tuple[Any, ...]] = (),
-    require_loss: bool = False,
+    require_loss: bool = True,
 ) -> int:
     """crash_traceable, for wake-ups: every wake-up end that is a loss code equals `expected_code`, names the killed
     worker, and has valid begin/end times; no other loss code is accepted. Gives the number of lost wake-ups.
 
     `attempts`: optional attempt fact tuples of `app.attempts`; a loss attempt with `expected_code`'s matching
     built-in code on `worker` counts as a lost attempt (for child-kill expectations pass the code as
-    `expected_code`). With `require_loss` the call also requires at least one lost attempt or wake-up with that
-    code. Runs that were suspended when the kill landed have no loss (for example SIG-01), so the default stays
-    false; the fault of those scenarios is checked by their own reads."""
+    `expected_code`). By default the call requires at least one lost attempt or wake-up with that code: a kill that
+    lost nothing must say so with `require_loss=False` (for example SIG-01, killed while every run was suspended)."""
     expected_attempt_code = _attempt_code_for_wake_up(expected_code)
     lost_wake_ups = 0
     for event in events_of(await history(app, run), horsies.WakeUpEndedEvent):

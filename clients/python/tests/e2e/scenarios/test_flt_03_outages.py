@@ -196,8 +196,8 @@ async def test_flt_03_outages_a_short_one_loses_nothing_and_a_long_one_stops_eve
                 app, scenario.url, {('sync', key): run for key, run in first_wave.items()} | {('sync', REGION_B_KEY): region_b}
             )
             for name in ('g_child', 'd_child', 'd_leaf', 'g_in_d'):
-                await inv.check_lost_wake_ups(app, runs[name], killed)
-            await inv.check_lost_wake_ups(app, root, killed)
+                await inv.check_lost_wake_ups(app, runs[name], killed, require_loss=False)
+            await inv.check_lost_wake_ups(app, root, killed, require_loss=False)
             await inv.check_no_stuck_run(app)
             await check_fresh_app_reads(
                 prog.definitions, scenario.url, [(root, end)] + [(run, outcome) for run, outcome in children.values()]

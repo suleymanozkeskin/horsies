@@ -15,7 +15,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers, wait_until, when_range_open
-from tests.e2e.scenarios.helpers_a import check_fresh_app_reads
+from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads
 from tests.e2e.scenarios.programs import claims_desk as claims, pipeline
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.gated import Label, gate_name
@@ -109,8 +109,8 @@ async def check_publish_never_ran(app: horsies.AsyncHorsies, prog: pipeline.Prog
     ), found
 
 
-async def check_lineage(app: horsies.AsyncHorsies, prog: pipeline.Program, tree: Tree) -> None:
-    """lineage: each child run names the step of its parent that made it."""
+async def check_lineage(app: horsies.AsyncHorsies, url: str, prog: pipeline.Program, tree: Tree) -> None:
+    """lineage: each child and task run names the step of its parent that made it."""
     for parent, child, node, definition in (
         (tree.root, tree.transform, 'transform', prog.transform),
         (tree.root, tree.load, 'load', prog.load),
@@ -119,6 +119,27 @@ async def check_lineage(app: horsies.AsyncHorsies, prog: pipeline.Program, tree:
         step = await app.step(parent, node, definition)
         assert isinstance(step, horsies.Found), step
         await inv.check_origin(app, child, horsies.SentByRun(run=parent.id, step=step.value.facts.number))
+    task_specs = (
+        (tree.root, 'extract', prog.extract, 'extract'),
+        (tree.transform, 'clean', prog.clean, 'clean'),
+        (tree.normalize, 'normalize_task', prog.normalize_task, 'normalize'),
+        (tree.load, 1, prog.load_step, 'load'),
+        (tree.root, 'publish', prog.publish, 'publish'),
+    )
+    task_runs: dict[tuple[str, str], Any] = {}
+    for parent, node_id, definition, body in task_specs:
+        step = await app.step(parent, node_id, definition)
+        assert isinstance(step, horsies.Found), (tree.label, node_id, step)
+        facts = step.value.facts
+        if isinstance(facts, horsies.StepSkipped):
+            assert await inv.step_run_id(app, parent, node_id, definition) is None, (tree.label, node_id)
+            continue
+        assert isinstance(facts, horsies.StepEnded) and isinstance(facts.run, horsies.StepHasRun), (tree.label, node_id, facts)
+        task_run = definition.ref(facts.run.run)
+        await inv.check_origin(app, task_run, horsies.SentByRun(run=parent.id, step=facts.number))
+        task_runs[(body, tree.label)] = task_run
+    if task_runs:
+        await check_attempts_match_ledger(app, url, task_runs)
 
 
 async def check_steps_match_effects(app: horsies.AsyncHorsies, prog: pipeline.Program, url: str, tree: Tree) -> None:
@@ -250,15 +271,25 @@ async def test_ctl_01_pipeline_graphs_with_child_graphs_and_a_child_durable_func
         for tree in (p2, p3, p4, p5):
             await check_children_cancelled(app, tree)
             await check_publish_never_ran(app, prog, tree)
+        for tree in (p2, p4, p5):
+            for run, step, definition in (
+                (tree.root, 'extract', prog.extract),
+                (tree.transform, 'clean', prog.clean),
+                (tree.normalize, 'normalize_task', prog.normalize_task),
+                (tree.load, 1, prog.load_step),
+            ):
+                found_step = await app.step(run, step, definition)
+                assert isinstance(found_step, horsies.Found) and isinstance(found_step.value.facts, horsies.StepEnded), found_step
+                assert found_step.value.facts.end is horsies.RunEndKind.CANCELLED, (tree.label, run, step, found_step.value.facts)
         for run, step, definition in (
-            (p2.root, 'extract', prog.extract),
-            (p2.transform, 'clean', prog.clean),
-            (p2.normalize, 'normalize_task', prog.normalize_task),
-            (p2.load, 1, prog.load_step),
+            (p3.root, 'extract', prog.extract),
+            (p3.transform, 'clean', prog.clean),
+            (p3.normalize, 'normalize_task', prog.normalize_task),
+            (p3.load, 1, prog.load_step),
         ):
             found_step = await app.step(run, step, definition)
             assert isinstance(found_step, horsies.Found) and isinstance(found_step.value.facts, horsies.StepEnded), found_step
-            assert found_step.value.facts.end is horsies.RunEndKind.CANCELLED, (run, step, found_step.value.facts)
+            assert found_step.value.facts.end is horsies.RunEndKind.COMPLETED, (run, step, found_step.value.facts)
 
         # P1: the pause and the resume, once each, on the root and on every child (the history of each run).
         pause_cycle = [
@@ -303,7 +334,7 @@ async def test_ctl_01_pipeline_graphs_with_child_graphs_and_a_child_durable_func
         inv.check_body_starts(url, starts)
         for tree in (p1, p2, p3, p4, p5):
             await check_steps_match_effects(app, prog, url, tree)
-            await check_lineage(app, prog, tree)
+            await check_lineage(app, url, prog, tree)
         await inv.check_no_stuck_run(app)
 
 
@@ -476,8 +507,8 @@ async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_sta
             drive_claim_one(app, prog, url), drive_claim_two(app, prog, url), drive_claim_three(app, prog, url)
         )
         end_c1 = await wait_end(app, c1)
-        await wait_end(app, c2)
-        await wait_end(app, c3)
+        end_c2 = await wait_end(app, c2)
+        end_c3 = await wait_end(app, c3)
         # The verify bodies of C2 and C3 were stopped with their parents: opening their gates now applies nothing.
         ledger.open_gate(url, gate_name('verify', 'C2'))
         ledger.open_gate(url, gate_name('verify', 'C3'))
@@ -511,6 +542,7 @@ async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_sta
         assert all(kind in first_record for kind in order), first_record
         assert [first_record[kind] for kind in order] == sorted(first_record[kind] for kind in order), first_record
         assert first_record[horsies.StepKind.CHILD] < paused_at, first_record
+        assert first_record[horsies.StepKind.SLEEP] < paused_at, first_record
         assert first_record[horsies.StepKind.WAIT_FOR_FIRST] > resumed_at, first_record
         child_succeeded = [
             i for i, (_, e) in enumerate(events)
@@ -518,9 +550,23 @@ async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_sta
             and e.state is horsies.StepStateCode.SUCCEEDED
         ]
         assert child_succeeded and all(i > resumed_at for i in child_succeeded), f'C1: child records {child_succeeded}, resumed {resumed_at}'
+        wait_succeeded = [
+            i for i, (_, e) in enumerate(events)
+            if isinstance(e, horsies.StepRecordedEvent) and e.kind is horsies.StepKind.WAIT_FOR_FIRST
+            and e.state is horsies.StepStateCode.SUCCEEDED
+        ]
+        assert wait_succeeded and all(i > resumed_at for i in wait_succeeded), (
+            f'C1: WAIT_FOR_FIRST records {wait_succeeded}, resumed {resumed_at}'
+        )
         verify_id = await inv.step_run_id(app, c1, 2, prog.verify)
         assert verify_id is not None
-        verify_events = await inv.history(app, prog.verify.ref(verify_id))
+        verify_child = prog.verify.ref(verify_id)
+        verify_end = await app.wait(verify_child, max_wait=timedelta(0))
+        assert verify_end == horsies.Completed(claims.Done(stage='verify', label='C1')), verify_end
+        await inv.check_workflow_end(
+            app, verify_child, horsies.RunEndKind.COMPLETED, verify_end
+        )
+        verify_events = await inv.history(app, verify_child)
         verify_ended_at = next(at for at, e in verify_events if isinstance(e, horsies.WorkflowRunEndedEvent))
         assert verify_ended_at > events[resumed_at][0], (verify_ended_at, events[resumed_at][0])
         settle_number = max(s.number for s in await step_facts(app, c1, horsies.StepKind.TASK))
@@ -569,14 +615,40 @@ async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_sta
         starts = {(stage, label): 1 for stage in ('assess', 'verify') for label in ('C1', 'C2', 'C3')}
         starts[('settle', 'C1')] = 1
         inv.check_body_starts(url, starts)
+        task_runs: dict[tuple[str, str], Any] = {}
         for label, run in (('C1', c1), ('C2', c2), ('C3', c3)):
+            await inv.check_origin(app, run, horsies.SentByCaller())
             assess_step = (await step_facts(app, run, horsies.StepKind.TASK))[0]
             await inv.check_completed_iff_effect(app, url, run, assess_step.number, prog.assess, effect='assess', key=label)
+            assess_read = await app.step(run, assess_step.number, prog.assess)
+            assert isinstance(assess_read, horsies.Found) and isinstance(assess_read.value.facts.run, horsies.StepHasRun)
+            task_runs[('assess', label)] = prog.assess.ref(assess_read.value.facts.run.run)
             child = await app.step(run, 2, prog.verify)
             assert isinstance(child, horsies.Found), child
             child_run = prog.verify.ref(await inv.step_run_id(app, run, 2, prog.verify))
             await inv.check_origin(app, child_run, horsies.SentByRun(run=run.id, step=2))
             await inv.check_completed_iff_effect(app, url, child_run, 1, prog.verify_step, effect='verify', key=label)
+            verify_step_read = await app.step(child_run, 1, prog.verify_step)
+            assert isinstance(verify_step_read, horsies.Found), verify_step_read
+            if isinstance(verify_step_read.value.facts, horsies.StepEnded) and isinstance(
+                verify_step_read.value.facts.run, horsies.StepHasRun
+            ):
+                task_runs[('verify', label)] = prog.verify_step.ref(verify_step_read.value.facts.run.run)
+            if label == 'C1':
+                settle_steps = [
+                    s for s in await step_facts(app, run, horsies.StepKind.TASK) if s.number != assess_step.number
+                ]
+                assert len(settle_steps) == 1, settle_steps
+                settle_read = await app.step(run, settle_steps[0].number, prog.settle)
+                assert isinstance(settle_read, horsies.Found) and isinstance(settle_read.value.facts.run, horsies.StepHasRun)
+                task_runs[('settle', 'C1')] = prog.settle.ref(settle_read.value.facts.run.run)
+        await check_attempts_match_ledger(app, url, task_runs)
+        c2_waited = await app.wait(c2, max_wait=timedelta(0))
+        c3_waited = await app.wait(c3, max_wait=timedelta(0))
+        await check_fresh_app_reads(
+            prog.definitions, url,
+            [(c1, end_c1), (c2, c2_waited), (c3, c3_waited), (verify_child, verify_end)],
+        )
         await inv.check_no_stuck_run(app)
 
         # drain_ends: a child that closed (after a second cancel) retires after its last occupant.

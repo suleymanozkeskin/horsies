@@ -95,6 +95,13 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
             emails[number] = email
             done = await app.wait(email, max_wait=timedelta(0))
             assert done == horsies.Completed(Emailed(day=DAY, number=number)), f'email {number}: {done}'
+            email_state = await app.state(email)
+            assert isinstance(email_state, horsies.Found) and email_state.value.state == horsies.RunEnded(
+                end=horsies.RunEndKind.COMPLETED
+            ), (number, email_state)
+            email_attempts = await inv.attempts(app, email)
+            assert len(email_attempts) == 1 and isinstance(email_attempts[0], horsies.AttemptEnded), (number, email_attempts)
+            assert isinstance(email_attempts[0].end, horsies.AttemptCompleted), (number, email_attempts[0])
             await inv.check_origin(app, email, horsies.SentByRun(run=root.id, step=number))
             reads.append((email, done))
         assert isinstance(rollup_end, horsies.NotCompleted) and isinstance(rollup_end.reason, horsies.EndJoinNotMet), rollup_end
@@ -133,16 +140,29 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
             end=horsies.RunEndKind.COMPLETED
         ), archive_state
         await inv.check_origin(app, archive, horsies.SentByRun(run=aggregate_run.id, step=None))
+        archive_attempts = await inv.attempts(app, archive)
+        assert len(archive_attempts) == 1 and isinstance(archive_attempts[0], horsies.AttemptEnded), archive_attempts
+        assert isinstance(archive_attempts[0].end, horsies.AttemptCompleted), archive_attempts[0]
         reads.append((archive, archive_end))
-        await check_fresh_app_reads(prog.definitions, scenario.url, reads)
 
         # Lineage of the runs that a task body made: their origin is the aggregate attempt's run, with no step; their
         # root origin is the caller that started the digest.
         cleanups = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.cleanup), page_size=inv.PAGE_SIZE)
         assert isinstance(cleanups, horsies.Found) and len(cleanups.value.items) == 1, cleanups
         cleanup = prog.cleanup.ref(cleanups.value.items[0].run)
-        assert await app.wait(cleanup, max_wait=timedelta(0)) == horsies.Completed(CleanedUp(day=DAY))
+        cleanup_end = await app.wait(cleanup, max_wait=timedelta(0))
+        assert cleanup_end == horsies.Completed(CleanedUp(day=DAY)), cleanup_end
+        cleanup_state = await app.state(cleanup)
+        assert isinstance(cleanup_state, horsies.Found) and cleanup_state.value.state == horsies.RunEnded(
+            end=horsies.RunEndKind.COMPLETED
+        ), cleanup_state
+        cleanup_steps = await inv.steps(app, cleanup)
+        assert len(cleanup_steps) == 1 and isinstance(cleanup_steps[0], horsies.StepEnded), cleanup_steps
         await inv.check_origin(app, cleanup, horsies.SentByRun(run=aggregate_run.id, step=None))
+        reads.append((archive, archive_end))
+        reads.append((cleanup, cleanup_end))
+        reads.append((rollup, rollup_end))
+        await check_fresh_app_reads(prog.definitions, scenario.url, reads)
         origin = repr(horsies.SentByRun(run=aggregate_run.id, step=None))
         # A send or a start from a body makes a new run tree, so each of these runs is the root of its own tree: the root
         # origin of the archive is its own origin, and the root origin of the aggregate node is the origin of its rollup.
@@ -172,7 +192,9 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         # At the kill the mark_sent body stands at gate digest. On a shared seat the root's wake-up shares the killed
         # child process, so the kill ends it WORKER_LOST; on isolated the body has its own child process and the
         # root's wake-up has already suspended, so the kill ends only the attempt.
-        lost_wake_ups = await inv.check_lost_wake_ups(app, root, killed_worker)
+        lost_wake_ups = await inv.check_lost_wake_ups(
+            app, root, killed_worker, require_loss=mode is not Mode.ISOLATED
+        )
         match mode:
             case Mode.ISOLATED:
                 assert lost_wake_ups == 0, f'isolated: the kill lost {lost_wake_ups} wake-ups of the root, expected 0'

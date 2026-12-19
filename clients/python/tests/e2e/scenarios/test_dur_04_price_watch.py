@@ -158,6 +158,10 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
             end=horsies.RunEndKind.COMPLETED
         ), feed_state
         assert await app.published(feed, QUOTE) == horsies.Published(QUOTE_COUNT)
+        await inv.check_origin(app, feed, horsies.SentByRun(run=run.id, step=feed_steps[0].number))
+        feed_attempts = await inv.attempts(app, feed)
+        assert len(feed_attempts) == 1 and isinstance(feed_attempts[0], horsies.AttemptEnded), feed_attempts
+        assert isinstance(feed_attempts[0].end, horsies.AttemptCompleted), feed_attempts[0]
         peers = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.peer), page_size=inv.PAGE_SIZE)
         assert isinstance(peers, horsies.Found) and len(peers.value.items) == 1, peers
         peer = prog.peer.ref(peers.value.items[0].run)
@@ -179,7 +183,8 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
         done_attempts = await inv.attempts(app, done_run)
         assert len(done_attempts) == 1 and isinstance(done_attempts[0], horsies.AttemptEnded), done_attempts
         assert isinstance(done_attempts[0].end, horsies.AttemptCompleted), done_attempts[0]
-        await inv.check_lost_wake_ups(app, run, killed_worker)
+        lost_wake_ups = await inv.check_lost_wake_ups(app, run, killed_worker)
+        assert lost_wake_ups >= 1, f'the kill of the worker running the inline step lost {lost_wake_ups} wake-ups'
 
         # No quarantine: the replay after the crash read the recorded values and the recorded waits.
         causes = await inv.state_causes(app, run)
@@ -208,4 +213,9 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
         assert isinstance(big_end, horsies.NotCompleted) and isinstance(big_end.reason, horsies.Cancelled), big_end
         assert big_end.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR, big_end
         await inv.check_workflow_end(app, big.run, horsies.RunEndKind.CANCELLED, big_end)
+        await inv.check_origin(app, big.run, horsies.SentByCaller())
+        await check_fresh_app_reads(
+            prog.definitions, scenario.url,
+            [(run, end), (feed, feed_end), (peer, peer_end), (big.run, big_end)],
+        )
         await inv.check_no_stuck_run(app)

@@ -14,7 +14,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
-from tests.e2e.scenarios.helpers_a import STEP_BOUND, live_worker_id
+from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_fresh_app_reads, live_worker_id
 from tests.e2e.scenarios.helpers_g import (
     database_time,
     check_catch_up,
@@ -148,13 +148,16 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
             assert applied.get(name, set()) == expected, (name, applied.get(name), expected)
         assert ledger.repeats(scenario.url) == [], 'a fire time made two runs'
 
-        # lineage: each fired run names its schedule and its fire time; each hook run names the run that ended.
+        # lineage and outcome_everywhere for each fired run: its schedule fire time as origin, and its exact
+        # completed value through wait, state, end event and feed.
+        fresh_reads: list[tuple[Any, object]] = [(held.run, horsies.Completed(Done(label='holder')))]
         for name, target in (('rollup', prog.daily_rollup), ('sync', prog.sync_accounts), ('quota', prog.quota_check)):
             for fire in fired[name]:
                 ref = target.ref(fire.run)
                 await inv.check_origin(app, ref, horsies.ScheduledFire(schedule=name, fire_time=fire.fire_time))
-                waited = await app.wait(ref, max_wait=STEP_BOUND)
-                assert isinstance(waited, horsies.Completed), (name, fire, waited)
+                expected = horsies.Completed(Done(label=name))
+                await inv.check_workflow_end(app, ref, horsies.RunEndKind.COMPLETED, expected)
+                fresh_reads.append((ref, expected))
         ended_quota_map = {f.run.to_text(): f.run for f in fired['quota']} | {held.run.id.to_text(): held.run.id}
         ended_quota_runs = set(ended_quota_map)
         assert applied['report'] == ended_quota_runs, (applied['report'], ended_quota_runs)
@@ -174,5 +177,7 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
             hook_end = await app.wait(ref, max_wait=STEP_BOUND)
             assert hook_end == horsies.Completed(Done(label=run_id)), (run_id, hook_end)
             await inv.check_workflow_end(app, ref, horsies.RunEndKind.COMPLETED, hook_end)
+            fresh_reads.append((ref, hook_end))
         assert origins == ended_quota_runs, (origins, ended_quota_runs)
+        await check_fresh_app_reads(prog.definitions, scenario.url, fresh_reads)
         await inv.check_no_stuck_run(app)

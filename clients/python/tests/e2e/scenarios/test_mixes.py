@@ -121,7 +121,7 @@ async def test_mix_01_intake_waiting_on_isolated_and_thread_steps_survives_a_wor
         for name, run in (('scan', scan_run), ('score', score_run)):
             lost = inv.check_lost_then_retried(await inv.attempts(app, run), worker=killed, subject=name)
             assert lost == 1, f'{name} stood at its gate at the kill and lost {lost} attempts'
-        await inv.check_lost_wake_ups(app, root, killed)
+        await inv.check_lost_wake_ups(app, root, killed, require_loss=False)
         await inv.check_no_stuck_run(app)
 
 
@@ -437,7 +437,7 @@ async def test_mix_02_the_ledger_graph_with_nodes_on_three_seat_kinds_survives_a
             lost = inv.check_lost_then_retried(await inv.attempts(app, run), worker=killed, subject=node)
             assert lost == 1, f'{node} stood at its gate at the kill and lost {lost} attempts'
             inv.check_tokens_grow(scenario.url, node)
-        await inv.check_lost_wake_ups(app, root, killed)
+        await inv.check_lost_wake_ups(app, root, killed, require_loss=False)
         await inv.check_no_stuck_run(app)
 
 
