@@ -7,6 +7,7 @@ from __future__ import annotations
 import dataclasses
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from enum import Enum
 from typing import Any, Final
 
 import pytest
@@ -65,12 +66,13 @@ its run id, about three levels); a deeper value fails the walk loud instead of g
 
 def carries_text(value: object, texts: tuple[str, ...], depth: int) -> bool:
     """Whether a text or a whole number of `value` holds one of `texts`. Typed ids and positions (`to_text`) are skipped:
-    their text is random and may hold any two letters. Walks dataclass fields, sequences and mappings."""
+    their text is random and may hold any two letters; so are the members of the closed code sets (`Enum`), which hold no
+    payload. Walks dataclass fields, sequences and mappings."""
     assert depth >= 0, f'the event nests deeper than {EVENT_DEPTH_BOUND} levels: {value!r}'
     match value:
         case str():
             return any(text in value for text in texts)
-        case bool() | float() | datetime() | timedelta() | None:
+        case bool() | float() | datetime() | timedelta() | Enum() | None:
             return False
         case int():
             return any(text in str(value) for text in texts)
