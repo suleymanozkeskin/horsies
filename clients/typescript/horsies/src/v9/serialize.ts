@@ -51,9 +51,47 @@ import type {
   ValueCodec,
 } from "./types.ts";
 
-/** `true` when JSON text holds the escape of a lone surrogate (bytes `\ud800` to `\udfff`). Pure. */
+/** `true` when JSON text holds the escape of a lone surrogate (a high surrogate escape not followed by a low
+ * surrogate escape, or a low surrogate escape alone). An escaped backslash before `u` is valid text. Pure. */
 function hasLoneSurrogateEscape(text: string): boolean {
-  return /\\u[dD][89abAB][0-9a-fA-F]{2}/u.test(text);
+  let index = 0;
+
+  while (index < text.length) {
+    if (text[index] !== "\\") {
+      index += 1;
+      continue;
+    }
+
+    if (text[index + 1] !== "u") {
+      // Skip the escaped character: an escaped backslash does not start a `\u` escape.
+      index += 2;
+      continue;
+    }
+
+    const code = Number.parseInt(text.slice(index + 2, index + 6), 16);
+
+    if (Number.isNaN(code) || code < 0xd800 || code > 0xdfff) {
+      index += 6;
+      continue;
+    }
+
+    if (code >= 0xdc00) {
+      return true;
+    }
+
+    if (text[index + 6] === "\\" && text[index + 7] === "u") {
+      const low = Number.parseInt(text.slice(index + 8, index + 12), 16);
+
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        index += 12;
+        continue;
+      }
+    }
+
+    return true;
+  }
+
+  return false;
 }
 
 

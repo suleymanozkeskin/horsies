@@ -30,8 +30,9 @@ use horsies_core::check::{
     DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber,
     DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
     DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSign, DeclaredSignal,
-    DeclaredStripes, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody,
-    DeclaredWorkflow, DeclaredWorkflowVersion, DurableBodyScan, RetryCodeDeclaration,
+    DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
+    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    DurableBodyScan, RetryCodeDeclaration,
 };
 use horsies_core::definitions::{
     ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, WaitTarget,
@@ -673,7 +674,8 @@ fn parse_code_schedule(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredCodeSchedul
 }
 
 fn parse_schedule_target(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredScheduleTarget> {
-    let retention = parse_retention(&req_dict(dict, "retention")?)?;
+    let retention =
+        DeclaredTargetRetention::Resolved(parse_retention(&req_dict(dict, "retention")?)?);
     match req_str(dict, "kind")?.as_str() {
         "TASK" => Ok(DeclaredScheduleTarget::Task {
             task_name: req_str(dict, "task_name")?,

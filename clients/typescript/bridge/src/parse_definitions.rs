@@ -17,9 +17,9 @@ use horsies_core::check::{
     DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredHookDeadline,
     DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
     DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
-    DeclaredSignal, DeclaredStripes, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
-    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion, DurableBodyScan,
-    RetryCodeDeclaration,
+    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
+    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    DurableBodyScan, RetryCodeDeclaration,
 };
 use horsies_core::definitions::{
     ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, WaitTarget,
@@ -755,7 +755,7 @@ fn convert_code_schedule(dto: CodeScheduleDto) -> Result<DeclaredCodeSchedule, S
             task_name,
             priority: priority.map(WideNumber::declared),
             deadline_after_micros: deadline_after_us.map(WideNumber::declared),
-            retention: convert_retention(retention),
+            retention: DeclaredTargetRetention::Resolved(convert_retention(retention)),
         },
         ScheduleTargetDto::Workflow {
             workflow_name,
@@ -764,7 +764,7 @@ fn convert_code_schedule(dto: CodeScheduleDto) -> Result<DeclaredCodeSchedule, S
         } => DeclaredScheduleTarget::Workflow {
             workflow_name,
             version: version.declared(),
-            retention: convert_retention(retention),
+            retention: DeclaredTargetRetention::Resolved(convert_retention(retention)),
         },
     };
     Ok(DeclaredCodeSchedule {

@@ -2501,8 +2501,8 @@ fn a_relay_poll_interval_with_a_part_below_a_microsecond_is_duration_not_whole_m
 }
 
 #[test]
-fn a_schedule_of_an_unlisted_target_with_a_bad_pattern_reports_both_problems() {
-    let err = horsies::check(&Definitions::new().schedule(Schedule::new(
+fn a_schedule_of_an_unlisted_target_reports_its_code_and_its_other_problems() {
+    let bad_pattern = horsies::check(&Definitions::new().schedule(Schedule::new(
         "unlisted_bad_pattern",
         HighQueueTask::call(()),
         SchedulePattern::cron("not a cron"),
@@ -2511,8 +2511,38 @@ fn a_schedule_of_an_unlisted_target_with_a_bad_pattern_reports_both_problems() {
     )))
     .expect_err("the unlisted target and the bad pattern are both refused");
     assert!(
-        has_code(&err, CheckProblemCode::DefinitionReferencedNotListed)
-            && has_code(&err, CheckProblemCode::CronExpressionMalformed),
-        "{err:?}"
+        has_code(
+            &bad_pattern,
+            CheckProblemCode::DefinitionReferencedNotListed
+        ) && has_code(&bad_pattern, CheckProblemCode::CronExpressionMalformed),
+        "{bad_pattern:?}"
+    );
+    let bad_catch_up = horsies::check(&Definitions::new().schedule(Schedule::new(
+        "unlisted_catch_up",
+        HighQueueTask::call(()),
+        SchedulePattern::interval(Duration::from_secs(60)),
+        Tz::UTC,
+        0,
+    )))
+    .expect_err("the unlisted target and catch_up 0 are both refused");
+    assert!(
+        has_code(
+            &bad_catch_up,
+            CheckProblemCode::DefinitionReferencedNotListed
+        ) && has_code(&bad_catch_up, CheckProblemCode::ValueOutOfBound),
+        "{bad_catch_up:?}"
+    );
+}
+
+#[test]
+fn the_caller_transaction_adapter_docs_name_only_the_transaction_type() {
+    let page = include_str!("../.agents/skills/horsies/tasks.md");
+    let line = page
+        .lines()
+        .find(|line| line.starts_with("The adapters are Cargo features:"))
+        .expect("the caller transaction page lists the adapters");
+    assert_eq!(
+        line,
+        "The adapters are Cargo features: `tokio-postgres` (for `tokio_postgres::Transaction`) and `sqlx` (for `sqlx::Transaction`)."
     );
 }

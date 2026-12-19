@@ -17,7 +17,7 @@ use super::tests::{definitions, end_outcome, idle, runtime_with, ECHO};
 use super::*;
 use crate::check::{
     DeclaredCodeSchedule, DeclaredNumber, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
-    DeclaredScheduleTarget,
+    DeclaredScheduleTarget, DeclaredTargetRetention,
 };
 use crate::core::{IntervalSchedule, SchedulePattern};
 use crate::test_support::TestDatabase;
@@ -33,7 +33,7 @@ fn every_minute_schedule() -> DeclaredCodeSchedule {
             task_name: ECHO.to_owned(),
             priority: None,
             deadline_after_micros: None,
-            retention: DeclaredRetention::Days(14.into()),
+            retention: DeclaredTargetRetention::Resolved(DeclaredRetention::Days(14.into())),
         },
         pattern_text: r#"{"kind":"interval","every":"PT1M"}"#.to_owned(),
         time_zone: "UTC".to_owned(),

@@ -3075,6 +3075,29 @@ fn refused_queues_or_database_settings_do_not_hide_a_worker_problem() {
     );
 }
 
+/// Refused queues of the definitions do not hide the refused settings of the
+/// claim section that the worker owns.
+#[test]
+fn refused_queues_do_not_hide_the_refusals_of_the_claim_section() {
+    let mut fixture = Fixture::clean();
+    fixture.defs.queues[0].priority = 0;
+    fixture.worker.prefetch_buffer = 2_147_483_648;
+    let Err(invalid) = fixture.checked() else {
+        panic!("the queue priority and the prefetch buffer are both refused");
+    };
+    let problems = invalid.problems.problems();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems
+        .iter()
+        .all(|problem| { problem.code == CheckProblemCode::ValueOutOfBound }));
+    assert!(problems
+        .iter()
+        .any(|problem| problem.subject.as_str() == "queue high"));
+    assert!(problems
+        .iter()
+        .any(|problem| problem.subject.as_str() == "worker"));
+}
+
 /// The refused settings of two sections of a worker are both reported, each
 /// with the code of its cause.
 #[test]

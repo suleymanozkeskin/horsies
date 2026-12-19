@@ -856,16 +856,12 @@ fn queues_of(
     }
 }
 
-/// The claim section of the settings, with the cluster cap of the
-/// definitions and every refusal in `refusals`. Pure.
-fn claim_of(
+/// The prefetch buffer and claim lease of `worker`, with every refusal in
+/// `refusals`. Pure.
+fn claim_fields(
     worker: &WorkerSettings,
-    queues: &[QueueDeclaration],
-    cluster: &ClusterSettingsDeclaration,
     refusals: &mut Vec<WorkerSettingRefused>,
-) -> Option<WorkerClaimManifest> {
-    let cap_field = WorkerSettingField::Cluster(ClusterSettingField::ClusterCap);
-    let queues = queues_of(queues, refusals);
+) -> Option<(ClaimCount, ClaimLease)> {
     let prefetch = take(
         bounded(
             u64::from(worker.prefetch_buffer),
@@ -877,6 +873,25 @@ fn claim_of(
         bounded_micros(worker.claim_lease, WorkerSettingField::ClaimLease),
         refusals,
     );
+    Some((
+        ClaimCount(prefetch?),
+        ClaimLease::Microseconds {
+            micros: Microseconds(lease?),
+        },
+    ))
+}
+
+/// The claim section of the settings, with the cluster cap of the
+/// definitions and every refusal in `refusals`. Pure.
+fn claim_of(
+    worker: &WorkerSettings,
+    queues: &[QueueDeclaration],
+    cluster: &ClusterSettingsDeclaration,
+    refusals: &mut Vec<WorkerSettingRefused>,
+) -> Option<WorkerClaimManifest> {
+    let cap_field = WorkerSettingField::Cluster(ClusterSettingField::ClusterCap);
+    let queues = queues_of(queues, refusals);
+    let fields = claim_fields(worker, refusals);
     let cap = match cluster.cluster_cap {
         None => Some(ClusterWideCap::NoLimit),
         Some(cap) => {
@@ -888,14 +903,12 @@ fn claim_of(
             })
         }
     };
-    match (queues, prefetch, lease, cap) {
-        (Some(queues), Some(prefetch), Some(lease), Some(cluster_wide_cap)) => {
+    match (queues, fields, cap) {
+        (Some(queues), Some((prefetch_buffer, claim_lease)), Some(cluster_wide_cap)) => {
             Some(WorkerClaimManifest {
                 queues,
-                prefetch_buffer: ClaimCount(prefetch),
-                claim_lease: ClaimLease::Microseconds {
-                    micros: Microseconds(lease),
-                },
+                prefetch_buffer,
+                claim_lease,
                 max_claim_renew_age_micros: CLAIM_RENEW_AGE,
                 cluster_wide_cap,
             })
@@ -1097,18 +1110,21 @@ pub(crate) enum ClaimSection {
     /// Built of the settings and of the queues and the cluster settings of
     /// the definitions.
     Built(WorkerClaimManifest),
-    /// Every setting of the claim section that is refused is listed.
+    /// Every setting of the claim section that is refused is listed. The
+    /// section is not built: one of its settings, or the definitions that
+    /// it reads, is refused.
     Refused(Vec<WorkerSettingRefused>),
-    /// The queues or the cluster settings of the definitions are refused:
-    /// the definitions rules report them, and the section, which reads
-    /// them, is not built.
+    /// The queues or the cluster settings of the definitions are refused,
+    /// and every setting of the claim section is inside its bound: the
+    /// definitions rules report the definitions, and the section, which
+    /// reads them, is not built.
     DefinitionsRefused,
 }
 
 /// The sections of the worker manifest that the rules of the check read,
 /// each built on its own: a refused section does not hide the problems of
-/// another, and refused definitions do not hide the sections that do not
-/// read them. Every refused setting inside a section is listed.
+/// another, and refused definitions hide no section or setting problem.
+/// Every refused setting inside a section is listed.
 pub(crate) struct WorkerSections {
     pub(crate) profile: Result<WorkerProfileManifest, Vec<WorkerSettingRefused>>,
     pub(crate) recovery: Result<RecoveryManifest, Vec<WorkerSettingRefused>>,
@@ -1128,7 +1144,15 @@ impl WorkerSections {
         definitions: Option<(&[QueueDeclaration], &ClusterSettingsDeclaration)>,
     ) -> Self {
         let (claim, retention) = match definitions {
-            None => (ClaimSection::DefinitionsRefused, Ok(())),
+            None => {
+                let mut own_refusals = Vec::new();
+                let _fields = claim_fields(worker, &mut own_refusals);
+                let claim = match own_refusals.is_empty() {
+                    true => ClaimSection::DefinitionsRefused,
+                    false => ClaimSection::Refused(own_refusals),
+                };
+                (claim, Ok(()))
+            }
             Some((queues, cluster)) => {
                 let mut claim_refusals = Vec::new();
                 let claim = match claim_of(worker, queues, cluster, &mut claim_refusals) {

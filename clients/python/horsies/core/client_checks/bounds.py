@@ -92,8 +92,8 @@ type TextKind = Literal[
 @dataclasses.dataclass(frozen=True)
 class HandedText:
     """One text of the definitions that the bridge reads as a Rust `String`, and the problem that names it when UTF-8
-    cannot encode it: `NAME_INVALID` for a name (the owner and the name rule of the core), `ERROR_CODE_TEXT_INVALID`
-    for an error code text (the code text rule; the subject `error code <code>` of the core)."""
+    cannot encode it: `TEXT_NOT_UTF8` for every text; the subject names its owner and the field of the text, or the
+    field alone when the owner itself holds a surrogate."""
 
     text: str
     code: CheckProblemCode
@@ -105,11 +105,11 @@ def _name(text: str, subject: str, what: TextKind = 'task name') -> HandedText:
     return HandedText(text=text, code=CheckProblemCode.TEXT_NOT_UTF8, subject=subject, what=what)
 
 
-def _code_text(code: str) -> HandedText:
+def _code_text(owner: str, code: str) -> HandedText:
     return HandedText(
         text=code,
         code=CheckProblemCode.TEXT_NOT_UTF8,
-        subject=f'error code {code}',
+        subject=owner,
         what='error code text',
     )
 
@@ -129,9 +129,9 @@ def _run_limit_texts(limit: RunLimit | KeyedRunLimit | None) -> list[HandedText]
             return [_name(limit._limit._name, owner, 'run limit name'), *field]
 
 
-def _retry_code_texts(retry: Retry | None) -> list[HandedText]:
-    """The code texts of `Retry.on`, as the bridge reads them with the retry policy (`retry_declaration`); none for no
-    policy. Pure."""
+def _retry_code_texts(retry: Retry | None, owner: str) -> list[HandedText]:
+    """The code texts of `Retry.on` of `owner`, as the bridge reads them with the retry policy (`retry_declaration`);
+    none for no policy. Pure."""
     from horsies._definitions import Retry
     from horsies.core.retry_wire import retry_code_strings
 
@@ -139,7 +139,7 @@ def _retry_code_texts(retry: Retry | None) -> list[HandedText]:
         case None:
             return []
         case Retry():
-            return [_code_text(code) for code in retry_code_strings(retry)]
+            return [_code_text(owner, code) for code in retry_code_strings(retry)]
 
 
 def _task_texts(task: Task[object, object, object] | DatabaseStepTask[object, object, object]) -> list[HandedText]:
@@ -147,8 +147,8 @@ def _task_texts(task: Task[object, object, object] | DatabaseStepTask[object, ob
 
     subject = f'task {task.name}'
     texts = [_name(task.name, subject, 'task name')]
-    texts.extend(_code_text(code) for code in task._error_map)
-    texts.extend(_retry_code_texts(task._retry))
+    texts.extend(_code_text(subject, code) for code in task._error_map)
+    texts.extend(_retry_code_texts(task._retry, subject))
     if isinstance(task, Task):
         texts.extend(_name(value.name, subject, 'published value name') for value in task._published)
         texts.extend(_run_limit_texts(task._run_limit))
@@ -161,7 +161,7 @@ def _workflow_texts(workflow: WorkflowDefinition) -> list[HandedText]:
     owner = f'workflow {workflow.name}'
     version = f'{owner} version {workflow.version}'
     texts = [_name(workflow.name, owner, 'workflow name')]
-    texts.extend(_code_text(code) for code in workflow._error_map)
+    texts.extend(_code_text(owner, code) for code in workflow._error_map)
     texts.extend(_name(_declared_signal_name(s, 'check.signal'), owner, 'signal name') for s in workflow._signals)
     texts.extend(_name(value.name, owner, 'published value name') for value in workflow._published)
     texts.extend(_run_limit_texts(workflow._run_limit))
@@ -327,7 +327,8 @@ def config_bound_problems(
     from horsies._app import LogFormat
 
     found: list[ConfigProblem] = []
-    for key in ('database', 'scheduler', 'app_databases', 'worker'):
+    # The scheduler section below owns `scheduler.check_interval` once for all its causes.
+    for key in ('database', 'app_databases', 'worker'):
         _integer_problems(key, config.get(key), found)
     for name in duplicate_app_databases:
         found.append(

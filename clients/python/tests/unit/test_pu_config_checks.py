@@ -468,6 +468,17 @@ def test_a_scheduler_check_interval_outside_1_to_60_whole_seconds_is_refused_at_
     assert isinstance(created, horsies.Err), created
 
 
+def test_a_negative_scheduler_check_interval_is_one_duration_not_above_zero() -> None:
+    created = _create(scheduler=horsies.Scheduler(check_interval=timedelta(seconds=-1)))
+    assert _problems(created) == [
+        (
+            horsies.CheckProblemCode.DURATION_NOT_ABOVE_ZERO,
+            'config scheduler.check_interval',
+            'check_interval is -1 day, 23:59:59; a duration is above zero',
+        )
+    ]
+
+
 def test_a_scheduler_check_interval_of_one_and_of_sixty_seconds_is_accepted() -> None:
     for seconds in (1, 60):
         assert isinstance(_create(scheduler=horsies.Scheduler(check_interval=seconds * SECONDS)), horsies.Ok)

@@ -33,8 +33,8 @@ use crate::check::declared::{
     DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions,
     DeclaredHookDeadline, DeclaredHookTarget, DeclaredNumber, DeclaredQueue, DeclaredQueueCap,
     DeclaredRetention, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
-    DeclaredSignal, DeclaredStripes, DeclaredVersionBody, DeclaredWorkflow,
-    DeclaredWorkflowVersion,
+    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredVersionBody,
+    DeclaredWorkflow, DeclaredWorkflowVersion,
 };
 use crate::check::CheckProblemCode;
 use crate::core::defaults::MAX_STEPS_PER_SEGMENT_MAXIMUM;
@@ -590,7 +590,12 @@ fn checked_schedule_target(
                 None => Some(None),
                 Some(micros) => deadline_length(found, (owner, "deadline_after"), micros).map(Some),
             };
-            let retention = checked_retention(found, owner, retention);
+            let retention = match retention {
+                DeclaredTargetRetention::Resolved(retention) => {
+                    checked_retention(found, owner, retention)
+                }
+                DeclaredTargetRetention::TargetNotListed => None,
+            };
             Some(ScheduleTargetSpec::Task {
                 task_name: task_name.clone(),
                 priority: priority?,
@@ -604,7 +609,12 @@ fn checked_schedule_target(
             retention,
         } => {
             let version = bounded(found, (owner, "version"), version, VERSION_BOUND);
-            let retention = checked_retention(found, owner, retention);
+            let retention = match retention {
+                DeclaredTargetRetention::Resolved(retention) => {
+                    checked_retention(found, owner, retention)
+                }
+                DeclaredTargetRetention::TargetNotListed => None,
+            };
             Some(ScheduleTargetSpec::Workflow {
                 workflow_name: workflow_name.clone(),
                 version: version?,

@@ -55,7 +55,7 @@ function errorCodeTexts(
   const retryCodes = retry === undefined ? [] : retryCodeStrings(retry).strings;
 
   for (const code of [...errors.map((error) => error.code), ...retryCodes]) {
-    add(`error code ${code}`, `error code of ${owner}`, code);
+    add(owner, "error code text", code);
   }
 }
 

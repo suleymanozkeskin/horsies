@@ -578,7 +578,7 @@ def _declared_error_code() -> Unreadable:
     return Unreadable(
         horsies.Definitions(tasks=(_error_text_task,)),
         horsies.CheckProblemCode.TEXT_NOT_UTF8,
-        'error code text',
+        'task rcd_error_text error code text',
     )
 
 
@@ -586,7 +586,9 @@ def _retry_code_text() -> Unreadable:
     # SAFETY: `Retry.on` takes a code text from an untyped caller; the client sends it to the bridge as text.
     retry = horsies.Retry.fixed(max_attempts=2, delay=SECOND, on=(f'RCD_{SURROGATE}',))  # pyright: ignore[reportArgumentType]
     task = _shared_task('rcd_retry_text', retry=retry)
-    return Unreadable(horsies.Definitions(tasks=(task,)), horsies.CheckProblemCode.TEXT_NOT_UTF8, 'error code text')
+    return Unreadable(
+        horsies.Definitions(tasks=(task,)), horsies.CheckProblemCode.TEXT_NOT_UTF8, 'task rcd_retry_text error code text'
+    )
 
 
 UNREADABLE_TEXTS: Final[list[Any]] = [

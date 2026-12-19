@@ -16,8 +16,9 @@ use horsies_core::check::{
     DeclaredCodeSchedule, DeclaredDefinitions, DeclaredHookDeadline, DeclaredHookTarget,
     DeclaredMaxDelayMicros, DeclaredNumber, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
     DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
-    DeclaredSignal, DeclaredStripes, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
-    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion, RetryCodeDeclaration,
+    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
+    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    RetryCodeDeclaration,
 };
 use horsies_core::definitions::{
     DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
@@ -854,35 +855,49 @@ fn compile_workflows(
 // Schedules, retention classes and the cluster
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The target of a schedule as declared, or none with the refusal in `problems` when no definition of the registry
-/// declares the target: the schedule's retention is then no made-up value. A workflow target has no place for a
-/// deadline or a priority: an option of the schedule that its target does not take is a problem of this client
-/// (`schedule_option_problem`).
+/// The target of a schedule as declared, and the problem of a target that no definition of the registry declares:
+/// the retention of an unlisted target that the schedule names no retention for is unknown, so no retention is made
+/// up (`DeclaredTargetRetention::TargetNotListed`). The core reports an unlisted target of a schedule that it reads;
+/// the returned problem is for a schedule that its input or pattern keeps from the core. A workflow target has no
+/// place for a deadline or a priority: an option of the schedule that its target does not take is a problem of this
+/// client (`schedule_option_problem`).
 fn declared_schedule_target(
     entry: &CodeScheduleEntry,
     registry: &Registry,
-    problems: &mut Vec<CheckProblem>,
-) -> Option<DeclaredScheduleTarget> {
+) -> (DeclaredScheduleTarget, Option<CheckProblem>) {
     match entry.target.kind {
         ScheduleTargetKind::Task => {
-            let Some(target_entry) = registry.task(entry.target.name) else {
-                problems.push(problem(
+            let target_entry = registry.task(entry.target.name);
+            let unlisted = target_entry.is_none().then(|| {
+                problem(
                     CoreCheckCode::DefinitionReferencedNotListed,
                     &format!("schedule {}", entry.name),
                     format!(
                         "task `{}` is named and is not in the definitions",
                         entry.target.name
                     ),
-                ));
-                return None;
+                )
+            });
+            let retention = match (entry.retention, target_entry) {
+                (Some(retention), _) => {
+                    DeclaredTargetRetention::Resolved(declared_retention(retention))
+                }
+                (None, Some(target_entry)) => DeclaredTargetRetention::Resolved(
+                    declared_retention(target_entry.spec.retention),
+                ),
+                (None, None) => DeclaredTargetRetention::TargetNotListed,
             };
-            let retention = entry.retention.unwrap_or(target_entry.spec.retention);
-            Some(DeclaredScheduleTarget::Task {
-                task_name: entry.target.name.to_owned(),
-                priority: entry.priority.map(DeclaredNumber::from),
-                deadline_after_micros: entry.deadline_after.map(DeclaredNumber::microseconds_of),
-                retention: declared_retention(retention),
-            })
+            (
+                DeclaredScheduleTarget::Task {
+                    task_name: entry.target.name.to_owned(),
+                    priority: entry.priority.map(DeclaredNumber::from),
+                    deadline_after_micros: entry
+                        .deadline_after
+                        .map(DeclaredNumber::microseconds_of),
+                    retention,
+                },
+                unlisted,
+            )
         }
         ScheduleTargetKind::Workflow => {
             let Some(version) = entry.target.workflow_version else {
@@ -892,34 +907,45 @@ fn declared_schedule_target(
                         .to_owned(),
                 )
             };
-            let Some(target_entry) = registry.workflow(entry.target.name, version) else {
+            let target_entry = registry.workflow(entry.target.name, version);
+            let unlisted = target_entry.is_none().then(|| {
                 if registry.latest_workflow(entry.target.name).is_none() {
-                    problems.push(problem(
+                    problem(
                         CoreCheckCode::DefinitionReferencedNotListed,
                         &format!("schedule {}", entry.name),
                         format!(
                             "workflow `{}` is named and is not in the definitions",
                             entry.target.name
                         ),
-                    ));
+                    )
                 } else {
-                    problems.push(problem(
+                    problem(
                         CoreCheckCode::DefinitionReferencedNotListed,
                         &format!("schedule {}", entry.name),
                         format!(
                             "workflow version `{} version {version}` is named and is not in the definitions",
                             entry.target.name
                         ),
-                    ));
+                    )
                 }
-                return None;
+            });
+            let retention = match (entry.retention, target_entry) {
+                (Some(retention), _) => {
+                    DeclaredTargetRetention::Resolved(declared_retention(retention))
+                }
+                (None, Some(target_entry)) => {
+                    DeclaredTargetRetention::Resolved(declared_retention(target_entry.retention()))
+                }
+                (None, None) => DeclaredTargetRetention::TargetNotListed,
             };
-            let retention = entry.retention.unwrap_or(target_entry.retention());
-            Some(DeclaredScheduleTarget::Workflow {
-                workflow_name: entry.target.name.to_owned(),
-                version: declared_version(version),
-                retention: declared_retention(retention),
-            })
+            (
+                DeclaredScheduleTarget::Workflow {
+                    workflow_name: entry.target.name.to_owned(),
+                    version: declared_version(version),
+                    retention,
+                },
+                unlisted,
+            )
         }
     }
 }
@@ -1012,16 +1038,9 @@ fn compile_code_schedule(
         }
     };
     let pattern_text = schedule_pattern(entry, problems);
-    let target = declared_schedule_target(entry, registry, problems);
-    if target.is_none()
-        && let Some(text) = pattern_text.as_ref()
-    {
-        problems.extend(horsies_core::check::schedule_pattern_text_problems([(
-            entry.name.clone(),
-            text.clone(),
-        )]));
-    }
-    let (Some(input), Some(pattern_text), Some(target)) = (input, pattern_text, target) else {
+    let (target, unlisted) = declared_schedule_target(entry, registry);
+    let (Some(input), Some(pattern_text)) = (input, pattern_text) else {
+        problems.extend(unlisted);
         return None;
     };
     Some(DeclaredCodeSchedule {
@@ -1060,7 +1079,9 @@ fn retention_classes(
         push_retention_class(&mut classes, RetentionFamily::Workflow, retention);
     }
     for schedule in code_schedules {
-        let class = schedule.target.retention_class();
+        let Some(class) = schedule.target.retention_class() else {
+            continue;
+        };
         push_retention_class(&mut classes, class.family, class.retention);
     }
     classes

@@ -553,6 +553,18 @@ impl DeclaredWorkflowVersion {
     }
 }
 
+/// The retention of a schedule target as the client could resolve it: the
+/// retention that the schedule declares, or the default retention of a target
+/// that the definitions list. The default of a target that the definitions do
+/// not list is unknown: the references rule reports the unlisted target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredTargetRetention {
+    /// The retention of the runs that the schedule fires.
+    Resolved(DeclaredRetention),
+    /// The target is not listed and the schedule names no retention.
+    TargetNotListed,
+}
+
 /// The target of a code schedule, with the retention of the runs it fires.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeclaredScheduleTarget {
@@ -564,29 +576,44 @@ pub enum DeclaredScheduleTarget {
         /// microseconds: above 0, at most `DEADLINE_LENGTH_MAXIMUM`; none:
         /// no deadline.
         deadline_after_micros: Option<DeclaredNumber>,
-        retention: DeclaredRetention,
+        retention: DeclaredTargetRetention,
     },
     Workflow {
         workflow_name: String,
         /// The version that every fire starts: 1 to 32,767.
         version: DeclaredNumber,
-        retention: DeclaredRetention,
+        retention: DeclaredTargetRetention,
     },
 }
 
 impl DeclaredScheduleTarget {
     /// The retention class of the runs that the schedule fires: the
-    /// retention of the target, in the family of the target.
-    pub fn retention_class(&self) -> DeclaredRetentionClass {
+    /// retention of the target, in the family of the target; none when the
+    /// target is not listed and the schedule names no retention.
+    pub fn retention_class(&self) -> Option<DeclaredRetentionClass> {
         match self {
-            Self::Task { retention, .. } => DeclaredRetentionClass {
+            Self::Task {
+                retention: DeclaredTargetRetention::Resolved(retention),
+                ..
+            } => Some(DeclaredRetentionClass {
                 family: RetentionFamily::Task,
                 retention: retention.clone(),
-            },
-            Self::Workflow { retention, .. } => DeclaredRetentionClass {
+            }),
+            Self::Workflow {
+                retention: DeclaredTargetRetention::Resolved(retention),
+                ..
+            } => Some(DeclaredRetentionClass {
                 family: RetentionFamily::Workflow,
                 retention: retention.clone(),
-            },
+            }),
+            Self::Task {
+                retention: DeclaredTargetRetention::TargetNotListed,
+                ..
+            }
+            | Self::Workflow {
+                retention: DeclaredTargetRetention::TargetNotListed,
+                ..
+            } => None,
         }
     }
 }
@@ -773,7 +800,7 @@ mod widened_for_tests {
                 task_name: task_name.clone(),
                 priority: priority.map(DeclaredNumber::from),
                 deadline_after_micros: deadline_after.map(DeclaredNumber::microseconds_of),
-                retention: retention_of(*retention),
+                retention: DeclaredTargetRetention::Resolved(retention_of(*retention)),
             },
             ScheduleTargetSpec::Workflow {
                 workflow_name,
@@ -782,7 +809,7 @@ mod widened_for_tests {
             } => DeclaredScheduleTarget::Workflow {
                 workflow_name: workflow_name.clone(),
                 version: (*version).into(),
-                retention: retention_of(*retention),
+                retention: DeclaredTargetRetention::Resolved(retention_of(*retention)),
             },
         };
         DeclaredCodeSchedule {

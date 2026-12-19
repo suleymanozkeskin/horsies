@@ -379,7 +379,7 @@ describe("a text with a lone surrogate is one TEXT_NOT_UTF8 whose subject names 
   it("an error code, a time zone and a cron text", () => {
     const code = `E${lone}`;
 
-    assertBoth(tasks(taskNamed("occ_lone_error", { errors: [defineError(code)] })), [["TEXT_NOT_UTF8", "error code of task occ_lone_error"]]);
+    assertBoth(tasks(taskNamed("occ_lone_error", { errors: [defineError(code)] })), [["TEXT_NOT_UTF8", "task occ_lone_error error code text"]]);
     assertBoth(scheduled({ timezone: lone }), [["TEXT_NOT_UTF8", "schedule occ_schedule time zone"]]);
     assertBoth(scheduled({ pattern: SchedulePattern.cron(`0 0 * * ${lone}`) }), [["TEXT_NOT_UTF8", "schedule occ_schedule pattern text"]]);
   });
@@ -415,7 +415,7 @@ describe("a declared length reaches the check as given", () => {
 });
 
 describe("a graph node id with a lone surrogate is TEXT_NOT_UTF8 in the client", () => {
-  it("check names the text and does not reach the bridge", () => {
+  function graphWithNodeId(nodeId: string): Program {
     const task = defineTask({
       name: "occ_node_id_task",
       input: h.int(),
@@ -438,21 +438,31 @@ describe("a graph node id with a lone surrogate is TEXT_NOT_UTF8 in the client",
       retention: Retention.days(7),
     });
 
-    const definitions = Definitions({
+    return Definitions({
       tasks: [implement(task, async (_attempt, input) => ok(input))],
       workflows: [
         implement(graph, {
           checkInputs: [1],
           build(g, input) {
-            const node = g.task("a\uD800", task, input);
+            const node = g.task(nodeId, task, input);
 
             return g.end({ output: node, completesWhen: AllOf([node]) });
           },
         }),
       ],
     });
+  }
 
-    assert.deepEqual(checked(definitions), [["TEXT_NOT_UTF8", "workflow occ_node_id_graph version 1 check input 0"]]);
+  it("check names the text and does not reach the bridge", () => {
+    assert.deepEqual(checked(graphWithNodeId("a\uD800")), [["TEXT_NOT_UTF8", "workflow occ_node_id_graph version 1 check input 0"]]);
+  });
+
+  it("a lone low surrogate is TEXT_NOT_UTF8 and is not a defect", () => {
+    assert.deepEqual(checked(graphWithNodeId("a\uDC00")), [["TEXT_NOT_UTF8", "workflow occ_node_id_graph version 1 check input 0"]]);
+  });
+
+  it("an escaped backslash before u is valid text", () => {
+    assert.deepEqual(checked(graphWithNodeId("\\ud800")), []);
   });
 });
 
