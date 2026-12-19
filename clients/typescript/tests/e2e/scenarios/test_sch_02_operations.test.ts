@@ -136,11 +136,18 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
         assert.equal(again.kind, "ALREADY_FIRED", JSON.stringify(again));
 
         if (again.kind === "ALREADY_FIRED") {
-          assert.ok(invariants.isSameId(again.run, fired.run), JSON.stringify({ again, fired }));
+          assert.ok(invariants.isSameId(again.run.id, fired.run.id), JSON.stringify({ again, fired }));
           assert.equal(again.fireTime.getTime(), fired.fireTime.getTime(), JSON.stringify({ again, fired }));
         }
 
-        const waited = await app.wait(prog.tick.ref(fired.run as H.TaskRunId), { maxWait: STEP_BOUND });
+        const firedRun = fired.run;
+
+        if (!("taskName" in firedRun)) {
+          throw new Error(`the fire of the task schedule gave no task run: ${JSON.stringify(fired)}`);
+        }
+
+        assert.equal(firedRun.taskName, prog.tick.name, JSON.stringify(fired));
+        const waited = await app.wait(prog.tick.ref(firedRun.id), { maxWait: STEP_BOUND });
 
         assert.equal(waited.kind, "COMPLETED", JSON.stringify(waited));
 
@@ -150,7 +157,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
 
         assert.equal(listed.length, 1, JSON.stringify(listed));
         assert.ok(
-          listed[0] !== undefined && invariants.isSameId(listed[0].run, fired.run),
+          listed[0] !== undefined && invariants.isSameId(listed[0].run, fired.run.id),
           JSON.stringify(listed),
         );
 
