@@ -582,7 +582,8 @@ __all__ = [
     'CtxReadOtherRunAnsWorkflowStateState',
     'CtxReadOtherRunAnsWorkflowState',
     'CtxReadOtherRunAnsTaskStateStateRunQueueNamed',
-    'CtxReadOtherRunAnsTaskStateStateRunQueueNotQueued',
+    'CtxReadOtherRunAnsTaskStateStateRunQueueInlineStep',
+    'CtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep',
     'CtxReadOtherRunAnsTaskStateStateRunQueue',
     'CtxReadOtherRunAnsTaskStateStateRunIdempotencyKeyDecoded',
     'CtxReadOtherRunAnsTaskStateStateRunIdempotencyKeyErasedErasedRootTaskRun',
@@ -3605,11 +3606,16 @@ class CtxReadOtherRunAnsTaskStateStateRunQueueNamed:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class CtxReadOtherRunAnsTaskStateStateRunQueueNotQueued:
+class CtxReadOtherRunAnsTaskStateStateRunQueueInlineStep:
     pass
 
 
-type CtxReadOtherRunAnsTaskStateStateRunQueue = CtxReadOtherRunAnsTaskStateStateRunQueueNamed | CtxReadOtherRunAnsTaskStateStateRunQueueNotQueued
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep:
+    pass
+
+
+type CtxReadOtherRunAnsTaskStateStateRunQueue = CtxReadOtherRunAnsTaskStateStateRunQueueNamed | CtxReadOtherRunAnsTaskStateStateRunQueueInlineStep | CtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -11470,9 +11476,14 @@ def _dec_CtxReadOtherRunAnsTaskStateStateRunQueueNamed(raw: object, dec: WireDec
     )
 
 
-def _dec_CtxReadOtherRunAnsTaskStateStateRunQueueNotQueued(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateStateRunQueueNotQueued:
-    _ = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskStateStateRunQueueNotQueued')
-    return CtxReadOtherRunAnsTaskStateStateRunQueueNotQueued()
+def _dec_CtxReadOtherRunAnsTaskStateStateRunQueueInlineStep(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateStateRunQueueInlineStep:
+    _ = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskStateStateRunQueueInlineStep')
+    return CtxReadOtherRunAnsTaskStateStateRunQueueInlineStep()
+
+
+def _dec_CtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep:
+    _ = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep')
+    return CtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep()
 
 
 def _dec_CtxReadOtherRunAnsTaskStateStateRunQueue(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateStateRunQueue:
@@ -11480,8 +11491,10 @@ def _dec_CtxReadOtherRunAnsTaskStateStateRunQueue(raw: object, dec: WireDecoder)
     tag_val = dec.expect_str(obj.get('kind'), 'CtxReadOtherRunAnsTaskStateStateRunQueue.kind')
     if tag_val == 'named':
         return _dec_CtxReadOtherRunAnsTaskStateStateRunQueueNamed(obj, dec)
-    elif tag_val == 'not_queued':
-        return _dec_CtxReadOtherRunAnsTaskStateStateRunQueueNotQueued(obj, dec)
+    elif tag_val == 'inline_step':
+        return _dec_CtxReadOtherRunAnsTaskStateStateRunQueueInlineStep(obj, dec)
+    elif tag_val == 'database_step':
+        return _dec_CtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsTaskStateStateRunQueue')
 
 

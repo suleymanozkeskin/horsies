@@ -130,7 +130,7 @@ async fn the_state_of_an_inline_step_task_run_during_its_attempt_is_its_live_att
     assert!(live.claimed_at.is_some() && live.begun_at.is_some());
     assert_eq!(
         detail.run.queue,
-        crate::core::history::reads::RunQueue::NotQueued
+        crate::core::history::reads::RunQueue::InlineStep
     );
 }
 

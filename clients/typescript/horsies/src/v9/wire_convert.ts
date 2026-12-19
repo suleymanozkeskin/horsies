@@ -224,10 +224,21 @@ export function taskRunStatus(code: TaskRunStateCode, end: RunEndKind | undefine
   return { kind: "ENDED", end, text: `ENDED ${end}` };
 }
 
-/** Where a task run waits. A run that is not queued is an inline step run: the core's answer does not tell it from a
- * database step run (the core does not name which yet). */
-export function taskRunQueue(queue: { readonly kind: "named"; readonly name: string } | { readonly kind: "not_queued" }): TaskRunQueue {
-  return queue.kind === "named" ? { kind: "ON_QUEUE", name: queue.name } : { kind: "INLINE_STEP_RUN" };
+/** Where a task run waits: a queue by name, or the wake-up of its workflow run (an inline or a database step). */
+export function taskRunQueue(
+  queue:
+    | { readonly kind: "named"; readonly name: string }
+    | { readonly kind: "inline_step" }
+    | { readonly kind: "database_step" },
+): TaskRunQueue {
+  switch (queue.kind) {
+    case "named":
+      return { kind: "ON_QUEUE", name: queue.name };
+    case "inline_step":
+      return { kind: "INLINE_STEP_RUN" };
+    case "database_step":
+      return { kind: "DATABASE_STEP_RUN" };
+  }
 }
 
 /** The state of a workflow run as a status. `pauseReason` and `quarantine` are the facts that the states

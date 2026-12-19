@@ -176,7 +176,8 @@ wire_union_rw!(RunQueue, "kind", {
     RunQueue::Named(name) => "named" {
         name: QueueNameText = text(name),
     } => RunQueue::Named(name.0),
-    RunQueue::NotQueued => "not_queued" {} => RunQueue::NotQueued,
+    RunQueue::InlineStep => "inline_step" {} => RunQueue::InlineStep,
+    RunQueue::DatabaseStep => "database_step" {} => RunQueue::DatabaseStep,
 });
 
 wire_answer!(DeclaredErrorCode {

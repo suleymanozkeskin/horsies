@@ -1345,7 +1345,8 @@ __all__ = [
     'SignalOrStartWorkflowInCallerAns',
     'ReadTaskStateReq',
     'ReadTaskStateAnsRunQueueNamed',
-    'ReadTaskStateAnsRunQueueNotQueued',
+    'ReadTaskStateAnsRunQueueInlineStep',
+    'ReadTaskStateAnsRunQueueDatabaseStep',
     'ReadTaskStateAnsRunQueue',
     'ReadTaskStateAnsRunIdempotencyKeyDecoded',
     'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootTaskRun',
@@ -8980,11 +8981,16 @@ class ReadTaskStateAnsRunQueueNamed:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ReadTaskStateAnsRunQueueNotQueued:
+class ReadTaskStateAnsRunQueueInlineStep:
     pass
 
 
-type ReadTaskStateAnsRunQueue = ReadTaskStateAnsRunQueueNamed | ReadTaskStateAnsRunQueueNotQueued
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsRunQueueDatabaseStep:
+    pass
+
+
+type ReadTaskStateAnsRunQueue = ReadTaskStateAnsRunQueueNamed | ReadTaskStateAnsRunQueueInlineStep | ReadTaskStateAnsRunQueueDatabaseStep
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -26342,9 +26348,14 @@ def _dec_ReadTaskStateAnsRunQueueNamed(raw: object, dec: WireDecoder) -> ReadTas
     )
 
 
-def _dec_ReadTaskStateAnsRunQueueNotQueued(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunQueueNotQueued:
-    _ = dec.expect_dict(raw, 'ReadTaskStateAnsRunQueueNotQueued')
-    return ReadTaskStateAnsRunQueueNotQueued()
+def _dec_ReadTaskStateAnsRunQueueInlineStep(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunQueueInlineStep:
+    _ = dec.expect_dict(raw, 'ReadTaskStateAnsRunQueueInlineStep')
+    return ReadTaskStateAnsRunQueueInlineStep()
+
+
+def _dec_ReadTaskStateAnsRunQueueDatabaseStep(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunQueueDatabaseStep:
+    _ = dec.expect_dict(raw, 'ReadTaskStateAnsRunQueueDatabaseStep')
+    return ReadTaskStateAnsRunQueueDatabaseStep()
 
 
 def _dec_ReadTaskStateAnsRunQueue(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunQueue:
@@ -26352,8 +26363,10 @@ def _dec_ReadTaskStateAnsRunQueue(raw: object, dec: WireDecoder) -> ReadTaskStat
     tag_val = dec.expect_str(obj.get('kind'), 'ReadTaskStateAnsRunQueue.kind')
     if tag_val == 'named':
         return _dec_ReadTaskStateAnsRunQueueNamed(obj, dec)
-    elif tag_val == 'not_queued':
-        return _dec_ReadTaskStateAnsRunQueueNotQueued(obj, dec)
+    elif tag_val == 'inline_step':
+        return _dec_ReadTaskStateAnsRunQueueInlineStep(obj, dec)
+    elif tag_val == 'database_step':
+        return _dec_ReadTaskStateAnsRunQueueDatabaseStep(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for ReadTaskStateAnsRunQueue')
 
 

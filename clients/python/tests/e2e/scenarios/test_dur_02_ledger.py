@@ -291,3 +291,43 @@ async def test_dur_02_repro_database_step_starts_a_workflow_in_its_transaction(s
         end = await wait_for_end(app, started.run, bound=RECOVERY_BOUND)
         assert isinstance(end, horsies.Completed), end
         assert end.value.entry == 'COMPLETED EntryPosted', end.value
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODE_PARAMS)
+async def test_dur_02_the_state_of_a_step_task_run_names_the_wake_up_it_ran_in(scenario: Scenario, mode: Mode) -> None:
+    """`app.state` of the task run of an inline step reads `InlineStepRun`, of a database step `DatabaseStepRun`: a step
+    task run runs inside a wake-up of its workflow run and has no queue. The core once answered both with one wire
+    form, `not_queued`, and the state read raised `HorsiesDefect` for each of them. No kill."""
+    prog = lp.program(mode)
+    lp.install_rows(scenario.url)
+    for gate in (lp.GATE_SIGN, lp.GATE_STAMP, lp.GATE_POST_ENTRY):
+        ledger.open_gate(scenario.url, gate)
+    worker = scenario.workers.start(LOCATOR.format(mode=mode.value), name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        started = await when_range_open(lambda: app.start(prog.post_ledger, lp.PostingRef(entry_id=ENTRY)))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+        end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
+        assert isinstance(end, horsies.Completed), end
+
+        steps_of_kind = (
+            (horsies.StepKind.INLINE_TASK, (prog.compute_fee, prog.quote_fx, prog.check_limits, prog.sign, prog.stamp)),
+            (horsies.StepKind.DATABASE_STEP, (prog.post_entry, prog.reject_entry, prog.flaky_entry, prog.bad_entry)),
+        )
+        expected_queue: dict[horsies.StepKind, horsies.TaskRunQueue] = {
+            horsies.StepKind.INLINE_TASK: horsies.InlineStepRun(),
+            horsies.StepKind.DATABASE_STEP: horsies.DatabaseStepRun(),
+        }
+        for kind, definitions in steps_of_kind:
+            numbers = await step_numbers_of_kind(app, run, kind)
+            assert len(numbers) == len(definitions), (kind, numbers)
+            for number, definition in zip(numbers, definitions, strict=True):
+                made = await inv.step_run_id(app, run, number, definition)
+                assert made is not None, f'step {number} ({kind}) made no run'
+                state = await app.state(horsies.TaskRunRef.of_id(made))
+                assert isinstance(state, horsies.Found), f'step {number} ({kind}): {state}'
+                assert state.value.queue == expected_queue[kind], f'step {number} ({kind}): {state.value}'
+                assert isinstance(state.value.state, horsies.RunEnded), f'step {number} ({kind}): {state.value}'

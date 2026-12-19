@@ -2710,13 +2710,18 @@ export interface CtxReadOtherRunAnsTaskStateStateRunQueueNamed {
   readonly name: string;
 }
 
-export interface CtxReadOtherRunAnsTaskStateStateRunQueueNotQueued {
-  readonly kind: "not_queued";
+export interface CtxReadOtherRunAnsTaskStateStateRunQueueInlineStep {
+  readonly kind: "inline_step";
+}
+
+export interface CtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep {
+  readonly kind: "database_step";
 }
 
 export type CtxReadOtherRunAnsTaskStateStateRunQueue =
   | CtxReadOtherRunAnsTaskStateStateRunQueueNamed
-  | CtxReadOtherRunAnsTaskStateStateRunQueueNotQueued;
+  | CtxReadOtherRunAnsTaskStateStateRunQueueInlineStep
+  | CtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep;
 
 export interface CtxReadOtherRunAnsTaskStateStateRunIdempotencyKeyDecoded {
   readonly kind: "decoded";
@@ -12120,10 +12125,16 @@ function decCtxReadOtherRunAnsTaskStateStateRunQueueNamed(raw: WireJson | undefi
   };
 }
 
-function decCtxReadOtherRunAnsTaskStateStateRunQueueNotQueued(raw: WireJson | undefined, dec: WireDecoder): CtxReadOtherRunAnsTaskStateStateRunQueueNotQueued {
-  dec.expectObject(raw, "CtxReadOtherRunAnsTaskStateStateRunQueueNotQueued");
+function decCtxReadOtherRunAnsTaskStateStateRunQueueInlineStep(raw: WireJson | undefined, dec: WireDecoder): CtxReadOtherRunAnsTaskStateStateRunQueueInlineStep {
+  dec.expectObject(raw, "CtxReadOtherRunAnsTaskStateStateRunQueueInlineStep");
 
-  return { kind: "not_queued" };
+  return { kind: "inline_step" };
+}
+
+function decCtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep(raw: WireJson | undefined, dec: WireDecoder): CtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep {
+  dec.expectObject(raw, "CtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep");
+
+  return { kind: "database_step" };
 }
 
 function decCtxReadOtherRunAnsTaskStateStateRunQueue(raw: WireJson | undefined, dec: WireDecoder): CtxReadOtherRunAnsTaskStateStateRunQueue {
@@ -12133,8 +12144,10 @@ function decCtxReadOtherRunAnsTaskStateStateRunQueue(raw: WireJson | undefined, 
   switch (tagVal) {
     case "named":
       return decCtxReadOtherRunAnsTaskStateStateRunQueueNamed(obj, dec);
-    case "not_queued":
-      return decCtxReadOtherRunAnsTaskStateStateRunQueueNotQueued(obj, dec);
+    case "inline_step":
+      return decCtxReadOtherRunAnsTaskStateStateRunQueueInlineStep(obj, dec);
+    case "database_step":
+      return decCtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxReadOtherRunAnsTaskStateStateRunQueue`);
   }

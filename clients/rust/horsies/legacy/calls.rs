@@ -378,7 +378,8 @@ pub(crate) fn task_run_state_of(state: &PublicTaskRunState) -> TaskRunState {
         task_name: facts.task_name.clone(),
         queue: match &facts.queue {
             horsies_core::operations::reads::RunQueue::Named(name) => Some(name.clone()),
-            horsies_core::operations::reads::RunQueue::NotQueued => None,
+            horsies_core::operations::reads::RunQueue::InlineStep
+            | horsies_core::operations::reads::RunQueue::DatabaseStep => None,
         },
         origin: crate::convert::origin_of(&facts.origin),
         sent_at: facts.sent_at,
