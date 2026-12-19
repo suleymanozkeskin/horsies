@@ -27,6 +27,7 @@ use crate::check::{
     CHECK_TEXT_MAXIMUM_BYTES,
 };
 use crate::client::IdClock;
+use crate::core::config::app_databases::APP_DATABASE_NAME_MAX_BYTES;
 use crate::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, OPERATOR_REASON_MAXIMUM, QUEUE_NAME_MAX_BYTES,
 };
@@ -89,6 +90,16 @@ pub struct DrainWorkerRequest {
 wire_request!(DrainWorkerRequest {
     worker: WorkerIdText => CallField::Worker,
     reason: ReasonWire => CallField::Reason,
+});
+
+/// The members of an `install_outbox` call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallOutboxRequest {
+    pub database: Text<APP_DATABASE_NAME_MAX_BYTES>,
+}
+
+wire_request!(InstallOutboxRequest {
+    database: Text<APP_DATABASE_NAME_MAX_BYTES> => CallField::Database,
 });
 
 /// A new command id for the call `call`, minted from the clock of the run
@@ -360,3 +371,12 @@ wire_union!(LiveCheck, "kind", {
         },
     },
 });
+
+wire_union!(
+    crate::operations::ops::OutboxInstallAnswer,
+    "kind",
+    {
+        crate::operations::ops::OutboxInstallAnswer::Installed => "installed" {},
+        crate::operations::ops::OutboxInstallAnswer::AlreadyCurrent => "already_current" {},
+    }
+);

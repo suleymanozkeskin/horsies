@@ -24,12 +24,12 @@ use crate::outcomes::{
     DeferredSendKeyed, DeferredSignal, DeferredSignalOrStart, DeferredStart, DeferredStartBatch,
     DeferredStartBatchKeyed, DeferredStartKeyed, EncodedWorkflowRunRef, EndHooksAnswer,
     EndRequestOutcome, FeedReadOutcome, FireOutcome, HeldCall, KeyedRerunOutcome, KeyedSendOutcome,
-    KeyedStartOutcome, LiveCheckAnswer, OutputWaitAnswer, PublishedAnswer, PublishedWaitAnswer,
-    RegisterOutcome, Repeatable, ReplayAnswer, ReplyWaitAnswer, RerunHeld, RerunOnCommit,
-    RerunOutcome, RunForKeyAnswer, ScheduleCreateOutcome, SendBatchHeld, SendHeld, SendOutcome,
-    SentOnCommit, SetMaxOpenOutcome, SignalHeld, SignalOrStartHeld, SignalOrStartOutcome,
-    SignalOutcome, Signaled, StartBatchHeld, StartHeld, StartOutcome, StateWaitAnswer,
-    UnregisterOutcome, VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
+    KeyedStartOutcome, LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer, PublishedAnswer,
+    PublishedWaitAnswer, RegisterOutcome, Repeatable, ReplayAnswer, ReplyWaitAnswer, RerunHeld,
+    RerunOnCommit, RerunOutcome, RunForKeyAnswer, ScheduleCreateOutcome, SendBatchHeld, SendHeld,
+    SendOutcome, SentOnCommit, SetMaxOpenOutcome, SignalHeld, SignalOrStartHeld,
+    SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld, StartHeld, StartOutcome,
+    StateWaitAnswer, UnregisterOutcome, VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
 };
 use crate::reasons::*;
 use crate::run_ops::IntoStepAddress;
@@ -1889,6 +1889,12 @@ impl Ops {
     /// The checks of `horsies check --live`: this build against the live database.
     pub async fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason> {
         crate::surfaces::check_live(&self.shared).await
+    }
+    /// Installs the outbox table and its queue index in the separate app database `database` (idempotent; one
+    /// transaction). The schema must exist. The answer is `OutboxInstalled`, `OutboxAlreadyCurrent` or
+    /// `OutboxNotInstalled(reason)`.
+    pub async fn install_outbox(&self, database: &str) -> OutboxInstallOutcome {
+        crate::surfaces::install_outbox(&self.shared, database).await
     }
     /// Runs this build's durable-function code against the records of its open runs, with no side effect.
     /// `max_runs`: 1 to 1,000,000.

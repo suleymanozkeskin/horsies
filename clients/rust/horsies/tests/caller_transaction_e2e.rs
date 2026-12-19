@@ -8,9 +8,10 @@
 use std::time::Duration;
 
 use horsies::{
-    CallerStatementCause, CallerTransactionFailed, Definitions, Execution, NoError, Queue,
-    Retention, Retry, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings,
-    TransactionSendReason, WaitAnswer,
+    AppDatabase, CallerStatementCause, CallerTransactionFailed, Client, Config, Database,
+    Definitions, Execution, NoError, OutboxInstallDeploy, OutboxInstallInvalid,
+    OutboxInstallOutcome, OutboxInstallReason, Queue, RelayWake, Retention, Retry, Task, TaskSpec,
+    TestRuntime, TestRuntimeReason, TestSettings, TransactionSendReason, WaitAnswer,
 };
 
 const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
@@ -128,6 +129,80 @@ async fn a_send_on_an_aborted_caller_transaction_is_refused_with_its_own_cause()
             Ok(())
         })
         .await;
+    scope.expect("scope");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn install_outbox_creates_the_table_on_a_fresh_app_database_then_answers_already_current() {
+    let main = ScratchDatabase::create("outbox_install_main");
+    let app = ScratchDatabase::create("outbox_install_app");
+    let main_url = main.url.clone();
+    let app_url = app.url.clone();
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        defs(),
+        TestSettings::new(main_url.clone()),
+        async |_runtime| {
+            let config =
+                Config::new(Database::new(main_url.clone())).app_database(AppDatabase::new(
+                    "orders",
+                    app_url.clone(),
+                    RelayWake::Poll(Duration::from_millis(100)),
+                ));
+            let client = Client::create(defs(), config).expect("the client config is valid");
+            let first = client.ops().install_outbox("orders").await;
+            assert!(
+                matches!(first, OutboxInstallOutcome::OutboxInstalled),
+                "{first:?}"
+            );
+            let second = client.ops().install_outbox("orders").await;
+            assert!(
+                matches!(second, OutboxInstallOutcome::OutboxAlreadyCurrent),
+                "{second:?}"
+            );
+            let unknown = client.ops().install_outbox("not_declared").await;
+            match unknown {
+                OutboxInstallOutcome::OutboxNotInstalled(OutboxInstallReason::InvalidCall(
+                    reason,
+                )) => {
+                    assert_eq!(reason.code, OutboxInstallInvalid::AppDatabaseNotInConfig);
+                }
+                other => panic!("an undeclared app database is an invalid call, got {other:?}"),
+            }
+            let (pg, connection) = tokio_postgres::connect(&app_url, tokio_postgres::NoTls)
+                .await
+                .expect("tokio-postgres connect to the app database");
+            let connection_task = tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            pg.batch_execute(
+                "DROP TABLE public.horsies_app_outbox; \
+                 CREATE TABLE public.horsies_app_outbox \
+                 (command_id uuid PRIMARY KEY, kind smallint NOT NULL)",
+            )
+            .await
+            .expect("replace the outbox table with an old one");
+            drop(pg);
+            connection_task.abort();
+            let old = client.ops().install_outbox("orders").await;
+            match old {
+                OutboxInstallOutcome::OutboxNotInstalled(OutboxInstallReason::DeployError(
+                    reason,
+                )) => {
+                    assert_eq!(reason.code, OutboxInstallDeploy::AppDatabaseOutboxSchemaOld);
+                    assert!(reason.detail.contains("pre-1.0"), "{}", reason.detail);
+                    assert!(
+                        reason.detail.contains("drop the old table"),
+                        "{}",
+                        reason.detail
+                    );
+                }
+                other => panic!("an old outbox table is a deploy refusal, got {other:?}"),
+            }
+            client.close().await;
+            Ok(())
+        },
+    )
+    .await;
     scope.expect("scope");
 }
 

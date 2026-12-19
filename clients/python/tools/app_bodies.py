@@ -113,6 +113,7 @@ from horsies.core.wire_reads import (
     decode_health_reply,
     decode_history_reply,
     decode_input_reply,
+    decode_install_outbox_reply,
     decode_limit_state_reply,
     decode_list_limit_runs_reply,
     decode_list_runs_reply,
@@ -1036,6 +1037,10 @@ APP_BODIES[(_O, 'check_live')] = '''\
 meta, values = wo.encode_check_live(wo.CheckLiveReq())
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_check_live_reply(answered, ans_meta, ans_values)'''
+APP_BODIES[(_O, 'install_outbox')] = '''\
+meta, values = wo.encode_install_outbox(wo.InstallOutboxReq(database=database))
+answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
+return decode_install_outbox_reply(answered, ans_meta, ans_values)'''
 APP_BODIES[(_O, 'replay_test')] = '''\
 meta, values = wo.encode_replay_test(wo.ReplayTestReq(max_runs=max_runs))
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)

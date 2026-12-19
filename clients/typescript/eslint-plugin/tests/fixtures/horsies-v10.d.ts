@@ -205,7 +205,9 @@ export type DeployCode =
   | "SESSION_URL_KEEPS_NO_SESSION_STATE"
   | "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED"
   | "LISTENER_SUBSCRIPTION_LIMIT_REACHED"
-  | "DATABASE_DATA_CORRUPTED";
+  | "DATABASE_DATA_CORRUPTED"
+  | "APP_DATABASE_IS_HORSIES_DATABASE"
+  | "APP_DATABASE_OUTBOX_SCHEMA_OLD";
 
 /** The causes of `InvalidCall`: a value refused at the call boundary. Each call gives only the codes of its own set. */
 export type InvalidCallCode =
@@ -388,6 +390,7 @@ export type CallName =
   | "DATABASE_TIME"
   | "CHECK_LIVE"
   | "REPLAY_TEST"
+  | "INSTALL_OUTBOX"
   | "SERVE"
   | "CREATE"
   | "CHECK"
@@ -2410,6 +2413,14 @@ export interface LiveCheckFoundProblems extends Outcome<"LIVE_CHECK_FOUND_PROBLE
 export interface NotChecked<Why extends Reason = CheckLiveReason> extends Outcome<"NOT_CHECKED"> {
   readonly reason: Why;
 }
+/** The call created the outbox table and its queue index in the separate app database. */
+export interface OutboxInstalled extends Outcome<"OUTBOX_INSTALLED"> {}
+/** The outbox table and its queue index were already those of this build; the call wrote nothing. */
+export interface OutboxAlreadyCurrent extends Outcome<"OUTBOX_ALREADY_CURRENT"> {}
+/** Nothing was installed, and the app database is unchanged. */
+export interface OutboxNotInstalled<Why extends Reason = OutboxInstallReason> extends Outcome<"OUTBOX_NOT_INSTALLED"> {
+  readonly reason: Why;
+}
 
 // ── attempt.stopRequest ──────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -3000,6 +3011,7 @@ export type FeedReadReason = FeedGap | FeedReaderNotRegistered | FeedPositionAhe
 export type DrainWorkerReason = WorkerNotFound | WorkerAlreadyDeclaredDead | OpsDrainFaults;
 export type ReplayTestReason = ReplayTestFaults;
 export type CheckLiveReason = OpsReadFaults;
+export type OutboxInstallReason = OutboxInstallFaults;
 
 export type ScheduleCreateOutcome = Created | ScheduleNameTaken | NotCreated<ScheduleCreateReason> | MaybeCreated;
 export type ScheduleFireOutcome = Fired | AlreadyFired | NotFired<ScheduleFireReason> | MaybeFired;
@@ -3012,6 +3024,7 @@ export type FeedUnregisterOutcome = ReaderRemoved | ReaderAlreadyAbsent | NotRem
 export type FeedReadOutcome = FeedWindow | FeedEmpty | NotRead<FeedReadReason> | MaybeRead;
 export type ReplayTestOutcome = ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested<ReplayTestReason>;
 export type CheckLiveOutcome = LiveCheckPassed | LiveCheckFoundProblems | NotChecked<CheckLiveReason>;
+export type OutboxInstallOutcome = OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled<OutboxInstallReason>;
 
 // ── what a body returns ──────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -5259,6 +5272,9 @@ export interface Ops {
   databaseTime(): Promise<Found<Date> | NotRead<OpsReadFaults>>;
   /** The live checks of this build against the database. */
   checkLive(): Promise<CheckLiveOutcome>;
+  /** Installs the outbox table and its queue index in the separate app database `database` (idempotent; one
+   * transaction). The schema must exist. */
+  installOutbox(database: string): Promise<OutboxInstallOutcome>;
   /** Replays the open runs of each durable function on this build, with no side effect. `maxRuns`: 1 to 1,000,000. */
   replayTest(options: { readonly maxRuns: number }): Promise<ReplayTestOutcome>;
   /** Registers a best-effort local callback for each event that this worker process writes (not durable: use `feed`).
@@ -5570,7 +5586,8 @@ export type OutcomeKind =
   | "NOT_CHECKED" | "NOT_COMMITTED" | "NOT_COMPLETED" | "NOT_CREATED" | "NOT_FIRED" | "NOT_PUBLISHED_YET" | "NOT_READ"
   | "NOT_REGISTERED" | "NOT_REMOVED" | "NOT_RERUN" | "NOT_SENT" | "NOT_SIGNALED" | "NOT_SIGNALED_OR_STARTED"
   | "NOT_STARTED" | "NOT_TESTED" | "NO_CHANGE_YET" | "NO_NEW_VALUE_YET" | "NO_OUTPUT_YET" | "NO_RUN_FOR_KEY"
-  | "NO_STOP_REQUEST" | "OK" | "OUTPUT_DONE" | "OUTPUT_READ" | "PUBLISHED" | "READER_ALREADY_ABSENT"
+  | "NO_STOP_REQUEST" | "OK" | "OUTBOX_ALREADY_CURRENT" | "OUTBOX_INSTALLED" | "OUTBOX_NOT_INSTALLED" | "OUTPUT_DONE"
+  | "OUTPUT_READ" | "PUBLISHED" | "READER_ALREADY_ABSENT"
   | "READER_ALREADY_REGISTERED" | "READER_REGISTERED" | "READER_REMOVED" | "REPLAY_CLEAN" | "REPLAY_FOUND_PROBLEMS"
   | "REPLAY_INCOMPLETE" | "REPLIED" | "REPLY_NOT_COMING" | "RERUN" | "RERUN_HELD" | "RERUN_ON_COMMIT" | "ROLLED_BACK"
   | "RUN_ENDED_VALUE_TOO_LARGE" | "SCHEDULE_NAME_TAKEN" | "SECOND" | "SEEN" | "SEND_BATCH_HELD" | "SEND_HELD" | "SENT"
@@ -7004,6 +7021,24 @@ export type OpsDrainDeploy =
 export type OpsDrainInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
 export type OpsDrainFaults =
   | TransientError<OpsDrainTransient> | DeployError<OpsDrainDeploy> | InvalidCall<OpsDrainInvalid>;
+
+// profile outbox_install
+export type OutboxInstallTransient =
+  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
+  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
+  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
+  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
+  | "APP_DATABASE_UNREACHABLE";
+export type OutboxInstallDeploy =
+  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
+  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED" | "DATABASE_READ_ONLY"
+  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
+  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "APP_DATABASE_READ_REFUSED"
+  | "APP_DATABASE_IS_HORSIES_DATABASE" | "APP_DATABASE_OUTBOX_SCHEMA_OLD";
+export type OutboxInstallInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "APP_DATABASE_NOT_IN_CONFIG" | "TEXT_NOT_UTF8";
+export type OutboxInstallFaults =
+  | TransientError<OutboxInstallTransient> | DeployError<OutboxInstallDeploy> | InvalidCall<OutboxInstallInvalid>;
 
 // profile replay_test
 export type ReplayTestTransient =

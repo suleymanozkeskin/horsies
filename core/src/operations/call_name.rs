@@ -136,6 +136,8 @@ pub enum CallName {
     CheckLive,
     /// The call `REPLAY_TEST`.
     ReplayTest,
+    /// The call `INSTALL_OUTBOX`.
+    InstallOutbox,
     /// The call `SERVE`.
     Serve,
     /// The call `PARSE`.
@@ -146,7 +148,7 @@ pub enum CallName {
 
 impl CallName {
     /// Every call name, in the order of the v9 catalog.
-    pub const ALL: [Self; 62] = [
+    pub const ALL: [Self; 63] = [
         Self::Send,
         Self::SendBatch,
         Self::Start,
@@ -206,6 +208,7 @@ impl CallName {
         Self::DatabaseTime,
         Self::CheckLive,
         Self::ReplayTest,
+        Self::InstallOutbox,
         Self::Serve,
         Self::Parse,
         Self::TestRuntime,

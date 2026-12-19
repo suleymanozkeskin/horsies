@@ -120,20 +120,25 @@ def _producer(env: LiveEnv) -> horsies.AsyncHorsies:
     return created.value
 
 
-async def _wait_for_worker(env: LiveEnv) -> None:
-    """Waits for the worker, then runs one task and one workflow: a new worker opens the id ranges of today with the
-    first runs, and a call in a caller transaction needs an open range."""
+async def _until_worker_live(env: LiveEnv) -> None:
+    """Waits until one live worker shows in `ops.health()`."""
     async with _producer(env) as app:
         deadline = time.monotonic() + 30.0
         last: object = None
         while time.monotonic() < deadline:
             health = await app.ops.health()
             if isinstance(health, horsies.Found) and len(health.value.workers) >= 1:
-                break
+                return
             last = health
             await asyncio.sleep(0.2)
-        else:
-            raise AssertionError(f'the worker did not show in ops.health() within 30 s: {last}')
+        raise AssertionError(f'the worker did not show in ops.health() within 30 s: {last}')
+
+
+async def _wait_for_worker(env: LiveEnv) -> None:
+    """Waits for the worker, then runs one task and one workflow: a new worker opens the id ranges of today with the
+    first runs, and a call in a caller transaction needs an open range."""
+    async with _producer(env) as app:
+        await _until_worker_live(env)
         warm = Effect(label='warm-up', marker_dir=str(env.marker_dir))
         sent = await _until_written(lambda: app.send(tx_effect, warm))
         started = await _until_written(lambda: app.start(tx_flow, warm))
@@ -154,24 +159,50 @@ async def _until_written(call: Callable[[], Awaitable[Any]]) -> Any:
     return outcome
 
 
-_OUTBOX_DDL = (
-    'CREATE TABLE IF NOT EXISTS public.horsies_app_outbox ('
-    ' command_id uuid NOT NULL,'
-    ' queued_at timestamptz NOT NULL DEFAULT now(),'
-    ' kind smallint NOT NULL,'
-    ' payload bytea NOT NULL,'
-    ' CONSTRAINT horsies_app_outbox_pkey PRIMARY KEY (command_id),'
-    ' CONSTRAINT horsies_app_outbox_kind_known CHECK (kind BETWEEN 1 AND 8),'
-    ' CONSTRAINT horsies_app_outbox_payload_length CHECK (octet_length(payload) BETWEEN 1 AND 269484032))',
-    'CREATE INDEX IF NOT EXISTS horsies_app_outbox_queued ON public.horsies_app_outbox (queued_at, command_id)',
-)
-"""The outbox table of an app database, as the core defines it (`ensure_app_outbox_schema`): no horsies command installs it."""
+async def _install_outbox(env: LiveEnv) -> None:
+    """Installs the outbox table of the fresh app database with the one horsies call."""
+    async with _producer(env) as app:
+        outcome = await app.ops.install_outbox(APP_DATABASE_NAME)
+    assert isinstance(outcome, horsies.OutboxInstalled), outcome
 
 
-def _install_outbox(app_db_url: str) -> None:
-    with psycopg.connect(app_db_url, autocommit=True) as conn:
-        for statement in _OUTBOX_DDL:
-            conn.execute(statement)  # type: ignore[arg-type]
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_install_outbox_on_a_fresh_app_database_is_idempotent_and_refuses_an_old_table(live_env: LiveEnv) -> None:
+    """The install call creates the outbox table and its queue index on a fresh app database, reports the current
+    table on the second call, refuses an old table with the action to take, and refuses a name it does not declare."""
+    app_admin_url, app_db_name, app_db_url = create_temp_database()
+    try:
+        created = horsies.AsyncHorsies.create(
+            DEFINITIONS,
+            database=horsies.Database(url=live_env.db_url),
+            app_databases=(
+                horsies.AppDatabase(
+                    APP_DATABASE_NAME, url=app_db_url, relay_wake=horsies.RelayWake.poll(timedelta(milliseconds=100))
+                ),
+            ),
+        )
+        assert isinstance(created, horsies.Ok), created
+        async with created.value as app:
+            first = await app.ops.install_outbox(APP_DATABASE_NAME)
+            assert isinstance(first, horsies.OutboxInstalled), first
+            assert _count(app_db_url, 'SELECT count(*) FROM public.horsies_app_outbox', ()) == 0
+            second = await app.ops.install_outbox(APP_DATABASE_NAME)
+            assert isinstance(second, horsies.OutboxAlreadyCurrent), second
+
+            unknown = await app.ops.install_outbox('not_declared')
+            assert isinstance(unknown, horsies.OutboxNotInstalled), unknown
+            assert isinstance(unknown.reason, horsies.InvalidCall) and unknown.reason.code is horsies.InvalidCallCode.APP_DATABASE_NOT_IN_CONFIG, unknown
+
+            with psycopg.connect(app_db_url, autocommit=True) as conn:
+                conn.execute('DROP TABLE public.horsies_app_outbox')
+                conn.execute('CREATE TABLE public.horsies_app_outbox (command_id uuid PRIMARY KEY, kind smallint NOT NULL)')
+            old = await app.ops.install_outbox(APP_DATABASE_NAME)
+            assert isinstance(old, horsies.OutboxNotInstalled), old
+            assert isinstance(old.reason, horsies.DeployError) and old.reason.code is horsies.DeployCode.APP_DATABASE_OUTBOX_SCHEMA_OLD, old
+            assert 'pre-1.0' in old.reason.detail and 'drop' in old.reason.detail and 'install_outbox' in old.reason.detail, old.reason.detail
+    finally:
+        drop_temp_database(app_admin_url, app_db_name)
 
 
 @pytest.fixture(scope='module')
@@ -182,7 +213,15 @@ def live_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveEnv]:
     marker_dir = folder / 'markers'
     marker_dir.mkdir()
     env = LiveEnv(db_url=db_url, app_db_url=app_db_url, marker_dir=marker_dir)
-    _install_outbox(app_db_url)
+    # A worker without an app database installs the horsies schema, so the application installs the outbox table
+    # before the worker that serves the app database starts.
+    with _worker_process(
+        'tests.e2e.caller_tx_apps:caller_tx_app',
+        {'DATABASE_URL': db_url, 'HORSIES_APP_DATABASE_URL': ''},
+        folder / 'schema-worker.log',
+    ):
+        asyncio.run(_until_worker_live(env))
+    asyncio.run(_install_outbox(env))
     try:
         with _worker_process(
             'tests.e2e.caller_tx_apps:caller_tx_app',
@@ -706,9 +745,15 @@ async def test_a_held_start_committed_while_no_worker_runs_is_applied_when_the_n
     marker_dir = tmp_path / 'markers'
     marker_dir.mkdir()
     env = LiveEnv(db_url=db_url, app_db_url=app_db_url, marker_dir=marker_dir)
-    _install_outbox(app_db_url)
     worker_env = {'DATABASE_URL': db_url, 'HORSIES_APP_DATABASE_URL': app_db_url}
     try:
+        with _worker_process(
+            'tests.e2e.caller_tx_apps:caller_tx_app',
+            {'DATABASE_URL': db_url, 'HORSIES_APP_DATABASE_URL': ''},
+            tmp_path / 'schema-worker.log',
+        ):
+            await _until_worker_live(env)
+        await _install_outbox(env)
         with _worker_process('tests.e2e.caller_tx_apps:caller_tx_app', worker_env, tmp_path / 'first-worker.log'):
             await _wait_for_worker(env)
         async with _app_of(env) as app:

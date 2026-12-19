@@ -217,6 +217,9 @@ class CallName(Enum):
     REPLAY_TEST = 'REPLAY_TEST'
     """The call `REPLAY_TEST`."""
 
+    INSTALL_OUTBOX = 'INSTALL_OUTBOX'
+    """The call `INSTALL_OUTBOX`."""
+
     SERVE = 'SERVE'
     """The call `SERVE`."""
 
@@ -464,6 +467,12 @@ class RefusalCode(Enum):
     """The process listener holds the most subscriptions it takes, so the worker cannot subscribe the channels of its served routes."""
 
     DATABASE_DATA_CORRUPTED = 'DATABASE_DATA_CORRUPTED'
+
+    APP_DATABASE_IS_HORSIES_DATABASE = 'APP_DATABASE_IS_HORSIES_DATABASE'
+    """The separate app database points to the horsies database itself."""
+
+    APP_DATABASE_OUTBOX_SCHEMA_OLD = 'APP_DATABASE_OUTBOX_SCHEMA_OLD'
+    """The outbox table of the app database is not the table of this build (pre-1.0: no migration)."""
 
     INPUT_REFUSED = 'INPUT_REFUSED'
     """Two workflow declarations have the same name. A workflow is declared once.

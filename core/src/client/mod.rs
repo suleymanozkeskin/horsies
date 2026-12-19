@@ -56,7 +56,7 @@ pub use crate::core::PostgresConfigError;
 pub use crate::core::config::app_databases::{
     AppDatabaseManifest, AppDatabaseName, AppDatabaseNameRefused, AppDatabasesManifest,
     AppDatabasesRefused, OutboxSchema, OutboxSchemaRefused, RelayPollEveryMicros,
-    RelayWakeManifest,
+    RelayWakeManifest, APP_DATABASE_NAME_MAX_BYTES,
 };
 // What the close of the pools of a client found.
 pub use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;

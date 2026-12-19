@@ -64,6 +64,9 @@ from horsies._outcomes import (
     Found,
     LiveCheckFoundProblems,
     LiveCheckPassed,
+    OutboxAlreadyCurrent,
+    OutboxInstalled,
+    OutboxNotInstalled,
     MaxOpenChanged,
     NoChangeYet,
     NoNewValueYet,
@@ -1689,6 +1692,16 @@ def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> Any:
     if not probs:
         return LiveCheckPassed()
     return LiveCheckFoundProblems(problems=(probs[0], *probs[1:]))
+
+
+# kein-slop: ignore[no-any-returns] -- `reason_of` in core/outcome_map.py returns the wide `Reason`, and `OutboxInstallOutcome` allows only `OutboxNotInstalled[InvalidCall[OutboxInstallInvalid]]`, `OutboxNotInstalled[DeployError[OutboxInstallDeploy]]` and `OutboxNotInstalled[TransientError[OutboxInstallTransient]]`; the narrower type needs `reason_of` to name its reason set.
+def decode_install_outbox_reply(answered: bool, meta: bytes, values: bytes) -> Any:
+    if not answered:
+        return OutboxNotInstalled(reason_of(decode_refusal(meta), CallName.INSTALL_OUTBOX))
+    ans = wo.decode_install_outbox_answer(meta, values)
+    if isinstance(ans, wo.InstallOutboxAnsInstalled):
+        return OutboxInstalled()
+    return OutboxAlreadyCurrent()
 
 
 # kein-slop: ignore[no-any-returns] -- `reason_of` in core/outcome_map.py returns the wide `Reason`, and `ReplayTestOutcome` allows only `NotTested[InvalidCall[ReplayTestInvalid]]`, `NotTested[DeployError[ReplayTestDeploy]]` and `NotTested[TransientError[ReplayTestTransient]]`; the narrower type needs `reason_of` to name its reason set.

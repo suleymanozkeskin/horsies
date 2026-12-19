@@ -11,11 +11,12 @@ import psycopg
 import pytest
 
 import horsies
+from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import open_app, wait_for_workers, wait_until, when_range_open
-from tests.e2e.scenarios.programs import intake
+from tests.e2e.scenarios.harness import live_worker_id, open_app, wait_for_workers, wait_until, when_range_open
+from tests.e2e.scenarios.programs import intake, storefront
 from tests.e2e.scenarios.programs.intake import OrderRef, Paid
 
 STEP_BOUND: Final = timedelta(seconds=60)
@@ -134,3 +135,215 @@ async def test_txn_01_order_intake_in_the_applications_own_transaction(scenario:
             url, {('confirm', 'o1'): 1, ('fulfil', 'o1'): 1, ('invoice', 'o1'): 1, ('invoice', 'probe'): 1, ('receipt', 'o1'): 1}
         )
         await inv.check_no_stuck_run(app)
+
+
+HOLD_OUTBOX_DELETE: Final = """
+CREATE OR REPLACE FUNCTION e2e_hold_outbox_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_sleep(30);
+    RETURN OLD;
+END $$;
+CREATE TRIGGER e2e_hold_outbox_delete BEFORE DELETE ON public.horsies_app_outbox
+FOR EACH ROW EXECUTE FUNCTION e2e_hold_outbox_delete();
+"""
+"""Holds the delete of every outbox row after the relay committed its apply on the horsies database."""
+
+
+@dataclass(frozen=True)
+class CartCalls:
+    """The held calls of one cart transaction on the app database outbox."""
+
+    cart_id: str
+    started: Any
+    sent: Any
+    session: Any
+
+
+def _producer_with_app_database(prog: storefront.Program, horsies_url: str, app_url: str) -> horsies.AsyncHorsies:
+    created = horsies.AsyncHorsies.create(
+        prog.definitions,
+        database=horsies.Database(url=horsies_url),
+        app_databases=(
+            horsies.AppDatabase(
+                storefront.SALES_DATABASE, url=app_url, relay_wake=horsies.RelayWake.poll(storefront.POLL_EVERY)
+            ),
+        ),
+    )
+    assert isinstance(created, horsies.Ok), created
+    return created.value
+
+
+def _hold_outbox_deletes(app_url: str) -> None:
+    with psycopg.connect(app_url, autocommit=True) as setup:
+        setup.execute(HOLD_OUTBOX_DELETE)  # type: ignore[arg-type]
+
+
+def _release_outbox_deletes(app_url: str) -> None:
+    with psycopg.connect(app_url, autocommit=True) as setup:
+        setup.execute(
+            'SELECT pg_terminate_backend(pid) FROM pg_stat_activity '
+            'WHERE datname = current_database() AND pid <> pg_backend_pid()'
+        )
+        setup.execute('DROP TRIGGER IF EXISTS e2e_hold_outbox_delete ON public.horsies_app_outbox')
+        setup.execute('DROP FUNCTION IF EXISTS e2e_hold_outbox_delete()')
+
+
+def _outbox_count(app_url: str) -> int:
+    with psycopg.connect(app_url, autocommit=True) as conn:
+        row = conn.execute('SELECT count(*) FROM public.horsies_app_outbox').fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def _cart_rows(app_url: str) -> int:
+    with psycopg.connect(app_url, autocommit=True) as conn:
+        row = conn.execute('SELECT count(*) FROM e2e_carts').fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+async def _outbox_empty(app_url: str) -> bool | None:
+    return True if _outbox_count(app_url) == 0 else None
+
+
+async def _commit_cart(
+    app: horsies.AsyncHorsies, prog: storefront.Program, app_url: str, cart_id: str
+) -> CartCalls:
+    """One application transaction on the app database: the cart row, a held start of checkout, a held email send
+    and a held signal_or_start of cart_session; then the commit of the application."""
+    async with await psycopg.AsyncConnection.connect(app_url) as connection:
+        async with connection.transaction():
+            tx = app.transaction(connection, database=storefront.SALES_DATABASE)
+            await connection.execute('INSERT INTO e2e_carts (cart_id) VALUES (%s)', (cart_id,))
+            ref = storefront.CartRef(cart_id=cart_id)
+            started = await tx.start(prog.checkout, ref)
+            sent = await tx.send(prog.email, ref)
+            session = await tx.signal_or_start(
+                prog.cart_session,
+                ref,
+                storefront.GoSignal(note=f'note-{cart_id}'),
+                key=horsies.Once(f'cart-session-{cart_id}', keep=timedelta(hours=1)),
+                match_key=cart_id,
+            )
+    assert isinstance(started, horsies.StartHeld), started
+    assert isinstance(sent, horsies.SendHeld), sent
+    assert isinstance(session, horsies.SignalOrStartHeld), session
+    return CartCalls(cart_id=cart_id, started=started, sent=sent, session=session)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_txn_02_storefront_on_its_own_database(scenario: Scenario) -> None:
+    """The outbox of a separate app database: a poll relay delivers durable starts, a LISTEN relay delivers task sends
+    and signals, and a worker killed after an apply and before its delete loses no effect and causes no second run."""
+    prog = storefront.program()
+    app_admin_url, app_db_name, app_db_url = create_temp_database()
+    poll: Any = None
+    listen: Any = None
+    try:
+        with psycopg.connect(app_db_url, autocommit=True) as setup:
+            setup.execute('CREATE TABLE e2e_carts (cart_id text PRIMARY KEY)')  # type: ignore[arg-type]
+        async with _producer_with_app_database(prog, scenario.url, app_db_url) as app:
+            # A short worker with no app database installs the horsies schema (and opens today's id range), so the
+            # application can install the outbox table before its worker starts.
+            setup = scenario.workers.start(
+                'tests.e2e.scenarios.programs.storefront:app_poll', name='setup', env={storefront.APP_DATABASE_URL_VARIABLE: ''}
+            )
+            await live_worker_id(app, setup.pid)
+            setup.terminate()
+            installed = await app.ops.install_outbox(storefront.SALES_DATABASE)
+            assert isinstance(installed, horsies.OutboxInstalled), installed
+
+            # Phase 1: the poll relay applies a durable checkout start, then blocks before its row delete.
+            _hold_outbox_deletes(app_db_url)
+            poll = scenario.workers.start(
+                'tests.e2e.scenarios.programs.storefront:app_poll',
+                name='poll',
+                env={storefront.APP_DATABASE_URL_VARIABLE: app_db_url},
+            )
+            await live_worker_id(app, poll.pid)
+            first = [await _commit_cart(app, prog, app_db_url, f'c{n:02d}') for n in range(10)]
+            # The poll relay applied c00 and its checkout ran; the delete of the applied outbox row is held, so the
+            # outbox row stays until the kill.
+
+            async def c00_found() -> bool | None:
+                state = await app.state(first[0].started.run)
+                return True if isinstance(state, horsies.Found) else None
+
+            await wait_until(c00_found, bound=STEP_BOUND, what='c00: the poll relay created its checkout run')
+            first_end = await app.wait(first[0].started.run, max_wait=STEP_BOUND)
+            assert first_end == horsies.Completed(storefront.Done(effect='checkout', cart_id='c00')), first_end
+            assert _outbox_count(app_db_url) == 30, 'the applied rows were not deleted: the trigger holds the delete'
+            for held in first[1:]:
+                pending = await app.call_answer(held.started.call)
+                assert isinstance(pending, horsies.CallNotYetApplied), pending
+
+            # The kill lands after the apply commit and before the delete: the outbox rows stay.
+            poll.kill_tree()
+            assert not poll.alive(), 'the poll worker is dead'
+            assert _outbox_count(app_db_url) == 30, 'the killed worker deleted no outbox row'
+            _release_outbox_deletes(app_db_url)
+
+            # Phase 2: the fresh LISTEN relay cleans the applied row without a second run and delivers the rest.
+            listen = scenario.workers.start(
+                'tests.e2e.scenarios.programs.storefront:app_listen',
+                name='listen',
+                env={storefront.APP_DATABASE_URL_VARIABLE: app_db_url},
+            )
+            await live_worker_id(app, listen.pid)
+            await wait_until(lambda: _outbox_empty(app_db_url), bound=STEP_BOUND, what='the first batch outbox empty')
+            for held in first[1:]:
+                answer = await answer_of(
+                    app, held.started.call, wanted=horsies.Started, what=f'{held.cart_id}: the fresh relay applied it'
+                )
+                assert not answer.already_started and answer.run.id == held.started.run.id, answer
+
+            second = [await _commit_cart(app, prog, app_db_url, f'c{n:02d}') for n in range(10, 20)]
+            await wait_until(lambda: _outbox_empty(app_db_url), bound=STEP_BOUND, what='the second batch outbox empty')
+
+            carts = first + second
+            for cart in carts:
+                started = await answer_of(
+                    app, cart.started.call, wanted=horsies.Started, what=f'{cart.cart_id}: checkout start applied'
+                )
+                assert not started.already_started and started.run.id == cart.started.run.id, started
+                sent = await answer_of(
+                    app, cart.sent.call, wanted=horsies.Sent, what=f'{cart.cart_id}: email send applied'
+                )
+                assert not sent.already_sent and sent.run.id == cart.sent.run.id, sent
+                session = await answer_of(
+                    app, cart.session.call, wanted=horsies.StartedWithSignal,
+                    what=f'{cart.cart_id}: cart session signal_or_start applied',
+                )
+                assert session.run.id == cart.session.run.id, session
+
+                checkout_end = await app.wait(started.run, max_wait=STEP_BOUND)
+                assert checkout_end == horsies.Completed(storefront.Done(effect='checkout', cart_id=cart.cart_id)), checkout_end
+                await inv.check_workflow_end(app, started.run, horsies.RunEndKind.COMPLETED, checkout_end)
+                session_end = await app.wait(session.run, max_wait=STEP_BOUND)
+                assert session_end == horsies.Completed(f'note-{cart.cart_id}'), session_end
+                await inv.check_workflow_end(app, session.run, horsies.RunEndKind.COMPLETED, session_end)
+                await inv.check_signals_once(app, session.run, [session.sent.delivery])
+                email_end = await app.wait(sent.run, max_wait=STEP_BOUND)
+                assert email_end == horsies.Completed(storefront.Done(effect='email', cart_id=cart.cart_id)), email_end
+
+            assert _cart_rows(app_db_url) == 20, f'cart rows: {_cart_rows(app_db_url)}'
+            ids = {f'c{n:02d}' for n in range(20)}
+            inv.check_effects_once(scenario.url, {'checkout': ids, 'email': ids})
+            inv.check_body_starts(
+                scenario.url,
+                {
+                    **{('checkout_step', cart_id): 1 for cart_id in ids},
+                    **{('email', cart_id): 1 for cart_id in ids},
+                },
+            )
+            assert ledger.repeats(scenario.url) == [], ledger.repeats(scenario.url)
+            await inv.check_no_stuck_run(app)
+    finally:
+        for worker in (poll, listen):
+            if worker is not None and worker.alive():
+                worker.terminate()
+        with psycopg.connect(app_db_url, autocommit=True) as cleanup:
+            cleanup.execute('DROP TRIGGER IF EXISTS e2e_hold_outbox_delete ON public.horsies_app_outbox')
+            cleanup.execute('DROP FUNCTION IF EXISTS e2e_hold_outbox_delete()')
+        drop_temp_database(app_admin_url, app_db_name)

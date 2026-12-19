@@ -14,10 +14,9 @@ core/src/broker/history_reads.rs	340	MAX_DRAIN_RELEASES_PER_RUN	usize	32_767	no
 core/src/broker/migrations.rs	92	BASELINE_MIGRATION_VERSION	i64	1	no
 core/src/broker/migrations.rs	96	BASELINE_MIN_COMPATIBLE_VERSION	i64	1	no
 core/src/broker/migrations.rs	100	LIVE_WORKERS_NAMED_MAXIMUM	i64	32	no
-core/src/broker/ops/check_live/servers.rs	31	LOCK_ENTRIES_PER_WORKER_BASE	u64	130	no
-core/src/broker/ops/check_live/servers.rs	35	LOCK_ENTRIES_PER_WAKE_UP_SEAT	u64	(FRONTIER_TARGETS_MAXIMUM + 8) as u64	no
-core/src/broker/ops/check_live/servers.rs	38	LOCK_ENTRIES_PER_BATCH	u64	(2 * BATCH_ITEM_MAXIMUM + 16) as u64	no
-core/src/broker/ops/check_live/servers.rs	93	OUTBOX_KIND_CHECK	&str	"CHECK (((kind >= 1) AND (kind <= 8)))"	no
+core/src/broker/ops/check_live/servers.rs	32	LOCK_ENTRIES_PER_WORKER_BASE	u64	130	no
+core/src/broker/ops/check_live/servers.rs	36	LOCK_ENTRIES_PER_WAKE_UP_SEAT	u64	(FRONTIER_TARGETS_MAXIMUM + 8) as u64	no
+core/src/broker/ops/check_live/servers.rs	39	LOCK_ENTRIES_PER_BATCH	u64	(2 * BATCH_ITEM_MAXIMUM + 16) as u64	no
 core/src/broker/ops/check_live/settings.rs	22	AUTOVACUUM_NAPTIME_LIMIT	Duration	Duration::from_secs(1)	no
 core/src/broker/ops/child_exits.rs	32	INCIDENT_EXIT_KINDS_MAXIMUM	usize	4	no
 core/src/broker/ops/drain.rs	43	OPERATOR_COMMAND_WORKER_DRAIN	i16	13	no
@@ -523,9 +522,9 @@ core/src/operations/wire/families/feed_ops/kit.rs	175	UNSIGNED_COUNT_MAXIMUM	i64
 core/src/operations/wire/families/feed_ops/kit.rs	181	I32_MINIMUM	i64	i32::MIN as i64	no
 core/src/operations/wire/families/feed_ops/kit.rs	184	I32_MAXIMUM	i64	i32::MAX as i64	no
 core/src/operations/wire/families/feed_ops/kit.rs	190	VERSION_MAXIMUM	i64	i16::MAX as i64	no
-core/src/operations/wire/families/feed_ops/ops.rs	149	VERSION_NUMBER_MAXIMUM	i64	VersionNumber::MAXIMUM as i64	no
-core/src/operations/wire/families/feed_ops/ops.rs	228	REPLAY_RUNS_WIRE_MINIMUM	i64	REPLAY_RUNS_MINIMUM as i64	no
-core/src/operations/wire/families/feed_ops/ops.rs	231	REPLAY_RUNS_WIRE_MAXIMUM	i64	REPLAY_RUNS_MAXIMUM as i64	no
+core/src/operations/wire/families/feed_ops/ops.rs	160	VERSION_NUMBER_MAXIMUM	i64	VersionNumber::MAXIMUM as i64	no
+core/src/operations/wire/families/feed_ops/ops.rs	239	REPLAY_RUNS_WIRE_MINIMUM	i64	REPLAY_RUNS_MINIMUM as i64	no
+core/src/operations/wire/families/feed_ops/ops.rs	242	REPLAY_RUNS_WIRE_MAXIMUM	i64	REPLAY_RUNS_MAXIMUM as i64	no
 core/src/operations/wire/families/feed_ops/runs.rs	54	RETENTION_CLASS_MAXIMUM	i64	i16::MAX as i64	no
 core/src/operations/wire/families/feed_ops/runs.rs	57	PAGE_SIZE_MAXIMUM	i64	PAGE_MAXIMUM as i64	no
 core/src/operations/wire/families/reads/task_records.rs	73	OPERATION_KEY_BYTES	usize	36	no

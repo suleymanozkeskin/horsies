@@ -706,7 +706,7 @@ impl TransientCode {
 impl_str_code_boilerplate!(TransientCode, "TransientCode");
 
 // ---------------------------------------------------------------------------
-// 7. DeployCode (57 variants)
+// 7. DeployCode (59 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of a deployment failure (retry after deployment change).
@@ -770,10 +770,12 @@ pub enum DeployCode {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    AppDatabaseIsHorsiesDatabase,
+    AppDatabaseOutboxSchemaOld,
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 57] = [
+    pub const ALL: [Self; 59] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -831,6 +833,8 @@ impl DeployCode {
         Self::AppDatabaseRelayListenNotDelivered,
         Self::ListenerSubscriptionLimitReached,
         Self::DatabaseDataCorrupted,
+        Self::AppDatabaseIsHorsiesDatabase,
+        Self::AppDatabaseOutboxSchemaOld,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -896,6 +900,8 @@ impl DeployCode {
             Self::AppDatabaseRelayListenNotDelivered => "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED",
             Self::ListenerSubscriptionLimitReached => "LISTENER_SUBSCRIPTION_LIMIT_REACHED",
             Self::DatabaseDataCorrupted => "DATABASE_DATA_CORRUPTED",
+            Self::AppDatabaseIsHorsiesDatabase => "APP_DATABASE_IS_HORSIES_DATABASE",
+            Self::AppDatabaseOutboxSchemaOld => "APP_DATABASE_OUTBOX_SCHEMA_OLD",
         }
     }
 
@@ -966,6 +972,8 @@ impl DeployCode {
             }
             "LISTENER_SUBSCRIPTION_LIMIT_REACHED" => Some(Self::ListenerSubscriptionLimitReached),
             "DATABASE_DATA_CORRUPTED" => Some(Self::DatabaseDataCorrupted),
+            "APP_DATABASE_IS_HORSIES_DATABASE" => Some(Self::AppDatabaseIsHorsiesDatabase),
+            "APP_DATABASE_OUTBOX_SCHEMA_OLD" => Some(Self::AppDatabaseOutboxSchemaOld),
             _ => None,
         }
     }
@@ -3152,7 +3160,7 @@ mod tests {
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 16);
         assert_eq!(TransientCode::ALL.len(), 16);
-        assert_eq!(DeployCode::ALL.len(), 57);
+        assert_eq!(DeployCode::ALL.len(), 59);
         assert_eq!(InvalidCallCode::ALL.len(), 42);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);

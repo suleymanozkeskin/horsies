@@ -214,6 +214,17 @@ AppDatabase("sales", url=os.environ["SALES_DATABASE_URL"], relay_wake=RelayWake.
 
 A worker refuses to start when `listen_on_database_url()` meets a transaction pooler, where `LISTEN` does not work.
 
+Install the outbox table in each separate app database with `app.ops.install_outbox("sales")` (`await` on the async client). The call is idempotent and works in the app database: `OutboxInstalled` created the outbox table and its queue index, `OutboxAlreadyCurrent` found them current, and `OutboxNotInstalled(reason)` left the database unchanged. A name that is not a separate app database is `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)`; an app database that is the horsies database is `DeployError(APP_DATABASE_IS_HORSIES_DATABASE)`; an outbox table of another build is `DeployError(APP_DATABASE_OUTBOX_SCHEMA_OLD)` (pre-1.0 has no migration: drop the old table and call `install_outbox` again). The schema must exist.
+
+<!-- check: skip partial -- uses app -->
+```python
+match await app.ops.install_outbox("sales"):
+    case OutboxInstalled() | OutboxAlreadyCurrent():
+        pass
+    case OutboxNotInstalled(reason):
+        raise SystemExit(f"{reason.code.value}: {reason.detail}")
+```
+
 On a separate app database, `app.transaction(conn, database="sales")` returns the outbox transaction. Every call in it writes one row into the outbox table of the app database, inside your transaction, and returns a held outcome (`SendHeld`, `StartHeld`, ...). After your commit, a worker that serves the app relays the row to the horsies database and applies the call there. `app.call_answer(call)` reads the answer as for any held call.
 
 <!-- check: skip partial -- uses os, app, conn and sale of the examples above -->

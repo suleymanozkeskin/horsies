@@ -182,6 +182,10 @@ pub enum RefusalCode {
     /// The process listener holds the most subscriptions it takes, so the worker cannot subscribe the channels of its served routes.
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    /// The separate app database points to the horsies database itself.
+    AppDatabaseIsHorsiesDatabase,
+    /// The outbox table of the app database is not the table of this build (pre-1.0: no migration).
+    AppDatabaseOutboxSchemaOld,
     /// Two workflow declarations have the same name. A workflow is declared once.
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     InputRefused,
@@ -420,74 +424,68 @@ impl From<TransientCode> for RefusalCode {
 impl From<DeployCode> for RefusalCode {
     /// The code of `code` in the flat catalog. Pure.
     fn from(code: DeployCode) -> Self {
+        use DeployCode as D;
+        use RefusalCode as R;
         match code {
-            DeployCode::DatabaseServerDiskFull => Self::DatabaseServerDiskFull,
-            DeployCode::DatabaseAuthenticationRefused => Self::DatabaseAuthenticationRefused,
-            DeployCode::DatabasePermissionDenied => Self::DatabasePermissionDenied,
-            DeployCode::DatabaseSchemaObjectMissing => Self::DatabaseSchemaObjectMissing,
-            DeployCode::DatabaseSchemaNewerThanClient => Self::DatabaseSchemaNewerThanClient,
-            DeployCode::DatabaseSchemaOlderThanClient => Self::DatabaseSchemaOlderThanClient,
-            DeployCode::SchemaMigrationBlockedByOlderWorkers => {
-                Self::SchemaMigrationBlockedByOlderWorkers
-            }
-            DeployCode::DatabaseSchemaNotOwnChain => Self::DatabaseSchemaNotOwnChain,
-            DeployCode::DatabaseSchemaVersionDiffersFromClient => {
-                Self::DatabaseSchemaVersionDiffersFromClient
-            }
-            DeployCode::DatabaseOfOtherClientFamily => Self::DatabaseOfOtherClientFamily,
-            DeployCode::DatabaseReadOnly => Self::DatabaseReadOnly,
-            DeployCode::DatabaseConfigurationLimitReached => {
-                Self::DatabaseConfigurationLimitReached
-            }
-            DeployCode::DatabaseDropped => Self::DatabaseDropped,
-            DeployCode::NameNeverRegistered => Self::NameNeverRegistered,
-            DeployCode::TaskNotRegistered => Self::TaskNotRegistered,
-            DeployCode::WorkflowVersionNotRegistered => Self::WorkflowVersionNotRegistered,
-            DeployCode::QueueNotRegistered => Self::QueueNotRegistered,
-            DeployCode::QueueNotServedForTaskMode => Self::QueueNotServedForTaskMode,
-            DeployCode::RetentionClassNotRegistered => Self::RetentionClassNotRegistered,
-            DeployCode::RunLimitNotRegistered => Self::RunLimitNotRegistered,
-            DeployCode::RunLimitOfDefinitionDiffers => Self::RunLimitOfDefinitionDiffers,
-            DeployCode::ScheduleNotRegistered => Self::ScheduleNotRegistered,
-            DeployCode::ScheduleTargetNotRegistered => Self::ScheduleTargetNotRegistered,
-            DeployCode::ClusterSettingsNotRegistered => Self::ClusterSettingsNotRegistered,
-            DeployCode::SendsAndStartsTurnedOff => Self::SendsAndStartsTurnedOff,
-            DeployCode::ClientClockSkewTooLarge => Self::ClientClockSkewTooLarge,
-            DeployCode::ValueOverRegisteredLimit => Self::ValueOverRegisteredLimit,
-            DeployCode::BatchTooLarge => Self::BatchTooLarge,
-            DeployCode::CallerConnectionOtherDatabase => Self::CallerConnectionOtherDatabase,
-            DeployCode::AppDatabaseReadRefused => Self::AppDatabaseReadRefused,
-            DeployCode::RunValueUnreadable => Self::RunValueUnreadable,
-            DeployCode::RunErrorCodeUnknown => Self::RunErrorCodeUnknown,
-            DeployCode::ValueCodecRefused => Self::ValueCodecRefused,
-            DeployCode::EndHookTargetMaximumReached => Self::EndHookTargetMaximumReached,
-            DeployCode::DatabaseConnectionSettingsUnreadable => {
-                Self::DatabaseConnectionSettingsUnreadable
-            }
-            DeployCode::RunLimitDefinitionConflict => Self::RunLimitDefinitionConflict,
-            DeployCode::TaskRunLimitConflict => Self::TaskRunLimitConflict,
-            DeployCode::WorkflowFormConflict => Self::WorkflowFormConflict,
-            DeployCode::VersionDefinitionConflict => Self::VersionDefinitionConflict,
-            DeployCode::ScheduleNameOwnedByData => Self::ScheduleNameOwnedByData,
-            DeployCode::WorkerHostNameInvalid => Self::WorkerHostNameInvalid,
-            DeployCode::RegistryIdRangeExhausted => Self::RegistryIdRangeExhausted,
-            DeployCode::WorkerPlacementNotOnLinux => Self::WorkerPlacementNotOnLinux,
-            DeployCode::WorkerAllowedCpusUnreadable => Self::WorkerAllowedCpusUnreadable,
-            DeployCode::WorkerTooFewCoresForOwnCore => Self::WorkerTooFewCoresForOwnCore,
-            DeployCode::WorkerCpuTopologyUnreadable => Self::WorkerCpuTopologyUnreadable,
-            DeployCode::WorkerThreadsUnlisted => Self::WorkerThreadsUnlisted,
-            DeployCode::WorkerThreadsAboveMaximum => Self::WorkerThreadsAboveMaximum,
-            DeployCode::WorkerThreadCpusRefused => Self::WorkerThreadCpusRefused,
-            DeployCode::ChildStartHookFailed => Self::ChildStartHookFailed,
-            DeployCode::ChildBootAttemptsExhausted => Self::ChildBootAttemptsExhausted,
-            DeployCode::ChildSlotDefectsRepeated => Self::ChildSlotDefectsRepeated,
-            DeployCode::ChildBaselineOverLimit => Self::ChildBaselineOverLimit,
-            DeployCode::SessionUrlKeepsNoSessionState => Self::SessionUrlKeepsNoSessionState,
-            DeployCode::AppDatabaseRelayListenNotDelivered => {
-                Self::AppDatabaseRelayListenNotDelivered
-            }
-            DeployCode::ListenerSubscriptionLimitReached => Self::ListenerSubscriptionLimitReached,
-            DeployCode::DatabaseDataCorrupted => Self::DatabaseDataCorrupted,
+            D::DatabaseServerDiskFull => R::DatabaseServerDiskFull,
+            D::DatabaseAuthenticationRefused => R::DatabaseAuthenticationRefused,
+            D::DatabasePermissionDenied => R::DatabasePermissionDenied,
+            D::DatabaseSchemaObjectMissing => R::DatabaseSchemaObjectMissing,
+            D::DatabaseSchemaNewerThanClient => R::DatabaseSchemaNewerThanClient,
+            D::DatabaseSchemaOlderThanClient => R::DatabaseSchemaOlderThanClient,
+            D::SchemaMigrationBlockedByOlderWorkers => R::SchemaMigrationBlockedByOlderWorkers,
+            D::DatabaseSchemaNotOwnChain => R::DatabaseSchemaNotOwnChain,
+            D::DatabaseSchemaVersionDiffersFromClient => R::DatabaseSchemaVersionDiffersFromClient,
+            D::DatabaseOfOtherClientFamily => R::DatabaseOfOtherClientFamily,
+            D::DatabaseReadOnly => R::DatabaseReadOnly,
+            D::DatabaseConfigurationLimitReached => R::DatabaseConfigurationLimitReached,
+            D::DatabaseDropped => R::DatabaseDropped,
+            D::TaskNotRegistered => R::TaskNotRegistered,
+            D::WorkflowVersionNotRegistered => R::WorkflowVersionNotRegistered,
+            D::NameNeverRegistered => R::NameNeverRegistered,
+            D::QueueNotRegistered => R::QueueNotRegistered,
+            D::QueueNotServedForTaskMode => R::QueueNotServedForTaskMode,
+            D::RetentionClassNotRegistered => R::RetentionClassNotRegistered,
+            D::RunLimitNotRegistered => R::RunLimitNotRegistered,
+            D::RunLimitOfDefinitionDiffers => R::RunLimitOfDefinitionDiffers,
+            D::ScheduleNotRegistered => R::ScheduleNotRegistered,
+            D::ScheduleTargetNotRegistered => R::ScheduleTargetNotRegistered,
+            D::ClusterSettingsNotRegistered => R::ClusterSettingsNotRegistered,
+            D::SendsAndStartsTurnedOff => R::SendsAndStartsTurnedOff,
+            D::ClientClockSkewTooLarge => R::ClientClockSkewTooLarge,
+            D::ValueOverRegisteredLimit => R::ValueOverRegisteredLimit,
+            D::BatchTooLarge => R::BatchTooLarge,
+            D::CallerConnectionOtherDatabase => R::CallerConnectionOtherDatabase,
+            D::AppDatabaseReadRefused => R::AppDatabaseReadRefused,
+            D::RunValueUnreadable => R::RunValueUnreadable,
+            D::RunErrorCodeUnknown => R::RunErrorCodeUnknown,
+            D::ValueCodecRefused => R::ValueCodecRefused,
+            D::EndHookTargetMaximumReached => R::EndHookTargetMaximumReached,
+            D::DatabaseConnectionSettingsUnreadable => R::DatabaseConnectionSettingsUnreadable,
+            D::RunLimitDefinitionConflict => R::RunLimitDefinitionConflict,
+            D::TaskRunLimitConflict => R::TaskRunLimitConflict,
+            D::WorkflowFormConflict => R::WorkflowFormConflict,
+            D::VersionDefinitionConflict => R::VersionDefinitionConflict,
+            D::ScheduleNameOwnedByData => R::ScheduleNameOwnedByData,
+            D::WorkerHostNameInvalid => R::WorkerHostNameInvalid,
+            D::RegistryIdRangeExhausted => R::RegistryIdRangeExhausted,
+            D::WorkerPlacementNotOnLinux => R::WorkerPlacementNotOnLinux,
+            D::WorkerAllowedCpusUnreadable => R::WorkerAllowedCpusUnreadable,
+            D::WorkerTooFewCoresForOwnCore => R::WorkerTooFewCoresForOwnCore,
+            D::WorkerCpuTopologyUnreadable => R::WorkerCpuTopologyUnreadable,
+            D::WorkerThreadsUnlisted => R::WorkerThreadsUnlisted,
+            D::WorkerThreadsAboveMaximum => R::WorkerThreadsAboveMaximum,
+            D::WorkerThreadCpusRefused => R::WorkerThreadCpusRefused,
+            D::ChildStartHookFailed => R::ChildStartHookFailed,
+            D::ChildBootAttemptsExhausted => R::ChildBootAttemptsExhausted,
+            D::ChildSlotDefectsRepeated => R::ChildSlotDefectsRepeated,
+            D::ChildBaselineOverLimit => R::ChildBaselineOverLimit,
+            D::SessionUrlKeepsNoSessionState => R::SessionUrlKeepsNoSessionState,
+            D::AppDatabaseRelayListenNotDelivered => R::AppDatabaseRelayListenNotDelivered,
+            D::ListenerSubscriptionLimitReached => R::ListenerSubscriptionLimitReached,
+            D::DatabaseDataCorrupted => R::DatabaseDataCorrupted,
+            D::AppDatabaseIsHorsiesDatabase => R::AppDatabaseIsHorsiesDatabase,
+            D::AppDatabaseOutboxSchemaOld => R::AppDatabaseOutboxSchemaOld,
         }
     }
 }

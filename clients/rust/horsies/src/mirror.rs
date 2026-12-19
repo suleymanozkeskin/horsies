@@ -254,6 +254,12 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> horsies_core::catalog::D
         DeployCode::DatabaseDataCorrupted => {
             horsies_core::catalog::DeployCode::DatabaseDataCorrupted
         }
+        DeployCode::AppDatabaseIsHorsiesDatabase => {
+            horsies_core::catalog::DeployCode::AppDatabaseIsHorsiesDatabase
+        }
+        DeployCode::AppDatabaseOutboxSchemaOld => {
+            horsies_core::catalog::DeployCode::AppDatabaseOutboxSchemaOld
+        }
     }
 }
 
@@ -405,6 +411,12 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
         }
         horsies_core::catalog::DeployCode::DatabaseDataCorrupted => {
             DeployCode::DatabaseDataCorrupted
+        }
+        horsies_core::catalog::DeployCode::AppDatabaseIsHorsiesDatabase => {
+            DeployCode::AppDatabaseIsHorsiesDatabase
+        }
+        horsies_core::catalog::DeployCode::AppDatabaseOutboxSchemaOld => {
+            DeployCode::AppDatabaseOutboxSchemaOld
         }
     }
 }
@@ -1269,6 +1281,7 @@ pub(crate) fn call_name_to_core(value: CallName) -> Option<horsies_core::operati
         CallName::DatabaseTime => Some(horsies_core::operations::CallName::DatabaseTime),
         CallName::CheckLive => Some(horsies_core::operations::CallName::CheckLive),
         CallName::ReplayTest => Some(horsies_core::operations::CallName::ReplayTest),
+        CallName::InstallOutbox => Some(horsies_core::operations::CallName::InstallOutbox),
         CallName::Serve => Some(horsies_core::operations::CallName::Serve),
         CallName::Create => None,
         CallName::Check => None,
@@ -1351,6 +1364,7 @@ pub(crate) fn call_name_of_core(value: horsies_core::operations::CallName) -> Op
         horsies_core::operations::CallName::DatabaseTime => Some(CallName::DatabaseTime),
         horsies_core::operations::CallName::CheckLive => Some(CallName::CheckLive),
         horsies_core::operations::CallName::ReplayTest => Some(CallName::ReplayTest),
+        horsies_core::operations::CallName::InstallOutbox => Some(CallName::InstallOutbox),
         horsies_core::operations::CallName::Serve => Some(CallName::Serve),
         horsies_core::operations::CallName::Parse => Some(CallName::Parse),
         horsies_core::operations::CallName::TestRuntime => Some(CallName::TestRuntime),
@@ -2602,6 +2616,12 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::DatabaseDataCorrupted => {
             Some(horsies_core::refusal::RefusalCode::DatabaseDataCorrupted)
         }
+        ReasonCode::AppDatabaseIsHorsiesDatabase => {
+            Some(horsies_core::refusal::RefusalCode::AppDatabaseIsHorsiesDatabase)
+        }
+        ReasonCode::AppDatabaseOutboxSchemaOld => {
+            Some(horsies_core::refusal::RefusalCode::AppDatabaseOutboxSchemaOld)
+        }
         ReasonCode::InputRefused => Some(horsies_core::refusal::RefusalCode::InputRefused),
         ReasonCode::PayloadRefused => Some(horsies_core::refusal::RefusalCode::PayloadRefused),
         ReasonCode::ValueTooLarge => Some(horsies_core::refusal::RefusalCode::ValueTooLarge),
@@ -2730,9 +2750,6 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::NeighbourBlockedLoop => None,
         ReasonCode::NeighbourStuck => None,
         ReasonCode::TaskBlockedEventLoop => None,
-        ReasonCode::DeadlinePassedBeforeAttempt => None,
-        ReasonCode::DeadlinePassedWaitingForLimitPlace => None,
-        ReasonCode::DeadlinePassedWhileQueuePaused => None,
         ReasonCode::StepInputRefused => None,
         ReasonCode::ChildDepthLimitReached => None,
         ReasonCode::SignalWaitTimedOut => None,
@@ -2752,6 +2769,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::EndWindowPassedWaitingForLimitPlace => None,
         ReasonCode::EndWindowPassedWhileQueuePaused => None,
         ReasonCode::RefusedByRunLimit => None,
+        ReasonCode::DeadlinePassedBeforeAttempt => None,
+        ReasonCode::DeadlinePassedWaitingForLimitPlace => None,
+        ReasonCode::DeadlinePassedWhileQueuePaused => None,
         ReasonCode::WorkflowRunDeadlinePassed => None,
         ReasonCode::WorkflowRunDeadlinePassedWaitingForLimitPlace => None,
         ReasonCode::WorkflowRunDeadlinePassedWhileQueuePaused => None,
@@ -2975,6 +2995,12 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         }
         horsies_core::refusal::RefusalCode::DatabaseDataCorrupted => {
             Some(ReasonCode::DatabaseDataCorrupted)
+        }
+        horsies_core::refusal::RefusalCode::AppDatabaseIsHorsiesDatabase => {
+            Some(ReasonCode::AppDatabaseIsHorsiesDatabase)
+        }
+        horsies_core::refusal::RefusalCode::AppDatabaseOutboxSchemaOld => {
+            Some(ReasonCode::AppDatabaseOutboxSchemaOld)
         }
         horsies_core::refusal::RefusalCode::InputRefused => Some(ReasonCode::InputRefused),
         horsies_core::refusal::RefusalCode::PayloadRefused => Some(ReasonCode::PayloadRefused),

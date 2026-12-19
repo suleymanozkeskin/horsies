@@ -221,7 +221,7 @@ def test_core_public_constants_and_process_loss_codes() -> None:
     assert horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER in horsies.PROCESS_LOSS_CODES
     assert horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP in horsies.PROCESS_LOSS_CODES
     assert horsies.BuiltInCode.NEIGHBOUR_STUCK in horsies.PROCESS_LOSS_CODES
-    assert len(list(horsies.CallName)) == 64
+    assert len(list(horsies.CallName)) == 65
     assert len(horsies.SUPPORTED_EXECUTION_KINDS) == 3
     assert horsies.StateChangeCause.REFUSED_BY_RUN_LIMIT.value == 'REFUSED_BY_RUN_LIMIT'
 

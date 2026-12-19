@@ -172,31 +172,16 @@ async function createDatabase(label: string): Promise<{ readonly url: string; re
   };
 }
 
-/** The outbox table of an app database, as the core defines it (`ensure_app_outbox_schema`): no horsies command installs it. */
-const OUTBOX_DDL: readonly string[] = [
-  `CREATE TABLE IF NOT EXISTS public.horsies_app_outbox (
-    command_id uuid NOT NULL,
-    queued_at timestamptz NOT NULL DEFAULT now(),
-    kind smallint NOT NULL,
-    payload bytea NOT NULL,
-    CONSTRAINT horsies_app_outbox_pkey PRIMARY KEY (command_id),
-    CONSTRAINT horsies_app_outbox_kind_known CHECK (kind BETWEEN 1 AND 8),
-    CONSTRAINT horsies_app_outbox_payload_length CHECK (octet_length(payload) BETWEEN 1 AND 269484032))`,
-  "CREATE INDEX IF NOT EXISTS horsies_app_outbox_queued ON public.horsies_app_outbox (queued_at, command_id)",
-];
-
-/** Installs the outbox table of an app database on `url`. */
-async function installOutbox(url: string): Promise<void> {
-  const installer = new Client({ connectionString: url });
-
-  await installer.connect();
+/** Installs the outbox table of a fresh app database with the one horsies call. */
+async function installOutboxViaCall(live: LiveEnv): Promise<void> {
+  const app = newApp(live);
 
   try {
-    for (const statement of OUTBOX_DDL) {
-      await installer.query(statement);
-    }
+    const outcome = await app.ops.installOutbox(APP_DATABASE_NAME);
+
+    assert.equal(outcome.kind, "OUTBOX_INSTALLED", JSON.stringify(outcome));
   } finally {
-    await installer.end();
+    await app.close();
   }
 }
 
@@ -208,12 +193,17 @@ interface WorkerProcess {
   readonly stop: () => Promise<void>;
 }
 
-/** Starts the worker process of `live`; its output goes to `logPath` (a pipe that nobody reads wedges the worker). */
-function spawnWorker(live: LiveEnv, logPath: string): WorkerProcess {
+/** Starts the worker process of `live`; its output goes to `logPath` (a pipe that nobody reads wedges the worker).
+ * With `withAppDatabase` false the worker serves the horsies database only, to install its schema. */
+function spawnWorker(live: LiveEnv, logPath: string, withAppDatabase = true): WorkerProcess {
   const logFd = openSync(logPath, "w");
 
   const child = spawn(process.execPath, [WORKER_SCRIPT], {
-    env: { ...process.env, HORSIES_E2E_DB_URL: live.dbUrl, HORSIES_E2E_APP_DB_URL: live.appDbUrl },
+    env: {
+      ...process.env,
+      HORSIES_E2E_DB_URL: live.dbUrl,
+      HORSIES_E2E_APP_DB_URL: withAppDatabase ? live.appDbUrl : "",
+    },
     stdio: ["ignore", logFd, logFd],
   });
 
@@ -256,10 +246,22 @@ before(async () => {
     await appDatabase.drop();
   };
 
-  await installOutbox(appDatabase.url);
-
   const markerDir = mkdtempSync(path.join(tmpdir(), "horsies-caller-tx-"));
   const live = { dbUrl: main.url, appDbUrl: appDatabase.url, markerDir };
+
+  // A worker without an app database installs the horsies schema, so the application installs the outbox table
+  // before the worker that serves the app database starts.
+  const schemaWorker = spawnWorker(live, path.join(markerDir, "schema-worker.log"), false);
+  const schemaProbe = newApp(live);
+
+  try {
+    await waitForLiveWorker(schemaProbe, schemaWorker.exited, markerDir);
+  } finally {
+    await schemaProbe.close();
+    await schemaWorker.stop();
+  }
+
+  await installOutboxViaCall(live);
   const worker = spawnWorker(live, path.join(markerDir, "worker.log"));
 
   stopWorker = async (): Promise<void> => {
@@ -416,6 +418,64 @@ function asOutcome(value: unknown): { readonly kind: string; readonly [key: stri
   // SAFETY: the tests read the outcome fields that the kind names.
   return value as { readonly kind: string; readonly [key: string]: any };
 }
+
+describe("installOutbox on a fresh app database", () => {
+  test("creates the outbox table once, reports it current, refuses an old table with the action to take, and refuses an unknown name", async () => {
+    const appDatabase = await createDatabase("ctx_install_app");
+    const markerDir = mkdtempSync(path.join(tmpdir(), "horsies-install-outbox-"));
+    const live = { dbUrl: liveEnv().dbUrl, appDbUrl: appDatabase.url, markerDir };
+
+    try {
+      const app = newApp(live);
+
+      try {
+        const first = await app.ops.installOutbox(APP_DATABASE_NAME);
+
+        assert.equal(first.kind, "OUTBOX_INSTALLED", JSON.stringify(first));
+        assert.equal(await countRows(appDatabase.url, "SELECT count(*)::int AS n FROM public.horsies_app_outbox", []), 0);
+        const second = await app.ops.installOutbox(APP_DATABASE_NAME);
+
+        assert.equal(second.kind, "OUTBOX_ALREADY_CURRENT", JSON.stringify(second));
+        const unknown = await app.ops.installOutbox("not_declared");
+
+        assert.equal(unknown.kind, "OUTBOX_NOT_INSTALLED", JSON.stringify(unknown));
+
+        if (unknown.kind === "OUTBOX_NOT_INSTALLED") {
+          assert.equal(unknown.reason.kind, "INVALID_CALL", JSON.stringify(unknown.reason));
+          assert.equal((unknown.reason as { readonly code?: string }).code, "APP_DATABASE_NOT_IN_CONFIG");
+        }
+
+        const conn = new Client({ connectionString: appDatabase.url });
+
+        await conn.connect();
+
+        try {
+          await conn.query("DROP TABLE public.horsies_app_outbox");
+          await conn.query(
+            "CREATE TABLE public.horsies_app_outbox (command_id uuid PRIMARY KEY, kind smallint NOT NULL)",
+          );
+        } finally {
+          await conn.end();
+        }
+
+        const old = await app.ops.installOutbox(APP_DATABASE_NAME);
+
+        assert.equal(old.kind, "OUTBOX_NOT_INSTALLED", JSON.stringify(old));
+
+        if (old.kind === "OUTBOX_NOT_INSTALLED") {
+          assert.equal(old.reason.kind, "DEPLOY_ERROR", JSON.stringify(old.reason));
+          assert.equal((old.reason as { readonly code?: string }).code, "APP_DATABASE_OUTBOX_SCHEMA_OLD");
+          assert.match((old.reason as { readonly detail?: string }).detail ?? "", /pre-1\.0.*drop.*install_outbox/);
+        }
+      } finally {
+        await app.close();
+      }
+    } finally {
+      await appDatabase.drop();
+      rmSync(markerDir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("caller transactions on a live worker", () => {
   for (const form of FORMS) {
@@ -1038,7 +1098,17 @@ describe("a held call committed while no worker runs", () => {
     const live = { dbUrl: main.url, appDbUrl: appDatabase.url, markerDir };
 
     try {
-      await installOutbox(appDatabase.url);
+      const schemaWorker = spawnWorker(live, path.join(markerDir, "schema-worker.log"), false);
+      const schemaProbe = newApp(live);
+
+      try {
+        await waitForLiveWorker(schemaProbe, schemaWorker.exited, markerDir);
+      } finally {
+        await schemaProbe.close();
+        await schemaWorker.stop();
+      }
+
+      await installOutboxViaCall(live);
 
       const first = spawnWorker(live, path.join(markerDir, "first-worker.log"));
       const probe = newApp(live);

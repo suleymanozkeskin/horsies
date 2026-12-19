@@ -15,6 +15,7 @@
 
 pub mod check_live;
 mod convert;
+pub mod install_outbox;
 pub mod public_runs;
 pub mod replay_test;
 
@@ -39,6 +40,7 @@ pub use crate::broker::ops::worker_facts::{
 pub use crate::worker::worker_state::{
     ChildState, HandlerChildSnapshotState, TelemetryState, WorkerStateError,
 };
+pub use install_outbox::{InstallOutbox, OutboxInstallAnswer};
 
 #[cfg(test)]
 mod tests;

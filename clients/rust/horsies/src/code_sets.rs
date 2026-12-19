@@ -147,6 +147,8 @@ pub enum ReasonCode {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    AppDatabaseIsHorsiesDatabase,
+    AppDatabaseOutboxSchemaOld,
     InputRefused,
     PayloadRefused,
     ValueTooLarge,
@@ -363,6 +365,8 @@ impl ReasonCode {
         ReasonCode::AppDatabaseRelayListenNotDelivered,
         ReasonCode::ListenerSubscriptionLimitReached,
         ReasonCode::DatabaseDataCorrupted,
+        ReasonCode::AppDatabaseIsHorsiesDatabase,
+        ReasonCode::AppDatabaseOutboxSchemaOld,
         ReasonCode::InputRefused,
         ReasonCode::PayloadRefused,
         ReasonCode::ValueTooLarge,
@@ -591,6 +595,8 @@ impl ReasonCode {
             }
             ReasonCode::ListenerSubscriptionLimitReached => "LISTENER_SUBSCRIPTION_LIMIT_REACHED",
             ReasonCode::DatabaseDataCorrupted => "DATABASE_DATA_CORRUPTED",
+            ReasonCode::AppDatabaseIsHorsiesDatabase => "APP_DATABASE_IS_HORSIES_DATABASE",
+            ReasonCode::AppDatabaseOutboxSchemaOld => "APP_DATABASE_OUTBOX_SCHEMA_OLD",
             ReasonCode::InputRefused => "INPUT_REFUSED",
             ReasonCode::PayloadRefused => "PAYLOAD_REFUSED",
             ReasonCode::ValueTooLarge => "VALUE_TOO_LARGE",
@@ -820,6 +826,8 @@ pub enum CallerStatementCause {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    AppDatabaseIsHorsiesDatabase,
+    AppDatabaseOutboxSchemaOld,
     TransactionAlreadyAborted,
 }
 
@@ -901,6 +909,8 @@ into_reason_code!(DeployCode {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    AppDatabaseIsHorsiesDatabase,
+    AppDatabaseOutboxSchemaOld,
 });
 into_reason_code!(InvalidCallCode {
     InputRefused,
@@ -1085,6 +1095,8 @@ into_reason_code!(CallerStatementCause {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    AppDatabaseIsHorsiesDatabase,
+    AppDatabaseOutboxSchemaOld,
     TransactionAlreadyAborted,
 });
 into_reason_code!(CancelCause {
@@ -1187,7 +1199,7 @@ code_parts!(DeployCode => CallerStatementCause {
     WorkerTooFewCoresForOwnCore, WorkerCpuTopologyUnreadable, WorkerThreadsUnlisted, WorkerThreadsAboveMaximum,
     WorkerThreadCpusRefused, ChildStartHookFailed, ChildBootAttemptsExhausted, ChildSlotDefectsRepeated,
     ChildBaselineOverLimit, SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered,
-    ListenerSubscriptionLimitReached, DatabaseDataCorrupted,
+    ListenerSubscriptionLimitReached, DatabaseDataCorrupted, AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld,
 });
 code_parts!(CallerTransactionCode => CallerStatementCause {
     TransactionAlreadyAborted,
@@ -2328,9 +2340,75 @@ pub enum OutboxCallInvalid {
 
 code_set!(OutboxCallInvalid => InvalidCallCode {
     InputRefused, PayloadRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange,
-    TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, NameInvalid, SignalNotDeclared, DurationOverMaximum,
-    AppDatabaseNotInConfig, KeyRepeatedInBatch, BatchItemOfAnotherDefinition, TimeBeforeMinimum,
+    TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, NameInvalid, SignalNotDeclared,
+    DurationOverMaximum, AppDatabaseNotInConfig, KeyRepeatedInBatch, BatchItemOfAnotherDefinition, TimeBeforeMinimum,
     TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+});
+
+/// The `DeployError` codes of the calls of profile `outbox_install`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutboxInstallDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    AppDatabaseReadRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    AppDatabaseIsHorsiesDatabase,
+    AppDatabaseOutboxSchemaOld,
+}
+
+code_set!(OutboxInstallDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, AppDatabaseReadRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted, AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld,
+});
+
+/// The `InvalidCall` codes of the calls of profile `outbox_install`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutboxInstallInvalid {
+    TextSizeOutOfRange,
+    AppDatabaseNotInConfig,
+}
+
+code_set!(OutboxInstallInvalid => InvalidCallCode {
+    TextSizeOutOfRange, AppDatabaseNotInConfig,
+});
+
+/// The `TransientError` codes of the calls of profile `outbox_install`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutboxInstallTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    AppDatabaseUnreachable,
+    DatabaseServerInternalError,
+}
+
+code_set!(OutboxInstallTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    AppDatabaseUnreachable, DatabaseServerInternalError,
 });
 
 /// The `InvalidCall` codes of the calls of profile `parse_deferred`.
@@ -5893,7 +5971,8 @@ pub enum TxRerunKeyedInvalid {
 }
 
 code_set!(TxRerunKeyedInvalid => InvalidCallCode {
-    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds,
+    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, DurationOverMaximum,
+    DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_send_batch`.
@@ -5984,8 +6063,8 @@ pub enum TxSendBatchInvalid {
 
 code_set!(TxSendBatchInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
-    TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition, TimeBeforeMinimum,
-    TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+    TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
+    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_send_batch_keyed`.
@@ -6078,8 +6157,8 @@ pub enum TxSendBatchKeyedInvalid {
 
 code_set!(TxSendBatchKeyedInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
-    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch,
+    BatchItemOfAnotherDefinition, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_send`.
@@ -6166,7 +6245,8 @@ pub enum TxSendInvalid {
 
 code_set!(TxSendInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
-    TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+    TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_send_keyed`.
@@ -6256,8 +6336,8 @@ pub enum TxSendKeyedInvalid {
 
 code_set!(TxSendKeyedInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum,
+    TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_signal`.
@@ -6414,7 +6494,8 @@ pub enum TxSignalOrStartInvalid {
 
 code_set!(TxSignalOrStartInvalid => InvalidCallCode {
     InputRefused, PayloadRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange,
-    TextSizeOutOfRange, DurationOutOfRange, SignalNotDeclared, DurationOverMaximum, DurationNotWholeMicroseconds,
+    TextSizeOutOfRange, DurationOutOfRange, SignalNotDeclared, DurationOverMaximum,
+    DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_start_batch`.
@@ -6503,8 +6584,8 @@ pub enum TxStartBatchInvalid {
 
 code_set!(TxStartBatchInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
-    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch,
+    BatchItemOfAnotherDefinition, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_start`.
@@ -6589,7 +6670,8 @@ pub enum TxStartInvalid {
 
 code_set!(TxStartInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
-    TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+    TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_start_keyed`.
@@ -6676,8 +6758,8 @@ pub enum TxStartKeyedInvalid {
 
 code_set!(TxStartKeyedInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum,
+    TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
 });
 
 /// The `DeployError` codes of the calls of profile `wait_change`.
@@ -11446,6 +11528,40 @@ impl FromAnyRefusal for RegisteredWorkflowReason {
     }
 }
 
+/// The reasons of `ops.install_outbox:OutboxNotInstalled`.
+#[derive(Debug, Clone)]
+pub enum OutboxInstallReason {
+    InvalidCall(InvalidCall<OutboxInstallInvalid>),
+    DeployError(DeployError<OutboxInstallDeploy>),
+    TransientError(TransientError<OutboxInstallTransient>),
+}
+
+reason_set!(OutboxInstallReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
+impl FromAnyRefusal for OutboxInstallReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(OutboxInstallReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(OutboxInstallReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            AnyRefusal::TransientError(found) => found
+                .narrow()
+                .map(OutboxInstallReason::TransientError)
+                .map_err(AnyRefusal::TransientError),
+            other => Err(other),
+        }
+    }
+}
+
 /// The reasons of `ops.replay_test:NotTested`.
 #[derive(Debug, Clone)]
 pub enum ReplayTestReason {
@@ -12875,6 +12991,10 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
         "RegisteredWorkflowReason",
         &["ops.registered_workflow:NotRead"],
     ),
+    (
+        "OutboxInstallReason",
+        &["ops.install_outbox:OutboxNotInstalled"],
+    ),
     ("ReplayTestReason", &["ops.replay_test:NotTested"]),
     ("AttemptReadReason", &["attempt.read_published:NotRead"]),
     (
@@ -13363,6 +13483,27 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
         (
             "OutboxCallInvalid",
             OutboxCallInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "OutboxInstallDeploy",
+            OutboxInstallDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "OutboxInstallInvalid",
+            OutboxInstallInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "OutboxInstallTransient",
+            OutboxInstallTransient::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),

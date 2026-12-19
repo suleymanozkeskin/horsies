@@ -102,6 +102,7 @@ from horsies.core.wire_reads import (
     decode_health_reply,
     decode_history_reply,
     decode_input_reply,
+    decode_install_outbox_reply,
     decode_limit_state_reply,
     decode_list_limit_runs_reply,
     decode_list_runs_reply,
@@ -1363,6 +1364,15 @@ class AsyncOps:
         meta, values = wo.encode_check_live(wo.CheckLiveReq())
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_check_live_reply(answered, ans_meta, ans_values)
+
+    async def install_outbox(self, database: str) -> OutboxInstallOutcome:
+        """Installs the outbox table and its queue index in the separate app database `database` (idempotent; one
+                transaction). The schema must exist. `OutboxInstalled` means this call created the table; `OutboxAlreadyCurrent`
+                means the table and index were already those of this build; `OutboxNotInstalled(reason)` means the database is
+                unchanged."""
+        meta, values = wo.encode_install_outbox(wo.InstallOutboxReq(database=database))
+        answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
+        return decode_install_outbox_reply(answered, ans_meta, ans_values)
 
     async def replay_test(self, *, max_runs: int) -> ReplayTestOutcome:
         """Replays the open durable-function runs on this build with no side effects (`max_runs` 1 to 1,000,000)."""

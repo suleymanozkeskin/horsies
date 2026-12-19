@@ -21,9 +21,16 @@ const appDatabaseUrl = process.env["HORSIES_E2E_APP_DB_URL"] ?? "";
 
 const created = Horsies.create(DEFINITIONS, {
   database: { url: databaseUrl },
-  appDatabases: [
-    { name: APP_DATABASE_NAME, url: appDatabaseUrl, relayWake: { kind: "POLL", every: Duration.milliseconds(100) } },
-  ],
+  appDatabases:
+    appDatabaseUrl === ""
+      ? []
+      : [
+          {
+            name: APP_DATABASE_NAME,
+            url: appDatabaseUrl,
+            relayWake: { kind: "POLL", every: Duration.milliseconds(100) },
+          },
+        ],
   worker: {
     name: "e2e-caller-tx",
     sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(10) },
