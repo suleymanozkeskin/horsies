@@ -43,6 +43,7 @@ describe("the SQL statement log setting", () => {
       unwrapSync("setLogLevels", () =>
         addon.setLogLevels({ defaultLevel: "WARNING", loggers: [{ logger: "horsies.sql", level: "INFO" }] }),
       );
+
       const sinkAccepted = unwrapSync("setLogSink", () =>
         addon.setLogSink((batch) => {
           for (const record of batch) {
@@ -54,6 +55,7 @@ describe("the SQL statement log setting", () => {
           return true;
         }),
       );
+
       assert.equal(sinkAccepted, undefined);
 
       const runtime = await TestRuntime.create(Definitions({}), { url: dbUrl });
@@ -66,7 +68,9 @@ describe("the SQL statement log setting", () => {
 
         assert.equal(loud.kind, "OK", JSON.stringify(loud));
         assert.ok(loud.kind === "OK");
-        await loud.value.ops.databaseTime();
+        const loudTime = await loud.value.ops.databaseTime();
+
+        assert.equal(loudTime.kind, "FOUND", JSON.stringify(loudTime));
 
         await waitFor(() => records.length > 0, 2_000);
         assert.ok(records.length > 0, "the statement log is on");
@@ -80,7 +84,9 @@ describe("the SQL statement log setting", () => {
         const quiet = Horsies.create(Definitions({}), { database: { url: dbUrl } });
 
         assert.ok(quiet.kind === "OK");
-        await quiet.value.ops.databaseTime();
+        const quietTime = await quiet.value.ops.databaseTime();
+
+        assert.equal(quietTime.kind, "FOUND", JSON.stringify(quietTime));
         await quiet.value.close();
         await new Promise((resolve) => setTimeout(resolve, 100));
         assert.deepEqual(records, []);

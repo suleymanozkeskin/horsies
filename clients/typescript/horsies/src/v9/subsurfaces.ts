@@ -215,6 +215,7 @@ function firedRunRefOf(ans: ReturnType<typeof decodeFireScheduleAnswer>): AnyRun
           `the core answered a ${ans.run.kind} run id for the task target ${JSON.stringify(ans.target.name)}`,
         );
       }
+
       return makeTaskRunRef<unknown, unknown, unknown>(
         makeTaskRunIdFromUuid(ans.run.id),
         undefined,
@@ -228,13 +229,14 @@ function firedRunRefOf(ans: ReturnType<typeof decodeFireScheduleAnswer>): AnyRun
           `the core answered a ${ans.run.kind} run id for the durable function target ${JSON.stringify(ans.target.name)}`,
         );
       }
+
       return makeWorkflowRunRef<unknown, unknown, unknown>(
         makeWorkflowRunIdFromUuid(ans.run.id),
         undefined,
         true,
         "DURABLE_FUNCTION",
         { workflowName: ans.target.name, workflowVersion: ans.target.version },
-      ) as AnyRunRef;
+      );
     case "graph":
       if (ans.run.kind !== "workflow") {
         throw new HorsiesDefect(
@@ -242,13 +244,14 @@ function firedRunRefOf(ans: ReturnType<typeof decodeFireScheduleAnswer>): AnyRun
           `the core answered a ${ans.run.kind} run id for the graph target ${JSON.stringify(ans.target.name)}`,
         );
       }
+
       return makeWorkflowRunRef<unknown, unknown, unknown>(
         makeWorkflowRunIdFromUuid(ans.run.id),
         undefined,
         true,
         "GRAPH",
         { workflowName: ans.target.name, workflowVersion: ans.target.version },
-      ) as AnyRunRef;
+      );
   }
 }
 
