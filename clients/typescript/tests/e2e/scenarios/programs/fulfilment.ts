@@ -217,6 +217,7 @@ export interface Program {
   readonly packOrder: GraphDefinition<PackIn, Packed>;
   readonly priceBatch: TaskDefinition<PriceIn, Prices, ReturnType<typeof PricingBusy>>;
   readonly packItem: TaskDefinition<PackItemIn, PackedItem, ReturnType<typeof ItemDamaged>>;
+  readonly sealBox: TaskDefinition<{ readonly orderId: string; readonly packed: readonly PackedItem[] }, Packed, never>;
   readonly reserveStock: TaskDefinition<ReserveIn, Reservation, never>;
   readonly shipOrder: TaskDefinition<ShipIn, Shipment, never>;
   readonly summarize: TaskDefinition<SummaryIn, BatchReport, never>;
@@ -555,6 +556,7 @@ export function program(plan: Plan): Program {
     packOrder,
     priceBatch,
     packItem,
+    sealBox,
     reserveStock,
     shipOrder,
     summarize,

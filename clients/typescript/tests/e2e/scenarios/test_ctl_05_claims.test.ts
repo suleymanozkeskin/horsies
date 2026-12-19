@@ -1,0 +1,299 @@
+// Scenario CTL-05: the claims desk, a paused durable run that keeps taking facts.
+//
+// The Python client keeps this test as a strict xfail (BUG_CTL05_HISTORY_ORDER: history of claim C2 records
+// SignalConsumedEvent for Evidence before SignalAcceptedEvent when Evidence is delivered and consumed while the run is
+// paused; invariants.check_signals_once rejects it). Smallest reproduction: pause a claim while it waits for Evidence,
+// send the matching Evidence while paused, end the run, then read app.history. In the shared core the ordering is
+// timing-dependent: an isolated run recorded consumed before accepted and failed checkSignalsOnce, and a later run of
+// both modes passed.
+//
+// The TypeScript client has the modes isolated and shared_async; the shared_thread (blocking) mode is omitted.
+
+import assert from "node:assert/strict";
+import { describe, test } from "bun:test";
+
+import * as H from "../../../horsies/src/index.ts";
+
+import * as helpersL from "./helpers_l.ts";
+import * as harness from "./harness.ts";
+import * as invariants from "./invariants.ts";
+import * as ledger from "./ledger.ts";
+import * as claims from "./programs/claims_desk.ts";
+import { MODES } from "./programs/common.ts";
+import { gateName } from "./programs/gated.ts";
+
+function onePosition(
+  events: readonly invariants.HistoryEntry[],
+  predicate: (event: H.WorkflowRunEvent) => boolean,
+  subject: string,
+): number {
+  /** The index of the one event that matches. */
+  const found: number[] = [];
+
+  for (let index = 0; index < events.length; index += 1) {
+    const entry = events[index];
+
+    if (entry !== undefined && predicate(entry.event)) {
+      found.push(index);
+    }
+  }
+
+  assert.equal(found.length, 1, `${subject}: ${String(found.length)} events`);
+  const position = found[0];
+
+  assert.ok(position !== undefined, `${subject}: no position`);
+
+  return position;
+}
+
+function causePosition(events: readonly invariants.HistoryEntry[], cause: H.StateChangeCause): number {
+  return onePosition(
+    events,
+    (event) => event.kind === "WORKFLOW_RUN_STATE_CHANGED_EVENT" && event.cause === cause,
+    `STATE_CHANGED ${cause}`,
+  );
+}
+
+describe("CTL-05 a paused durable run takes signals, timers and ends but starts no work", () => {
+  for (const mode of MODES) {
+    test(`ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_starts_no_work [${mode}]`, async () => {
+      await harness.withScenario(`ctl05_${mode}`, async ({ url, workers }) => {
+        const prog = claims.program(mode);
+        const locator = `claims_desk:${mode}`;
+
+        workers.start(locator, { name: "w1" });
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await harness.waitForWorkers(app, 1);
+          const [c1, c2, c3] = await Promise.all([
+            helpersL.driveClaimOne(app, prog, url),
+            helpersL.driveClaimTwo(app, prog, url),
+            helpersL.driveClaimThree(app, prog, url),
+          ]);
+          const endC1 = await helpersL.waitEnd(app, c1);
+
+          await helpersL.waitEnd(app, c2);
+          await helpersL.waitEnd(app, c3);
+          // The verify bodies of C2 and C3 were stopped with their parents: opening their gates now applies nothing.
+          await ledger.openGate(url, gateName("verify", "C2"));
+          await ledger.openGate(url, gateName("verify", "C3"));
+
+          // outcome_everywhere.
+          assert.deepEqual(
+            endC1,
+            { kind: "COMPLETED", value: { label: "C1", evidence: "c1-evidence" } },
+            JSON.stringify(endC1),
+          );
+          await invariants.checkWorkflowEnd(app, c1, "COMPLETED", endC1);
+          await invariants.checkWorkflowNotCompleted(
+            app,
+            c2,
+            "DEADLINE_PASSED",
+            "DEADLINE_PASSED",
+            "WORKFLOW_RUN_DEADLINE_PASSED",
+          );
+          await invariants.checkWorkflowNotCompleted(
+            app,
+            c3,
+            "CANCELLED",
+            "CANCELLED",
+            "CANCELLED_BY_OPERATOR",
+          );
+
+          // C1 history: the facts are recorded between the pause and the resume; settle starts after the resume.
+          const events = await invariants.history(app, c1);
+          const pausedAt = causePosition(events, "PAUSED_BY_OPERATOR");
+          const resumedAt = causePosition(events, "RESUMED_BY_OPERATOR");
+          const ended: number[] = [];
+
+          for (let index = 0; index < events.length; index += 1) {
+            const event = events[index]?.event;
+
+            if (
+              event?.kind === "STEP_RECORDED_EVENT"
+              && event.stepKind === "SLEEP"
+              && event.state === "SUCCEEDED"
+            ) {
+              ended.push(index);
+            }
+          }
+
+          const firstEnded = ended[0];
+
+          assert.ok(
+            firstEnded !== undefined && pausedAt < firstEnded && firstEnded < resumedAt,
+            `C1: sleep succeeded at ${JSON.stringify(ended)}, paused ${String(pausedAt)}..${String(resumedAt)}`,
+          );
+          const firstRecord = new Map<H.StepKind, number>();
+
+          for (let index = 0; index < events.length; index += 1) {
+            const event = events[index]?.event;
+
+            if (event?.kind === "STEP_RECORDED_EVENT" && !firstRecord.has(event.stepKind)) {
+              firstRecord.set(event.stepKind, index);
+            }
+          }
+
+          const order: readonly H.StepKind[] = ["CHILD", "SLEEP", "WAIT_FOR_FIRST"];
+
+          for (const kind of order) {
+            assert.ok(firstRecord.has(kind), JSON.stringify([...firstRecord.entries()]));
+          }
+
+          const recordedAt = order.map((kind) => firstRecord.get(kind) ?? -1);
+
+          assert.deepEqual(recordedAt, [...recordedAt].sort((left, right) => left - right), JSON.stringify(recordedAt));
+          const childRecordedAt = firstRecord.get("CHILD");
+
+          assert.ok(
+            childRecordedAt !== undefined && childRecordedAt < pausedAt,
+            JSON.stringify([...firstRecord.entries()]),
+          );
+
+          const verifyId = await invariants.stepRunId(app, c1, 2, prog.verify);
+
+          assert.ok(verifyId !== undefined, "C1: no verify child");
+
+          if (verifyId === undefined) {
+            throw new Error("C1: no verify child");
+          }
+
+          const verifyEvents = await invariants.history(app, prog.verify.ref(verifyId as H.WorkflowRunId));
+          const verifyEndedAt = verifyEvents.find((entry) => entry.event.kind === "WORKFLOW_RUN_ENDED_EVENT")?.at;
+          const resumedEntry = events[resumedAt];
+
+          assert.ok(verifyEndedAt !== undefined, "verify has no end event");
+          assert.ok(resumedEntry !== undefined, "C1 has no resume entry");
+          assert.ok(
+            verifyEndedAt.getTime() > resumedEntry.at.getTime(),
+            `${verifyEndedAt.toISOString()} <= ${resumedEntry.at.toISOString()}`,
+          );
+
+          const taskFacts = await helpersL.stepFacts(app, c1, "TASK");
+          const settleNumbers = taskFacts.map((step) => step.number);
+          const settleNumber = Math.max(...settleNumbers);
+
+          for (let index = 0; index < events.length; index += 1) {
+            const event = events[index]?.event;
+
+            if (
+              event?.kind === "STEP_RECORDED_EVENT"
+              && event.step === settleNumber
+              && event.state === "STARTED"
+            ) {
+              assert.ok(index > resumedAt, `C1: settle started at event ${String(index)}, before the resume at ${String(resumedAt)}`);
+            }
+          }
+
+          // C2 history: the signal is taken while paused; the deadline ends the paused run (no resume).
+          const eventsC2 = await invariants.history(app, c2);
+          const pausedC2 = causePosition(eventsC2, "PAUSED_BY_OPERATOR");
+          const deadlineAt = causePosition(eventsC2, "ENDING_BY_DEADLINE");
+          const consumedAt = onePosition(
+            eventsC2,
+            (event) => event.kind === "SIGNAL_CONSUMED_EVENT",
+            "SignalConsumedEvent",
+          );
+
+          assert.ok(
+            pausedC2 < consumedAt && consumedAt < deadlineAt,
+            `C2: paused ${String(pausedC2)}, Evidence consumed ${String(consumedAt)}, deadline ${String(deadlineAt)}`,
+          );
+          const causesC2 = await invariants.stateCauses(app, c2);
+
+          assert.ok(!causesC2.includes("RESUMED_BY_OPERATOR"), JSON.stringify(causesC2));
+
+          // C3 history: cancelled while paused, with its wait cancelled; no signal was taken.
+          const eventsC3 = await invariants.history(app, c3);
+          const pausedC3 = causePosition(eventsC3, "PAUSED_BY_OPERATOR");
+          const cancelAt = causePosition(eventsC3, "ENDING_BY_OPERATOR_CANCEL");
+
+          assert.ok(pausedC3 < cancelAt, `C3: paused ${String(pausedC3)}, cancel ${String(cancelAt)}`);
+          assert.equal(invariants.eventsOf(eventsC3, "SIGNAL_CONSUMED_EVENT").length, 0);
+          const waits = eventsC3.filter(
+            (entry) =>
+              entry.event.kind === "STEP_RECORDED_EVENT"
+              && entry.event.stepKind === "WAIT_FOR_FIRST"
+              && entry.event.state === "CANCELLED",
+          );
+
+          assert.equal(waits.length, 1, `C3: the cancelled Evidence wait: ${JSON.stringify(waits)}`);
+
+          // The children of C2 and C3 end cancelled with their parent; C1's child completes.
+          for (const run of [c2, c3]) {
+            const verify = await invariants.stepRunId(app, run, 2, prog.verify);
+
+            assert.ok(verify !== undefined, `${run.id.toText()}: no verify child`);
+
+            if (verify === undefined) {
+              continue;
+            }
+
+            await invariants.checkWorkflowNotCompleted(
+              app,
+              prog.verify.ref(verify as H.WorkflowRunId),
+              "CANCELLED",
+              "CANCELLED",
+              "CANCELLED_BY_PARENT",
+            );
+          }
+
+          // signals_once, effects_once, bodies_bounded, history_matches_effects, lineage, no_stuck_run.
+          await invariants.checkSignalsOnce(app, c1, ["BUFFERED"]);
+          await invariants.checkSignalsOnce(app, c2, ["DELIVERED"]);
+          await invariants.checkSignalsOnce(app, c3, []);
+          await invariants.checkEffectsOnce(url, {
+            assess: new Set(["C1", "C2", "C3"]),
+            verify: new Set(["C1"]),
+            settle: new Set(["C1"]),
+          });
+          const starts: Record<string, number> = {};
+
+          for (const stage of ["assess", "verify"]) {
+            for (const label of ["C1", "C2", "C3"]) {
+              starts[`${stage}:${label}`] = 1;
+            }
+          }
+
+          starts["settle:C1"] = 1;
+          await invariants.checkBodyStarts(url, starts);
+
+          for (const [label, run] of [["C1", c1], ["C2", c2], ["C3", c3]] as const) {
+            const tasks = await helpersL.stepFacts(app, run, "TASK");
+            const assessStep = tasks[0];
+
+            assert.ok(assessStep !== undefined, `${label}: no assess step`);
+            await invariants.checkCompletedIffEffect(app, url, run, assessStep.number, prog.assess, {
+              effect: "assess",
+              key: label,
+            });
+
+            const child = await app.step(run, 2, prog.verify);
+
+            assert.equal(child.kind, "FOUND", JSON.stringify(child));
+            const verifyId2 = await invariants.stepRunId(app, run, 2, prog.verify);
+
+            assert.ok(verifyId2 !== undefined, `${label}: no verify child`);
+
+            if (verifyId2 === undefined) {
+              continue;
+            }
+
+            const childRun = prog.verify.ref(verifyId2 as H.WorkflowRunId);
+
+            await invariants.checkOrigin(app, childRun, {
+              kind: "SENT_BY_RUN",
+              run: run.id,
+              step: 2,
+            });
+            await invariants.checkCompletedIffEffect(app, url, childRun, 1, prog.verifyStep, {
+              effect: "verify",
+              key: label,
+            });
+          }
+
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 300_000);
+  }
+});

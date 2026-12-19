@@ -4,6 +4,25 @@
 
 import { Horsies, type Definitions, type Worker } from "../../../horsies/src/index.ts";
 
+import { program as fleetProgram, workerName as fleetWorkerName, workerProfile as fleetWorkerProfile } from "./programs/fleet.ts";
+import { program as invoicesProgram, workerName as invoicesWorkerName, workerProfile as invoicesWorkerProfile } from "./programs/invoices.ts";
+import { program as joinsProgram, workerName as joinsWorkerName, workerProfile as joinsWorkerProfile } from "./programs/joins.ts";
+import { program as refundsProgram, workerName as refundsWorkerName, workerProfile as refundsWorkerProfile } from "./programs/refunds.ts";
+import { program as reviewsProgram, workerName as reviewsWorkerName, workerProfile as reviewsWorkerProfile } from "./programs/reviews.ts";
+import { program as mixClaimsProgram, workerName as mixClaimsWorkerName, workerProfile as mixClaimsWorkerProfile } from "./programs/claims.ts";
+import { program as mixBooksProgram, workerName as mixBooksWorkerName, workerProfile as mixBooksWorkerProfile } from "./programs/books.ts";
+import { program as mixStopsProgram, workerName as mixStopsWorkerName, workerProfile as mixStopsWorkerProfile } from "./programs/stops.ts";
+import { program as claimsDeskProgram, workerName as claimsDeskWorkerName, workerProfile as claimsDeskWorkerProfile } from "./programs/claims_desk.ts";
+import { program as failuresProgram, workerName as failuresWorkerName, workerProfile as failuresWorkerProfile } from "./programs/failures.ts";
+import { program as ledgerPostingProgram, worker as ledgerPostingWorker } from "./programs/ledger_posting.ts";
+import { program as notificationsProgram, workerName as notificationsWorkerName, workerProfile as notificationsWorkerProfile } from "./programs/notifications.ts";
+import { program as bootFaultsProgram, worker as bootFaultsWorker } from "./programs/boot_faults.ts";
+import { program as longInlineProgram, worker as longInlineWorker } from "./programs/long_inline.ts";
+import { program as noisyProgram, worker as noisyWorker } from "./programs/noisy.ts";
+import { program as oneSeatProgram, worker as oneSeatWorker } from "./programs/one_seat.ts";
+import { program as renderJobsProgram, workerName as renderJobsWorkerName, workerProfile as renderJobsWorkerProfile } from "./programs/render_jobs.ts";
+import { program as topologiesProgram, worker as topologiesWorker } from "./programs/topologies.ts";
+
 import { program as approvalsProgram, workerName as approvalsWorkerName, workerProfile as approvalsWorkerProfile } from "./programs/approvals.ts";
 import { program as auditProgram, workerName as auditWorkerName, workerProfile as auditWorkerProfile } from "./programs/audit.ts";
 import { program as campaignProgram, workerName as campaignWorkerName, workerProfile as campaignWorkerProfile } from "./programs/campaign.ts";
@@ -308,6 +327,190 @@ function build(locator: string): Built {
       definitions = prog.definitions;
       profile = recoveryBoundWorkerProfile("isolated");
       workerName = recoveryBoundWorkerName();
+      break;
+    }
+    case "render_jobs": {
+      const prog = renderJobsProgram(mode);
+
+      definitions = prog.definitions;
+      profile = renderJobsWorkerProfile(mode);
+      workerName = renderJobsWorkerName(mode);
+      break;
+    }
+    case "noisy": {
+      const prog = noisyProgram(mode);
+
+      return { definitions: prog.definitions, worker: noisyWorker(mode) };
+    }
+    case "long_inline": {
+      const prog = longInlineProgram(mode);
+
+      return { definitions: prog.definitions, worker: longInlineWorker(mode) };
+    }
+    case "one_seat": {
+      const prog = oneSeatProgram(mode);
+
+      return { definitions: prog.definitions, worker: oneSeatWorker(mode) };
+    }
+    case "topologies_isolated_only": {
+      const prog = topologiesProgram();
+
+      return { definitions: prog.definitions, worker: topologiesWorker("isolated_only") };
+    }
+    case "topologies_shared_only": {
+      const prog = topologiesProgram();
+
+      return { definitions: prog.sharedDefinitions, worker: topologiesWorker("shared_only") };
+    }
+    case "topologies_mixed": {
+      const prog = topologiesProgram();
+
+      return { definitions: prog.definitions, worker: topologiesWorker("mixed") };
+    }
+    case "boot_faults": {
+      const prog = bootFaultsProgram(mode);
+
+      return { definitions: prog.definitions, worker: bootFaultsWorker(mode) };
+    }
+    case "claims_desk": {
+      const prog = claimsDeskProgram(mode);
+
+      definitions = prog.definitions;
+      profile = claimsDeskWorkerProfile(mode);
+      workerName = claimsDeskWorkerName(mode);
+      break;
+    }
+    case "claims_desk_stubborn": {
+      const prog = claimsDeskProgram(mode, { cooperative: false });
+
+      definitions = prog.definitions;
+      profile = claimsDeskWorkerProfile(mode);
+      workerName = claimsDeskWorkerName(mode);
+      break;
+    }
+    case "ledger_posting": {
+      const prog = ledgerPostingProgram(mode);
+
+      return { definitions: prog.definitions, worker: ledgerPostingWorker(mode) };
+    }
+    case "failures": {
+      const prog = failuresProgram(mode);
+
+      definitions = prog.definitions;
+      profile = failuresWorkerProfile(mode);
+      workerName = failuresWorkerName(mode);
+      break;
+    }
+    case "notifications": {
+      const prog = notificationsProgram(mode);
+
+      definitions = prog.definitions;
+      profile = notificationsWorkerProfile(mode);
+      workerName = notificationsWorkerName(mode);
+      break;
+    }
+    case "mix_claims": {
+      const prog = mixClaimsProgram();
+
+      definitions = prog.definitions;
+      profile = mixClaimsWorkerProfile(mode);
+      workerName = mixClaimsWorkerName(mode);
+      break;
+    }
+    case "mix_books": {
+      const prog = mixBooksProgram();
+
+      definitions = prog.definitions;
+      profile = mixBooksWorkerProfile(mode);
+      workerName = mixBooksWorkerName(mode);
+      break;
+    }
+    case "mix_stops": {
+      const prog = mixStopsProgram();
+
+      definitions = prog.definitions;
+      profile = mixStopsWorkerProfile(mode);
+      workerName = mixStopsWorkerName(mode);
+      break;
+    }
+    case "fulfilment": {
+      const prog = fulfilmentProgram(fulfilmentUniform(mode));
+
+      definitions = prog.definitions;
+      profile = fulfilmentWorkerProfile(mode);
+      workerName = `cmp01-${mode}`;
+      break;
+    }
+    case "reviews": {
+      const prog = reviewsProgram(mode);
+
+      definitions = prog.definitions;
+      profile = reviewsWorkerProfile(mode);
+      workerName = reviewsWorkerName(mode);
+      break;
+    }
+    case "fleet_caller_queued": {
+      const prog = fleetProgram(mode, { supervisorSignals: false, inlineCheckpoint: false });
+
+      definitions = prog.definitions;
+      profile = fleetWorkerProfile(mode);
+      workerName = fleetWorkerName(mode);
+      break;
+    }
+    case "fleet_supervisor_queued": {
+      const prog = fleetProgram(mode, { supervisorSignals: true, inlineCheckpoint: false });
+
+      definitions = prog.definitions;
+      profile = fleetWorkerProfile(mode);
+      workerName = fleetWorkerName(mode);
+      break;
+    }
+    case "fleet_caller_inline": {
+      const prog = fleetProgram(mode, { supervisorSignals: false, inlineCheckpoint: true });
+
+      definitions = prog.definitions;
+      profile = fleetWorkerProfile(mode);
+      workerName = fleetWorkerName(mode);
+      break;
+    }
+    case "fleet_supervisor_inline": {
+      const prog = fleetProgram(mode, { supervisorSignals: true, inlineCheckpoint: true });
+
+      definitions = prog.definitions;
+      profile = fleetWorkerProfile(mode);
+      workerName = fleetWorkerName(mode);
+      break;
+    }
+    case "refunds": {
+      const prog = refundsProgram();
+
+      definitions = prog.definitions;
+      profile = refundsWorkerProfile(mode);
+      workerName = refundsWorkerName(mode);
+      break;
+    }
+    case "invoices": {
+      const prog = invoicesProgram(mode);
+
+      definitions = prog.definitions;
+      profile = invoicesWorkerProfile(mode);
+      workerName = invoicesWorkerName(mode);
+      break;
+    }
+    case "joins": {
+      const prog = joinsProgram(mode);
+
+      definitions = prog.definitions;
+      profile = joinsWorkerProfile(mode, false);
+      workerName = joinsWorkerName(mode, false);
+      break;
+    }
+    case "joins_one_seat": {
+      const prog = joinsProgram(mode);
+
+      definitions = prog.definitions;
+      profile = joinsWorkerProfile(mode, true);
+      workerName = joinsWorkerName(mode, true);
       break;
     }
     default:
