@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from enum import Enum
-from typing import Any
+from typing import Any, cast
 
 from horsies._outcomes import (
     KeyConflict,
@@ -43,14 +43,17 @@ from horsies._reasons import (
     DeployError,
     HorsiesDefect,
     LostReply,
+    LostReplyCallAgain,
+    MaybeReason,
     Reason,
     ReasonSubject,
     RetryCondition,
 )
-from horsies._runs import TaskRunId, WorkflowRunId
+from horsies._runs import AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, SignalSent, TaskRunId, WorkflowRunId
 from horsies.core.codec_failures import DecodeFailure
 from horsies.core.refusals import (
     KeyConflictWire,
+    LostDecoder,
     LostWriteWire,
     NoV10ReasonWire,
     ScheduleNameTakenWire,
@@ -59,6 +62,25 @@ from horsies.core.refusals import (
 
 type RunIds = tuple[TaskRunId | WorkflowRunId, ...]
 type RefsOf = Callable[[RunIds], tuple[Any, ...]]
+type ReasonDecoder[R: Reason] = Callable[[Reason], R]
+
+type NotWrittenOutcome[R: Reason] = (
+    NotSent[R] | NotStarted[R] | NotSignaled[R] | NotSignaledOrStarted[R] | NotRerun[R] | NotApplied[R]
+    | NotCreated[R] | NotFired[R] | NotRegistered[R] | NotRemoved[R]
+)
+
+type MaybeWrittenOutcome = (
+    MaybeSent[AnyTaskRunRef, MaybeReason] | MaybeBatchSent[AnyTaskRunRef, MaybeReason]
+    | MaybeStarted[AnyWorkflowRunRef, MaybeReason] | MaybeBatchStarted[AnyWorkflowRunRef, MaybeReason]
+    | MaybeSignaled[SignalSent, MaybeReason] | MaybeSignaledOrStarted[AnyWorkflowRunRef, SignalSent, MaybeReason]
+    | MaybeRerun[AnyRunRef, MaybeReason] | MaybeApplied | MaybeCreated | MaybeFired | MaybeRegistered | MaybeRemoved
+    | MaybeRead
+)
+
+type FailedWriteOutcome[R: Reason] = (
+    NotWrittenOutcome[R] | MaybeWrittenOutcome | KeyConflict[AnyRunRef] | KeyConflict[AnyTaskRunRef]
+    | KeyConflict[AnyWorkflowRunRef]
+)
 
 
 class WriteVerb(Enum):
@@ -96,76 +118,95 @@ def _first[T](values: tuple[T, ...], verb: WriteVerb) -> T:
     return values[0]
 
 
-# The return type is `Any`: `verb` picks the `Not...` outcome type at run time, and each caller passes the verb that builds the outcome type it returns, so no static type links the verb to the type.
-def not_written(verb: WriteVerb, reason: Reason) -> Any:
-    """The `Not...` outcome of `verb` for `reason`."""
+def not_written[R: Reason](
+    verb: WriteVerb,
+    reason: Reason,
+    decoder: ReasonDecoder[R],
+) -> NotWrittenOutcome[R]:
+    """The `Not...` outcome of `verb` for `reason`, narrowed by the call's own reason decoder."""
+    narrowed = decoder(reason)
     match verb:
         case WriteVerb.SEND | WriteVerb.SEND_BATCH:
-            return NotSent(reason)
+            return NotSent(narrowed)
         case WriteVerb.START | WriteVerb.START_BATCH:
-            return NotStarted(reason)
+            return NotStarted(narrowed)
         case WriteVerb.SIGNAL:
-            return NotSignaled(reason)
+            return NotSignaled(narrowed)
         case WriteVerb.SIGNAL_OR_START:
-            return NotSignaledOrStarted(reason)
+            return NotSignaledOrStarted(narrowed)
         case WriteVerb.RERUN:
-            return NotRerun(reason)
+            return NotRerun(narrowed)
         case WriteVerb.APPLY:
-            return NotApplied(reason)
+            return NotApplied(narrowed)
         case WriteVerb.CREATE_SCHEDULE:
-            return NotCreated(reason)
+            return NotCreated(narrowed)
         case WriteVerb.FIRE_SCHEDULE:
-            return NotFired(reason)
+            return NotFired(narrowed)
         case WriteVerb.REGISTER_READER:
-            return NotRegistered(reason)
+            return NotRegistered(narrowed)
         case WriteVerb.REMOVE:
-            return NotRemoved(reason)
+            return NotRemoved(narrowed)
         case WriteVerb.FEED_READ:
             raise HorsiesDefect('not_written', 'feed.read gives NotRead, which the caller builds')
 
 
-def maybe_written(
-    # SAFETY: `verb` picks the `Maybe...` outcome type at run time, and the caller passes the reason, the refs and the decoder of that type; no static type links the verb to the type.
-    verb: WriteVerb, reason: Any, *, runs: tuple[Any, ...], text: str, decoder: Callable[[object, bool], Any] | None
-) -> Any:
+def maybe_written[R: Reason](
+    verb: WriteVerb,
+    reason: Reason,
+    *,
+    decoder: ReasonDecoder[R],
+    runs: tuple[AnyRunRef, ...],
+    text: str,
+    lost_decoder: LostDecoder | None,
+) -> MaybeWrittenOutcome:
     """The `Maybe...` outcome of `verb`. `runs` are the typed refs of the runs that the write would have made."""
+    # SAFETY: the call's own reason decoder narrows the wire reason to a MaybeReason of its verb.
+    narrowed = cast('MaybeReason', decoder(reason))
+    # SAFETY: a command, schedule, reader or feed write has a key, so its lost reply retries the same call again.
+    keyed = cast('LostReplyCallAgain', narrowed)
     match verb:
         case WriteVerb.SEND:
-            return MaybeSent(reason=reason, run=_first(runs, verb), _text=text, _decoder=decoder)
+            # SAFETY: the caller passes task run refs for a send.
+            return MaybeSent(reason=narrowed, run=cast('AnyTaskRunRef', _first(runs, verb)), _text=text, _decoder=lost_decoder)
         case WriteVerb.SEND_BATCH:
-            return MaybeBatchSent(reason=reason, runs=runs, _text=text, _decoder=decoder)
+            # SAFETY: the caller passes task run refs for a send batch.
+            return MaybeBatchSent(reason=narrowed, runs=cast('tuple[AnyTaskRunRef, ...]', runs), _text=text, _decoder=lost_decoder)
         case WriteVerb.START:
-            return MaybeStarted(reason=reason, run=_first(runs, verb), _text=text, _decoder=decoder)
+            # SAFETY: the caller passes workflow run refs for a start.
+            return MaybeStarted(reason=narrowed, run=cast('AnyWorkflowRunRef', _first(runs, verb)), _text=text, _decoder=lost_decoder)
         case WriteVerb.START_BATCH:
-            return MaybeBatchStarted(reason=reason, runs=runs, _text=text, _decoder=decoder)
+            # SAFETY: the caller passes workflow run refs for a start batch.
+            return MaybeBatchStarted(reason=narrowed, runs=cast('tuple[AnyWorkflowRunRef, ...]', runs), _text=text, _decoder=lost_decoder)
         case WriteVerb.SIGNAL:
-            return MaybeSignaled(reason=reason, _text=text, _decoder=decoder)
+            return MaybeSignaled(reason=narrowed, _text=text, _decoder=lost_decoder)
         case WriteVerb.SIGNAL_OR_START:
-            return MaybeSignaledOrStarted(reason=reason, run=_first(runs, verb))
+            # SAFETY: the caller passes the workflow run ref of a signal-or-start start.
+            return MaybeSignaledOrStarted(reason=narrowed, run=cast('AnyWorkflowRunRef', _first(runs, verb)))
         case WriteVerb.RERUN:
-            return MaybeRerun(reason=reason, run=_first(runs, verb), _text=text, _decoder=decoder)
+            return MaybeRerun(reason=narrowed, run=_first(runs, verb), _text=text, _decoder=lost_decoder)
         case WriteVerb.APPLY:
-            return MaybeApplied(reason)
+            return MaybeApplied(keyed)
         case WriteVerb.CREATE_SCHEDULE:
-            return MaybeCreated(reason)
+            return MaybeCreated(keyed)
         case WriteVerb.FIRE_SCHEDULE:
-            return MaybeFired(reason)
+            return MaybeFired(keyed)
         case WriteVerb.REGISTER_READER:
-            return MaybeRegistered(reason)
+            return MaybeRegistered(keyed)
         case WriteVerb.REMOVE:
-            return MaybeRemoved(reason)
+            return MaybeRemoved(keyed)
         case WriteVerb.FEED_READ:
-            return MaybeRead(reason)
+            return MaybeRead(keyed)
 
 
-def failed_write(
+def failed_write[R: Reason](
     refusal: WireRefusal,
     verb: WriteVerb,
     *,
+    decoder: ReasonDecoder[R],
     refs_of: RefsOf | None = None,
     # SAFETY: the callback gives the run ref type of the calling verb (task or workflow), which `failed_write` does not name.
     conflict_ref_of: Callable[[TaskRunId | WorkflowRunId], Any] | None = None,
-) -> Any:
+) -> FailedWriteOutcome[R]:
     """The failed outcome of a write that the core refused or whose reply was lost.
 
     A `KeyConflictWire` gives `KeyConflict(run)`, which needs `conflict_ref_of`. A wire refusal with no v10 reason is a
@@ -177,7 +218,7 @@ def failed_write(
                 raise HorsiesDefect('failed_write', f'the lost {verb.value} names runs, and the call gave no way to make refs of them')
             runs = refs_of(lost.new_runs) if refs_of is not None else ()
             return maybe_written(
-                verb, lost_reply_of(lost), runs=runs, text=lost.text, decoder=lost.decoder
+                verb, lost_reply_of(lost), decoder=decoder, runs=runs, text=lost.text, lost_decoder=lost.decoder
             )
         case KeyConflictWire() as conflict:
             if conflict_ref_of is None:
@@ -190,7 +231,7 @@ def failed_write(
                 'failed_write', f'{verb.value} met {unmapped.refusal_class}, which has no reason in the v10 API'
             )
         case Reason() as reason:
-            return not_written(verb, reason)
+            return not_written(verb, reason, decoder)
 
 
 def reason_of(refusal: WireRefusal, call: CallName) -> Reason:
@@ -202,10 +243,13 @@ def reason_of(refusal: WireRefusal, call: CallName) -> Reason:
             raise HorsiesDefect(call.value, f'the call met a wire answer that is no reason: {refusal!r}')
 
 
-# The return type is `Any`: each caller returns this `NotRead` as the not-read variant of its own outcome type, and the reasons that variant allows differ per call.
-def not_read(refusal: WireRefusal, call: CallName) -> Any:
-    """`NotRead(reason)` for a read or a wait that the core refused."""
-    return NotRead(reason_of(refusal, call))
+def not_read[R: Reason](
+    refusal: WireRefusal,
+    call: CallName,
+    decoder: ReasonDecoder[R],
+) -> NotRead[R]:
+    """`NotRead(reason)` for a read or a wait that the core refused, narrowed by the call's own reason decoder."""
+    return NotRead(decoder(reason_of(refusal, call)))
 
 
 def value_unreadable(call: CallName, failure: DecodeFailure) -> NotRead[DeployError[DeployCode]]:

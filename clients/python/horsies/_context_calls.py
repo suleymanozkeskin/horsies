@@ -443,8 +443,11 @@ class AsyncWorkflowContext:
         return await self._eng._call_async(
             meta,
             values,
-            lambda m, v: decode_step_outcome_fields(
-                wc.decode_ctx_run_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+            lambda m, v: cast(
+                'StepOutcome[T, E]',
+                decode_step_outcome_fields(
+                    wc.decode_ctx_run_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+                ),
             ),
             call=CallName.SEND,
             named_as='ctx.run_step',
@@ -475,8 +478,11 @@ class AsyncWorkflowContext:
         return await self._eng._call_async(
             meta,
             values,
-            lambda m, v: decode_step_outcome_fields(
-                wc.decode_ctx_run_inline_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+            lambda m, v: cast(
+                'StepOutcome[T, E]',
+                decode_step_outcome_fields(
+                    wc.decode_ctx_run_inline_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+                ),
             ),
             call=CallName.SEND,
             named_as='ctx.run_inline_step',
@@ -488,8 +494,11 @@ class AsyncWorkflowContext:
         return await self._eng._call_async(
             meta,
             values,
-            lambda m, v: decode_step_outcome_fields(
-                wc.decode_ctx_run_database_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+            lambda m, v: cast(
+                'StepOutcome[T, E]',
+                decode_step_outcome_fields(
+                    wc.decode_ctx_run_database_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+                ),
             ),
             call=CallName.SEND,
             named_as='ctx.run_database_step',
@@ -555,12 +564,15 @@ class AsyncWorkflowContext:
         """Sends a task run that this run does not wait for."""
         encoded = self._eng.encode_send(task, input, None, deadline, delay, priority, retention, queue)
         if isinstance(encoded, InvalidCall):
-            return NotSent(cast('Any', encoded))
+            # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
+            return cast('RecordedSendOutcome[TaskRunRef[In, T, E]]', NotSent(encoded))
         meta, values = encoded
         return await self._eng._call_async(
             meta,
             values,
-            lambda m, v: self._eng.decode_send_answer(wc.decode_ctx_send_answer(m, v), task, retention=retention),
+            lambda m, v: self._eng.decode_send_answer(
+                wc.decode_ctx_send_answer(m, v), task, retention=retention, keyed=False
+            ),
             call=CallName.SEND,
             invalid_as=NotSent,
         )
@@ -568,12 +580,15 @@ class AsyncWorkflowContext:
     async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]:
         encoded = self._eng.encode_send(task, input, key, deadline, delay, priority, retention, queue)
         if isinstance(encoded, InvalidCall):
-            return NotSent(cast('Any', encoded))
+            # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
+            return cast('RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]', NotSent(encoded))
         meta, values = encoded
         return await self._eng._call_async(
             meta,
             values,
-            lambda m, v: self._eng.decode_send_answer(wc.decode_ctx_send_answer(m, v), task, retention=retention),
+            lambda m, v: self._eng.decode_send_answer(
+                wc.decode_ctx_send_answer(m, v), task, retention=retention, keyed=True
+            ),
             call=CallName.SEND,
             invalid_as=NotSent,
         )
@@ -871,11 +886,14 @@ class AsyncWorkflowContext:
                 calls no horsies (`RECORD_FUNCTION_*`)."""
         ret_tp = _record_return_type(compute)
         b_meta, b_values = wc.encode_ctx_record_begin(wc.CtxRecordBeginReq())
-        begin_ans = await self._eng._call_async(
-            b_meta, b_values, wc.decode_ctx_record_begin_answer, call=CallName.START, invalid_as=Err
+        begin_ans = cast(
+            'wc.CtxRecordBeginAns | Err[InvalidCall[RecordedValueInvalid]]',
+            await self._eng._call_async(
+                b_meta, b_values, wc.decode_ctx_record_begin_answer, call=CallName.START, invalid_as=Err
+            ),
         )
         if isinstance(begin_ans, Err):
-            return cast('Err[InvalidCall[RecordedValueInvalid]]', begin_ans)
+            return begin_ans
         if isinstance(begin_ans, wc.CtxRecordBeginAnsRecorded):
             out = begin_ans.outcome
             if isinstance(out, wc.CtxRecordBeginAnsRecordedOutcomeSucceeded):
@@ -916,11 +934,14 @@ class AsyncWorkflowContext:
         f_meta, f_values = wc.encode_ctx_record_finish(
             wc.CtxRecordFinishReq(slot=slot, computed=wc.CtxRecordFinishReqComputedValue(value=raw))
         )
-        fin = await self._eng._call_async(
-            f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
+        fin = cast(
+            'wc.CtxRecordFinishAns | Err[InvalidCall[RecordedValueInvalid]]',
+            await self._eng._call_async(
+                f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
+            ),
         )
         if isinstance(fin, Err):
-            return cast('Err[InvalidCall[RecordedValueInvalid]]', fin)
+            return fin
         return Ok(val)
 
     async def now(self) -> datetime:
@@ -1262,8 +1283,11 @@ class WorkflowContext:
         return self._eng._call_blocking(
             meta,
             values,
-            lambda m, v: decode_step_outcome_fields(
-                wc.decode_ctx_run_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+            lambda m, v: cast(
+                'StepOutcome[T, E]',
+                decode_step_outcome_fields(
+                    wc.decode_ctx_run_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+                ),
             ),
             call=CallName.SEND,
             named_as='ctx.run_step',
@@ -1294,8 +1318,11 @@ class WorkflowContext:
         return self._eng._call_blocking(
             meta,
             values,
-            lambda m, v: decode_step_outcome_fields(
-                wc.decode_ctx_run_inline_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+            lambda m, v: cast(
+                'StepOutcome[T, E]',
+                decode_step_outcome_fields(
+                    wc.decode_ctx_run_inline_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+                ),
             ),
             call=CallName.SEND,
             named_as='ctx.run_inline_step',
@@ -1307,8 +1334,11 @@ class WorkflowContext:
         return self._eng._call_blocking(
             meta,
             values,
-            lambda m, v: decode_step_outcome_fields(
-                wc.decode_ctx_run_database_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+            lambda m, v: cast(
+                'StepOutcome[T, E]',
+                decode_step_outcome_fields(
+                    wc.decode_ctx_run_database_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+                ),
             ),
             call=CallName.SEND,
             named_as='ctx.run_database_step',
@@ -1374,12 +1404,15 @@ class WorkflowContext:
         """Sends a task run that this run does not wait for."""
         encoded = self._eng.encode_send(task, input, None, deadline, delay, priority, retention, queue)
         if isinstance(encoded, InvalidCall):
-            return NotSent(cast('Any', encoded))
+            # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
+            return cast('RecordedSendOutcome[TaskRunRef[In, T, E]]', NotSent(encoded))
         meta, values = encoded
         return self._eng._call_blocking(
             meta,
             values,
-            lambda m, v: self._eng.decode_send_answer(wc.decode_ctx_send_answer(m, v), task, retention=retention),
+            lambda m, v: self._eng.decode_send_answer(
+                wc.decode_ctx_send_answer(m, v), task, retention=retention, keyed=False
+            ),
             call=CallName.SEND,
             invalid_as=NotSent,
         )
@@ -1387,12 +1420,15 @@ class WorkflowContext:
     def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]:
         encoded = self._eng.encode_send(task, input, key, deadline, delay, priority, retention, queue)
         if isinstance(encoded, InvalidCall):
-            return NotSent(cast('Any', encoded))
+            # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
+            return cast('RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]', NotSent(encoded))
         meta, values = encoded
         return self._eng._call_blocking(
             meta,
             values,
-            lambda m, v: self._eng.decode_send_answer(wc.decode_ctx_send_answer(m, v), task, retention=retention),
+            lambda m, v: self._eng.decode_send_answer(
+                wc.decode_ctx_send_answer(m, v), task, retention=retention, keyed=True
+            ),
             call=CallName.SEND,
             invalid_as=NotSent,
         )
@@ -1674,11 +1710,14 @@ class WorkflowContext:
                 calls no horsies (`RECORD_FUNCTION_*`)."""
         ret_tp = _record_return_type(compute)
         b_meta, b_values = wc.encode_ctx_record_begin(wc.CtxRecordBeginReq())
-        begin_ans = self._eng._call_blocking(
-            b_meta, b_values, wc.decode_ctx_record_begin_answer, call=CallName.START, invalid_as=Err
+        begin_ans = cast(
+            'wc.CtxRecordBeginAns | Err[InvalidCall[RecordedValueInvalid]]',
+            self._eng._call_blocking(
+                b_meta, b_values, wc.decode_ctx_record_begin_answer, call=CallName.START, invalid_as=Err
+            ),
         )
         if isinstance(begin_ans, Err):
-            return cast('Err[InvalidCall[RecordedValueInvalid]]', begin_ans)
+            return begin_ans
         if isinstance(begin_ans, wc.CtxRecordBeginAnsRecorded):
             out = begin_ans.outcome
             if isinstance(out, wc.CtxRecordBeginAnsRecordedOutcomeSucceeded):
@@ -1719,11 +1758,14 @@ class WorkflowContext:
         f_meta, f_values = wc.encode_ctx_record_finish(
             wc.CtxRecordFinishReq(slot=slot, computed=wc.CtxRecordFinishReqComputedValue(value=raw))
         )
-        fin = self._eng._call_blocking(
-            f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
+        fin = cast(
+            'wc.CtxRecordFinishAns | Err[InvalidCall[RecordedValueInvalid]]',
+            self._eng._call_blocking(
+                f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
+            ),
         )
         if isinstance(fin, Err):
-            return cast('Err[InvalidCall[RecordedValueInvalid]]', fin)
+            return fin
         return Ok(val)
 
     def now(self) -> datetime:

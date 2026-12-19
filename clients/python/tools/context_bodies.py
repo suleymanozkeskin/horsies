@@ -316,8 +316,11 @@ meta, values = self._eng.{encode}({args})
 return await self._eng._call_async(
     meta,
     values,
-    lambda m, v: decode_step_outcome_fields(
-        wc.{answer}(m, v), ok_type=task._ok_type, error_map=task._error_map
+    lambda m, v: cast(
+        'StepOutcome[T, E]',
+        decode_step_outcome_fields(
+            wc.{answer}(m, v), ok_type=task._ok_type, error_map=task._error_map
+        ),
     ),
     call=CallName.{call},
 {named_line})
@@ -404,15 +407,20 @@ async def start_child(
 
 def _send(keyed: bool) -> str:
     key = 'key' if keyed else 'None'
+    alias = 'RecordedKeyedSendOutcome' if keyed else 'RecordedSendOutcome'
+    keyed_literal = 'True' if keyed else 'False'
     return f"""\
 encoded = self._eng.encode_send(task, input, {key}, deadline, delay, priority, retention, queue)
 if isinstance(encoded, InvalidCall):
-    return NotSent(cast('Any', encoded))
+    # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
+    return cast('{alias}[TaskRunRef[In, T, E]]', NotSent(encoded))
 meta, values = encoded
 return await self._eng._call_async(
     meta,
     values,
-    lambda m, v: self._eng.decode_send_answer(wc.decode_ctx_send_answer(m, v), task, retention=retention),
+    lambda m, v: self._eng.decode_send_answer(
+        wc.decode_ctx_send_answer(m, v), task, retention=retention, keyed={keyed_literal}
+    ),
     call=CallName.SEND,
     invalid_as=NotSent,
 )
@@ -600,11 +608,14 @@ await self._eng._call_async(meta, values, wc.decode_ctx_sleep_answer, call=CallN
 BODIES[(_CTX, 'record')] = '''\
 ret_tp = _record_return_type(compute)
 b_meta, b_values = wc.encode_ctx_record_begin(wc.CtxRecordBeginReq())
-begin_ans = await self._eng._call_async(
-    b_meta, b_values, wc.decode_ctx_record_begin_answer, call=CallName.START, invalid_as=Err
+begin_ans = cast(
+    'wc.CtxRecordBeginAns | Err[InvalidCall[RecordedValueInvalid]]',
+    await self._eng._call_async(
+        b_meta, b_values, wc.decode_ctx_record_begin_answer, call=CallName.START, invalid_as=Err
+    ),
 )
 if isinstance(begin_ans, Err):
-    return cast('Err[InvalidCall[RecordedValueInvalid]]', begin_ans)
+    return begin_ans
 if isinstance(begin_ans, wc.CtxRecordBeginAnsRecorded):
     out = begin_ans.outcome
     if isinstance(out, wc.CtxRecordBeginAnsRecordedOutcomeSucceeded):
@@ -645,11 +656,14 @@ raw = encoded.value
 f_meta, f_values = wc.encode_ctx_record_finish(
     wc.CtxRecordFinishReq(slot=slot, computed=wc.CtxRecordFinishReqComputedValue(value=raw))
 )
-fin = await self._eng._call_async(
-    f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
+fin = cast(
+    'wc.CtxRecordFinishAns | Err[InvalidCall[RecordedValueInvalid]]',
+    await self._eng._call_async(
+        f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
+    ),
 )
 if isinstance(fin, Err):
-    return cast('Err[InvalidCall[RecordedValueInvalid]]', fin)
+    return fin
 return Ok(val)
 '''
 BODIES[(_CTX, 'now')] = '''\
