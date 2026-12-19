@@ -22,6 +22,7 @@ import {
 } from "../../horsies/src/v9/schema.ts";
 import type { SchemaFailure, SchemaResult } from "../../horsies/src/v9/schema.ts";
 import { Instant, isInstant } from "../../horsies/src/v9/value_kinds.ts";
+import { runEndKindOf } from "../../horsies/src/v9/wire_convert.ts";
 
 /** The test adapter of a refused schema result: the failure that the schema named, thrown to the assertion. */
 class SchemaRefused extends Error {
@@ -518,6 +519,38 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       () => fromWireJsonValue(h.stepEndHookInput(orderWf), { end_hook_input: 2, subject: "RUN_END" }),
       SchemaRefused,
     );
+  });
+
+  it("refuses an unknown end kind as a defect with its subject and text, and a missing run hook end_kind as a malformed input", () => {
+    const runHookSchema = h.runEndHookInput(orderWf);
+    const endedAt = "2026-06-15T10:05:00.123456Z";
+
+    const fields = {
+      end_hook_input: 2,
+      subject: "RUN_END",
+      run_id: SAMPLE_WF_UUID,
+      workflow_name: "order_wf",
+      workflow_version: 1,
+      input: { orderId: "ord-99" },
+      end_cause: { kind: "NONE" },
+      outcome: { kind: "VALUE", value: { receiptId: "rcpt-99" } },
+      ended_at: endedAt,
+      end_request: { kind: "NOT_REQUESTED" },
+    };
+
+    assert.throws(
+      () => fromWireJsonValue(runHookSchema, { ...fields, end_kind: "SIDEWAYS" }),
+      { name: "HorsiesDefect", subject: "RunEndHookInput" },
+    );
+    assert.throws(
+      () => fromWireJsonValue(runHookSchema, fields),
+      SchemaRefused,
+    );
+    assert.throws(
+      () => runEndKindOf("SIDEWAYS", "wire.step"),
+      { name: "HorsiesDefect", subject: "wire.step" },
+    );
+    assert.equal(runEndKindOf("DEADLINE_PASSED", "wire.step"), "DEADLINE_PASSED");
   });
 });
 

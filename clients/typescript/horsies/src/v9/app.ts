@@ -518,12 +518,76 @@ export function firstScheduleProblems(definitions: Definitions): readonly [Confi
   return first === undefined ? undefined : [first, ...rest];
 }
 
+/**
+ * The `NAME_INVALID` problems of definition names that hold a lone surrogate (a name that UTF-8 cannot encode), as a
+ * non-empty list, or `undefined` when they have none. Pure; the core is not asked when a name cannot be encoded.
+ */
+export function firstDefinitionNameProblems(
+  definitions: Definitions,
+): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
+  const defs = definitions as unknown as DefinitionsInternal;
+  const found: ConfigProblem[] = [];
+
+  const addProblem = (subject: string, name: string): void => {
+    if (hasLoneSurrogate(name)) {
+      found.push({
+        severity: "PROBLEM",
+        code: "NAME_INVALID",
+        subject: checkSubject(subject),
+        detail: "the name has a lone surrogate that UTF-8 cannot encode",
+      });
+    }
+  };
+
+  for (const task of defs._tasks) {
+    addProblem(`task ${task._definition.name}`, task._definition.name);
+  }
+
+  for (const workflow of defs._workflows) {
+    addProblem(`workflow ${workflow._definition.name}`, workflow._definition.name);
+  }
+
+  for (const schedule of defs._schedules) {
+    addProblem(`schedule ${schedule.name}`, schedule.name);
+  }
+
+  const queues = new Map<string, QueueInternal>();
+
+  for (const task of defs._tasks) {
+    if (task._kind === "TASK") {
+      // SAFETY: a task definition has the execution and queue of a task.
+      const def = task._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
+      queues.set(def._execution._queue.name, def._execution._queue);
+    }
+  }
+
+  for (const workflow of defs._workflows) {
+    const queue = workflow._definition._execution._queue;
+    queues.set(queue.name, queue);
+  }
+
+  for (const queue of queues.values()) {
+    addProblem(`queue ${queue.name}`, queue.name);
+  }
+
+  const [first, ...rest] = found;
+
+  return first === undefined ? undefined : [first, ...rest];
+}
+
 /** Pure synchronous static check of `Definitions` with no I/O. */
 export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidConfig> {
   const refused = firstScheduleProblems(definitions);
 
   if (refused !== undefined) {
     return makeErr(invalidConfig(refused, "CHECK"), undefined, "check");
+  }
+
+  const refusedNames = firstDefinitionNameProblems(definitions);
+
+  if (refusedNames !== undefined) {
+    return makeErr(invalidConfig(refusedNames, "CHECK"), undefined, "check");
   }
 
   const serialized = encodingDurations(() => serializeDefinitions(definitions, { parseProgram: parseWithAcorn }));
@@ -4610,6 +4674,12 @@ export const Horsies: HorsiesApi = Object.freeze({
 
     if (refusedSchedules !== undefined) {
       return makeErr(invalidConfig(refusedSchedules, "CREATE"), undefined, "Horsies.create");
+    }
+
+    const refusedNames = firstDefinitionNameProblems(definitions);
+
+    if (refusedNames !== undefined) {
+      return makeErr(invalidConfig(refusedNames, "CREATE"), undefined, "Horsies.create");
     }
 
     const refusedTexts = textProblemsOfConfig(config.database.url, config.worker?.name);

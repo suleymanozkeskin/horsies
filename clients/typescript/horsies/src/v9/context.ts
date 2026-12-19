@@ -288,6 +288,7 @@ import {
   decodeWorkflowRunState,
   microsToDate,
   parseOriginJson,
+  runEndKindOf,
 } from "./wire_convert.ts";
 
 // Keep unused wire type reference clean if needed only for type alignment.
@@ -666,16 +667,12 @@ function mapWfWireStateCode(raw: string): WorkflowRunStateCode {
   return raw as WorkflowRunStateCode;
 }
 
-function mapWfWireStateToEndKind(raw: string): RunEndKind {
+function mapWfWireStateToEndKind(raw: string, subject: string): RunEndKind {
   if (raw === "EXPIRED") {
     return "DEADLINE_PASSED";
   }
 
-  if (raw === "COMPLETED" || raw === "FAILED" || raw === "CANCELLED" || raw === "DEADLINE_PASSED") {
-    return raw;
-  }
-
-  return "FAILED";
+  return runEndKindOf(raw, subject);
 }
 
 function makeSubject(call: CallName): ReasonSubject {
@@ -1054,7 +1051,7 @@ function decodeChangeAnswer(
     case "reply_not_coming":
       return makeOutcome(
         "REPLY_NOT_COMING",
-        { cause: answer.cause, receiverEnd: mapWfWireStateToEndKind(answer.receiverEnd) },
+        { cause: answer.cause, receiverEnd: mapWfWireStateToEndKind(answer.receiverEnd, "ctx.WAIT_REPLY") },
         undefined,
         "ChangeOf.reply",
       );
@@ -1728,7 +1725,7 @@ function decodeCtxWorkflowCommandRefusal(
         retry: "NEVER",
         subject,
         detail: "workflow run already ended",
-        end: mapWfWireStateToEndKind(ref.state),
+        end: mapWfWireStateToEndKind(ref.state, `ctx.${call}`),
         endedAt: microsToDate(ref.endedAt),
       };
     case "not_quarantined":
@@ -3553,7 +3550,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
               retry: "NEVER",
               subject: reasonSubject,
               detail: "workflow run already ended",
-              end: mapWfWireStateToEndKind(ref.state),
+              end: mapWfWireStateToEndKind(ref.state, "ctx.REQUEST_WORKFLOW_END"),
               endedAt: microsToDate(ref.endedAt),
             } satisfies RunAlreadyEnded);
           case "command_on_own_run":

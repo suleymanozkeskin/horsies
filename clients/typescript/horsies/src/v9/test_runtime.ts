@@ -14,7 +14,7 @@ import {
   encodeTestRunUntilIdle,
   encodeTestStep,
 } from "../_catalog/wire_test_runtime.ts";
-import { createHorsiesApp, createHostCallbacks, firstScheduleProblems, encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "./app.ts";
+import { createHorsiesApp, createHostCallbacks, firstDefinitionNameProblems, firstScheduleProblems, encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "./app.ts";
 import { createAttempt } from "./attempt.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type {
@@ -386,6 +386,12 @@ export const TestRuntime: TestRuntimeApi = Object.freeze({
 
     if (refusedSchedules !== undefined) {
       return makeErr(invalidConfig(refusedSchedules, "TEST_RUNTIME"), undefined, "TestRuntime.create");
+    }
+
+    const refusedNames = firstDefinitionNameProblems(definitions);
+
+    if (refusedNames !== undefined) {
+      return makeErr(invalidConfig(refusedNames, "TEST_RUNTIME"), undefined, "TestRuntime.create");
     }
 
     const serialized = encodingDurations(() => serializeDefinitions(definitions, { parseProgram: parseWithAcorn }));
