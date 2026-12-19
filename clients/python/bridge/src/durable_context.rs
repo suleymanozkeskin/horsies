@@ -469,7 +469,6 @@ fn step_rows_to_py<'py>(py: Python<'py>, rows: Vec<StepRow>) -> PyResult<Bound<'
     Ok(out)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,7 +481,10 @@ mod tests {
         let holder = tokio::spawn(async move {
             let message = receiver.recv().await.expect("the statement message");
             match message {
-                StepTxMsg::Statement { statement: _, reply } => drop(reply),
+                StepTxMsg::Statement {
+                    statement: _,
+                    reply,
+                } => drop(reply),
                 StepTxMsg::CallerWire { .. } => unreachable!("the test sends a statement"),
             }
         });

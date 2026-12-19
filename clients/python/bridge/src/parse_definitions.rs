@@ -15,8 +15,9 @@ use std::time::Duration;
 use horsies_core::catalog::{BuiltInCode, CodeEnum};
 use horsies_core::check::{
     BodyKind, BuiltBlueprint, CheckProblem, CheckSeverity, CheckSubject, ClientCheckCode,
-    ClientCheckCodeRefused, ClientCheckProblem, DurableBodyScan, RetryCodeDeclaration,
-    RetryDeclaration, TaskCheckDeclaration,
+    ClientCheckCodeRefused, ClientCheckProblem, DurableBodyScan, RecordLiteralField,
+    RecordMemberShape, RecordUnionDeclaration, RetryCodeDeclaration, RetryDeclaration,
+    TaskCheckDeclaration,
 };
 use horsies_core::definitions::{
     parse_schedule_pattern, AppDefinitions, ClusterCapDeclaration, ClusterSettingsDeclaration,
@@ -106,6 +107,44 @@ pub fn parse_task_checks(list: &Bound<'_, PyList>) -> PyResult<Vec<TaskCheckDecl
             timeout: micros_duration(req_u64(d, "timeout_us")?),
             declared_error_codes: extract_str_list(&req_list(d, "declared_error_codes")?)?,
             retry,
+        });
+    }
+    Ok(out)
+}
+
+/// Parse `RecordUnionDeclaration` list: the record union shapes of the declared types.
+pub fn parse_record_unions(list: &Bound<'_, PyList>) -> PyResult<Vec<RecordUnionDeclaration>> {
+    let mut out = Vec::with_capacity(list.len());
+    for item in list.iter() {
+        let d = item
+            .cast::<PyDict>()
+            .map_err(|_| PyValueError::new_err("record_union entry must be dict"))?;
+        let mut members = Vec::new();
+        for member_item in req_list(d, "members")?.iter() {
+            let member_dict = member_item
+                .cast::<PyDict>()
+                .map_err(|_| PyValueError::new_err("record_union member must be dict"))?;
+            let mut literals = Vec::new();
+            for literal_item in req_list(member_dict, "literals")?.iter() {
+                let literal_dict = literal_item
+                    .cast::<PyDict>()
+                    .map_err(|_| PyValueError::new_err("record_union literal must be dict"))?;
+                literals.push(RecordLiteralField {
+                    name: req_str(literal_dict, "name")?,
+                    values: extract_str_list(&req_list(literal_dict, "values")?)?,
+                });
+            }
+            members.push(RecordMemberShape {
+                name: req_str(member_dict, "name")?,
+                fields: extract_str_list(&req_list(member_dict, "fields")?)?,
+                required: extract_str_list(&req_list(member_dict, "required")?)?,
+                literals,
+            });
+        }
+        out.push(RecordUnionDeclaration {
+            subject: req_str(d, "subject")?,
+            location: req_str(d, "location")?,
+            members,
         });
     }
     Ok(out)

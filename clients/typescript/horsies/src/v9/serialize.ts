@@ -10,6 +10,8 @@ import { scanBody } from "../check/body_scan.ts";
 import type { ParseProgram } from "../check/body_scan.ts";
 import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
 import { durableStepTargets } from "./wait_targets.ts";
+import { collectRecordUnions } from "../check/record_unions.ts";
+import type { RecordUnionWire } from "../check/record_unions.ts";
 import type { BodyCheckProblem } from "../check/host_problems.ts";
 import { parseJsonText } from "./json_text.ts";
 import { encodeSchemaBytes, fromWireJsonValue } from "./schema.ts";
@@ -38,6 +40,7 @@ import type {
   Database,
   Definitions,
   Duration,
+  Schema,
   ValueCodec,
 } from "./types.ts";
 
@@ -250,6 +253,7 @@ export function serializeDefinitions(
   const workflowVersionsDto: unknown[] = [];
   const blueprintsDto: unknown[] = [];
   const bodyScansDto: unknown[] = [];
+  const recordUnionsDto: RecordUnionWire[] = [];
   const hostProblemsDto: unknown[] = [];
   const codeSchedulesDto: unknown[] = [];
 
@@ -335,6 +339,14 @@ export function serializeDefinitions(
       // SAFETY: public branded handle was constructed by this package with its internal metadata.
       const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
 
+      for (const [label, schema] of [
+        ["input", def._signature.input],
+        ["output", def._signature.output],
+        ...def._published.map((published) => [`published:${published.name}`, published._schema] as const),
+      ] as const) {
+        collectRecordUnions(`task ${def.name}`, label, schema as Schema<unknown>, recordUnionsDto);
+      }
+
       registeredTaskNames.push(def.name);
       addQueue(def._execution._queue);
       addRetention("TASK", def._retention ?? defs._defaultRetention);
@@ -387,6 +399,13 @@ export function serializeDefinitions(
 
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = impl._definition as DatabaseStepTaskDefinitionInternal<unknown, unknown, unknown>;
+
+    for (const [label, schema] of [
+      ["input", def._signature.input],
+      ["output", def._signature.output],
+    ] as const) {
+      collectRecordUnions(`task ${def.name}`, label, schema as Schema<unknown>, recordUnionsDto);
+    }
 
     registeredDbStepNames.push(def.name);
 
@@ -492,6 +511,22 @@ export function serializeDefinitions(
     if (impl._kind === "DURABLE_FUNCTION") {
       // SAFETY: public branded handle was constructed by this package with its internal metadata.
       const durDef = def as DurableFunctionDefinitionInternal<unknown, unknown, unknown>;
+      const workflowSubject = `workflow ${durDef.name} version ${durDef.version}`;
+
+      for (const [label, schema] of [
+        ["input", durDef._signature.input],
+        ["output", durDef._signature.output],
+        ...durDef._published.map((published) => [`published:${published.name}`, published._schema] as const),
+        ...durDef._signals.flatMap((signal) => {
+          const internal = signal as { readonly name: string; readonly _payloadSchema: Schema<unknown>; readonly _replySchema?: Schema<unknown> | undefined };
+          return [
+            [`signal:${internal.name}`, internal._payloadSchema] as const,
+            ...(internal._replySchema !== undefined ? [[`signal_reply:${internal.name}`, internal._replySchema] as const] : []),
+          ];
+        }),
+      ] as const) {
+        collectRecordUnions(workflowSubject, label, schema as Schema<unknown>, recordUnionsDto);
+      }
 
       for (const errDef of durDef._signature.errors ?? []) {
         errorCodes.add(errDef.code);
@@ -588,6 +623,22 @@ export function serializeDefinitions(
     } else {
       // SAFETY: public branded handle was constructed by this package with its internal metadata.
       const graphDef = def as GraphDefinitionInternal<unknown, unknown>;
+      const workflowSubject = `workflow ${graphDef.name} version ${graphDef.version}`;
+
+      for (const [label, schema] of [
+        ["input", graphDef._signature.input],
+        ["output", graphDef._signature.output],
+        ...graphDef._published.map((published) => [`published:${published.name}`, published._schema] as const),
+        ...graphDef._signals.flatMap((signal) => {
+          const internal = signal as { readonly name: string; readonly _payloadSchema: Schema<unknown>; readonly _replySchema?: Schema<unknown> | undefined };
+          return [
+            [`signal:${internal.name}`, internal._payloadSchema] as const,
+            ...(internal._replySchema !== undefined ? [[`signal_reply:${internal.name}`, internal._replySchema] as const] : []),
+          ];
+        }),
+      ] as const) {
+        collectRecordUnions(workflowSubject, label, schema as Schema<unknown>, recordUnionsDto);
+      }
 
       registeredGraphKeys.push(`${graphDef.name}@${graphDef.version}`);
       graphManifestEntries.push({
@@ -799,6 +850,7 @@ export function serializeDefinitions(
     queues: queuesDto,
     task_checks: taskChecksDto,
     body_scans: bodyScansDto,
+    record_unions: recordUnionsDto,
     blueprints: blueprintsDto,
     host_problems: hostProblemsDto,
   };

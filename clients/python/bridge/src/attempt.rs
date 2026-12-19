@@ -98,7 +98,9 @@ struct AttemptMeta {
 fn required_i32(value: u64, what: &str) -> i32 {
     match i32::try_from(value) {
         Ok(number) => number,
-        Err(err) => panic!("client defect: the attempt meta {what} {value} does not fit i32: {err}"),
+        Err(err) => {
+            panic!("client defect: the attempt meta {what} {value} does not fit i32: {err}")
+        }
     }
 }
 
@@ -185,7 +187,8 @@ impl CoreAttempt {
                 operation_key: Some(view.operation_key.to_string()),
                 workflow_run_id: view.workflow_run_id.map(|u| u.to_string()),
                 worker_id: None,
-                retention_class_id: (view.retention_class_id != 0).then_some(view.retention_class_id),
+                retention_class_id: (view.retention_class_id != 0)
+                    .then_some(view.retention_class_id),
                 fencing_token: Some(i64::from(view.attempt)),
                 origin: Some(view.origin.clone()),
                 root_origin: Some(view.root_origin.clone()),

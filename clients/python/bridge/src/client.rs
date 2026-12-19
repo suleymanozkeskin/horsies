@@ -45,7 +45,7 @@ use crate::errors::refusal_error;
 use crate::parse_config::{parse_client_config, req_dict, req_list};
 use crate::parse_definitions::{
     check_problems_to_py, parse_app_definitions, parse_blueprints, parse_body_scans,
-    parse_host_problems, parse_task_checks,
+    parse_host_problems, parse_record_unions, parse_task_checks,
 };
 use crate::process_core::core_for_call;
 
@@ -203,6 +203,7 @@ impl CoreClient {
             let blueprints = parse_blueprints(&req_list(inputs, "blueprints")?)?;
             let task_checks = parse_task_checks(&req_list(inputs, "task_checks")?)?;
             let body_scans = parse_body_scans(&req_list(inputs, "body_scans")?)?;
+            let record_unions = parse_record_unions(&req_list(inputs, "record_unions")?)?;
             let checked = check_client(ClientInputs {
                 family: ClientFamily::Python,
                 config,
@@ -212,6 +213,7 @@ impl CoreClient {
                 blueprints,
                 task_checks,
                 body_scans,
+                record_unions,
             });
             match checked {
                 Ok(checked_client) => {
@@ -554,6 +556,7 @@ pub fn check_definitions<'py>(
         let blueprints = parse_blueprints(&req_list(inputs, "blueprints")?)?;
         let task_checks = parse_task_checks(&req_list(inputs, "task_checks")?)?;
         let body_scans = parse_body_scans(&req_list(inputs, "body_scans")?)?;
+        let record_unions = parse_record_unions(&req_list(inputs, "record_unions")?)?;
         let res = core_check_definitions(&DefinitionInputs {
             family: ClientFamily::Python,
             definitions: &definitions,
@@ -561,6 +564,7 @@ pub fn check_definitions<'py>(
             blueprints: &blueprints,
             task_checks: &task_checks,
             body_scans: &body_scans,
+            record_unions: &record_unions,
             host_problems: &host_problems,
         });
         let d = PyDict::new(py);

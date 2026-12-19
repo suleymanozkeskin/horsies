@@ -1845,6 +1845,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::DurationNotWholeSeconds => {
             Some(horsies_core::check::CheckProblemCode::DurationNotWholeSeconds)
         }
+        CheckProblemCode::RecordUnionMembersOverlap => {
+            Some(horsies_core::check::CheckProblemCode::RecordUnionMembersOverlap)
+        }
     }
 }
 
@@ -2258,6 +2261,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::CronExpressionMalformed => {
             Some(CheckProblemCode::CronExpressionMalformed)
+        }
+        horsies_core::check::CheckProblemCode::RecordUnionMembersOverlap => {
+            Some(CheckProblemCode::RecordUnionMembersOverlap)
         }
         horsies_core::check::CheckProblemCode::DurationNotWholeSeconds => {
             Some(CheckProblemCode::DurationNotWholeSeconds)

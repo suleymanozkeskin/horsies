@@ -18,6 +18,7 @@ from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Final, Literal, Never, Protocol, TypeIs, cast, get_args, get_origin, runtime_checkable
 
 import horsies._core as _core
+from horsies._catalog.defaults import MAX_VALUE_JSON_DEPTH
 from horsies._class_markers import error_code_mark_of, error_code_of
 from horsies._outcomes import Completed, Err, NodeNotEnded, NotCompleted, Ok
 from horsies._reasons import (
@@ -76,7 +77,7 @@ if TYPE_CHECKING:
 
 _END_SUBJECT: Final[ReasonSubject] = ReasonSubject(call=CallName.WAIT, target=None)
 
-MAX_ENCODE_DEPTH: Final[int] = 200
+MAX_ENCODE_DEPTH: Final[int] = MAX_VALUE_JSON_DEPTH
 """The most levels of arrays and objects in a value that user code builds (the outermost is level 1): `MAX_VALUE_JSON_DEPTH` of the core."""
 
 _BUILTIN_CODE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in BuiltInCode)

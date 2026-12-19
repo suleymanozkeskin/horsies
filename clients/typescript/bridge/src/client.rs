@@ -182,6 +182,7 @@ pub fn create_core_client(
             blueprints: bundle.blueprints,
             task_checks: bundle.task_checks,
             body_scans: bundle.body_scans,
+            record_unions: bundle.record_unions,
         };
         match check_client(inputs) {
             Ok(checked) => {

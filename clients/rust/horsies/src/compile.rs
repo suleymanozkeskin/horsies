@@ -11,7 +11,7 @@ use std::time::Duration;
 use horsies_core::check::{
     BuiltBlueprint, CHECK_INPUT_LIST_MAXIMUM, CheckProblem, CheckProblemCode as CoreCheckCode,
     CheckSeverity as CoreSeverity, CheckSubject, ClientCheckCode, ClientCheckProblem,
-    RetryCodeDeclaration, RetryDeclaration, TaskCheckDeclaration,
+    RecordUnionDeclaration, RetryCodeDeclaration, RetryDeclaration, TaskCheckDeclaration,
 };
 use horsies_core::definitions::{
     AppDefinitions, ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration,
@@ -41,6 +41,9 @@ pub(crate) struct Compiled {
     pub(crate) definitions: AppDefinitions,
     pub(crate) parts: AppCodeParts,
     pub(crate) task_checks: Vec<TaskCheckDeclaration>,
+    /// The record union shapes of the declared types: the Rust client cannot inspect serde types, so its check
+    /// states the rule `RECORD_UNION_MEMBERS_OVERLAP` in its docs and sends an empty list.
+    pub(crate) record_unions: Vec<RecordUnionDeclaration>,
     pub(crate) blueprints: Vec<BuiltBlueprint>,
     /// Definitions that the core cannot receive because they do not convert to its data (a value out of bound, a name
     /// repeated). They are listed by this client beside the problems of the core.
@@ -1177,6 +1180,7 @@ pub(crate) fn compile(
         definitions,
         parts,
         task_checks,
+        record_unions: Vec::new(),
         blueprints,
         refusals: problems,
         client_problems,

@@ -217,6 +217,12 @@ export const CHECK_RULES: readonly CheckRule[] = [
     replacement: { kind: "REPLACE_WITH", text: "declare the cancel grace on an async body or an isolated task, or remove it" },
     floors: { kind: "NO_FLOOR_LIST" },
   },
+  {
+    code: CheckProblemCode.RECORD_UNION_MEMBERS_OVERLAP,
+    text: "A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes the first member.",
+    replacement: { kind: "REPLACE_WITH", text: "give the members a required literal field with different values, or make their required fields differ" },
+    floors: { kind: "NO_FLOOR_LIST" },
+  },
 ];
 
 export function ruleOf(code: CheckProblemCode): CheckRule | undefined {

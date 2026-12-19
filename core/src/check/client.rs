@@ -19,8 +19,8 @@ use crate::check::merge::merge_problems;
 use crate::check::rules::{config_problems, definition_problems, DefinitionsUnderCheck};
 use crate::check::{
     BuiltBlueprint, CheckPassed, CheckProblem, CheckSeverity, CheckedClient, ClientInputs,
-    DurableBodyScan, InvalidConfig, ProblemList, TaskCheckDeclaration, WakeUpTimeLimit,
-    CHECK_PROBLEM_LIST_MAXIMUM,
+    DurableBodyScan, InvalidConfig, ProblemList, RecordUnionDeclaration, TaskCheckDeclaration,
+    WakeUpTimeLimit, CHECK_PROBLEM_LIST_MAXIMUM,
 };
 use crate::client::config::CheckedWorker;
 use crate::client::ClientConfig;
@@ -38,6 +38,8 @@ pub struct DefinitionInputs<'a> {
     pub task_checks: &'a [TaskCheckDeclaration],
     /// The scan of the body of each durable function version.
     pub body_scans: &'a [DurableBodyScan],
+    /// The record unions of the declared types, sent by the client that read them.
+    pub record_unions: &'a [RecordUnionDeclaration],
     /// The problems of the checks that only the host can run.
     pub host_problems: &'a [ClientCheckProblem],
 }
@@ -118,6 +120,7 @@ pub fn check_definitions(input: &DefinitionInputs<'_>) -> Result<CheckPassed, In
         blueprints: input.blueprints,
         task_checks: input.task_checks,
         body_scans: input.body_scans,
+        record_unions: input.record_unions,
         wake_up_time_limit: WakeUpTimeLimit::NoWorker,
     });
     let merged = merge_problems(core, listed_host_problems(input.host_problems, false));
@@ -155,6 +158,7 @@ pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig
         blueprints,
         task_checks,
         body_scans,
+        record_unions,
     } = inputs;
     let (built, mut problems) = config_problems(&config, &definitions);
     problems.extend(definition_problems(&DefinitionsUnderCheck {
@@ -164,6 +168,7 @@ pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig
         blueprints: &blueprints,
         task_checks: &task_checks,
         body_scans: &body_scans,
+        record_unions: &record_unions,
         wake_up_time_limit: wake_up_time_limit_of(built.worker.as_ref()),
     }));
     let merged = merge_problems(problems, listed_host_problems(&host_problems, true));

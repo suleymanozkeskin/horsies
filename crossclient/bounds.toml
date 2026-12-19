@@ -131,10 +131,9 @@ status = "open"
 no_limit = "none: a value nested deeper is refused (`CodecError` in Python, a refusal of the walk in the bridge)."
 question = "Limits the nesting of arrays and objects in a value that user code builds (the outermost level is 1). Above it the value is refused. The core states it as a copy of the 0.8 Python client `MAX_TYPED_JSON_DEPTH`; the stored text allows more (`STORED_JSON_NESTING_MAXIMUM`, 300, which holds 200 user levels and 16 engine levels). The recursion of the walk is the real limit: state its stack depth, or lift the cap and bound the walk."
 uses = [
-  { language = "python", file = "clients/python/horsies/core/codec.py", name = "MAX_ENCODE_DEPTH", expr = "200" },
   { language = "core", file = "core/src/core/codec/user_value.rs", name = "MAX_VALUE_JSON_DEPTH", expr = "200" },
-  { language = "core", file = "clients/python/bridge/src/encode/walk.rs", name = "MAX_NESTING", expr = "200" },
-  { language = "core", file = "clients/python/bridge/src/encode/mod.rs", name = "MAX_USER_VALUE_DEPTH", expr = "200" },
+  { language = "python-generated", file = "clients/python/horsies/_catalog/defaults.py", name = "MAX_VALUE_JSON_DEPTH", expr = "200" },
+  { language = "typescript-generated", file = "clients/typescript/horsies/src/_catalog/defaults.ts", name = "MAX_VALUE_JSON_DEPTH", expr = "200" },
 ]
 
 [[bound]]

@@ -7,8 +7,8 @@ use std::time::Duration;
 use horsies_core::catalog::BuiltInCode;
 use horsies_core::check::{
     BodyKind, BuiltBlueprint, CheckSubject, ClientCheckCode, ClientCheckCodeRefused,
-    ClientCheckProblem, DurableBodyScan, RetryCodeDeclaration, RetryDeclaration,
-    TaskCheckDeclaration,
+    ClientCheckProblem, DurableBodyScan, RecordLiteralField, RecordMemberShape,
+    RecordUnionDeclaration, RetryCodeDeclaration, RetryDeclaration, TaskCheckDeclaration,
 };
 use horsies_core::definitions::{
     parse_schedule_pattern, AppDefinitions, ClusterCapDeclaration, ClusterSettingsDeclaration,
@@ -73,6 +73,8 @@ pub struct DefinitionsBundleDto {
     #[serde(default)]
     pub body_scans: Vec<BodyScanDto>,
     #[serde(default)]
+    pub record_unions: Vec<RecordUnionDto>,
+    #[serde(default)]
     pub blueprints: Vec<BlueprintDto>,
     #[serde(default)]
     pub host_problems: Vec<HostProblemDto>,
@@ -84,6 +86,7 @@ pub struct ParsedDefinitionsBundle {
     pub definitions: AppDefinitions,
     pub task_checks: Vec<TaskCheckDeclaration>,
     pub body_scans: Vec<DurableBodyScan>,
+    pub record_unions: Vec<RecordUnionDeclaration>,
     pub blueprints: Vec<BuiltBlueprint>,
     pub host_problems: Vec<ClientCheckProblem>,
 }
@@ -329,6 +332,31 @@ pub enum CheckSubjectDto {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct RecordUnionDto {
+    pub subject: String,
+    pub location: String,
+    pub members: Vec<RecordMemberDto>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordMemberDto {
+    pub name: String,
+    pub fields: Vec<String>,
+    pub required: Vec<String>,
+    #[serde(default)]
+    pub literals: Vec<RecordLiteralDto>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordLiteralDto {
+    pub name: String,
+    pub values: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HostProblemDto {
     pub code: String,
     pub subject: CheckSubjectDto,
@@ -360,6 +388,11 @@ pub fn parse_definitions_bundle_json(json: &str) -> Result<ParsedDefinitionsBund
         .into_iter()
         .map(convert_body_scan)
         .collect::<Result<Vec<_>, _>>()?;
+    let record_unions = dto
+        .record_unions
+        .into_iter()
+        .map(convert_record_union)
+        .collect();
     let blueprints = dto
         .blueprints
         .into_iter()
@@ -375,6 +408,7 @@ pub fn parse_definitions_bundle_json(json: &str) -> Result<ParsedDefinitionsBund
         definitions,
         task_checks,
         body_scans,
+        record_unions,
         blueprints,
         host_problems,
     })
@@ -747,6 +781,30 @@ fn convert_cluster_settings(dto: ClusterSettingsDto) -> ClusterSettingsDeclarati
         request_record_days: dto.request_record_days,
         batches_at_once: dto.batches_at_once,
         lock_entries_for_other_apps: dto.lock_entries_for_other_apps,
+    }
+}
+
+fn convert_record_union(dto: RecordUnionDto) -> RecordUnionDeclaration {
+    RecordUnionDeclaration {
+        subject: dto.subject,
+        location: dto.location,
+        members: dto
+            .members
+            .into_iter()
+            .map(|member| RecordMemberShape {
+                name: member.name,
+                fields: member.fields,
+                required: member.required,
+                literals: member
+                    .literals
+                    .into_iter()
+                    .map(|literal| RecordLiteralField {
+                        name: literal.name,
+                        values: literal.values,
+                    })
+                    .collect(),
+            })
+            .collect(),
     }
 }
 

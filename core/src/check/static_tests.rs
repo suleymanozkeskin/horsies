@@ -353,6 +353,7 @@ impl Fixture {
             blueprints: self.blueprints,
             task_checks: self.task_checks,
             body_scans: self.body_scans,
+            record_unions: Vec::new(),
         };
         check_client(inputs)
     }
@@ -2020,6 +2021,7 @@ fn check_definitions_answers_a_list_of_findings_alone_as_passed_with_the_finding
         blueprints: &[],
         task_checks: &[],
         body_scans: &[],
+        record_unions: &[],
         host_problems: &findings,
     };
     let passed = crate::check::check_definitions(&inputs).expect("findings alone pass");
@@ -2049,6 +2051,7 @@ fn check_definitions_lists_a_finding_beside_a_blocking_problem_in_invalid_config
         blueprints: &[],
         task_checks: &[],
         body_scans: &[],
+        record_unions: &[],
         host_problems: &found,
     };
     let invalid =
@@ -2079,6 +2082,7 @@ fn a_discarded_outcome_is_a_finding_and_does_not_stop_create() {
         blueprints: &[],
         task_checks: &[],
         body_scans: &[],
+        record_unions: &[],
         host_problems: &findings,
     };
     let passed = crate::check::check_definitions(&inputs).expect("a finding passes");

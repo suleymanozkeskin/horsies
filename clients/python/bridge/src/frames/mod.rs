@@ -22,8 +22,8 @@ use horsies_core::frame_protocol::{
     ParentFrame, PreloadFrame, PreloadReason, ProcessId, ReportedBootCause, ShortageErrno,
     BAD_ARGUMENTS_EXIT_CODE, BAD_PARENT_FRAME_EXIT_CODE, BOOT_FAILED_EXIT_CODE,
     CHILD_HOOK_FAILED_EXIT_CODE, CORE_STOPPED_EXIT_CODE, MAX_BODY_BYTES, MAX_META_BYTES,
-    PARENT_GONE_EXIT_CODE, PROTOCOL_MISMATCH_EXIT_CODE, PROTOCOL_VERSION, REPARENT_FAILED_EXIT_CODE,
-    RUN_LEASE_ENDED_EXIT_CODE, SPAWN_REQUEST_BYTE,
+    PARENT_GONE_EXIT_CODE, PROTOCOL_MISMATCH_EXIT_CODE, PROTOCOL_VERSION,
+    REPARENT_FAILED_EXIT_CODE, RUN_LEASE_ENDED_EXIT_CODE, SPAWN_REQUEST_BYTE,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -190,8 +190,8 @@ fn encode_boot_failed_frame<'py>(
                 Some("EAGAIN") => ShortageErrno::Eagain,
                 other => {
                     return Err(PyValueError::new_err(format!(
-                        "RESOURCE_SHORTAGE needs errno EMFILE, ENFILE, ENOMEM or EAGAIN, not {other:?}"
-                    )))
+                    "RESOURCE_SHORTAGE needs errno EMFILE, ENFILE, ENOMEM or EAGAIN, not {other:?}"
+                )))
                 }
             };
             ReportedBootCause::ResourceShortage(shortage)
@@ -207,8 +207,9 @@ fn encode_boot_failed_frame<'py>(
         error_name: BootErrorName::cut(error_name),
         detail: BootDetail::cut(detail),
     });
-    let encoded = encode_child_frame(&frame)
-        .map_err(|error| PyValueError::new_err(format!("boot_failed frame encode failed: {error}")))?;
+    let encoded = encode_child_frame(&frame).map_err(|error| {
+        PyValueError::new_err(format!("boot_failed frame encode failed: {error}"))
+    })?;
     frame_bytes(py, &encoded)
 }
 

@@ -111,6 +111,7 @@ pub(crate) fn check_definitions_only(registry: &Registry) -> Result<CheckPassed,
         blueprints: &compiled.blueprints,
         task_checks: &compiled.task_checks,
         body_scans: &[],
+        record_unions: &compiled.record_unions,
         host_problems: &compiled.client_problems,
     };
     let answer = check_definitions(&inputs).map(|passed| CheckPassed {
@@ -168,6 +169,85 @@ pub(crate) fn check_config(
         blueprints: compiled.blueprints,
         task_checks: compiled.task_checks,
         body_scans: Vec::new(),
+        record_unions: compiled.record_unions,
     };
     answer_with_refusals(CallName::Create, check_client(inputs), &refusals)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::Cluster;
+    use crate::registry::Registry;
+    use horsies_core::check::{
+        CheckProblemCode as CoreCheckCode, RecordLiteralField, RecordMemberShape,
+        RecordUnionDeclaration,
+    };
+
+    fn member(name: &str, fields: &[&str], required: &[&str]) -> RecordMemberShape {
+        RecordMemberShape {
+            name: name.to_owned(),
+            fields: fields.iter().map(|field| (*field).to_owned()).collect(),
+            required: required.iter().map(|field| (*field).to_owned()).collect(),
+            literals: Vec::new(),
+        }
+    }
+
+    fn union_problems(members: Vec<RecordMemberShape>) -> Vec<CoreCheckCode> {
+        let registry = Registry::new();
+        let compiled = compile(&registry, &Cluster::new(), None, None);
+        let code = AppCode::new(compiled.parts);
+        let record_unions = [RecordUnionDeclaration {
+            subject: "task rust_union".to_owned(),
+            location: "input".to_owned(),
+            members,
+        }];
+        let inputs = DefinitionInputs {
+            family: ClientFamily::Rust,
+            definitions: &compiled.definitions,
+            code: &code,
+            blueprints: &compiled.blueprints,
+            task_checks: &compiled.task_checks,
+            body_scans: &[],
+            record_unions: &record_unions,
+            host_problems: &compiled.client_problems,
+        };
+        match check_definitions(&inputs) {
+            Ok(_) => Vec::new(),
+            Err(invalid) => invalid
+                .problems
+                .problems()
+                .iter()
+                .map(|problem| problem.code)
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_rust_check_path_refuses_two_record_members_that_a_decoder_cannot_tell_apart() {
+        let codes = union_problems(vec![
+            member("Left", &["path"], &["path"]),
+            member("Right", &["path"], &["path"]),
+        ]);
+        assert_eq!(codes, vec![CoreCheckCode::RecordUnionMembersOverlap]);
+        assert_eq!(
+            crate::client::CheckProblemCode::RecordUnionMembersOverlap.text(),
+            "RECORD_UNION_MEMBERS_OVERLAP"
+        );
+    }
+
+    #[test]
+    fn a_required_literal_field_with_different_values_keeps_the_rust_check_path_clear() {
+        let mut left = member("A", &["kind", "x"], &["kind", "x"]);
+        left.literals.push(RecordLiteralField {
+            name: "kind".to_owned(),
+            values: vec!["s:a".to_owned()],
+        });
+        let mut right = member("B", &["kind", "x"], &["kind", "x"]);
+        right.literals.push(RecordLiteralField {
+            name: "kind".to_owned(),
+            values: vec!["s:b".to_owned()],
+        });
+        assert!(union_problems(vec![left, right]).is_empty());
+    }
 }

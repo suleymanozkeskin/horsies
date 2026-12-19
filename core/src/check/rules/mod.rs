@@ -19,6 +19,7 @@ mod found;
 mod graphs;
 mod modes;
 mod names;
+mod record_unions;
 mod references;
 mod scans;
 mod tasks;
@@ -32,7 +33,8 @@ pub(crate) use wait_cycle::closing_limit_edges;
 
 use crate::broker::client_family::ClientFamily;
 use crate::check::{
-    BuiltBlueprint, CheckProblem, DurableBodyScan, TaskCheckDeclaration, WakeUpTimeLimit,
+    BuiltBlueprint, CheckProblem, DurableBodyScan, RecordUnionDeclaration, TaskCheckDeclaration,
+    WakeUpTimeLimit,
 };
 use crate::client::config::CheckedWorker;
 use crate::client::{ClientConfigData, ConnectInputs};
@@ -47,6 +49,8 @@ pub(crate) struct DefinitionsUnderCheck<'a> {
     pub blueprints: &'a [BuiltBlueprint],
     pub task_checks: &'a [TaskCheckDeclaration],
     pub body_scans: &'a [DurableBodyScan],
+    /// The record unions of the declared types, sent by the client that read them.
+    pub record_unions: &'a [RecordUnionDeclaration],
     /// The wake-up time limit of the worker of the config; none for a check of
     /// definitions alone.
     pub wake_up_time_limit: WakeUpTimeLimit,
@@ -73,6 +77,7 @@ pub(crate) fn definition_problems(input: &DefinitionsUnderCheck<'_>) -> Vec<Chec
     references::execution_mode_problems(defs, input.code, input.family, &mut found);
     references::implementation_problems(defs, input.code, &mut found);
     scans::scan_problems(input, &mut found);
+    record_unions::record_union_problems(input.record_unions, &mut found);
     graphs::blueprint_problems(defs, input.blueprints, &mut found);
     found.into_problems()
 }

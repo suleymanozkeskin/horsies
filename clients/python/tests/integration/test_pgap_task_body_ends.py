@@ -220,8 +220,8 @@ async def test_an_exception_whose_text_holds_a_lone_surrogate_ends_the_task_as_u
     async with runtime:
         failure = await _end_then_a_later_run_completes(runtime, _raises, Num(n=1))
     assert failure.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
-    # the text cannot cross to the core as UTF-8: the end keeps its code and carries the fixed text of `app_code.rs`
-    assert failure.detail == 'unhandled exception', failure.detail
+    # the lone surrogate cannot cross as UTF-8: the bridge carries the text with the bad code point escaped
+    assert failure.detail == 'ValueError: text with a lone surrogate \\ud800 inside', failure.detail
 
 
 @pytest.mark.integration

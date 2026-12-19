@@ -49,7 +49,7 @@ use horsies_core::testing::{
 use horsies_core::values::JsonText;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -801,13 +801,10 @@ impl GraphTextBuilder for PyGraphTextBuilder {
             let Some(callable) = callable else {
                 return Err(GraphBuildUserError::new("Python interpreter shutting down"));
             };
-            let plain_bytes = match plain_input {
-                Some(input) => input,
-                None => {
-                    return Err(GraphBuildUserError::new(
-                        "graph build has no plain input: the stored input is opaque",
-                    ))
-                }
+            let Some(plain_bytes) = plain_input else {
+                return Err(GraphBuildUserError::new(
+                    "graph build has no plain input: the stored input is opaque",
+                ));
             };
             let joined = tokio::task::spawn_blocking(move || {
                 Python::try_attach(|py| -> Result<String, String> {
@@ -1132,6 +1129,36 @@ impl BodyOutcomeEnd {
     }
 }
 
+/// A text member of a Python body answer as it crosses to Rust: a lone surrogate becomes a text escape
+/// (`\ud800`), never a generic fallback text. Another Python error stays the error of the extraction.
+fn wire_text(value: &Bound<'_, PyAny>) -> PyResult<String> {
+    if !value.is_instance_of::<PyString>() {
+        return value.extract::<String>();
+    }
+    match value.extract::<String>() {
+        Ok(text) => Ok(text),
+        Err(_) => {
+            let encoded = value.call_method1("encode", ("utf-8", "backslashreplace"))?;
+            let decoded = encoded.call_method1("decode", ("utf-8",))?;
+            decoded.extract::<String>()
+        }
+    }
+}
+
+/// The `message` of an `UNHANDLED` wrapper, with bad code points escaped. A missing or non-text member is a client
+/// defect, never a generic text.
+fn unhandled_message(d: &Bound<'_, PyDict>, subject: &str) -> String {
+    match d.get_item("message") {
+        Ok(Some(value)) if !value.is_none() => match wire_text(&value) {
+            Ok(text) => text,
+            Err(err) => panic!("client defect: {subject}.message is not text: {err}"),
+        },
+        Ok(Some(_)) => panic!("client defect: {subject}.message is null"),
+        Ok(None) => panic!("client defect: {subject} names no message"),
+        Err(err) => panic!("client defect: cannot read {subject}.message: {err}"),
+    }
+}
+
 /// A required text of a Python body answer. A missing member is a client defect, not an empty text.
 fn required_text(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> String {
     match req_str(d, key) {
@@ -1267,7 +1294,7 @@ fn decode_raw_task_result(py: Python<'_>, obj: &Py<PyAny>) -> RawTaskResult {
             }
         }
         "UNHANDLED" => {
-            let msg = req_str(d, "message").unwrap_or_else(|_| "unhandled exception".to_owned());
+            let msg = unhandled_message(d, "task runner result UNHANDLED");
             task_unhandled(&msg)
         }
         failed_outcome @ ("UNHANDLED_FAILED_OUTCOME"
@@ -1302,7 +1329,7 @@ fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
             error_data: optional_bytes(d, "error_data", "stand-in result DECLARED_ERROR"),
         }),
         "UNHANDLED" => {
-            let msg = req_str(d, "message").unwrap_or_else(|_| "unhandled exception".to_owned());
+            let msg = unhandled_message(d, "stand-in result UNHANDLED");
             stand_in_unhandled(&msg)
         }
         failed_outcome @ ("UNHANDLED_FAILED_OUTCOME"
@@ -1351,9 +1378,10 @@ fn decode_db_step_result(
             error_message: optional_text(d, "error_message", "database step result DECLARED_ERROR"),
             error_data: optional_bytes(d, "error_data", "database step result DECLARED_ERROR"),
         }),
-        "UNHANDLED" => Err(DatabaseStepBodyError::Unhandled(
-            req_str(d, "message").unwrap_or_else(|_| "database step raised".to_owned()),
-        )),
+        "UNHANDLED" => Err(DatabaseStepBodyError::Unhandled(unhandled_message(
+            d,
+            "database step result UNHANDLED",
+        ))),
         failed_outcome @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
         | "FAILED_OUTCOME_RETURNED") => match parse_body_outcome_end(failed_outcome, d) {
@@ -1389,7 +1417,8 @@ fn decode_durable_returned(kind: &str, d: &Bound<'_, PyDict>) -> HostBodyEnd {
         }
         "NEW_SEGMENT" => {
             let carry_bytes = required_bytes(d, "carry", "durable body result NEW_SEGMENT");
-            let target_version = optional_i16(d, "target_version", "durable body result NEW_SEGMENT");
+            let target_version =
+                optional_i16(d, "target_version", "durable body result NEW_SEGMENT");
             HostBodyEnd::Returned(DurableBodyResult::NewSegment {
                 carry_bytes,
                 target_version,
@@ -1446,7 +1475,11 @@ fn decode_durable_body_end(py: Python<'_>, obj: &Py<PyAny>) -> HostBodyEnd {
     match kind.as_str() {
         "SUSPENDED" => HostBodyEnd::Suspended,
         "RAISED" => HostBodyEnd::Raised {
-            error_type: BoundedText::new(&required_text(d, "error_type", "durable body result RAISED")),
+            error_type: BoundedText::new(&required_text(
+                d,
+                "error_type",
+                "durable body result RAISED",
+            )),
             message: BoundedText::new(&required_text(d, "message", "durable body result RAISED")),
         },
         other => decode_durable_returned(other, d),

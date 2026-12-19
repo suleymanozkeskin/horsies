@@ -88,6 +88,39 @@ pub enum Detection {
     NoFloorList,
 }
 
+/// The clients whose catalog holds the code of a rule. Every other code is in all three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clients {
+    /// The code is in the catalog of every client.
+    All,
+    /// The code is only in the catalogs of these clients.
+    Only(&'static [Language]),
+}
+
+impl Clients {
+    /// `true` when the catalog of `language` holds the code.
+    pub const fn includes(self, language: Language) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(languages) => {
+                let mut index = 0;
+                while index < languages.len() {
+                    if matches!(
+                        (languages[index], language),
+                        (Language::Python, Language::Python)
+                            | (Language::TypeScript, Language::TypeScript)
+                            | (Language::Rust, Language::Rust)
+                    ) {
+                        return true;
+                    }
+                    index += 1;
+                }
+                false
+            }
+        }
+    }
+}
+
 /// What to write instead of the mistake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hint {
@@ -106,6 +139,8 @@ pub struct Rule {
     pub text: &'static str,
     pub hint: Hint,
     pub detection: Detection,
+    /// Which clients' catalogs hold `code`.
+    pub clients: Clients,
 }
 
 /// The rule of the code with the wire text `code`, if the table has it.
@@ -124,7 +159,7 @@ mod tests {
         let before = codes.len();
         codes.dedup();
         assert_eq!(codes.len(), before);
-        assert_eq!(before, 31);
+        assert_eq!(before, 32);
     }
 
     #[test]

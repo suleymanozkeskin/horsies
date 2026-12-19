@@ -25,6 +25,7 @@ use horsies_core::values::{
     KEY_TEXT_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM, OUTPUT_CHUNK_BYTES_MAXIMUM,
     RECORDED_VALUE_MAXIMUM, STORED_VALUE_MAXIMUM,
 };
+use horsies_core::MAX_VALUE_JSON_DEPTH;
 
 use crate::output::{catalog_file, GeneratedFile};
 use crate::ts_text::{bigint_literal, integer_literal, is_safe_integer, module_text};
@@ -213,6 +214,7 @@ fn core_bound_sections() -> Vec<String> {
             OUTPUT_CHUNK_BYTES_MAXIMUM as i128,
         ),
         int_const("RECORDED_VALUE_MAXIMUM", RECORDED_VALUE_MAXIMUM as i128),
+        int_const("MAX_VALUE_JSON_DEPTH", MAX_VALUE_JSON_DEPTH as i128),
         int_const("KEY_TEXT_PLAIN_MAXIMUM", KEY_TEXT_PLAIN_MAXIMUM as i128),
         int_const("MATCH_KEY_PLAIN_MAXIMUM", MATCH_KEY_PLAIN_MAXIMUM as i128),
         int_const(

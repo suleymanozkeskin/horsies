@@ -4731,7 +4731,8 @@ export type CheckProblemCode =
   | "SERVER_CONNECTION_LIMIT_UNREADABLE"
   | "BODY_SOURCE_NOT_AVAILABLE"
   | "BODY_SCAN_BOUND_REACHED"
-  | "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE";
+  | "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE"
+  | "RECORD_UNION_MEMBERS_OVERLAP";
 
 /** What a problem or a finding of `Horsies.create`, `check` or `ops.checkLive` is about (a task, a workflow version, a
  * schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`,

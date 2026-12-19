@@ -455,7 +455,9 @@ fn required_driver_count(dict: &Bound<'_, PyDict>, key: &str, subject: &str) -> 
     match driver_answer_item(dict, key, subject) {
         Some(value) if !value.is_none() => match value.extract::<u64>() {
             Ok(count) => count,
-            Err(err) => panic!("client defect: {subject}.{key} is not a whole non-negative count: {err}"),
+            Err(err) => {
+                panic!("client defect: {subject}.{key} is not a whole non-negative count: {err}")
+            }
         },
         _ => panic!("client defect: {subject} names no {key}"),
     }

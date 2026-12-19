@@ -870,7 +870,7 @@ core/src/workflow_engine/stored_input.rs	35	FIRST_SEGMENT	i32	1	no
 clients/rust/horsies/src/caller_adapter.rs	180	HEX	&[u8; 16]	b"0123456789abcdef"	no
 clients/rust/horsies/src/child.rs	21	CHILD_REFUSED_EXIT_CODE	i32	2	no
 clients/rust/horsies/src/client.rs	155	DAY	Duration	Duration::from_secs(24 * 60 * 60)	no
-clients/rust/horsies/src/compile.rs	962	DAY	u64	24 * 60 * 60	no
+clients/rust/horsies/src/compile.rs	965	DAY	u64	24 * 60 * 60	no
 clients/rust/horsies/src/definitions.rs	2136	DEFAULT_CANCEL_GRACE	Duration	Duration::from_secs(5)	yes
 clients/rust/horsies/src/definitions.rs	2139	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
 clients/rust/horsies/src/error_codec.rs	698	END_HOOK_INPUT_VERSION	u8	2	no
@@ -889,10 +889,9 @@ clients/python/bridge/src/bridge/completion_queue.rs	53	WAKE_READ_BYTES	usize	64
 clients/python/bridge/src/encode/blocks.rs	10	BLOCK_BYTES	usize	1 << 20	no
 clients/python/bridge/src/encode/text.rs	15	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
 clients/python/bridge/src/encode/text.rs	117	HEX	&[u8; 16]	b"0123456789abcdef"	no
-clients/python/bridge/src/encode/walk.rs	43	MAX_NESTING	usize	200	yes
-clients/python/bridge/src/encode/walk.rs	48	WIDE_CHUNK_CHARS	usize	BLOCK_BYTES / 4	no
-clients/python/bridge/src/encode/walk.rs	76	MAX_SEGMENT_CHARS	usize	40	no
-clients/python/bridge/src/encode/walk.rs	81	MAX_POSITION_CHARS	usize	256	no
+clients/python/bridge/src/encode/walk.rs	44	WIDE_CHUNK_CHARS	usize	BLOCK_BYTES / 4	no
+clients/python/bridge/src/encode/walk.rs	72	MAX_SEGMENT_CHARS	usize	40	no
+clients/python/bridge/src/encode/walk.rs	77	MAX_POSITION_CHARS	usize	256	no
 clients/python/bridge/src/logging/forwarder.rs	35	LEVEL_REFRESH_INTERVAL	Duration	Duration::from_secs(5)	no
 clients/python/bridge/src/logging/forwarder.rs	38	FORWARD_BATCH	usize	256	no
 clients/python/bridge/src/logging/levels.rs	13	DEFAULT_THRESHOLD	u8	30	no
@@ -909,12 +908,12 @@ clients/python/bridge/src/process_core.rs	60	ABORT_LOG_DRAIN_BOUND	std::time::Du
 clients/python/bridge/src/test_allocator.rs	21	HELD_BYTES	Cell<isize>	const { Cell::new(0) }	no
 clients/python/bridge/src/test_allocator.rs	23	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
 clients/python/bridge/src/test_allocator.rs	25	ALLOCATIONS	Cell<usize>	const { Cell::new(0) }	no
-clients/typescript/bridge/src/app_code.rs	48	TASK_BODY_QUEUE	usize	256	no
-clients/typescript/bridge/src/app_code.rs	49	DB_STEP_QUEUE	usize	128	no
-clients/typescript/bridge/src/app_code.rs	50	DURABLE_BODY_QUEUE	usize	256	no
-clients/typescript/bridge/src/app_code.rs	51	GRAPH_BUILDER_QUEUE	usize	64	no
-clients/typescript/bridge/src/app_code.rs	52	CHILD_HOOK_QUEUE	usize	32	no
-clients/typescript/bridge/src/app_code.rs	53	NOTICE_QUEUE	usize	256	no
+clients/typescript/bridge/src/app_code.rs	47	TASK_BODY_QUEUE	usize	256	no
+clients/typescript/bridge/src/app_code.rs	48	DB_STEP_QUEUE	usize	128	no
+clients/typescript/bridge/src/app_code.rs	49	DURABLE_BODY_QUEUE	usize	256	no
+clients/typescript/bridge/src/app_code.rs	50	GRAPH_BUILDER_QUEUE	usize	64	no
+clients/typescript/bridge/src/app_code.rs	51	CHILD_HOOK_QUEUE	usize	32	no
+clients/typescript/bridge/src/app_code.rs	52	NOTICE_QUEUE	usize	256	no
 clients/typescript/bridge/src/call/callback.rs	65	MAX_PENDING_CALLBACKS	usize	65_536	no
 clients/typescript/bridge/src/call/callback.rs	368	NEXT_CALL_ID	AtomicU64	AtomicU64::new(1)	no
 clients/typescript/bridge/src/call/callback_probe.rs	19	PROBE_QUEUE_BOUND	usize	1	no

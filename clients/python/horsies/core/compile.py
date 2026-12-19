@@ -1037,6 +1037,7 @@ def compile_check_inputs(definitions: Definitions) -> BridgeDict:
         'blueprints': blueprints,
         'task_checks': task_checks,
         'body_scans': body_scans,
+        'record_unions': found.record_unions,
     }
 
 
@@ -1076,6 +1077,7 @@ def compile_client_inputs(
         'blueprints': blueprints,
         'task_checks': task_checks,
         'body_scans': body_scans,
+        'record_unions': found.record_unions,
     }
 
 
@@ -1092,6 +1094,7 @@ def compile_test_runtime_inputs(definitions: Definitions) -> BridgeDict:
         'blueprints': blueprints,
         'task_checks': task_checks,
         'body_scans': body_scans,
+        'record_unions': found.record_unions,
     }
 
 

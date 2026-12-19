@@ -295,4 +295,6 @@ pub enum CheckProblemCode {
     CronExpressionMalformed,
     /// A duration is not a whole number of seconds (the interval of a schedule fires at whole seconds).
     DurationNotWholeSeconds,
+    /// A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes the first member.
+    RecordUnionMembersOverlap,
 }

@@ -430,6 +430,7 @@ pub fn create_test_runtime<'env>(
             blueprints: bundle.blueprints,
             task_checks: bundle.task_checks,
             body_scans: bundle.body_scans,
+            record_unions: bundle.record_unions,
         })
     })();
     match parsed {

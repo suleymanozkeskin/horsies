@@ -322,6 +322,7 @@ function objectFieldsOf(schema: SchemaInternal<unknown>): Readonly<Record<string
     case "runEndHookInput":
     case "stepEndHookInput":
     case "string":
+    case "union":
     case "uuid":
       return null;
   }

@@ -1285,6 +1285,9 @@ class CheckProblemCode(Enum):
     APP_DATABASE_NAME_REPEATED = 'APP_DATABASE_NAME_REPEATED'
     """An application database name is listed more than once."""
 
+    RECORD_UNION_MEMBERS_OVERLAP = 'RECORD_UNION_MEMBERS_OVERLAP'
+    """A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes the first member."""
+
 
 class ClientFamily(Enum):
     """The client library that installed a database."""
