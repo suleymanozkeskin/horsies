@@ -250,10 +250,7 @@ def test_child_end_of_names_each_end() -> None:
 
 def _real_catalog_path() -> Path | None:
     named = os.environ.get('HORSIES_E2E_CATALOG')
-    if named:
-        return Path(named)
-    guess = Path(__file__).resolve().parents[7] / 'roadmap/durable-execution/redesign/e2e/catalog.toml'
-    return guess if guess.is_file() else None
+    return Path(named) if named else None
 
 
 def test_every_producible_value_is_a_value_of_the_real_catalog() -> None:
