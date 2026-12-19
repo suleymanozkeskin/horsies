@@ -35,11 +35,14 @@ export const THREE_SECTIONS_BUILD = 1;
 export const FOUR_SECTIONS_BUILD = 2;
 export const NO_REPORT_BUILD = 3;
 export const BUILDS = [THREE_SECTIONS_BUILD, FOUR_SECTIONS_BUILD, NO_REPORT_BUILD] as const;
+
 export const SECTIONS_OF_BUILD = new Map<number, number>([
   [THREE_SECTIONS_BUILD, 3],
   [FOUR_SECTIONS_BUILD, 4],
 ]);
+
 export const APPROVAL_WINDOW = Duration.minutes(10);
+
 /** The until bound of the approval wait: far above the scenario; only a missing approval reaches it. */
 export const ISOLATED_PROCESSES = 3;
 export const SEATS_PER_SHARED_PROCESS = 6;
@@ -107,6 +110,7 @@ export function program(mode: Mode, build: number): Program {
   }
 
   const execution = executionOf(mode);
+
   const section = defineTask({
     name: "ver04_section",
     input: h.object({ month: h.string(), number: h.int() }),
@@ -116,6 +120,7 @@ export function program(mode: Mode, build: number): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const assemble = defineTask({
     name: "ver04_assemble",
     input: h.object({
@@ -128,6 +133,7 @@ export function program(mode: Mode, build: number): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const ping = defineTask({
     name: "ver04_ping",
     input: h.object({ label: h.string() }),
@@ -147,6 +153,7 @@ export function program(mode: Mode, build: number): Program {
 
     return ok({ month: value.month, number: value.number });
   });
+
   const assembleBody = implement(assemble, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -155,6 +162,7 @@ export function program(mode: Mode, build: number): Program {
 
     return ok({ month: value.month, sections: value.sections.length });
   });
+
   const pingBody = implement(ping, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -166,6 +174,7 @@ export function program(mode: Mode, build: number): Program {
 
   if (build === NO_REPORT_BUILD) {
     const definitions = Definitions({ tasks: [pingBody] });
+
     const result: Program = {
       mode,
       build,
@@ -205,6 +214,7 @@ export function program(mode: Mode, build: number): Program {
         until: APPROVAL_WINDOW,
         matchKey: value.month,
       });
+
       const parts = Array.from({ length: sections }, (_, index) => {
         const number = index + 1;
 
@@ -215,6 +225,7 @@ export function program(mode: Mode, build: number): Program {
           { waitsFor: AllOf([approval]) },
         );
       });
+
       const done = g.task(
         "assemble",
         assemble,
@@ -230,6 +241,7 @@ export function program(mode: Mode, build: number): Program {
     tasks: [sectionBody, assembleBody, pingBody],
     workflows: [reportBody],
   });
+
   const result: Program = {
     mode,
     build,

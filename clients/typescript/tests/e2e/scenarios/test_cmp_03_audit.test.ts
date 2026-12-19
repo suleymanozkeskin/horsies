@@ -168,6 +168,7 @@ describe("CMP-03 audit graph reads every end of child graphs and child durables"
             const child = children.get(name);
 
             assert.ok(child !== undefined, `missing ${name}`);
+
             const cancelled = await (app.cancel as unknown as (
               run: invariants.AnyWorkflowRunRef,
               options: { readonly runningSteps: H.RunningSteps; readonly reason: string },
@@ -188,6 +189,7 @@ describe("CMP-03 audit graph reads every end of child graphs and child durables"
 
           assert.ok(gOk !== undefined, "missing g_ok");
           const eventsBefore = (await invariants.history(app, gOk)).length;
+
           const again = await (app.cancel as unknown as (
             run: invariants.AnyWorkflowRunRef,
             options: { readonly runningSteps: H.RunningSteps; readonly reason: string },

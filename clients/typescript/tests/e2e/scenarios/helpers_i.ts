@@ -204,10 +204,12 @@ export class DatabaseOutage {
           "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
           [this.subjectName],
         );
+
         const remaining = await client.query(
           "SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = $1",
           [this.subjectName],
         );
+
         const count = Number((remaining.rows[0] as { readonly count?: unknown } | undefined)?.count ?? -1);
 
         assert.ok(count >= 0, `outage: no backend count for ${this.subjectName}`);

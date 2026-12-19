@@ -55,6 +55,7 @@ import {
 export const BULK_CAP = 2;
 export const CLUSTER_CAP = 3;
 export const SWEEP_PRIORITIES = [4, 2, 6, 1, 5, 3] as const;
+
 /** The step priorities of `sweep`, in the order that the durable body starts its steps. */
 export const URGENT_STEPS = 3;
 export const REPORT_NODES = 2;
@@ -283,10 +284,12 @@ export function program(mode: Mode): Program {
     }
 
     const child = await ctx.startChild(reportGraph, { label: value.label }, { whenParentEnds: "CANCEL" });
+
     const pending: Pending<StepOutcome<Stepped, never> | GraphChildOutcome<Stepped>>[] = [
       ...steps,
       child,
     ];
+
     const ends = (await ctx.waitAllList(pending)).map(describe);
 
     return ok({ label: value.label, detail: ends.join(",") });

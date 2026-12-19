@@ -77,8 +77,10 @@ export const CLAIM_LEASE = Duration.seconds(CLAIM_LEASE_SECONDS);
 export const BEAT_INTERVAL = Duration.seconds(BEAT_INTERVAL_SECONDS);
 export const SELF_STOP_AFTER = Duration.seconds(SELF_STOP_AFTER_SECONDS);
 export const LIVENESS_MARGIN = Duration.seconds(LIVENESS_MARGIN_SECONDS);
+
 export const DEATH_SPAN_MS =
   (SELF_STOP_AFTER_SECONDS + BEAT_INTERVAL_SECONDS + CHILD_KILL_WAIT_SECONDS + LIVENESS_MARGIN_SECONDS) * 1_000;
+
 export const SHUTDOWN_WAIT_LIMIT = Duration.seconds(10);
 
 export const RETENTION = Retention.days(7);

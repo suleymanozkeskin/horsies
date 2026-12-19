@@ -12,6 +12,7 @@ import { Evidence, type ClaimIn, type Program as ClaimsProgram, type Settled } f
 import { gateName } from "./programs/gated.ts";
 
 export const C1_SLEEP_SECONDS = 10;
+
 /** The sleep of claim C1: C1 is paused while the sleep is open (the pause follows the start by a few seconds). */
 export const SHORT_SLEEP_SECONDS = 1;
 export const C2_DEADLINE = H.Duration.seconds(25);
@@ -107,6 +108,7 @@ export async function startClaim(
   options: { readonly deadline?: H.Duration } = {},
 ): Promise<ClaimRun> {
   await ledger.openGate(url, gateName("settle", label));
+
   const started = await helpersH.whenRangeOpen(() =>
     app.start(
       prog.claim,
@@ -327,6 +329,7 @@ export async function checkAttemptsMatchLedger(
     const completed = facts.filter(
       (attempt) => attempt.kind === "ENDED" && attempt.end.kind === "ATTEMPT_COMPLETED",
     ).length;
+
     const effect = effectOfBody?.get(item.body) ?? item.body;
     const applied = effects.get(effect)?.has(item.key) === true ? 1 : 0;
 

@@ -111,6 +111,7 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
           const scoreRef = await helpersH.childRun(app, root, prog.scoreStep, prog.score, {
             what: "the run of the score step",
           });
+
           const notifyRef = await helpersH.childRun(app, root, 1, prog.notifyAnalyst, {
             what: "the run of the notify step",
           });
@@ -157,13 +158,16 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
           if (isolated) {
             const holdKilled = helpersH.must(prog.holdKilled, "isolated program lacks hold_killed");
             const holdLeft = helpersH.must(prog.holdLeft, "isolated program lacks hold_left");
+
             const killedRef = await helpersH.childRun(app, root, 2, holdKilled, {
               what: "the run of hold_killed",
             });
+
             const killedStart = helpersH.must(
               (await ledger.bodyStarts(url, "hold_killed"))[0],
               "hold_killed has no body start",
             );
+
             const requestedAt = performance.now();
             const applied = await app.cancel(killedRef, { scope: "STOP_IF_RUNNING", reason: "stop" });
 
@@ -183,9 +187,11 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
             await ledger.openGate(url, `hold_killed:${CASE}`);
             await checkOneCancelledAttempt(app, killedRef, "hold_killed");
             await ledger.openGate(url, `hold_left:${CASE}`);
+
             const leftRef = await helpersH.childRun(app, root, 3, holdLeft, {
               what: "the run of hold_left",
             });
+
             const leftEnd = await helpersK.waitEnd(app, leftRef, { bound: harness.STEP_BOUND });
 
             assert.deepEqual(leftEnd, { kind: "COMPLETED", value: { stage: "hold_left", label: CASE } });
@@ -237,6 +243,7 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
             score: new Set([CASE]),
             saw_stop: new Set([`${CASE}:TASK_RUN_CANCEL`]),
           };
+
           const starts: Record<string, number> = {
             [invariants.pairKey("score", CASE)]: 1,
             [invariants.pairKey("notify", CASE)]: 1,
@@ -282,12 +289,15 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
 
         const holdKilled = helpersH.must(prog.holdKilled, "isolated program lacks hold_killed");
         const holdLeft = helpersH.must(prog.holdLeft, "isolated program lacks hold_left");
+
         const killedRef = await helpersH.childRun(app, root, 2, holdKilled, {
           what: "the run of hold_killed",
         });
+
         const leftRef = await helpersH.childRun(app, root, 3, holdLeft, {
           what: "the run of hold_left",
         });
+
         const leftStart = helpersH.must((await ledger.bodyStarts(url, "hold_left"))[0], "hold_left has no body start");
 
         for (const ref of [killedRef, leftRef]) {

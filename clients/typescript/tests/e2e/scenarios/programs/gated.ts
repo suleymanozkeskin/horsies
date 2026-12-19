@@ -60,6 +60,7 @@ export function gatedTask(
   options: { readonly retry?: RetryPolicy<never>; readonly cooperative?: boolean } = {},
 ): GatedTask {
   const cooperative = options.cooperative ?? true;
+
   const task = defineTask({
     name,
     input: h.object({ label: h.string() }),
@@ -74,6 +75,7 @@ export function gatedTask(
     const facts = factsOf(attempt);
 
     await ledger.recordStart(stage, value.label, facts);
+
     const closed = await ledger.waitGateOrStop(
       gateName(stage, value.label),
       () => cooperative && stopRequested(attempt),

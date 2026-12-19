@@ -26,8 +26,10 @@ import {
 
 const DAY = "d1";
 const END_BOUND = H.Duration.milliseconds(harness.durationMs(harness.RECOVERY_BOUND) + 30_000);
+
 /** From the kill to the end of the digest: recovery of the lost wake-up and the retry of the step. */
 const EMAIL_KEYS = new Set(Array.from({ length: EMAILS }, (_, index) => `${DAY}:${String(index + 1)}`));
+
 /** The business keys of the three emails (the specification: three sends, numbered from 1). */
 const SEND_STEPS = Array.from({ length: EMAILS }, (_, index) => index + 1);
 const ROLLUP_STEP = EMAILS + 1;
@@ -59,9 +61,11 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
           await helpers.waitEffectKeys(url, "archive", new Set([DAY]));
           await helpers.waitEffectKeys(url, "cleanup", new Set([DAY]));
           await helpers.waitBodyKeys(url, "mark_sent", new Set([DAY]));
+
           const rollup = await helpers.childRun(app, root, ROLLUP_STEP, prog.rollup, {
             what: "the run of the keyed rollup",
           });
+
           const rollupEnd = await harness.waitUntil(
             async () => {
               const waited = await invariants.waitWorkflow(app, rollup as invariants.AnyWorkflowRunRef, H.Duration.microseconds(0));
@@ -70,6 +74,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
             },
             { bound: harness.STEP_BOUND, what: "the rollup ended" },
           );
+
           const rootStillOpen = await invariants.waitWorkflow(app, root, H.Duration.microseconds(0));
 
           assert.equal(rootStillOpen.kind, "STILL_OPEN", JSON.stringify(rootStillOpen));
@@ -165,6 +170,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
             prog.aggregateTask,
             { what: "the run of aggregate" },
           );
+
           const aggregateAttempts = await invariants.attempts(app, aggregateRun as invariants.AnyTaskRunRef);
 
           assert.equal(aggregateAttempts.length, 1, JSON.stringify(aggregateAttempts));
@@ -259,6 +265,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
 
           assert.ok(markMade !== undefined, "the step of mark_sent made no run");
           const markRun = prog.markSent.ref(markMade as never);
+
           const lost = invariants.checkLostThenRetried(
             await invariants.attempts(app, markRun),
             { worker: killedWorker, subject: "mark_sent" },
@@ -272,6 +279,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
           } else {
             assert.equal(lostWakeUps, 0, `isolated: the mark_sent body stands at gate digest in its isolated child process; the root wake-up suspended, so the kill lost ${String(lostWakeUps)} wake-ups`);
           }
+
           await invariants.checkNoStuckRun(app);
         });
       });

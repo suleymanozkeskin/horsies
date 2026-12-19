@@ -32,13 +32,17 @@ import {
 } from "./common.ts";
 
 export const TREE_DEPTH_LIMIT = 32;
+
 /** `WORKFLOW_TREE_DEPTH_MAXIMUM` of the core: the deepest run of a tree has depth 32 (the root has depth 0), and a
  * run at depth 32 cannot start a child or a hook run. */
 export const LAST_LEVEL = 40;
+
 /** The level at which `walk` stops recursing: above the tree limit, so a walk from level 0 never reaches it. */
 export const CHAIN_DEFINITIONS = TREE_DEPTH_LIMIT + 2;
+
 /** `chain_0` to `chain_33`: the runs at depth 0 to 32 run, and `chain_33` is the hook that the depth limit refuses. */
 export const SHALLOW_START_LEVEL = 30;
+
 /** The start level of the control walk: it descends from level 30 to `LAST_LEVEL`, ten levels, within the limit. */
 export const WORKFLOW_DEADLINE = Duration.minutes(10);
 export const ISOLATED_PROCESSES = 2;
@@ -93,6 +97,7 @@ function stampTask(
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const body = implement(definition, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -127,6 +132,7 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const walkBody = implement(cmp07_walk, async (ctx, value) => {
     const visited = await ctx.runStep(visit.definition, { key: `${value.label}:${String(value.level)}` });
 
@@ -157,6 +163,7 @@ export function program(mode: Mode): Program {
 
   const doneSchema = h.object({ level: h.int() });
   const levelSchema = h.object({ level: h.int() });
+
   const signatures: Signature<unknown, Done, never>[] = [
     { input: levelSchema, output: doneSchema },
   ];
@@ -176,6 +183,7 @@ export function program(mode: Mode): Program {
   const chains: DurableFunctionDefinition<unknown, Done, never>[] = new Array<
     DurableFunctionDefinition<unknown, Done, never>
   >(CHAIN_DEFINITIONS);
+
   const chainBodies: WorkflowImplementation[] = new Array<WorkflowImplementation>(CHAIN_DEFINITIONS);
 
   for (let level = CHAIN_DEFINITIONS - 1; level >= 0; level -= 1) {
@@ -186,6 +194,7 @@ export function program(mode: Mode): Program {
     }
 
     const hookTarget = level + 1 < CHAIN_DEFINITIONS ? chains[level + 1] : undefined;
+
     const definition = defineDurableFunction({
       name: `cmp07_chain_${String(level)}`,
       version: 1,
@@ -196,6 +205,7 @@ export function program(mode: Mode): Program {
       retention: RETENTION,
       ...(hookTarget === undefined ? {} : { endHooks: [EndHook.workflow(hookTarget)] }),
     });
+
     const body = implement(definition, async (ctx) => {
       const stamped = await ctx.runStep(stamp.definition, { key: String(level) });
 
@@ -218,6 +228,7 @@ export function program(mode: Mode): Program {
     tasks: [visit.body, stamp.body],
     workflows: [walkBody, ...chainBodies],
   });
+
   const result: Program = {
     mode,
     definitions,

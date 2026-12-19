@@ -106,6 +106,7 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
           }
 
           const g1 = startedG1.run;
+
           const startedG2 = await harness.whenRangeOpen(() =>
             app.start(prog.shipment, { orderId: "g2", labelFails: true })
           );
@@ -130,10 +131,12 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
             g1: await hookRuns(app, g1, undefined, 1, "g1: the run end hook"),
             g2: await hookRuns(app, g2, undefined, 1, "g2: the run end hook"),
           };
+
           const labelHooks: Record<string, readonly HookRunId[]> = {
             g1: await hookRuns(app, g1, "label", 1, "g1: the label node hook"),
             g2: await hookRuns(app, g2, "label", 1, "g2: the label node hook"),
           };
+
           const labelStep: Record<string, number> = {
             g1: await nodeStepNumber(app, g1, "label", prog.labelTask),
             g2: await nodeStepNumber(app, g2, "label", prog.labelTask),
@@ -153,15 +156,18 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
           const o1 = startedO1.run;
 
           await helpersL.waitWaitOpen(app, o1, "o1: the Release wait open");
+
           const chargeHooks: Record<string, readonly HookRunId[]> = {
             o1: await hookRuns(app, o1, 1, 1, "o1: the charge step hook"),
           };
+
           const released = await app.signal(o1, Release, { reason: "paid" }, { matchKey: "o1" });
 
           assert.equal(released.kind, "SIGNALED", JSON.stringify(released));
           const endO1 = await helpersL.waitEnd(app, o1);
 
           assert.deepEqual(endO1, { kind: "COMPLETED", value: { orderId: "o1" } }, JSON.stringify(endO1));
+
           const orderHooks: Record<string, readonly HookRunId[]> = {
             o1: await hookRuns(app, o1, undefined, 2, "o1: the two run end hooks"),
           };
@@ -189,6 +195,7 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
 
           await helpersL.waitWaitOpen(app, o2, "o2: the Release wait open");
           chargeHooks["o2"] = await hookRuns(app, o2, 1, 1, "o2: the charge step hook");
+
           const cancelled = await app.cancel(o2, {
             runningSteps: "STOP_RUNNING_STEPS",
             reason: "cancel o2",
@@ -227,6 +234,7 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
           for (const runs of Object.values(labelHooks)) {
             const hookId = hookRunAt(runs, 0, "label hook");
             const failed = await helpersL.waitEnd(app, prog.notifyLabel.ref(hookId as H.TaskRunId));
+
             const failedRead = failed as {
               readonly kind: string;
               readonly reason?: { readonly kind?: string; readonly code?: string };
@@ -349,10 +357,12 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
             g1: hookKey(g1.id, "g1", "COMPLETED", "completed"),
             g2: hookKey(g2.id, "g2", "FAILED", "join_not_met"),
           };
+
           const labelKey: Record<string, string> = {
             g1: `${g1.id.toText()}|${String(labelStep["g1"])}|g1|COMPLETED|completed`,
             g2: `${g2.id.toText()}|${String(labelStep["g2"])}|g2|FAILED|label_refused`,
           };
+
           const chargeKey: Record<string, string> = {
             o1: `${o1.id.toText()}|1|o1|COMPLETED|completed`,
             o2: `${o2.id.toText()}|1|o2|COMPLETED|completed`,
@@ -384,6 +394,7 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
             [invariants.pairKey("audit", "o2")]: 1,
             [invariants.pairKey("slow_hook", "o1")]: 2,
           });
+
           const total =
             Object.values(graphHooks).reduce((sum, runs) => sum + runs.length, 0)
             + Object.values(labelHooks).reduce((sum, runs) => sum + runs.length, 0)

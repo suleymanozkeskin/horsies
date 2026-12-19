@@ -68,11 +68,13 @@ async function dispatchAtTheQuote(
   readonly order: H.DurableRunRef<OrderIn, Shipment, ApprovalExpiredType>;
 }> {
   const prog = program();
+
   const root = await helpersH.startWorkflow(app, prog.dispatch, {
     dispatchId,
     items: [...DISPATCH_ITEMS],
     holdSeal: options.holdSeal ?? false,
   });
+
   const order = await helpersM.workflowRunOf(
     app,
     root,
@@ -125,6 +127,7 @@ async function packRuns(
   readonly runs: Record<string, H.TaskRunRef<PackItemIn, PackedItem, never>>;
 }> {
   const prog = program();
+
   const graph = await helpersM.workflowRunOf(
     app,
     order,
@@ -132,6 +135,7 @@ async function packRuns(
     prog.packOrder,
     "the child graph pack_order",
   );
+
   const runs: Record<string, H.TaskRunRef<PackItemIn, PackedItem, never>> = {};
 
   for (const item of DISPATCH_ITEMS) {
@@ -211,6 +215,7 @@ async function runBlockedDispatchEvent(
 
     await ledger.openGate(url, PACK_GATE);
     await mix.waitBodyStarts(url, "seal", dispatchId, 1); // the neighbour holds its seat in the shared child
+
     const culprit = await mix.sendTask(app, prog.blocker, {
       orderId: dispatchId,
       seconds: BLOCK_SECONDS,

@@ -29,6 +29,7 @@ import {
 
 const BATCH = "batch-1";
 const CLEAN_EXIT = 0;
+
 const NOT_LOST_WAKE_UP_ENDS: ReadonlySet<H.WakeUpEndCode> = new Set([
   "SUSPENDED",
   "RE_ARMED",
@@ -36,6 +37,7 @@ const NOT_LOST_WAKE_UP_ENDS: ReadonlySet<H.WakeUpEndCode> = new Set([
   "WORKFLOW_RUN_ENDED",
   "WORKER_SHUTDOWN_DRAIN_BOUND",
 ]);
+
 const EXPECTED_DONE: BatchDone = { batchId: BATCH, keys: [...STEP_ORDER] };
 
 function isHeldKey(key: string): boolean {
@@ -132,6 +134,7 @@ describe("FLT-05 rolling restart", () => {
             "the step of A ended before its gate opened",
           );
           await ledger.openGate(url, holdGate(DRAIN_KEY));
+
           const aExit = await harness.waitUntil(
             async () => (workerA.alive() ? undefined : await workerA.waitForExit(1000)),
             { bound: harness.WORKER_STOP_BOUND, what: "worker A to stop after its drain" },

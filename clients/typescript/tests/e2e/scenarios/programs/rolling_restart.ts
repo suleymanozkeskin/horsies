@@ -95,6 +95,7 @@ export function program(mode: Mode): Program {
     retry,
     retention: RETENTION,
   });
+
   const quickBody = implement(quick, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -113,6 +114,7 @@ export function program(mode: Mode): Program {
     retry,
     retention: RETENTION,
   });
+
   const heldBody = implement(held, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -137,6 +139,7 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const onboardingBatchBody = implement(onboardingBatch, async (ctx, value) => {
     const done: string[] = [];
 
@@ -157,6 +160,7 @@ export function program(mode: Mode): Program {
 
   const taskBodies: TaskImplementation[] = [quickBody, heldBody];
   const workflowBodies: WorkflowImplementation[] = [onboardingBatchBody];
+
   const result: Program = {
     mode,
     definitions: Definitions({ tasks: taskBodies, workflows: workflowBodies }),

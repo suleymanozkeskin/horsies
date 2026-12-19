@@ -72,6 +72,7 @@ async function runSources(
       await helpersK.waitEnd(app, task, { bound: harness.STEP_BOUND }),
       { kind: "REFUND_DECLINED", label: TASK },
     );
+
     return runs;
   }
 
@@ -221,6 +222,7 @@ describe("CTL-07 the refund desk", () => {
 
         // What the bodies saw: the origin of each start (the node's origin is the step of its graph run).
         const effects = await ledger.effects(url);
+
         const origins = effects
           .filter((effect) => effect.effect === "origin" && effect.key.startsWith(GRAPH))
           .map((effect) => effect.key)

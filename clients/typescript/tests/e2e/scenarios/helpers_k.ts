@@ -27,6 +27,7 @@ export async function waitEnd(
   const readState = app.state as unknown as (
     run: invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef,
   ) => Promise<{ readonly kind: string; readonly value?: unknown }>;
+
   const state = await readState.call(app, run);
   const boundSeconds = harness.durationMs(options.bound) / 1000;
 

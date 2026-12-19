@@ -40,10 +40,12 @@ import {
 
 export const PACK_GATE = "pack";
 export const APPROVAL_WINDOW = Duration.minutes(5);
+
 /** The until bound of the approval wait: far above the scenario's run time, so only a signal ends the wait. */
 export const WORKFLOW_DEADLINE = Duration.minutes(15);
 export const UNIT_PRICE_CENTS = 500;
 export const SEATS_PER_SHARED_PROCESS = 8;
+
 /** Seats of each shared child: room for every pack body of the batch (8) at once. */
 export const ISOLATED_PROCESSES = 4;
 
@@ -123,6 +125,7 @@ export const PACK_FAILED = "PACK_FAILED";
 export const APPROVAL_EXPIRED = "APPROVAL_EXPIRED";
 export const PackFailed = defineError(PACK_FAILED, h.object({ orderId: h.string() }));
 export const ApprovalExpired = defineError(APPROVAL_EXPIRED, h.object({ orderId: h.string() }));
+
 export type OrderError = ReturnType<typeof PackFailed> | ReturnType<typeof ApprovalExpired>;
 
 export interface SummaryIn {
@@ -248,6 +251,7 @@ export function program(plan: Plan): Program {
     retry: Retry.fixed({ maxAttempts: 2, delay: RETRY_DELAY, on: [PricingBusy] }),
     retention: RETENTION,
   });
+
   const reserveStock = defineTask({
     name: "cmp01_reserve_stock",
     input: h.object({ orderId: h.string() }),
@@ -257,6 +261,7 @@ export function program(plan: Plan): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const packItem = defineTask({
     name: "cmp01_pack_item",
     input: h.object({ orderId: h.string(), item: h.string(), damaged: h.bool() }),
@@ -267,6 +272,7 @@ export function program(plan: Plan): Program {
     retry: Retry.fixed({ maxAttempts: 3, delay: RETRY_DELAY, on: [...LOSS_CODES] }),
     retention: RETENTION,
   });
+
   const sealBox = defineTask({
     name: "cmp01_seal_box",
     input: h.object({
@@ -279,6 +285,7 @@ export function program(plan: Plan): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const shipOrder = defineTask({
     name: "cmp01_ship_order",
     input: h.object({ orderId: h.string(), approver: h.string() }),
@@ -302,6 +309,7 @@ export function program(plan: Plan): Program {
 
     return ok({ batchId: value.batchId, unitCents: UNIT_PRICE_CENTS });
   });
+
   const reserveBody = implement(reserveStock, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -310,6 +318,7 @@ export function program(plan: Plan): Program {
 
     return ok({ orderId: value.orderId });
   });
+
   const packBody = implement(packItem, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
     const key = `${value.orderId}:${value.item}`;
@@ -329,6 +338,7 @@ export function program(plan: Plan): Program {
 
     return ok({ orderId: value.orderId, item: value.item });
   });
+
   const sealBody = implement(sealBox, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -337,6 +347,7 @@ export function program(plan: Plan): Program {
 
     return ok({ orderId: value.orderId, items: value.packed.map((item) => item.item) });
   });
+
   const shipBody = implement(shipOrder, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -359,6 +370,7 @@ export function program(plan: Plan): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const packOrderBody = implement(packOrder, {
     checkInputs: [
       { orderId: "check", items: ["a", "b"], damagedItem: undefined },
@@ -368,6 +380,7 @@ export function program(plan: Plan): Program {
       const sound = value.items
         .filter((item) => item !== value.damagedItem)
         .map((item) => g.task(`pack_${item}`, packItem, { orderId: value.orderId, item, damaged: false }));
+
       const damaged = value.items
         .filter((item) => item === value.damagedItem)
         .map((item) =>
@@ -378,7 +391,9 @@ export function program(plan: Plan): Program {
             { waitsFor: AllOf(membersOf(sound)) },
           )
         );
+
       const packs = [...sound, ...damaged];
+
       const seal = g.task(
         "seal",
         sealBox,
@@ -408,6 +423,7 @@ export function program(plan: Plan): Program {
     retention: RETENTION,
     signals: [Approved],
   });
+
   const orderBody = implement(fulfilOrder, async (ctx, value) => {
     const orderId = value.order.orderId;
     const reserved = await ctx.runStep(reserveStock, { orderId });
@@ -425,6 +441,7 @@ export function program(plan: Plan): Program {
       items: value.order.items,
       damagedItem: value.order.damagedItem,
     };
+
     const packed = await ctx.runChild(packOrder, packIn);
 
     if (packed.kind === "NOT_COMPLETED" && packed.reason.kind === "END_JOIN_NOT_MET") {
@@ -482,6 +499,7 @@ export function program(plan: Plan): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const summarizeBody = implement(summarize, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -513,10 +531,12 @@ export function program(plan: Plan): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const batchBody = implement(fulfilBatch, {
     checkInputs: [{ batchId: "check", orders: [{ orderId: "check", items: ["a"], damagedItem: undefined }] }],
     build(g, value) {
       const price = g.task("price", priceBatch, { batchId: value.batchId });
+
       const orders = value.orders.map((order) =>
         g.child(
           `order_${order.orderId}`,
@@ -525,6 +545,7 @@ export function program(plan: Plan): Program {
           { waitsFor: AllOf([price]) },
         )
       );
+
       const report = g.task(
         "report",
         summarize,

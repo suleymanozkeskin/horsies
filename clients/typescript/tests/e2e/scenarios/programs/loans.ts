@@ -33,6 +33,7 @@ export const UNPATCHED_BUILD = 1;
 export const PATCHED_BUILD = 2;
 export const WORKFLOW_DEADLINE = Duration.minutes(15);
 export const APPROVAL_WINDOW = Duration.minutes(10);
+
 /** The until bound of the approval wait: far above the scenario; only a missing approval reaches it. */
 export const ISOLATED_PROCESSES = 3;
 export const SEATS_PER_SHARED_PROCESS = 6;
@@ -89,6 +90,7 @@ export function program(mode: Mode, build: number): Program {
   }
 
   const execution = executionOf(mode);
+
   const check = defineTask({
     name: "ver01_check",
     input: h.object({ loanId: h.string(), kind: h.string() }),
@@ -98,6 +100,7 @@ export function program(mode: Mode, build: number): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const disburse = defineTask({
     name: "ver01_disburse",
     input: h.object({ loanId: h.string() }),
@@ -195,6 +198,7 @@ export function program(mode: Mode, build: number): Program {
     tasks: [checkBody, disburseBody],
     workflows: [loanBody],
   });
+
   const result: Program = {
     mode,
     build,

@@ -35,6 +35,7 @@ describe("a retried lost attempt is claimed after the previous attempt ended", (
 
       await harness.openApp(prog.definitions, url, async (app) => {
         await harness.liveWorkerId(app, w1.pid);
+
         const started = await harness.whenRangeOpen(() =>
           app.start(prog.postLedger, { entryId: ENTRY })
         );
@@ -65,6 +66,7 @@ describe("a retried lost attempt is claimed after the previous attempt ended", (
 
         assert.ok(taskNumber !== undefined, "missing stamp inline step");
         const ref = await mix.taskStepRun(app, run, taskNumber, prog.stamp);
+
         const facts = await harness.waitUntil(
           async () => {
             const read = await invariants.attempts(app, ref);

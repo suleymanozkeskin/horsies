@@ -55,11 +55,13 @@ describe("product bugs of CTL-05 and HOK-01", () => {
       workers.start("claims_desk_stubborn:shared_async", { name: "w1" });
       await harness.openApp(prog.definitions, url, async (app) => {
         await harness.waitForWorkers(app, 1);
+
         const [c1, c2, c3] = await Promise.all([
           helpersL.driveClaimOne(app, prog, url),
           helpersL.driveClaimTwo(app, prog, url),
           helpersL.driveClaimThree(app, prog, url),
         ]);
+
         const [endC1, endC2, endC3] = await Promise.all([
           helpersL.waitEnd(app, c1),
           helpersL.waitEnd(app, c2),
@@ -129,6 +131,7 @@ describe("product bugs of CTL-05 and HOK-01", () => {
         }
 
         await helpersL.waitWaitOpen(app, second.run, "o2: the Release wait open");
+
         const cancelled = await app.cancel(second.run, {
           runningSteps: "STOP_RUNNING_STEPS",
           reason: "cancel",

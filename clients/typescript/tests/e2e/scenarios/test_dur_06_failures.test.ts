@@ -39,6 +39,7 @@ const EXPECTED_ENDS: Readonly<Record<string, string>> = {
   exhausts: "FLAKY",
   blocked_by_deadline: "LATE",
 };
+
 // The timeout and the too-large result are not in the retry list of their tasks, so each has one attempt; the retry of
 // `blocked_by_deadline` is refused by its deadline.
 const EXPECTED_ATTEMPTS: Readonly<Record<string, number>> = {
@@ -53,6 +54,7 @@ const EXPECTED_ATTEMPTS: Readonly<Record<string, number>> = {
   exhausts: EXHAUST_ATTEMPTS,
   blocked_by_deadline: 1,
 };
+
 const WORKING_STEPS = [
   "raises",
   "times_out",
@@ -61,6 +63,7 @@ const WORKING_STEPS = [
   "exhausts",
   "blocked_by_deadline",
 ] as const;
+
 const TYPE_STEPS = ["wrong_type", "unencodable", "returns_none", "too_large"] as const;
 
 function expectedEnd(name: string): string {
@@ -179,9 +182,11 @@ describe("DUR-06 every built-in end of a step body reaches the durable body type
 
         await harness.openApp(prog.definitions, url, async (app) => {
           await harness.liveWorkerId(app, worker.pid);
+
           const { run, end } = await runNames(app, prog, WORKING_STEPS, {
             bound: H.Duration.microseconds(harness.STEP_BOUND.microseconds * 2),
           });
+
           const expected: Catalogue = { ends: WORKING_STEPS.map(expectedEnd) };
 
           assert.deepEqual(
@@ -220,10 +225,12 @@ describe("DUR-06 every built-in end of a step body reaches the durable body type
           for (const name of TYPE_STEPS) {
             try {
               const { run, end } = await runNames(app, prog, [name], { bound: harness.STEP_BOUND });
+
               const value = end as {
                 readonly kind: string;
                 readonly value?: { readonly ends?: readonly string[] };
               };
+
               const ends = value.value?.ends ?? [];
               const expected = expectedEnd(name);
 

@@ -64,6 +64,7 @@ export const RECOVERY_BOOT_ALLOWANCE_MS = 30_000;
 
 export const RECOVERY_BOUND_MS =
   DEATH_SPAN_MS + RECOVERY_REAPER_PASSES * REAPER_PASS_INTERVAL_MS + RECOVERY_BOOT_ALLOWANCE_MS;
+
 export const RECOVERY_BOUND = Duration.milliseconds(RECOVERY_BOUND_MS);
 /** From a worker kill to the next state of a recovered run. The death span is derived from the named scenario profile
  * constants in `programs/common.ts`: self_stop_after (3 s) + beat_interval (1 s) + child_kill_wait (5 s, the core's
@@ -246,6 +247,7 @@ export class WorkerProcess {
   waitForExit(timeoutMs = WORKER_STOP_BOUND_MS): Promise<number> {
     if (this.exited) {
       assert.notEqual(this.exitCode, null, `worker ${this.name} has no exit status`);
+
       return Promise.resolve(this.exitCode as number);
     }
 

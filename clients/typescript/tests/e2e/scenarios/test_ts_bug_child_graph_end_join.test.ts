@@ -24,6 +24,7 @@ import {
 import { withTempDatabase } from "../../support/pg.ts";
 
 const BAD = defineError("TS_BUG_EJN_BAD", h.object({}));
+
 const badTask = defineTask({
   name: "ts_bug_ejn_bad",
   input: h.object({}),
@@ -34,6 +35,7 @@ const badTask = defineTask({
   retry: Retry.none(),
   retention: Retention.days(1),
 });
+
 const sealTask = defineTask({
   name: "ts_bug_ejn_seal",
   input: h.object({}),
@@ -43,6 +45,7 @@ const sealTask = defineTask({
   retry: Retry.none(),
   retention: Retention.days(1),
 });
+
 const childGraph = defineGraph({
   name: "ts_bug_ejn_child",
   version: 1,
@@ -52,6 +55,7 @@ const childGraph = defineGraph({
   deadline: Duration.minutes(5),
   retention: Retention.days(1),
 });
+
 const parent = defineDurableFunction({
   name: "ts_bug_ejn_parent",
   version: 1,
@@ -61,6 +65,7 @@ const parent = defineDurableFunction({
   deadline: Duration.minutes(5),
   retention: Retention.days(1),
 });
+
 const DEFINITIONS = Definitions({
   tasks: [
     implement(badTask, async () => err(BAD({}))),

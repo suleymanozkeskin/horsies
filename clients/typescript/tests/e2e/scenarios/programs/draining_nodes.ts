@@ -56,10 +56,12 @@ export function program(mode: Mode): Program {
   }
 
   const execution = executionOf(mode);
+
   const retriedNode = gatedTask("flt02_retried_node", DRAIN_STAGE, mode, {
     cooperative: false,
     retry: Retry.fixed({ maxAttempts: RETRIED_ATTEMPTS, delay: RETRY_DELAY, on: LOSS_CODES }),
   });
+
   const defaultNode = gatedTask("flt02_default_node", DRAIN_STAGE, mode, { cooperative: false });
 
   const drainRetried = defineGraph({
@@ -71,6 +73,7 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const drainRetriedBody = implement(drainRetried, {
     checkInputs: [{ label: RETRIED_LABEL }],
     build(g, value) {
@@ -89,6 +92,7 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const drainDefaultBody = implement(drainDefault, {
     checkInputs: [{ label: DEFAULT_LABEL }],
     build(g, value) {
@@ -100,6 +104,7 @@ export function program(mode: Mode): Program {
 
   const taskBodies: TaskImplementation[] = [retriedNode.body, defaultNode.body];
   const workflowBodies: WorkflowImplementation[] = [drainRetriedBody, drainDefaultBody];
+
   const result: Program = {
     mode,
     definitions: Definitions({ tasks: taskBodies, workflows: workflowBodies }),

@@ -43,6 +43,7 @@ export const REGION_A_KEY = "region-a";
 export const DURABLE_LEAF_KEY = "d-leaf";
 export const GRAPH_IN_DURABLE_KEY = "g-in-d";
 export const REGION_B_KEY = "region-b";
+
 export const STEP_KEYS = [
   ROOT_KEY,
   GRAPH_LEAF_KEY,
@@ -51,6 +52,7 @@ export const STEP_KEYS = [
   GRAPH_IN_DURABLE_KEY,
   REGION_B_KEY,
 ] as const;
+
 export const FIRST_WAVE_KEYS = STEP_KEYS.slice(0, 5) as readonly string[];
 
 export interface RegionIn {
@@ -101,6 +103,7 @@ export function program(mode: Mode): Program {
     retry,
     retention: RETENTION,
   });
+
   const syncBody = implement(sync, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -125,6 +128,7 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const leafGraphBody = implement(leafGraph, {
     checkInputs: [{ key: "check" }],
     build(g, value) {
@@ -143,6 +147,7 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const leafDurableBody = implement(leafDurable, async (ctx, value) => {
     const outcome = await ctx.runStep(sync, value);
 
@@ -166,18 +171,22 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const regionDurableBody = implement(regionDurable, async (ctx, value) => {
     const step = await ctx.startStep(sync, { key: REGION_A_KEY });
+
     const durableChild = await ctx.startChild(
       leafDurable,
       { key: DURABLE_LEAF_KEY },
       { whenParentEnds: "CANCEL" },
     );
+
     const graphChild = await ctx.startChild(
       leafGraph,
       { key: GRAPH_IN_DURABLE_KEY },
       { whenParentEnds: "CANCEL" },
     );
+
     const results = await ctx.waitAll([step, durableChild, graphChild]);
     const first = results[0];
     const second = results[1];
@@ -231,6 +240,7 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const regionSyncBody = implement(regionSync, {
     checkInputs: [{ regionId: "check" }],
     build(g, value) {
@@ -243,12 +253,14 @@ export function program(mode: Mode): Program {
   });
 
   const taskBodies: TaskImplementation[] = [syncBody];
+
   const workflowBodies: WorkflowImplementation[] = [
     regionSyncBody,
     leafGraphBody,
     leafDurableBody,
     regionDurableBody,
   ];
+
   const result: Program = {
     mode,
     definitions: Definitions({ tasks: taskBodies, workflows: workflowBodies }),

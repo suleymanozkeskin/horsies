@@ -53,10 +53,12 @@ async function claimAtItsGates(
   readonly scoreRun: invariants.AnyTaskRunRef;
 }> {
   const prog: Program = program();
+
   const root = await helpersH.startWorkflow(app, prog.intake, {
     claimId,
     holdRecord: options.holdRecord ?? false,
   });
+
   const scanRun = await mix.taskStepRun(app, root, SCAN_STEP, prog.scanDocuments);
   const scoreRun = await mix.taskStepRun(app, root, SCORE_STEP, prog.scoreClaim);
 

@@ -35,6 +35,7 @@ import {
 
 export const REPLIES_PER_TICKET = 4;
 export const REPLY_WINDOW = Duration.minutes(10);
+
 /** The until bound of each wait for a reply: above the recovery of a killed worker, so that only a reply ends a wait
  * during the scenario. */
 export const WORKFLOW_DEADLINE = Duration.minutes(30);

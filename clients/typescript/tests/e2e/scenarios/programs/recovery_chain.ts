@@ -121,6 +121,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const firstBody = implement(first, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -142,6 +143,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const secondBody = implement(second, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -165,6 +167,7 @@ export function program(mode: Mode): Program {
     retention: RETENTION,
     queue: RECOVERY_QUEUE,
   });
+
   const afterBody = implement(after, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -194,6 +197,7 @@ export function program(mode: Mode): Program {
     retention: RETENTION,
     queue: RECOVERY_QUEUE,
   });
+
   const finishBody = implement(finish, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -215,24 +219,29 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const recoveryChainBody = implement(recoveryChain, {
     checkInputs: [{ chainId: "check" }],
     build(g, value) {
       const a = g.task("A", first, { chainId: value.chainId });
+
       const b = g.task(
         "B",
         second,
         { chainId: value.chainId, after: a.value() },
         { waitsFor: AllOf([a]) },
       );
+
       const c = g.task("C", slow.definition, { label: "C" }, { waitsFor: AllOf([b]) });
       const d = g.task("D", slow.definition, { label: "D" }, { waitsFor: AllOf([b]) });
+
       const e = g.task(
         "E",
         after,
         { chainId: value.chainId, c: c.outcome(), d: d.outcome() },
         { waitsFor: AllOf([c.ended(), d.ended()]) },
       );
+
       const f = g.task(
         "F",
         finish,
@@ -251,7 +260,9 @@ export function program(mode: Mode): Program {
     afterBody,
     finishBody,
   ];
+
   const workflowBodies: WorkflowImplementation[] = [recoveryChainBody];
+
   const result: Program = {
     mode,
     definitions: Definitions({ tasks: taskBodies, workflows: workflowBodies }),

@@ -49,8 +49,10 @@ export const RETRY_BASE = Duration.seconds(1);
 export const RETRY_MAX_DELAY = Duration.seconds(10);
 export const RECOVERS_ON = 3;
 export const WIDE_RETRY_BASE = Duration.seconds(4);
+
 /** The base delay of `capture_wide`: its first retry is scheduled 4 s after attempt 1 ended. */
 export const EVERY_ATTEMPT_START_BY = Duration.seconds(3);
+
 /** Attempt 1 of `capture_wide` begins at once; its retry would be scheduled at `WIDE_RETRY_BASE` from the due time or
  * later, which is after this deadline, so the retry is refused. (A retry of `capture` that is due before a deadline is
  * claimed at the next claim poll, up to `CLAIM_POLL_INTERVAL` of 5 s later, so a deadline that blocks a later attempt of
@@ -71,7 +73,9 @@ export const GatewayBusy = defineError("TSK01_GATEWAY_BUSY", AttemptData);
 export const CardDeclined = defineError("TSK01_CARD_DECLINED", AttemptData);
 
 export type GatewayBusyError = ReturnType<typeof GatewayBusy>;
+
 export type CardDeclinedError = ReturnType<typeof CardDeclined>;
+
 export type CaptureError = GatewayBusyError | CardDeclinedError;
 
 export interface CaptureIn {
@@ -199,6 +203,7 @@ export function program(mode: Mode): Program {
   }
 
   const execution = executionOf(mode);
+
   const retry = Retry.exponential({
     maxAttempts: RETRY_ATTEMPTS,
     base: RETRY_BASE,
@@ -206,6 +211,7 @@ export function program(mode: Mode): Program {
     jitterPct: 0,
     on: [GatewayBusy],
   });
+
   const wideRetry = Retry.exponential({
     maxAttempts: RETRY_ATTEMPTS,
     base: WIDE_RETRY_BASE,

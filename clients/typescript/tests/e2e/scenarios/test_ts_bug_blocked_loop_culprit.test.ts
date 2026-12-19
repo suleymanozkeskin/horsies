@@ -89,6 +89,7 @@ describe("a blocked shared event loop names its culprit on the runtime of the te
         writeFileSync(modulePath, workerModuleSource(SYNC_BLOCKER_SOURCE), "utf8");
 
         const worker = spawnWorker([BIN_PATH, "worker", modulePath], url);
+
         const created = Horsies.create(Definitions({ tasks: [implement(SYNC_BLOCKER, async () => ok(0))] }), {
           database: { url },
         });

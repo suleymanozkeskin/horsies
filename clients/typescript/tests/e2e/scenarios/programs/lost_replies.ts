@@ -63,6 +63,7 @@ export function program(): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const echoBody = implement(echo, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -81,6 +82,7 @@ export function program(): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const quickBody = implement(quick, async (_ctx, value) => ok({ label: value.label }));
 
   const collector = defineDurableFunction({
@@ -93,6 +95,7 @@ export function program(): Program {
     retention: RETENTION,
     signals: [Nudge],
   });
+
   const collectorBody = implement(collector, async (ctx, value) => {
     for (let index = 0; index < 2; index += 1) {
       const waited = await ctx.waitFirst([Nudge.arrival()], { until: NUDGE_WINDOW });
@@ -118,6 +121,7 @@ export function program(): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const oneNodeBody = implement(oneNode, {
     checkInputs: [{ label: "check" }],
     build(g, value) {

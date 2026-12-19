@@ -32,6 +32,7 @@ export async function sendTask(
     task: invariants.AnyTaskDefinition,
     value: unknown,
   ) => Promise<{ readonly kind: string; readonly run?: invariants.AnyTaskRunRef }>;
+
   const sent = await whenRangeOpen(() =>
     call.call(app, task, value) as Promise<{ readonly kind: string; readonly run?: invariants.AnyTaskRunRef }>
   );
@@ -92,6 +93,7 @@ export async function taskStepRun(
   task: invariants.AnyTaskDefinition,
 ): Promise<invariants.AnyTaskRunRef> {
   const readRun = task.ref as unknown as (id: H.TaskRunId) => invariants.AnyTaskRunRef;
+
   const made = await waitUntil(
     async () => await invariants.stepRunId(app, root, number, task),
     { bound: STEP_BOUND, what: `the run of step ${String(number)} of ${root.id.toText()}` },

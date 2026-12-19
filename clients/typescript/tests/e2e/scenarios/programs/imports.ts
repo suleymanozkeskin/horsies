@@ -202,6 +202,7 @@ export function program(mode: Mode): Program {
 
         throw new Error(`import_job: child ended ${JSON.stringify(waited)}`);
       }
+
       case "graph": {
         await ctx.startChild(childGraph, cancelInput, { whenParentEnds: "CANCEL" });
         await ctx.startChild(childGraph, keepInput, { whenParentEnds: "KEEP_RUNNING" });

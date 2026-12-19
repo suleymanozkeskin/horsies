@@ -44,14 +44,17 @@ const VALUE_SPEC: Readonly<Record<string, readonly [number, readonly string[]]>>
   l2: [40, ["l1_x", "l1_y"]],
   l3: [50, ["l2", "merge"]],
 };
+
 const FAILED_NODES = ["bad_tax", "rate_lookup"] as const;
 const SKIPPED_NODES = ["post_tax", "ledger_tax"] as const;
+
 const ALL_DAG_NODES: readonly string[] = [
   ...Object.keys(VALUE_SPEC),
   ...FAILED_NODES,
   ...SKIPPED_NODES,
   "review",
 ];
+
 const DAG = "i1";
 const SOLO = "s1";
 const CHAIN = "f1";
@@ -153,6 +156,7 @@ async function checkOpenGraph(
 
   if (state.kind === "FOUND") {
     assert.equal(state.value.state.kind, "OPEN", JSON.stringify(state));
+
     if (state.value.state.kind === "OPEN") {
       assert.equal(state.value.state.code, String(waited.state), JSON.stringify(state));
     }

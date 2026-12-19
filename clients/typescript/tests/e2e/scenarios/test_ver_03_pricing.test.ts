@@ -29,6 +29,7 @@ describe("VER-03 workers serve the versions they register, a move replays first 
     await harness.withScenario("ver03_pricing", async ({ url, workers: manager }) => {
       const everything = program(MODE, ALL_VERSIONS);
       const locator = `pricing:${MODE}`;
+
       const worker = (name: string, versions: readonly number[]): harness.WorkerProcess =>
         manager.start(locator, { name, env: { [VERSIONS_VARIABLE]: versions.join(",") } });
 
@@ -76,6 +77,7 @@ describe("VER-03 workers serve the versions they register, a move replays first 
 
         const pWorkers = invariants.eventsOf(await invariants.history(app, pRun), "WAKE_UP_ENDED_EVENT")
           .map((event) => event.worker);
+
         const pFirst = helpersH.must(pWorkers[0], "P had no wake-up");
 
         assert.ok(invariants.isSameId(pFirst, aId), "P first wake-up is not on worker A");
@@ -237,6 +239,7 @@ describe("VER-03 workers serve the versions they register, a move replays first 
 
         assert.ok(refusedEvent.detail.includes("step 1"), refusedEvent.detail);
         const refusedAt = qEvents.findIndex((entry) => entry.event.kind === "VERSION_MOVE_REFUSED_EVENT");
+
         const afterRefused = invariants.eventsOf(qEvents.slice(refusedAt), "WAKE_UP_ENDED_EVENT")
           .map((event) => event.worker);
 
@@ -252,6 +255,7 @@ describe("VER-03 workers serve the versions they register, a move replays first 
         await helpersH.waitSuspendedIn(app, rRun, "WAIT_FOR_FIRST", { what: "R waiting for Go" });
 
         const quoteStartsBefore = (await ledger.bodyStarts(url, "quote")).length;
+
         const refusing = H.Horsies.create(everything.definitions, {
           database: { url },
           refuseSendsAndStarts: true,
@@ -314,6 +318,7 @@ describe("VER-03 workers serve the versions they register, a move replays first 
 
         // outcome_everywhere: every run read through wait, state, the end event and a fresh app.
         const childEnd = { kind: "COMPLETED", value: { label: "F-child", codeVersion: 2 } };
+
         const ends: [invariants.AnyWorkflowRunRef, unknown][] = [
           [pRun, pEnd],
           [v2Run, v2End],

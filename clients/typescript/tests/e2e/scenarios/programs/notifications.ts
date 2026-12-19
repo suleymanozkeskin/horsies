@@ -52,6 +52,7 @@ import {
 
 export const HOOK_GATE = "hook";
 export const RELEASE_WINDOW = Duration.minutes(5);
+
 /** The bound of the Release wait: far above the scenario's run time, so only a signal or a cancel ends the wait. */
 export const ISOLATED_PROCESSES = 4;
 export const SEATS_PER_SHARED_PROCESS = 8;
@@ -191,6 +192,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const dispatchTask = defineTask({
     name: "hok01_dispatch",
     input: shipInSchema,
@@ -200,6 +202,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const chargeTask = defineTask({
     name: "hok01_charge",
     input: chargeInSchema,
@@ -209,6 +212,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const notifyGraphEnd = defineTask({
     name: "hok01_notify_graph_end",
     input: h.runEndHookInput({ input: shipInSchema, output: dispatchedSchema }),
@@ -218,6 +222,7 @@ export function program(mode: Mode): Program {
     retry: Retry.fixed({ maxAttempts: 2, delay: RETRY_DELAY, on: ["UNHANDLED_EXCEPTION"] }),
     retention: RETENTION,
   });
+
   const notifyLabel = defineTask({
     name: "hok01_notify_label",
     input: h.stepEndHookInput(labelTask),
@@ -227,6 +232,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const notifyCharge = defineTask({
     name: "hok01_notify_charge",
     input: h.stepEndHookInput(chargeTask),
@@ -236,6 +242,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const slowHook = defineTask({
     name: "hok01_slow_hook",
     input: h.runEndHookInput({ input: orderInSchema, output: receiptSchema }),
@@ -246,6 +253,7 @@ export function program(mode: Mode): Program {
     retention: RETENTION,
     runLimit: RunLimit(HOOK_LIMIT_NAME, { initialMaxOpen: 1, whenFull: "REFUSE" }),
   });
+
   const auditStep = defineTask({
     name: "hok01_audit_step",
     input: h.object({ orderId: h.string(), endKind: h.string() }),
@@ -269,6 +277,7 @@ export function program(mode: Mode): Program {
 
     return ok({ orderId: value.orderId });
   });
+
   const dispatchTaskBody = implement(dispatchTask, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -277,6 +286,7 @@ export function program(mode: Mode): Program {
 
     return ok({ orderId: value.orderId });
   });
+
   const chargeTaskBody = implement(chargeTask, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -285,6 +295,7 @@ export function program(mode: Mode): Program {
 
     return ok({ orderId: value.orderId });
   });
+
   const notifyGraphEndBody = implement(notifyGraphEnd, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -300,6 +311,7 @@ export function program(mode: Mode): Program {
 
     return ok({ hook: "graph_end" });
   });
+
   const notifyLabelBody = implement(notifyLabel, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -310,6 +322,7 @@ export function program(mode: Mode): Program {
     await ledger.applyEffect("label_hook", key, facts);
     throw new Error("the label hook always fails");
   });
+
   const notifyChargeBody = implement(notifyCharge, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -321,6 +334,7 @@ export function program(mode: Mode): Program {
 
     return ok({ hook: "charge" });
   });
+
   const slowHookBody = implement(slowHook, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -338,6 +352,7 @@ export function program(mode: Mode): Program {
 
     return ok({ hook: "slow" });
   });
+
   const auditStepBody = implement(auditStep, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -356,6 +371,7 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const auditTrailBody = implement(auditTrail, async (ctx, value) => {
     const audit: AuditIn = { orderId: value.input.orderId, endKind: value.endKind };
     const done = await ctx.runStep(auditStep, audit);
@@ -382,8 +398,10 @@ export function program(mode: Mode): Program {
     signals: [Release],
     endHooks: [EndHook.workflow(auditTrail), EndHook.task(slowHook)],
   });
+
   const orderFlowBody = implement(orderFlow, async (ctx, value) => {
     const charge: ChargeIn = { orderId: value.orderId };
+
     const charged = await ctx.runStep(chargeTask, charge, {
       endHooks: [EndHook.task(notifyCharge)],
     });
@@ -421,6 +439,7 @@ export function program(mode: Mode): Program {
     retention: RETENTION,
     endHooks: [EndHook.task(notifyGraphEnd)],
   });
+
   const shipmentBody = implement(shipment, {
     checkInputs: [
       { orderId: "check", labelFails: false },
@@ -447,6 +466,7 @@ export function program(mode: Mode): Program {
     ],
     workflows: [shipmentBody, orderFlowBody, auditTrailBody],
   });
+
   const result: Program = {
     mode,
     definitions,

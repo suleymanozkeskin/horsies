@@ -106,6 +106,7 @@ describe("FLT-06 poison wake-up", () => {
           assert.equal(await helpersH.quarantineOf(app, neighbour), undefined, "the neighbour was quarantined");
 
           const neighbourEvents = await invariants.history(app, neighbour);
+
           const neighbourEnds = invariants
             .eventsOf(neighbourEvents, "WAKE_UP_ENDED_EVENT")
             .map((event) => event.endedHow);

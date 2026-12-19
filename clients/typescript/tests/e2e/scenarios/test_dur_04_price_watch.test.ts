@@ -79,6 +79,7 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
 
         await harness.openApp(prog.definitions, url, async (app) => {
           const killedWorker = await harness.liveWorkerId(app, first.pid);
+
           const started = await harness.whenRangeOpen(() =>
             app.start(prog.priceWatch, { sku: SKU, oversize: false })
           );
@@ -94,6 +95,7 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
           // The feed publishes quote 1 at once; quotes 2 and 3 follow their gates, one change wait each.
           const waitsEnded = async (count: number): Promise<boolean | undefined> => {
             const steps = await invariants.steps(app, run);
+
             const ended = steps.filter(
               (step) => step.kind === "WAIT_FOR_FIRST" && step.state === "ENDED",
             ).length;

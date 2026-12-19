@@ -131,6 +131,7 @@ export function program(): Program {
     retry: gatedRetry,
     retention: RETENTION,
   });
+
   const transformEntries = defineTask({
     name: "mix02_transform_entries",
     input: h.object({ period: h.string(), blockSeconds: h.float() }),
@@ -140,6 +141,7 @@ export function program(): Program {
     retry: transformRetry,
     retention: RETENTION,
   });
+
   const loadWarehouse = defineTask({
     name: "mix02_load_warehouse",
     input: h.object({ period: h.string() }),
@@ -149,6 +151,7 @@ export function program(): Program {
     retry: gatedRetry,
     retention: RETENTION,
   });
+
   const reconcileBooks = defineTask({
     name: "mix02_reconcile_books",
     input: h.object({
@@ -178,6 +181,7 @@ export function program(): Program {
 
     return ok({ period: value.period, rows: ROWS_EXTRACTED });
   });
+
   const transformBody = implement(transformEntries, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -197,6 +201,7 @@ export function program(): Program {
 
     return ok({ period: value.period, rowsDropped: ROWS_DROPPED });
   });
+
   const loadBody = implement(loadWarehouse, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -211,6 +216,7 @@ export function program(): Program {
 
     return ok({ period: value.period, perRow: ROWS_LOADED_PER_ROW });
   });
+
   const reconcileBody = implement(reconcileBooks, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -230,15 +236,19 @@ export function program(): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const closeBooksBody = implement(closeBooks, {
     checkInputs: [{ period: "check", blockSeconds: 0 }],
     build(g, value) {
       const extract = g.task("extract", extractLedger, { period: value.period });
+
       const transform = g.task("transform", transformEntries, {
         period: value.period,
         blockSeconds: value.blockSeconds,
       });
+
       const load = g.task("load", loadWarehouse, { period: value.period });
+
       const reconcile = g.task(
         "reconcile",
         reconcileBooks,

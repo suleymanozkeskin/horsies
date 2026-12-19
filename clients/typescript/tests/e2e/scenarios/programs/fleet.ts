@@ -49,14 +49,17 @@ export const SWEEPER_SLEEP = Duration.seconds(1);
 export const END_WINDOW = Duration.seconds(2);
 export const IDLER_SLEEP = Duration.minutes(10);
 export const WAKE_WINDOW = Duration.minutes(10);
+
 /** The until bound of the wait of the listener: far above the scenario, so only a signal ends it. */
 export const INLINE_GATED_TIMEOUT = Duration.seconds(45);
+
 /** The timeout of the inline step: below the 60 s wake-up time limit (a configuration rule), far above its work. */
 export const ISOLATED_PROCESSES = 6;
 export const SEATS_PER_SHARED_PROCESS = 8;
 export const STATUS = definePublishedValue({ name: "ctl06_status", value: h.string() });
 
 export const MEMBER_STEP_NUMBERS = { sweeper: 1, listener: 2, idler: 3 } as const;
+
 /** The step of the supervisor that started each member. */
 export const CHECKPOINT_STEP = 6;
 export const STATE_STEP = 9;
@@ -101,6 +104,7 @@ export interface Program {
 
 const labelSchema = h.object({ label: h.string() });
 const doneSchema = h.object({ stage: h.string(), label: h.string() });
+
 const supervisedSchema = h.object({
   label: h.string(),
   listenerStatus: h.string(),
@@ -135,6 +139,7 @@ export function program(mode: Mode, options: SupervisorOptions): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const tidyBody = implement(tidy, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -189,6 +194,7 @@ export function program(mode: Mode, options: SupervisorOptions): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const sweeperBody = implement(sweeper, async (ctx, value) => {
     await ctx.sleep(SWEEPER_SLEEP);
     const done = await ctx.runStep(tidy, value);
@@ -215,6 +221,7 @@ export function program(mode: Mode, options: SupervisorOptions): Program {
     signals: [Wake],
     published: [STATUS],
   });
+
   const listenerBody = implement(listener, async (ctx, value) => {
     await ctx.publish(STATUS, "waiting");
     const first = await ctx.waitFirst([Wake.arrival()], { until: WAKE_WINDOW });
@@ -250,6 +257,7 @@ export function program(mode: Mode, options: SupervisorOptions): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const idlerBody = implement(idler, async (ctx, value) => {
     await ctx.sleep(IDLER_SLEEP);
 
@@ -401,6 +409,7 @@ export function program(mode: Mode, options: SupervisorOptions): Program {
       }
 
       let cancelResult: string;
+
       const cancelled = await ctx.cancel(listenerRun, {
         runningSteps: "STOP_RUNNING_STEPS",
         reason: "fleet: cancel the listener",
@@ -559,6 +568,7 @@ export function program(mode: Mode, options: SupervisorOptions): Program {
       }
 
       let cancelResult: string;
+
       const cancelled = await ctx.cancel(listenerRun, {
         runningSteps: "STOP_RUNNING_STEPS",
         reason: "fleet: cancel the listener",

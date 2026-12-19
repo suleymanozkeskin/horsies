@@ -59,9 +59,11 @@ async function startPipeline(
   const transform = await helpers.childRun(app, root, "transform", prog.transform, {
     what: `${label}: the run of node transform`,
   });
+
   const normalize = await helpers.childRun(app, transform, "normalize", prog.normalize, {
     what: `${label}: the run of node normalize`,
   });
+
   const load = await helpers.childRun(app, root, "load", prog.load, {
     what: `${label}: the run of node load`,
   });
@@ -163,6 +165,7 @@ async function stoppedRun(
 
   await helpers.waitForEnd(app, tree.root, { bound: harness.STEP_BOUND });
   await openStageGates(url, label);
+
   return tree;
 }
 
@@ -191,6 +194,7 @@ async function letFinishRun(app: H.Horsies, prog: Program, url: string, tree: Tr
 
   await openStageGates(url, tree.label);
   await helpers.waitForEnd(app, tree.root, { bound: harness.STEP_BOUND });
+
   return tree;
 }
 
@@ -254,6 +258,7 @@ async function pausedRun(app: H.Horsies, prog: Program, url: string, label: stri
   const resumed = await app.resume(tree.root, { reason: "resume" });
 
   assert.equal(resumed.kind, "APPLIED", `${label}: resume ${JSON.stringify(resumed)}`);
+
   return tree;
 }
 
@@ -349,6 +354,7 @@ describe("CTL-01 pipeline graphs with child graphs and a child durable function 
           if (publishStep.kind === "FOUND") {
             const number = publishStep.value.facts.number;
             const events = await invariants.history(app, p1.root);
+
             const resumedAt = events.findIndex(
               (entry) =>
                 entry.event.kind === "WORKFLOW_RUN_STATE_CHANGED_EVENT"

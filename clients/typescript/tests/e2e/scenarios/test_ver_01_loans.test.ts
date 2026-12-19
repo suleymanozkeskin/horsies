@@ -34,6 +34,7 @@ describe("VER-01 a patch keeps old runs on the old path and new runs on the new 
         const old = program(mode, UNPATCHED_BUILD);
         const next = program(mode, PATCHED_BUILD);
         const locator = `loans:${mode}`;
+
         const build1 = workers.start(locator, {
           name: "build1",
           env: { [BUILD_VARIABLE]: String(UNPATCHED_BUILD) },
@@ -71,10 +72,12 @@ describe("VER-01 a patch keeps old runs on the old path and new runs on the new 
 
             // The deploy: build 1 drains, build 2 starts; the third loan begins on build 2.
             await build1.terminate();
+
             const build2 = workers.start(locator, {
               name: "build2",
               env: { [BUILD_VARIABLE]: String(PATCHED_BUILD) },
             });
+
             const build2Id = await helpersH.liveWorkerId(appNew, build2.pid);
             const startedNew = await helpersH.startWorkflow(appNew, next.loanApplication, { loanId: NEW_LOAN });
 
@@ -183,6 +186,7 @@ describe("VER-01 a patch keeps old runs on the old path and new runs on the new 
               fraud: new Set([NEW_LOAN]),
               disburse: new Set(ALL_LOANS),
             });
+
             const starts: helpersH.ExpectedBodyStart[] = [
               ...ALL_LOANS.map((loan) => ({ body: "credit", key: loan, count: 1 })),
               { body: "fraud", key: NEW_LOAN, count: 1 },

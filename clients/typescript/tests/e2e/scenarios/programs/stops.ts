@@ -59,6 +59,7 @@ const BLOCK_RETRY_ON: readonly RetryableBuiltInCode[] = Object.freeze([
 ]);
 
 export const ApprovalExpired = defineError("APPROVAL_EXPIRED", h.object({ orderId: h.string() }));
+
 export type ApprovalExpiredType = ReturnType<typeof ApprovalExpired>;
 
 export const Approved = defineSignal({
@@ -185,6 +186,7 @@ export function program(): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const packItem = defineTask({
     name: "mix03_pack_item",
     input: h.object({ orderId: h.string(), item: h.string() }),
@@ -194,6 +196,7 @@ export function program(): Program {
     retry: packRetry,
     retention: RETENTION,
   });
+
   const sealBox = defineTask({
     name: "mix03_seal_box",
     input: h.object({
@@ -207,6 +210,7 @@ export function program(): Program {
     retry: sealRetry,
     retention: RETENTION,
   });
+
   const shipOrder = defineTask({
     name: "mix03_ship_order",
     input: h.object({ orderId: h.string(), approver: h.string() }),
@@ -216,6 +220,7 @@ export function program(): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const blocker = defineTask({
     name: "mix03_blocker",
     input: h.object({ orderId: h.string(), seconds: h.float() }),
@@ -240,6 +245,7 @@ export function program(): Program {
 
     return ok({ orderId: value.orderId, cents: QUOTE_CENTS });
   });
+
   const packBody = implement(packItem, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
     const key = `${value.orderId}:${value.item}`;
@@ -255,6 +261,7 @@ export function program(): Program {
 
     return ok({ orderId: value.orderId, item: value.item });
   });
+
   const sealBody = implement(sealBox, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -272,6 +279,7 @@ export function program(): Program {
 
     return ok({ orderId: value.orderId, items: value.packed.map((item) => item.item) });
   });
+
   const shipBody = implement(shipOrder, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -280,6 +288,7 @@ export function program(): Program {
 
     return ok({ orderId: value.orderId, approver: value.approver });
   });
+
   const blockerBody = implement(blocker, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -307,12 +316,14 @@ export function program(): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const packOrderBody = implement(packOrder, {
     checkInputs: [{ orderId: "check", items: ["a", "b"], holdSeal: false }],
     build(g, value) {
       const packs = value.items.map((item) =>
         g.task(`pack_${item}`, packItem, { orderId: value.orderId, item })
       );
+
       const seal = g.task(
         "seal",
         sealBox,
@@ -339,6 +350,7 @@ export function program(): Program {
     retention: RETENTION,
     signals: [Approved],
   });
+
   const fulfilBody = implement(fulfil, async (ctx, value) => {
     const quoted = await ctx.runInlineStep(holdQuote, { orderId: value.orderId });
 
@@ -399,6 +411,7 @@ export function program(): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const summaryBody = implement(summarize, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -421,6 +434,7 @@ export function program(): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const dispatchBody = implement(dispatch, {
     checkInputs: [{ dispatchId: "check", items: ["a"], holdSeal: false }],
     build(g, value) {
@@ -429,6 +443,7 @@ export function program(): Program {
         items: value.items,
         holdSeal: value.holdSeal,
       });
+
       const report = g.task(
         "report",
         summarize,

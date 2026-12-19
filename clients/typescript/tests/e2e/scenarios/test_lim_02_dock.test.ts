@@ -31,10 +31,12 @@ import {
 
 const MODES: readonly Mode[] = ["isolated", "shared_async"];
 const START_BY = H.Duration.seconds(1);
+
 /** The start-by time of the unload and the deadline of the session that wait for a place. */
 const STEP_BOUND = harness.STEP_BOUND;
 
 type RunId = H.TaskRunId | H.WorkflowRunId;
+
 type Id = { toText(): string };
 
 function idOf(run: { readonly id?: Id } | Id): Id {
@@ -103,6 +105,7 @@ async function waitPlaces(
     async () => {
       const held = await holders(app, name, "HOLDS_PLACE", options.key);
       const waits = await holders(app, name, "WAITS_FOR_PLACE", options.key);
+
       const sameWaiting =
         waits.length === waitingIds.length
         && waits.every((id, index) => {
@@ -141,6 +144,7 @@ async function placeOf(app: H.Horsies, run: invariants.AnyWorkflowRunRef | invar
   const readState = app.state as unknown as (
     run: invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef,
   ) => Promise<{ readonly kind: string; readonly value?: { readonly limitPlace: H.LimitPlace } }>;
+
   const state = await readState.call(app, run);
 
   assert.equal(state.kind, "FOUND", JSON.stringify(state));
@@ -417,6 +421,7 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
 
   assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
   const badEnd = await helpers.waitForEnd(app, bad.run, { bound: STEP_BOUND });
+
   const badOutcome = badEnd as {
     readonly kind?: string;
     readonly reason?: { readonly kind?: string; readonly code?: string };

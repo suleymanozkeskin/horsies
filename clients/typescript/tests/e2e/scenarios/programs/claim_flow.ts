@@ -35,6 +35,7 @@ export const CHANGED_INPUT_BUILD = 4;
 export const BUILDS = [FIRST_BUILD, REORDERED_BUILD, FIXED_BUILD, CHANGED_INPUT_BUILD] as const;
 export const WORKFLOW_DEADLINE = Duration.minutes(15);
 export const DECISION_WINDOW = Duration.minutes(10);
+
 /** The until bound of the decision wait: far above the scenario; only a missing decision reaches it. */
 export const ISOLATED_PROCESSES = 3;
 export const SEATS_PER_SHARED_PROCESS = 6;
@@ -98,6 +99,7 @@ export function program(mode: Mode, build: number): Program {
   }
 
   const execution = executionOf(mode);
+
   const intake = defineTask({
     name: "ver02_intake",
     input: h.object({ claimId: h.string() }),
@@ -108,6 +110,7 @@ export function program(mode: Mode, build: number): Program {
     retention: RETENTION,
     queue: INTAKE_QUEUE,
   });
+
   const assess = defineTask({
     name: "ver02_assess",
     input: h.object({ claimId: h.string(), rules: h.string() }),
@@ -117,6 +120,7 @@ export function program(mode: Mode, build: number): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const review = defineTask({
     name: "ver02_review",
     input: h.object({ claimId: h.string() }),
@@ -126,6 +130,7 @@ export function program(mode: Mode, build: number): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const pay = defineTask({
     name: "ver02_pay",
     input: h.object({ claimId: h.string(), adjuster: h.string() }),
@@ -144,6 +149,7 @@ export function program(mode: Mode, build: number): Program {
 
     return ok({ claimId: value.claimId });
   });
+
   const assessBody = implement(assess, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -152,6 +158,7 @@ export function program(mode: Mode, build: number): Program {
 
     return ok({ claimId: value.claimId });
   });
+
   const reviewBody = implement(review, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -160,6 +167,7 @@ export function program(mode: Mode, build: number): Program {
 
     return ok({ claimId: value.claimId });
   });
+
   const payBody = implement(pay, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -170,6 +178,7 @@ export function program(mode: Mode, build: number): Program {
   });
 
   const rules = build === CHANGED_INPUT_BUILD ? CHANGED_ASSESSMENT_RULES : ASSESSMENT_RULES;
+
   const claimFlow = defineDurableFunction({
     name: "ver02_claim_flow",
     version: 1,
@@ -235,6 +244,7 @@ export function program(mode: Mode, build: number): Program {
     tasks: [intakeBody, assessBody, reviewBody, payBody],
     workflows: [claimBody],
   });
+
   const result: Program = {
     mode,
     build,

@@ -51,6 +51,7 @@ describe("VER-04 a built graph keeps its nodes across a deploy and an unbuilt on
         const noReport = helpersH.must(builds.get(NO_REPORT_BUILD), "missing no-report build");
         const reportGraph = helpersH.must(report.monthlyReport, "three-section build has no report graph");
         const locator = `monthly_report:${mode}`;
+
         const worker = (name: string, build: number): harness.WorkerProcess =>
           manager.start(locator, { name, env: { [BUILD_VARIABLE]: String(build) } });
 
@@ -59,6 +60,7 @@ describe("VER-04 a built graph keeps its nodes across a deploy and an unbuilt on
             const w1 = worker("build1", THREE_SECTIONS_BUILD);
             const build1Id = await helpersH.liveWorkerId(app, w1.pid);
             const m1 = await helpersH.startWorkflow(app, reportGraph, { month: M1 });
+
             const firstNodes = await helpersH.waitUntil(
               async () => await builtNodes(app, m1),
               { bound: helpersH.STEP_BOUND, what: "M1 built by build 1" },
@@ -77,6 +79,7 @@ describe("VER-04 a built graph keeps its nodes across a deploy and an unbuilt on
             const build2Id = await helpersH.liveWorkerId(app, w2.pid);
             const fourGraph = helpersH.must(four.monthlyReport, "four-section build has no report graph");
             const m3 = await helpersH.startWorkflow(app, fourGraph, { month: M3 });
+
             const m3Nodes = await helpersH.waitUntil(
               async () => await builtNodes(app, m3),
               { bound: helpersH.STEP_BOUND, what: "M3 built by build 2" },
@@ -146,6 +149,7 @@ describe("VER-04 a built graph keeps its nodes across a deploy and an unbuilt on
             const unbuilt = checked.problems
               .filter((problem) => problem.subject.text !== "server")
               .map((problem) => [problem.code, problem.severity, problem.subject.text, problem.detail] as const);
+
             const workflowVersion = "workflow ver04_monthly_report version 1";
 
             assert.ok(
@@ -171,6 +175,7 @@ describe("VER-04 a built graph keeps its nodes across a deploy and an unbuilt on
             await w3.terminate();
             const w4 = worker("build1-again", THREE_SECTIONS_BUILD);
             const build1AgainId = await helpersH.liveWorkerId(app, w4.pid);
+
             const m2Nodes = await helpersH.waitUntil(
               async () => await builtNodes(app, m2),
               { bound: helpersH.STEP_BOUND, what: "M2 built by build 1 again" },

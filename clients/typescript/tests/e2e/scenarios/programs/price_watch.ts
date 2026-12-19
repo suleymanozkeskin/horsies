@@ -40,20 +40,26 @@ import {
 } from "./common.ts";
 
 export const BAND_BASE = 100;
+
 /** The band of a sku is `BAND_BASE` plus the length of the sku. */
 export const QUOTE_COUNT = 3;
 export const PEER_SLEEP = Duration.seconds(2);
 export const WAIT_WINDOW = Duration.minutes(10);
+
 /** The until bound of every change wait: far above the scenario's run time, so only a change ends a wait. */
 export const PERSIST_GATE = "persist";
 export const INLINE_GATED_TIMEOUT = Duration.seconds(45);
+
 /** The timeout of the inline step that waits at a gate: below the 60 s wake-up time limit (a configuration rule), far
  * above the seconds that the harness takes to place a kill. */
 export const PERSIST_TRIES = 2;
+
 /** The tries of `persist` that the body makes: the scenario kills one worker, which loses one try. */
 export const STORED_VALUE_LIMIT_BYTES = 64 * 1024;
+
 /** The stored-value limit that the workers register for the cluster. */
 export const OVERSIZE_CHARS = STORED_VALUE_LIMIT_BYTES + 1_024;
+
 /** Characters (one byte each) of the published value of the oversize run: over the limit. */
 export const ISOLATED_PROCESSES = 3;
 export const SEATS_PER_SHARED_PROCESS = 6;

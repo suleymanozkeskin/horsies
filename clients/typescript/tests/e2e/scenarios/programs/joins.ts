@@ -50,10 +50,13 @@ import {
 
 export const FAN_WIDTH = 50;
 export const BLOCKER_HOLD = Duration.seconds(3);
+
 /** How long `blocker` holds the only seat. */
 export const LATE_START_BY = Duration.seconds(1);
+
 /** The start-by time of `late`: below `BLOCKER_HOLD`, so the deadline passes while the seat is busy. */
 export const RETRY_AFTER = Duration.seconds(4);
+
 /** The retry delay of `flaky`: above `RETRY_START_BY`, so the retry would begin after its deadline. */
 export const RETRY_START_BY = Duration.seconds(2);
 export const ISOLATED_PROCESSES = 4;
@@ -131,6 +134,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const boomNode = defineTask({
     name: "grf02_boom",
     input: nodeInputSchema,
@@ -140,6 +144,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const slowNode = defineTask({
     name: "grf02_slow",
     input: nodeInputSchema,
@@ -149,6 +154,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const blockerNode = defineTask({
     name: "grf02_blocker",
     input: nodeInputSchema,
@@ -159,6 +165,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const lateNode = defineTask({
     name: "grf02_late",
     input: nodeInputSchema,
@@ -168,6 +175,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const flakyNode = defineTask({
     name: "grf02_flaky",
     input: nodeInputSchema,
@@ -188,6 +196,7 @@ export function program(mode: Mode): Program {
 
     return ok({ node: value.node });
   });
+
   const boomBody = implement(boomNode, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
     const key = keyOf(value);
@@ -196,11 +205,13 @@ export function program(mode: Mode): Program {
 
     throw new Error(`${key} raised`);
   });
+
   const slowBody = implement(slowNode, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
     const key = keyOf(value);
 
     await ledger.recordStart("slow", key, facts);
+
     const closed = await ledger.waitGateOrStop(
       slowGate(value.label),
       () => attempt.stopRequest().kind === "STOP_REQUESTED",
@@ -218,6 +229,7 @@ export function program(mode: Mode): Program {
 
     return ok({ node: value.node });
   });
+
   const blockerBody = implement(blockerNode, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
     const key = keyOf(value);
@@ -228,6 +240,7 @@ export function program(mode: Mode): Program {
 
     return ok({ node: value.node });
   });
+
   const lateBody = implement(lateNode, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
     const key = keyOf(value);
@@ -237,6 +250,7 @@ export function program(mode: Mode): Program {
 
     return ok({ node: value.node });
   });
+
   const flakyBody = implement(flakyNode, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -262,6 +276,7 @@ export function program(mode: Mode): Program {
   }
 
   const quorumGraph = graph("grf02_quorum_graph");
+
   const quorumBody = implement(quorumGraph, {
     checkInputs: [{ label: "check" }],
     build(g, value) {
@@ -275,6 +290,7 @@ export function program(mode: Mode): Program {
   });
 
   const anyGraph = graph("grf02_any_graph");
+
   const anyBody = implement(anyGraph, {
     checkInputs: [{ label: "check" }],
     build(g, value) {
@@ -288,6 +304,7 @@ export function program(mode: Mode): Program {
   });
 
   const endAnyGraph = graph("grf02_end_any_graph");
+
   const endAnyBody = implement(endAnyGraph, {
     checkInputs: [{ label: "check" }],
     build(g, value) {
@@ -300,6 +317,7 @@ export function program(mode: Mode): Program {
   });
 
   const endQuorumGraph = graph("grf02_end_quorum_graph");
+
   const endQuorumBody = implement(endQuorumGraph, {
     checkInputs: [{ label: "check" }],
     build(g, value) {
@@ -313,10 +331,12 @@ export function program(mode: Mode): Program {
   });
 
   const lateGraph = graph("grf02_late_graph");
+
   const lateGraphBody = implement(lateGraph, {
     checkInputs: [{ label: "check" }],
     build(g, value) {
       const blocker = g.task("blocker", blockerNode, nodeIn(value, "blocker"));
+
       const late = g.task("late", lateNode, nodeIn(value, "late"), {
         deadline: Deadline.firstAttempt({ startBy: LATE_START_BY }),
       });
@@ -326,12 +346,14 @@ export function program(mode: Mode): Program {
   });
 
   const retryGraph = graph("grf02_retry_graph");
+
   const retryBody = implement(retryGraph, {
     checkInputs: [{ label: "check" }],
     build(g, value) {
       const flaky = g.task("flaky", flakyNode, nodeIn(value, "flaky"), {
         deadline: Deadline.everyAttempt({ startBy: RETRY_START_BY }),
       });
+
       const after = g.task("after", okNode, nodeIn(value, "after"), { waitsFor: AllOf([flaky]) });
 
       return g.end({ output: after, completesWhen: AllOf([after]) });
@@ -339,12 +361,14 @@ export function program(mode: Mode): Program {
   });
 
   const fanGraph = graph("grf02_fan_graph");
+
   const fanBody = implement(fanGraph, {
     checkInputs: [{ label: "check" }],
     build(g, value) {
       const parents = Array.from({ length: FAN_WIDTH }, (_, n) =>
         g.task(`p${String(n)}`, okNode, nodeIn(value, `p${String(n)}`))
       );
+
       const fan = g.join("fan", AllOf(membersOf(parents)));
       const final = g.task("final", okNode, nodeIn(value, "final"), { waitsFor: AllOf([fan]) });
 

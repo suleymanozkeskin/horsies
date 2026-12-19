@@ -47,20 +47,27 @@ export const STEPS = [
   "exhausts",
   "blocked_by_deadline",
 ] as const;
+
 /** The failing steps, in the order of the durable body. */
 export const STEP_TIMEOUT = Duration.seconds(1);
+
 /** The timeout of the task `times_out` (the smallest a task takes): its body sleeps past it. */
 export const OVERRUN = Duration.seconds(30);
+
 /** How long the body of `times_out` sleeps: far past its timeout, so only the timeout ends it. */
 export const EXHAUST_ATTEMPTS = 3;
 export const BLOCKED_DEADLINE = Duration.seconds(2);
+
 /** Start-by time of the step `blocked_by_deadline` (every attempt): below `BLOCKED_RETRY_DELAY`. */
 export const BLOCKED_RETRY_DELAY = Duration.seconds(4);
+
 /** The retry delay of `blocked_by_deadline`: the retry would begin after its deadline, so it is refused. */
 export const STORED_VALUE_LIMIT_BYTES = 64 * 1024;
 export const OVERSIZE_CHARS = STORED_VALUE_LIMIT_BYTES + 1_024;
+
 /** Characters (one byte each) of the result of `too_large`: over the stored-value limit. */
 export const INVALID_PRIORITY = 0;
+
 /** A priority that no send accepts (1 to 100): the send of `drops_refusal` and `returns_refusal` is refused. */
 export const ISOLATED_PROCESSES = 2;
 export const SEATS_PER_SHARED_PROCESS = 4;
@@ -157,6 +164,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const raises = defineTask({
     name: "dur06_raises",
     input: stepIn,
@@ -166,6 +174,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const wrongType = defineTask({
     name: "dur06_wrong_type",
     input: stepIn,
@@ -175,6 +184,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const unencodable = defineTask({
     name: "dur06_unencodable",
     input: stepIn,
@@ -184,6 +194,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const returnsNone = defineTask({
     name: "dur06_returns_none",
     input: stepIn,
@@ -193,6 +204,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const timesOut = defineTask({
     name: "dur06_times_out",
     input: stepIn,
@@ -203,6 +215,7 @@ export function program(mode: Mode): Program {
     retry: otherRetry,
     retention: RETENTION,
   });
+
   const tooLarge = defineTask({
     name: "dur06_too_large",
     input: stepIn,
@@ -213,6 +226,7 @@ export function program(mode: Mode): Program {
     retry: otherRetry,
     retention: RETENTION,
   });
+
   const dropsRefusal = defineTask({
     name: "dur06_drops_refusal",
     input: stepIn,
@@ -222,6 +236,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const returnsRefusal = defineTask({
     name: "dur06_returns_refusal",
     input: stepIn,
@@ -231,6 +246,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const exhausts = defineTask({
     name: "dur06_exhausts",
     input: stepIn,
@@ -241,6 +257,7 @@ export function program(mode: Mode): Program {
     retry: exhaustRetry,
     retention: RETENTION,
   });
+
   const blocked = defineTask({
     name: "dur06_blocked",
     input: stepIn,
@@ -257,28 +274,33 @@ export function program(mode: Mode): Program {
   };
 
   const noopBody = implement(noop, async (_attempt, value) => ok({ name: value.name }));
+
   const raisesBody = implement(raises, async (attempt, value) => {
     await start(attempt, value);
     throw new Error("the body raised");
   });
+
   const wrongTypeBody = implement(wrongType, async (attempt, value) => {
     await start(attempt, value);
 
     // The wire value is a text, not a Value: the task output schema refuses it.
     return ok("text, not a Value" as unknown as Value);
   });
+
   const unencodableBody = implement(unencodable, async (attempt, value) => {
     await start(attempt, value);
 
     // The wire value is a function, which JSON cannot encode.
     return ok((() => 1) as unknown as Value);
   });
+
   const returnsNoneBody = implement(returnsNone, async (attempt, value) => {
     await start(attempt, value);
 
     // The body returns no task result at all.
     return null as unknown as TaskResult<Value, never>;
   });
+
   const timesOutBody = implement(timesOut, async (attempt, value) => {
     await start(attempt, value);
     await new Promise<void>((resolve) => {
@@ -287,11 +309,13 @@ export function program(mode: Mode): Program {
 
     return ok({ name: value.name });
   });
+
   const tooLargeBody = implement(tooLarge, async (attempt, value) => {
     await start(attempt, value);
 
     return ok("x".repeat(OVERSIZE_CHARS));
   });
+
   const dropsRefusalBody = implement(dropsRefusal, async (attempt, value) => {
     await start(attempt, value);
     // eslint-disable-next-line horsies/no-dropped-result -- the body drops the outcome on purpose (UNHANDLED_FAILED_OUTCOME)
@@ -299,6 +323,7 @@ export function program(mode: Mode): Program {
 
     return ok({ name: value.name });
   });
+
   const returnsRefusalBody = implement(returnsRefusal, async (attempt, value) => {
     await start(attempt, value);
     const refused = await attempt.app.send(noop, { name: "noop" }, { priority: INVALID_PRIORITY });
@@ -313,11 +338,13 @@ export function program(mode: Mode): Program {
 
     throw new Error(`unexpected send outcome ${JSON.stringify(refused)}`);
   });
+
   const exhaustsBody = implement(exhausts, async (attempt, value) => {
     await start(attempt, value);
 
     return err(Flaky({ attempt: attempt.number }));
   });
+
   const blockedBody = implement(blocked, async (attempt, value) => {
     await start(attempt, value);
 
@@ -333,6 +360,7 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const catalogueBody = implement(failureCatalogue, async (ctx, value) => {
     const ends: string[] = [];
 
@@ -344,38 +372,47 @@ export function program(mode: Mode): Program {
           ends.push(describe(await ctx.runStep(raises, input) as unknown as OutcomeShape));
           break;
         }
+
         case "wrong_type": {
           ends.push(describe(await ctx.runStep(wrongType, input) as unknown as OutcomeShape));
           break;
         }
+
         case "unencodable": {
           ends.push(describe(await ctx.runStep(unencodable, input) as unknown as OutcomeShape));
           break;
         }
+
         case "returns_none": {
           ends.push(describe(await ctx.runStep(returnsNone, input) as unknown as OutcomeShape));
           break;
         }
+
         case "times_out": {
           ends.push(describe(await ctx.runStep(timesOut, input) as unknown as OutcomeShape));
           break;
         }
+
         case "too_large": {
           ends.push(describe(await ctx.runStep(tooLarge, input) as unknown as OutcomeShape));
           break;
         }
+
         case "drops_refusal": {
           ends.push(describe(await ctx.runStep(dropsRefusal, input) as unknown as OutcomeShape));
           break;
         }
+
         case "returns_refusal": {
           ends.push(describe(await ctx.runStep(returnsRefusal, input) as unknown as OutcomeShape));
           break;
         }
+
         case "exhausts": {
           ends.push(describe(await ctx.runStep(exhausts, input) as unknown as OutcomeShape));
           break;
         }
+
         case "blocked_by_deadline": {
           const outcome = await ctx.runStep(blocked, input, {
             deadline: Deadline.everyAttempt({ startBy: BLOCKED_DEADLINE }),
@@ -384,6 +421,7 @@ export function program(mode: Mode): Program {
           ends.push(describe(outcome as unknown as OutcomeShape));
           break;
         }
+
         default:
           throw new Error(`no such step ${name}`);
       }
@@ -408,6 +446,7 @@ export function program(mode: Mode): Program {
     ],
     workflows: [catalogueBody],
   });
+
   const tasks: Record<string, TaskDefinition<any, any, any>> = {
     raises,
     wrong_type: wrongType,
@@ -420,6 +459,7 @@ export function program(mode: Mode): Program {
     exhausts,
     blocked_by_deadline: blocked,
   };
+
   const result: Program = {
     mode,
     definitions,

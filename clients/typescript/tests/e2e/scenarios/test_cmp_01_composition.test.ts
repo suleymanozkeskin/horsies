@@ -33,6 +33,7 @@ import {
 const STEP_BOUND = harness.STEP_BOUND;
 const APPROVER = "ops";
 const GATED_BODIES_AT_KILL = 3;
+
 /** Pack bodies that must stand at the gate before the kill: one more than any single order's, so the kill hits more
  * than one child graph. */
 const ZERO_WAIT = H.Duration.microseconds(0);
@@ -45,10 +46,12 @@ const BATCH: Batch = {
     { orderId: "o3", items: ["f", "g", "h"], damagedItem: "g" },
   ],
 };
+
 const PLANS = MODES.map((mode) => uniform(mode));
 
 function expectedReport(batch: Batch): BatchReport {
   const shipped = batch.orders.filter((order) => order.damagedItem === undefined).map((order) => order.orderId);
+
   const failed = batch.orders
     .filter((order) => order.damagedItem !== undefined)
     .map((order) => [order.orderId, PACK_FAILED] as const);
@@ -86,6 +89,7 @@ async function orderRuns(
 
   for (const order of BATCH.orders) {
     const node = `order_${order.orderId}`;
+
     const runId = await harness.waitUntil(
       async () => await invariants.stepRunId(app, root, node, prog.fulfilOrder),
       { bound: STEP_BOUND, what: `the run of node ${node}` },
@@ -304,6 +308,7 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
 
           if (firstAttempt.kind === "ENDED") {
             assert.equal(firstAttempt.end.kind, "ATTEMPT_FAILED", JSON.stringify(firstAttempt));
+
             if (firstAttempt.end.kind === "ATTEMPT_FAILED") {
               assert.equal(firstAttempt.end.error.code, "PRICING_BUSY", JSON.stringify(firstAttempt));
             }
@@ -318,6 +323,7 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
           // effects_once, bodies_bounded, no_overlap.
           await invariants.checkEffectsOnce(url, expectedEffects(BATCH));
           const packs = await packTaskRuns(app, prog, orders);
+
           const starts: Record<string, number> = {
             [invariants.pairKey("price", BATCH.batchId)]: 2,
             [invariants.pairKey("summary", BATCH.batchId)]: 1,
@@ -334,6 +340,7 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
 
           for (const [key, run] of packs) {
             const facts = await invariants.attempts(app, run);
+
             const lost = invariants.checkLostThenRetried(facts, {
               worker: killedWorker,
               subject: `pack ${key}`,

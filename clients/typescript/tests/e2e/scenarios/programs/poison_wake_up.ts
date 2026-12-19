@@ -79,6 +79,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const killSelfBody = implement(killSelf, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -96,6 +97,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const holdInlineBody = implement(holdInline, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -120,6 +122,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const finishBody = implement(finish, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -138,6 +141,7 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const poisonBody = implement(poison, async (ctx, value) => {
     let failure: NotCompleted<StepEndReason> | undefined;
 
@@ -169,6 +173,7 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const neighbourBody = implement(neighbour, async (ctx, value) => {
     let held: StepOutcome<Done, never> | undefined;
 
@@ -208,6 +213,7 @@ export function program(mode: Mode): Program {
 
   const taskBodies: TaskImplementation[] = [killSelfBody, holdInlineBody, finishBody];
   const workflowBodies: WorkflowImplementation[] = [poisonBody, neighbourBody];
+
   const result: Program = {
     mode,
     definitions: Definitions({ tasks: taskBodies, workflows: workflowBodies }),

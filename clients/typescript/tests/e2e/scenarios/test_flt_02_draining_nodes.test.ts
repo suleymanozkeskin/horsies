@@ -99,6 +99,7 @@ describe("FLT-02 draining nodes", () => {
           const second = workers.start(locator, { name: "w2" });
 
           await helpersH.liveWorkerId(app, second.pid);
+
           const ends = {
             drain_retried: await helpersH.waitForEnd(app, retried, { bound: helpersI.RECOVERED_WORK_BOUND }),
             drain_default: await helpersH.waitForEnd(app, fallback, { bound: helpersI.RECOVERED_WORK_BOUND }),

@@ -30,6 +30,7 @@ function definitionsOf(name: string, bodyKind: "drops" | "returns") {
     retry: Retry.none(),
     retention: Retention.days(1),
   });
+
   const step = defineTask({
     name: `${name}_step`,
     input: h.none(),
@@ -39,6 +40,7 @@ function definitionsOf(name: string, bodyKind: "drops" | "returns") {
     retry: Retry.none(),
     retention: Retention.days(1),
   });
+
   const flow = defineDurableFunction({
     name: `${name}_flow`,
     version: 1,
@@ -50,6 +52,7 @@ function definitionsOf(name: string, bodyKind: "drops" | "returns") {
   });
 
   const noopBody = implement(noop, async () => ok(null));
+
   const stepBody = implement(step, async (attempt) => {
     if (bodyKind === "drops") {
       // eslint-disable-next-line horsies/no-dropped-result -- the body drops the outcome on purpose (UNHANDLED_FAILED_OUTCOME)
@@ -70,6 +73,7 @@ function definitionsOf(name: string, bodyKind: "drops" | "returns") {
 
     throw new Error(`unexpected send outcome ${JSON.stringify(refused)}`);
   });
+
   const flowBody = implement(flow, async (ctx) => {
     const outcome = await ctx.runStep(step, null);
 

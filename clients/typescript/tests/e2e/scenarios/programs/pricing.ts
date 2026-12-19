@@ -34,6 +34,7 @@ export const VERSIONS_VARIABLE = "HORSIES_E2E_VER03_VERSIONS";
 export const ALL_VERSIONS = [1, 2, 3] as const;
 export const WORKFLOW_DEADLINE = Duration.minutes(15);
 export const GO_WINDOW = Duration.minutes(10);
+
 /** The until bound of the wait: far above the scenario; only a missing signal reaches it. */
 export const ISOLATED_PROCESSES = 2;
 export const SEATS_PER_SHARED_PROCESS = 6;
@@ -43,6 +44,7 @@ export const Go = defineSignal({
   payload: h.object({ by: h.string() }),
   bufferLimit: 2,
 });
+
 export const Begin = defineSignal({
   name: "ver03_begin",
   payload: h.object({ by: h.string() }),
@@ -86,6 +88,7 @@ function stepTask(
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const body = implement(task, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 

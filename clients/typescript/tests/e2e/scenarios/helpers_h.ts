@@ -10,6 +10,7 @@ import * as helpers from "./helpers.ts";
 import * as invariants from "./invariants.ts";
 
 export { STEP_BOUND, liveWorkerId, waitUntil, whenRangeOpen } from "./harness.ts";
+
 export {
   checkAttemptsMatchLedger,
   childRun,
@@ -18,6 +19,7 @@ export {
   waitForEnd,
   type ExpectedAttemptRun,
 } from "./helpers.ts";
+
 export { checkBodyStarts, sameIdSet, type ExpectedBodyStart } from "./invariants.ts";
 
 export async function startWorkflow<I, O, E>(
@@ -106,6 +108,7 @@ export async function eventsBetweenQuarantineAndUnblock(
   quarantine: H.QuarantineId,
 ): Promise<H.WorkflowRunEvent[]> {
   const events = (await invariants.history(app, run)).map((entry) => entry.event);
+
   const start = events.findIndex(
     (event) => event.kind === "WORKFLOW_RUN_QUARANTINED_EVENT" && invariants.isSameId(event.quarantineId, quarantine),
   );

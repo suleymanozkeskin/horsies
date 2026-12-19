@@ -194,6 +194,7 @@ export async function startTimes(url: string, body: string): Promise<Map<string,
       "SELECT key, started_at FROM e2e_body_starts WHERE body = $1 ORDER BY id",
       [body],
     );
+
     const times = new Map<string, Date[]>();
 
     for (const row of picked.rows) {
@@ -215,6 +216,7 @@ export async function effectTimes(url: string, effect: string): Promise<Map<stri
       "SELECT key, applied_at FROM e2e_effects WHERE effect = $1",
       [effect],
     );
+
     const times = new Map<string, Date>();
 
     for (const row of picked.rows) {
@@ -318,6 +320,7 @@ function isConnectionFailure(error: unknown): boolean {
   }
 
   const code = (error as { readonly code?: unknown }).code;
+
   const codeSaysConnection =
     typeof code === "string"
     && (
@@ -331,6 +334,7 @@ function isConnectionFailure(error: unknown): boolean {
       || code === "ETIMEDOUT"
       || code === "ENOTFOUND"
     );
+
   const message = error.message;
 
   return (

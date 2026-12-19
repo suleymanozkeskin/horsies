@@ -42,6 +42,7 @@ const EXPECTED_OK: ReadonlySet<string> = new Set([
   `${FAN}:final`,
   ...Array.from({ length: FAN_WIDTH }, (_, n) => `${FAN}:p${String(n)}`),
 ]);
+
 const EXPECTED_BOOM: ReadonlySet<string> = new Set([
   `${QUORUM}:p1`,
   `${QUORUM}:p2`,
@@ -141,6 +142,7 @@ describe("GRF-02 join edge cases skip fail and complete as the joins say", () =>
           const late = await node(app, lateRun, "late", prog.lateNode);
 
           assert.equal(late.outcome.kind, "NOT_COMPLETED", JSON.stringify(late));
+
           if (outcomeReason(late.outcome)?.kind === "DEADLINE_PASSED") {
             assert.equal(
               outcomeReason(late.outcome)?.code,
@@ -164,6 +166,7 @@ describe("GRF-02 join edge cases skip fail and complete as the joins say", () =>
           }
 
           assert.equal(late.facts.state, "ENDED", JSON.stringify(late.facts));
+
           if (late.facts.state === "ENDED") {
             assert.equal(late.facts.run.kind, "RUN", JSON.stringify(late.facts));
           }
@@ -259,8 +262,10 @@ describe("GRF-02 join edge cases skip fail and complete as the joins say", () =>
           const flakyState = await node(app, retryRun, "flaky", prog.flakyNode);
 
           assert.equal(flakyState.facts.state, "ENDED", JSON.stringify(flakyState.facts));
+
           if (flakyState.facts.state === "ENDED") {
             assert.equal(flakyState.facts.run.kind, "RUN", JSON.stringify(flakyState.facts));
+
             if (flakyState.facts.run.kind === "RUN") {
               const flakyAttempts = await invariants.attempts(
                 app,
@@ -367,6 +372,7 @@ describe("GRF-02 join edge cases skip fail and complete as the joins say", () =>
             JSON.stringify(late.outcome),
           );
           assert.equal(late.facts.state, "ENDED", JSON.stringify(late.facts));
+
           if (late.facts.state === "ENDED") {
             assert.equal(late.facts.end, "DEADLINE_PASSED", JSON.stringify(late.facts));
           }

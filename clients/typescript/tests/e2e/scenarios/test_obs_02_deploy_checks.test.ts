@@ -34,6 +34,7 @@ import {
 
 const SERVE_ENTRY = path.resolve(import.meta.dirname, "serve_entry.ts");
 const CLI_BOUND_MS = 60_000;
+
 /** The longest run of one `horsies check --live` process: the import of the app, one connect and the reads of the live
  * phases (one connect attempt waits at most 10 s). */
 const END_BOUND = H.Duration.seconds(60);
@@ -42,8 +43,10 @@ const EXIT_FINDINGS = 1;
 const EXIT_REFUSED = 2;
 const EXIT_TRANSIENT = 3;
 const EXIT_IMPORT_ERROR = 5;
+
 /** The exit codes of `horsies check`: none, findings only, a problem, a transient fault, and an app module that raised. */
 const UNREACHABLE_URL = "postgresql://postgres:unused@127.0.0.1:1/horsies";
+
 /** A URL whose port has no server (port 1); it holds a password, so the connect reads no password source. */
 const P1 = "P1";
 const P2 = "P2";
@@ -67,6 +70,7 @@ function runCheck(url: string, build: number): CommandResult {
   environment["HORSIES_SCENARIO_APP"] = "deploy_check:shared_async";
   environment[URL_VARIABLE] = url;
   environment[BUILD_VARIABLE] = String(build);
+
   const result = spawnSync(process.execPath, [BIN_PATH, "check", SERVE_ENTRY, "--live"], {
     cwd: TS_ROOT,
     env: environment,
@@ -138,6 +142,7 @@ test.failing("obs_02_check_live_names_what_a_deploy_would_break_and_the_command_
     const permit = program(PERMIT_BUILD);
     const notice = program(NOTICE_BUILD);
     const permitReview = helpersH.must(permit.permitReview, "missing permit workflow");
+
     const worker = manager.start("deploy_check:shared_async", {
       name: "w3",
       env: { [URL_VARIABLE]: url, [BUILD_VARIABLE]: String(SHARED_WORKER_BUILD) },
@@ -171,9 +176,11 @@ test.failing("obs_02_check_live_names_what_a_deploy_would_break_and_the_command_
         const dropping = await appNotice.ops.checkLive();
 
         assert.deepEqual(serverProblems(dropping), baseline);
+
         const removed = programProblems(dropping).map((problem) =>
           [problem.code, problem.severity, problem.subject.text, problem.detail] as const
         );
+
         const workflowVersion = `workflow ${PERMIT_WORKFLOW} version 1`;
         const waitsOn = `${workflowVersion} waits on it; this build does not declare it`;
 
@@ -261,6 +268,7 @@ test.failing("obs_02_check_live_names_what_a_deploy_would_break_and_the_command_
         }
 
         await helpers.checkFreshAppReads(permit.definitions, url, ends);
+
         const cancelled = await app.cancel(isolated.run, {
           scope: "STOP_IF_RUNNING",
           reason: "no worker serves the isolated route",

@@ -53,12 +53,14 @@ import {
 } from "./common.ts";
 
 export const TRAIN_GATE = "train";
+
 /** The gate that the failing task of `build_c` and the step of `test_x` stand at. */
 export const HOLD_WINDOW = Duration.minutes(5);
 export const SEATS_PER_SHARED_PROCESS = 8;
 export const ISOLATED_PROCESSES = 4;
 export const TRAIN_ID = "t1";
 export const NOTED_BUILDS = ["a"] as const;
+
 /** The builds that `first_build` reads: the one that completed. Reading a member that has not ended needs `NodeNotEnded`
  * (see the probe `any_probe`). */
 export const TESTS = ["x", "y", "z"] as const;
@@ -230,6 +232,7 @@ export function program(mode: Mode): Program {
   }
 
   const execution = executionOf(mode);
+
   const lossRetry = Retry.fixed({
     maxAttempts: 3,
     delay: RETRY_DELAY,
@@ -503,6 +506,7 @@ export function program(mode: Mode): Program {
     buildTask,
     effectBody<BuildIn, Built>("build", (value) => value.name, (value) => ({ name: value.name })),
   );
+
   const breakBody = implement(breakTask, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -515,6 +519,7 @@ export function program(mode: Mode): Program {
 
     return err(BuildBroken({ name: value.name }));
   });
+
   const innerBreakBody = implement(innerBreakTask, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -522,6 +527,7 @@ export function program(mode: Mode): Program {
 
     return err(BuildBroken({ name: value.name }));
   });
+
   const noteBody = implement(
     noteTask,
     effectBody<any, Note>(
@@ -539,6 +545,7 @@ export function program(mode: Mode): Program {
       },
     ),
   );
+
   const probeNoteBody = implement(
     probeNoteTask,
     effectBody<any, Note>(
@@ -556,10 +563,12 @@ export function program(mode: Mode): Program {
       },
     ),
   );
+
   const testOkBody = implement(
     testOkStep,
     effectBody<TestIn, Tested>("test", (value) => value.name, (value) => ({ name: value.name })),
   );
+
   const testGatedBody = implement(testGatedStep, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -574,6 +583,7 @@ export function program(mode: Mode): Program {
 
     return ok({ name: value.name });
   });
+
   const quorumBody = implement(
     quorumTask,
     effectBody<any, QuorumValue>(
@@ -591,6 +601,7 @@ export function program(mode: Mode): Program {
       },
     ),
   );
+
   const lintBody = implement(lintTask, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -599,18 +610,22 @@ export function program(mode: Mode): Program {
 
     return err(LintFailed({ trainId: value.trainId }));
   });
+
   const publishBody = implement(
     publishTask,
     effectBody<DocsIn, Built>("publish_docs", (value) => value.trainId, () => ({ name: "docs" })),
   );
+
   const docsBody = implement(
     docsTask,
     effectBody<DocsIn, Built>("docs", (value) => value.trainId, () => ({ name: "docs" })),
   );
+
   const announceBody = implement(
     announceTask,
     effectBody<DocsIn, Built>("announce", (value) => value.trainId, () => ({ name: "announce" })),
   );
+
   const auditBody = implement(
     auditTask,
     effectBody<any, Audit>(
@@ -692,6 +707,7 @@ export function program(mode: Mode): Program {
 
         throw new Error(`run_test x: step ended ${JSON.stringify(done)}`);
       }
+
       case "y": {
         const done = await ctx.runStep(testOkStep, value);
 
@@ -705,6 +721,7 @@ export function program(mode: Mode): Program {
 
         throw new Error(`run_test y: step ended ${JSON.stringify(done)}`);
       }
+
       default:
         return err(SuiteFailed({ name: value.name }));
     }
@@ -729,6 +746,7 @@ export function program(mode: Mode): Program {
     build(g, value) {
       const fast = g.child("fast", buildOk, { name: "fast" });
       const held = g.child("held", buildHold, { name: "held" });
+
       const first = g.task(
         "first",
         probeNoteTask,
@@ -746,41 +764,49 @@ export function program(mode: Mode): Program {
       const buildA = g.child("build_a", buildOk, { name: "a" });
       const buildB = g.child("build_b", buildHold, { name: "b" });
       const buildC = g.child("build_c", buildFail, { name: "c" }, { waitsFor: AllOf([buildA]) });
+
       const firstBuild = g.task(
         "first_build",
         noteTask,
         { trainId: value.trainId, outcomes: outcomesOf([buildA]) },
         { waitsFor: AnyOf([buildA, buildB, buildC]) },
       );
+
       const testX = g.child("test_x", runTest, { name: "x" });
       const testY = g.child("test_y", runTest, { name: "y" });
       const testZ = g.child("test_z", runTest, { name: "z" });
+
       const quorum = g.task(
         "quorum",
         quorumTask,
         { trainId: value.trainId, outcomes: outcomesOf([testX, testY, testZ]) },
         { waitsFor: QuorumOf(2, [testX, testY, testZ]) },
       );
+
       const lint = g.task("lint", lintTask, { trainId: value.trainId });
       const docs = g.child("docs", docsGraph, { trainId: value.trainId }, { waitsFor: AllOf([lint]) });
+
       const publishDocs = g.task(
         "publish_docs",
         publishTask,
         { trainId: value.trainId },
         { waitsFor: AllOf([docs]) },
       );
+
       const announce = g.child(
         "announce_docs",
         announceDocs,
         { trainId: value.trainId },
         { waitsFor: AllOf([publishDocs]) },
       );
+
       const audit = g.task(
         "audit",
         auditTask,
         { trainId: value.trainId, lint: lint.outcome(), docs: docs.outcome() },
         { waitsFor: AllOf([lint.ended(), docs.ended()]) },
       );
+
       const deep = g.child("deep", deepGraph, { name: "deep" });
 
       return g.end({

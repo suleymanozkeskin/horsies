@@ -19,10 +19,13 @@ import {
 } from "./programs/sched_ops.ts";
 
 const FIRES_SEEN = 5;
+
 /** The fires of `tick` that the two schedulers must have made before the scenario goes on. */
 const PAUSE_FOR = H.Duration.milliseconds(3 * harness.durationMs(NIGHTLY_EVERY) + 1000);
+
 /** The pause of `nightly`: more than `NIGHTLY_CATCH_UP` fire times pass, so some are skipped. */
 const SETTLE = H.Duration.seconds(2);
+
 /** Time after a pause or a removal for a fire that the scheduler had decided before the command to commit. */
 const STEP_BOUND = harness.STEP_BOUND;
 
@@ -140,6 +143,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
         const waited = await app.wait(prog.tick.ref(fired.run as H.TaskRunId), { maxWait: STEP_BOUND });
 
         assert.equal(waited.kind, "COMPLETED", JSON.stringify(waited));
+
         const listed = (await helpers_g.firesOf(app, "tick")).filter(
           (fire) => fire.fireTime.getTime() === fired.fireTime.getTime(),
         );
@@ -162,6 +166,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
         });
 
         assert.equal(created.kind, "CREATED", JSON.stringify(created));
+
         const taken = await app.schedules.create({
           name: "audit",
           target: prog.audit,
@@ -173,6 +178,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
         });
 
         assert.equal(taken.kind, "SCHEDULE_NAME_TAKEN", JSON.stringify(taken));
+
         const codeName = await app.schedules.create({
           name: "tick",
           target: prog.audit,
@@ -184,6 +190,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
         });
 
         assert.equal(codeName.kind, "SCHEDULE_NAME_TAKEN", JSON.stringify(codeName));
+
         const zero = await app.schedules.create({
           name: "zero",
           target: prog.audit,
@@ -196,6 +203,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
 
         assert.equal(zero.kind, "NOT_CREATED", JSON.stringify(zero));
         await helpers_g.waitFires(app, "audit", 2);
+
         const changed = await app.schedules.change({
           name: "audit",
           target: prog.audit,
@@ -258,12 +266,14 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
             const live = await app.ops.listRuns(H.RunFilter.liveTaskRuns(), { pageSize: invariants.PAGE_SIZE });
 
             assert.equal(live.kind, "FOUND", JSON.stringify(live));
+
             const openWorkflows = await app.ops.listRuns(
               H.RunFilter.workflowRuns({ state: "ACTIVE" }),
               { pageSize: invariants.PAGE_SIZE },
             );
 
             assert.equal(openWorkflows.kind, "FOUND", JSON.stringify(openWorkflows));
+
             const waiting = await app.ops.listRuns(
               H.RunFilter.taskRuns({ state: "WAITING" }),
               { pageSize: invariants.PAGE_SIZE },
@@ -285,16 +295,19 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
         );
         const tickFires = await helpers_g.firesOf(app, "tick");
         const nightlyFires = await helpers_g.firesOf(app, "nightly");
+
         const auditEffects = new Set(
           (await ledger.effects(url)).filter((effect) => effect.effect === "audit").map((effect) => effect.key),
         );
 
         assert.equal(auditEffects.size, auditFiresAfterChange, JSON.stringify([...auditEffects]));
+
         const expected: Record<string, Set<string>> = {
           tick: new Set(tickFires.map((fire) => helpers_g.datetimeKey(fire.fireTime))),
           nightly: new Set(nightlyFires.map((fire) => helpers_g.datetimeKey(fire.fireTime))),
           audit: new Set([...auditEffects].map((key) => helpers_g.datetimeKey(new Date(key)))),
         };
+
         const applied = new Map<string, Set<string>>();
 
         for (const effect of await ledger.effects(url)) {

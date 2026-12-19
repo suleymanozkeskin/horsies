@@ -31,7 +31,9 @@ const STEP_BOUND = harness.STEP_BOUND;
 const TWO_STEPS = H.Duration.milliseconds(2 * harness.durationMs(STEP_BOUND));
 
 const CASES = ["recovers", "exhausts", "not_listed", "blocked", "outlives"] as const;
+
 type CaptureCase = (typeof CASES)[number];
+
 type CaptureRun = H.TaskRunRef<CaptureIn, Captured, CaptureError>;
 
 // The specification of TSK-01, written from the scenario: attempts by case, and the published text.
@@ -42,6 +44,7 @@ const ATTEMPTS: Readonly<Record<CaptureCase, number>> = {
   blocked: 1,
   outlives: 1,
 };
+
 const PUBLISHED: Readonly<Record<CaptureCase, string>> = {
   recovers: "3<2<1<none",
   exhausts: "4<3<2<1<none",
@@ -49,6 +52,7 @@ const PUBLISHED: Readonly<Record<CaptureCase, string>> = {
   blocked: "1<none",
   outlives: "1<none",
 };
+
 const BUSY_CODE = "TSK01_GATEWAY_BUSY";
 
 /** Exponential backoff: the delay before attempt n is `base * 2^(n-2)` (jitter 0, below the maximum delay). */
@@ -122,6 +126,7 @@ async function checkOutput(
 ): Promise<void> {
   // Chunk numbers start at 1 in each attempt; a position of an earlier attempt starts the newest attempt at chunk 1.
   const expected = [1, 2].map((step) => Array.from(chunkText(lastAttempt, step)));
+
   const afters: (H.OutputPosition | undefined)[] = lastAttempt > 1
     ? [undefined, { attempt: 1, number: 2 }]
     : [undefined];
@@ -172,6 +177,7 @@ async function runCapture(app: H.Horsies, prog: Program, url: string): Promise<v
 
     return sent.run;
   };
+
   const sendWide = async (
     caseName: CaptureCase,
     options?: H.SendOptions,
@@ -202,6 +208,7 @@ async function runCapture(app: H.Horsies, prog: Program, url: string): Promise<v
       deadline: H.Deadline.firstAttempt({ startBy: FIRST_ATTEMPT_START_BY }),
     }),
   };
+
   const held = await app.send(prog.hold, { ref: "open" });
 
   assert.equal(held.kind, "SENT", JSON.stringify(held));
@@ -223,6 +230,7 @@ async function runCapture(app: H.Horsies, prog: Program, url: string): Promise<v
     async () => ((await ledger.bodyStarts(url, "slow_hold")).length > 0 ? true : undefined),
     { bound: STEP_BOUND, what: "slow_hold holding the queue place" },
   );
+
   const late = await app.send(
     prog.lateCapture,
     { ref: "late" },
@@ -373,6 +381,7 @@ describe("TSK-01 capture retries back off and stop at deadlines with output and 
     test(`tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output_and_published_values_across_attempts [${mode}]`, async () => {
       await harness.withScenario("tsk01_capture", async ({ url, workers }) => {
         const prog = program(mode);
+
         const started = [
           workers.start(`capture:${mode}`, { name: "w1" }),
           workers.start(`capture:${mode}`, { name: "w2" }),

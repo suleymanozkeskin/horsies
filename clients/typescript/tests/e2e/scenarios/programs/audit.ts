@@ -45,9 +45,11 @@ import {
 } from "./common.ts";
 
 export const HOLD_WINDOW = Duration.minutes(5);
+
 /** The wait of a child that holds for an operator: far above the run time of the scenario. */
 export const CHILD_DEADLINE = Duration.seconds(3);
 export const NAP = Duration.seconds(30);
+
 /** The sleep node of g_late: far above CHILD_DEADLINE, so only the deadline ends the child. */
 export const SEATS_PER_SHARED_PROCESS = 8;
 export const ISOLATED_PROCESSES = 2;
@@ -127,6 +129,7 @@ export function program(mode: Mode): Program {
   }
 
   const execution = executionOf(mode);
+
   const queueTask = (name: string) =>
     defineTask({
       name,
@@ -139,6 +142,7 @@ export function program(mode: Mode): Program {
     });
 
   const okWork = queueTask("cmp03_ok_work");
+
   const badWork = defineTask({
     name: "cmp03_bad_work",
     input: h.object({ name: h.string() }),
@@ -149,6 +153,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const explode = queueTask("cmp03_explode");
 
   const checkInputs = [{ name: "check" }] as const;
@@ -248,9 +253,11 @@ export function program(mode: Mode): Program {
   });
 
   const okWorkBody = implement(okWork, async (_attempt, value) => ok({ name: value.name }));
+
   const badWorkBody = implement(badWork, async (_attempt, value) =>
     err(BadWork({ name: value.name }))
   );
+
   const explodeBody = implement(explode, async (_attempt, value) => {
     throw new Error(`explode ${value.name} on purpose`);
   });
@@ -262,6 +269,7 @@ export function program(mode: Mode): Program {
     await ledger.applyEffect("tally", value.auditId, facts);
     const graphOutcomes = value.graphOutcomes as unknown as readonly { readonly kind: string; readonly [key: string]: unknown }[];
     const durableOutcomes = value.durableOutcomes as unknown as readonly { readonly kind: string; readonly [key: string]: unknown }[];
+
     const ends: [string, string][] = value.graphNames.map((name, index) => {
       const outcome = graphOutcomes[index];
 
@@ -349,6 +357,7 @@ export function program(mode: Mode): Program {
       const dLate = g.child("d_late", holdDurable, { name: "d_late" }, { deadline: CHILD_DEADLINE });
       const graphNodes = [gOk, gJoin, gFailed, gCancel, gLate] as const;
       const durableNodes = [dFailed, dCancel, dLate] as const;
+
       const tally = g.task(
         "tally",
         tallyTask,

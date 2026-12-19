@@ -30,8 +30,10 @@ import {
 import { gatedTask, type Done, type Label } from "./gated.ts";
 
 export const EVIDENCE_WINDOW = Duration.minutes(5);
+
 /** The bound of the Evidence wait: far above the scenario's run time, so only a signal ends the wait. */
 export const ISOLATED_PROCESSES = 10;
+
 /** Seats of the isolated group: two gated bodies of each of three runs at once, and the wake-ups. */
 export const SEATS_PER_SHARED_PROCESS = 8;
 
@@ -86,6 +88,7 @@ export function program(mode: Mode, options: { readonly cooperative?: boolean } 
     execution,
     deadline: null,
   });
+
   const verifyBody = implement(verify, async (ctx, value) => {
     const done = await ctx.runStep(verifyStep.definition, value);
 
@@ -109,12 +112,14 @@ export function program(mode: Mode, options: { readonly cooperative?: boolean } 
     deadline: null,
     signals: [Evidence],
   });
+
   const claimBody = implement(claim, async (ctx, value) => {
     const label: Label = { label: value.label };
     const assessing = await ctx.startStep(assess.definition, label);
     const verifying = await ctx.startChild(verify, label, { whenParentEnds: "CANCEL" });
 
     await ctx.sleep(Duration.seconds(value.sleepSeconds));
+
     const arrived = await ctx.waitFirst([Evidence.arrival({ matchKey: value.label })], {
       until: EVIDENCE_WINDOW,
     });
@@ -153,6 +158,7 @@ export function program(mode: Mode, options: { readonly cooperative?: boolean } 
     tasks: [assess.body, verifyStep.body, settle.body],
     workflows: [claimBody, verifyBody],
   });
+
   const result: Program = {
     mode,
     cooperative,

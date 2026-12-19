@@ -28,6 +28,7 @@ import {
 const MODES = ["isolated", "shared_async"] as const;
 const END_BOUND = H.Duration.seconds(60);
 const DEADLINE_OF_R4 = H.Duration.seconds(30);
+
 /** The deadline of R4: above the time from its start to its quarantine by build 2, so that it is quarantined first and
  * reaches the deadline after. */
 const R1 = "R1";
@@ -51,6 +52,7 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
         const reordered = helpersH.must(builds.get(REORDERED_BUILD), "missing reordered build");
         const changed = helpersH.must(builds.get(CHANGED_INPUT_BUILD), "missing changed-input build");
         const locator = `claim_flow:${mode}`;
+
         const worker = (name: string, build: number): harness.WorkerProcess =>
           manager.start(locator, { name, env: { [BUILD_VARIABLE]: String(build) } });
 
@@ -168,12 +170,14 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
               for (const claim of [R1, R2]) {
                 const run = helpersH.must(runs.get(claim), `missing ${claim}`);
                 const quarantine = helpersH.must(quarantines.get(claim), `missing ${claim} quarantine`);
+
                 const unblocked = await app.unblock(run, {
                   quarantine: quarantine.id,
                   reason: `build 3 fixes the order: ${claim}`,
                 });
 
                 assert.equal(unblocked.kind, "APPLIED", `${claim}: ${JSON.stringify(unblocked)}`);
+
                 const again = await app.unblock(run, {
                   quarantine: quarantine.id,
                   reason: `again ${claim}`,
@@ -215,6 +219,7 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
               await helpersH.waitSuspendedIn(app, helpersH.must(runs.get(R3), `missing ${R3}`), "WAIT_FOR_FIRST", {
                 what: "R3 waiting for its decision",
               });
+
               const sentR3 = await app.signal(
                 helpersH.must(runs.get(R3), `missing ${R3}`),
                 Decision,
@@ -223,6 +228,7 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
               );
 
               assert.equal(sentR3.kind, "SIGNALED", JSON.stringify(sentR3));
+
               const endR3 = await helpersH.waitForEnd(app, helpersH.must(runs.get(R3), `missing ${R3}`), {
                 bound: END_BOUND,
               });
@@ -255,6 +261,7 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
               await w3.terminate();
               const w4 = worker("build4", CHANGED_INPUT_BUILD);
               const build4Id = await helpersH.liveWorkerId(app, w4.pid);
+
               const sentR5 = await app.signal(
                 helpersH.must(runs.get(R5), `missing ${R5}`),
                 Decision,
@@ -263,6 +270,7 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
               );
 
               assert.equal(sentR5.kind, "SIGNALED", JSON.stringify(sentR5));
+
               const r5Quarantine = await helpersH.waitQuarantined(
                 app,
                 helpersH.must(runs.get(R5), `missing ${R5}`),
@@ -271,6 +279,7 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
 
               assert.equal(r5Quarantine.reason, "STEP_INPUT_CHANGED", JSON.stringify(r5Quarantine));
               const r5Run = helpersH.must(runs.get(R5), `missing ${R5}`);
+
               const cancelled = await app.cancel(r5Run, {
                 runningSteps: "STOP_RUNNING_STEPS",
                 reason: "the input changed",
@@ -343,6 +352,7 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
               );
 
               assert.deepEqual(r4Held.map((event) => event.reason), ["JOURNAL_MISMATCH"]);
+
               const r5Held = invariants.eventsOf(
                 await invariants.history(app, helpersH.must(runs.get(R5), `missing ${R5}`)),
                 "WORKFLOW_RUN_QUARANTINED_EVENT",
@@ -366,6 +376,7 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
                 await invariants.history(app, helpersH.must(runs.get(R5), `missing ${R5}`)),
                 "WAKE_UP_ENDED_EVENT",
               ).map((event) => event.worker);
+
               const r5Last = r5Workers[r5Workers.length - 1];
 
               assert.ok(r5Last !== undefined, "R5: no wake-up");
@@ -442,11 +453,13 @@ async function checkAttemptsOfEveryStep(
   runs: ReadonlyMap<string, H.DurableRunRef<Claim, Paid, never>>,
 ): Promise<void> {
   const attempts: helpersH.ExpectedAttemptRun[] = [];
+
   const numbers = new Map<string, number>([
     ["intake", 1],
     ["assess", 2],
     ["review", 3],
   ]);
+
   const definitions = new Map<string, H.TaskDefinition<any, any, never>>([
     ["intake", first.intake],
     ["assess", first.assess],

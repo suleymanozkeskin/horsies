@@ -100,6 +100,7 @@ export function program(): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const refundTaskBody = implement(refundTask, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
     const before = await startsBefore("refund", value.label);
@@ -126,6 +127,7 @@ export function program(): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const refundNodeBody = implement(refundNode, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
     const before = await startsBefore("pay", value.label);
@@ -153,6 +155,7 @@ export function program(): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const refundBatchBody = implement(refundBatch, {
     checkInputs: [{ label: "check" }],
     build(g, value) {
@@ -171,6 +174,7 @@ export function program(): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const refundFlowBody = implement(refundFlow, async (ctx, value) => {
     const done = await ctx.runStep(flowStep.definition, value);
 

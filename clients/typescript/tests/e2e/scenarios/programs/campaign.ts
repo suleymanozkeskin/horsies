@@ -40,6 +40,7 @@ import { gatedTask, type Done, type Label } from "./gated.ts";
 
 export const SEATS_PER_SHARED_PROCESS = 8;
 export const ISOLATED_PROCESSES = 8;
+
 /** Isolated seats: five bodies stand at gates at once (announce and four waves), and the wake-ups need seats too. */
 export const CAMPAIGN_ID = "c1";
 export const WAVE_LABELS = ["send", "report", "audit", "audit_report"] as const;

@@ -47,6 +47,7 @@ export const BUILD_VARIABLE = "HORSIES_E2E_CMP05_BUILD";
 export const BUILD_WITH_BUG = "1";
 export const BUILD_FIXED = "2";
 export const BUG_IN_THIS_PROCESS = (process.env[BUILD_VARIABLE] ?? BUILD_FIXED) === BUILD_WITH_BUG;
+
 /** True in a worker of build 1. Read once at import, as a deployed build is fixed for the life of its process. */
 export const BUGGY_SHARD_COUNT = 3;
 export const BUGGY_SKU_PREFIX = "X";
@@ -266,6 +267,7 @@ export function program(mode: Mode): Program {
       (value) => ({ sku: value.sku, text: normalizedText(value.sku) }),
     ),
   );
+
   const shardBody = implement(
     shardTask,
     effectBody<ShardTaskIn, ShardPart>(
@@ -274,6 +276,7 @@ export function program(mode: Mode): Program {
       (value) => ({ label: value.label, number: value.number }),
     ),
   );
+
   const collectBody = implement(
     collectTask,
     effectBody<CollectIn, Sharded>(
@@ -282,6 +285,7 @@ export function program(mode: Mode): Program {
       (value) => ({ label: value.label, parts: value.parts.map((part) => part.number) }),
     ),
   );
+
   const reportBody = implement(
     reportTask,
     effectBody<ReportIn, Report>(
@@ -319,6 +323,7 @@ export function program(mode: Mode): Program {
       const shards = numbers.map((number) =>
         g.task(`shard_${String(number)}`, shardTask, { label: value.label, number }),
       );
+
       const collect = g.task(
         "collect",
         collectTask,
@@ -335,6 +340,7 @@ export function program(mode: Mode): Program {
     build(g, value) {
       const items = value.skus.map((sku) => g.child(`n_${sku}`, normalizeItem, { sku }));
       const shards = g.child("shards", shardIndex, { label: "import", count: value.shards });
+
       const report = g.task(
         "report",
         reportTask,
@@ -348,11 +354,13 @@ export function program(mode: Mode): Program {
 
   const rebuildIndexBody = implement(rebuildIndex, async (ctx, value) => {
     const cancel = "CANCEL" as const;
+
     const shards = await ctx.startChild(
       shardIndex,
       { label: "rebuild", count: value.shards },
       { whenParentEnds: cancel },
     );
+
     const item = await ctx.startChild(normalizeItem, { sku: value.sku }, { whenParentEnds: cancel });
     const results = await ctx.waitAll([shards, item]);
     const sharded = results[0];

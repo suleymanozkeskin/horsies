@@ -34,10 +34,15 @@ export interface HistoryEntry {
 }
 
 export type AnyTaskRunRef = H.TaskRunRef<any, any, any>;
+
 export type AnyWorkflowRunRef = H.DurableRunRef<any, any, any> | H.GraphRunRef<any, any>;
+
 export type AnyGraphRunRef = H.GraphRunRef<any, any>;
+
 export type AnyDurableRunRef = H.DurableRunRef<any, any, any>;
+
 export type AnyTaskDefinition = H.TaskDefinition<any, any, any>;
+
 export type AnyWorkflowDefinition =
   | H.DurableFunctionDefinition<any, any, any>
   | H.GraphDefinition<any, any>;
@@ -258,6 +263,7 @@ export async function stepRunId(
     step: number | string,
     definition: unknown,
   ) => Promise<{ readonly kind: string; readonly value?: { readonly facts: H.StepFacts } }>;
+
   const found = await readStep(run, step, definition);
 
   if (found.kind !== "FOUND" || found.value === undefined) {
@@ -342,6 +348,7 @@ export async function checkBodyStarts(
   const expected = Array.isArray(expectedStarts)
     ? bodyStartRecord(expectedStarts as readonly ExpectedBodyStart[])
     : expectedStarts as Readonly<Record<string, number>>;
+
   const counted = new Map<string, number>();
 
   for (const start of await ledger.bodyStarts(url)) {
@@ -497,10 +504,12 @@ export async function endEvent(app: H.Horsies, run: AnyWorkflowRunRef): Promise<
 
 export async function feedEndEvent(app: H.Horsies, run: AnyWorkflowRunRef): Promise<H.WorkflowRunEndedEvent> {
   const reader = `oc1-feed-${randomUUID().replaceAll("-", "")}`;
+
   const registered = await app.feed.register(reader, {
     start: "OLDEST",
     maxLag: H.Duration.minutes(5),
   });
+
   let position: H.FeedPosition;
 
   if (registered.kind === "READER_REGISTERED" || registered.kind === "READER_ALREADY_REGISTERED") {
@@ -517,6 +526,7 @@ export async function feedEndEvent(app: H.Horsies, run: AnyWorkflowRunRef): Prom
 
       if (read.kind === "FEED_WINDOW") {
         position = read.lastPosition;
+
         const ends = read.events
           .map((item) => item.event)
           .filter(
@@ -578,6 +588,7 @@ export const GRAPH_STEP_END_STATES: ReadonlySet<H.StepStateCode> = new Set([
 
 export async function checkGraphEndOrder(app: H.Horsies, run: AnyGraphRunRef): Promise<void> {
   const events = await history(app, run);
+
   const ends = events.filter(
     (entry) => entry.event.kind === "WORKFLOW_RUN_ENDED_EVENT" && isSameId(entry.event.run, run.id),
   );
@@ -591,6 +602,7 @@ export async function checkGraphEndOrder(app: H.Horsies, run: AnyGraphRunRef): P
   }
 
   const endAt = endEntry.at;
+
   const stepEvents = events.filter(
     (entry): entry is HistoryEntry & { readonly event: H.StepRecordedEvent } =>
       entry.event.kind === "STEP_RECORDED_EVENT" && isSameId(entry.event.run, run.id),
@@ -948,6 +960,7 @@ function typedValueEqual(left: unknown, right: unknown): boolean {
   if (left !== null && typeof left === "object" && right !== null && typeof right === "object") {
     const leftRecord = left as Record<string, unknown>;
     const rightRecord = right as Record<string, unknown>;
+
     const keys = new Set([
       ...Object.keys(leftRecord).filter((key) => leftRecord[key] !== undefined),
       ...Object.keys(rightRecord).filter((key) => rightRecord[key] !== undefined),
@@ -973,6 +986,7 @@ export async function checkOrigin(
   const stateRead = app.state as unknown as (
     run: AnyWorkflowRunRef | AnyTaskRunRef,
   ) => Promise<{ readonly kind: string; readonly value?: { readonly origin: H.Origin } }>;
+
   const state = await stateRead.call(app, run);
 
   assert.equal(state.kind, "FOUND", JSON.stringify(state));
@@ -1000,6 +1014,7 @@ export async function checkEndReads(
     readonly kind: string;
     readonly value?: { readonly state: { readonly kind: string; readonly end?: H.RunEndKind | undefined } };
   }>;
+
   const state = await readState.call(app, run);
 
   assert.equal(state.kind, "FOUND", `${options.subject}: ${JSON.stringify(state)}`);
@@ -1232,6 +1247,7 @@ export async function stepWasCompleted(
     step: number | string,
     definition: unknown,
   ) => Promise<{ readonly kind: string; readonly value?: { readonly outcome?: { readonly kind: string } } }>;
+
   const found = await readStep(run, step, definition);
 
   assert.equal(found.kind, "FOUND", `${idText(run.id)} step ${String(step)}: ${JSON.stringify(found)}`);
@@ -1254,6 +1270,7 @@ export async function checkCompletedIffEffect(
   options: { readonly effect: string; readonly key: string },
 ): Promise<void> {
   const completed = await stepWasCompleted(app, run, step, definition);
+
   const applied = (await ledger.effects(url)).some(
     (effect) => effect.effect === options.effect && effect.key === options.key,
   );

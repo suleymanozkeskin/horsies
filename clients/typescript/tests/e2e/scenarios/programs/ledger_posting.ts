@@ -57,12 +57,16 @@ import {
 } from "./common.ts";
 
 export const LINGER = Duration.seconds(3);
+
 /** The linger window of the worker: above the delay of compute_fee and check_limits (1 s), below the delay of quote_fx. */
 export const LONG_RETRY_DELAY = Duration.seconds(5);
+
 /** The retry delay of quote_fx: longer than `LINGER`. */
 export const INLINE_TIMEOUT = Duration.seconds(30);
+
 /** The timeout of an inline step: below the 60 s wake-up time limit (a configuration rule), far above its work. */
 export const INLINE_GATED_TIMEOUT = Duration.seconds(45);
+
 /** The timeout of an inline step that waits at a gate: below the 60 s wake-up time limit (a configuration rule), far
  * above the seconds that the harness takes to place a kill. */
 export const DB_STEP_TIMEOUT = Duration.seconds(45);
@@ -95,6 +99,7 @@ CREATE TABLE IF NOT EXISTS e2e_db_step_starts (
     key text NOT NULL
 );
 `;
+
 export const INSERT_ROW = "INSERT INTO e2e_ledger_rows (entry, kind, attempt) VALUES ($1, $2, $3)";
 
 // --- Harness side: the rows of the database steps and their starts (tables of the scenario database)
@@ -311,6 +316,7 @@ export function program(mode: Mode): Program {
     retry: feeRetry,
     retention: RETENTION,
   });
+
   const quoteFx = defineTask({
     name: "dur02_quote_fx",
     input: h.object({ entryId: h.string() }),
@@ -321,6 +327,7 @@ export function program(mode: Mode): Program {
     retry: fxRetry,
     retention: RETENTION,
   });
+
   const checkLimits = defineTask({
     name: "dur02_check_limits",
     input: h.object({ entryId: h.string() }),
@@ -331,6 +338,7 @@ export function program(mode: Mode): Program {
     retry: limitsRetry,
     retention: RETENTION,
   });
+
   const sign = defineTask({
     name: "dur02_sign",
     input: h.object({ entryId: h.string() }),
@@ -340,6 +348,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const stamp = defineTask({
     name: "dur02_stamp",
     input: h.object({ entryId: h.string() }),
@@ -349,6 +358,7 @@ export function program(mode: Mode): Program {
     retry: stampRetry,
     retention: RETENTION,
   });
+
   const notify = defineTask({
     name: "dur02_notify",
     input: h.object({ entryId: h.string() }),
@@ -358,6 +368,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const reconcileStep = defineTask({
     name: "dur02_reconcile_step",
     input: h.object({ entryId: h.string() }),
@@ -381,6 +392,7 @@ export function program(mode: Mode): Program {
 
     return ok({ entryId: value.entryId });
   });
+
   const quoteFxBody = implement(quoteFx, async (attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -394,6 +406,7 @@ export function program(mode: Mode): Program {
 
     return ok({ entryId: value.entryId });
   });
+
   const checkLimitsBody = implement(checkLimits, async (attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -401,6 +414,7 @@ export function program(mode: Mode): Program {
 
     return err(FeeServiceBusy({ entryId: value.entryId }));
   });
+
   const signBody = implement(sign, async (attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -416,6 +430,7 @@ export function program(mode: Mode): Program {
 
     return ok({ entryId: value.entryId });
   });
+
   const stampBody = implement(stamp, async (attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -431,6 +446,7 @@ export function program(mode: Mode): Program {
 
     return ok({ entryId: value.entryId });
   });
+
   const notifyBody = implement(notify, async (attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -439,6 +455,7 @@ export function program(mode: Mode): Program {
 
     return ok({ entryId: value.entryId });
   });
+
   const reconcileStepBody = implement(reconcileStep, async (attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -457,6 +474,7 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const reconcileBody = implement(reconcile, async (ctx, value) => {
     const done = await ctx.runStep(reconcileStep, value);
 
@@ -479,6 +497,7 @@ export function program(mode: Mode): Program {
     output: h.object({ entryId: h.string() }),
     timeout: DB_STEP_TIMEOUT,
   });
+
   const rejectEntry = defineDatabaseStepTask({
     name: "dur02_reject_entry",
     input: h.object({ entryId: h.string() }),
@@ -486,6 +505,7 @@ export function program(mode: Mode): Program {
     errors: [EntryRejected],
     timeout: DB_STEP_TIMEOUT,
   });
+
   const flakyEntry = defineDatabaseStepTask({
     name: "dur02_flaky_entry",
     input: h.object({ entryId: h.string() }),
@@ -494,6 +514,7 @@ export function program(mode: Mode): Program {
     timeout: DB_STEP_TIMEOUT,
     retry: flakyRetry,
   });
+
   const badEntry = defineDatabaseStepTask({
     name: "dur02_bad_entry",
     input: h.object({ entryId: h.string() }),
@@ -530,6 +551,7 @@ export function program(mode: Mode): Program {
 
     return ok({ entryId: value.entryId });
   });
+
   const rejectEntryBody = implement(rejectEntry, async (tx, value) => {
     const number = await recordDbStepStart("reject_entry", value.entryId);
 
@@ -537,6 +559,7 @@ export function program(mode: Mode): Program {
 
     return err(EntryRejected({ entryId: value.entryId }));
   });
+
   const flakyEntryBody = implement(flakyEntry, async (tx, value) => {
     const number = await recordDbStepStart("flaky_entry", value.entryId);
 
@@ -548,6 +571,7 @@ export function program(mode: Mode): Program {
 
     return ok({ entryId: value.entryId });
   });
+
   const badEntryBody = implement(badEntry, async (tx, value) => {
     const number = await recordDbStepStart("bad_entry", value.entryId);
 
@@ -576,6 +600,7 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const postLedgerBody = implement(postLedger, async (ctx, value) => {
     const fee = await ctx.runInlineStep(computeFee, value);
     const fx = await ctx.runInlineStep(quoteFx, value);
@@ -617,6 +642,7 @@ export function program(mode: Mode): Program {
     ],
     workflows: [postLedgerBody, reconcileBody],
   });
+
   const result: Program = {
     mode,
     definitions,

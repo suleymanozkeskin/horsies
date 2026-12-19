@@ -54,6 +54,7 @@ function expectedEffects(): Record<string, ReadonlySet<string>> {
 
 function expectedBodyStarts(): Record<string, number> {
   const K = invariants.pairKey;
+
   const starts: Record<string, number> = {
     [K("validate", "t1")]: 1,
     [K("dns", "t1")]: 1,
@@ -96,6 +97,7 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
           const provision = await helpers.childRun(app, root, 3, prog.provision, {
             what: "the run of the child graph provision",
           });
+
           const services = new Map<string, DurableRunRef<any, any, any>>();
 
           for (const name of TENANT.services) {
@@ -131,6 +133,7 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
           const killedPids = new Set([first.pid, ...first.descendants()]);
 
           await first.killTree();
+
           const atKill = new Set(
             (await ledger.bodyStarts(url))
               .filter((start) => killedPids.has(start.pid))
@@ -233,7 +236,9 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
               const taskRun = await helpers.childRun(app, run, number, task, {
                 what: `the run of step ${String(number)} of ${name}`,
               });
+
               const facts = await invariants.attempts(app, taskRun);
+
               const lost = invariants.checkLostThenRetried(facts, {
                 worker: killedWorker,
                 subject: `${name} step ${String(number)}`,
@@ -273,6 +278,7 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
             const created = await helpers.childRun(app, run, 1, prog.createSchema, { what: "create_schema run" });
 
             await invariants.checkOrigin(app, created, { kind: "SENT_BY_RUN", run: run.id, step: 1 });
+
             const firstNode = await helpers.childRun(app, migrate, "migrate_up", prog.migrateUp, {
               what: "migrate_up run",
             });

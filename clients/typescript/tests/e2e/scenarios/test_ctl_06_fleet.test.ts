@@ -58,6 +58,7 @@ async function checkCancelledByReads(
   cause: H.CancelCause,
 ): Promise<void> {
   const waited = await invariants.waitWorkflow(app, run, ZERO_WAIT);
+
   const value = waited as {
     readonly kind: string;
     readonly reason?: { readonly kind: string; readonly code?: string };
@@ -142,13 +143,16 @@ async function runFleet(
     const killedWorker = await helpersH.liveWorkerId(app, first.pid);
     const url = scenario.url;
     const root = await helpersH.startWorkflow(app, prog.supervisor, { label: LABEL });
+
     // The supervisor stands in its inline step, after its pause and its signal; the listener holds its step.
     const sweeper = await helpersH.childRun(app, root, MEMBER_STEP_NUMBERS.sweeper, prog.sweeper, {
       what: "the run of the sweeper",
     });
+
     const listener = await helpersH.childRun(app, root, MEMBER_STEP_NUMBERS.listener, prog.listener, {
       what: "the run of the listener",
     });
+
     const idler = await helpersH.childRun(app, root, MEMBER_STEP_NUMBERS.idler, prog.idler, {
       what: "the run of the idler",
     });
@@ -247,15 +251,18 @@ async function runFleet(
 
     assert.equal(lost.length, 1, `the supervisor lost ${String(lost.length)} wake-ups, expected 1: ${JSON.stringify(lost)}`);
     await invariants.checkLostWakeUps(app, root, killedWorker);
+
     const holdStep = helpersH.must(
       (await invariants.steps(app, listener)).find((step) => step.kind === "TASK"),
       "the listener has no TASK step",
     );
 
     assert.ok("run" in holdStep && holdStep.run.kind === "RUN", JSON.stringify(holdStep));
+
     const holdRunId = ("run" in holdStep && holdStep.run.kind === "RUN")
       ? holdStep.run.run
       : throwNewError(`hold step has no run: ${JSON.stringify(holdStep)}`);
+
     const holdRun = prog.hold.ref(holdRunId as H.TaskRunId);
     const attempts = await invariants.attempts(app, holdRun);
 
@@ -333,12 +340,15 @@ describe("CTL-06 a fleet supervisor commands other runs through recorded calls",
       await harness.openApp(prog.definitions, url, async (app) => {
         await harness.waitForWorkers(app, 1);
         const root = await helpersH.startWorkflow(app, prog.supervisor, { label: LABEL });
+
         const listener = await helpersH.childRun(app, root, MEMBER_STEP_NUMBERS.listener, prog.listener, {
           what: "the run of the listener",
         });
+
         const idler = await helpersH.childRun(app, root, MEMBER_STEP_NUMBERS.idler, prog.idler, {
           what: "the run of the idler",
         });
+
         const sent = await app.signal(listener, Wake, { note: "caller" });
 
         assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));

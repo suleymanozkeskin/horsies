@@ -35,12 +35,14 @@ import {
 const PLAN = uniform("shared_async");
 const END_BOUND = H.Duration.seconds(90);
 const READER_LAG = H.Duration.minutes(10);
+
 /** The `maxLag` of the registered readers: far above the scenario (the API minimum is one minute). */
 const FEED_WAIT = H.Duration.milliseconds(500);
 const EXTRA_ORDER: Order = { orderId: "o4", items: ["x", "y"], damagedItem: "y" };
 const PAGE = 7;
 const PAGES_BEFORE_STOP = 3;
 const ENDED_EVENTS = new Set(["TaskRunEndedEvent", "WorkflowRunEndedEvent"]);
+
 const BATCH: Batch = {
   batchId: "b1",
   orders: [
@@ -52,6 +54,7 @@ const BATCH: Batch = {
 
 function expectedReport(batch: Batch): BatchReport {
   const shipped = batch.orders.filter((order) => order.damagedItem === undefined).map((order) => order.orderId);
+
   const failed = batch.orders
     .filter((order) => order.damagedItem !== undefined)
     .map((order) => [order.orderId, PACK_FAILED] as const);
@@ -81,6 +84,7 @@ async function orderRuns(
 
   for (const order of BATCH.orders) {
     const node = `order_${order.orderId}`;
+
     const runId = await helpersH.waitUntil(
       async () => await invariants.stepRunId(app, root, node, prog.fulfilOrder),
       { bound: helpersH.STEP_BOUND, what: `the run of node ${node}` },
@@ -414,9 +418,11 @@ function uuid7BornAt(born: Date): string {
 
 function formattedUuid(kind: "workflow" | "task", uuid: string): string {
   const addon = getAddon();
+
   const result = kind === "workflow"
     ? unwrapSync("formatWorkflowRunId", () => addon.formatWorkflowRunId(uuid))
     : unwrapSync("formatTaskRunId", () => addon.formatTaskRunId(uuid));
+
   const value = result.value;
 
   assert.ok(value !== undefined && value !== null && value.length > 0, JSON.stringify(result));
@@ -545,6 +551,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
       await helpersH.waitUntil(
         async () => {
           const noticed = noticeCounts(noticesPath);
+
           const endedNoticed = new Set(
             [...noticed.keys()].filter((key) => ENDED_EVENTS.has(key.split("\u0000")[0] ?? "")),
           );
@@ -573,6 +580,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
       }
 
       const topTask = sent.run;
+
       const topOrder = await helpersH.startWorkflow(app, prog.fulfilOrder, {
         order: EXTRA_ORDER,
         prices: { batchId: "b1", unitCents: 100 },
@@ -613,6 +621,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
         topOrder.id,
         topGraph.id,
       ];
+
       const damaged = helpersH.must(packs.get("o3:g"), "missing damaged pack o3:g");
 
       const listed = async (filter: H.RunFilter, pageSize: number = invariants.PAGE_SIZE): Promise<H.RunSummary[]> => {
@@ -651,6 +660,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
 
         return row.run;
       };
+
       const taskIdOf = (row: H.RunSummary): H.TaskRunId => {
         assert.equal(row.kind, "TASK", JSON.stringify(row));
 
@@ -660,6 +670,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
 
         return row.run;
       };
+
       const every = await listed(H.RunFilter.workflowRuns(), 2);
 
       assert.equal(every.length, workflowIds.length, JSON.stringify(every));
@@ -761,6 +772,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
         const again = await app.feed.unregister(name);
 
         assert.equal(again.kind, "READER_ALREADY_ABSENT", `${name}: ${JSON.stringify(again)}`);
+
         const gone = await app.feed.read(name, {
           after: helpersH.must(starts.get(name), `missing ${name} start`),
           maxWait: FEED_WAIT,

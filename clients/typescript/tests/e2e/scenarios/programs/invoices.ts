@@ -47,12 +47,14 @@ import {
 export const INVOICE_GATE = "invoice";
 export const WORKFLOW_DEADLINE = Duration.minutes(10);
 export const RATE_ATTEMPTS = 3;
+
 /** The attempts of rate_lookup: the retry budget that the scenario exhausts (the spec of the catalog entry). */
 export const ISOLATED_PROCESSES = 4;
 export const SEATS_PER_SHARED_PROCESS = 8;
 export const RATE_BUSY = "RATE_BUSY";
 
 export const RateBusy = defineError(RATE_BUSY, h.object({ invoiceId: h.string() }));
+
 export type RateBusyError = ReturnType<typeof RateBusy>;
 
 export interface InvoiceIn {
@@ -159,6 +161,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const pairStep = defineTask({
     name: "grf01_pair_step",
     input: h.object({
@@ -175,6 +178,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const manyStep = defineTask({
     name: "grf01_many_step",
     input: h.object({
@@ -190,6 +194,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const taxRaiser = defineTask({
     name: "grf01_tax_raiser",
     input: h.object({ invoiceId: h.string(), label: h.string(), base: h.int(), parent: h.int(), gated: h.bool() }),
@@ -200,6 +205,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const rateLookup = defineTask({
     name: "grf01_rate_lookup",
     input: h.object({ invoiceId: h.string(), label: h.string(), base: h.int(), parent: h.int(), gated: h.bool() }),
@@ -229,6 +235,7 @@ export function program(mode: Mode): Program {
 
     return ok(value.base + value.parent);
   });
+
   const pairBody = implement(pairStep, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
     const key = keyOf(value.invoiceId, value.label);
@@ -238,6 +245,7 @@ export function program(mode: Mode): Program {
 
     return ok(value.base + value.left + value.right);
   });
+
   const manyBody = implement(manyStep, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
     const key = keyOf(value.invoiceId, value.label);
@@ -247,6 +255,7 @@ export function program(mode: Mode): Program {
 
     return ok(value.base + value.upstream.reduce((sum, part) => sum + part, 0));
   });
+
   const taxBody = implement(taxRaiser, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -254,6 +263,7 @@ export function program(mode: Mode): Program {
 
     throw new Error(`tax service refused ${value.invoiceId}`);
   });
+
   const rateBody = implement(rateLookup, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -284,6 +294,7 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const reviewBody = implement(reviewTask, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
     const key = keyOf(value.invoiceId, "review");
@@ -331,77 +342,96 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const invoiceDagBody = implement(invoiceDag, {
     checkInputs: [{ invoiceId: "check" }],
     build(g, value) {
       const invoice = value.invoiceId;
       // A chain of three.
       const fetchNode = g.task("fetch", chainStep, scalar(value, "fetch", 1, 0, { gated: true }));
+
       const validate = g.task("validate", chainStep, scalar(value, "validate", 10, fetchNode.value()), {
         waitsFor: AllOf([fetchNode]),
       });
+
       const enrich = g.task("enrich", chainStep, scalar(value, "enrich", 100, validate.value()), {
         waitsFor: AllOf([validate]),
       });
+
       // A fan-out of four from the end of the chain.
       const lineA = g.task("line_a", chainStep, scalar(value, "line_a", 1000, enrich.value()), {
         waitsFor: AllOf([enrich]),
       });
+
       const lineB = g.task("line_b", chainStep, scalar(value, "line_b", 2000, enrich.value()), {
         waitsFor: AllOf([enrich]),
       });
+
       const lineC = g.task("line_c", chainStep, scalar(value, "line_c", 3000, enrich.value()), {
         waitsFor: AllOf([enrich]),
       });
+
       const lineD = g.task("line_d", chainStep, scalar(value, "line_d", 4000, enrich.value()), {
         waitsFor: AllOf([enrich]),
       });
+
       // A diamond: left and right from line_a, joined by merge, which reads both values.
       const left = g.task("left", chainStep, scalar(value, "left", 5, lineA.value()), {
         waitsFor: AllOf([lineA]),
       });
+
       const right = g.task("right", chainStep, scalar(value, "right", 6, lineA.value()), {
         waitsFor: AllOf([lineA]),
       });
+
       const merge = g.task(
         "merge",
         pairStep,
         pairInput(invoice, "merge", 7, left.value(), right.value()),
         { waitsFor: AllOf([left, right]) },
       );
+
       // A three-level DAG: l1_x and l1_y into l2; l2 and merge into l3.
       const l1x = g.task("l1_x", chainStep, scalar(value, "l1_x", 20, lineB.value()), {
         waitsFor: AllOf([lineB]),
       });
+
       const l1y = g.task("l1_y", chainStep, scalar(value, "l1_y", 30, lineC.value()), {
         waitsFor: AllOf([lineC]),
       });
+
       const l2 = g.task(
         "l2",
         manyStep,
         { invoiceId: invoice, label: "l2", base: 40, upstream: valuesOf([l1x, l1y]) },
         { waitsFor: AllOf([l1x, l1y]) },
       );
+
       const l3 = g.task(
         "l3",
         pairStep,
         pairInput(invoice, "l3", 50, l2.value(), merge.value()),
         { waitsFor: AllOf([l2, merge]) },
       );
+
       // A node that raises, and two nodes after it that are skipped one after the other.
       const badTax = g.task("bad_tax", taxRaiser, scalar(value, "bad_tax", 0, lineD.value()), {
         waitsFor: AllOf([lineD]),
       });
+
       const postTax = g.task("post_tax", chainStep, scalar(value, "post_tax", 0, badTax.value()), {
         waitsFor: AllOf([badTax]),
       });
+
       const ledgerTax = g.task("ledger_tax", chainStep, scalar(value, "ledger_tax", 0, postTax.value()), {
         waitsFor: AllOf([postTax]),
       });
+
       // A node that exhausts the attempts of its declared error.
       const rate = g.task("rate_lookup", rateLookup, scalar(value, "rate_lookup", 0, enrich.value()), {
         waitsFor: AllOf([enrich]),
       });
+
       // The review reads a value and an outcome of one parent, and the outcomes of the failed and skipped nodes.
       const review = g.task(
         "review",
@@ -429,6 +459,7 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const soloGraphBody = implement(soloGraph, {
     checkInputs: [{ invoiceId: "check" }],
     build(g, value) {
@@ -447,6 +478,7 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const failingChainBody = implement(failingChain, {
     checkInputs: [{ invoiceId: "check" }],
     build(g, value) {

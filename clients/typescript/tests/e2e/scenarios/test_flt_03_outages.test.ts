@@ -98,12 +98,14 @@ async function regionRuns(
       const all = (await invariants.steps(app, dChild)).filter(
         (step) => step.kind === "TASK" || step.kind === "CHILD",
       );
+
       const made = all.every((step) => "run" in step && step.run.kind === "RUN");
 
       return all.length >= 3 && made ? all : undefined;
     },
     { bound: harness.STEP_BOUND, what: "the task step and the two child steps of the region" },
   );
+
   const tasks = facts.filter((step) => step.kind === "TASK");
   const children = facts.filter((step) => step.kind === "CHILD");
 
@@ -151,6 +153,7 @@ describe("FLT-03 outages", () => {
             }
 
             const runs = await regionRuns(app, prog, root);
+
             const firstWave = new Map<string, H.TaskRunRef<{ readonly key: string }, Synced, never>>([
               [ROOT_KEY, runs.rootSync],
               [GRAPH_LEAF_KEY, runs.gLeaf],

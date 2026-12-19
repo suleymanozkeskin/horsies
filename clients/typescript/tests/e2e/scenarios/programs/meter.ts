@@ -40,21 +40,27 @@ import {
 export const TOTAL_USAGES = 20;
 export const V1_SEGMENT_STEPS = 12;
 export const ROLL_BELOW = 5;
+
 /** Version 1 rolls when fewer than this many steps are left before the record of the value: after 3 usages (9 steps)
  * 3 are left; the record takes 1, the checkpoint 1 and a repeat of it 1, so the segment ends exactly full. */
 export const GREEDY_SEGMENT_STEPS = 5;
 export const GREEDY_STEPS = 8;
 export const DEFAULT_SEGMENT_STEPS = 1_000;
+
 /** The `max_steps_per_segment` of a durable function that names none (the API default). */
 export const PROBE_SLEEP = Duration.seconds(2);
+
 /** The sleep of the probe: it ends the first wake-up, so the body is replayed. */
 export const ROLL_GATE = "roll";
 export const USAGE_WINDOW = Duration.minutes(10);
+
 /** The until bound of the wait for a usage: far above the scenario's run time. */
 export const INLINE_GATED_TIMEOUT = Duration.seconds(45);
+
 /** The timeout of the inline step that waits at a gate: below the 60 s wake-up time limit (a configuration rule), far
  * above the seconds that the harness takes to place a kill. */
 export const CHECKPOINT_TRIES = 2;
+
 /** The tries of `checkpoint`: the scenario kills one worker, which loses one try. */
 export const ISOLATED_PROCESSES = 2;
 export const SEATS_PER_SHARED_PROCESS = 8;
@@ -234,6 +240,7 @@ export function program(mode: Mode): Program {
       }
 
       const received = first.value.payload;
+
       const result = await ctx.runStep(billUsage, {
         customer: value.customer,
         usageId: received.usageId,
@@ -309,6 +316,7 @@ export function program(mode: Mode): Program {
       }
 
       const received = first.value.payload;
+
       const result = await ctx.runStep(billUsage, {
         customer: value.customer,
         usageId: received.usageId,

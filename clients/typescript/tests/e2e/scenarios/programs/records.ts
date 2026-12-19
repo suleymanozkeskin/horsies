@@ -55,15 +55,19 @@ import {
 } from "./common.ts";
 
 export const STORED_VALUE_LIMIT_BYTES = 64 * 1024;
+
 /** The registered limit of the scenario. The setting allows 1 KiB to 256 MiB; 64 KiB is far above every record of the
  * scenario (about 2 KiB) and small enough that a value near the limit is a few tens of KiB. */
 export const NEAR_LIMIT_MARGIN_BYTES = 1024;
+
 /** The catalog entry: the near-limit value is the limit minus 1 KiB. */
 export const WORKFLOW_DEADLINE = Duration.minutes(10);
 export const SEATS = 8;
 
 export type Tier = "gold" | "silver";
+
 export type Rank = 1 | 2;
+
 export type Channel = "phone" | "mail";
 
 export interface Address {
@@ -179,6 +183,7 @@ export const SEEN_NOTE = "aged";
 export const SEEN_AT = Instant.fromEpochMicroseconds(BigInt(Date.UTC(2026, 11, 18, 9, 30, 0)) * 1000n);
 export const REJECT_FIELD = "balance";
 export const REJECT_LIMIT = "1000.50";
+
 export const REJECT_CHECKED_AT = Instant.fromEpochMicroseconds(
   BigInt(Date.UTC(2026, 11, 18, 11, 45, 30)) * 1000n + 123_456n,
 );
@@ -202,10 +207,13 @@ export function addDecimal(left: string, right: string): string {
   const leftValue = parse(left);
   const rightValue = parse(right);
   const scale = Math.max(leftValue.scale, rightValue.scale);
+
   const align = (value: { readonly digits: bigint; readonly scale: number }): bigint =>
     value.digits * 10n ** BigInt(scale - value.scale);
+
   const sum = (leftValue.negative ? -align(leftValue) : align(leftValue))
     + (rightValue.negative ? -align(rightValue) : align(rightValue));
+
   const negative = sum < 0n;
   const magnitude = negative ? -sum : sum;
   const digits = magnitude.toString().padStart(scale + 1, "0");
@@ -225,11 +233,13 @@ const ContactSchema = h.object({
   verified: h.bool(),
   labels: h.array(h.string()),
 });
+
 const AddressSchema = h.object({ street: h.string(), city: h.string(), postcode: h.string() });
 const TierSchema = h.enumOf(["gold", "silver"]);
 const RankSchema = h.intEnumOf([1, 2]);
 const ChannelSchema = h.enumOf(["phone", "mail"]);
 const InteractionSchema = h.object({ at: h.instant(), channel: ChannelSchema, note: h.string() });
+
 const CustomerSchema = h.object({
   customerId: h.uuid(),
   name: h.string(),
@@ -255,6 +265,7 @@ const CustomerSchema = h.object({
   notes: h.string(),
   limitOverride: h.optional(h.int()),
 });
+
 const EchoSchema = h.object({
   number: h.int(),
   ratio: h.float(),
@@ -268,7 +279,9 @@ const EchoSchema = h.object({
   customerFull: CustomerSchema,
   customerSparse: CustomerSchema,
 });
+
 const ViolationSchema = h.object({ field: h.string(), limit: h.decimal(), seenAt: h.instant() });
+
 const DataRejectedDataSchema = h.object({
   customerId: h.uuid(),
   tier: TierSchema,
@@ -277,6 +290,7 @@ const DataRejectedDataSchema = h.object({
   contact: ContactSchema,
   checkedAt: h.instant(),
 });
+
 export const DataRejected = defineError("DATA_REJECTED", DataRejectedDataSchema);
 export const UnexpectedOutcome = defineError("UNEXPECTED_OUTCOME", h.object({ seen: h.string() }));
 
@@ -334,6 +348,7 @@ function checkImport(): ImportIn {
     notes: "",
     limitOverride: undefined,
   };
+
   const echo: EchoIn = {
     number: 1,
     ratio: 1,
@@ -367,6 +382,7 @@ export function program(): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const halveFloat = defineTask({
     name: "dat01_halve_float",
     input: h.float(),
@@ -376,6 +392,7 @@ export function program(): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const exclaimText = defineTask({
     name: "dat01_exclaim_text",
     input: h.string(),
@@ -385,6 +402,7 @@ export function program(): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const negateFlag = defineTask({
     name: "dat01_negate_flag",
     input: h.bool(),
@@ -394,6 +412,7 @@ export function program(): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const reverseNumbers = defineTask({
     name: "dat01_reverse_numbers",
     input: h.array(h.int()),
@@ -403,6 +422,7 @@ export function program(): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const bumpTable = defineTask({
     name: "dat01_bump_table",
     input: h.map(h.int()),
@@ -412,6 +432,7 @@ export function program(): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const sortPair = defineTask({
     name: "dat01_sort_pair",
     input: h.array(h.int()),
@@ -421,6 +442,7 @@ export function program(): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const upperUnique = defineTask({
     name: "dat01_upper_unique",
     input: h.array(h.string()),
@@ -430,6 +452,7 @@ export function program(): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const verifyContact = defineTask({
     name: "dat01_verify_contact",
     input: ContactSchema,
@@ -439,6 +462,7 @@ export function program(): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const ageCustomer = defineTask({
     name: "dat01_age_customer",
     input: CustomerSchema,
@@ -448,6 +472,7 @@ export function program(): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const rejectCustomer = defineTask({
     name: "dat01_reject_customer",
     input: CustomerSchema,
@@ -458,6 +483,7 @@ export function program(): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const relayBlob = defineTask({
     name: "dat01_relay_blob",
     input: h.object({ blob: h.string() }),
@@ -467,6 +493,7 @@ export function program(): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const textLength = defineTask({
     name: "dat01_text_length",
     input: h.string(),
@@ -476,6 +503,7 @@ export function program(): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const inflateText = defineTask({
     name: "dat01_inflate_text",
     input: h.int(),
@@ -602,46 +630,55 @@ export function program(): Program {
 
     return ok(value * 2);
   });
+
   const halveFloatBody = implement(halveFloat, async (attempt, value) => {
     await begin(attempt, "halve_float");
 
     return ok(value / 2);
   });
+
   const exclaimTextBody = implement(exclaimText, async (attempt, value) => {
     await begin(attempt, "exclaim_text");
 
     return ok(`${value}!`);
   });
+
   const negateFlagBody = implement(negateFlag, async (attempt, value) => {
     await begin(attempt, "negate_flag");
 
     return ok(!value);
   });
+
   const reverseNumbersBody = implement(reverseNumbers, async (attempt, value) => {
     await begin(attempt, "reverse_numbers");
 
     return ok([...value].reverse());
   });
+
   const bumpTableBody = implement(bumpTable, async (attempt, value) => {
     await begin(attempt, "bump_table");
 
     return ok(new Map([...value.entries()].map(([key, count]) => [key, count + 1] as const)));
   });
+
   const sortPairBody = implement(sortPair, async (attempt, value) => {
     await begin(attempt, "sort_pair");
 
     return ok([...value].sort((left, right) => left - right));
   });
+
   const upperUniqueBody = implement(upperUnique, async (attempt, value) => {
     await begin(attempt, "upper_unique");
 
     return ok(value.map((item) => item.toUpperCase()));
   });
+
   const verifyContactBody = implement(verifyContact, async (attempt, value) => {
     await begin(attempt, "verify_contact");
 
     return ok({ ...value, verified: true, labels: [...value.labels, SEEN_TAG] });
   });
+
   const ageCustomerBody = implement(ageCustomer, async (attempt, value) => {
     await begin(attempt, `age_customer:${value.customerId}`);
 
@@ -656,12 +693,15 @@ export function program(): Program {
       notes: `${value.notes}${SEEN_NOTE}`,
     });
   });
+
   const rejectCustomerBody = implement(rejectCustomer, async (attempt, value) => {
     await begin(attempt, "reject_customer");
+
     const violations: readonly Violation[] = [
       { field: REJECT_FIELD, limit: REJECT_LIMIT, seenAt: REJECT_CHECKED_AT },
       { field: "age", limit: String(value.age), seenAt: REJECT_CHECKED_AT },
     ];
+
     const context = new Map<string, readonly number[]>([
       ["scores", [...value.scores]],
       ["empty", []],
@@ -678,16 +718,19 @@ export function program(): Program {
       }),
     );
   });
+
   const relayBlobBody = implement(relayBlob, async (attempt, value) => {
     await begin(attempt, "relay_blob");
 
     return ok({ blob: value.blob });
   });
+
   const textLengthBody = implement(textLength, async (attempt, value) => {
     await begin(attempt, `text_length:${String(value.length)}`);
 
     return ok(value.length);
   });
+
   const inflateTextBody = implement(inflateText, async (attempt, value) => {
     await begin(attempt, `inflate_text:${String(value)}`);
 
@@ -833,6 +876,7 @@ export function program(): Program {
     build(g, value) {
       const echo = g.child("echo", echoAll, value.echo);
       const reject = g.child("reject", rejectFlow, value.reject);
+
       const done = g.task(
         "report",
         report,

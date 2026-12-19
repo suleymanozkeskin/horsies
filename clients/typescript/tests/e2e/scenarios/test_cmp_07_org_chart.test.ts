@@ -119,10 +119,12 @@ describe("CMP-07 a recursive family unwinds typed at the depth limit and an end 
 
         for (let level = 1; level <= TREE_DEPTH_LIMIT; level += 1) {
           const parent = helpersH.must(chainRuns[level - 1], `missing chain run at level ${String(level - 1)}`);
+
           const hooked = await waitHookRuns(app, parent, {
             count: 1,
             what: `the hook run of chain_${String(level - 1)}`,
           });
+
           const hookId = helpersH.must(hooked[0], `missing hook run of chain_${String(level - 1)}`);
 
           assert.equal(hookId.kind, "WORKFLOW_RUN_ID", `hook of chain_${String(level - 1)} is not a workflow run`);

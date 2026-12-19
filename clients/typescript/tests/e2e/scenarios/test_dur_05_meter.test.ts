@@ -27,6 +27,7 @@ import {
 const MODES: readonly Mode[] = ["shared_async"];
 
 const CUSTOMER = "c1";
+
 // The specification of DUR-05: usage n bills 10 * n cents; version 1 has 12 steps per segment and a usage takes 2 of
 // them (the record of the steps left, the wait and the bill), so with the roll below 5 steps left, version 1 bills 3
 // usages (12 - 3 * 3 = 3 < 5; after 2 usages 6 are left).
@@ -37,6 +38,7 @@ const CENTS_OF_USAGE: Record<number, number> = Object.fromEntries(
     return [n, 10 * n] as const;
   }),
 );
+
 const EXPECTED_TOTAL_CENTS = Object.values(CENTS_OF_USAGE).reduce((sum, cents) => sum + cents, 0);
 const USAGES_IN_FIRST_SEGMENT = 3;
 const REPEATED_KEYS = [2, 9] as const;
@@ -75,6 +77,7 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
 
         await harness.openApp(prog.definitions, url, async (app) => {
           const killedWorker = await harness.liveWorkerId(app, first.pid);
+
           const started = await harness.whenRangeOpen(() =>
             app.start(prog.meterV1, { customer: CUSTOMER, billed: 0, cents: 0 })
           );
@@ -92,6 +95,7 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
 
           for (const [numberText, cents] of Object.entries(CENTS_OF_USAGE)) {
             const number = Number(numberText);
+
             const sent = await app.signal(
               run,
               Usage,
@@ -116,6 +120,7 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
             const cents = CENTS_OF_USAGE[number];
 
             assert.ok(cents !== undefined, `no cents of ${String(number)}`);
+
             const again = await app.signal(
               run,
               Usage,
@@ -148,6 +153,7 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
 
           assert.equal(firstTry.length, 1, JSON.stringify(firstTry));
           assert.ok(firstTry[0] !== undefined && firstPids.has(firstTry[0].pid), JSON.stringify(firstTry));
+
           const billedBeforeRoll = new Set(
             (await ledger.effects(url)).filter((effect) => effect.effect === "bill").map((effect) => effect.key),
           );
@@ -206,6 +212,7 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
 
           expectedStarts[invariants.pairKey("checkpoint", CUSTOMER)] = 2;
           await invariants.checkBodyStarts(url, expectedStarts);
+
           // The steps of two segments never share an operation key (step numbers restart in each segment).
           const keys = (await ledger.effects(url))
             .filter((effect) => effect.effect === "bill")
@@ -227,6 +234,7 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
           const firstStep = await app.step(run, firstInline.number, prog.checkpoint);
 
           assert.equal(firstStep.kind, "FOUND", JSON.stringify(firstStep));
+
           const firstOutcome = firstStep.kind === "FOUND" ? firstStep.value.outcome as {
             readonly kind?: string;
             readonly reason?: { readonly kind?: string; readonly code?: string };
@@ -308,11 +316,13 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
           );
 
           assert.equal(status.quarantine.reason, "SEGMENT_FULL", JSON.stringify(status));
+
           const recorded = (await invariants.steps(app, greedy.run)).filter(
             (step) => step.kind === "RECORDED_VALUE",
           );
 
           assert.equal(recorded.length, GREEDY_SEGMENT_STEPS, JSON.stringify(recorded));
+
           const cancelled = await (app.cancel as unknown as (
             target: invariants.AnyWorkflowRunRef,
             options: { readonly runningSteps: H.RunningSteps; readonly reason: string },

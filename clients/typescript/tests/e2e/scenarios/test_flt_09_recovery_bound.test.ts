@@ -46,10 +46,12 @@ describe("FLT-09 recovery bound", () => {
       await harness.openApp(prog.definitions, url, async (app) => {
         const firstId = await helpersH.liveWorkerId(app, first.pid);
         const secondId = await helpersH.liveWorkerId(app, second.pid);
+
         const ids = new Map<number, H.WorkerId>([
           [first.pid, firstId],
           [second.pid, secondId],
         ]);
+
         const run = await mix.sendTask(app, prog.hold, { label: LABEL });
 
         await mix.waitBodyStarts(url, BOUND_STAGE, LABEL, 1);
@@ -60,6 +62,7 @@ describe("FLT-09 recovery bound", () => {
 
         assert.equal(open.kind, "OPEN", JSON.stringify(before));
         const ownerId = open.worker;
+
         const owner = [first, second].find((worker) => {
           const id = ids.get(worker.pid);
 
@@ -79,6 +82,7 @@ describe("FLT-09 recovery bound", () => {
         const killedAt = new Date();
 
         await owner.killTree();
+
         const end = await helpersH.waitForEnd(app, run, {
           bound: H.Duration.milliseconds(END_AFTER_KILL_BOUND_MS + helpersI.STEP_BOUND_MS),
         });

@@ -87,9 +87,11 @@ export function program(mode: Mode): Program {
   }
 
   const execution = executionOf(mode);
+
   const price = gatedTask("sig04_price", "price", mode, {
     retry: Retry.fixed({ maxAttempts: 2, delay: RETRY_DELAY, on: [...LOSS_CODES] }),
   });
+
   const hold = gatedTask("sig04_hold", "hold", mode);
 
   const seller = defineDurableFunction({

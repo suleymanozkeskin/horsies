@@ -40,12 +40,15 @@ import { gatedTask, type Done, type Label } from "./gated.ts";
 
 export const WORKFLOW_DEADLINE = Duration.minutes(15);
 export const KILL_GRACE = Duration.seconds(2);
+
 /** The cancel grace of `hold_killed`: after it, the child process of a task that ignores its stop request is killed. */
 export const LEFT_GRACE = Duration.seconds(1);
+
 /** The cancel grace of `hold_left`, below `KILL_GRACE`: when the process of `hold_killed` is gone, the grace of
  * `hold_left` has passed, and `LEAVE_TO_BODY` says that its process is still not killed. */
 export const ARCHIVE_QUEUE_NAME = "ctl04_archive";
 export const ARCHIVE_QUEUE = Queue(ARCHIVE_QUEUE_NAME, { priority: 50 });
+
 /** The queue of the hook task; the scenario pauses it, so the hook run stays waiting. */
 export const ISOLATED_PROCESSES = 8;
 export const SEATS_PER_SHARED_PROCESS = 8;
@@ -100,6 +103,7 @@ export function program(mode: Mode): Program {
   const notifyParts = mode === "isolated"
     ? { execution: "ISOLATED" as const, onStopRequest: "LEAVE_TO_BODY" as const }
     : { execution: "SHARED_ASYNC" as const };
+
   const notifyAnalyst = defineTask({
     name: "ctl04_notify_analyst",
     input: labelSchema,
@@ -114,6 +118,7 @@ export function program(mode: Mode): Program {
     const facts = factsOf(attempt);
 
     await ledger.recordStart("notify", value.label, facts);
+
     const closed = await ledger.waitGateOrStop(
       `notify:${value.label}`,
       () => attempt.stopRequest().kind === "STOP_REQUESTED",
@@ -166,6 +171,7 @@ export function program(mode: Mode): Program {
       cancelGrace: KILL_GRACE,
       onStopRequest: "KILL_AFTER_GRACE",
     });
+
     const left = defineTask({
       name: "ctl04_hold_left",
       input: labelSchema,

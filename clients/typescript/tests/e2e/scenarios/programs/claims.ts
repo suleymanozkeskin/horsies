@@ -130,6 +130,7 @@ export function program(): Program {
     retry: scanRetry,
     retention: RETENTION,
   });
+
   const scoreClaim = defineTask({
     name: "mix01_score_claim",
     input: h.object({ claimId: h.string() }),
@@ -139,6 +140,7 @@ export function program(): Program {
     retry: scoreRetry,
     retention: RETENTION,
   });
+
   const record = defineTask({
     name: "mix01_record",
     input: h.object({
@@ -153,6 +155,7 @@ export function program(): Program {
     retry: recordRetry,
     retention: RETENTION,
   });
+
   const blocker = defineTask({
     name: "mix01_blocker",
     input: h.object({ claimId: h.string(), seconds: h.float() }),
@@ -177,6 +180,7 @@ export function program(): Program {
 
     return ok({ claimId: value.claimId, documents: DOCUMENTS_PER_CLAIM });
   });
+
   const scoreBody = implement(scoreClaim, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -191,6 +195,7 @@ export function program(): Program {
 
     return ok({ claimId: value.claimId, score: SCORE_OF_CLAIM });
   });
+
   const recordBody = implement(record, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -212,6 +217,7 @@ export function program(): Program {
       score: value.scored.score,
     });
   });
+
   const blockerBody = implement(blocker, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -235,6 +241,7 @@ export function program(): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
+
   const intakeBody = implement(intake, async (ctx, claim) => {
     const scan = await ctx.startStep(scanDocuments, { claimId: claim.claimId });
     const score = await ctx.startStep(scoreClaim, { claimId: claim.claimId });

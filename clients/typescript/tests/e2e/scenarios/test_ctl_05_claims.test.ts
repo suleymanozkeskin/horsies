@@ -64,11 +64,13 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
         workers.start(locator, { name: "w1" });
         await harness.openApp(prog.definitions, url, async (app) => {
           await harness.waitForWorkers(app, 1);
+
           const [c1, c2, c3] = await Promise.all([
             helpersL.driveClaimOne(app, prog, url),
             helpersL.driveClaimTwo(app, prog, url),
             helpersL.driveClaimThree(app, prog, url),
           ]);
+
           const endC1 = await helpersL.waitEnd(app, c1);
 
           await helpersL.waitEnd(app, c2);
@@ -188,6 +190,7 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
           const eventsC2 = await invariants.history(app, c2);
           const pausedC2 = causePosition(eventsC2, "PAUSED_BY_OPERATOR");
           const deadlineAt = causePosition(eventsC2, "ENDING_BY_DEADLINE");
+
           const consumedAt = onePosition(
             eventsC2,
             (event) => event.kind === "SIGNAL_CONSUMED_EVENT",
@@ -209,6 +212,7 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
 
           assert.ok(pausedC3 < cancelAt, `C3: paused ${String(pausedC3)}, cancel ${String(cancelAt)}`);
           assert.equal(invariants.eventsOf(eventsC3, "SIGNAL_CONSUMED_EVENT").length, 0);
+
           const waits = eventsC3.filter(
             (entry) =>
               entry.event.kind === "STEP_RECORDED_EVENT"

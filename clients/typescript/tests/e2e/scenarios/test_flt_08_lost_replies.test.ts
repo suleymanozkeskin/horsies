@@ -216,6 +216,7 @@ describe("FLT-08 lost replies", () => {
         workflowRuns.push(graph.run);
 
         rt.loseNextReply("START");
+
         const startedKeyed = await app.startKeyed(
           prog.quick,
           { label: "quick-keyed" },
@@ -231,6 +232,7 @@ describe("FLT-08 lost replies", () => {
         workflowRuns.push(startedKeyed.run);
 
         rt.loseNextReply("START_BATCH");
+
         const startedBatch = await app.startBatch(prog.quick, [
           { input: { label: "q1" } },
           { input: { label: "q2" } },

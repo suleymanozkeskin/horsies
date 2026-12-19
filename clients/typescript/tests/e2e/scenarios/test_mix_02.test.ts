@@ -35,6 +35,7 @@ import {
 const BOOKS_LOCATOR = "mix_books:shared_async";
 const BOOKS_NODES = ["extract", "transform", "load"] as const;
 const BLOCK_SECONDS = 30.0;
+
 const SHARED_CHILD_DEATH_CODES: ReadonlySet<H.BuiltInCode> = new Set([
   "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
   "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
@@ -58,11 +59,13 @@ async function booksNodeRuns(
   root: invariants.AnyWorkflowRunRef,
 ): Promise<Record<string, invariants.AnyTaskRunRef>> {
   const prog = program();
+
   const tasks: readonly (readonly [string, invariants.AnyTaskDefinition])[] = [
     ["extract", prog.extractLedger],
     ["transform", prog.transformEntries],
     ["load", prog.loadWarehouse],
   ];
+
   const runs: Record<string, invariants.AnyTaskRunRef> = {};
 
   for (const [node, task] of tasks) {
@@ -82,10 +85,12 @@ async function booksAtTheirGates(
   readonly runs: Record<string, invariants.AnyTaskRunRef>;
 }> {
   const prog = program();
+
   const root = await helpersH.startWorkflow(app, prog.closeBooks, {
     period,
     blockSeconds: options.blockSeconds ?? 0,
   });
+
   const runs = await booksNodeRuns(app, root);
 
   for (const node of BOOKS_NODES) {
@@ -196,6 +201,7 @@ describe("MIX-02 nightly ledger graph across two seat kinds", () => {
           const run = runs[node];
 
           assert.ok(run !== undefined, `missing ${node} run`);
+
           const lost = invariants.checkLostThenRetried(await invariants.attempts(app, run), {
             worker: killed,
             subject: node,

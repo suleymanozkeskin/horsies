@@ -162,6 +162,7 @@ export async function checkAttemptsMatchLedger(
   const runs = Array.isArray(expectedRuns)
     ? attemptRunMap(expectedRuns as readonly ExpectedAttemptRun[])
     : expectedRuns as ReadonlyMap<string, invariants.AnyTaskRunRef>;
+
   const effects = new Set((await ledger.effects(url)).map((effect) => invariants.pairKey(effect.effect, effect.key)));
   const starts = new Map<string, number>();
 
@@ -186,6 +187,7 @@ export async function checkAttemptsMatchLedger(
     const completed = facts.filter(
       (attempt) => attempt.kind === "ENDED" && attempt.end.kind === "ATTEMPT_COMPLETED",
     ).length;
+
     const effect = effectOfBody?.get(body) ?? body;
     const applied = effects.has(invariants.pairKey(effect, key)) ? 1 : 0;
 
@@ -221,6 +223,7 @@ export async function waitForEnd(
   const readState = app.state as unknown as (
     run: invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef,
   ) => Promise<{ readonly kind: string }>;
+
   const state = await readState.call(app, run);
   const kinds = (await invariants.history(app, run as invariants.AnyWorkflowRunRef)).map((entry) => entry.event.kind);
   const bound = durationMs(options.bound) / 1000;

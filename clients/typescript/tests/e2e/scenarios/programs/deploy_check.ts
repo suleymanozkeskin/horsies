@@ -44,6 +44,7 @@ export const NOTICE_BUILD = 2;
 export const SHARED_WORKER_BUILD = 3;
 export const WORKFLOW_DEADLINE = Duration.minutes(15);
 export const VERDICT_WINDOW = Duration.minutes(10);
+
 /** The until bound of the verdict wait: far above the scenario; only a missing verdict reaches it. */
 export const PERMIT_WORKFLOW = "obs02_permit_review";
 export const VERDICT_SIGNAL = "obs02_verdict";
@@ -99,6 +100,7 @@ function effectTask<I extends { readonly permitId: string }, O>(
     retry: Retry.none(),
     retention: RETENTION,
   });
+
   const body = implement(definition, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -139,6 +141,7 @@ export function program(build: number): Program {
       shared,
       (value) => ({ permitId: value.permitId }),
     );
+
     const noticeBoard = defineDurableFunction({
       name: "obs02_notice_board",
       version: 1,
@@ -148,6 +151,7 @@ export function program(build: number): Program {
       deadline: WORKFLOW_DEADLINE,
       retention: RETENTION,
     });
+
     const noticeBody = implement(noticeBoard, async (ctx, value) => {
       const done = await ctx.runStep(note.definition, value);
 
@@ -161,6 +165,7 @@ export function program(build: number): Program {
 
       throw new Error(`notice_board: note ended ${JSON.stringify(done)}`);
     });
+
     const result: Program = {
       build,
       definitions: Definitions({ tasks: [note.body], workflows: [noticeBody] }),
@@ -183,6 +188,7 @@ export function program(build: number): Program {
     shared,
     (value) => ({ permitId: value.permitId }),
   );
+
   const filePermit = effectTask(
     "obs02_file_permit",
     "file",
@@ -191,6 +197,7 @@ export function program(build: number): Program {
     shared,
     (value) => ({ permitId: value.permitId, officer: value.officer }),
   );
+
   const isolatedReport = effectTask(
     "obs02_isolated_report",
     "report",
@@ -210,6 +217,7 @@ export function program(build: number): Program {
     retention: RETENTION,
     signals: [Verdict],
   });
+
   const permitBody = implement(permitReview, async (ctx, value) => {
     const looked = await ctx.runStep(lookup.definition, value);
 
@@ -251,7 +259,9 @@ export function program(build: number): Program {
     build === PERMIT_BUILD
       ? [lookup.body, filePermit.body, isolatedReport.body]
       : [lookup.body, filePermit.body];
+
   const workflowBodies: WorkflowImplementation[] = [permitBody];
+
   const result: Program = {
     build,
     definitions: Definitions({ tasks: taskBodies, workflows: workflowBodies }),

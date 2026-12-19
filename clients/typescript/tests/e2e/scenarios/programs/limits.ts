@@ -42,6 +42,7 @@ export const LIMIT_MAX_OPEN = 1;
 export const VENDOR_GATE = "vendor";
 export const WORKFLOW_DEADLINE = Duration.minutes(10);
 export const RESUME_WINDOW = Duration.minutes(5);
+
 /** The until bound of the wait for the Resume signal: far above the scenario's run time, so only the signal ends it. */
 export const ISOLATED_PROCESSES = 2;
 export const SEATS_PER_SHARED_PROCESS = 4;
@@ -180,6 +181,7 @@ export function program(mode: Mode): Program {
       ref: `${value.ref}-step`,
       hold: false,
     });
+
     const child = await ctx.runChild(vendorSession, { ref: `${value.ref}-child` });
     const refusals: Refusals = { stepCode: codeOf(step), childCode: codeOf(child) };
     const waited = await ctx.waitFirst([Resume.arrival()], { until: RESUME_WINDOW });

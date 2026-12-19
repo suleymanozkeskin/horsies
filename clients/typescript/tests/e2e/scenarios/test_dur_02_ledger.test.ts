@@ -21,6 +21,7 @@ import * as lp from "./programs/ledger_posting.ts";
 
 const ENTRY = "p1";
 const INLINE_DEFINITIONS = ["compute_fee", "quote_fx", "check_limits", "sign", "stamp"] as const;
+
 const COMPLETED_NAMES: Readonly<Record<string, string>> = {
   compute_fee: "Fee",
   quote_fx: "FxQuote",
@@ -92,6 +93,7 @@ function checkAttemptEnd(attempt: H.AttemptEnded, expectedCode: string | null, s
   /** One attempt that the body ended with a declared error (`expectedCode` is its code) or completed (None). */
   if (expectedCode === null) {
     assert.equal(attempt.end.kind, "ATTEMPT_COMPLETED", `${subject}: ${JSON.stringify(attempt)}`);
+
     return;
   }
 
@@ -136,6 +138,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
 
         await harness.openApp(prog.definitions, url, async (app) => {
           const idW1 = await harness.liveWorkerId(app, w1.pid);
+
           const started = await harness.whenRangeOpen(() =>
             app.start(prog.postLedger, { entryId: ENTRY })
           );
@@ -163,6 +166,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
           await helpersH.waitUntil(
             async () => {
               const events = await invariants.history(app, run);
+
               const lost = invariants
                 .eventsOf(events, "WAKE_UP_ENDED_EVENT")
                 .filter(
@@ -211,6 +215,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
           const inlineNumbers = await helpers.stepNumbersOfKind(app, run, "INLINE_TASK");
 
           assert.equal(inlineNumbers.length, INLINE_DEFINITIONS.length, JSON.stringify(inlineNumbers));
+
           const definitions = new Map<string, H.TaskDefinition<any, any, any>>([
             ["compute_fee", prog.computeFee],
             ["quote_fx", prog.quoteFx],
@@ -218,6 +223,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
             ["sign", prog.sign],
             ["stamp", prog.stamp],
           ]);
+
           const taskRuns: helpersL.ExpectedAttemptRun[] = [];
           const attempts = new Map<string, H.AttemptFacts[]>();
 
@@ -391,6 +397,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
             fx: new Set([ENTRY]),
             stamp: new Set([ENTRY]),
           };
+
           const applied: Record<string, Set<string>> = {};
 
           for (const effect of await ledger.effects(url)) {
@@ -428,6 +435,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
 
           // The two kills each ended one wake-up of the run, with WORKER_LOST on the killed worker and valid times.
           const events = await invariants.history(app, run);
+
           const lossEvents = invariants
             .eventsOf(events, "WAKE_UP_ENDED_EVENT")
             .filter((event) => invariants.WAKE_UP_LOSS_CODES.has(event.endedHow));
@@ -473,6 +481,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
 
         await harness.openApp(prog.definitions, url, async (app) => {
           const idW1 = await harness.liveWorkerId(app, w1.pid);
+
           const started = await harness.whenRangeOpen(() =>
             app.start(prog.postLedger, { entryId: ENTRY })
           );
@@ -484,6 +493,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
           }
 
           const run = started.run;
+
           const seen = await helpersH.waitUntil(
             async () => {
               if ((await ledger.bodyStarts(url, lp.POST_ENTRY_OPEN)).length > 0) {
@@ -517,6 +527,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
           await ledger.openGate(url, lp.GATE_POST_ENTRY);
 
           const end = await helpers.waitForEnd(app, run, { bound: harness.RECOVERY_BOUND });
+
           const endRead = end as {
             readonly kind: string;
             readonly value?: {
@@ -538,12 +549,14 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
           const dbNumbers = await helpers.stepNumbersOfKind(app, run, "DATABASE_STEP");
 
           assert.equal(dbNumbers.length, 4, JSON.stringify(dbNumbers));
+
           const dbDefinitions = new Map<string, H.DatabaseStepTaskDefinition<any, any, any>>([
             ["post_entry", prog.postEntry],
             ["reject_entry", prog.rejectEntry],
             ["flaky_entry", prog.flakyEntry],
             ["bad_entry", prog.badEntry],
           ]);
+
           const dbNames = ["post_entry", "reject_entry", "flaky_entry", "bad_entry"] as const;
           const attempts = new Map<string, H.AttemptFacts[]>();
 
@@ -612,6 +625,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
             flaky_entry: "COMPLETED EntryFlaked",
             bad_entry: "UNHANDLED_EXCEPTION",
           };
+
           const completedNames: Readonly<Record<string, string>> = {
             post_entry: "EntryPosted",
             reject_entry: "EntryPosted",
@@ -713,6 +727,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
 
       await harness.openApp(prog.definitions, url, async (app) => {
         await harness.liveWorkerId(app, worker.pid);
+
         const started = await harness.whenRangeOpen(() =>
           app.start(prog.postLedger, { entryId: ENTRY })
         );
@@ -724,6 +739,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
         }
 
         const end = await helpers.waitForEnd(app, started.run, { bound: harness.RECOVERY_BOUND });
+
         const read = end as {
           readonly kind: string;
           readonly value?: { readonly fee: string; readonly flaky: string };
@@ -753,6 +769,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
 
       await harness.openApp(prog.definitions, url, async (app) => {
         await harness.liveWorkerId(app, worker.pid);
+
         const started = await harness.whenRangeOpen(() =>
           app.start(prog.postLedger, { entryId: ENTRY })
         );
