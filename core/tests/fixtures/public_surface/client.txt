@@ -77,8 +77,6 @@ use PreloadImports
 use PreloadSettings
 use ProcessExit
 use ProcessRole
-use QueueCapSettings
-use QueueSettings
 use RecoveryFailure
 use RecoveryFuture
 use RecycleAboveMemory

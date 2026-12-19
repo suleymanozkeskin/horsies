@@ -27,14 +27,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::found::Found;
 use crate::broker::registries::{RunLimitScope, WaitEdgeKind, WaitTarget};
+use crate::check::declared::{DeclaredDefinitions, DeclaredNumber};
 use crate::check::CheckProblemCode;
-use crate::worker::from_manifest::AppDefinitions;
 
 /// A definition whose runs can wait or be waited for.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Definition {
     Task(String),
-    Version(String, i16),
+    Version(String, DeclaredNumber),
 }
 
 /// The run limit that a definition holds and the scope of its binding.
@@ -104,7 +104,7 @@ struct WaitGraph<'a> {
 impl<'a> WaitGraph<'a> {
     /// Pure. A target that no definition lists reaches nothing; the rule
     /// about listed names reports it.
-    fn of(defs: &'a AppDefinitions) -> Self {
+    fn of(defs: &'a DeclaredDefinitions) -> Self {
         let mut versions_of: BTreeMap<&str, Vec<Definition>> = BTreeMap::new();
         for version in &defs.workflow_versions {
             versions_of
@@ -112,7 +112,7 @@ impl<'a> WaitGraph<'a> {
                 .or_default()
                 .push(Definition::Version(
                     version.workflow_name.clone(),
-                    version.version,
+                    version.version.clone(),
                 ));
         }
         let mut holders = BTreeMap::new();
@@ -129,7 +129,7 @@ impl<'a> WaitGraph<'a> {
         }
         let mut waits = BTreeMap::new();
         for version in &defs.workflow_versions {
-            let this = Definition::Version(version.workflow_name.clone(), version.version);
+            let this = Definition::Version(version.workflow_name.clone(), version.version.clone());
             if let Some(binding) = &version.run_limit {
                 holders.insert(
                     this.clone(),
@@ -222,7 +222,7 @@ fn leads_to(edges: &BTreeSet<(&str, &str)>, from: &str, to: &str) -> bool {
 }
 
 /// The tree-unsafe limit edges that close a cycle: (limit that is held, limit that is waited for). Pure.
-pub(crate) fn closing_limit_edges(defs: &AppDefinitions) -> BTreeSet<(String, String)> {
+pub(crate) fn closing_limit_edges(defs: &DeclaredDefinitions) -> BTreeSet<(String, String)> {
     let limit_edges = WaitGraph::of(defs).limit_edges();
     let all_edges: BTreeSet<(&str, &str)> = limit_edges.keys().copied().collect();
     limit_edges
@@ -237,7 +237,7 @@ pub(crate) fn closing_limit_edges(defs: &AppDefinitions) -> BTreeSet<(String, St
 
 /// `RUN_LIMIT_WAIT_CYCLE`: one problem for each limit that is held on a tree-unsafe edge that closes a cycle; its
 /// detail names the limits that its runs wait for. Pure.
-pub(crate) fn run_limit_wait_cycle_problems(defs: &AppDefinitions, found: &mut Found) {
+pub(crate) fn run_limit_wait_cycle_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     let mut waited_for: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (from, to) in closing_limit_edges(defs) {
         waited_for.entry(from).or_default().push(to);

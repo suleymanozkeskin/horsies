@@ -12,13 +12,14 @@
 )]
 
 use super::found::Found;
+use super::parse::version_number;
 use super::references::NodeHookRules;
 use super::values::{length_code, usable_stored_value_limit};
-use crate::broker::registries::{
-    WaitTarget, WorkflowDeclaration, WorkflowRunDeadline, WorkflowVersionDeclaration,
+use crate::broker::registries::{WaitTarget, WorkflowRunDeadline};
+use crate::check::declared::{
+    DeclaredDefinitions, DeclaredHookTarget, DeclaredWorkflow, DeclaredWorkflowVersion,
 };
 use crate::check::{BuiltBlueprint, CheckProblemCode};
-use crate::worker::from_manifest::AppDefinitions;
 use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
 use crate::workflow_engine::graph_runtime::{
     validate_graph_blueprint, GraphBlueprint, GraphNodeKind, GraphNodeSpec, GraphTimerTarget,
@@ -122,7 +123,7 @@ fn end_hook_route(refusal: &EndHookDeclarationRefusal) -> BlueprintProblemRoute 
 /// make (a step number that is no node of the graph, a cycle, step numbers
 /// that are not dense). The client binding that built it has a defect.
 pub(crate) fn blueprint_problems(
-    defs: &AppDefinitions,
+    defs: &DeclaredDefinitions,
     blueprints: &[BuiltBlueprint],
     found: &mut Found,
 ) {
@@ -163,9 +164,9 @@ pub(crate) fn blueprint_problems(
 }
 
 fn version_of<'a>(
-    defs: &'a AppDefinitions,
+    defs: &'a DeclaredDefinitions,
     built: &BuiltBlueprint,
-) -> Option<(&'a WorkflowDeclaration, &'a WorkflowVersionDeclaration)> {
+) -> Option<(&'a DeclaredWorkflow, &'a DeclaredWorkflowVersion)> {
     let version = defs.workflow_versions.iter().find(|candidate| {
         candidate.workflow_name == built.workflow_name && candidate.version == built.version
     })?;
@@ -243,7 +244,7 @@ fn node_problems(
         }
         input_size_problem(found, &node_owner, node, facts);
         for hook in node.kind.end_hooks() {
-            hook_rules.check(found, &node_owner, hook);
+            hook_rules.check(found, &node_owner, &DeclaredHookTarget::from(hook));
         }
     }
 }
@@ -269,9 +270,9 @@ fn input_size_problem(found: &mut Found, owner: &str, node: &GraphNodeSpec, fact
 
 /// What the rules about the names of the nodes of one blueprint read.
 struct NodeFacts<'a> {
-    workflow: &'a WorkflowDeclaration,
-    version: &'a WorkflowVersionDeclaration,
-    defs: &'a AppDefinitions,
+    workflow: &'a DeclaredWorkflow,
+    version: &'a DeclaredWorkflowVersion,
+    defs: &'a DeclaredDefinitions,
     hook_rules: &'a NodeHookRules<'a>,
 }
 
@@ -281,24 +282,25 @@ struct NodeFacts<'a> {
 /// nesting never ends. A node that waits, or that takes an input from another
 /// node, or that gives another input, can end, so it is not reported. Pure.
 fn self_nesting_problems(
-    defs: &AppDefinitions,
+    defs: &DeclaredDefinitions,
     built: &BuiltBlueprint,
     owner: &str,
     found: &mut Found,
 ) {
+    let built_version = version_number(&built.version);
     let newest = defs
         .workflow_versions
         .iter()
         .filter(|candidate| candidate.workflow_name == built.workflow_name)
-        .map(|candidate| candidate.version)
+        .filter_map(|candidate| version_number(&candidate.version))
         .max();
     for node in &built.blueprint.nodes {
         let GraphNodeKind::ChildWorkflow(spec) = &node.kind else {
             continue;
         };
         let same_version = match spec.version {
-            Some(version) => version == built.version,
-            None => newest == Some(built.version),
+            Some(version) => Some(version) == built_version,
+            None => newest.is_some() && newest == built_version,
         };
         let starts_itself = spec.workflow_name == built.workflow_name && same_version;
         let starts_with_its_parent = node.waits_for.is_none() && spec.input_bindings.is_empty();

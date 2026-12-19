@@ -916,21 +916,28 @@ impl WorkflowVersionDeclaration {
     /// (`WaitEdgeKind::Step`) and `observed_definitions` (`WaitEdgeKind::Observed`).
     /// `sent_definitions` produce no wait edges.
     pub fn wait_edges(&self) -> Vec<WaitEdgeSpec> {
-        let mut edges = BTreeSet::new();
-        for target in &self.step_definitions {
-            edges.insert(WaitEdgeSpec {
-                edge_kind: WaitEdgeKind::Step,
-                target: target.clone(),
-            });
-        }
-        for target in self.observed_definitions() {
-            edges.insert(WaitEdgeSpec {
-                edge_kind: WaitEdgeKind::Observed,
-                target: target.clone(),
-            });
-        }
-        edges.into_iter().collect()
+        wait_edges_of(&self.step_definitions, self.observed_definitions())
     }
+}
+
+/// The deduplicated static wait edges of a workflow version: one `Step` edge
+/// for each target of `steps`, one `Observed` edge for each target of
+/// `observed`, in their order. Pure.
+pub(crate) fn wait_edges_of(steps: &[WaitTarget], observed: &[WaitTarget]) -> Vec<WaitEdgeSpec> {
+    let mut edges = BTreeSet::new();
+    for target in steps {
+        edges.insert(WaitEdgeSpec {
+            edge_kind: WaitEdgeKind::Step,
+            target: target.clone(),
+        });
+    }
+    for target in observed {
+        edges.insert(WaitEdgeSpec {
+            edge_kind: WaitEdgeKind::Observed,
+            target: target.clone(),
+        });
+    }
+    edges.into_iter().collect()
 }
 
 /// Target of a code-owned schedule (`horsies_schedule_definitions`), with the

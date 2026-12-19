@@ -230,7 +230,7 @@ fn each_subject_has_one_rendering() {
     assert_eq!(
         CheckSubject::WorkflowVersion {
             name: named("bill"),
-            version: 3
+            version: 3.into()
         }
         .rendered(),
         "workflow bill version 3"
@@ -238,7 +238,7 @@ fn each_subject_has_one_rendering() {
     assert_eq!(
         CheckSubject::CheckInput {
             name: named("bill"),
-            version: 3,
+            version: 3.into(),
             index: 1
         }
         .rendered(),
@@ -264,7 +264,7 @@ fn a_client_problem_is_listed_with_the_severity_of_its_code() {
         ClientCheckCode::DurableBodyReadsClock,
         CheckSubject::WorkflowVersion {
             name: "w".to_owned(),
-            version: 1,
+            version: 1.into(),
         },
         "calls now()",
     )
@@ -275,7 +275,7 @@ fn a_client_problem_is_listed_with_the_severity_of_its_code() {
         ClientCheckCode::BodySourceNotAvailable,
         CheckSubject::WorkflowVersion {
             name: "w".to_owned(),
-            version: 1,
+            version: 1.into(),
         },
         "no source",
     )

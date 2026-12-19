@@ -477,11 +477,12 @@ async fn create_answers_its_v9_refusals() {
 /// time, as a durable function, before the graph: one name under two forms,
 /// and the durable form has no body.
 fn definitions_with_a_name_under_two_forms() -> TestRuntimeInputs {
-    use crate::broker::registries::{WorkflowDeclaration, WorkflowForm};
+    use crate::broker::registries::WorkflowForm;
+    use crate::check::DeclaredWorkflow;
     let mut inputs = definitions();
     inputs.definitions.workflows.insert(
         0,
-        WorkflowDeclaration {
+        DeclaredWorkflow {
             name: GRAPH_FLOW.to_owned(),
             form: WorkflowForm::DurableFunction,
             signals: Vec::new(),

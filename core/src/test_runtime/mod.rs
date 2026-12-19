@@ -82,8 +82,8 @@ use crate::broker::migrations::{install_schema_on, InstallLockPlan};
 use crate::broker::pools::{CoreHandle, PoolProfile, PoolSettingsError};
 use crate::broker::registries::{QueueDeclaration, TaskKind, WorkflowForm};
 use crate::check::{
-    check_client, BuiltBlueprint, CheckProblem, CheckedClient, ClientInputs, DurableBodyScan,
-    InvalidConfig, TaskCheckDeclaration,
+    check_client, BuiltBlueprint, CheckProblem, CheckedClient, ClientInputs, DeclaredDefinitions,
+    DurableBodyScan, InvalidConfig,
 };
 use crate::client::SchedulerSettings;
 use crate::client::{
@@ -122,26 +122,25 @@ pub const RUN_UNTIL_IDLE_STEPS_MAXIMUM: u32 = 1_000_000;
 /// [`DEFAULT_QUEUE_PRIORITY`]).
 pub struct TestRuntimeInputs {
     pub family: ClientFamily,
-    pub definitions: AppDefinitions,
+    /// The definitions as the client declares them.
+    pub definitions: DeclaredDefinitions,
     pub code: AppCodeParts,
     /// The problems of the checks that only the host can run.
     pub host_problems: Vec<crate::check::ClientCheckProblem>,
     pub blueprints: Vec<BuiltBlueprint>,
-    pub task_checks: Vec<TaskCheckDeclaration>,
     pub body_scans: Vec<DurableBodyScan>,
 }
 
 impl TestRuntimeInputs {
     /// The inputs of the client family `family` with `definitions` and
     /// `code`, the default queue and no host check.
-    pub fn new(family: ClientFamily, definitions: AppDefinitions, code: AppCodeParts) -> Self {
+    pub fn new(family: ClientFamily, definitions: DeclaredDefinitions, code: AppCodeParts) -> Self {
         Self {
             family,
             definitions,
             code,
             host_problems: Vec::new(),
             blueprints: Vec::new(),
-            task_checks: Vec::new(),
             body_scans: Vec::new(),
         }
     }
@@ -332,7 +331,7 @@ fn client_config_of(url: &str, codec: AppCodec) -> ClientConfigData {
 /// stand-in of the test comes first.
 fn wrap_database_steps(
     parts: &mut AppCodeParts,
-    definitions: &AppDefinitions,
+    definitions: &DeclaredDefinitions,
     stand_ins: &StandIns,
 ) {
     for task in &definitions.tasks {
@@ -376,13 +375,13 @@ impl TestRuntime {
                 limit: wake_up_crash_limit,
             })?;
         let stand_ins = StandIns::new();
-        let queues = queues_of(inputs.definitions.queues.clone());
         let checked_inputs = checked_inputs_of(inputs, &url, &stand_ins)?;
         let CheckedInputs {
             checked,
             kit,
             workflows,
         } = checked_inputs;
+        let queues = queues_of(checked.definitions().queues.clone());
         check_bodies(checked.definitions(), &workflows)?;
         let plan = Arc::new(plan_of(&url).map_err(TestRuntimeError::Connection)?);
         let guard = hold(&plan).await?;
@@ -736,7 +735,6 @@ fn checked_inputs_of(
         mut code,
         host_problems,
         blueprints,
-        task_checks,
         body_scans,
     } = inputs;
     wrap_database_steps(&mut code, &definitions, stand_ins);
@@ -749,7 +747,6 @@ fn checked_inputs_of(
         code: AppCode::new(code),
         host_problems,
         blueprints,
-        task_checks,
         body_scans,
     })
     .map_err(TestRuntimeError::InvalidConfig)?;

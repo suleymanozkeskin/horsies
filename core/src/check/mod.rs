@@ -15,6 +15,7 @@
 pub mod blueprint;
 pub mod client;
 pub mod client_problem;
+pub mod declared;
 pub mod inputs;
 pub mod merge;
 pub mod origin;
@@ -27,10 +28,17 @@ pub use client::{check_client, check_definitions, DefinitionInputs};
 pub use client_problem::{
     CheckSubject, ClientCheckCode, ClientCheckCodeRefused, ClientCheckProblem,
 };
+pub use declared::{
+    DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings,
+    DeclaredCodeSchedule, DeclaredDefinitions, DeclaredHookTarget, DeclaredMaxDelayMicros,
+    DeclaredNumber, DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
+    DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes, DeclaredTask,
+    DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion,
+};
 pub use inputs::{
-    BodyKind, DurableBodyScan, RetryCodeDeclaration, RetryDeclaration, TaskCheckDeclaration,
-    WakeUpTimeLimit, BODY_SCAN_DEPTH_MAXIMUM, BODY_SCAN_SOURCE_MAXIMUM_BYTES,
-    CHECK_INPUT_LIST_MAXIMUM, CHILD_NESTING_WALK_DEPTH_MAXIMUM,
+    BodyKind, DurableBodyScan, RetryCodeDeclaration, WakeUpTimeLimit, BODY_SCAN_DEPTH_MAXIMUM,
+    BODY_SCAN_SOURCE_MAXIMUM_BYTES, CHECK_INPUT_LIST_MAXIMUM, CHILD_NESTING_WALK_DEPTH_MAXIMUM,
 };
 pub use merge::merge_problems;
 pub use origin::CheckOrigin;

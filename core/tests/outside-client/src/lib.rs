@@ -20,19 +20,21 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use horsies_core::check::{
+    DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredDefinitions,
+    DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass, DeclaredTask,
+    DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion,
+};
 use horsies_core::client::{
     AppDatabasesManifest, AppDatabasesRefused, ChildLaunchSettings, ClientConfigData,
     DatabaseSettings, IsolatedProcessesSettings, LogFormat, MetricsPort, OtlpEndpoint,
-    PreloadSettings, QueueCapSettings, QueueSettings, RecycleSettings, SchedulerSettings,
-    SendsAndStarts, TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
+    PreloadSettings, RecycleSettings, SchedulerSettings, SendsAndStarts, TelemetrySettings,
+    WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::definitions::{
-    AppDefinitions, ClusterSettingsDeclaration, DeclaredDatabaseStepOptions, DeclaredMicroseconds,
-    DeclaredOptionRefusal, DeclaredRetry, DeclaredTaskOptions, ExecutionMode,
-    RetentionClassDeclaration, RetentionFamily, RetentionKind, RetryCodeScope, SegmentStepLimit,
-    SegmentStepLimitOutOfRange, TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget,
-    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
-    WorkflowVersionDeclaration,
+    ExecutionMode, RetentionFamily, SegmentStepLimit, SegmentStepLimitOutOfRange, WaitTarget,
+    WorkflowForm, WorkflowRunDeadline,
 };
 use horsies_core::host::{
     AppCode, AppCodeParts, AppCodec, AsyncTaskFn, BodyScopeSource, ChildApp, ChildCommand,
@@ -107,8 +109,6 @@ pub enum OutsideAppRefused {
     TaskBody(#[from] TaskRegistrationRefused),
     #[error("a workflow body is refused: {0}")]
     WorkflowBody(#[from] CodeRegistrationRefused),
-    #[error("the options of a task are refused: {0:?}")]
-    TaskOptions(Vec<DeclaredOptionRefusal>),
     #[error("the app databases are refused: {0}")]
     AppDatabases(#[from] AppDatabasesRefused),
 }
@@ -324,42 +324,23 @@ pub fn app_code_parts() -> Result<AppCodeParts, OutsideAppRefused> {
     })
 }
 
-/// The stored options of the echo task: isolated, no timeout, no retry.
-fn echo_options() -> Result<TaskOptionsSpec, OutsideAppRefused> {
-    TaskOptionsSpec::of_declared(DeclaredTaskOptions {
-        task_name: ECHO_TASK.to_owned(),
-        queue: QUEUE.to_owned(),
-        execution: ExecutionMode::Isolated,
-        timeout_micros: DeclaredMicroseconds::NotSet,
-        cancel_grace_micros: DeclaredMicroseconds::NotSet,
-        retry: DeclaredRetry::NoRetry,
-        retry_codes: RetryCodeScope::AnyCustomCode,
-    })
-    .map_err(OutsideAppRefused::TaskOptions)
-}
+/// The timeout of the echo task: one minute, in microseconds.
+const ECHO_TIMEOUT_MICROS: i64 = 60_000_000;
 
-/// The stored options of the database step task: 10s timeout, no retry.
-fn db_send_step_options() -> Result<TaskOptionsSpec, OutsideAppRefused> {
-    TaskOptionsSpec::of_declared_database_step(DeclaredDatabaseStepOptions {
-        task_name: DB_SEND_STEP.to_owned(),
-        timeout_micros: 10_000_000,
-        retry: DeclaredRetry::NoRetry,
-        retry_codes: RetryCodeScope::AnyCustomCode,
-    })
-    .map_err(OutsideAppRefused::TaskOptions)
-}
+/// The timeout of the database step task: ten seconds, in microseconds.
+const DB_SEND_STEP_TIMEOUT_MICROS: i64 = 10_000_000;
 
 /// Version 1 of the workflow `name` with `body`; its steps run `step_task`.
 fn version_declaration(
     name: &str,
     step_task: &str,
-    body: WorkflowVersionBody,
-) -> WorkflowVersionDeclaration {
-    WorkflowVersionDeclaration {
+    body: DeclaredVersionBody,
+) -> DeclaredWorkflowVersion {
+    DeclaredWorkflowVersion {
         workflow_name: name.to_owned(),
-        version: 1,
+        version: 1.into(),
         wake_up_queue: QUEUE.to_owned(),
-        wake_up_priority: WAKE_UP_PRIORITY,
+        wake_up_priority: WAKE_UP_PRIORITY.into(),
         execution_mode: ExecutionMode::Isolated,
         run_limit: None,
         run_deadline: WorkflowRunDeadline::NoDeadline,
@@ -371,8 +352,8 @@ fn version_declaration(
 }
 
 /// The declaration of the workflow `name` of `form`.
-fn workflow_declaration(name: &str, form: WorkflowForm) -> WorkflowDeclaration {
-    WorkflowDeclaration {
+fn workflow_declaration(name: &str, form: WorkflowForm) -> DeclaredWorkflow {
+    DeclaredWorkflow {
         name: name.to_owned(),
         form,
         signals: Vec::new(),
@@ -380,18 +361,29 @@ fn workflow_declaration(name: &str, form: WorkflowForm) -> WorkflowDeclaration {
     }
 }
 
-/// The definitions of the app.
-///
-/// Errors: the refusal of the task options or of the segment limit.
-pub fn definitions() -> Result<AppDefinitions, OutsideAppRefused> {
-    let retention = |family| RetentionClassDeclaration {
+/// The body of a durable function version of the app.
+fn durable_body() -> DeclaredVersionBody {
+    DeclaredVersionBody::DurableFunction {
+        segment_limit: SEGMENT_STEPS.into(),
+        observed_definitions: Vec::new(),
+        sent_definitions: Vec::new(),
+    }
+}
+
+/// The definitions of the app, as a client declares them: the echo task
+/// (isolated, one minute, no retry), the database step task (ten seconds, no
+/// retry), two durable functions and a graph.
+pub fn definitions() -> DeclaredDefinitions {
+    let retention = |family| DeclaredRetentionClass {
         family,
-        kind: RetentionKind::Period {
-            days: RETENTION_DAYS,
-        },
+        retention: DeclaredRetention::Days(RETENTION_DAYS.into()),
     };
-    Ok(AppDefinitions {
-        queues: Vec::new(),
+    DeclaredDefinitions {
+        queues: vec![DeclaredQueue {
+            name: QUEUE.to_owned(),
+            priority: QUEUE_PRIORITY.into(),
+            cap: DeclaredQueueCap::Unlimited,
+        }],
         retention_classes: vec![
             retention(RetentionFamily::Task),
             retention(RetentionFamily::Workflow),
@@ -399,20 +391,25 @@ pub fn definitions() -> Result<AppDefinitions, OutsideAppRefused> {
         error_codes: vec![STEP_FAILED.to_owned()],
         run_limits: Vec::new(),
         tasks: vec![
-            TaskDeclaration {
+            DeclaredTask {
                 name: ECHO_TASK.to_owned(),
-                placement: TaskPlacement::Queued {
+                placement: DeclaredTaskPlacement::Queued {
                     queue_name: QUEUE.to_owned(),
                     execution_mode: ExecutionMode::Isolated,
                     run_limit: None,
+                    cancel_grace: DeclaredCancelGrace::NotSet,
                 },
-                options: echo_options()?,
+                timeout_micros: ECHO_TIMEOUT_MICROS.into(),
+                retry: DeclaredTaskRetry::NoRetry,
+                declared_error_codes: Vec::new(),
                 published_value_names: Vec::new(),
             },
-            TaskDeclaration {
+            DeclaredTask {
                 name: DB_SEND_STEP.to_owned(),
-                placement: TaskPlacement::DatabaseStep,
-                options: db_send_step_options()?,
+                placement: DeclaredTaskPlacement::DatabaseStep,
+                timeout_micros: DB_SEND_STEP_TIMEOUT_MICROS.into(),
+                retry: DeclaredTaskRetry::NoRetry,
+                declared_error_codes: Vec::new(),
                 published_value_names: Vec::new(),
             },
         ],
@@ -422,37 +419,21 @@ pub fn definitions() -> Result<AppDefinitions, OutsideAppRefused> {
             workflow_declaration(ECHO_GRAPH, WorkflowForm::Graph),
         ],
         workflow_versions: vec![
-            version_declaration(
-                ECHO_FLOW,
-                ECHO_TASK,
-                WorkflowVersionBody::DurableFunction {
-                    segment_limit: SegmentStepLimit::new(SEGMENT_STEPS)?,
-                    observed_definitions: Vec::new(),
-                    sent_definitions: Vec::new(),
-                },
-            ),
-            version_declaration(
-                DB_SEND_FLOW,
-                DB_SEND_STEP,
-                WorkflowVersionBody::DurableFunction {
-                    segment_limit: SegmentStepLimit::new(SEGMENT_STEPS)?,
-                    observed_definitions: Vec::new(),
-                    sent_definitions: Vec::new(),
-                },
-            ),
-            version_declaration(ECHO_GRAPH, ECHO_TASK, WorkflowVersionBody::Graph),
+            version_declaration(ECHO_FLOW, ECHO_TASK, durable_body()),
+            version_declaration(DB_SEND_FLOW, DB_SEND_STEP, durable_body()),
+            version_declaration(ECHO_GRAPH, ECHO_TASK, DeclaredVersionBody::Graph),
         ],
         code_schedules: Vec::new(),
-        cluster_settings: ClusterSettingsDeclaration {
-            stored_value_limit: STORED_VALUE_LIMIT,
-            cluster_cap: None,
-            worker_snapshot_days: 7,
-            incident_record_days: 30,
-            request_record_days: 7,
-            batches_at_once: 4,
-            lock_entries_for_other_apps: LOCK_ENTRIES_FOR_OTHER_APPS,
+        cluster_settings: DeclaredClusterSettings {
+            stored_value_limit: STORED_VALUE_LIMIT.into(),
+            cluster_cap: DeclaredClusterCap::Unlimited,
+            worker_snapshot_days: 7.into(),
+            incident_record_days: 30.into(),
+            request_record_days: 7.into(),
+            batches_at_once: 4.into(),
+            lock_entries_for_other_apps: LOCK_ENTRIES_FOR_OTHER_APPS.into(),
         },
-    })
+    }
 }
 
 /// The wake-up crash limit of the workflow policy of the worker.
@@ -461,7 +442,7 @@ const WAKE_UP_CRASH_LIMIT: u32 = 5;
 const QUEUE_PRIORITY: u32 = 100;
 
 /// The v9 worker settings of one isolated child process of the program
-/// `child`, with a workflow policy, that serves the queue of the app. The
+/// `child`, with a workflow policy; it serves the queue of the app. The
 /// core builds the worker manifest of them; this client writes no manifest
 /// text.
 pub fn worker_settings(child: &ChildCommand) -> WorkerSettings {
@@ -471,18 +452,13 @@ pub fn worker_settings(child: &ChildCommand) -> WorkerSettings {
         preload: PreloadSettings::NoPreload,
         log_level: WorkerLogLevel::Info,
     };
-    let queues = vec![QueueSettings {
-        name: QUEUE.to_owned(),
-        priority: QUEUE_PRIORITY,
-        cap: QueueCapSettings::Unlimited,
-    }];
     WorkerSettings {
         isolated: IsolatedProcessesSettings::Processes {
             count: 1,
             recycle: RecycleSettings::NO_RECYCLE,
         },
         workflows: WorkflowPolicySettings::with_defaults(WAKE_UP_CRASH_LIMIT),
-        ..WorkerSettings::with_defaults("one_isolated".to_owned(), queues, launch)
+        ..WorkerSettings::with_defaults("one_isolated".to_owned(), launch)
     }
 }
 

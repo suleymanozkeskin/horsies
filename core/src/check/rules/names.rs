@@ -15,12 +15,12 @@ use std::collections::{HashMap, HashSet};
 
 use super::found::{repeated, Found};
 use crate::broker::registries::{
-    ScheduleTargetSpec, WorkflowDeclaration, WorkflowForm, QUEUE_NAME_MAX_BYTES,
-    REGISTRY_NAME_MAX_BYTES, SCHEDULE_TIME_ZONE_MAX_BYTES, WORKFLOW_DEFINITION_LIST_MAXIMUM,
+    WorkflowForm, QUEUE_NAME_MAX_BYTES, REGISTRY_NAME_MAX_BYTES, SCHEDULE_TIME_ZONE_MAX_BYTES,
+    WORKFLOW_DEFINITION_LIST_MAXIMUM,
 };
+use crate::check::declared::{DeclaredDefinitions, DeclaredScheduleTarget, DeclaredWorkflow};
 use crate::check::CheckProblemCode;
 use crate::core::task::error::{CustomCode, CustomCodeRefused};
-use crate::worker::from_manifest::AppDefinitions;
 
 /// Adds `NAME_INVALID` when `name` is empty or above `maximum` bytes.
 pub(super) fn name_in_bounds(found: &mut Found, owner: &str, name: &str, maximum: usize) {
@@ -37,7 +37,7 @@ pub(super) fn name_in_bounds(found: &mut Found, owner: &str, name: &str, maximum
 }
 
 /// `NAME_INVALID` for each name of the definitions that is outside its bound.
-pub(crate) fn name_problems(defs: &AppDefinitions, found: &mut Found) {
+pub(crate) fn name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for task in &defs.tasks {
         let owner = format!("task {}", task.name);
         name_in_bounds(found, &owner, &task.name, REGISTRY_NAME_MAX_BYTES);
@@ -86,7 +86,7 @@ pub(crate) fn name_problems(defs: &AppDefinitions, found: &mut Found) {
     schedule_name_problems(defs, found);
 }
 
-fn schedule_name_problems(defs: &AppDefinitions, found: &mut Found) {
+fn schedule_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for schedule in &defs.code_schedules {
         let owner = format!("schedule {}", schedule.name);
         name_in_bounds(found, &owner, &schedule.name, REGISTRY_NAME_MAX_BYTES);
@@ -101,10 +101,10 @@ fn schedule_name_problems(defs: &AppDefinitions, found: &mut Found) {
             SCHEDULE_TIME_ZONE_MAX_BYTES,
         );
         match &schedule.target {
-            ScheduleTargetSpec::Task { task_name, .. } => {
+            DeclaredScheduleTarget::Task { task_name, .. } => {
                 name_in_bounds(found, &owner, task_name, REGISTRY_NAME_MAX_BYTES);
             }
-            ScheduleTargetSpec::Workflow { workflow_name, .. } => {
+            DeclaredScheduleTarget::Workflow { workflow_name, .. } => {
                 name_in_bounds(found, &owner, workflow_name, REGISTRY_NAME_MAX_BYTES);
             }
         }
@@ -117,7 +117,7 @@ fn repeat_problem(found: &mut Found, code: CheckProblemCode, owner: &str, name: 
 
 /// The `*_REPEATED` codes: a task, a workflow, a workflow version, a run limit,
 /// a schedule, a signal and a published value name is declared once.
-pub(crate) fn repeated_name_problems(defs: &AppDefinitions, found: &mut Found) {
+pub(crate) fn repeated_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     workflow_name_problems(defs, found);
     for name in repeated(defs.tasks.iter().map(|task| task.name.as_str())) {
         repeat_problem(found, CheckProblemCode::TaskNameRepeated, "tasks", name);
@@ -125,7 +125,7 @@ pub(crate) fn repeated_name_problems(defs: &AppDefinitions, found: &mut Found) {
     let versions = repeated(
         defs.workflow_versions
             .iter()
-            .map(|version| (version.workflow_name.as_str(), version.version)),
+            .map(|version| (version.workflow_name.as_str(), &version.version)),
     );
     for (name, version) in versions {
         repeat_problem(
@@ -158,7 +158,7 @@ pub(crate) fn repeated_name_problems(defs: &AppDefinitions, found: &mut Found) {
 /// form, and `WORKFLOW_FORM_MISMATCH` for a name under two forms: two
 /// declarations of one name, or a version whose form is not the form of its
 /// workflow. Each name is reported once for each code.
-fn workflow_name_problems(defs: &AppDefinitions, found: &mut Found) {
+fn workflow_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     let mut first_forms: HashMap<&str, WorkflowForm> = HashMap::new();
     let mut reported: HashSet<(&str, CheckProblemCode)> = HashSet::new();
     for workflow in &defs.workflows {
@@ -203,7 +203,7 @@ fn workflow_name_problems(defs: &AppDefinitions, found: &mut Found) {
 
 /// Signal names of one workflow or one version, and published value names of
 /// one task or one workflow, are declared once.
-fn scoped_repeat_problems(defs: &AppDefinitions, found: &mut Found) {
+fn scoped_repeat_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for workflow in &defs.workflows {
         let owner = format!("workflow {}", workflow.name);
         for name in repeated(workflow.signals.iter().map(|signal| signal.name.as_str())) {
@@ -244,24 +244,22 @@ fn scoped_repeat_problems(defs: &AppDefinitions, found: &mut Found) {
 /// give different buffer limits (`SIGNAL_BUFFER_LIMIT_CONFLICT`: the limit
 /// belongs to the workflow and the signal name), or the same limit
 /// (`SIGNAL_NAME_REPEATED`). Pure of everything but `found`.
-fn signal_repeat_problem(
-    found: &mut Found,
-    owner: &str,
-    workflow: &WorkflowDeclaration,
-    name: &str,
-) {
-    let limits: Vec<i32> = workflow
+fn signal_repeat_problem(found: &mut Found, owner: &str, workflow: &DeclaredWorkflow, name: &str) {
+    let limits: Vec<String> = workflow
         .signals
         .iter()
         .filter(|signal| signal.name == name)
-        .map(|signal| signal.buffer_limit)
+        .map(|signal| signal.buffer_limit.to_string())
         .collect();
     let differ = limits.windows(2).any(|pair| pair[0] != pair[1]);
     match differ {
         true => found.add(
             CheckProblemCode::SignalBufferLimitConflict,
             owner,
-            &format!("signal `{name}` is declared with the buffer limits {limits:?}"),
+            &format!(
+                "signal `{name}` is declared with the buffer limits [{}]",
+                limits.join(", ")
+            ),
         ),
         false => repeat_problem(found, CheckProblemCode::SignalNameRepeated, owner, name),
     }
@@ -269,7 +267,7 @@ fn signal_repeat_problem(
 
 /// `DEFINITION_LIST_ABOVE_MAXIMUM` for each list of a workflow version above
 /// its maximum.
-pub(crate) fn list_size_problems(defs: &AppDefinitions, found: &mut Found) {
+pub(crate) fn list_size_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for version in &defs.workflow_versions {
         let owner = format!(
             "workflow {} version {}",
@@ -295,7 +293,7 @@ pub(crate) fn list_size_problems(defs: &AppDefinitions, found: &mut Found) {
 
 /// `ERROR_CODE_TEXT_INVALID`, `ERROR_CODE_RESERVED` and `ERROR_CODE_REPEATED`
 /// for the error codes of the definitions.
-pub(crate) fn error_code_problems(defs: &AppDefinitions, found: &mut Found) {
+pub(crate) fn error_code_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for code in &defs.error_codes {
         match CustomCode::parse(code.clone()) {
             Ok(_) => {}

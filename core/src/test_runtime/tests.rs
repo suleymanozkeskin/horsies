@@ -716,7 +716,11 @@ pub(super) fn definitions_with_hooks(texts: HookTexts) -> TestRuntimeInputs {
         child_start: ChildStartHook::NoHook,
         codec: AppCodec::PlainValues,
     };
-    TestRuntimeInputs::new(ClientFamily::Rust, app(), code)
+    TestRuntimeInputs::new(
+        ClientFamily::Rust,
+        crate::check::DeclaredDefinitions::widened_for_test(&app()),
+        code,
+    )
 }
 
 /// A runtime on a fresh empty database.

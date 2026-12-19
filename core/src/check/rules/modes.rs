@@ -18,11 +18,11 @@
 
 use super::found::Found;
 use crate::broker::registries::ExecutionMode;
+use crate::check::declared::DeclaredDefinitions;
 use crate::check::CheckProblemCode;
 use crate::core::config::queue::DEFAULT_QUEUE_NAME;
 use crate::core::config::worker_profile::ProfileRequest;
 use crate::worker::executor::slots::route::{ClaimPlan, ClaimRoute};
-use crate::worker::from_manifest::AppDefinitions;
 use crate::worker_manifest::{
     Isolated, Queues, SharedAsync, SharedThread, WorkerManifest, WorkerProfileManifest,
 };
@@ -74,7 +74,7 @@ fn queue_is_served(queues: &Queues, queue_name: &str) -> bool {
 
 /// The modes of the queued tasks and workflow versions on a queue that the
 /// worker serves. Pure.
-fn needs_of(defs: &AppDefinitions, queues: &Queues) -> ModeNeeds {
+fn needs_of(defs: &DeclaredDefinitions, queues: &Queues) -> ModeNeeds {
     let mut needs = ModeNeeds {
         isolated: Vec::new(),
         shared_async: Vec::new(),
@@ -127,7 +127,11 @@ fn problem_of_mode(profile_name: &str, mode: ExecutionMode, names: &[String], fo
 /// start names is the one in use; with no profile named, every profile is
 /// checked. Adds nothing for a profile name that the manifest does not hold:
 /// the profile selection refuses it.
-pub(super) fn mode_problems(manifest: &WorkerManifest, defs: &AppDefinitions, found: &mut Found) {
+pub(super) fn mode_problems(
+    manifest: &WorkerManifest,
+    defs: &DeclaredDefinitions,
+    found: &mut Found,
+) {
     let needs = needs_of(defs, &manifest.claim.queues);
     let profiles: Vec<(&String, &WorkerProfileManifest)> = match &manifest.profile {
         ProfileRequest::Named { name } => {
