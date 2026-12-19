@@ -1,6 +1,7 @@
-// Smallest reproduction of the TypeScript finding that DUR-02 (the inline-steps test) hits: when a lost inline step
-// that retries on the loss codes is recovered, its next attempt is claimed before the lost attempt's end is recorded.
-// check_attempt_sequence reads attempt 2 claimed_at < attempt 1 ended_at.
+// Regression test of the core defect that the TypeScript DUR-02 port found: when a lost inline step that retries on the
+// loss codes is recovered, its next attempt was claimed at the claim of the retrying wake-up, before the recovery of
+// that wake-up recorded the end of the lost attempt (check_attempt_sequence read attempt 2 claimed_at < attempt 1
+// ended_at). A retry is claimed when it begins (core `step_attempt_claimed_at`).
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -25,8 +26,8 @@ async function waitBodyStarts(url: string, body: string, count: number, what: st
   );
 }
 
-describe("TypeScript finding: a retried lost attempt is claimed after the previous attempt ended", () => {
-  test.failing("smallest reproduction: the retried stamp attempt is not claimed before the lost attempt ends", async () => {
+describe("a retried lost attempt is claimed after the previous attempt ended", () => {
+  test("smallest reproduction: the retried stamp attempt is not claimed before the lost attempt ends", async () => {
     await harness.withScenario("ts_bug_retry_claim_order", async ({ url, workers }) => {
       const prog = lp.program("shared_async");
       const locator = "ledger_posting:shared_async";

@@ -125,11 +125,10 @@ function checkAttemptTiming(attempt: H.AttemptEnded, subject: string): void {
 
 describe("DUR-02 ledger posting through inline steps and database steps", () => {
   for (const mode of MODES) {
-    // TypeScript finding: the retry of the lost `stamp` inline step is claimed before the lost attempt's end is
-    // recorded (attempt 2 claimed_at < attempt 1 ended_at by about 24 ms), so check_lost_then_retried and
-    // check_attempts_match_ledger reject the sequence. Smallest reproduction: test_ts_bug_retry_claim_order.test.ts.
-    // The Python client keeps this test as a strict xfail (BUG_RETRY) before it reaches the retry.
-    test.failing(`dur_02_inline_steps_follow_their_retry_policies_through_two_worker_kills [${mode}]`, async () => {
+    // The retry of the lost `stamp` inline step is claimed when it begins, after the recovery ended the lost attempt
+    // (core `step_attempt_claimed_at`; regression test: test_ts_bug_retry_claim_order.test.ts). The Python client keeps
+    // this test as a strict xfail (BUG_RETRY: its encoding of the inline retry policy) before it reaches the retry.
+    test(`dur_02_inline_steps_follow_their_retry_policies_through_two_worker_kills [${mode}]`, async () => {
       await harness.withScenario(`dur02_inline_${mode}`, async ({ url, workers }) => {
         const prog = lp.program(mode);
         const locator = `ledger_posting:${mode}`;

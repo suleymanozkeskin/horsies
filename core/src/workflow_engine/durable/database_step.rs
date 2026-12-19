@@ -43,6 +43,7 @@
 
 use crate::client::IdClock;
 use crate::core::length::millis_rounded_up;
+use crate::workflow_engine::durable::inline_step::step_attempt_claimed_at;
 use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
 use std::future::Future;
 use std::pin::Pin;
@@ -1744,7 +1745,7 @@ async fn end_attempt_row_in(
         task_name_id: step.task_name_id,
         worker_id: req.worker_id,
         claim_generation: req.claim_generation,
-        claimed_at: req.wake_up_claimed_at,
+        claimed_at: step_attempt_claimed_at(open.attempt, req.wake_up_claimed_at, open.began_at),
         began_at: open.began_at,
         attempt: open.attempt,
         ended_by: AttemptEndedBy::Worker,
