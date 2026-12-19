@@ -629,7 +629,7 @@ def test_codec_decodes_a_nested_returned_failed_outcome_cause_into_the_typed_rea
             'cause': {
                 'v': 1,
                 'kind': 'DECLARED_ERROR',
-                'outcome': 'DeclaredError',
+                'outcome': 'ReturnedDeclaredError',
                 'code': 'WHY',
                 'message': None,
                 'data_text': json.dumps({'reason': 'nested'}),
@@ -656,7 +656,7 @@ def test_codec_decodes_a_nested_returned_failed_outcome_cause_into_the_typed_rea
     assert isinstance(middle, horsies.FailedOutcomeWithCause)
     assert middle.detail == 'inner text'
     innermost = middle.cause
-    assert isinstance(innermost, horsies.DeclaredError)
+    assert isinstance(innermost, horsies.ReturnedDeclaredError)
     assert innermost.code == 'WHY'
     assert innermost.data.text == json.dumps({'reason': 'nested'})
 

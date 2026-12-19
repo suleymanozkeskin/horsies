@@ -230,10 +230,10 @@ type Timestampz = DateTime<Utc>;
 /// The canonical `error_data` envelope object of a returned failed outcome.
 pub(crate) fn returned_outcome_envelope(cause: &ReturnedOutcome) -> serde_json::Value {
     match cause {
-        ReturnedOutcome::DeclaredError(error) => serde_json::json!({
+        ReturnedOutcome::ReturnedDeclaredError(error) => serde_json::json!({
             "v": 1,
             "kind": "DECLARED_ERROR",
-            "outcome": "DeclaredError",
+            "outcome": "ReturnedDeclaredError",
             "code": error.code,
             "message": serde_json::Value::Null,
             "data_text": error.data.text,
@@ -300,13 +300,15 @@ pub(crate) fn returned_outcome_from_value(
     match kind {
         "DECLARED_ERROR" => {
             let size_bytes = u64::try_from(data_text.len()).unwrap_or(u64::MAX);
-            Ok(ReturnedOutcome::DeclaredError(DeclaredError {
-                code: code.to_owned(),
-                data: crate::runs::EncodedValue {
-                    text: data_text,
-                    size_bytes,
+            Ok(ReturnedOutcome::ReturnedDeclaredError(
+                ReturnedDeclaredError {
+                    code: code.to_owned(),
+                    data: crate::runs::EncodedValue {
+                        text: data_text,
+                        size_bytes,
+                    },
                 },
-            }))
+            ))
         }
         "FAILED_OUTCOME" if code == "FAILED_OUTCOME_RETURNED" => {
             let Some(cause) = envelope.get("cause") else {
@@ -1845,13 +1847,15 @@ mod tests {
             cause: Box::new(ReturnedOutcome::FailedOutcomeWithCause(
                 FailedOutcomeWithCause {
                     detail: Some("inner text".to_owned()),
-                    cause: Box::new(ReturnedOutcome::DeclaredError(DeclaredError {
-                        code: "WHY".to_owned(),
-                        data: crate::runs::EncodedValue {
-                            text: r#"{"reason":"nested"}"#.to_owned(),
-                            size_bytes: 19,
+                    cause: Box::new(ReturnedOutcome::ReturnedDeclaredError(
+                        ReturnedDeclaredError {
+                            code: "WHY".to_owned(),
+                            data: crate::runs::EncodedValue {
+                                text: r#"{"reason":"nested"}"#.to_owned(),
+                                size_bytes: 19,
+                            },
                         },
-                    })),
+                    )),
                 },
             )),
         });
@@ -1866,7 +1870,7 @@ mod tests {
             panic!("the outer cause is not nested");
         };
         assert_eq!(inner.detail.as_deref(), Some("inner text"));
-        let ReturnedOutcome::DeclaredError(declared) = *inner.cause else {
+        let ReturnedOutcome::ReturnedDeclaredError(declared) = *inner.cause else {
             panic!("the inner cause is not a declared error");
         };
         assert_eq!(declared.code, "WHY");

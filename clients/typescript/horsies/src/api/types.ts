@@ -853,7 +853,7 @@ export type AnyReasonCode =
   | CancelCause
   | DeadlineCause;
 /** A declared error that a body returned, left encoded: its code and its encoded data. */
-export interface DeclaredErrorOutcome {
+export interface ReturnedDeclaredError {
   readonly kind: "DECLARED_ERROR";
   readonly code: string;
   readonly data: EncodedValue;
@@ -874,7 +874,7 @@ export interface FailedOutcomeWithCause {
   readonly cause: ReturnedOutcome;
 }
 /** The outcome that a body returned in a FAILED_OUTCOME_RETURNED end. */
-export type ReturnedOutcome = DeclaredErrorOutcome | FailedOutcome | FailedOutcomeWithCause;
+export type ReturnedOutcome = ReturnedDeclaredError | FailedOutcome | FailedOutcomeWithCause;
 
 /** The run failed with a cause that horsies wrote. `C`: the codes of this end. Its code is never
  * `FAILED_OUTCOME_RETURNED`: that code is `FailedOutcomeReturned`. */

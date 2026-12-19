@@ -1238,7 +1238,7 @@ end_reasons! {
 /// The outcome that a body returned in a `FAILED_OUTCOME_RETURNED` end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReturnedOutcome {
-    DeclaredError(DeclaredError),
+    ReturnedDeclaredError(ReturnedDeclaredError),
     FailedOutcome(FailedOutcome),
     FailedOutcomeWithCause(FailedOutcomeWithCause),
 }
@@ -1246,7 +1246,7 @@ pub enum ReturnedOutcome {
 /// A declared error that a body returned, left encoded: its code and its encoded data.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct DeclaredError {
+pub struct ReturnedDeclaredError {
     pub code: String,
     pub data: EncodedValue,
 }
@@ -1274,7 +1274,7 @@ impl serde::Serialize for ReturnedOutcome {
         #[serde(tag = "kind")]
         enum Wire<'a> {
             #[serde(rename = "DECLARED_ERROR")]
-            DeclaredError {
+            ReturnedDeclaredError {
                 code: &'a str,
                 data: &'a EncodedValue,
             },
@@ -1290,7 +1290,7 @@ impl serde::Serialize for ReturnedOutcome {
             },
         }
         match self {
-            ReturnedOutcome::DeclaredError(error) => Wire::DeclaredError {
+            ReturnedOutcome::ReturnedDeclaredError(error) => Wire::ReturnedDeclaredError {
                 code: &error.code,
                 data: &error.data,
             },
@@ -1313,7 +1313,7 @@ impl<'de> serde::Deserialize<'de> for ReturnedOutcome {
         #[serde(tag = "kind")]
         enum Wire {
             #[serde(rename = "DECLARED_ERROR")]
-            DeclaredError { code: String, data: EncodedValue },
+            ReturnedDeclaredError { code: String, data: EncodedValue },
             #[serde(rename = "FAILED_OUTCOME")]
             FailedOutcome {
                 code: String,
@@ -1329,8 +1329,8 @@ impl<'de> serde::Deserialize<'de> for ReturnedOutcome {
         }
         Ok(
             match <Wire as serde::Deserialize>::deserialize(deserializer)? {
-                Wire::DeclaredError { code, data } => {
-                    ReturnedOutcome::DeclaredError(DeclaredError { code, data })
+                Wire::ReturnedDeclaredError { code, data } => {
+                    ReturnedOutcome::ReturnedDeclaredError(ReturnedDeclaredError { code, data })
                 }
                 Wire::FailedOutcome { code, detail } => {
                     let code = reason_code_of_text(&code).ok_or_else(|| {

@@ -27,7 +27,7 @@ from horsies._reasons import (
     CancelCause,
     Cancelled,
     DeadlineCause,
-    DeclaredError,
+    ReturnedDeclaredError,
     FailedOutcome,
     FailedOutcomeReturned,
     FailedOutcomeWithCause,
@@ -1446,7 +1446,7 @@ def _returned_code_text(code: object) -> str:
 
 
 def _returned_outcome_envelope(cause: ReturnedOutcome) -> dict[str, object]:
-    if isinstance(cause, DeclaredError):
+    if isinstance(cause, ReturnedDeclaredError):
         return {
             'v': 1,
             'kind': 'DECLARED_ERROR',
@@ -1519,7 +1519,7 @@ def encode_failed_outcome_error_data(outcome: object) -> bytes | None:
     cause: dict[str, object] | None = None
     if code == BuiltInCode.FAILED_OUTCOME_RETURNED.value:
         nested = getattr(reason, 'cause', None)
-        if not isinstance(nested, (DeclaredError, FailedOutcome, FailedOutcomeWithCause)):
+        if not isinstance(nested, (ReturnedDeclaredError, FailedOutcome, FailedOutcomeWithCause)):
             raise HorsiesDefect(
                 'failed outcome',
                 'the returned failed outcome reason FAILED_OUTCOME_RETURNED has no typed cause',
@@ -1575,7 +1575,7 @@ def _decode_returned_outcome_envelope(
                 pass
         if data_bytes is None:
             data_bytes = b'null'
-        return Ok(DeclaredError(code=code, data=make_encoded_value(data_bytes)))
+        return Ok(ReturnedDeclaredError(code=code, data=make_encoded_value(data_bytes)))
     if kind != 'FAILED_OUTCOME':
         return Err(ValueRefused('returned failed outcome', f'unknown returned failed outcome kind {kind!r}'))
     if code == BuiltInCode.FAILED_OUTCOME_RETURNED.value:

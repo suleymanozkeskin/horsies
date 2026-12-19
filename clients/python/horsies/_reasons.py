@@ -1359,7 +1359,7 @@ class StepLimitReached(_RetryAfterCallChange):
 
 @final
 @dataclass(frozen=True)
-class DeclaredError:
+class ReturnedDeclaredError:
     """A declared error that a body returned, left encoded: its code and its encoded data."""
     code: str
     data: EncodedValue
@@ -1379,7 +1379,7 @@ class FailedOutcomeWithCause:
     detail: str | None
     cause: ReturnedOutcome
 
-type ReturnedOutcome = DeclaredError | FailedOutcome | FailedOutcomeWithCause
+type ReturnedOutcome = ReturnedDeclaredError | FailedOutcome | FailedOutcomeWithCause
 """The outcome that a body returned in a FAILED_OUTCOME_RETURNED end."""
 
 @final

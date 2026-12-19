@@ -181,7 +181,7 @@ function returnedOutcomeEnvelope(cause: unknown): Record<string, unknown> {
     return {
       v: 1,
       kind: "DECLARED_ERROR",
-      outcome: "DeclaredError",
+      outcome: "ReturnedDeclaredError",
       code,
       message: null,
       data_text: data["text"],
