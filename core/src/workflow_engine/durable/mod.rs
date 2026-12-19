@@ -633,8 +633,9 @@ pub enum DurableBodyError {
     /// Wake-up generation fence was lost during a synchronous step commit.
     #[error("wake-up claim fence lost")]
     LostClaim,
-    /// The wake-up holds its claim, but the run is not active: a pause or an
-    /// ending was recorded under the held claim. Nothing of the call is written.
+    /// The wake-up holds its claim, but the run is not active: a pause was
+    /// recorded under the held claim for a call that starts new work, or an
+    /// ending was recorded for any call. Nothing of the call is written.
     #[error("the durable run is {state:?} while its wake-up holds the claim")]
     RunNotActive { state: HeldRunNotActive },
     /// Workflow run row or partition leaf no longer exists.

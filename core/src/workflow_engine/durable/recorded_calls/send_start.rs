@@ -375,6 +375,7 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
         let step = NewRecordedStep { step_seq, ..step };
+        self.fence_new_work_before_side_effects().await?;
         let mut fresh = item;
         fresh.task_run_id = None;
         fresh.sent_at = None;
@@ -422,6 +423,7 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
         let step = NewRecordedStep { step_seq, ..step };
+        self.fence_new_work_before_side_effects().await?;
         match self.prepare_frontier_start(item) {
             Ok(prepared) => self.apply_recorded_start(&step, &prepared).await,
             Err(refused) => {

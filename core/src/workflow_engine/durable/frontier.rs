@@ -1425,6 +1425,7 @@ impl DurableContext {
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
+        self.fence_new_work_before_side_effects().await?;
 
         let encoded_input = encode_stored_bytes(
             Some(self.codec.as_ref()),
@@ -2061,6 +2062,7 @@ impl DurableContext {
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
+        self.fence_new_work_before_side_effects().await?;
 
         let encoded_input = encode_stored_bytes(
             Some(self.codec.as_ref()),
@@ -2629,7 +2631,9 @@ impl DurableContext {
             .map_err(BrokerError::from)?;
 
         let result = async {
-            let run = self.lock_and_fence_in_tx(&mut tx, deadline).await?;
+            let run = self
+                .lock_and_fence_resolving_in_tx(&mut tx, deadline)
+                .await?;
             let (db_now, _) =
                 read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
             let due_at = req.target.resolve_due_at(db_now);
@@ -2912,7 +2916,7 @@ impl DurableContext {
         let mut newly_cancelled_members: Vec<(i32, DateTime<Utc>, i32)> = Vec::new();
 
         let result = async {
-            let mut run = self.lock_and_fence_in_tx(&mut tx, deadline).await?;
+            let mut run = self.lock_and_fence_resolving_in_tx(&mut tx, deadline).await?;
             let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
 
             // Collect currently open task and child members from cursor view.
@@ -3786,7 +3790,7 @@ impl DurableContext {
             .map_err(BrokerError::from)?;
 
         let result = async {
-            let run = self.lock_and_fence_in_tx(&mut tx, deadline).await?;
+            let run = self.lock_and_fence_resolving_in_tx(&mut tx, deadline).await?;
             let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
             let rank = run.next_ended_rank;
             let write = DurablePublishWrite {
@@ -3974,6 +3978,7 @@ impl DurableContext {
             ReplayDecision::Replayed(row) => (row.step_seq, StepAtCall::OpenBefore),
             ReplayDecision::NewStep { step_seq } => (step_seq, StepAtCall::New),
         };
+        self.fence_new_work_before_side_effects().await?;
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunInlineStep, end_hooks)
@@ -4214,6 +4219,7 @@ impl DurableContext {
             ReplayDecision::Replayed(row) => (row.step_seq, StepAtCall::OpenBefore),
             ReplayDecision::NewStep { step_seq } => (step_seq, StepAtCall::New),
         };
+        self.fence_new_work_before_side_effects().await?;
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunDatabaseStep, end_hooks)
@@ -4604,9 +4610,53 @@ impl DurableContext {
         DurableBodyError::Quarantine(mismatch.detail)
     }
 
+    /// Locks the run row and its advisory lock, checks that this wake-up
+    /// holds the claim and the run is active, and writes nothing. Every
+    /// new-work call runs it before validation, end-hook target resolution,
+    /// and input encoding: a call on a paused or ending run writes nothing
+    /// and quarantines nothing.
+    pub(super) async fn fence_new_work_before_side_effects(&self) -> Result<(), DurableBodyError> {
+        let deadline = self.pool.worker_parent_work_deadline();
+        let mut conn = checkout_batch(&self.pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .map_err(BrokerError::from)?;
+        let checked = self.lock_and_fence_in_tx(&mut tx, deadline).await;
+        let released = roll_back(tx, deadline).await;
+        checked?;
+        released?;
+        Ok(())
+    }
+
+    /// The fence of a new-work call: a paused run refuses it with
+    /// `RunNotActive { Paused }`, and an ending run with
+    /// `RunNotActive { Ending }`.
     pub(super) async fn lock_and_fence_in_tx(
         &self,
         tx: &mut Transaction<'_>,
+        deadline: WorkDeadline,
+    ) -> Result<DurableRunRow, DurableBodyError> {
+        self.lock_and_fence_for(tx, FenceCall::StartsNewWork, deadline)
+            .await
+    }
+
+    /// The fence of a call that resolves while a run is paused: a paused run
+    /// lets it resolve, and an ending run refuses it with
+    /// `RunNotActive { Ending }`.
+    pub(super) async fn lock_and_fence_resolving_in_tx(
+        &self,
+        tx: &mut Transaction<'_>,
+        deadline: WorkDeadline,
+    ) -> Result<DurableRunRow, DurableBodyError> {
+        self.lock_and_fence_for(tx, FenceCall::ResolvesWhilePaused, deadline)
+            .await
+    }
+
+    async fn lock_and_fence_for(
+        &self,
+        tx: &mut Transaction<'_>,
+        call: FenceCall,
         deadline: WorkDeadline,
     ) -> Result<DurableRunRow, DurableBodyError> {
         let Some(run) = load_durable_run_row_in(
@@ -4644,9 +4694,12 @@ impl DurableContext {
         }
         match held_run_state(run.id, fence.claim_generation, run.state)? {
             HeldRunState::Active => Ok(run),
-            HeldRunState::Paused => Err(DurableBodyError::RunNotActive {
-                state: HeldRunNotActive::Paused,
-            }),
+            HeldRunState::Paused => match call {
+                FenceCall::StartsNewWork => Err(DurableBodyError::RunNotActive {
+                    state: HeldRunNotActive::Paused,
+                }),
+                FenceCall::ResolvesWhilePaused => Ok(run),
+            },
             HeldRunState::Ending => Err(DurableBodyError::RunNotActive {
                 state: HeldRunNotActive::Ending,
             }),
@@ -4798,7 +4851,9 @@ impl DurableContext {
             .map_err(BrokerError::from)?;
 
         let result = async {
-            let run = self.lock_and_fence_in_tx(&mut tx, deadline).await?;
+            let run = self
+                .lock_and_fence_resolving_in_tx(&mut tx, deadline)
+                .await?;
             let (db_now, _) =
                 read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
             let rank = run.next_ended_rank;
@@ -5557,52 +5612,10 @@ where
                 segment: loaded_segment,
             })
         }
-        Err(DurableBodyError::RunNotActive {
-            state: HeldRunNotActive::Paused,
-        }) => {
-            let released = yield_wake_up(
-                &pool,
-                log,
-                &YieldWakeUpRequest {
-                    workflow_run_id: begun.workflow_run_id,
-                    retention_class_id: begun.retention_class_id,
-                    worker_id: begun.worker_id,
-                    claim_generation: begun.claim_generation,
-                    steps_recorded: total_steps_recorded,
-                    next_route_id: None,
-                },
-            )
-            .await?;
-            Ok(DurableWakeUpReport {
-                outcome: turn_outcome_of_release(
-                    begun,
-                    released,
-                    DurableTurnOutcome::RunPausedAtCall {
-                        steps_recorded: total_steps_recorded,
-                    },
-                )?,
-                segment: loaded_segment,
-            })
-        }
-        Err(DurableBodyError::RunNotActive {
-            state: HeldRunNotActive::Ending,
-        }) => {
-            let steps_vec: Vec<RecordedStepRow> = ctx.cursor.steps().cloned().collect();
-            Ok(DurableWakeUpReport {
-                outcome: drive_ending_drain(
-                    &pool,
-                    log,
-                    &leaves,
-                    begun,
-                    &steps_vec,
-                    ctx.codec.as_ref(),
-                    total_steps_recorded,
-                    Some(&options.notice_pump),
-                )
-                .await?,
-                segment: loaded_segment,
-            })
-        }
+        Err(DurableBodyError::RunNotActive { state }) => Ok(DurableWakeUpReport {
+            outcome: settle_run_not_active(&ctx, state, total_steps_recorded).await?,
+            segment: loaded_segment,
+        }),
         Err(DurableBodyError::LostClaim) => Ok(DurableWakeUpReport {
             outcome: DurableTurnOutcome::LostClaim,
             segment: loaded_segment,
@@ -6284,6 +6297,18 @@ async fn return_meets_in(
     )
 }
 
+/// Whether a fenced call starts new work or resolves inside a paused run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FenceCall {
+    /// A call that would start a new run or a new attempt: a paused run
+    /// refuses it with `RunNotActive { Paused }`.
+    StartsNewWork,
+    /// A call that resolves (wait, sleep, read, command to another run,
+    /// publish, record, reply, signal, stop of steps): a paused run lets it
+    /// resolve, and an ending run still refuses it.
+    ResolvesWhilePaused,
+}
+
 /// The state of a durable run whose wake-up the reader holds claimed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HeldRunState {
@@ -6323,6 +6348,53 @@ pub(super) fn held_run_state(
             "durable run {workflow_run_id} is in state {state} while its wake-up of generation \
              {generation} holds the claim: the writer of that state ends or replaces the claim"
         ))),
+    }
+}
+
+/// The engine rule for a wake-up whose fence found its run not active under
+/// the held claim: a paused run yields the wake-up without new work, and an
+/// ending run drains its ending.
+pub(in crate::workflow_engine::durable) async fn settle_run_not_active(
+    ctx: &DurableContext,
+    state: HeldRunNotActive,
+    steps_recorded: i32,
+) -> Result<DurableTurnOutcome, BrokerError> {
+    let begun = ctx.wake_up.begun();
+    match state {
+        HeldRunNotActive::Paused => {
+            let released = yield_wake_up(
+                &ctx.pool,
+                ctx.log,
+                &YieldWakeUpRequest {
+                    workflow_run_id: begun.workflow_run_id,
+                    retention_class_id: begun.retention_class_id,
+                    worker_id: begun.worker_id,
+                    claim_generation: begun.claim_generation,
+                    steps_recorded,
+                    next_route_id: None,
+                },
+            )
+            .await?;
+            turn_outcome_of_release(
+                begun,
+                released,
+                DurableTurnOutcome::RunPausedAtCall { steps_recorded },
+            )
+        }
+        HeldRunNotActive::Ending => {
+            let steps: Vec<RecordedStepRow> = ctx.cursor.steps().cloned().collect();
+            drive_ending_drain(
+                &ctx.pool,
+                ctx.log,
+                &ctx.leaves,
+                begun,
+                &steps,
+                ctx.codec.as_ref(),
+                steps_recorded,
+                Some(&ctx.notice_pump),
+            )
+            .await
+        }
     }
 }
 

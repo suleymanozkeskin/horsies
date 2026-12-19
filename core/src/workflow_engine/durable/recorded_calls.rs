@@ -532,7 +532,7 @@ impl DurableContext {
             .await
             .map_err(BrokerError::from)?;
         let _run = self
-            .fence_with_run_locks(
+            .fence_resolving_with_run_locks(
                 &mut tx,
                 &[(target.workflow_run_id, RunLockMode::Exclusive)],
                 deadline,
@@ -704,7 +704,9 @@ impl DurableContext {
             .iter()
             .map(|run| (run.workflow_run_id, RunLockMode::Shared))
             .collect();
-        let _run = self.fence_with_run_locks(&mut tx, &locks, deadline).await?;
+        let _run = self
+            .fence_resolving_with_run_locks(&mut tx, &locks, deadline)
+            .await?;
         let (db_now, _) =
             crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in(
                 &mut tx, self.log, deadline,
@@ -1059,7 +1061,8 @@ impl DurableContext {
         order.dedup();
         for location in order {
             if location == own {
-                self.fence_with_run_locks(tx, &[], deadline).await?;
+                self.fence_resolving_with_run_locks(tx, &[], deadline)
+                    .await?;
             } else if let Some(leaves) =
                 workflow_run_leaves_in(tx, self.log, location, deadline).await?
             {

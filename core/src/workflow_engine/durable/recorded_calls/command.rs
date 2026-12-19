@@ -429,7 +429,8 @@ impl DurableContext {
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
-        self.fence_with_run_locks(&mut tx, &[], deadline).await?;
+        self.fence_resolving_with_run_locks(&mut tx, &[], deadline)
+            .await?;
         let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
         let (outcome, _writes) = cancel_task_run_in_tx(&mut tx, self.log, cancel, deadline)
             .await

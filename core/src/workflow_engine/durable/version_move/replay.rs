@@ -44,7 +44,7 @@ use crate::catalog::QuarantineReason;
 use crate::db::{IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::durable::frontier::{
-    turn_outcome_of_release, DurableContext, VersionMeta,
+    settle_run_not_active, turn_outcome_of_release, DurableContext, DurableRunRow, VersionMeta,
 };
 use crate::workflow_engine::durable::replay::{ReplayCursor, ReplayDecision, ReplayMismatch};
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult, DurableTurnOutcome};
@@ -286,7 +286,9 @@ impl DurableContext {
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
-        let _fenced_run = self.lock_and_fence_in_tx(&mut tx, deadline).await?;
+        let _fenced_run = self
+            .lock_and_fence_resolving_in_tx(&mut tx, deadline)
+            .await?;
         let buffered = read_signal_not_accepted_in(
             &mut tx,
             self.log,
@@ -449,7 +451,7 @@ pub(in crate::workflow_engine::durable) async fn end_wake_up_of_unsettled_move(
                     ctx.workflow_run_id()
                 ),
             };
-            match refuse_move(ctx, pair, difference).await? {
+            match refuse_move(ctx, pair, difference, steps_recorded).await? {
                 RefusalWrite::Refused { route_id } => (
                     Some(route_id),
                     DurableTurnOutcome::VersionMoveRefused {
@@ -496,6 +498,7 @@ async fn refuse_move(
     ctx: &DurableContext,
     pair: VersionPair,
     difference: MoveDifference,
+    steps_recorded: i32,
 ) -> Result<RefusalWrite, BrokerError> {
     let deadline = ctx.pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(&ctx.pool, &VERSION_MOVE_CHECKOUT, deadline).await?;
@@ -509,7 +512,12 @@ async fn refuse_move(
         Err(DurableBodyError::RunAbsent) => {
             return Ok(RefusalWrite::Fenced(DurableTurnOutcome::RunAbsent))
         }
-        Err(DurableBodyError::LostClaim | DurableBodyError::RunNotActive { .. }) => {
+        Err(DurableBodyError::RunNotActive { state }) => {
+            roll_back(tx, deadline).await?;
+            let outcome = settle_run_not_active(ctx, state, steps_recorded).await?;
+            return Ok(RefusalWrite::Fenced(outcome));
+        }
+        Err(DurableBodyError::LostClaim) => {
             roll_back(tx, deadline).await?;
             return Ok(RefusalWrite::Fenced(DurableTurnOutcome::LostClaim));
         }
@@ -530,15 +538,33 @@ async fn refuse_move(
             ctx.workflow_run_id()
         ),
     };
+    let Some(route_id) =
+        write_refusal_in_tx(ctx, &mut tx, pair, difference, &run, deadline).await?
+    else {
+        roll_back(tx, deadline).await?;
+        return Ok(RefusalWrite::Superseded);
+    };
+    tx.commit(deadline).await.map_err(BrokerError::from)?;
+    Ok(RefusalWrite::Refused { route_id })
+}
+
+/// In the refusal's transaction: the compare-and-swap that clears the move,
+/// the refused event and the route of the run's own version. `None`: another
+/// move committed during the replay.
+async fn write_refusal_in_tx(
+    ctx: &DurableContext,
+    tx: &mut Transaction<'_>,
+    pair: VersionPair,
+    difference: MoveDifference,
+    run: &DurableRunRow,
+    deadline: WorkDeadline,
+) -> Result<Option<i32>, BrokerError> {
     match ctx
-        .swap_move_in(&mut tx, pair, MoveSwap::Refuse, deadline)
+        .swap_move_in(tx, pair, MoveSwap::Refuse, deadline)
         .await?
     {
         Swap::Changed => {}
-        Swap::PendingVersionChanged => {
-            roll_back(tx, deadline).await?;
-            return Ok(RefusalWrite::Superseded);
-        }
+        Swap::PendingVersionChanged => return Ok(None),
     }
     let event = VersionMoveEvent::Refused {
         from_version_id: pair.from_version_id,
@@ -547,7 +573,7 @@ async fn refuse_move(
     };
     let location = ctx.own_location();
     insert_version_move_event_in(
-        &mut tx,
+        tx,
         ctx.log,
         &ctx.leaves.events_leaf,
         location,
@@ -556,15 +582,14 @@ async fn refuse_move(
     )
     .await?;
     let route_id = wake_up_route_in(
-        &mut tx,
+        tx,
         ctx.log,
         run.workflow_version_id,
         run.wake_up_placement,
         deadline,
     )
     .await?;
-    tx.commit(deadline).await.map_err(BrokerError::from)?;
-    Ok(RefusalWrite::Refused { route_id })
+    Ok(Some(route_id))
 }
 
 /// The wake-up route of a version for a run's placement.

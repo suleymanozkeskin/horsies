@@ -16,13 +16,16 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use uuid::Uuid;
 
 use super::recorded_calls::DurableSignalOrStartRequest;
 use super::tests::DurableFixture;
+use super::waits::{SignalArrival, WaitMember, WaitUntil};
 use super::*;
 use crate::broker::core_rows::StatementLog;
+use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
 use crate::core::config::app_databases::AppDatabaseName;
@@ -30,6 +33,7 @@ use crate::core::history::enqueue::TaskSendItem;
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::task::SendOnce;
 use crate::db::CorePool;
+use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,
@@ -70,7 +74,6 @@ enum WorkCall {
     Child,
     Send,
     Start,
-    Signal,
     SignalOrStart,
 }
 
@@ -83,7 +86,6 @@ impl WorkCall {
             | Self::Child
             | Self::Send
             | Self::Start
-            | Self::Signal
             | Self::SignalOrStart => 0,
         }
     }
@@ -91,12 +93,7 @@ impl WorkCall {
     const fn workflow_runs_when_active(self) -> i64 {
         match self {
             Self::Child | Self::Start | Self::SignalOrStart => 2,
-            Self::RunStep
-            | Self::StartStep
-            | Self::Inline
-            | Self::Database
-            | Self::Send
-            | Self::Signal => 1,
+            Self::RunStep | Self::StartStep | Self::Inline | Self::Database | Self::Send => 1,
         }
     }
 
@@ -109,7 +106,6 @@ impl WorkCall {
             Self::Child => invoke_child(ctx).await,
             Self::Send => invoke_send(ctx, env).await,
             Self::Start => invoke_start(ctx, env).await,
-            Self::Signal => invoke_signal(ctx, env).await,
             Self::SignalOrStart => invoke_signal_or_start(ctx, env).await,
         }
     }
@@ -425,8 +421,55 @@ async fn a_paused_run_refuses_a_new_start_call() {
 }
 
 #[tokio::test]
-async fn a_paused_run_refuses_a_new_signal_call() {
-    assert_new_work_call_resumes(WorkCall::Signal).await;
+async fn a_paused_run_records_a_new_signal_call() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let body_runs = Arc::new(AtomicUsize::new(0));
+    let env = WorkEnv {
+        pool: Arc::clone(&fx.pool),
+        run,
+        wf_rc: fx.wf_rc_id,
+        task_rc: fx.task_rc_id,
+        body_runs: Arc::clone(&body_runs),
+    };
+    let first = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let pool = Arc::clone(&fx.pool);
+    let wf_rc = fx.wf_rc_id;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                command(&pool, run, wf_rc, WorkflowRunCommandAction::Pause).await;
+                invoke_signal(ctx, &env).await?;
+                Ok(DurableBodyResult::Yield)
+            })
+        },
+    )
+    .await
+    .expect("the paused turn yields");
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Yield { steps_recorded: 1 }
+        ),
+        "{:?}",
+        report.outcome
+    );
+    assert_eq!(counts(&fx, run).await, (1, 0, 1));
+    let state: i16 = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("state")
+        .get(0);
+    assert_eq!(state, WorkflowRunState::Paused.to_db_code());
 }
 
 #[tokio::test]
@@ -569,4 +612,288 @@ async fn an_ending_run_drains_after_a_new_work_call_refusal() {
         .get(0);
     assert_eq!(state, WorkflowRunState::Cancelled.to_db_code());
     assert_eq!(counts(&fx, run).await.0, 0, "no new step was written");
+}
+
+async fn step_kinds(fx: &DurableFixture, run: Uuid) -> Vec<i16> {
+    fx.db
+        .client()
+        .query(
+            "SELECT kind FROM horsies.horsies_workflow_run_steps \
+             WHERE workflow_run_id = $1 ORDER BY step_seq",
+            &[&run],
+        )
+        .await
+        .expect("step kinds")
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+async fn run_state(fx: &DurableFixture, run: Uuid) -> i16 {
+    fx.db
+        .client()
+        .query_one(
+            "SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("run state")
+        .get(0)
+}
+
+#[tokio::test]
+async fn a_paused_run_does_not_quarantine_an_unregistered_inline_step() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let first = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let pool = Arc::clone(&fx.pool);
+    let wf_rc = fx.wf_rc_id;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                command(&pool, run, wf_rc, WorkflowRunCommandAction::Pause).await;
+                match ctx
+                    .inline_step(
+                        "missing.task",
+                        b"\"x\"".to_vec(),
+                        InlineStepConfig::default(),
+                        &[],
+                        |_| async { Ok(b"\"inline\"".to_vec()) },
+                    )
+                    .await
+                {
+                    Err(DurableBodyError::RunNotActive {
+                        state: HeldRunNotActive::Paused,
+                    }) => Err(DurableBodyError::RunNotActive {
+                        state: HeldRunNotActive::Paused,
+                    }),
+                    other => panic!("an unregistered inline step on a paused run gave {other:?}"),
+                }
+            })
+        },
+    )
+    .await
+    .expect("the paused turn yields");
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::RunPausedAtCall { steps_recorded: 0 }
+        ),
+        "{:?}",
+        report.outcome
+    );
+    assert_eq!(counts(&fx, run).await, (0, 0, 1));
+    assert_eq!(
+        run_state(&fx, run).await,
+        WorkflowRunState::Paused.to_db_code()
+    );
+}
+
+async fn hook_target_count(fx: &DurableFixture) -> i64 {
+    fx.db
+        .client()
+        .query_one("SELECT count(*) FROM horsies.horsies_hook_targets", &[])
+        .await
+        .expect("hook target count")
+        .get(0)
+}
+
+#[tokio::test]
+async fn a_paused_run_writes_no_hook_target_rows() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let before = hook_target_count(&fx).await;
+    let first = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let pool = Arc::clone(&fx.pool);
+    let wf_rc = fx.wf_rc_id;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                command(&pool, run, wf_rc, WorkflowRunCommandAction::Pause).await;
+                let mut request = DurableTaskRequest::new("work.echo", b"\"x\"".to_vec());
+                request.end_hooks = vec![HookTargetSpec::Task {
+                    task_name: "work.echo".to_owned(),
+                    deadline: EndHookDeadline::AfterEnd(Duration::from_secs(3_600)),
+                }];
+                match ctx.start_task(request).await {
+                    Err(DurableBodyError::RunNotActive {
+                        state: HeldRunNotActive::Paused,
+                    }) => Err(DurableBodyError::RunNotActive {
+                        state: HeldRunNotActive::Paused,
+                    }),
+                    other => {
+                        panic!("a start step with a new hook target on a paused run gave {other:?}")
+                    }
+                }
+            })
+        },
+    )
+    .await
+    .expect("the paused turn yields");
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::RunPausedAtCall { steps_recorded: 0 }
+        ),
+        "{:?}",
+        report.outcome
+    );
+    assert_eq!(hook_target_count(&fx).await, before);
+    assert_eq!(counts(&fx, run).await, (0, 0, 1));
+}
+
+async fn paused_run_records_sleep() -> (DurableFixture, Uuid) {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let first = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let pool = Arc::clone(&fx.pool);
+    let wf_rc = fx.wf_rc_id;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                command(&pool, run, wf_rc, WorkflowRunCommandAction::Pause).await;
+                ctx.sleep(DurableSleepRequest::after(Duration::from_secs(60)))
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .expect("the paused turn suspends on the sleep");
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Suspend {
+                steps_recorded: 1,
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
+    assert_eq!(counts(&fx, run).await, (1, 0, 1));
+    assert_eq!(
+        step_kinds(&fx, run).await,
+        vec![DurableStepKind::Sleep.to_db_code()]
+    );
+    assert_eq!(
+        run_state(&fx, run).await,
+        WorkflowRunState::Paused.to_db_code()
+    );
+    (fx, run)
+}
+
+async fn resumed_run_passes_sleep_without_new_step(fx: &DurableFixture, run: Uuid) {
+    fx.db
+        .client()
+        .execute(
+            "SELECT horsies.horsies_test_clock_advance(interval '61 seconds')",
+            &[],
+        )
+        .await
+        .expect("advance past the sleep");
+    command(&fx.pool, run, fx.wf_rc_id, WorkflowRunCommandAction::Resume).await;
+    let second = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &second,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                ctx.sleep(DurableSleepRequest::after(Duration::from_secs(60)))
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .expect("the resumed turn passes the sleep");
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        report.outcome
+    );
+    assert_eq!(counts(fx, run).await.0, 1, "no new sleep step");
+    assert_eq!(
+        step_kinds(fx, run).await,
+        vec![DurableStepKind::Sleep.to_db_code()]
+    );
+}
+
+async fn paused_run_records_wait() {
+    let wait_fx = DurableFixture::new().await;
+    let wait_run = wait_fx.start_parent(b"{}").await;
+    let wait_first = wait_fx
+        .claim_and_begin(wait_fx.parent_route_id, wait_fx.parent_vid)
+        .await;
+    let wait_pool = Arc::clone(&wait_fx.pool);
+    let wait_rc = wait_fx.wf_rc_id;
+    let report = run_durable_wake_up(
+        Arc::clone(&wait_fx.pool),
+        StatementLog::Off,
+        &wait_first,
+        &DurableRunOptions::for_test_url(wait_fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                command(
+                    &wait_pool,
+                    wait_run,
+                    wait_rc,
+                    WorkflowRunCommandAction::Pause,
+                )
+                .await;
+                let member = WaitMember::Signal(SignalArrival::Declared {
+                    name: "approval".to_owned(),
+                    match_key: SignalMatchKey::NoKey,
+                });
+                let until = WaitUntil::Bound(GraphTimerTarget::AfterDuration {
+                    duration_micros: 60_000_000,
+                });
+                ctx.wait_first(&[member], until).await?;
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .expect("the paused turn suspends on the wait");
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Suspend {
+                steps_recorded: 1,
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
+    assert_eq!(counts(&wait_fx, wait_run).await, (1, 0, 1));
+    assert_eq!(
+        step_kinds(&wait_fx, wait_run).await,
+        vec![DurableStepKind::WaitFirst.to_db_code()]
+    );
+    assert_eq!(
+        run_state(&wait_fx, wait_run).await,
+        WorkflowRunState::Paused.to_db_code()
+    );
+}
+
+#[tokio::test]
+async fn a_paused_run_records_a_new_sleep_and_a_new_wait() {
+    let (fx, run) = paused_run_records_sleep().await;
+    resumed_run_passes_sleep_without_new_step(&fx, run).await;
+    paused_run_records_wait().await;
 }

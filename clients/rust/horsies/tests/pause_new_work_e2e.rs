@@ -184,7 +184,7 @@ async fn a_paused_run_starts_no_new_step_and_resumes_at_the_call() {
                 .expect("the paused run is listed");
             match &paused_summary.state {
                 WorkflowRunStatus::Paused(paused) => {
-                    assert_eq!(paused.pause_reason, PauseReason::Operator)
+                    assert_eq!(paused.pause_reason, PauseReason::Operator);
                 }
                 other => panic!("the listed run is not paused: {other:?}"),
             }

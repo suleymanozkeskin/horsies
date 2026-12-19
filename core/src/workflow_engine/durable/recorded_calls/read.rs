@@ -276,7 +276,7 @@ impl DurableContext {
             RecordedReadTarget::TaskRun { .. } => Vec::new(),
         };
         let _run = self
-            .fence_with_run_locks(&mut tx, &shared, deadline)
+            .fence_resolving_with_run_locks(&mut tx, &shared, deadline)
             .await?;
         let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
         require_observed_in(
