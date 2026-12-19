@@ -373,8 +373,13 @@ async def test_two_graphs_that_name_each_other_as_children_are_refused_at_create
         horsies.Definitions(tasks=FLOW_TASKS, workflows=(_cycle_a, _cycle_b)), url=db_url
     )
     assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
-    assert 'unbounded child graph nesting' in created.error.detail, created.error.detail
-    assert all(problem.severity == 'PROBLEM' for problem in created.error.problems)
+    problems = created.error.problems
+    assert {(problem.code, problem.subject.text) for problem in problems} == {
+        (horsies.CheckProblemCode.CHILD_NESTING_CANNOT_END, 'workflow st_cycle_a version 1'),
+        (horsies.CheckProblemCode.CHILD_NESTING_CANNOT_END, 'workflow st_cycle_b version 1'),
+    }, problems
+    assert all('unbounded child graph nesting' in problem.detail for problem in problems), problems
+    assert all(problem.severity == 'PROBLEM' for problem in problems)
 
 
 _ = psycopg
