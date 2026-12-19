@@ -1,11 +1,12 @@
 """The problems of the settings and of the definitions that the core check cannot see.
 
 The core owns every bound of the definitions: the bridge reads each declared number wide and the check refuses a number
-outside its bound (`VALUE_OUT_OF_BOUND`). Here are only the causes that stop before the core check: a name or a url that
-UTF-8 cannot encode (`NAME_INVALID`, `DATABASE_URL_MALFORMED`), an error code that is not text
-(`ERROR_CODE_TEXT_INVALID`), and the settings of the app that the bridge reads in a fixed width (`VALUE_OUT_OF_BOUND`
-with the bound of the API model, `definitions.toml`). Every function reads its arguments and does no I/O. The problems
-are public `ConfigProblem`s, not host problems: a host problem carries a code of the client only.
+outside its bound (`VALUE_OUT_OF_BOUND`). Here are only the causes that stop before the core check: a text of the
+definitions or a url that UTF-8 cannot encode (`NAME_INVALID` for a name, `ERROR_CODE_TEXT_INVALID` for an error code
+text, `DATABASE_URL_MALFORMED`), an error code that is not text (`ERROR_CODE_TEXT_INVALID`), and the settings of the
+app that the bridge reads in a fixed width (`VALUE_OUT_OF_BOUND` with the bound of the API model, `definitions.toml`).
+Every function reads its arguments and does no I/O. The problems are public `ConfigProblem`s, not host problems: a host
+problem carries a code of the client only.
 """
 # pyright: reportPrivateUsage=false
 
@@ -14,7 +15,7 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
-from typing import TYPE_CHECKING, Final, cast
+from typing import TYPE_CHECKING, Final, Literal, cast
 
 from horsies._class_markers import error_code_mark_of
 from horsies._reasons import CheckProblemCode, HorsiesDefect
@@ -22,7 +23,7 @@ from horsies.core.codec import declared_error_classes
 
 if TYPE_CHECKING:
     from horsies._app import ConfigProblem
-    from horsies._definitions import DatabaseStepTask, Definitions, Task
+    from horsies._definitions import DatabaseStepTask, Definitions, KeyedRunLimit, Retry, RunLimit, Task, WorkflowDefinition
 
 METRICS_PORT_MINIMUM: Final[int] = 1
 METRICS_PORT_MAXIMUM: Final[int] = 65_535
@@ -57,25 +58,135 @@ def is_unencodable_text(text: str) -> bool:
     return False
 
 
-def _name_problems(subject: str, name: str) -> list[ConfigProblem]:
-    return [_unencodable_name(subject)] if is_unencodable_text(name) else []
-
-
 def _unencodable_name(subject: str) -> ConfigProblem:
     return _problem(CheckProblemCode.NAME_INVALID, subject, 'the name has a lone surrogate that UTF-8 cannot encode')
 
 
-def _task_problems(task: Task[object, object, object] | DatabaseStepTask[object, object, object]) -> list[ConfigProblem]:
+type TextKind = Literal[
+    'name',
+    'published value name',
+    'signal name',
+    'key field',
+    'wait target name',
+    'end hook target name',
+    'schedule target name',
+    'code',
+]
+"""What a text of the definitions is, in words for the detail of its problem."""
+
+
+@dataclasses.dataclass(frozen=True)
+class HandedText:
+    """One text of the definitions that the bridge reads as a Rust `String`, and the problem that names it when UTF-8
+    cannot encode it: `NAME_INVALID` for a name (the owner and the name rule of the core), `ERROR_CODE_TEXT_INVALID`
+    for an error code text (the code text rule; the subject `error code <code>` of the core)."""
+
+    text: str
+    code: CheckProblemCode
+    subject: str
+    what: TextKind
+
+
+def _name(text: str, subject: str, what: TextKind = 'name') -> HandedText:
+    return HandedText(text=text, code=CheckProblemCode.NAME_INVALID, subject=subject, what=what)
+
+
+def _code_text(code: str) -> HandedText:
+    return HandedText(text=code, code=CheckProblemCode.ERROR_CODE_TEXT_INVALID, subject=f'error code {code}', what='code')
+
+
+def _run_limit_texts(limit: RunLimit | KeyedRunLimit | None) -> list[HandedText]:
+    """The name of the run limit `limit` and the input field that keys it, as the bridge reads them. Pure."""
+    from horsies._definitions import KeyedRunLimit, RunLimit
+
+    match limit:
+        case None:
+            return []
+        case RunLimit():
+            return [_name(limit._name, f'run limit {limit._name}')]
+        case KeyedRunLimit():
+            owner = f'run limit {limit._limit._name}'
+            field = [] if limit._field is None else [_name(limit._field, owner, 'key field')]
+            return [_name(limit._limit._name, owner), *field]
+
+
+def _retry_code_texts(retry: Retry | None) -> list[HandedText]:
+    """The code texts of `Retry.on`, as the bridge reads them with the retry policy (`retry_declaration`); none for no
+    policy. Pure."""
+    from horsies._definitions import Retry
+    from horsies.core.retry_wire import retry_code_strings
+
+    match retry:
+        case None:
+            return []
+        case Retry():
+            return [_code_text(code) for code in retry_code_strings(retry)]
+
+
+def _task_texts(task: Task[object, object, object] | DatabaseStepTask[object, object, object]) -> list[HandedText]:
+    from horsies._definitions import Task
+
     subject = f'task {task.name}'
-    problems = _name_problems(subject, task.name)
-    problems.extend(_error_code_problems(subject, task._err_type))
-    return problems
+    texts = [_name(task.name, subject)]
+    texts.extend(_code_text(code) for code in task._error_map)
+    texts.extend(_retry_code_texts(task._retry))
+    if isinstance(task, Task):
+        texts.extend(_name(value.name, subject, 'published value name') for value in task._published)
+        texts.extend(_run_limit_texts(task._run_limit))
+    return texts
+
+
+def _workflow_texts(workflow: WorkflowDefinition) -> list[HandedText]:
+    from horsies.core.durable import _declared_signal_name
+
+    owner = f'workflow {workflow.name}'
+    version = f'{owner} version {workflow.version}'
+    texts = [_name(workflow.name, owner)]
+    texts.extend(_code_text(code) for code in workflow._error_map)
+    texts.extend(_name(_declared_signal_name(s, 'check.signal'), owner, 'signal name') for s in workflow._signals)
+    texts.extend(_name(value.name, owner, 'published value name') for value in workflow._published)
+    texts.extend(_run_limit_texts(workflow._run_limit))
+    texts.extend(_name(target.name, version, 'wait target name') for target in workflow._waits_on)
+    texts.extend(_name(hook._target.name, version, 'end hook target name') for hook in workflow._end_hooks)
+    return texts
+
+
+def definition_texts(definitions: Definitions) -> list[HandedText]:
+    """Every text of `definitions` that the bridge reads as a Rust `String`, with its owner: the tasks (name, error
+    codes, retry codes, published value names, run limit), the workflows (name, error codes, signal names, published
+    value names, run limit, wait and end hook targets), the schedules (name and target name), then each distinct queue
+    name. Pure."""
+    from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task
+
+    texts: list[HandedText] = []
+    queue_names: list[str] = []
+    for task in definitions._tasks:
+        if isinstance(task, Task):
+            # SAFETY: the isinstance above narrows to `Task` with unknown type arguments; this code reads no type argument.
+            typed_task = cast('Task[object, object, object]', task)
+            texts.extend(_task_texts(typed_task))
+            queue_names.append(typed_task._execution._queue._name)
+        elif isinstance(task, DatabaseStepTask):
+            # SAFETY: the isinstance above narrows to `DatabaseStepTask` with unknown type arguments; this code reads no type argument.
+            texts.extend(_task_texts(cast('DatabaseStepTask[object, object, object]', task)))
+    for workflow in definitions._workflows:
+        if isinstance(workflow, (DurableFunction, Graph)):
+            # SAFETY: the isinstance above narrows to `DurableFunction` or `Graph`; `WorkflowDefinition` is that union.
+            typed_workflow = cast('WorkflowDefinition', workflow)
+            texts.extend(_workflow_texts(typed_workflow))
+            queue_names.append(typed_workflow._execution._queue._name)
+    for schedule in definitions._schedules:
+        owner = f'schedule {schedule._name}'
+        texts.append(_name(schedule._name, owner))
+        texts.append(_name(schedule._target.name, owner, 'schedule target name'))
+    texts.extend(_name(queue_name, f'queue {queue_name}') for queue_name in dict.fromkeys(queue_names))
+    return texts
 
 
 @dataclasses.dataclass(frozen=True)
 class DefinitionBounds:
     """The problems of the definitions that the core cannot see, and whether the core can read the definitions at all.
-    The core cannot read a name that UTF-8 cannot encode: its check is not asked then (the bridge cannot hand the name
+    The core cannot read a text that UTF-8 cannot encode: its check is not asked then (the bridge cannot hand the text
     over)."""
 
     problems: tuple[ConfigProblem, ...]
@@ -83,32 +194,30 @@ class DefinitionBounds:
 
 
 def definition_bounds(definitions: Definitions) -> DefinitionBounds:
-    """The problems of `definitions` that the core cannot see: each name that UTF-8 cannot encode (a task, a workflow, a
-    schedule, then each distinct queue name) and each declared error code that is not text. The core checks every
-    number of the definitions (priorities, caps, timeouts, cancel graces, retry policies) itself."""
+    """The problems of `definitions` that the core cannot see: each text that the bridge reads and UTF-8 cannot encode
+    (`definition_texts`; one problem for each owner, code and text kind), then each declared error code that is not
+    text. The core checks every number of the definitions (priorities, caps, timeouts, cancel graces, retry policies)
+    itself. Pure."""
     from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task
 
-    found: list[ConfigProblem] = []
-    queue_names: list[str] = []
+    unencodable: dict[tuple[CheckProblemCode, str, str], ConfigProblem] = {}
+    for handed in definition_texts(definitions):
+        if is_unencodable_text(handed.text):
+            detail = f'the {handed.what} has a lone surrogate that UTF-8 cannot encode'
+            key = (handed.code, handed.subject, detail)
+            unencodable.setdefault(key, _problem(handed.code, handed.subject, detail))
+    found: list[ConfigProblem] = list(unencodable.values())
     for task in definitions._tasks:
-        if isinstance(task, Task):
-            typed_task = cast('Task[object, object, object]', task)
-            found.extend(_task_problems(typed_task))
-            queue_names.append(typed_task._execution._queue._name)
-        elif isinstance(task, DatabaseStepTask):
-            found.extend(_task_problems(cast('DatabaseStepTask[object, object, object]', task)))
+        if isinstance(task, (Task, DatabaseStepTask)):
+            # SAFETY: the isinstance above narrows to `Task` or `DatabaseStepTask` with unknown type arguments; this code reads no type argument.
+            typed = cast('Task[object, object, object] | DatabaseStepTask[object, object, object]', task)
+            found.extend(_error_code_problems(f'task {typed.name}', typed._err_type))
     for workflow in definitions._workflows:
         if isinstance(workflow, (DurableFunction, Graph)):
-            typed_workflow = cast('DurableFunction[object, object, object] | Graph[object, object]', workflow)
-            found.extend(_name_problems(f'workflow {workflow.name}', workflow.name))
+            # SAFETY: the isinstance above narrows to `DurableFunction` or `Graph`; `WorkflowDefinition` is that union.
+            typed_workflow = cast('WorkflowDefinition', workflow)
             found.extend(_error_code_problems(f'workflow {workflow.name}', typed_workflow._err_type))
-            queue_names.append(typed_workflow._execution._queue._name)
-    for schedule in definitions._schedules:
-        found.extend(_name_problems(f'schedule {schedule._name}', schedule._name))
-    for queue_name in dict.fromkeys(queue_names):
-        found.extend(_name_problems(f'queue {queue_name}', queue_name))
-    name_unencodable = any(problem.code is CheckProblemCode.NAME_INVALID for problem in found)
-    return DefinitionBounds(problems=tuple(found), core_can_read=not name_unencodable)
+    return DefinitionBounds(problems=tuple(found), core_can_read=not unencodable)
 
 
 def _error_code_problems(subject: str, error_type: object) -> list[ConfigProblem]:

@@ -5,9 +5,13 @@
 //! This parse checks no bound. Every declaration number is read wide
 //! ([`DeclaredNumber`]) and every task option as given, so the check of the
 //! core is the one owner of each bound: it refuses a number outside the bound
-//! of its field with `VALUE_OUT_OF_BOUND`. A dict that is not shaped as the
-//! wire form (a missing key, a number that is not an `int`, an unknown kind)
-//! is a defect of the package: `ValueError`.
+//! of its field (`VALUE_OUT_OF_BOUND`), and a duration at or below zero or
+//! with a fraction of its unit (`DURATION_NOT_ABOVE_ZERO`,
+//! `DURATION_NOT_WHOLE_MICROSECONDS`, `DURATION_NOT_WHOLE_DAYS`). Only a
+//! duration may be a `float` (a length that is not a whole number of its
+//! unit). A dict that is not shaped as the wire form (a missing key, a number
+//! that is not an `int`, or not an `int` or a `float` for a duration, an
+//! unknown kind) is a defect of the package: `ValueError`.
 
 #![deny(
     clippy::too_many_lines,
@@ -37,7 +41,7 @@ use horsies_core::host::parse_graph_blueprint_data;
 use horsies_core::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect, WirePath};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyInt, PyList};
+use pyo3::types::{PyBytes, PyDict, PyFloat, PyInt, PyList};
 
 use crate::defect::defect_py_err;
 use crate::parse_config::{opt_dict, opt_str, req_dict, req_item, req_list, req_str, req_u32};
@@ -90,6 +94,69 @@ fn opt_number(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<DeclaredNu
         Some(value) if value.is_none() => Ok(None),
         Some(value) => declared_number(&value, key).map(Some),
     }
+}
+
+/// The declared duration of the key `key` of `dict`.
+///
+/// Errors: `ValueError` when the key is missing; see [`declared_duration`].
+fn req_duration(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<DeclaredNumber> {
+    declared_duration(&req_item(dict, key)?, key)
+}
+
+/// The declared duration of the key `key` of `dict`; none when the key is
+/// missing or `None`.
+///
+/// Errors: see [`declared_duration`].
+fn opt_duration(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<DeclaredNumber>> {
+    match dict.get_item(key)? {
+        None => Ok(None),
+        Some(value) if value.is_none() => Ok(None),
+        Some(value) => declared_duration(&value, key).map(Some),
+    }
+}
+
+/// The Python number `value` of the duration key `key` (a length in the unit
+/// that the key names) as a declaration number: an `int` as
+/// [`declared_number`] reads it; a `float` that is whole as the `int` of the
+/// same value; any other `float` (a fraction of the unit, or not finite) as
+/// [`DeclaredNumber::NotWhole`] with the text that Python writes for it
+/// (`repr` of the plain `float`: `1.5`, `1e-05`, `inf`, `nan`), which Rust's
+/// `f64::from_str` reads. The check of the core gives the code of the cause.
+///
+/// Errors: `ValueError` naming `key` when `value` is neither an `int` nor a
+/// `float` (a defect of the package).
+fn declared_duration(value: &Bound<'_, PyAny>, key: &str) -> PyResult<DeclaredNumber> {
+    match (value.cast::<PyFloat>(), value.is_instance_of::<PyInt>()) {
+        (Ok(float), _) => float_duration(float, key),
+        (Err(_), true) => declared_number(value, key),
+        (Err(_), false) => Err(PyValueError::new_err(format!(
+            "key {key:?} must be an int or a float"
+        ))),
+    }
+}
+
+/// The `float` `float` of the duration key `key` as a declaration number:
+/// see [`declared_duration`].
+///
+/// Errors: a raise of the interpreter (out of memory) is passed on.
+fn float_duration(float: &Bound<'_, PyFloat>, key: &str) -> PyResult<DeclaredNumber> {
+    let py = float.py();
+    let length = float.value();
+    match length.is_finite() && length.fract() == 0.0 {
+        true => declared_number(&py.get_type::<PyInt>().call1((length,))?, key),
+        false => Ok(DeclaredNumber::NotWhole {
+            text: PyFloat::new(py, length).repr()?.to_str()?.to_owned(),
+        }),
+    }
+}
+
+/// Each item of `list` as a declared duration.
+fn duration_list(list: &Bound<'_, PyList>, key: &str) -> PyResult<Vec<DeclaredNumber>> {
+    let mut out = Vec::with_capacity(list.len());
+    for item in list.iter() {
+        out.push(declared_duration(&item, key)?);
+    }
+    Ok(out)
 }
 
 /// The Python `int` `value` of the key `key` as a declaration number:
@@ -156,15 +223,6 @@ fn each_dict<'py, T>(
             .cast::<PyDict>()
             .map_err(|_| PyValueError::new_err(format!("a {what} entry must be a dict")))?;
         out.push(parse(dict)?);
-    }
-    Ok(out)
-}
-
-/// Each item of `list` as a declaration number.
-fn number_list(list: &Bound<'_, PyList>, key: &str) -> PyResult<Vec<DeclaredNumber>> {
-    let mut out = Vec::with_capacity(list.len());
-    for item in list.iter() {
-        out.push(declared_number(&item, key)?);
     }
     Ok(out)
 }
@@ -366,7 +424,7 @@ fn parse_retention_class(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredRetention
 fn parse_retention(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredRetention> {
     match req_str(dict, "kind")?.as_str() {
         "FOREVER" => Ok(DeclaredRetention::Forever),
-        "PERIOD" => Ok(DeclaredRetention::Days(req_number(dict, "days")?)),
+        "PERIOD" => Ok(DeclaredRetention::Days(req_duration(dict, "days")?)),
         other => Err(PyValueError::new_err(format!(
             "unknown retention kind {other:?}"
         ))),
@@ -386,7 +444,7 @@ fn parse_run_limit(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredRunLimit> {
     Ok(DeclaredRunLimit {
         name: req_str(dict, "name")?,
         initial_max_open: req_number(dict, "initial_max_open")?,
-        place_reuse_after_micros: opt_number(dict, "place_reuse_after_us")?,
+        place_reuse_after_micros: opt_duration(dict, "place_reuse_after_us")?,
         when_full,
         key_field: opt_str(dict, "key_field")?,
         scope: parse_run_limit_scope(&req_str(dict, "scope")?)?,
@@ -433,7 +491,7 @@ fn parse_task(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredTask> {
             queue_name: req_str(dict, "queue_name")?,
             execution_mode: parse_execution_mode(&req_str(dict, "execution_mode")?)?,
             run_limit: parse_run_limit_binding(opt_dict(dict, "run_limit")?.as_ref())?,
-            cancel_grace: match opt_number(dict, "cancel_grace_micros")? {
+            cancel_grace: match opt_duration(dict, "cancel_grace_micros")? {
                 None => DeclaredCancelGrace::NotSet,
                 Some(micros) => DeclaredCancelGrace::Microseconds(micros),
             },
@@ -448,7 +506,7 @@ fn parse_task(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredTask> {
     Ok(DeclaredTask {
         name: req_str(dict, "name")?,
         placement,
-        timeout_micros: req_number(dict, "timeout_micros")?,
+        timeout_micros: req_duration(dict, "timeout_micros")?,
         retry: parse_retry(opt_dict(dict, "retry")?.as_ref())?,
         declared_error_codes: extract_str_list(&req_list(dict, "declared_error_codes")?)?,
         published_value_names: extract_str_list(&req_list(dict, "published_value_names")?)?,
@@ -471,14 +529,14 @@ fn parse_retry(dict: Option<&Bound<'_, PyDict>>) -> PyResult<DeclaredTaskRetry> 
 fn parse_backoff(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredBackoff> {
     match req_str(dict, "kind")?.as_str() {
         "FIXED" => Ok(DeclaredBackoff::Fixed {
-            intervals_micros: number_list(
+            intervals_micros: duration_list(
                 &req_list(dict, "intervals_micros")?,
                 "intervals_micros",
             )?,
         }),
         "EXPONENTIAL" => Ok(DeclaredBackoff::Exponential {
-            base_micros: req_number(dict, "base_micros")?,
-            max_delay: match opt_number(dict, "max_delay_micros")? {
+            base_micros: req_duration(dict, "base_micros")?,
+            max_delay: match opt_duration(dict, "max_delay_micros")? {
                 None => DeclaredMaxDelayMicros::NoCap,
                 Some(micros) => DeclaredMaxDelayMicros::AtMost(micros),
             },
@@ -528,7 +586,7 @@ fn parse_version_body(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredVersionBody>
 }
 
 fn parse_workflow_version(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredWorkflowVersion> {
-    let run_deadline = match opt_number(dict, "run_deadline_us")? {
+    let run_deadline = match opt_duration(dict, "run_deadline_us")? {
         Some(micros) => DeclaredRunDeadline::AfterDueMicros(micros),
         None => DeclaredRunDeadline::NoDeadline,
     };
@@ -554,7 +612,7 @@ fn parse_workflow_version(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredWorkflow
 fn parse_hook_target(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredHookTarget> {
     match req_str(dict, "kind")?.as_str() {
         "TASK" => {
-            let deadline = match opt_number(dict, "deadline_us")? {
+            let deadline = match opt_duration(dict, "deadline_us")? {
                 Some(micros) => DeclaredHookDeadline::AfterEndMicros(micros),
                 None => DeclaredHookDeadline::NoDeadline,
             };
@@ -606,7 +664,7 @@ fn parse_schedule_target(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredScheduleT
         "TASK" => Ok(DeclaredScheduleTarget::Task {
             task_name: req_str(dict, "task_name")?,
             priority: opt_number(dict, "priority")?,
-            deadline_after_micros: opt_number(dict, "deadline_after_us")?,
+            deadline_after_micros: opt_duration(dict, "deadline_after_us")?,
             retention,
         }),
         "WORKFLOW" => Ok(DeclaredScheduleTarget::Workflow {
@@ -631,9 +689,9 @@ fn parse_cluster_settings(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredClusterS
     Ok(DeclaredClusterSettings {
         stored_value_limit: req_number(dict, "stored_value_limit")?,
         cluster_cap,
-        worker_snapshot_days: req_number(dict, "worker_snapshot_days")?,
-        incident_record_days: req_number(dict, "incident_record_days")?,
-        request_record_days: req_number(dict, "request_record_days")?,
+        worker_snapshot_days: req_duration(dict, "worker_snapshot_days")?,
+        incident_record_days: req_duration(dict, "incident_record_days")?,
+        request_record_days: req_duration(dict, "request_record_days")?,
         batches_at_once: req_number(dict, "batches_at_once")?,
         lock_entries_for_other_apps: req_number(dict, "lock_entries_for_other_apps")?,
     })

@@ -330,18 +330,19 @@ def test_a_process_class_with_no_recycle_setting_is_compiled_with_no_recycle_and
     assert (isolated['recycle_after_count'], isolated['recycle_above_memory_bytes']) == (100, 1024)
 
 
-def test_a_horizon_of_the_cluster_is_compiled_to_whole_days_and_a_part_of_a_day_is_dropped() -> None:
+def test_a_horizon_of_the_cluster_is_compiled_to_its_days_and_a_part_of_a_day_is_kept_as_a_fraction() -> None:
+    """The check of the core refuses a part of a day (`DURATION_NOT_WHOLE_DAYS`): the compile cuts nothing."""
     cluster = horsies.Cluster(
         worker_snapshots=timedelta(days=2),
-        incident_records=timedelta(days=14, hours=23),
+        incident_records=timedelta(days=14, hours=18),
         repeat_records=timedelta(days=3, hours=12),
     )
     app_defs: Any
     app_defs = compile_mod.compile_app_definitions(_ASYNC_DEFINITIONS, cluster=cluster)
     settings = app_defs['cluster_settings']
-    assert (settings['worker_snapshot_days'], settings['incident_record_days'], settings['request_record_days']) == (2, 14, 3)
+    assert (settings['worker_snapshot_days'], settings['incident_record_days'], settings['request_record_days']) == (2, 14.75, 3.5)
     below_a_day: Any
     below_a_day = compile_mod.compile_app_definitions(
         _ASYNC_DEFINITIONS, cluster=horsies.Cluster(worker_snapshots=timedelta(hours=12))
     )
-    assert below_a_day['cluster_settings']['worker_snapshot_days'] == 0
+    assert below_a_day['cluster_settings']['worker_snapshot_days'] == 0.5

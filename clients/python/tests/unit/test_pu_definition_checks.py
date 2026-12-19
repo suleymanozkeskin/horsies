@@ -76,7 +76,9 @@ def test_a_shared_task_with_a_def_body_and_a_cancel_grace_is_refused_because_a_t
     (problem,) = created.error.problems
     assert problem.code is horsies.CheckProblemCode.CANCEL_GRACE_ON_BLOCKING_SHARED_TASK
     assert problem.subject.text == 'task pu_def_grace'
-    assert 'remove `cancel_grace`' in problem.detail
+    # The detail is the core's (the rule moved to the core): the declared grace and why a thread seat takes none.
+    assert '`cancel_grace_micros` is 1000000' in problem.detail, problem.detail
+    assert 'thread seat, which cannot be cancelled' in problem.detail, problem.detail
 
 
 @pytest.mark.parametrize('execution', [horsies.Execution.SHARED, horsies.Execution.ISOLATED])

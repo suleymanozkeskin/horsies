@@ -78,8 +78,18 @@ if TYPE_CHECKING:
     )
 
 
-def _td_days(td: timedelta) -> int:
-    return int(td.total_seconds() // 86_400)
+def _td_days(td: timedelta) -> int | float:
+    """The length `td` in days, for a declared length in whole days (a window of the cluster settings): an `int` when
+    `td` is a whole number of days, else its days with the fraction, as the `float` nearest to the exact quotient (the
+    check of the core refuses it with `DURATION_NOT_WHOLE_DAYS`, or `DURATION_NOT_ABOVE_ZERO` at or below zero). No
+    length is cut to whole days. Pure."""
+    one_day = timedelta(seconds=86_400)
+    whole_days, part_of_a_day = divmod(td, one_day)
+    match part_of_a_day == timedelta(0):
+        case True:
+            return whole_days
+        case False:
+            return td / one_day
 
 
 def _retention_dict(ret: Retention) -> BridgeDict:
@@ -148,19 +158,25 @@ def _queue_declaration(queue: Queue) -> BridgeDict:
 
 
 def _queue_declarations(definitions: Definitions) -> list[BridgeDict]:
-    """The queues that the tasks and the workflows of `definitions` name, each name once (the first queue of a name)."""
+    """The queues that the tasks and the workflows of `definitions` name: each distinct declaration once, in the order
+    of first use. Two identical declarations are one entry; two declarations of one name with other settings are two
+    entries, and the check of the core reports the name (`QUEUE_NAME_REPEATED`). Pure."""
     from horsies._definitions import Task
 
-    seen: dict[str, BridgeDict] = {}
-    for t in definitions._tasks:
-        if isinstance(t, Task) and t._execution.queue.name not in seen:
-            seen[t._execution.queue.name] = _queue_declaration(t._execution.queue)
+    queues: list[Queue] = [t._execution.queue for t in definitions._tasks if isinstance(t, Task)]
     for wf in definitions._workflows:
         # SAFETY: `AnyWorkflow` has one subclass, `_WorkflowBase`, whose subclasses are `DurableFunction` and `Graph`; `WorkflowDefinition` is that union.
-        wf_impl = cast('WorkflowDefinition', wf)
-        if wf_impl._execution.queue.name not in seen:
-            seen[wf_impl._execution.queue.name] = _queue_declaration(wf_impl._execution.queue)
-    return list(seen.values())
+        queues.append(cast('WorkflowDefinition', wf)._execution.queue)
+    return _distinct([_queue_declaration(queue) for queue in queues])
+
+
+def _distinct(declarations: list[BridgeDict]) -> list[BridgeDict]:
+    """`declarations` without a later entry equal to an earlier one, in their order. Pure."""
+    distinct: list[BridgeDict] = []
+    for declaration in declarations:
+        if declaration not in distinct:
+            distinct.append(declaration)
+    return distinct
 
 
 def compile_app_definitions(
@@ -175,13 +191,11 @@ def compile_app_definitions(
     ret_seen: set[tuple[str, str, int | None]] = set()
     retention_classes: list[BridgeDict] = []
     error_codes_seen: set[str] = set()
-    run_limits_seen: dict[str, BridgeDict] = {}
+    run_limits: list[BridgeDict] = []
     tasks_list: list[BridgeDict] = []
-    workflows_by_name: dict[str, BridgeDict] = {}
+    workflows_by_name: dict[str, _WorkflowDeclaration] = {}
     workflow_versions: list[BridgeDict] = []
     code_schedules: list[BridgeDict] = []
-    signal_entries_of: dict[str, list[BridgeDict]] = {}
-    published_names_of: dict[str, list[str]] = {}
 
     def _add_ret(family: str, ret: Retention) -> None:
         key = (family, 'FOREVER' if ret._days is None else 'PERIOD', ret._days)
@@ -192,21 +206,25 @@ def compile_app_definitions(
             retention_classes.append(entry)
 
     def _add_run_limit(rl: RunLimit | KeyedRunLimit | None) -> None:
+        """Lists the run limit declaration of `rl` once: two identical declarations are one entry; two declarations of
+        one name with other settings (or another scope) are two entries, and the core reports the name
+        (`RUN_LIMIT_NAME_REPEATED`)."""
         if rl is None:
             return
         if isinstance(rl, RunLimit):
             base, scope, key_field = rl, 'WHOLE_LIMIT', None
         else:
             base, scope, key_field = rl._limit, rl._scope, rl._field
-        if base._name not in run_limits_seen:
-            run_limits_seen[base._name] = {
-                'name': base._name,
-                'initial_max_open': base._initial_max_open,
-                'place_reuse_after_us': None if base._place_reuse_delay is None else td_us(base._place_reuse_delay),
-                'when_full': base._when_full.value,
-                'key_field': key_field,
-                'scope': scope,
-            }
+        declaration: BridgeDict = {
+            'name': base._name,
+            'initial_max_open': base._initial_max_open,
+            'place_reuse_after_us': None if base._place_reuse_delay is None else td_us(base._place_reuse_delay),
+            'when_full': base._when_full.value,
+            'key_field': key_field,
+            'scope': scope,
+        }
+        if declaration not in run_limits:
+            run_limits.append(declaration)
 
     for t in definitions._tasks:
         if isinstance(t, Task):
@@ -250,32 +268,12 @@ def compile_app_definitions(
         _add_run_limit(wf_impl._run_limit)
         error_codes_seen.update(wf_impl._error_map.keys())
         form = 'DURABLE_FUNCTION' if isinstance(wf, DurableFunction) else 'GRAPH'
-        sig_entries: list[BridgeDict] = []
-        sig_names: list[str] = []
-        for s in wf_impl._signals:
-            s_name = _declared_signal_name(s, 'compile.signal')
-            sig_entries.append({'name': s_name, 'buffer_limit': _declared_buffer_limit(s)})
-            sig_names.append(s_name)
-        if wf.name not in workflows_by_name:
-            published_names = [p.name for p in wf_impl._published]
-            signal_entries_of[wf.name] = sig_entries
-            published_names_of[wf.name] = published_names
-            workflows_by_name[wf.name] = {
-                'name': wf.name,
-                'form': form,
-                'signals': sig_entries,
-                'published_value_names': published_names,
-            }
-        else:
-            existing_sigs = signal_entries_of[wf.name]
-            existing_names = {str(s['name']) for s in existing_sigs}
-            for se in sig_entries:
-                if str(se['name']) not in existing_names:
-                    existing_sigs.append(se)
-            existing_pubs = published_names_of[wf.name]
-            for p in wf_impl._published:
-                if p.name not in existing_pubs:
-                    existing_pubs.append(p.name)
+        sig_names = [_declared_signal_name(s, 'compile.signal') for s in wf_impl._signals]
+        declaration = workflows_by_name.setdefault(wf.name, _WorkflowDeclaration(name=wf.name, form=form))
+        declaration.merge_version(
+            [(name, _declared_buffer_limit(s)) for name, s in zip(sig_names, wf_impl._signals, strict=True)],
+            [p.name for p in wf_impl._published],
+        )
 
         ver_entry: BridgeDict = {
             'workflow_name': wf.name,
@@ -305,14 +303,53 @@ def compile_app_definitions(
         'queues': _queue_declarations(definitions),
         'retention_classes': retention_classes,
         'error_codes': sorted(error_codes_seen),
-        'run_limits': list(run_limits_seen.values()),
+        'run_limits': run_limits,
         'tasks': tasks_list,
-        'workflows': list(workflows_by_name.values()),
+        'workflows': [declaration.bridge_dict() for declaration in workflows_by_name.values()],
         'workflow_versions': workflow_versions,
         'code_schedules': code_schedules,
         'cluster_settings': _compile_cluster_settings(cluster),
     }
     return app_defs
+
+
+@dataclasses.dataclass
+class _WorkflowDeclaration:
+    """The one declaration of a workflow name, merged from its versions in the order of the definitions: the form of
+    its first version, the signals and the published value names of all its versions (`merge_version`)."""
+
+    name: str
+    form: str
+    signals: list[tuple[str, int]] = dataclasses.field(default_factory=list[tuple[str, int]])
+    published_value_names: list[str] = dataclasses.field(default_factory=list[str])
+
+    def merge_version(self, signals: list[tuple[str, int]], published_names: list[str]) -> None:
+        """Merges the signals and the published value names of one version.
+
+        - `signals`: each distinct `(name, buffer_limit)` pair once, in the order of the versions. A name with two
+          limits is two entries, and the core reports `SIGNAL_BUFFER_LIMIT_CONFLICT`.
+        - `published_names`: a name is appended until the list holds it as many times as this version lists it. A
+          version that lists a name twice gives two entries, and the core reports `PUBLISHED_VALUE_NAME_REPEATED`;
+          two versions that list it once each give one entry.
+
+        A version of another form is not merged into the form: the core reports `WORKFLOW_FORM_MISMATCH`. The client
+        reports none of these codes itself. Effects: it changes this declaration only."""
+        for pair in signals:
+            if pair not in self.signals:
+                self.signals.append(pair)
+        for index, value_name in enumerate(published_names):
+            times_in_version = published_names[: index + 1].count(value_name)
+            if self.published_value_names.count(value_name) < times_in_version:
+                self.published_value_names.append(value_name)
+
+    def bridge_dict(self) -> BridgeDict:
+        """The declaration as the bridge reads it (`parse_workflow`). Pure."""
+        return {
+            'name': self.name,
+            'form': self.form,
+            'signals': [{'name': name, 'buffer_limit': limit} for name, limit in self.signals],
+            'published_value_names': list(self.published_value_names),
+        }
 
 
 def _declared_buffer_limit(signal_cls: type[object]) -> int:
@@ -573,7 +610,12 @@ def compile_app_code(
     value_codec: ValueCodec | None = None,
     event_loop: asyncio.AbstractEventLoop | None = None,
 ) -> BridgeDict:
-    """Compile Python task/db-step/workflow bodies, value checks, hooks, and codec for `parse_app_code`."""
+    """Compile Python task/db-step/workflow bodies, value checks, hooks, and codec for `parse_app_code`.
+
+    A task name of one kind is one body: the first queued task (database step task) of a name gives the body and the
+    value checks of the name, and a later one of the same kind and name gives none. The check of the core reports the
+    repeated name (`TASK_NAME_REPEATED`), and each declaration of the name has a body of its kind, so the repeat is its
+    one problem."""
     from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task
 
     tasks_map: dict[str, BridgeDict] = {}
@@ -583,6 +625,8 @@ def compile_app_code(
     value_types: list[BridgeDict] = []
 
     for t in definitions._tasks:
+        if t.name in (tasks_map if isinstance(t, Task) else db_steps_map):
+            continue
         if isinstance(t, Task):
             # SAFETY: the isinstance above narrows to `Task` with unknown type arguments; `Any` names them, and this code reads no type argument.
             t_impl = cast('Task[Any, Any, Any]', t)

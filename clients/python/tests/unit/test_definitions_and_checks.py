@@ -395,7 +395,7 @@ def test_check_flags_retry_policy_violations() -> None:
     codes = {p.code for p in res.error.problems}
     assert CheckProblemCode.RETRY_POLICY_HAS_NO_CODES in codes
     assert CheckProblemCode.RETRY_CODE_NAMED_TWICE in codes
-    assert CheckProblemCode.DURATION_NOT_ABOVE_ZERO in codes or CheckProblemCode.VALUE_OUT_OF_BOUND in codes
+    assert CheckProblemCode.DURATION_NOT_ABOVE_ZERO in codes
 
 
 def test_check_flags_end_hook_mismatch_and_unlisted_target() -> None:
@@ -431,8 +431,11 @@ def test_check_flags_end_hook_mismatch_and_unlisted_target() -> None:
     assert CheckProblemCode.DEFINITION_REFERENCED_NOT_LISTED in codes
 
 
-def test_check_flags_run_limit_scope_and_end_hook_target_key() -> None:
-    """Sharing one `RunLimit` with conflicting scopes and attaching a keyed limit to an end hook are both caught."""
+def test_check_flags_one_run_limit_shared_with_two_scopes() -> None:
+    """Sharing one `RunLimit` with conflicting scopes is two declarations of one name (`RUN_LIMIT_NAME_REPEATED`) whose
+    scope a binding does not fit (`RUN_LIMIT_SCOPE_INVALID`). The end hook target binds the limit per creating run, which
+    no input field keys: it is no `RUN_LIMIT_KEY_ON_END_HOOK_TARGET` (the client listed only the first, input-keyed
+    declaration before, and the core read the hook target as keyed by it)."""
     shared_limit = RunLimit('shared_lim', initial_max_open=2, when_full=WhenFull.WAIT)
 
     @horsies.task(
@@ -475,8 +478,44 @@ def test_check_flags_run_limit_scope_and_end_hook_target_key() -> None:
     assert isinstance(res, Err), res
     assert isinstance(res.error, InvalidConfig)
     codes = {p.code for p in res.error.problems}
+    assert CheckProblemCode.RUN_LIMIT_NAME_REPEATED in codes
     assert CheckProblemCode.RUN_LIMIT_SCOPE_INVALID in codes
-    assert CheckProblemCode.RUN_LIMIT_KEY_ON_END_HOOK_TARGET in codes
+    assert CheckProblemCode.RUN_LIMIT_KEY_ON_END_HOOK_TARGET not in codes
+
+
+def test_check_flags_an_end_hook_target_with_a_run_limit_keyed_by_an_input_field() -> None:
+    hook_limit = RunLimit('hook_lim', initial_max_open=2, when_full=WhenFull.WAIT)
+
+    @horsies.task(
+        'lim_keyed_hook',
+        **_SHARED,
+        timeout=timedelta(seconds=5),
+        retry=Retry.none(),
+        retention=_RET_7D,
+        run_limit=hook_limit.per_key(lambda h: h.run.input.tenant_id, field='run'),
+    )
+    async def lim_keyed_hook(attempt: AsyncAttempt, h: RunEndHookInput[_JobInput, int, object]) -> TaskResult[None]:
+        _ = (attempt, h)
+        return Ok(None)
+
+    @horsies.durable_function(
+        'wf_keyed_hook',
+        version=1,
+        **_WF_SHARED,
+        deadline=timedelta(minutes=5),
+        retention=_RET_7D,
+        end_hooks=(EndHook.task(lim_keyed_hook),),
+    )
+    async def wf_keyed_hook(ctx: AsyncWorkflowContext, d: _JobInput) -> WorkflowResult[int]:
+        _ = ctx
+        return Ok(d.value)
+
+    res = horsies.check(Definitions(tasks=(lim_keyed_hook,), workflows=(wf_keyed_hook,)))
+    assert isinstance(res, Err), res
+    assert isinstance(res.error, InvalidConfig)
+    assert [(p.code, p.subject.text) for p in res.error.problems] == [
+        (CheckProblemCode.RUN_LIMIT_KEY_ON_END_HOOK_TARGET, 'workflow wf_keyed_hook version 1')
+    ]
 
 
 @pytest.mark.parametrize(

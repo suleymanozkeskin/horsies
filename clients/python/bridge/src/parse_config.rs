@@ -10,6 +10,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -255,13 +256,20 @@ fn parse_child_launch(dict: &Bound<'_, PyDict>) -> PyResult<ChildLaunchSettings>
     })
 }
 
+/// The command of a child: the program and its arguments as the operating
+/// system reads them. A `str` is read as an OS string (`os.fsencode`): a part
+/// that holds bytes that are not UTF-8 (a path that Python decoded with
+/// `surrogateescape`) reaches the check, which refuses it with
+/// `COMMAND_NOT_UTF8`.
+///
+/// Errors: `ValueError` for a dict that is not shaped as the wire form; a
+/// `TypeError` of the interpreter for a part that is not a `str`.
 fn parse_command(dict: &Bound<'_, PyDict>) -> PyResult<ChildCommand> {
-    let program = PathBuf::from(req_str(dict, "program")?);
+    let program: PathBuf = req_item(dict, "program")?.extract()?;
     let args_list = req_list(dict, "args")?;
     let mut args = Vec::with_capacity(args_list.len());
     for item in args_list.iter() {
-        let s: String = item.extract()?;
-        args.push(s.into());
+        args.push(item.extract::<OsString>()?);
     }
     Ok(ChildCommand { program, args })
 }

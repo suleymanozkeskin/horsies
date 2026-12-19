@@ -39,11 +39,12 @@ use horsies_core::host::{
     GraphBuildContext, GraphBuildUserError, GraphTextBuilder, GraphTextFuture, HandlerError,
     HostBodyEnd, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks,
     ReturnedFailedOutcome, RunStopRequest, StoredValueOwner, StoredValueTypeCheck, TaskError,
-    TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistry, TextGraphBuilder, TypeMismatch,
+    TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
+    TextGraphBuilder, TypeMismatch,
     UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkflowCode, WorkflowCodeKey,
     WorkflowVersionNumber,
 };
-use horsies_core::refusal::{BoundedText, RegisteredName};
+use horsies_core::refusal::{BoundedText, RegisteredName, RegisteredNameRefused};
 use horsies_core::testing::{
     AsyncStandIn, AttemptView, BlockingStandIn, DatabaseStepStandIn, StandInFailure, StandInResult,
 };
@@ -341,6 +342,15 @@ fn segment_limit_of(limit: &DeclaredNumber) -> Option<SegmentStepLimit> {
     SegmentStepLimit::new(narrow).ok()
 }
 
+/// The bodies of the queued tasks of the `tasks` dict, each under its name.
+///
+/// A name that the task registry refuses (an empty name), or a name that has
+/// a body already, gets no body and raises nothing: the check refuses the
+/// declaration (`NAME_INVALID`, `TASK_NAME_REPEATED`) and reads no body under
+/// such a name, so the cause is one problem of the check. The first body of
+/// a name is its body.
+///
+/// Errors: `ValueError` for an entry that is not shaped as the wire form.
 fn parse_task_bodies(
     dict: &Bound<'_, PyDict>,
     loop_slot: &EventLoopSlot,
@@ -371,13 +381,29 @@ fn parse_task_bodies(
                 metadata: TaskMetadata::default(),
             }
         };
-        registry
-            .register(name, registered)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        match registry.register(name, registered) {
+            Ok(()) => {}
+            // The check reports the name (`NAME_INVALID`) or its repeat
+            // (`TASK_NAME_REPEATED`); the body is not registered.
+            Err(
+                TaskRegistrationRefused::NameEmpty
+                | TaskRegistrationRefused::NameRegistered { .. },
+            ) => {}
+        }
     }
     Ok(registry)
 }
 
+/// The bodies of the database step tasks of the `database_steps` dict, each
+/// under its name.
+///
+/// A name that a registered name cannot hold (empty, or above
+/// `DEFINITION_NAME_MAX_BYTES`), or a name that has a body already, gets no
+/// body and raises nothing: the check refuses the declaration
+/// (`NAME_INVALID`, `TASK_NAME_REPEATED`) and reads no body under such a
+/// name. The first body of a name is its body.
+///
+/// Errors: `ValueError` for an entry that is not shaped as the wire form.
 fn parse_db_step_bodies(
     dict: &Bound<'_, PyDict>,
     loop_slot: &EventLoopSlot,
@@ -385,19 +411,25 @@ fn parse_db_step_bodies(
     let mut map = BTreeMap::new();
     for (k, v) in dict.iter() {
         let name_str: String = k.extract()?;
-        let name = RegisteredName::new(name_str.clone())
-            .map_err(|e| PyValueError::new_err(format!("database_steps[{name_str}]: {e}")))?;
         let entry = v.cast::<PyDict>().map_err(|_| {
             PyValueError::new_err(format!("database_steps[{name_str}] must be dict"))
         })?;
         let is_blocking = req_bool(entry, "is_blocking")?;
         let callable = req_item(entry, "body")?.unbind();
+        let name = match RegisteredName::new(name_str) {
+            Ok(name) => name,
+            // The check reports the name (`NAME_INVALID`); the body is not
+            // registered.
+            Err(RegisteredNameRefused::Empty | RegisteredNameRefused::AboveMaximum { .. }) => {
+                continue
+            }
+        };
         let body: Arc<dyn DatabaseStepBody> = Arc::new(PyDatabaseStepBody {
             callable,
             is_blocking,
             loop_slot: loop_slot.clone(),
         });
-        let _prev = map.insert(name, body);
+        let _first_body = map.entry(name).or_insert(body);
     }
     Ok(map)
 }

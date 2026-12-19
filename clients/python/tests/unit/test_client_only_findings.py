@@ -1,4 +1,5 @@
-"""The three Python body checks as host problems, the host problems of the body scan, and their wiring into `create` and `check`."""
+"""The two Python body checks as host problems, the host problems of the body scan, and their wiring into `create` and `check`.
+A cancel grace on a `def` body is a rule of the core (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`), not a host problem."""
 
 from __future__ import annotations
 
@@ -124,9 +125,8 @@ def test_a_final_declared_error_is_found_and_an_open_one_is_not() -> None:
     assert python_language_problems(horsies.Definitions(tasks=(_open_error_task,))) == []
 
 
-def test_cancel_grace_on_a_def_body_is_found_and_a_def_body_without_it_is_not() -> None:
-    found = python_language_problems(horsies.Definitions(tasks=(_blocking_with_grace,)))
-    assert _codes(found) == {'CANCEL_GRACE_ON_BLOCKING_SHARED_TASK'}
+def test_cancel_grace_on_a_def_body_is_no_host_problem_the_core_reports_it() -> None:
+    assert python_language_problems(horsies.Definitions(tasks=(_blocking_with_grace,))) == []
     assert python_language_problems(horsies.Definitions(tasks=(_blocking_plain,))) == []
 
 
@@ -273,8 +273,11 @@ def test_a_graph_builder_with_no_source_is_a_finding_that_check_lists_and_create
 def test_check_refuses_cancel_grace_on_a_def_body() -> None:
     checked = horsies.check(horsies.Definitions(tasks=(_blocking_with_grace,)))
     assert isinstance(checked, horsies.Err)
-    assert {p.code for p in checked.error.problems} == {horsies.CheckProblemCode.CANCEL_GRACE_ON_BLOCKING_SHARED_TASK}
+    assert [(p.code, p.subject.text) for p in checked.error.problems] == [
+        (horsies.CheckProblemCode.CANCEL_GRACE_ON_BLOCKING_SHARED_TASK, 'task cof_blocking_with_grace')
+    ]
     assert checked.error.problems[0].severity == 'PROBLEM'
+    assert isinstance(horsies.check(horsies.Definitions(tasks=(_blocking_plain,))), horsies.Ok)
 
 
 def test_horsies_check_prints_the_findings_of_a_passed_check(

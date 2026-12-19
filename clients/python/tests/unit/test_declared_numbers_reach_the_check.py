@@ -3,6 +3,7 @@
 
 - A Python `int` of any width in a declaration field is one `VALUE_OUT_OF_BOUND` of that field at `check` and at
   `create`, with the number as written; the bridge raised `OverflowError` for a number outside the width of its field.
+  A duration at or below zero (retention days) is one `DURATION_NOT_ABOVE_ZERO` instead (spec: one code per cause).
 - A task option outside its bound (a retry wait below 1 s, a jitter above 100, a cap of the longest wait of 0) is
   refused at `check` and at `create`; the bridge built empty stored options of it and `create` accepted it.
 - A workflow version that the code registry cannot hold is one problem of the version, not a raise of the bridge.
@@ -32,6 +33,7 @@ SECOND: Final = timedelta(seconds=1)
 WEEK: Final = horsies.Retention.days(7)
 NO_RETRY: Final = horsies.Retry.none()
 OUT_OF_BOUND: Final = horsies.CheckProblemCode.VALUE_OUT_OF_BOUND
+NOT_ABOVE_ZERO: Final = horsies.CheckProblemCode.DURATION_NOT_ABOVE_ZERO
 
 WIDE_NUMBERS: Final = [
     pytest.param(2**63, id='2**63'),
@@ -75,15 +77,20 @@ LONGEST_TIMEDELTA_MICROS: Final = 86_399_999_913_600_000_000
 
 @dataclass(frozen=True)
 class Refusal:
-    """One refused declaration: the definitions, and the subject and the detail of its one problem."""
+    """One refused declaration: the definitions, and the subject, the detail and the code of its one problem."""
 
     definitions: horsies.Definitions
     subject: str
     detail: str
+    code: horsies.CheckProblemCode = OUT_OF_BOUND
 
 
 def _detail(field: str, number: int, bound: str) -> str:
     return f'`{field}` is {number}; the bound is {bound}'
+
+
+def _not_above_zero_detail(field: str, number: int) -> str:
+    return f'`{field}` is {number}; a duration is above zero'
 
 
 def _task(
@@ -200,9 +207,12 @@ def _schedule_catch_up(number: int) -> Refusal:
 
 
 def _retention_days(number: int) -> Refusal:
-    task = _task('decl_retention', retention=horsies.Retention.days(number))
-    detail = _detail('retention days', number, RETENTION_BOUND)
-    return Refusal(horsies.Definitions(tasks=(task,)), 'retention classes', detail)
+    """Retention days are a duration: at or below zero it is `DURATION_NOT_ABOVE_ZERO`, above its bound
+    `VALUE_OUT_OF_BOUND` (spec: `catalog.toml`, one code per cause)."""
+    definitions = horsies.Definitions(tasks=(_task('decl_retention', retention=horsies.Retention.days(number)),))
+    if number <= 0:
+        return Refusal(definitions, 'retention classes', _not_above_zero_detail('retention days', number), NOT_ABOVE_ZERO)
+    return Refusal(definitions, 'retention classes', _detail('retention days', number, RETENTION_BOUND))
 
 
 def _queue_cap(number: int) -> Refusal:
@@ -230,7 +240,7 @@ def _only_problem(answer: horsies.Ok[object] | horsies.Err[horsies.InvalidConfig
 
 
 def _refused_once_at_check_and_create(refusal: Refusal) -> None:
-    expected = (OUT_OF_BOUND, refusal.subject, refusal.detail)
+    expected = (refusal.code, refusal.subject, refusal.detail)
     assert _only_problem(horsies.check(refusal.definitions)) == expected
     created = horsies.AsyncHorsies.create(refusal.definitions, database=horsies.Database(url=URL))
     assert _only_problem(created) == expected
@@ -334,33 +344,39 @@ HALF_SECOND: Final = timedelta(milliseconds=500)
 REFUSED_OPTIONS: Final[list[Any]] = [
     pytest.param(
         horsies.Retry.fixed(max_attempts=3, delay=HALF_SECOND, on=(_Busy,)),
+        OUT_OF_BOUND,
         _detail('interval_micros', 500_000, RETRY_WAIT_BOUND),
         id='fixed-delay-below-1s',
     ),
     pytest.param(
         horsies.Retry.fixed(max_attempts=3, delay=SECOND, on=(_Busy,), jitter_pct=101),
+        OUT_OF_BOUND,
         _detail('jitter_percent', 101, JITTER_BOUND),
         id='jitter-101',
     ),
     pytest.param(
         horsies.Retry.exponential(max_attempts=3, base=HALF_SECOND, max_delay=10 * SECOND, jitter_pct=0, on=(_Busy,)),
+        OUT_OF_BOUND,
         _detail('base_micros', 500_000, RETRY_WAIT_BOUND),
         id='exponential-base-below-1s',
     ),
     pytest.param(
         horsies.Retry.exponential(max_attempts=3, base=SECOND, max_delay=timedelta(0), jitter_pct=0, on=(_Busy,)),
-        _detail('max_delay_micros', 0, MAX_DELAY_BOUND),
+        NOT_ABOVE_ZERO,
+        _not_above_zero_detail('max_delay_micros', 0),
         id='exponential-max-delay-0',
     ),
 ]
+"""Each retry option outside its bound, with the code of its cause: a length of zero is `DURATION_NOT_ABOVE_ZERO`, a
+number above zero outside its bound `VALUE_OUT_OF_BOUND`."""
 
 
-@pytest.mark.parametrize(('retry', 'detail'), REFUSED_OPTIONS)
-def test_a_retry_option_outside_its_bound_is_one_value_out_of_bound_of_the_task_at_check_and_at_create(
-    retry: horsies.Retry, detail: str
+@pytest.mark.parametrize(('retry', 'code', 'detail'), REFUSED_OPTIONS)
+def test_a_retry_option_outside_its_bound_is_one_problem_of_the_task_with_the_code_of_its_cause_at_check_and_at_create(
+    retry: horsies.Retry, code: horsies.CheckProblemCode, detail: str
 ) -> None:
     task = _retrying_task('decl_retry_option', retry)
-    _refused_once_at_check_and_create(Refusal(horsies.Definitions(tasks=(task,)), 'task decl_retry_option', detail))
+    _refused_once_at_check_and_create(Refusal(horsies.Definitions(tasks=(task,)), 'task decl_retry_option', detail, code))
 
 
 # --- the cluster settings: part of the definitions, given on the worker ----------------------------------------------
