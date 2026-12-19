@@ -315,9 +315,9 @@ async def main() -> None:
         fire_time = datetime.now(timezone.utc).replace(minute=45, second=0, microsecond=0) + timedelta(hours=1)
         match await app.schedules.fire("digest_hourly", fire_time=fire_time, reason="send it now"):
             case Fired(run, at):
-                print(f"fired {at.isoformat()} as {run.to_text()}")
+                print(f"fired {at.isoformat()} as {run.id.to_text()}")
             case AlreadyFired(run, at):
-                print(f"fire time {at.isoformat()} had fired already as {run.to_text()}")
+                print(f"fire time {at.isoformat()} had fired already as {run.id.to_text()}")
             case other:
                 raise SystemExit(f"fire refused: {other}")
 
