@@ -153,7 +153,10 @@ export const processBatchBody = implement(processBatch, {
   checkInputs: [{ fileNames: ["a.csv", "b.csv"] }, { fileNames: [] }],
   build(g, input) {
     const files = input.fileNames.map((fileName, index) => g.task(`file_${index}`, processFile, { fileName }));
-    const allEnded = files.length > 0 ? AllOf(files.map((node) => node.ended())) : undefined;
+    // A join takes at least one member (a non-empty tuple): with no file there is no join.
+    const [firstFile, ...otherFiles] = files;
+    const allEnded =
+      firstFile === undefined ? undefined : AllOf([firstFile.ended(), ...otherFiles.map((node) => node.ended())]);
     const summary = g.task("summarize", summarize, { outcomes: outcomesOf(files) }, { waitsFor: allEnded });
     return g.end({ output: summary, completesWhen: AllOf([summary]) });
   },
@@ -206,7 +209,8 @@ export const gate = defineGraph({
 export const gateBody = implement(gate, {
   checkInputs: [{ failing: [] }, { failing: ["lint", "unit"] }],
   build(g, input) {
-    const checks = ["unit", "lint", "e2e"].map((name) => g.task(name, runCheck, { name, failing: input.failing }));
+    const check = (name: string) => g.task(name, runCheck, { name, failing: input.failing });
+    const checks = [check("unit"), check("lint"), check("e2e")] as const;
     const deployed = g.task("deploy", deploy, { version: "2.0.0" }, { waitsFor: QuorumOf(2, checks) });
     return g.end({ output: deployed, completesWhen: AllOf([deployed]) });
   },

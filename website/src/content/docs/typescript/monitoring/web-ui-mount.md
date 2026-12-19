@@ -132,9 +132,10 @@ export const reportBatchBody = implement(reportBatch, {
   checkInputs: [{ names: ["a", "b"], seconds: 1 }],
   build(g, input) {
     const nodes = input.names.map((name, i) => g.task(`report_${i}`, buildReport, { name, seconds: input.seconds }));
+    const [first, ...rest] = nodes;
     const last = nodes[nodes.length - 1];
-    if (last === undefined) throw new Error("names is empty");
-    return g.end({ output: last, completesWhen: AllOf(nodes) });
+    if (first === undefined || last === undefined) throw new Error("names is empty");
+    return g.end({ output: last, completesWhen: AllOf([first, ...rest]) });
   },
 });
 

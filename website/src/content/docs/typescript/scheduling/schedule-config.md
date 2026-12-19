@@ -327,10 +327,10 @@ try {
   const fired = await app.schedules.fire("digest_hourly", { fireTime: nextHour, reason: "send it now" });
   switch (fired.kind) {
     case "FIRED":
-      console.log(`fired ${fired.fireTime.toISOString()} as ${fired.run.toText()}`);
+      console.log(`fired ${fired.fireTime.toISOString()} as ${fired.run.id.toText()}`);
       break;
     case "ALREADY_FIRED":
-      console.log(`fire time ${fired.fireTime.toISOString()} had fired already as ${fired.run.toText()}`);
+      console.log(`fire time ${fired.fireTime.toISOString()} had fired already as ${fired.run.id.toText()}`);
       break;
     case "NOT_FIRED":
     case "MAYBE_FIRED":
