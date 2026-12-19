@@ -125,7 +125,7 @@ def program() -> Program:
     async def transform_entries(attempt: horsies.AsyncAttempt, value: TransformIn) -> horsies.TaskResult[Transformed]:
         await ledger.record_start_async('transform', value.period, facts_of(attempt))
         if attempt.number == 1 and value.block_seconds > 0:
-            time.sleep(value.block_seconds)  # blocks the event loop of the shared child on purpose
+            time.sleep(value.block_seconds)  # blocks the event loop of the shared child on purpose  # noqa: ASYNC251 -- the program under test blocks the loop on purpose
         closed = await ledger.wait_gate_async(TRANSFORM_GATE)
         if closed is not None:
             raise RuntimeError(f'transform {value.period}: the gate {closed.gate} was never opened')
