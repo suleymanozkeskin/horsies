@@ -171,14 +171,16 @@ def test_a_cluster_cap_with_a_prefetch_buffer_is_refused_and_each_alone_is_accep
     assert isinstance(_create(worker=_shared_worker(prefetch_buffer=4)), horsies.Ok)
 
 
-def test_a_cluster_cap_of_one_is_accepted_and_a_cap_of_zero_is_refused_naming_the_cluster_setting_and_the_worker() -> None:
+def test_a_cluster_cap_of_one_is_accepted_and_a_cap_of_zero_is_one_problem_of_the_cluster_settings() -> None:
     assert isinstance(
         _create(worker=_shared_worker(cluster=horsies.Cluster(cluster_cap=horsies.Cap.at_most(1)))), horsies.Ok
     )
+    # The cluster settings are part of the definitions: the check of the core refuses the cap once, and the worker
+    # (which reads the checked cluster settings) is not built from a refused one.
     problems = _problems(_create(worker=_shared_worker(cluster=horsies.Cluster(cluster_cap=horsies.Cap.at_most(0)))))
-    assert {subject for _, subject, _ in problems} == {'cluster settings', 'worker'}
-    assert all(code is horsies.CheckProblemCode.VALUE_OUT_OF_BOUND for code, _, _ in problems)
-    assert any('`cluster_cap` is 0; the bound is 1..=2147483647' in detail for _, _, detail in problems)
+    assert problems == [
+        (horsies.CheckProblemCode.VALUE_OUT_OF_BOUND, 'cluster settings', '`cluster_cap` is 0; the bound is 1..=2147483647')
+    ]
 
 
 @pytest.mark.parametrize(

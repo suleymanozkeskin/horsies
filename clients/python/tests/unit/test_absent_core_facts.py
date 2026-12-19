@@ -59,7 +59,7 @@ from horsies.core.durable import (
     _published_value_name,  # pyright: ignore[reportPrivateUsage]
     workflow_hook_version,
 )
-from horsies.core.retry_wire import retry_dict
+from horsies.core.retry_wire import retry_declaration
 from horsies.core.run_limit_key import limit_key_field, limit_key_json
 from horsies.core.events_conv import _convert_workflow_notice  # pyright: ignore[reportPrivateUsage]
 from horsies.core.telemetry import _result_label  # pyright: ignore[reportPrivateUsage]
@@ -138,9 +138,9 @@ def test_a_hook_input_that_misses_a_fact_of_the_core_is_a_defect(
 
 def test_a_retry_policy_that_misses_the_delay_of_its_kind_is_a_defect() -> None:
     with pytest.raises(HorsiesDefect):
-        retry_dict(Retry(kind='FIXED', max_attempts=2))
+        retry_declaration(Retry(kind='FIXED', max_attempts=2))
     with pytest.raises(HorsiesDefect):
-        retry_dict(Retry(kind='EXPONENTIAL', max_attempts=2, max_delay=timedelta(seconds=5)))
+        retry_declaration(Retry(kind='EXPONENTIAL', max_attempts=2, max_delay=timedelta(seconds=5)))
 
 
 def test_a_driver_result_without_an_integer_row_count_is_a_defect() -> None:

@@ -221,4 +221,4 @@ def test_a_retry_policy_outside_2_to_32767_attempts_is_refused_at_create(attempt
     assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
     problems = [(problem.code, problem.subject.text) for problem in created.error.problems]
     assert problems == [(horsies.CheckProblemCode.VALUE_OUT_OF_BOUND, 'task pv_retry')], problems
-    assert f'max_attempts is {attempts}' in created.error.problems[0].detail
+    assert created.error.problems[0].detail == f'`max_attempts` is {attempts}; the bound is 2..=32767'

@@ -1,10 +1,11 @@
-"""The numeric bounds of the settings and of the definitions that the Python objects do not enforce when they are built.
+"""The problems of the settings and of the definitions that the core check cannot see.
 
-Every bound is the one of the API model (`definitions.toml`). A value outside its bound is a `VALUE_OUT_OF_BOUND`
-problem, a name or a url that UTF-8 cannot encode is a `NAME_INVALID` or a `DATABASE_URL_MALFORMED` problem. The core
-cannot see these values: the wire conversion of a number outside its width stops before the core check. Every function
-reads its arguments and does no I/O. The problems are public `ConfigProblem`s, not host problems: a host problem
-carries a code of the client only.
+The core owns every bound of the definitions: the bridge reads each declared number wide and the check refuses a number
+outside its bound (`VALUE_OUT_OF_BOUND`). Here are only the causes that stop before the core check: a name or a url that
+UTF-8 cannot encode (`NAME_INVALID`, `DATABASE_URL_MALFORMED`), an error code that is not text
+(`ERROR_CODE_TEXT_INVALID`), and the settings of the app that the bridge reads in a fixed width (`VALUE_OUT_OF_BOUND`
+with the bound of the API model, `definitions.toml`). Every function reads its arguments and does no I/O. The problems
+are public `ConfigProblem`s, not host problems: a host problem carries a code of the client only.
 """
 # pyright: reportPrivateUsage=false
 
@@ -21,25 +22,7 @@ from horsies.core.codec import declared_error_classes
 
 if TYPE_CHECKING:
     from horsies._app import ConfigProblem
-    from horsies._definitions import DatabaseStepTask, Definitions, Queue, Task
-
-TIMEOUT_MINIMUM: Final[timedelta] = timedelta(seconds=1)
-"""The least task timeout (the API model: `1 s..49.7 days`)."""
-
-TIMEOUT_MAXIMUM: Final[timedelta] = timedelta(milliseconds=4_294_967_295)
-"""The most task timeout: the core stores it as a 32-bit count of milliseconds (about 49.7 days)."""
-
-QUEUE_PRIORITY_MINIMUM: Final[int] = 1
-QUEUE_PRIORITY_MAXIMUM: Final[int] = 100
-
-QUEUE_PRIORITY_WIRE_MAXIMUM: Final[int] = 32_767
-"""The most that the bridge can hand to the core as a queue priority: the queue declarations hold a signed 16-bit
-priority and the worker settings an unsigned 32-bit one, so both hold 0 to 32,767 (a negative priority fits neither). The core refuses the values of this range outside
-1 to 100 itself."""
-
-QUEUE_CAP_MINIMUM: Final[int] = 1
-QUEUE_CAP_MAXIMUM: Final[int] = 2_147_483_647
-"""The most a queue cap: the core stores it as a signed 32-bit count."""
+    from horsies._definitions import DatabaseStepTask, Definitions, Task
 
 METRICS_PORT_MINIMUM: Final[int] = 1
 METRICS_PORT_MAXIMUM: Final[int] = 65_535
@@ -65,36 +48,6 @@ def _out_of_bound(subject: str, detail: str) -> ConfigProblem:
     return _problem(CheckProblemCode.VALUE_OUT_OF_BOUND, subject, detail)
 
 
-def _timeout_problems(subject: str, timeout: timedelta) -> list[ConfigProblem]:
-    if TIMEOUT_MINIMUM <= timeout <= TIMEOUT_MAXIMUM:
-        return []
-    return [_out_of_bound(subject, f'timeout is {timeout}; it is {TIMEOUT_MINIMUM} to {TIMEOUT_MAXIMUM}')]
-
-
-def _queue_priority_problems(queue: Queue) -> list[ConfigProblem]:
-    """A priority that the bridge cannot hand to the core stops in the wire conversion before the core check: it is
-    refused here with the problem of the core (`VALUE_OUT_OF_BOUND` of the queue). A priority inside the wire range is
-    left to the core."""
-    if 0 <= queue._priority <= QUEUE_PRIORITY_WIRE_MAXIMUM:
-        return []
-    return [
-        _out_of_bound(
-            f'queue {queue._name}',
-            f'`priority` is {queue._priority}; the bound is {QUEUE_PRIORITY_MINIMUM}..={QUEUE_PRIORITY_MAXIMUM}',
-        )
-    ]
-
-
-def _queue_problems(queue: Queue) -> list[ConfigProblem]:
-    subject = f'queue {queue._name}'
-    problems: list[ConfigProblem] = []
-    limit = queue._cap._limit
-    if limit is not None and not QUEUE_CAP_MINIMUM <= limit <= QUEUE_CAP_MAXIMUM:
-        problems.append(_out_of_bound(subject, f'cap is {limit}; it is {QUEUE_CAP_MINIMUM} to {QUEUE_CAP_MAXIMUM}'))
-    problems.extend(_name_problems(subject, queue._name))
-    return problems
-
-
 def is_unencodable_text(text: str) -> bool:
     """`True` when UTF-8 cannot encode `text` (a lone surrogate)."""
     try:
@@ -112,76 +65,50 @@ def _unencodable_name(subject: str) -> ConfigProblem:
     return _problem(CheckProblemCode.NAME_INVALID, subject, 'the name has a lone surrogate that UTF-8 cannot encode')
 
 
-def _task_problems(task: Task[object, object, object]) -> list[ConfigProblem]:
+def _task_problems(task: Task[object, object, object] | DatabaseStepTask[object, object, object]) -> list[ConfigProblem]:
     subject = f'task {task.name}'
     problems = _name_problems(subject, task.name)
-    problems.extend(_timeout_problems(subject, task._timeout))
     problems.extend(_error_code_problems(subject, task._err_type))
-    grace = task._execution._cancel_grace
-    if grace is not None and grace <= timedelta(0):
-        problems.append(_out_of_bound(subject, f'cancel_grace is {grace}; it is above 0'))
-    return problems
-
-
-def _database_step_problems(step: DatabaseStepTask[object, object, object]) -> list[ConfigProblem]:
-    subject = f'task {step.name}'
-    problems = _name_problems(subject, step.name)
-    problems.extend(_timeout_problems(subject, step._timeout))
-    problems.extend(_error_code_problems(subject, step._err_type))
     return problems
 
 
 @dataclasses.dataclass(frozen=True)
 class DefinitionBounds:
-    """The bound problems of the definitions, and whether the core can read the definitions at all. The core cannot
-    read a name that UTF-8 cannot encode or a queue priority outside the wire range: its check is not asked then (it would report the same cause again)."""
+    """The problems of the definitions that the core cannot see, and whether the core can read the definitions at all.
+    The core cannot read a name that UTF-8 cannot encode: its check is not asked then (the bridge cannot hand the name
+    over)."""
 
     problems: tuple[ConfigProblem, ...]
     core_can_read: bool
 
 
-def definition_bounds(definitions: Definitions, *, queues_checked_by_core: bool = False) -> DefinitionBounds:
-    """Every bound problem of the tasks and the queues of `definitions`: a task first, then each distinct queue.
-
-    A queue priority outside the wire range is refused here (`_queue_priority_problems`); the core checks the rest. The
-    core checks the cap of the queues of a worker when it builds the worker (`queues_checked_by_core`): the caps are then left to it.
-    With no worker the core does not check them, and they are checked here.
-    """
+def definition_bounds(definitions: Definitions) -> DefinitionBounds:
+    """The problems of `definitions` that the core cannot see: each name that UTF-8 cannot encode (a task, a workflow, a
+    schedule, then each distinct queue name) and each declared error code that is not text. The core checks every
+    number of the definitions (priorities, caps, timeouts, cancel graces, retry policies) itself."""
     from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task
 
     found: list[ConfigProblem] = []
-    queues: list[Queue] = []
+    queue_names: list[str] = []
     for task in definitions._tasks:
         if isinstance(task, Task):
             typed_task = cast('Task[object, object, object]', task)
             found.extend(_task_problems(typed_task))
-            queues.append(typed_task._execution._queue)
+            queue_names.append(typed_task._execution._queue._name)
         elif isinstance(task, DatabaseStepTask):
-            found.extend(_database_step_problems(cast('DatabaseStepTask[object, object, object]', task)))
+            found.extend(_task_problems(cast('DatabaseStepTask[object, object, object]', task)))
     for workflow in definitions._workflows:
         if isinstance(workflow, (DurableFunction, Graph)):
             typed_workflow = cast('DurableFunction[object, object, object] | Graph[object, object]', workflow)
             found.extend(_name_problems(f'workflow {workflow.name}', workflow.name))
             found.extend(_error_code_problems(f'workflow {workflow.name}', typed_workflow._err_type))
-            queues.append(typed_workflow._execution._queue)
+            queue_names.append(typed_workflow._execution._queue._name)
     for schedule in definitions._schedules:
         found.extend(_name_problems(f'schedule {schedule._name}', schedule._name))
-    seen: set[tuple[str, int, int | None]] = set()
-    priority_refused = False
-    for queue in queues:
-        identity = (queue._name, queue._priority, queue._cap._limit)
-        if identity in seen:
-            continue
-        seen.add(identity)
-        priority_problems = _queue_priority_problems(queue)
-        priority_refused = priority_refused or bool(priority_problems)
-        found.extend(priority_problems)
-        if not queues_checked_by_core:
-            found.extend(_queue_problems(queue))
+    for queue_name in dict.fromkeys(queue_names):
+        found.extend(_name_problems(f'queue {queue_name}', queue_name))
     name_unencodable = any(problem.code is CheckProblemCode.NAME_INVALID for problem in found)
-    return DefinitionBounds(
-        problems=tuple(found), core_can_read=not (name_unencodable or priority_refused)
-    )
+    return DefinitionBounds(problems=tuple(found), core_can_read=not name_unencodable)
 
 
 def _error_code_problems(subject: str, error_type: object) -> list[ConfigProblem]:
@@ -220,34 +147,16 @@ def _integer_problems(path: str, value: object, found: list[ConfigProblem]) -> N
             _integer_problems(f'{path}[{index}]', item, found)
 
 
-def _worker_without_queue_priorities(worker: object) -> object:
-    """The compiled worker settings without the priorities of its queues. A priority is a fact of the definitions and
-    `definition_bounds` refuses it once, as the queue; the worker queues carry the same value."""
-    if not isinstance(worker, Mapping):
-        return worker
-    # SAFETY: `isinstance(worker, Mapping)` above; the compiled worker settings are a mapping with text keys.
-    settings: dict[str, object] = dict(cast('Mapping[str, object]', worker))
-    queues = settings.get('queues')
-    if isinstance(queues, Sequence) and not isinstance(queues, (str, bytes)):
-        # SAFETY: `queues` is the list of queue mappings that `_collect_queues` compiled.
-        queue_list = cast('Sequence[Mapping[str, object]]', queues)
-        settings['queues'] = [{key: value for key, value in queue.items() if key != 'priority'} for queue in queue_list]
-    return settings
-
-
-def config_bound_problems(
-    config: Mapping[str, object], cluster_settings: Mapping[str, object]
-) -> list[ConfigProblem]:
-    """The bound problems of the compiled settings (`compile_client_config`) and of the compiled cluster settings: a
-    number outside the width of its field, a metrics port outside 1 to 65535, a scheduler interval that is not whole
-    seconds from 1 to 60, and a name or a url that UTF-8 cannot encode."""
+def config_bound_problems(config: Mapping[str, object]) -> list[ConfigProblem]:
+    """The bound problems of the compiled settings (`compile_client_config`), which are not declarations and which the
+    bridge reads in a fixed width: a number outside the width of its field, a metrics port outside 1 to 65535, a
+    scheduler interval that is not whole seconds from 1 to 60, and a name or a url that UTF-8 cannot encode. The cluster
+    settings are part of the definitions, whose numbers the core checks."""
     from horsies._app import LogFormat
 
     found: list[ConfigProblem] = []
-    for key in ('database', 'scheduler', 'app_databases'):
+    for key in ('database', 'scheduler', 'app_databases', 'worker'):
         _integer_problems(key, config.get(key), found)
-    _integer_problems('worker', _worker_without_queue_priorities(config.get('worker')), found)
-    _integer_problems('cluster', cluster_settings, found)
     telemetry = cast('Mapping[str, object]', config['telemetry'])
     logs = telemetry['logs']
     if logs not in {log_format.value for log_format in LogFormat}:
