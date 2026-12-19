@@ -35,7 +35,7 @@ use crate::app_code::{
 };
 use crate::attempt::PyWireReply;
 use crate::bridge::completion_queue::call_async;
-use crate::bridge::{wire_call_kind, CallKind};
+use crate::bridge::CallKind;
 use crate::client::CoreClient;
 use crate::defect::catch_defect;
 use crate::errors::refusal_error;
@@ -267,7 +267,10 @@ impl CoreTestRuntime {
             meta: meta.to_vec(),
             values: values.to_vec(),
         };
-        let kind = wire_call_kind(py, CoreComponent::TestRuntime, &call)?;
+        // The calls of the test runtime (a step, a clock move, a fault) are no
+        // operations of the client list, so their kind is not read from it:
+        // each changes the state of the test database.
+        let kind = CallKind::Write;
         call_async(
             py,
             core,
