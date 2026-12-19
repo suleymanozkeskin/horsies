@@ -40,6 +40,15 @@ _REFLECTION = (
 ALLOWED: dict[Key, str] = {
     ('core/codec.py', '_expand_generic_alias', SiteKind.GET_DEFAULT, "getattr(alias, '__type_params__', ())"): _REFLECTION,
     ('core/codec.py', 'decode_parsed', SiteKind.GET_DEFAULT, "getattr(origin, '__parameters__', ())"): _REFLECTION,
+    ('core/codec.py', '_convert_compound_to_json', SiteKind.GET_DEFAULT, "getattr(value, '__dict__', {})"): _REFLECTION,
+    ('core/codec.py', '_convert_compound_to_json', SiteKind.OR_LITERAL, "cast('Mapping[str, object] | None', getattr(value, 'model_extra', None)) or {}"): (
+        'A pydantic model that allows no extra members has `model_extra` `None`: the empty mapping is the true value, a '
+        'model with no extra member, not a fact of the core.'
+    ),
+    ('core/codec.py', 'model_problems', SiteKind.OR_LITERAL, "'.'.join((str(part) for part in cast('list[object]', p['loc']))) or '<root>'"): (
+        'A pydantic problem of the model itself has an empty location; `<root>` is the name of that place in the text of '
+        'the problem, not a fact of the core.'
+    ),
     ('core/codec.py', '_safe_type_hints', SiteKind.GET_DEFAULT, "getattr(cls, '__annotations__', {})"): _REFLECTION,
     ('core/codec.py', '_walk_wire_type', SiteKind.GET_DEFAULT, "getattr(origin, '__parameters__', ())"): _REFLECTION,
     ('core/codec.py', 'extract_callable_types', SiteKind.GET_DEFAULT, "getattr(fn, '__annotations__', {})"): _REFLECTION,

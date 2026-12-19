@@ -171,7 +171,7 @@ async def _end_then_a_later_run_completes(runtime: horsies.TestRuntime, task: An
     ('which', 'phrase'),
     [
         pytest.param(1, 'nesting', id='data-that-holds-itself'),
-        pytest.param(2, 'nesting depth exceeds 300', id='data-nested-too-deep'),
+        pytest.param(2, 'nesting depth exceeds 200', id='data-nested-too-deep'),
         pytest.param(4, 'key', id='data-with-a-key-that-has-no-json-form'),
         pytest.param(5, 'lone UTF-16 surrogate', id='data-with-a-lone-surrogate'),
         pytest.param(6, 'lone UTF-16 surrogate', id='data-with-a-lone-surrogate-key'),
@@ -195,7 +195,7 @@ async def test_a_declared_error_whose_data_the_codec_refuses_ends_the_task_as_re
     [
         pytest.param(1, 'lone UTF-16 surrogate', id='dict-key-with-a-lone-surrogate'),
         pytest.param(2, 'nesting', id='dict-that-holds-itself'),
-        pytest.param(3, 'nesting depth exceeds 300', id='value-nested-too-deep'),
+        pytest.param(3, 'nesting depth exceeds 200', id='value-nested-too-deep'),
         pytest.param(4, 'key', id='dict-key-without-a-json-form'),
         pytest.param(5, 'lone UTF-16 surrogate', id='model-value-that-holds-a-lone-surrogate'),
     ],
@@ -314,11 +314,6 @@ async def test_a_declared_error_whose_data_holds_bytes_stores_them_as_base64_tex
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason='possible bug: an input nested 201 levels is refused (the walk bound is 200), but a result and the data of a '
-    'declared error nested 201 levels are stored (the codec bound of encode_value is 300): one quantity, two values',
-)
 async def test_a_result_nested_201_levels_is_refused_as_an_input_of_that_depth_is(db_url: str) -> None:
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:

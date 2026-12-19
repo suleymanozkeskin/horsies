@@ -41,11 +41,6 @@ def test_the_include_pattern_of_the_package_covers_every_skill_file_in_the_wheel
     assert on_disk == covered
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='the packaged skill describes the v10 API: its files still name `@app.task`, `TaskError`, `TaskOutcome` '
-    'and the command `horsies get-docs`, none of which v10 has',
-)
 def test_the_packaged_skill_names_no_call_that_v10_does_not_have() -> None:
     removed = ('@app.task', 'TaskError', 'TaskOutcome', 'horsies get-docs')
     text = '\n'.join(path.read_text() for path in SKILL.glob('*.md'))

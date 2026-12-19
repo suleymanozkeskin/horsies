@@ -314,7 +314,7 @@ def test_an_int_inside_a_list_of_bools_is_refused() -> None:
 # --- the types that a function gives when its annotations are not usable -------------------------------------------
 
 
-def _no_return_annotation(attempt: object, value: int):  # pyright: ignore[reportMissingParameterType, reportUnknownParameterType]
+def _no_return_annotation(attempt: object, value: int):  # noqa: ANN202 -- the missing annotation is what the test declares  # pyright: ignore[reportMissingParameterType, reportUnknownParameterType]
     return None
 
 
@@ -347,7 +347,7 @@ def _unresolved_input_with_a_result(  # pyright: ignore[reportUnusedFunction]
     return Ok(value)
 
 
-def _unresolved_input_without_a_return(attempt: object, value: 'Missing'):  # pyright: ignore[reportUndefinedVariable, reportMissingParameterType, reportUnknownParameterType]  # noqa: F821
+def _unresolved_input_without_a_return(attempt: object, value: 'Missing'):  # noqa: ANN202 -- the missing annotation is what the test declares  # pyright: ignore[reportUndefinedVariable, reportMissingParameterType, reportUnknownParameterType]  # noqa: F821
     return None
 
 

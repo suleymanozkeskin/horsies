@@ -29,7 +29,7 @@ from horsies._reasons import BuiltInCode, CallName, CheckProblemCode, HorsiesDef
 from horsies._outcomes import Err, Ok
 from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection
 from horsies.core.client_checks import HOST_FINDING_CODES, HostProblem, HostSubject, run_client_checks
-from horsies.core.client_checks.bounds import config_bound_problems, definition_bounds
+from horsies.core.client_checks.bounds import config_bound_problems, definition_bounds, is_unencodable_text
 from horsies.core.client_checks.durable_scan import DurableBodyScan
 from horsies.core.client_checks.graph_check import GraphBlueprint
 from horsies.core.client_checks.durable_scan import UNREADABLE_BODY, UNRESOLVED_CHILD, UNRESOLVED_STEP
@@ -1120,10 +1120,15 @@ def give_up_after_problem(give_up_after: timedelta | None) -> ConfigProblem | No
 def schedule_pattern_refusal(definitions: Definitions, call: CallName) -> InvalidConfig | None:
     """`InvalidConfig` for the schedule patterns that the core cannot parse (`CRON_EXPRESSION_MALFORMED`,
     `DURATION_NOT_WHOLE_SECONDS`, `VALUE_OUT_OF_BOUND`). `None` when every pattern parses. The core builds the other
-    checks from parsed patterns, so they run after the patterns are fixed. Pure."""
+    checks from parsed patterns, so they run after the patterns are fixed. A schedule whose name UTF-8 cannot encode is
+    not asked: the core cannot read the name, and `definition_bounds` refuses it as `NAME_INVALID`. Pure."""
     from horsies._app import InvalidConfig as PublicInvalidConfig
 
-    schedules = [(sched._name, sched._pattern._text_for_core) for sched in definitions._schedules]
+    schedules = [
+        (sched._name, sched._pattern._text_for_core)
+        for sched in definitions._schedules
+        if not is_unencodable_text(sched._name)
+    ]
     problems = decode_config_problems(_core.schedule_pattern_problems(schedules))
     if not problems:
         return None

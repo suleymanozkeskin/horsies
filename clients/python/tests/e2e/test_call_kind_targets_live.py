@@ -182,12 +182,16 @@ async def test_a_queue_priority_outside_1_to_100_is_refused_with_and_without_a_w
         database=horsies.Database(url=UNREACHABLE_URL),
         worker=horsies.Worker('cck-refused', isolated=horsies.IsolatedProcesses(count=1)),
     )
-    for created in (producer_only, with_worker):
+    queue_problem = (horsies.CheckProblemCode.VALUE_OUT_OF_BOUND, 'queue cck_probe')
+    # The core refuses 0 and 101 for the queue and, with a worker, again for the worker setting `queues[n].priority`.
+    # A priority that the bridge cannot hand to the core (-1) is refused once, as the queue, before the core.
+    with_worker_expected = (
+        [queue_problem] if priority < 0 else [queue_problem, (horsies.CheckProblemCode.VALUE_OUT_OF_BOUND, 'worker')]
+    )
+    for created, expected in ((producer_only, [queue_problem]), (with_worker, with_worker_expected)):
         assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
         problems = created.error.problems
-        assert [(p.code, p.subject.text) for p in problems] == [
-            (horsies.CheckProblemCode.VALUE_OUT_OF_BOUND, 'queue cck_probe')
-        ], problems
+        assert [(p.code, p.subject.text) for p in problems] == expected, problems
     env = dict(os.environ, DATABASE_URL=db_url, HORSIES_APP_LOCATOR=BAD_PRIORITY_LOCATOR, CCK_PRIORITY=str(priority))
     env['PYTHONPATH'] = str(PY_ROOT)
     refused = await asyncio.to_thread(

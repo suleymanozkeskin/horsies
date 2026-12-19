@@ -270,8 +270,10 @@ describe("h.json()", () => {
     assert.equal(refusedWrite(h.json(), undefined), "$: expected JSON value");
     assert.equal(refusedWrite(h.json(), new Uint8Array(2)), "$: expected plain object");
 
-    // eslint-disable-next-line no-sparse-arrays
-    assert.equal(refusedWrite(h.json(), [1, , 3]), "$[1]: expected JSON value");
+    const holey = [1, 2, 3];
+
+    delete holey[1];
+    assert.equal(refusedWrite(h.json(), holey), "$[1]: expected JSON value");
   });
 
   it("refuses a value that holds itself", () => {

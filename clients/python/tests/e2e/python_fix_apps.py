@@ -169,7 +169,7 @@ class MarkerPath:
 )
 async def slow_async(attempt: horsies.AsyncAttempt, marker: MarkerPath) -> horsies.TaskResult[str]:
     await asyncio.sleep(3)
-    with open(marker.path, 'a', encoding='utf-8') as handle:
+    with open(marker.path, 'a', encoding='utf-8') as handle:  # noqa: ASYNC230 -- one short marker write; the file is the proof that the body ran
         handle.write('ran after the timeout\n')
     return horsies.Ok('late')
 
@@ -186,7 +186,7 @@ def _started_then_finished(marker: MarkerPath) -> str:
 
 @horsies.task('fix_drain_async', **_options(horsies.Execution.SHARED))
 async def drain_async(attempt: horsies.AsyncAttempt, marker: MarkerPath) -> horsies.TaskResult[str]:
-    with open(marker.path, 'a', encoding='utf-8') as handle:
+    with open(marker.path, 'a', encoding='utf-8') as handle:  # noqa: ASYNC230 -- one short marker write before the drain; the file is the proof that the body started
         handle.write('started\n')
     await asyncio.sleep(DRAIN_SECONDS)
     return horsies.Ok('finished')

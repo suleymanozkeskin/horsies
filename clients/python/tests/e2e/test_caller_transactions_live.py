@@ -54,6 +54,10 @@ _NOTICE_APPLY_BOUND = _CLAIM_POLL / 2
 """A held call that the relay notice of its commit wakes is applied well before the claim poll: half of it."""
 _APPLY_POLL_PAUSE = timedelta(milliseconds=20)
 """The answer poll of the apply-time test: short against its bound."""
+_RECOVERY_CHECK_INTERVAL = timedelta(seconds=30)
+"""The check interval of the recovery turn of a worker (the core's default `check_interval_micros`,
+`core/src/core/config/recovery.rs`): its first full recovery turn, which relays every queued held command, comes one
+interval after it serves."""
 
 
 @dataclass(frozen=True)
@@ -676,6 +680,65 @@ async def test_a_held_signal_or_start_is_applied_at_the_relay_notice_that_its_co
                 f'{_database_state(live_env)}'
             )
             await _completed(app, started.run, f'note-{label}')
+
+
+async def _until_owed_notices_sent(env: LiveEnv) -> None:
+    """Waits until the outbox of owed notices is empty: the drain that the commit watch of the client pokes sent them."""
+    deadline = time.monotonic() + _ANSWER_WAIT.total_seconds()
+    owed = _count(env.db_url, 'SELECT count(*) FROM horsies.horsies_notice_outbox', ())
+    while owed != 0:
+        assert time.monotonic() < deadline, f'{owed} owed notice(s) still not sent after {_ANSWER_WAIT}'
+        await asyncio.sleep(0.2)
+        owed = _count(env.db_url, 'SELECT count(*) FROM horsies.horsies_notice_outbox', ())
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_held_start_committed_while_no_worker_runs_is_applied_when_the_next_worker_starts(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A caller commits a held start while no worker runs: the commit sends its relay notice, and no worker hears it. The
+    next worker LISTENs after that notice, so no notice wakes its relay loop for this call; the loop passes once when
+    it starts. The worker applies the start when it serves, before its first full recovery turn, and the run completes
+    once."""
+    admin_url, db_name, db_url = create_temp_database()
+    app_admin_url, app_db_name, app_db_url = create_temp_database()
+    marker_dir = tmp_path / 'markers'
+    marker_dir.mkdir()
+    env = LiveEnv(db_url=db_url, app_db_url=app_db_url, marker_dir=marker_dir)
+    _install_outbox(app_db_url)
+    worker_env = {'DATABASE_URL': db_url, 'HORSIES_APP_DATABASE_URL': app_db_url}
+    try:
+        with _worker_process('tests.e2e.caller_tx_apps:caller_tx_app', worker_env, tmp_path / 'first-worker.log'):
+            await _wait_for_worker(env)
+        async with _app_of(env) as app:
+            label = 'start-held-while-no-worker-runs'
+            held = await _in_psycopg_transaction(
+                app, env, HORSIES_FORM, True, lambda tx: tx.start(tx_flow, _effect(env, label))
+            )
+            assert isinstance(held, horsies.StartHeld), held
+            await _until_owed_notices_sent(env)
+            assert isinstance(await app.call_answer(held.call), horsies.CallNotYetApplied)
+
+            worker_started_at = time.monotonic()
+            with _worker_process('tests.e2e.caller_tx_apps:caller_tx_app', worker_env, tmp_path / 'second-worker.log'):
+                answer = await app.call_answer(held.call)
+                while isinstance(answer, _PENDING):
+                    waited = time.monotonic() - worker_started_at
+                    assert waited < _RECOVERY_CHECK_INTERVAL.total_seconds(), (
+                        f'still {answer!r} {waited:.1f} s after the start of the next worker; its relay loop passes '
+                        f'when it serves, and its first full recovery turn comes {_RECOVERY_CHECK_INTERVAL} after that; '
+                        f'{_database_state(env)}'
+                    )
+                    await asyncio.sleep(_APPLY_POLL_PAUSE.total_seconds())
+                    answer = await app.call_answer(held.call)
+                assert isinstance(answer, horsies.Started) and not answer.already_started, answer
+                assert answer.run.id == held.run.id
+                await _completed(app, answer.run, label)
+            assert len(_markers(env, label)) == 1
+    finally:
+        drop_temp_database(admin_url, db_name)
+        drop_temp_database(app_admin_url, app_db_name)
 
 
 @pytest.mark.e2e

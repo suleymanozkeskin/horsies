@@ -3570,16 +3570,13 @@ export function createHorsiesApp(
       if (!reply.answered) {
         const wire = refusalFromWireMeta(reply.meta);
 
-        switch (wire.kind) {
-          case "TRANSIENT_ERROR":
-          case "DEPLOY_ERROR":
-          case "INVALID_CALL":
-            // SAFETY: a refusal of the call itself (transient, deployment, an invalid text) is the reason of the read.
-            return makeOutcome("NOT_READ", { reason: wire }, ledger, subject) as never;
-          default:
-            // SAFETY: any other refusal is the refusal that the apply stored; the outcome of the verb reads it.
-            return heldRefusalOutcome(call, wire, refsOfHeldCall(call), ledger, subject) as never;
+        if (wire.kind === "TRANSIENT_ERROR" || wire.kind === "DEPLOY_ERROR" || wire.kind === "INVALID_CALL") {
+          // SAFETY: a refusal of the call itself (transient, deployment, an invalid text) is the reason of the read.
+          return makeOutcome("NOT_READ", { reason: wire }, ledger, subject) as never;
         }
+
+        // SAFETY: any other refusal is the refusal that the apply stored; the outcome of the verb reads it.
+        return heldRefusalOutcome(call, wire, refsOfHeldCall(call), ledger, subject) as never;
       }
 
       const ans = decodeCallAnswerAnswer(reply.meta, reply.values);
@@ -3964,6 +3961,7 @@ export function createHorsiesApp(
       }
 
       const ans = decodeReadWorkflowStateAnswer(reply.meta, reply.values);
+
       const ref = makeWorkflowRunRef<EncodedValue, EncodedValue, EncodedError>(
         id,
         { name: ans.run.workflowName, version: ans.run.version },

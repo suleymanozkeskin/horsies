@@ -1,8 +1,8 @@
 //! A failed call leaves the caller's transaction able only to roll back.
 //!
 //! Mechanism: after a call in the caller's transaction fails, the core runs
-//! one statement on that transaction that fails on purpose: `SELECT 1 / 0`
-//! (SQLSTATE `22012`). PostgreSQL puts the transaction in the aborted state.
+//! one statement on that transaction that fails on purpose:
+//! `SELECT 1 / 0 AS result` (SQLSTATE `22012`). PostgreSQL puts the transaction in the aborted state.
 //! Every later statement of the caller fails (`25P02`), and a `COMMIT` of the
 //! aborted transaction performs a rollback. The rows that the caller wrote
 //! and the deferred call of the core are stored together or not at all, also
@@ -32,9 +32,11 @@ use crate::refusal::{
     AbortNotConfirmed, DefectCause, DefectSubject, HorsiesDefect, RefusalSubject,
 };
 
-/// The statement that fails on purpose.
+/// The statement that fails on purpose. Its column has the name that
+/// [`ABORT_COLUMNS`] declares: a driver that prepares it reads the columns
+/// before the division fails.
 const ABORT_STATEMENT: TypedStatement =
-    TypedStatement::new("caller_transaction_abort", "SELECT 1 / 0", &[]);
+    TypedStatement::new("caller_transaction_abort", "SELECT 1 / 0 AS result", &[]);
 
 /// The one column that the statement would give, were it to run.
 const ABORT_COLUMNS: &[CallerColumn] = &[CallerColumn {

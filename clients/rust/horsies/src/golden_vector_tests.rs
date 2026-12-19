@@ -19,8 +19,10 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use horsies_core::events::{AnyEvent, decode_event};
+use horsies_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
 use serde::Deserialize;
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 use crate::error_codec::{
     cancel_cause_from_str, deadline_cause_from_str, decode_value, failure_cause_from_str,
@@ -32,10 +34,16 @@ use crate::events_map::feed_event_of_notice;
 const TYPES_WITHOUT_CLIENT_TYPE: [&str; 5] = ["uuid", "decimal", "bytes", "int_enum", "big_int"];
 
 /// The vector names whose text the client decodes to another value, with the reason.
-const VECTORS_THAT_DRIFT: [(&str, &str); 1] = [(
-    "map_insertion_order",
-    "a BTreeMap holds its keys sorted; the vector holds insertion order",
-)];
+const VECTORS_THAT_DRIFT: [(&str, &str); 2] = [
+    (
+        "map_insertion_order",
+        "a BTreeMap holds its keys sorted; the vector holds insertion order",
+    ),
+    (
+        "map_integer_like_keys",
+        "a BTreeMap holds its keys sorted; the vector holds insertion order",
+    ),
+];
 
 /// The built-in codes that the core writes for an engine failure and that the client has no member for.
 const CODES_WITHOUT_CLIENT_MEMBER: [&str; 15] = [
@@ -75,6 +83,12 @@ fn rows<'a>(document: &'a Value, key: &str) -> &'a [Value] {
         .unwrap_or_else(|| panic!("{key} is not a list"))
 }
 
+fn text_of_value<'a>(value: &'a Value, what: &str) -> &'a str {
+    value
+        .as_str()
+        .unwrap_or_else(|| panic!("{what} is not a string"))
+}
+
 fn text<'a>(row: &'a Value, key: &str) -> &'a str {
     row[key]
         .as_str()
@@ -94,49 +108,58 @@ struct Order {
     amount: f64,
 }
 
-/// Decodes `raw` as the Rust type of `type_name` and compares it with the value of `notation`. `Ok(false)`: the
-/// client decodes it to another value; `Err`: the client refuses the text; `None` type: no Rust type.
-fn decodes_to_value(type_name: &str, raw: &Value, notation: &Value) -> Result<bool, String> {
-    let bytes = serde_json::to_vec(raw).map_err(|error| error.to_string())?;
+/// The stored text of each member of a stored object, exactly as written. A member is never read into a `Value`:
+/// a `Value` holds an integer above `u64::MAX` or below `i64::MIN` as an `f64`, so the text would change before the
+/// client decodes it.
+fn member_texts(object_text: &str) -> BTreeMap<String, Box<RawValue>> {
+    serde_json::from_str(object_text)
+        .unwrap_or_else(|error| panic!("the stored object does not parse: {error}"))
+}
+
+/// Decodes the stored text `raw_text` as the Rust type of `type_name` and compares it with the value of `notation`.
+/// `Ok(false)`: the client decodes it to another value; `Err`: the client refuses the text; `None` type: no Rust
+/// type.
+fn decodes_to_value(type_name: &str, raw_text: &str, notation: &Value) -> Result<bool, String> {
+    let bytes = raw_text.as_bytes();
     let notation_text = notation.as_str().unwrap_or_default();
     Ok(match type_name {
-        "none" => decode_value::<()>(&bytes).map(|()| notation.is_null())?,
-        "bool" => decode_value::<bool>(&bytes)? == notation.as_bool().expect("a bool"),
-        "i64" => decode_value::<i64>(&bytes)? == notation_text.parse::<i64>().expect("an i64"),
-        "u64" => decode_value::<u64>(&bytes)? == notation_text.parse::<u64>().expect("a u64"),
-        "i128" => decode_value::<i128>(&bytes)? == notation_text.parse::<i128>().expect("an i128"),
-        "u128" => decode_value::<u128>(&bytes)? == notation_text.parse::<u128>().expect("a u128"),
+        "none" => decode_value::<()>(bytes).map(|()| notation.is_null())?,
+        "bool" => decode_value::<bool>(bytes)? == notation.as_bool().expect("a bool"),
+        "i64" => decode_value::<i64>(bytes)? == notation_text.parse::<i64>().expect("an i64"),
+        "u64" => decode_value::<u64>(bytes)? == notation_text.parse::<u64>().expect("a u64"),
+        "i128" => decode_value::<i128>(bytes)? == notation_text.parse::<i128>().expect("an i128"),
+        "u128" => decode_value::<u128>(bytes)? == notation_text.parse::<u128>().expect("a u128"),
         "f64" => {
-            let got = decode_value::<f64>(&bytes)?;
+            let got = decode_value::<f64>(bytes)?;
             let wanted = notation_text.parse::<f64>().expect("an f64");
             got.to_bits() == wanted.to_bits()
         }
-        "str" => decode_value::<String>(&bytes)? == notation_text,
+        "str" => decode_value::<String>(bytes)? == notation_text,
         "datetime_utc" => {
-            decode_value::<DateTime<Utc>>(&bytes)?
+            decode_value::<DateTime<Utc>>(bytes)?
                 == DateTime::parse_from_rfc3339(notation_text)
                     .expect("an instant")
                     .with_timezone(&Utc)
         }
         "datetime_offset" => {
-            decode_value::<DateTime<FixedOffset>>(&bytes)?
+            decode_value::<DateTime<FixedOffset>>(bytes)?
                 == DateTime::parse_from_rfc3339(notation_text).expect("an instant")
         }
         "datetime_naive" => {
-            decode_value::<NaiveDateTime>(&bytes)?
+            decode_value::<NaiveDateTime>(bytes)?
                 == NaiveDateTime::parse_from_str(notation_text, "%Y-%m-%dT%H:%M:%S%.f")
                     .expect("a naive instant")
         }
         "date" => {
-            decode_value::<NaiveDate>(&bytes)?
+            decode_value::<NaiveDate>(bytes)?
                 == NaiveDate::parse_from_str(notation_text, "%Y-%m-%d").expect("a date")
         }
         "time" => {
-            decode_value::<NaiveTime>(&bytes)?
+            decode_value::<NaiveTime>(bytes)?
                 == NaiveTime::parse_from_str(notation_text, "%H:%M:%S%.f").expect("a time")
         }
         "str_enum" => {
-            decode_value::<Color>(&bytes)?
+            decode_value::<Color>(bytes)?
                 == match notation_text {
                     "red" => Color::Red,
                     "green" => Color::Green,
@@ -144,13 +167,13 @@ fn decodes_to_value(type_name: &str, raw: &Value, notation: &Value) -> Result<bo
                 }
         }
         "optional_i64" => {
-            decode_value::<Option<i64>>(&bytes)?
+            decode_value::<Option<i64>>(bytes)?
                 == notation
                     .as_str()
                     .map(|item| item.parse::<i64>().expect("an i64"))
         }
         "list_i64" => {
-            decode_value::<Vec<i64>>(&bytes)?
+            decode_value::<Vec<i64>>(bytes)?
                 == notation
                     .as_array()
                     .expect("a list")
@@ -175,12 +198,12 @@ fn decodes_to_value(type_name: &str, raw: &Value, notation: &Value) -> Result<bo
                     )
                 })
                 .collect();
-            let got = decode_value::<BTreeMap<String, i64>>(&bytes)?;
+            let got = decode_value::<BTreeMap<String, i64>>(bytes)?;
             got.into_iter().collect::<Vec<_>>() == wanted
         }
-        "json" => decode_value::<Value>(&bytes)? == *notation,
+        "json" => decode_value::<Value>(bytes)? == *notation,
         "record_order" => {
-            decode_value::<Order>(&bytes)?
+            decode_value::<Order>(bytes)?
                 == Order {
                     id: text(notation, "id").parse().expect("an i64"),
                     amount: text(notation, "amount").parse().expect("an f64"),
@@ -190,12 +213,12 @@ fn decodes_to_value(type_name: &str, raw: &Value, notation: &Value) -> Result<bo
     })
 }
 
-fn typed_vector_decodes(name: &str, typed: &Value, raw: &Value) -> bool {
+fn typed_vector_decodes(name: &str, typed: &Value, raw_text: &str) -> bool {
     let type_name = text(typed, "type");
     if TYPES_WITHOUT_CLIENT_TYPE.contains(&type_name) {
         return false;
     }
-    match decodes_to_value(type_name, raw, &typed["value"]) {
+    match decodes_to_value(type_name, raw_text, &typed["value"]) {
         Ok(same) => same,
         Err(refusal) => {
             eprintln!("{name}: {refusal}");
@@ -234,10 +257,10 @@ fn each_task_input_member_decodes_to_its_value() {
     let form = fixture("stored_forms/task_input.json");
     for vector in rows(&form, "vectors") {
         let name = text(vector, "name");
-        let members: Value = serde_json::from_str(text(vector, "text")).expect("the text parses");
+        let members = member_texts(text(vector, "text"));
         for parameter in rows(vector, "parameters") {
             let member = &members[text(parameter, "name")];
-            let decodes = typed_vector_decodes(name, parameter, member);
+            let decodes = typed_vector_decodes(name, parameter, member.get());
             assert_vector(name, decodes, drift_of(name, parameter).as_deref());
         }
     }
@@ -251,11 +274,11 @@ fn each_task_input_text_that_does_not_fit_its_type_is_refused() {
         if name == "unknown_member" {
             continue; // the input is one value; a member that no parameter names is not a decode of a type
         }
-        let members: Value = serde_json::from_str(text(refused, "text")).expect("the text parses");
+        let members = member_texts(text(refused, "text"));
         let refused_member = rows(refused, "parameters").iter().any(|parameter| {
             let member = &members[text(parameter, "name")];
             let notation = Value::Null;
-            decodes_to_value(text(parameter, "type"), member, &notation).is_err()
+            decodes_to_value(text(parameter, "type"), member.get(), &notation).is_err()
         });
         assert!(
             refused_member,
@@ -272,8 +295,8 @@ fn each_ok_value_of_a_result_envelope_decodes_to_its_value() {
             continue;
         };
         let name = text(vector, "name");
-        let envelope: Value = serde_json::from_str(text(vector, "text")).expect("the text parses");
-        let decodes = typed_vector_decodes(name, typed, &envelope["ok"]);
+        let envelope = member_texts(text(vector, "text"));
+        let decodes = typed_vector_decodes(name, typed, envelope["ok"].get());
         assert_vector(name, decodes, drift_of(name, typed).as_deref());
     }
 }
@@ -340,10 +363,21 @@ fn each_feed_event_vector_decodes_to_an_event_that_names_its_run() {
             decode_event(wire).unwrap_or_else(|error| panic!("{name}: {error:?}"));
         let event = feed_event_of_notice(&notice);
         let feed = wire[1].as_array().expect("a feed event");
-        if matches!(feed[0].as_str(), Some("TaskRun" | "WorkflowRun")) {
-            let subject = feed[1][1].as_str().expect("a run id");
+        let kind = feed[0].as_str().expect("a feed event kind");
+        if matches!(kind, "TaskRun" | "WorkflowRun") {
+            let uuid: uuid::Uuid = text_of_value(&feed[1][1], "a run id")
+                .parse()
+                .unwrap_or_else(|error| panic!("{name}: the run id is no uuid: {error}"));
+            // The client writes a run id in the text form of the core, not as the raw uuid text.
+            let subject = match kind {
+                "TaskRun" => TaskRunIdText(uuid).to_text(),
+                _ => WorkflowRunIdText(uuid).to_text(),
+            }
+            .unwrap_or_else(|error| {
+                panic!("{name}: the core has no text form of the run: {error}")
+            });
             assert!(
-                format!("{event:?}").contains(subject),
+                format!("{event:?}").contains(&subject),
                 "{name}: the event does not name the run {subject}"
             );
         }

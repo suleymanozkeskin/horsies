@@ -10,7 +10,7 @@ from __future__ import annotations
 import typing
 import uuid
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, assert_never, cast
 
 import horsies._core as _core
 from horsies._catalog import wire_ops as wo
@@ -199,10 +199,12 @@ def parse_lost_call_text(text: str) -> Ok[Any] | Err[InvalidCall[ParseInvalid]]:
             return Ok(_maybe_of_task_text(text, subtag, _task_runs(runs, subtag)))
         case 'WORKFLOW':
             return Ok(_maybe_of_workflow_text(text, subtag, _workflow_runs(runs, subtag)))
-        case 'SIGNAL_TARGET' if subtag == 'SIGNAL':
+        case 'SIGNAL_TARGET':
+            if subtag != 'SIGNAL':
+                return Err(_another_kind(f'a {subtag} lost call is not one that app.repeat takes'))
             return Ok(MaybeSignaled(_lost_reply(CallName.SIGNAL), text, _signal_decoder(runs['runs'][0])))
         case _:
-            return Err(_another_kind(f'a {subtag} lost call is not one that app.repeat takes'))
+            assert_never(runs['kind'])
 
 
 def parse_lost_send_text(task: AnyTask, text: str) -> Ok[Any] | Err[InvalidCall[ParseLostInvalid]]:

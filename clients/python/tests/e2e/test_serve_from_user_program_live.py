@@ -42,7 +42,7 @@ async def _program_worker(
 ) -> AsyncIterator[subprocess.Popen[str]]:
     """Starts the user's program (`python <command>`) as the worker, with no locator in its environment."""
     with (log_dir / 'out.log').open('w') as out, (log_dir / 'err.log').open('w') as err:
-        proc = subprocess.Popen(
+        proc = subprocess.Popen(  # noqa: ASYNC220 -- the start of the program under test does not wait; the stop below is bounded
             [sys.executable, *command],
             cwd=str(_PY_ROOT),
             env=_worker_environment(db_url, extra_env),

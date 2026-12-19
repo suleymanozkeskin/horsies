@@ -21,13 +21,6 @@ from tests.e2e.scenarios.programs.intake import OrderRef, Paid
 STEP_BOUND: Final = timedelta(seconds=60)
 """How long a held call, a run or an answer may take to show its state on a loaded machine."""
 
-CALLER_TRANSACTION_DEFECT: Final = (
-    'Every Python call that a caller transaction holds raises HorsiesDefect on this base: tx.start gives "start: core '
-    'fact missing: the answer of a held call carries no pre-assigned run id" (horsies/core/wire_sends.py, _held). '
-    'Fixed on p4/caller-transactions-held; TXN-01 passes when that branch lands.'
-)
-
-
 @dataclass(frozen=True)
 class Placed:
     """The answers of the calls that one order transaction made."""
@@ -76,7 +69,6 @@ async def answer_of(app: horsies.AsyncHorsies, call: Any, *, wanted: type, what:
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, raises=horsies.HorsiesDefect, reason=CALLER_TRANSACTION_DEFECT)
 async def test_txn_01_order_intake_in_the_applications_own_transaction(scenario: Scenario) -> None:
     prog = intake.program()
     scenario.workers.start('tests.e2e.scenarios.programs.intake:app_shared_async', name='w1')
@@ -122,9 +114,12 @@ async def test_txn_01_order_intake_in_the_applications_own_transaction(scenario:
         assert len(inv.events_of(events, horsies.SignalConsumedEvent)) == 1
         assert inv.events_of(events, horsies.SignalNotConsumedAtEndEvent) == []
 
-        # The rollback: every held call answers CallNotCommitted; no run, no effect, no row.
+        # The rollback: no record of the transaction exists, and the id window of today is open, so each held call
+        # reads CallNotCommittedYet ("no record yet and the id window is open"); CallNotCommitted needs the window to
+        # close. The calls of the committed twin were applied above; no run, no effect, no row of the rollback exists.
         for call in (rolled_back.started.call, rolled_back.signalled.call, rolled_back.invoiced.call, rolled_back.keyed.call):
-            await answer_of(app, call, wanted=horsies.CallNotCommitted, what='o2: the held call reads rolled back')
+            answer = await app.call_answer(call)
+            assert isinstance(answer, horsies.CallNotCommittedYet), f'o2: a held call of the rolled back transaction: {answer}'
         for run in (rolled_back.sent.run, rolled_back.started.run, rolled_back.invoiced.run, rolled_back.keyed.run):
             state = await app.state(run)
             assert not isinstance(state, horsies.Found), f'o2: a run exists after the rollback: {state}'

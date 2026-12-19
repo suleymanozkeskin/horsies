@@ -659,6 +659,18 @@ uses = [
 ]
 
 [[bound]]
+name = "QUEUE_PRIORITY_WIRE_MAXIMUM"
+value = 32767
+unit = "priority"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The largest queue priority that the bridge hands to the core: the queue declarations hold a signed 16-bit priority."
+reason_source = "core/src/broker/registries.rs `QueueDeclaration.priority: i16`; the worker settings hold an unsigned 32-bit priority"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "QUEUE_PRIORITY_WIRE_MAXIMUM", expr = "32_767" },
+]
+
+[[bound]]
 name = "QUEUE_CAP_MAXIMUM"
 value = 2147483647
 unit = "count"
@@ -909,13 +921,6 @@ file = "clients/python/horsies/core/client_checks/bounds.py"
 scopes = ["_MICROSECONDS_PER_SECOND"]
 values = [1000000]
 reason = "Unit factor: microseconds per second."
-
-[[structural]]
-language = "python"
-file = "clients/python/horsies/core/client_checks/bounds.py"
-scopes = ["_PATTERN_PROBE_START", "_PATTERN_PROBE_END"]
-values = [2, 2000]
-reason = "A fixed day (2000-01-01 to 2000-01-02) on which the fire times of a schedule pattern are asked, so that a pattern that cannot be read is refused; any day reads a pattern the same way."
 
 [[structural]]
 language = "python"

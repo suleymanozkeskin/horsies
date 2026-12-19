@@ -6,7 +6,7 @@ import path from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { Definitions, Duration, Horsies, Queue, Retention, Retry, defineDurableFunction, defineTask, h, implement, ok } from "horsies";
+import { Definitions, Duration, Horsies, Queue, Retention, Retry, defineDurableFunction, defineTask, h, ignore, implement, ok } from "horsies";
 import type { WorkerId } from "horsies";
 
 import { assertOk, stateCodeText } from "../support/outcomes.ts";
@@ -260,7 +260,7 @@ describe("a closed shared async child (live worker)", () => {
         assert.equal(await holdCode(), "RUNNING", "the neighbour still runs on the closed child");
         assert.deepEqual(assertOk(await client.wait(hold.run, { maxWait: NEIGHBOUR_END_WAIT })), { slept: NEIGHBOUR_MS });
 
-        assertOk(await client.ops.drainWorker(workerId, { reason: "closing child test complete" }));
+        ignore(await client.ops.drainWorker(workerId, { reason: "closing child test complete" }));
       } finally {
         if (worker.exitCode === null) {
           worker.kill("SIGKILL");

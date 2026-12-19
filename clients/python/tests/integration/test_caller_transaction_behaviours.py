@@ -259,7 +259,7 @@ async def test_a_send_that_waits_longer_than_the_lock_timeout_fails_with_the_loc
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_a_send_to_a_database_that_has_no_schema_is_a_deploy_error_and_aborts_the_transaction(
+async def test_a_send_to_a_database_that_has_no_schema_is_a_caller_transaction_failure_with_the_deploy_cause_and_aborts_the_transaction(
     db_url: str,
 ) -> None:
     created = horsies.AsyncHorsies.create(DEFS, database=horsies.Database(url=db_url))
@@ -268,8 +268,8 @@ async def test_a_send_to_a_database_that_has_no_schema_is_a_deploy_error_and_abo
         async with await psycopg.AsyncConnection.connect(db_url) as connection:
             sent = await app.transaction(connection).send(_double, 1)
             aborted = await _can_only_roll_back(connection)
-    assert isinstance(sent, horsies.NotSent) and isinstance(sent.reason, horsies.DeployError), sent
-    assert sent.reason.code is horsies.DeployCode.DATABASE_SCHEMA_OBJECT_MISSING, sent
+    reason = _caller_failed(sent)
+    assert reason.cause is horsies.DeployCode.DATABASE_SCHEMA_OBJECT_MISSING, sent
     assert aborted
 
 
@@ -336,15 +336,9 @@ async def test_a_task_input_with_a_field_named_transaction_is_sent_in_a_caller_t
 # --- held calls: the answer of a keyed call in a caller transaction
 
 
-HELD_REASON = (
-    'a keyed call in a caller transaction is held; the client raises a defect "the answer of a held call carries no '
-    'pre-assigned run id yet (the core does not give one)" instead of giving SendHeld'
-)
-
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, reason=f'held keyed send: {HELD_REASON}')
 async def test_a_keyed_send_in_a_caller_transaction_is_held_and_after_the_commit_the_answer_is_the_first_run_or_a_key_conflict(
     db_url: str,
 ) -> None:
@@ -356,13 +350,16 @@ async def test_a_keyed_send_in_a_caller_transaction_is_held_and_after_the_commit
                 first = await tx.send_keyed(_double, 1, key=key)
                 second = await tx.send_keyed(_double, 2, key=key)
         assert isinstance(first, horsies.SendHeld) and isinstance(second, horsies.SendHeld), (first, second)
-        answers = [await rt.app.call_answer(held.call) for held in (first, second)]
-    assert isinstance(answers[0], horsies.Found) and isinstance(answers[1], horsies.Found), answers
+        await _idle(rt)
+        first_answer = await rt.app.call_answer(first.call)
+        second_answer = await rt.app.call_answer(second.call)
+    assert isinstance(first_answer, horsies.Sent) and not first_answer.already_sent, first_answer
+    assert first_answer.run.id == first.run.id, first_answer
+    assert isinstance(second_answer, horsies.KeyConflict) and second_answer.run.id == first.run.id, second_answer
 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, reason=f'held keyed rerun: {HELD_REASON}')
 async def test_a_keyed_rerun_in_a_caller_transaction_is_held_and_its_call_text_parses_back_to_the_same_call(
     db_url: str,
 ) -> None:
@@ -431,12 +428,6 @@ async def test_the_blocking_send_and_rerun_on_a_closed_connection_give_the_same_
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason='send in a caller transaction through a handle that cannot reach the database: the call gives '
-    'NotSent(TransientError DATABASE_UNREACHABLE), a reason that TxSendOutcome does not list; the stub lists '
-    'NotSent(CallerTransactionFailed) with cause DATABASE_UNREACHABLE',
-)
 async def test_a_send_in_a_caller_transaction_through_a_handle_that_cannot_reach_the_database_is_a_caller_transaction_failure(
     db_url: str,
 ) -> None:

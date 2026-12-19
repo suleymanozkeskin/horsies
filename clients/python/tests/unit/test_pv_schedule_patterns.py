@@ -237,8 +237,8 @@ def _nested(levels: int) -> list[Any]:
     ('value', 'phrase'),
     [
         pytest.param('\ud800', 'lone UTF-16 surrogate', id='lone-surrogate'),
-        pytest.param(_self_holding(), 'value nesting depth exceeds 300', id='holds-itself'),
-        pytest.param(_nested(400), 'value nesting depth exceeds 300', id='400-levels'),
+        pytest.param(_self_holding(), 'value nesting depth exceeds 200', id='holds-itself'),
+        pytest.param(_nested(400), 'value nesting depth exceeds 200', id='400-levels'),
     ],
 )
 def test_a_schedule_input_that_json_cannot_hold_is_refused_at_create_naming_the_target_and_the_cause(
@@ -336,25 +336,7 @@ UNREADABLE_PATTERNS = [
     ),
 ]
 
-_PATTERN_CODES_NEED_THE_CORE_PATTERN_READ = pytest.mark.xfail(
-    strict=True,
-    reason='the problem codes of a pattern that cannot be read come from the core pattern read (branch p4/core-small-bugs, '
-    '`_core.schedule_pattern_problems`); the extension of this base has none',
-)
-
-
-CHECK_AND_CREATE_PATTERNS_WITH_A_CODE_THE_BASE_HAS = {'daily-hour-24', 'weekly-no-day'}
-"""Check and create answer `VALUE_OUT_OF_BOUND` for these two causes on this base; the codes of the other causes need the core."""
-
-PATTERNS_BY_CODE_AVAILABILITY = [
-    param
-    if param.id in CHECK_AND_CREATE_PATTERNS_WITH_A_CODE_THE_BASE_HAS
-    else pytest.param(*param.values, id=param.id, marks=_PATTERN_CODES_NEED_THE_CORE_PATTERN_READ)
-    for param in UNREADABLE_PATTERNS
-]
-
-
-@pytest.mark.parametrize(('pattern', 'code'), PATTERNS_BY_CODE_AVAILABILITY)
+@pytest.mark.parametrize(('pattern', 'code'), UNREADABLE_PATTERNS)
 def test_check_names_a_pattern_that_cannot_be_read_with_the_code_of_its_cause_and_does_not_raise(
     pattern: horsies.SchedulePattern, code: str
 ) -> None:
@@ -363,7 +345,7 @@ def test_check_names_a_pattern_that_cannot_be_read_with_the_code_of_its_cause_an
     assert (problem[0].value, problem[1]) == (code, 'schedule pv_bad_pattern')
 
 
-@pytest.mark.parametrize(('pattern', 'code'), PATTERNS_BY_CODE_AVAILABILITY)
+@pytest.mark.parametrize(('pattern', 'code'), UNREADABLE_PATTERNS)
 def test_create_names_a_pattern_that_cannot_be_read_with_the_code_of_its_cause_and_does_not_raise(
     pattern: horsies.SchedulePattern, code: str
 ) -> None:

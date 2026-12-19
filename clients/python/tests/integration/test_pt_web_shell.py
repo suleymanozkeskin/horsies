@@ -87,10 +87,6 @@ async def test_the_meta_route_reports_the_mount_the_switch_the_schema_the_trace_
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='/api/meta reports the version of the library (0.9.0): it reports the version of the core crate, 0.8.2 (core/src/web/handler.rs passes CORE_VERSION)',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_the_meta_route_reports_the_version_of_the_library(db_url: str) -> None:

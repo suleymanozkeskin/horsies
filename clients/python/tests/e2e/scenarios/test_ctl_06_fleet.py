@@ -189,14 +189,6 @@ async def test_ctl_06_bug_the_supervisor_signals_the_listener_through_a_recorded
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        'The retry policy of an inline step is ignored: core/durable.py encode_run_inline_step sends RetryNoRetry, so '
-        'an inline step whose attempt is lost with its worker ends FAILED and the supervisor with it (the same defect '
-        'as the strict xfail of the inline-step retry in the ledger-posting scenario)'
-    ),
-)
 @pytest.mark.parametrize('mode', MODE_PARAMS)
 async def test_ctl_06_bug_the_worker_dies_while_the_checkpoint_is_an_inline_step(scenario: Scenario, mode: Mode) -> None:
     """The scenario as stated: the checkpoint is an inline step that stands at its gate when the worker is killed."""
