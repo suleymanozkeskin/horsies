@@ -1,0 +1,133 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 7,
+    "mode": "isolated",
+    "program": {
+      "body": [
+        {
+          "at_parent_end": "KEEP_RUNNING",
+          "child": {
+            "body": [
+              {
+                "kind": "queued",
+                "on_fail": {
+                  "t": "OnFailReturnOutcome"
+                },
+                "t": "RunStep",
+                "work": {
+                  "palette_task": "gen_task_none",
+                  "path": "r.s0.s0",
+                  "script": [
+                    {
+                      "code": "ERR_A",
+                      "t": "ScriptDeclaredError"
+                    }
+                  ],
+                  "t": "Work"
+                }
+              }
+            ],
+            "ending": {
+              "t": "ReturnOk"
+            },
+            "path": "r.s0",
+            "t": "Durable",
+            "version": 1
+          },
+          "label": "L1",
+          "t": "StartChild"
+        },
+        {
+          "labels": [
+            "L1"
+          ],
+          "t": "WaitAll"
+        },
+        {
+          "t": "Record",
+          "text": "r.s2"
+        },
+        {
+          "kind": "now",
+          "t": "Read"
+        },
+        {
+          "kind": "new_id",
+          "t": "Read"
+        },
+        {
+          "kind": "root_origin",
+          "t": "Read"
+        }
+      ],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "root_start": {
+      "t": "PlainStart"
+    },
+    "runtime": "test_runtime",
+    "seed": "0000000000000f06",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": "/end",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "history_consistent",
+      "subject_kind": "PATH: quarantine events"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "replay_stable_reads",
+      "subject_kind": "PATH statement N read record"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "replay_stable_reads",
+      "subject_kind": "PATH statement N read now"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "replay_stable_reads",
+      "subject_kind": "PATH statement N read new_id"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "replay_stable_reads",
+      "subject_kind": "PATH statement N read root_origin"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "no_stuck_run",
+      "subject_kind": "run PATH"
+    }
+  ],
+  "name": "f1_quarantined_returned_outcome_stops_later_reads",
+  "reason": "TypeScript client finding F1 surface: a child that returns a failed outcome is quarantined instead of ending FAILED, so the parent waits past its WaitAll and the record and reads after it never run.",
+  "saved_on": "2026-12-19",
+  "status": "open",
+  "target": {
+    "difference": null,
+    "engine_code": null,
+    "invariant": "replay_stable_reads",
+    "subject_kind": "PATH statement N read root_origin"
+  }
+}

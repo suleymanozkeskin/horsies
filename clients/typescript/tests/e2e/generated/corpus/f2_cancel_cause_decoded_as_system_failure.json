@@ -1,0 +1,78 @@
+{
+  "case": {
+    "events": [
+      {
+        "kind": {
+          "path": "r.s0",
+          "running_steps": "LET_RUNNING_STEPS_FINISH",
+          "t": "CancelRun"
+        },
+        "t": "Event",
+        "window": 1
+      }
+    ],
+    "faults": [],
+    "gen_version": 7,
+    "mode": "isolated",
+    "program": {
+      "body": [
+        {
+          "child": {
+            "body": [
+              {
+                "t": "Sleep",
+                "units": 1
+              }
+            ],
+            "ending": {
+              "t": "ReturnOk"
+            },
+            "path": "r.s0",
+            "t": "Durable",
+            "version": 1
+          },
+          "on_fail": {
+            "t": "OnFailContinue"
+          },
+          "t": "RunChild"
+        }
+      ],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "root_start": {
+      "t": "PlainStart"
+    },
+    "runtime": "test_runtime",
+    "seed": "0000000000000f02",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": "/value/entries[]/view/cause",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "outcome_everywhere",
+      "subject_kind": "PATH entry N"
+    }
+  ],
+  "name": "f2_cancel_cause_decoded_as_system_failure",
+  "reason": "TypeScript client finding F2: reviveFailedStep decodes a failed step or child outcome with a cancel-cause code (CANCELLED_BY_OPERATOR) as a system failure; it must be NotCompleted(Cancelled(...)).",
+  "saved_on": "2026-12-19",
+  "status": "open",
+  "target": {
+    "difference": "/value/entries[]/view/cause",
+    "engine_code": null,
+    "invariant": "model_end",
+    "subject_kind": "PATH"
+  }
+}

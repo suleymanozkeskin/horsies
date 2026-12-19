@@ -1,0 +1,91 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 7,
+    "mode": "isolated",
+    "program": {
+      "body": [
+        {
+          "child": {
+            "end": {
+              "completes_when": {
+                "refs": [
+                  {
+                    "ended": false,
+                    "node": "n0",
+                    "t": "Ref"
+                  }
+                ],
+                "t": "AllOf"
+              },
+              "output": "n0",
+              "t": "GraphEnd"
+            },
+            "nodes": [
+              {
+                "bind": [],
+                "id": "n0",
+                "t": "TaskNode",
+                "waits_for": null,
+                "work": {
+                  "palette_task": "gen_task_none",
+                  "path": "r.s0.n0",
+                  "script": [
+                    {
+                      "code": "ERR_A",
+                      "t": "ScriptDeclaredError"
+                    }
+                  ],
+                  "t": "Work"
+                }
+              }
+            ],
+            "path": "r.s0",
+            "t": "Graph"
+          },
+          "on_fail": {
+            "t": "OnFailContinue"
+          },
+          "t": "RunChild"
+        }
+      ],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "root_start": {
+      "t": "PlainStart"
+    },
+    "runtime": "test_runtime",
+    "seed": "0000000000000f03",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": "/value/entries[]/view/class",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "outcome_everywhere",
+      "subject_kind": "PATH entry N"
+    }
+  ],
+  "name": "f3_end_join_not_met_decoded_as_system_failure",
+  "reason": "TypeScript client finding F3: reviveFailedStep decodes the code END_JOIN_NOT_MET of a failed child graph outcome as a system failure; it must be NotCompleted(EndJoinNotMet).",
+  "saved_on": "2026-12-19",
+  "status": "open",
+  "target": {
+    "difference": "/value/entries[]/view/class",
+    "engine_code": null,
+    "invariant": "model_end",
+    "subject_kind": "PATH"
+  }
+}

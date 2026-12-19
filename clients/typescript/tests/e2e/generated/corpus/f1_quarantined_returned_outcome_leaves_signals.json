@@ -1,0 +1,91 @@
+{
+  "case": {
+    "events": [
+      {
+        "kind": {
+          "dedup_key": null,
+          "match_key": null,
+          "path": "r",
+          "payload": "p0",
+          "signal": "GenNote",
+          "t": "SendSignal"
+        },
+        "t": "Event",
+        "window": 0
+      }
+    ],
+    "faults": [],
+    "gen_version": 7,
+    "mode": "isolated",
+    "program": {
+      "body": [
+        {
+          "kind": "queued",
+          "on_fail": {
+            "t": "OnFailReturnOutcome"
+          },
+          "t": "RunStep",
+          "work": {
+            "palette_task": "gen_task_none",
+            "path": "r.s0",
+            "script": [
+              {
+                "code": "ERR_A",
+                "t": "ScriptDeclaredError"
+              }
+            ],
+            "t": "Work"
+          }
+        }
+      ],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "root_start": {
+      "t": "PlainStart"
+    },
+    "runtime": "test_runtime",
+    "seed": "0000000000000f05",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": "/end",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "history_consistent",
+      "subject_kind": "PATH: quarantine events"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "signals_once",
+      "subject_kind": "PATH: signals left at the end"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "no_stuck_run",
+      "subject_kind": "run PATH"
+    }
+  ],
+  "name": "f1_quarantined_returned_outcome_leaves_signals",
+  "reason": "TypeScript client finding F1 surface: the quarantine of a returned failed outcome leaves the run open with its buffered signals, so the model end and the signals left at the end disagree.",
+  "saved_on": "2026-12-19",
+  "status": "open",
+  "target": {
+    "difference": null,
+    "engine_code": null,
+    "invariant": "signals_once",
+    "subject_kind": "PATH: signals left at the end"
+  }
+}

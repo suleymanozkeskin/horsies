@@ -1,0 +1,153 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 7,
+    "mode": "isolated",
+    "program": {
+      "body": [
+        {
+          "label": "L1",
+          "limit": "per_creating_run",
+          "t": "StartStepList",
+          "works": [
+            {
+              "palette_task": "gen_task_fanout",
+              "path": "r.s0.m0",
+              "script": [
+                {
+                  "t": "ScriptOk"
+                }
+              ],
+              "t": "Work"
+            },
+            {
+              "palette_task": "gen_task_fanout",
+              "path": "r.s0.m1",
+              "script": [
+                {
+                  "t": "ScriptOk"
+                }
+              ],
+              "t": "Work"
+            },
+            {
+              "palette_task": "gen_task_fanout",
+              "path": "r.s0.m2",
+              "script": [
+                {
+                  "t": "ScriptOk"
+                }
+              ],
+              "t": "Work"
+            },
+            {
+              "palette_task": "gen_task_fanout",
+              "path": "r.s0.m3",
+              "script": [
+                {
+                  "t": "ScriptOk"
+                }
+              ],
+              "t": "Work"
+            },
+            {
+              "palette_task": "gen_task_fanout",
+              "path": "r.s0.m4",
+              "script": [
+                {
+                  "t": "ScriptOk"
+                }
+              ],
+              "t": "Work"
+            }
+          ]
+        },
+        {
+          "kind": "queued",
+          "on_fail": {
+            "t": "OnFailReturnOutcome"
+          },
+          "t": "RunStep",
+          "work": {
+            "palette_task": "gen_task_none",
+            "path": "r.s1",
+            "script": [
+              {
+                "code": "ERR_A",
+                "t": "ScriptDeclaredError"
+              }
+            ],
+            "t": "Work"
+          }
+        }
+      ],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "root_start": {
+      "t": "PlainStart"
+    },
+    "runtime": "test_runtime",
+    "seed": "0000000000000f07",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": "/end",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": "/class",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "effects_once",
+      "subject_kind": "queued PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "bodies_bounded",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "history_consistent",
+      "subject_kind": "PATH: quarantine events"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "no_stuck_run",
+      "subject_kind": "run PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "no_stuck_run",
+      "subject_kind": "task run PATH"
+    }
+  ],
+  "name": "f1_quarantined_returned_outcome_leaves_steps_open",
+  "reason": "TypeScript client finding F1 surface: the quarantine of a returned failed outcome leaves the started fan-out steps of the run open and unattempted, so the model end, effects, body starts and open task runs disagree.",
+  "saved_on": "2026-12-19",
+  "status": "open",
+  "target": {
+    "difference": null,
+    "engine_code": null,
+    "invariant": "no_stuck_run",
+    "subject_kind": "task run PATH"
+  }
+}

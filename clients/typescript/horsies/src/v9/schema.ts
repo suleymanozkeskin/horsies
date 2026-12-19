@@ -95,6 +95,7 @@ export type SchemaKind =
   | { readonly tag: "optional"; readonly inner: SchemaInternal<unknown> }
   | { readonly tag: "enum"; readonly values: readonly string[] }
   | { readonly tag: "object"; readonly fields: Readonly<Record<string, SchemaInternal<unknown>>> }
+  | { readonly tag: "union"; readonly variants: readonly SchemaInternal<unknown>[] }
   | {
       readonly tag: "nodeOutcome";
       readonly outputSchema: SchemaInternal<unknown>;
@@ -124,6 +125,15 @@ function makeSchema<T>(kind: SchemaKind): Schema<T> {
   };
 
   return Object.freeze(schema);
+}
+
+/** A closed union of schemas for record shapes that no other schema kind covers: the value must fit one member. */
+export function unionSchema<T>(variants: readonly Schema<unknown>[]): Schema<T> {
+  if (variants.length === 0) {
+    throw new HorsiesDefect("unionSchema", "a union needs at least one member");
+  }
+
+  return makeSchema<T>({ tag: "union", variants: variants.map((variant) => asSchemaInternal(variant)) });
 }
 
 export function asSchemaInternal<T>(schema: Schema<T>): SchemaInternal<T> {
@@ -481,6 +491,18 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
       return schemaOk(out);
     }
 
+    case "union": {
+      for (const variant of kind.variants) {
+        const normalized = toWireJsonValue(variant, value, path);
+
+        if (normalized.ok) {
+          return schemaOk(normalized.value);
+        }
+      }
+
+      return doesNotFit(path, "one of the union members");
+    }
+
     case "nodeOutcome":
     case "runEndHookInput":
     case "stepEndHookInput":
@@ -638,6 +660,33 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
 
       // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
       return schemaOk(out as T);
+    }
+
+    case "union": {
+      for (const variant of kind.variants) {
+        if (variant._kind.tag === "object") {
+          if (raw === null || typeof raw !== "object" || Array.isArray(raw) || raw instanceof IntegralFloat) {
+            continue;
+          }
+
+          const fields = variant._kind.fields;
+          // SAFETY: the check above guarantees a plain object.
+          const record = raw as Record<string, unknown>;
+
+          if (Object.keys(record).some((key) => !Object.hasOwn(fields, key))) {
+            continue;
+          }
+        }
+
+        const revived = fromWireJsonValue(variant, raw, path);
+
+        if (revived.ok) {
+          // SAFETY: a union is built from members of T, so a member's revived value is T.
+          return schemaOk(revived.value as T);
+        }
+      }
+
+      return doesNotFit(path, "one of the union members");
     }
 
     case "nodeOutcome":
