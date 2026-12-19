@@ -19,11 +19,11 @@ from tests.e2e.generated.case import Case, parse_case
 from tests.e2e.generated.generate import generate
 
 
-async def sweep(first: int, last: int, times: int, case_file: str | None = None) -> int:
-    """Runs the seeds (or the case in `case_file`); gives the number of cases that failed or were not observed."""
+async def sweep(first: int, last: int, times: int, case_text: str | None = None) -> int:
+    """Runs the seeds (or the case of `case_text`); gives the number of cases that failed or were not observed."""
     bad = 0
     for seed in range(first, last):
-        case: Case = generate(seed) if case_file is None else parse_case(open(case_file).read())
+        case: Case = generate(seed) if case_text is None else parse_case(case_text)
         reports: list[CheckReport] = []
         for _ in range(times):
             ran = await run_case(case)
@@ -55,7 +55,11 @@ def main() -> int:
     parser.add_argument('--times', type=int, default=1)
     parser.add_argument('--case', default=None, help='a case text file; runs it instead of the seed (FIRST and LAST give one run)')
     arguments = parser.parse_args()
-    asyncio.run(sweep(arguments.first, arguments.last, arguments.times, arguments.case))
+    case_text: str | None = None
+    if arguments.case is not None:
+        with open(arguments.case, encoding='utf-8') as case_file:
+            case_text = case_file.read()
+    asyncio.run(sweep(arguments.first, arguments.last, arguments.times, case_text))
     return 0
 
 
