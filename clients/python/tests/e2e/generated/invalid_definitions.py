@@ -19,6 +19,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 from typing import Callable, Final, final
 
 import horsies
@@ -39,13 +40,15 @@ from horsies import (
     Retry,
     RunEndHookInput,
     RunLimit,
+    Schedule,
+    SchedulePattern,
     Signal,
     TaskResult,
     WhenFull,
     WorkflowResult,
     ignore,
 )
-from tests.e2e.generated.invalid import CheckExpectation, Panics, Refuses, check_refuses
+from tests.e2e.generated.invalid import CheckExpectation, Panics, Passes, Refuses, check_refuses
 from tests.e2e.generated.palette import Palette
 
 # --- Expectations that only definitions have -----------------------------------------------------------------------------
@@ -77,6 +80,7 @@ class Extra:
 
     tasks: tuple[horsies.AnyTask, ...]
     workflows: tuple[horsies.AnyWorkflow, ...]
+    schedules: tuple[horsies.Schedule, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,7 +93,9 @@ class DefinitionMutation:
 def with_extra(pal: Palette, extra: Extra) -> horsies.Definitions:
     """The definitions of `pal` and the extra definitions."""
     return horsies.Definitions(
-        tasks=(*pal.definitions._tasks, *extra.tasks), workflows=(*pal.definitions._workflows, *extra.workflows)
+        tasks=(*pal.definitions._tasks, *extra.tasks),
+        workflows=(*pal.definitions._workflows, *extra.workflows),
+        schedules=(*pal.definitions._schedules, *extra.schedules),
     )
 
 
@@ -105,6 +111,10 @@ class KeyedInput:
     tenant: str
 
 
+def tenant_of(value: KeyedInput) -> str:
+    return value.tenant
+
+
 class InvErrorA(horsies.Error, code='INV_ERR_A'):
     detail: str
 
@@ -113,7 +123,7 @@ class InvErrorB(horsies.Error, code='INV_ERR_B'):
     detail: str
 
 
-def make_task(name: str, retry: Retry, run_limit: horsies.KeyedRunLimit | None = None) -> horsies.AnyTask:
+def make_task(name: str, retry: Retry, run_limit: horsies.KeyedRunLimit | None = None) -> horsies.Task[int, int, InvErrorA]:
     """A queued task that returns its input and declares `InvErrorA`."""
 
     @horsies.task(
@@ -337,7 +347,8 @@ def body_asks_a_patch_that_the_version_does_not_declare() -> Extra:
     patch = Patch('inv_patch')
 
     async def body(ctx: AsyncWorkflowContext, value: int) -> WorkflowResult[int]:
-        ignore(await ctx.patch_applies(patch))
+        if await ctx.patch_applies(patch):
+            pass
         return Ok(value)
 
     return one_workflow(make_workflow('inv_flow', body))
@@ -368,12 +379,12 @@ def hook_task(name: str) -> horsies.AnyTask:
 
 def nine_end_hooks() -> Extra:
     hook = hook_task('inv_hook')
-    workflow = make_workflow('inv_flow', plain_body, end_hooks=tuple(EndHook.task(hook) for _ in range(9)))
+    workflow = make_workflow('inv_flow', plain_body, end_hooks=tuple(EndHook.task(hook) for _ in range(9)))  # pyright: ignore[reportArgumentType]
     return Extra(tasks=(hook,), workflows=(workflow,))
 
 
 def end_hook_target_not_listed() -> Extra:
-    return one_workflow(make_workflow('inv_flow', plain_body, end_hooks=(EndHook.task(hook_task('inv_hook')),)))
+    return one_workflow(make_workflow('inv_flow', plain_body, end_hooks=(EndHook.task(hook_task('inv_hook')),)))  # pyright: ignore[reportArgumentType]
 
 
 def end_hook_input_of_another_type() -> Extra:
@@ -403,13 +414,56 @@ def one_limit_with_two_scopes() -> Extra:
         execution=Execution.SHARED,
         timeout=TASK_TIMEOUT,
         retry=Retry.none(),
-        run_limit=shared.per_key(lambda value: value.tenant, field='tenant'),
+        run_limit=shared.per_key(tenant_of, field='tenant'),
     )
     async def keyed(attempt: AsyncAttempt, value: KeyedInput) -> TaskResult[int]:
         _ = attempt
         return Ok(1)
 
     return Extra(tasks=(keyed, make_task('inv_creating', Retry.none(), shared.per_creating_run())), workflows=())
+
+
+def end_hook_target_with_a_limit_of_a_shared_name() -> Extra:
+    """The hook target holds a limit that another task holds by input field: the limit has two scopes, and a limit of an end
+    hook target may not be keyed."""
+    shared = RunLimit('inv_limit', initial_max_open=2, when_full=WhenFull.WAIT)
+
+    @horsies.task(
+        'inv_keyed',
+        execution=Execution.SHARED,
+        timeout=TASK_TIMEOUT,
+        retry=Retry.none(),
+        run_limit=shared.per_key(tenant_of, field='tenant'),
+    )
+    async def keyed(attempt: AsyncAttempt, value: KeyedInput) -> TaskResult[int]:
+        _ = attempt
+        return Ok(1)
+
+    @horsies.task(
+        'inv_hook', execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none(), run_limit=shared.per_creating_run()
+    )
+    async def hook(attempt: AsyncAttempt, ended: RunEndHookInput[int, int, object]) -> TaskResult[None]:
+        _ = (attempt, ended)
+        return Ok(None)
+
+    workflow = make_workflow('inv_flow', plain_body, end_hooks=(EndHook.task(hook),))
+    return Extra(tasks=(keyed, hook), workflows=(workflow,))
+
+
+def task_on_a_queue_with_an_empty_name() -> Extra:
+    @horsies.task(
+        'inv_task',
+        execution=Execution.SHARED,
+        queue=horsies.Queue('', priority=1),
+        cancel_grace=timedelta(seconds=1),
+        timeout=TASK_TIMEOUT,
+        retry=Retry.none(),
+    )
+    async def task(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
+        _ = attempt
+        return Ok(value)
+
+    return Extra((task,), ())
 
 
 # --- Declared errors, signals, published values, wire types --------------------------------------------------------------
@@ -611,6 +665,103 @@ def graph_waits_for_a_node_of_another_builder() -> Extra:
     return Extra(tasks=(task,), workflows=(donor, thief))
 
 
+# --- Schedules, inline steps, check inputs, findings ---------------------------------------------------------------------
+
+
+def make_schedule(name: str, target: horsies.AnyTask, value: object) -> Schedule:
+    return Schedule(  # pyright: ignore[reportCallIssue]
+        name,
+        target=target,  # pyright: ignore[reportArgumentType]
+        input=value,
+        pattern=SchedulePattern.daily(hour=3, minute=0),
+        timezone=ZoneInfo('UTC'),
+        catch_up=1,
+    )
+
+
+def schedule_name_listed_twice() -> Extra:
+    task = make_task('inv_task', Retry.none())
+    return Extra((task,), (), (make_schedule('inv_schedule', task, 1), make_schedule('inv_schedule', task, 1)))
+
+
+def schedule_of_a_database_step() -> Extra:
+    @horsies.database_step_task('inv_step', timeout=TASK_TIMEOUT, retry=Retry.none())
+    async def step(tx: AsyncCallerTransaction, value: int) -> TaskResult[None]:
+        _ = (tx, value)
+        return Ok(None)
+
+    return Extra((step,), (), (make_schedule('inv_schedule', step, 1),))
+
+
+def schedule_input_of_another_type() -> Extra:
+    task = make_task('inv_task', Retry.none())
+    return Extra((task,), (), (make_schedule('inv_schedule', task, 'text'),))
+
+
+def inline_step_of_an_isolated_task() -> Extra:
+    @horsies.task(
+        'inv_isolated', execution=Execution.ISOLATED, cancel_grace=timedelta(seconds=1), timeout=TASK_TIMEOUT, retry=Retry.none()
+    )
+    async def isolated(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
+        _ = attempt
+        return Ok(value)
+
+    async def body(ctx: AsyncWorkflowContext, value: int) -> WorkflowResult[int]:
+        ignore(await ctx.run_inline_step(isolated, value))
+        return Ok(value)
+
+    return Extra((isolated,), (make_workflow('inv_flow', body),))
+
+
+def inline_step_of_a_task_that_publishes() -> Extra:
+    published = PublishedValue('inv_value', int)
+
+    @horsies.task('inv_publisher', execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none(), published=(published,))
+    async def publisher(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
+        _ = attempt
+        return Ok(value)
+
+    async def body(ctx: AsyncWorkflowContext, value: int) -> WorkflowResult[int]:
+        ignore(await ctx.run_inline_step(publisher, value))
+        return Ok(value)
+
+    return Extra((publisher,), (make_workflow('inv_flow', body, published=(published,)),))
+
+
+def graph_check_input_that_does_not_encode() -> Extra:
+    class NotJson:
+        pass
+
+    task = make_task('inv_task', Retry.none())
+
+    @horsies.graph(  # pyright: ignore[reportArgumentType]
+        'inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1, NotJson()), waits_on=(task,)
+    )
+    def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:  # pyright: ignore[reportArgumentType]
+        node = g.task('n', task, value)
+        return g.end(output=node, completes_when=AllOf(node))
+
+    return Extra((task,), (graph,))
+
+
+def body_discards_an_outcome() -> Extra:
+    task = make_task('inv_task', Retry.none())
+
+    async def body(ctx: AsyncWorkflowContext, value: int) -> WorkflowResult[int]:
+        _ = await ctx.run_step(task, value)
+        return Ok(value)
+
+    return Extra((task,), (make_workflow('inv_flow', body),))
+
+
+def body_without_a_source() -> Extra:
+    namespace: dict[str, object] = {'Ok': Ok}
+    exec('async def body(ctx, value):\n    return Ok(value)\n', namespace)  # noqa: S102
+    body = namespace['body']
+    body.__annotations__ = {'ctx': AsyncWorkflowContext, 'value': int, 'return': WorkflowResult[int]}  # pyright: ignore[reportFunctionMemberAccess]
+    return Extra((), (make_workflow('inv_flow', body),))
+
+
 # --- The table -----------------------------------------------------------------------------------------------------------
 
 CROSS_BUILDER_DEFECT: Final = (
@@ -706,6 +857,12 @@ def _option_mutations() -> tuple[DefinitionMutation, ...]:
         _m('end_hook_input_of_another_type', end_hook_input_of_another_type, check_refuses('END_HOOK_INPUT_TYPE_MISMATCH')),
         _m('end_hook_target_is_a_database_step', end_hook_target_is_a_database_step, check_refuses('END_HOOK_TARGET_NOT_QUEUED_TASK')),
         _m('one_limit_with_two_scopes', one_limit_with_two_scopes, check_refuses('RUN_LIMIT_SCOPE_INVALID')),
+        _m(
+            'end_hook_target_with_a_limit_of_a_shared_name',
+            end_hook_target_with_a_limit_of_a_shared_name,
+            check_refuses('RUN_LIMIT_SCOPE_INVALID', 'RUN_LIMIT_KEY_ON_END_HOOK_TARGET'),
+        ),
+        _m('task_on_a_queue_with_an_empty_name', task_on_a_queue_with_an_empty_name, check_refuses('NAME_INVALID')),
         _m('error_code_with_a_space', error_code_with_a_space, check_refuses('ERROR_CODE_TEXT_INVALID')),
         _m('error_code_of_a_built_in_code', error_code_of_a_built_in_code, check_refuses('ERROR_CODE_RESERVED')),
         _m('final_declared_error', final_declared_error, check_refuses('DECLARED_ERROR_IS_FINAL')),
@@ -727,6 +884,27 @@ def _option_mutations() -> tuple[DefinitionMutation, ...]:
             check_refuses('SIGNAL_NAME_RESERVED'),
         ),
         _m('published_value_named_twice', published_value_named_twice, check_refuses('PUBLISHED_VALUE_NAME_REPEATED')),
+    )
+
+
+def _schedule_and_finding_mutations() -> tuple[DefinitionMutation, ...]:
+    return (
+        _m('schedule_name_listed_twice', schedule_name_listed_twice, check_refuses('SCHEDULE_NAME_REPEATED')),
+        _m('schedule_of_a_database_step', schedule_of_a_database_step, check_refuses('SCHEDULE_TARGET_NOT_QUEUED_TASK')),
+        _m('schedule_input_of_another_type', schedule_input_of_another_type, check_refuses('SCHEDULE_INPUT_DOES_NOT_FIT')),
+        _m('inline_step_of_an_isolated_task', inline_step_of_an_isolated_task, check_refuses('INLINE_STEP_ISOLATION_REFUSED')),
+        _m(
+            'inline_step_of_a_task_that_publishes',
+            inline_step_of_a_task_that_publishes,
+            check_refuses('INLINE_STEP_TASK_PUBLISHES_VALUE'),
+        ),
+        _m(
+            'graph_check_input_that_does_not_encode',
+            graph_check_input_that_does_not_encode,
+            check_refuses('GRAPH_CHECK_INPUT_DOES_NOT_ENCODE'),
+        ),
+        _m('body_discards_an_outcome', body_discards_an_outcome, Passes(frozenset({'OUTCOME_DISCARDED_WITHOUT_IGNORE'}))),
+        _m('body_without_a_source', body_without_a_source, Passes(frozenset({'BODY_SOURCE_NOT_AVAILABLE'}))),
     )
 
 
@@ -759,6 +937,7 @@ DEFINITION_MUTATIONS: Final[tuple[DefinitionMutation, ...]] = (
     *_body_mutations(),
     *_option_mutations(),
     *_graph_builder_mutations(),
+    *_schedule_and_finding_mutations(),
 )
 
-assert all(isinstance(m.expected, (Refuses, Panics, RefusedByException, AcceptedAgainstSpec)) for m in DEFINITION_MUTATIONS)
+assert all(isinstance(m.expected, (Refuses, Panics, Passes, RefusedByException, AcceptedAgainstSpec)) for m in DEFINITION_MUTATIONS)

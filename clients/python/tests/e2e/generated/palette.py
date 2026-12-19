@@ -42,7 +42,7 @@ def palette(mode: Mode) -> Palette:
     return palette_with(mode, CHECK_INPUTS, frozenset())
 
 
-def palette_with(mode: Mode, check_inputs: tuple[RunIn, ...], graph_waits_on_without: frozenset[str]) -> Palette:
+def palette_with(mode: Mode, check_inputs: tuple[RunIn, *tuple[RunIn, ...]], graph_waits_on_without: frozenset[str]) -> Palette:
     """A new palette whose graph builds from `check_inputs` in `horsies check`, and lists no task of
     `graph_waits_on_without` in its `waits_on`. `palette(mode)` is this with the valid defaults; the invalid programs
     (`invalid.py`) call it with a mutated graph."""

@@ -86,7 +86,7 @@ def build_workflows(
     durable: Placement,
     graph: Placement,
     inline_allowed: bool,
-    check_inputs: tuple[RunIn, ...] = CHECK_INPUTS,
+    check_inputs: tuple[RunIn, *tuple[RunIn, ...]] = CHECK_INPUTS,
     graph_waits_on_without: frozenset[str] = frozenset(),
 ) -> WorkflowSet:
     """The durable and graph definitions, calling `tasks`. `inline_allowed`: every task of the inline arms runs in the seat

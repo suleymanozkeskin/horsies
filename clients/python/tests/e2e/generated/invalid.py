@@ -48,7 +48,6 @@ from tests.e2e.generated.case import (
 from tests.e2e.generated.check_inputs import CHECK_INPUTS
 from tests.e2e.generated.generate import generate
 from tests.e2e.generated.palette import Palette, palette_with
-from tests.e2e.generated.palette_types import RunIn
 from tests.e2e.generated.program_text import run_input
 from tests.e2e.scenarios import ledger
 
@@ -73,7 +72,10 @@ class Panics:
 
 @dataclass(frozen=True, slots=True)
 class Passes:
-    """`horsies.check` and `create` accept the program."""
+    """`horsies.check` and `create` accept the program. `findings`: the codes of the findings that the passed check lists
+    (exact set; a finding does not refuse the program)."""
+
+    findings: frozenset[str] = frozenset()
 
 
 CheckExpectation = Refuses | Panics | Passes
@@ -453,8 +455,7 @@ MODE: Final = 'isolated'
 
 def palette_checking(graph: Graph, waits_on_without: frozenset[str]) -> Palette:
     """The palette whose graph builds `graph` in `horsies check`."""
-    inputs: tuple[RunIn, ...] = (run_input(graph),)
-    return palette_with(MODE, inputs, waits_on_without)
+    return palette_with(MODE, (run_input(graph),), waits_on_without)
 
 
 def palette_starting(waits_on_without: frozenset[str]) -> Palette:
@@ -478,7 +479,9 @@ class CheckPanicked:
 
 @dataclass(frozen=True, slots=True)
 class CheckPassed:
-    """`horsies.check` accepted the program."""
+    """`horsies.check` accepted the program; `findings` are the codes of the findings it lists."""
+
+    findings: frozenset[str]
 
 
 CheckObserved = CheckRefused | CheckPanicked | CheckPassed
@@ -493,8 +496,8 @@ def observe_check(definitions: horsies.Definitions) -> CheckObserved:
         assert 'core panicked' in str(defect), f'a defect of another kind: {defect}'
         return CheckPanicked(str(defect))
     match checked:
-        case horsies.Ok():
-            return CheckPassed()
+        case horsies.Ok(value=passed):
+            return CheckPassed(frozenset(finding.code.value for finding in passed.findings))
         case horsies.Err(error=horsies.InvalidConfig() as invalid):
             return CheckRefused(frozenset(problem.code.value for problem in invalid.problems))
     raise AssertionError(f'horsies.check gave {checked!r}')
@@ -549,7 +552,8 @@ async def observe_start(graph: Graph, waits_on_without: frozenset[str], url: str
             case horsies.Started():
                 await _step_until_idle(runtime)
                 return await _state_of(runtime, started.run)
-        raise AssertionError(f'app.start gave {started!r}')
+            case _:
+                raise AssertionError(f'app.start gave {started!r}')
     finally:
         await runtime.close()
 
@@ -572,3 +576,45 @@ async def _state_of(
     if isinstance(state, horsies.WorkflowRunQuarantined):
         return StartedQuarantined(state.quarantine.reason.value, state.quarantine.detail)
     return StartedNotQuarantined()
+
+
+def check_mismatch(observed: CheckObserved, expected: CheckExpectation) -> str | None:
+    """Why `observed` is not `expected`, or `None` when it is."""
+    match expected:
+        case Refuses(codes=codes):
+            if isinstance(observed, CheckRefused) and observed.codes == codes:
+                return None
+            return f'expected the refusal {sorted(codes)}, observed {observed!r}'
+        case Panics():
+            if isinstance(observed, CheckPanicked):
+                return None
+            return f'expected the open defect (a panic of the core), observed {observed!r}'
+        case Passes(findings=findings):
+            if isinstance(observed, CheckPassed) and observed.findings == findings:
+                return None
+            return f'expected a pass with the findings {sorted(findings)}, observed {observed!r}'
+
+
+def start_mismatch(observed: StartObserved, expected: StartExpectation) -> str | None:
+    """Why `observed` is not `expected`, or `None` when it is."""
+    match expected:
+        case StartNotStarted(deploy_code=deploy_code):
+            if isinstance(observed, StartRefused) and observed.deploy_code == deploy_code:
+                return None
+            return f'expected NotStarted {deploy_code}, observed {observed!r}'
+        case StartQuarantined():
+            return _quarantine_mismatch(observed, expected)
+
+
+def _quarantine_mismatch(observed: StartObserved, expected: StartQuarantined) -> str | None:
+    if not (isinstance(observed, StartedQuarantined) and observed.reason == expected.reason):
+        return f'expected the quarantine {expected.reason}, observed {observed!r}'
+    match expected.reason:
+        case 'GRAPH_BUILD_REFUSED':
+            if problem_codes_of(observed.detail) == expected.codes:
+                return None
+            return f'expected a refused build with {sorted(expected.codes)}, observed {observed!r}'
+        case 'WORKFLOW_CODE_RAISED':
+            if expected.detail_part in observed.detail:
+                return None
+            return f'expected the detail to hold `{expected.detail_part}`, observed {observed!r}'
