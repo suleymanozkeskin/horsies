@@ -128,7 +128,9 @@ describe("check names each blueprint mistake with its own code", () => {
       const pause = g.sleep("s", second, { waitsFor: AllOf([a]) });
       // SAFETY: the value of a sleep, which the type refuses: the mistake under test.
       const values = valuesOf([pause as unknown as WorkNode<number, never>]);
-      const reader = g.task("r", stepTask, { id: "r", upstream: [...values] }, { waitsFor: AllOf([pause]) });
+      // SAFETY: the stand-in of the values is bound whole to the field; reading it (a spread) is NODE_VALUE_USED_OUTSIDE_INPUT.
+      const upstream = values as unknown as number[];
+      const reader = g.task("r", stepTask, { id: "r", upstream }, { waitsFor: AllOf([pause]) });
 
       return g.end({ output: reader, completesWhen: AllOf([reader]) });
     });
