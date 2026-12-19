@@ -88,7 +88,7 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
         fired = await app.schedules.fire('tick', fire_time=by_hand, reason='scenario')
         assert isinstance(fired, horsies.Fired), fired
         run = fired.run
-        assert isinstance(run, horsies.TaskRunRef) and run.task_name == 'tick', run
+        assert isinstance(run, horsies.TaskRunRef) and run.task_name == prog.tick.name, run
         again = await app.schedules.fire('tick', fire_time=by_hand, reason='scenario')
         assert isinstance(again, horsies.AlreadyFired) and again.run == run and again.fire_time == fired.fire_time, again
         assert isinstance(await app.wait(run, max_wait=STEP_BOUND), horsies.Completed)
