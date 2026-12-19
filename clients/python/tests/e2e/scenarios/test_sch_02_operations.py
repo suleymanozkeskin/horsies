@@ -125,6 +125,7 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
         assert isinstance(audit_state, horsies.Found), audit_state
         assert audit_state.value.next_fire_at is not None
         assert audit_state.value.next_fire_at >= changed_at + AUDIT_CHANGED_EVERY - SETTLE, audit_state.value
+        assert audit_state.value.next_fire_at <= changed_at + AUDIT_CHANGED_EVERY + STEP_BOUND, audit_state.value
         await pass_database_time(app, SETTLE, 'the change settled')
         audit_fires_after_change = len(await fires_of(app, 'audit'))
         removed = await app.schedules.remove('audit', reason='scenario')

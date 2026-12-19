@@ -117,7 +117,10 @@ async def test_sig_04_replies_across_a_crash_with_no_reply_for_a_signal_nobody_t
         assert len(inv.events_of(events, horsies.SignalAcceptedEvent)) == 2, 'a refused signal was written'
         cancelled = await app.cancel(full, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='done')
         assert isinstance(cancelled, horsies.Applied), cancelled
-        await wait_end(app, full)
+        full_end = await wait_end(app, full)
+        assert isinstance(full_end, horsies.NotCompleted), full_end
+        assert isinstance(full_end.reason, horsies.Cancelled), full_end
+        assert full_end.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR, full_end
         ledger.open_gate(url, f'hold:{FULL}')
 
         # The crash seller takes a second Quote and ends with no reply to it; every seller that ran to its end completed.
