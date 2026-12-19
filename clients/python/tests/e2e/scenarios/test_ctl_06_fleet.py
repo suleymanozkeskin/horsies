@@ -30,8 +30,11 @@ IDLER: Final = f'{LABEL}:idler'
 
 # The specification of CTL-06: the steps of the supervisor, in order, by call (the signal call is absent when the
 # caller sends the signal).
+# The recorded signal of the supervisor mints its request id with `ctx.new_id`, a recorded value step before the
+# signal.
 STEP_KINDS_AFTER_THE_STARTS: Final = [
     horsies.StepKind.RECORDED_COMMAND,  # pause the sweeper
+    horsies.StepKind.RECORDED_VALUE,  # ctx.new_id, the request id of the signal (only when the supervisor signals)
     horsies.StepKind.SIGNAL,  # signal the listener (only when the supervisor signals)
     horsies.StepKind.INLINE_TASK,  # the checkpoint (a TASK step when the checkpoint is queued)
     horsies.StepKind.RECORDED_COMMAND,  # resume the sweeper
@@ -42,8 +45,13 @@ STEP_KINDS_AFTER_THE_STARTS: Final = [
 ]
 
 
+SIGNAL_REQUEST_ID_STEPS: Final = frozenset({horsies.StepKind.RECORDED_VALUE, horsies.StepKind.SIGNAL})
+
+
 def expected_step_kinds(*, supervisor_signals: bool, inline_checkpoint: bool) -> list[horsies.StepKind]:
-    after = [k for k in STEP_KINDS_AFTER_THE_STARTS if supervisor_signals or k is not horsies.StepKind.SIGNAL]
+    after = [
+        k for k in STEP_KINDS_AFTER_THE_STARTS if supervisor_signals or k not in SIGNAL_REQUEST_ID_STEPS
+    ]
     if not inline_checkpoint:
         after = [horsies.StepKind.TASK if k is horsies.StepKind.INLINE_TASK else k for k in after]
     return [horsies.StepKind.START] * 3 + after
@@ -171,14 +179,6 @@ async def test_ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_ac
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        'ctx.signal in a durable body is refused: the Python client sends request_id=uuid.uuid4() '
-        '(core/durable.py encode_signal) and the core requires a client UUIDv7 (TEXT_FORM_MALFORMED: "request id ... is '
-        'not a client UUIDv7")'
-    ),
-)
 @pytest.mark.parametrize('mode', MODE_PARAMS)
 async def test_ctl_06_bug_the_supervisor_signals_the_listener_through_a_recorded_call(
     scenario: Scenario, mode: Mode

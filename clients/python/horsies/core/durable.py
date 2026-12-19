@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import uuid
 from collections.abc import Callable, Coroutine, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, assert_never, cast
 
@@ -255,6 +256,32 @@ def _declared_signal_name(signal_cls: type[object] | None, subject: str) -> str:
     if name is None:
         raise HorsiesDefect(subject, f'signal class {signal_cls.__name__} is not decorated with @horsies.signal')
     return name
+
+
+@dataclass(frozen=True, slots=True)
+class _SignalRequestParts:
+    """The wire members of one `ctx.signal` request except its client UUIDv7 request id, which is minted after the
+    inputs of the call pass validation."""
+
+    target: wc.CtxSignalReqTarget
+    expected_workflow_name: str
+    signal_name: str
+    payload: bytes
+    match_key: wc.CtxSignalReqMatchKey
+    dedup: wc.CtxSignalReqDedup
+
+    def encode(self, request_id: uuid.UUID) -> tuple[bytes, bytes]:
+        return wc.encode_ctx_signal(
+            wc.CtxSignalReq(
+                target=self.target,
+                expected_workflow_name=self.expected_workflow_name,
+                signal_name=self.signal_name,
+                payload=self.payload,
+                match_key=self.match_key,
+                dedup=self.dedup,
+                request_id=request_id,
+            )
+        )
 
 
 def _published_value_name(member: _ChangeMember[Any]) -> str:
@@ -1427,13 +1454,15 @@ class DurableContextEngine:
             case _:
                 assert_never(ans)
 
-    def encode_signal(
+    def prepare_signal(
         self,
         run: AnyWorkflowRunRef,
         payload: Signal[Any],
         match_key: str | None,
         dedup_key: str | None,
-    ) -> tuple[bytes, bytes] | InvalidCall:
+    ) -> _SignalRequestParts | InvalidCall:
+        """Validate a `ctx.signal` call and build its members; the caller mints the request id with `ctx.new_id`
+        only when the inputs pass, so a refused call records no step."""
         refused_match_key = text_refusal(CallName.SIGNAL, 'match_key', match_key)
         if refused_match_key is not None:
             return refused_match_key
@@ -1450,7 +1479,7 @@ class DurableContextEngine:
         dk: wc.CtxSignalReqDedup = (
             wc.CtxSignalReqDedupByRequestId() if dedup_key is None else wc.CtxSignalReqDedupByKey(key=dedup_key)
         )
-        req = wc.CtxSignalReq(
+        return _SignalRequestParts(
             target=wc.CtxSignalReqTarget(
                 workflow_run_id=run.id._uuid,
                 retention=encode_ctx_retention(
@@ -1464,9 +1493,21 @@ class DurableContextEngine:
             payload=raw_payload,
             match_key=mk,
             dedup=dk,
-            request_id=uuid.uuid4(),
         )
-        return wc.encode_ctx_signal(req)
+
+    def encode_signal(
+        self,
+        run: AnyWorkflowRunRef,
+        payload: Signal[Any],
+        match_key: str | None,
+        dedup_key: str | None,
+        request_id: uuid.UUID,
+    ) -> tuple[bytes, bytes] | InvalidCall:
+        """Encode a `ctx.signal` call with its client UUIDv7 request id."""
+        parts = self.prepare_signal(run, payload, match_key, dedup_key)
+        if isinstance(parts, InvalidCall):
+            return parts
+        return parts.encode(request_id)
 
     def decode_signal_answer(
         self,

@@ -169,10 +169,10 @@ def test_the_durable_context_refuses_a_key_that_utf8_cannot_encode() -> None:
     class Ping:
         number: int = 0
 
-    # SAFETY: the run is `None` on purpose: the text refusal answers before `encode_signal` reads the run
-    _refusal(engine.encode_signal(None, Ping(), _BAD, None), 'match_key')  # type: ignore[arg-type]
-    # SAFETY: the run is `None` on purpose: the text refusal answers before `encode_signal` reads the run
-    _refusal(engine.encode_signal(None, Ping(), None, _BAD), 'dedup_key')  # type: ignore[arg-type]
+    # SAFETY: the run is `None` on purpose: the text refusal answers before `prepare_signal` reads the run
+    _refusal(engine.prepare_signal(None, Ping(), _BAD, None), 'match_key')  # type: ignore[arg-type]
+    # SAFETY: the run is `None` on purpose: the text refusal answers before `prepare_signal` reads the run
+    _refusal(engine.prepare_signal(None, Ping(), None, _BAD), 'dedup_key')  # type: ignore[arg-type]
     _refusal(engine.encode_signal_or_start(_flow, 1, Ping(), _once(_BAD), None, None), 'key')
 
 

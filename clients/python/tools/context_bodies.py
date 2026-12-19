@@ -309,7 +309,8 @@ return track_if_failed(result, CallName.READ_PUBLISHED.value)
 
 
 # ---- workflow context
-def _step(encode: str, answer: str, args: str, call: str = 'SEND') -> str:
+def _step(encode: str, answer: str, args: str, call: str = 'SEND', *, named_as: str | None = None) -> str:
+    named_line = f'    named_as={named_as!r},\n' if named_as is not None else ''
     return f"""\
 meta, values = self._eng.{encode}({args})
 return await self._eng._call_async(
@@ -319,18 +320,21 @@ return await self._eng._call_async(
         wc.{answer}(m, v), ok_type=task._ok_type, error_map=task._error_map
     ),
     call=CallName.{call},
-)
+{named_line})
 """
 
 
 BODIES[(_CTX, 'run_step')] = _step(
-    'encode_run_step', 'decode_ctx_run_step_answer', 'task, input, deadline, priority, end_hooks'
+    'encode_run_step', 'decode_ctx_run_step_answer', 'task, input, deadline, priority, end_hooks',
+    named_as='ctx.run_step',
 )
 BODIES[(_CTX, 'run_inline_step')] = _step(
-    'encode_run_inline_step', 'decode_ctx_run_inline_step_answer', 'task, input, end_hooks'
+    'encode_run_inline_step', 'decode_ctx_run_inline_step_answer', 'task, input, end_hooks',
+    named_as='ctx.run_inline_step',
 )
 BODIES[(_CTX, 'run_database_step')] = _step(
-    'encode_run_database_step', 'decode_ctx_run_database_step_answer', 'task, input, end_hooks'
+    'encode_run_database_step', 'decode_ctx_run_database_step_answer', 'task, input, end_hooks',
+    named_as='ctx.run_database_step',
 )
 BODIES[(_CTX, 'start_step')] = '''\
 from horsies._context import Pending
@@ -455,10 +459,10 @@ async def signal(
     match_key: str | None = None,
     dedup_key: str | None = None,
 ) -> Any:
-    encoded = self._eng.encode_signal(run, payload, match_key, dedup_key)
-    if isinstance(encoded, InvalidCall):
-        return NotSignaled(encoded)
-    meta, values = encoded
+    prepared = self._eng.prepare_signal(run, payload, match_key, dedup_key)
+    if isinstance(prepared, InvalidCall):
+        return NotSignaled(prepared)
+    meta, values = prepared.encode(await self.new_id())
     return await self._eng._call_async(
         meta,
         values,

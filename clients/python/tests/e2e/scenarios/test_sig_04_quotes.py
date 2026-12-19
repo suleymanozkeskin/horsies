@@ -148,13 +148,6 @@ async def test_sig_04_replies_across_a_crash_with_no_reply_for_a_signal_nobody_t
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        'ctx.signal in a durable body is refused: the Python client sends request_id=uuid.uuid4() '
-        '(core/durable.py encode_signal) and the core requires a client UUIDv7, so a buyer cannot signal its seller'
-    ),
-)
 async def test_sig_04_bug_a_buyer_signals_its_seller_and_waits_for_the_reply_through_recorded_calls(
     scenario: Scenario,
 ) -> None:
@@ -167,6 +160,20 @@ async def test_sig_04_bug_a_buyer_signals_its_seller_and_waits_for_the_reply_thr
         buyer = await start_workflow(app, prog.buyer, Label(label='b1'))
         end = await wait_end(app, buyer)
         assert end == horsies.Completed(offer_for('b1')), end
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_sig_04_a_durable_body_starts_a_seller_with_a_signal_and_waits_for_the_reply(scenario: Scenario) -> None:
+    mode = Mode.SHARED_ASYNC
+    prog = program(mode)
+    scenario.workers.start('tests.e2e.scenarios.programs.quotes:app_shared_async', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await wait_for_workers(app, 1)
+        ledger.open_gate(scenario.url, 'price:or1')
+        buyer = await start_workflow(app, prog.buyer_or_start, Label(label='or1'))
+        end = await wait_end(app, buyer)
+        assert end == horsies.Completed(offer_for('or1')), end
 
 
 @pytest.mark.e2e

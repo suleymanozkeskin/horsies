@@ -479,6 +479,7 @@ class AsyncWorkflowContext:
                 wc.decode_ctx_run_inline_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
             ),
             call=CallName.SEND,
+            named_as='ctx.run_inline_step',
         )
 
     async def run_database_step[In, T, E](self, task: DatabaseStepTask[In, T, E], input: In, *, end_hooks: Sequence[EndHook]=()) -> StepOutcome[T, E]:
@@ -647,10 +648,10 @@ class AsyncWorkflowContext:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
-        encoded = self._eng.encode_signal(run, payload, match_key, dedup_key)
-        if isinstance(encoded, InvalidCall):
-            return NotSignaled(encoded)
-        meta, values = encoded
+        prepared = self._eng.prepare_signal(run, payload, match_key, dedup_key)
+        if isinstance(prepared, InvalidCall):
+            return NotSignaled(prepared)
+        meta, values = prepared.encode(await self.new_id())
         return await self._eng._call_async(
             meta,
             values,
@@ -1297,6 +1298,7 @@ class WorkflowContext:
                 wc.decode_ctx_run_inline_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
             ),
             call=CallName.SEND,
+            named_as='ctx.run_inline_step',
         )
 
     def run_database_step[In, T, E](self, task: DatabaseStepTask[In, T, E], input: In, *, end_hooks: Sequence[EndHook]=()) -> StepOutcome[T, E]:
@@ -1465,10 +1467,10 @@ class WorkflowContext:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
-        encoded = self._eng.encode_signal(run, payload, match_key, dedup_key)
-        if isinstance(encoded, InvalidCall):
-            return NotSignaled(encoded)
-        meta, values = encoded
+        prepared = self._eng.prepare_signal(run, payload, match_key, dedup_key)
+        if isinstance(prepared, InvalidCall):
+            return NotSignaled(prepared)
+        meta, values = prepared.encode(self.new_id())
         return self._eng._call_blocking(
             meta,
             values,
