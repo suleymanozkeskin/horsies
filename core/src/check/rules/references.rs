@@ -13,30 +13,35 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use super::found::Found;
+use super::found::{repeated, Found};
+use super::names::name_is_in_bounds;
+use super::parse::{segment_limit, version_number};
 use super::scans::body_kind_mismatch;
 use crate::broker::client_family::ClientFamily;
 use crate::broker::registries::{
-    ExecutionMode, HookTargetSpec, RunLimitBinding, RunLimitScope, ScheduleTargetSpec, TaskKind,
-    WaitTarget, WorkflowForm, WorkflowVersionDeclaration, RESERVED_END_REQUEST_SIGNAL,
+    ExecutionMode, RunLimitBinding, RunLimitScope, TaskKind, WaitTarget, WorkflowForm,
+    REGISTRY_NAME_MAX_BYTES, RESERVED_END_REQUEST_SIGNAL,
+};
+use crate::check::declared::{
+    DeclaredDefinitions, DeclaredHookTarget, DeclaredNumber, DeclaredScheduleTarget,
+    DeclaredVersionBody, DeclaredWorkflowVersion,
 };
 use crate::check::{BodyKind, CheckProblemCode};
 use crate::core::task::fn_trait::RegisteredTask;
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::host::{AppCode, WorkflowCodeKey};
 use crate::refusal::RegisteredName;
-use crate::worker::from_manifest::AppDefinitions;
 
 /// The names that the definitions list.
 struct Listed<'a> {
     tasks: HashMap<&'a str, TaskKind>,
     workflows: HashMap<&'a str, WorkflowForm>,
-    versions: HashSet<(&'a str, i16)>,
+    versions: HashSet<(&'a str, &'a DeclaredNumber)>,
     limits: HashMap<&'a str, RunLimitScope>,
 }
 
 impl<'a> Listed<'a> {
-    fn of(defs: &'a AppDefinitions) -> Self {
+    fn of(defs: &'a DeclaredDefinitions) -> Self {
         Self {
             tasks: defs
                 .tasks
@@ -51,7 +56,7 @@ impl<'a> Listed<'a> {
             versions: defs
                 .workflow_versions
                 .iter()
-                .map(|version| (version.workflow_name.as_str(), version.version))
+                .map(|version| (version.workflow_name.as_str(), &version.version))
                 .collect(),
             limits: defs
                 .run_limits
@@ -72,7 +77,7 @@ fn not_listed(found: &mut Found, owner: &str, what: &str, name: &str) {
 
 /// `DEFINITION_REFERENCED_NOT_LISTED` for each name that a definition uses and
 /// that the definitions do not list.
-pub(crate) fn listed_problems(defs: &AppDefinitions, found: &mut Found) {
+pub(crate) fn listed_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     let listed = Listed::of(defs);
     for task in &defs.tasks {
         if let Some(binding) = task.run_limit() {
@@ -108,24 +113,23 @@ pub(crate) fn listed_problems(defs: &AppDefinitions, found: &mut Found) {
     for schedule in &defs.code_schedules {
         let owner = format!("schedule {}", schedule.name);
         match &schedule.target {
-            ScheduleTargetSpec::Task { task_name, .. } => task_target_listed(
+            DeclaredScheduleTarget::Task { task_name, .. } => task_target_listed(
                 found,
                 &owner,
                 task_name,
                 (&listed, CheckProblemCode::ScheduleTargetNotQueuedTask),
             ),
-            ScheduleTargetSpec::Workflow { workflow_name, .. }
+            DeclaredScheduleTarget::Workflow { workflow_name, .. }
                 if !listed.workflows.contains_key(workflow_name.as_str()) =>
             {
                 not_listed(found, &owner, "workflow", workflow_name);
             }
-            ScheduleTargetSpec::Workflow {
+            DeclaredScheduleTarget::Workflow {
                 workflow_name,
                 version,
                 ..
-            } if !listed
-                .versions
-                .contains(&(workflow_name.as_str(), *version)) =>
+            } if version_number(version).is_some()
+                && !listed.versions.contains(&(workflow_name.as_str(), version)) =>
             {
                 not_listed(
                     found,
@@ -134,7 +138,7 @@ pub(crate) fn listed_problems(defs: &AppDefinitions, found: &mut Found) {
                     &format!("{workflow_name} version {version}"),
                 );
             }
-            ScheduleTargetSpec::Workflow { .. } => {}
+            DeclaredScheduleTarget::Workflow { .. } => {}
         }
     }
 }
@@ -176,20 +180,21 @@ fn target_listed(found: &mut Found, owner: &str, target: &WaitTarget, listed: &L
     }
 }
 
-fn hook_listed(found: &mut Found, owner: &str, hook: &HookTargetSpec, listed: &Listed<'_>) {
+/// `DEFINITION_REFERENCED_NOT_LISTED` for a hook whose target the definitions
+/// do not list. A version number outside its bound is the parse's problem.
+fn hook_listed(found: &mut Found, owner: &str, hook: &DeclaredHookTarget, listed: &Listed<'_>) {
     match hook {
-        HookTargetSpec::Task { task_name, .. } => task_target_listed(
+        DeclaredHookTarget::Task { task_name, .. } => task_target_listed(
             found,
             owner,
             task_name,
             (listed, CheckProblemCode::EndHookTargetNotQueuedTask),
         ),
-        HookTargetSpec::WorkflowVersion {
+        DeclaredHookTarget::WorkflowVersion {
             workflow_name,
             version,
-        } if !listed
-            .versions
-            .contains(&(workflow_name.as_str(), *version)) =>
+        } if version_number(version).is_some()
+            && !listed.versions.contains(&(workflow_name.as_str(), version)) =>
         {
             not_listed(
                 found,
@@ -198,13 +203,13 @@ fn hook_listed(found: &mut Found, owner: &str, hook: &HookTargetSpec, listed: &L
                 &format!("{workflow_name} {version}"),
             );
         }
-        HookTargetSpec::WorkflowVersion { .. } => {}
+        DeclaredHookTarget::WorkflowVersion { .. } => {}
     }
 }
 
 /// `SIGNAL_NAME_RESERVED` and `SIGNAL_NOT_DECLARED`. The reserved end request
 /// name is refused on a workflow of both forms.
-pub(crate) fn signal_problems(defs: &AppDefinitions, found: &mut Found) {
+pub(crate) fn signal_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     let forms: HashMap<&str, WorkflowForm> = defs
         .workflows
         .iter()
@@ -250,10 +255,18 @@ pub(crate) fn signal_problems(defs: &AppDefinitions, found: &mut Found) {
 }
 
 /// `RUN_LIMIT_SCOPE_INVALID` and `RUN_LIMIT_KEY_ON_END_HOOK_TARGET`.
-pub(crate) fn run_limit_scope_problems(defs: &AppDefinitions, found: &mut Found) {
+pub(crate) fn run_limit_scope_problems(defs: &DeclaredDefinitions, found: &mut Found) {
+    // A binding to a name declared more than once is not compared: the
+    // repeat rule (`RUN_LIMIT_NAME_REPEATED`) names that cause, and no one
+    // declaration is the limit of the binding.
+    let declared_twice: HashSet<&str> =
+        repeated(defs.run_limits.iter().map(|limit| limit.name.as_str()))
+            .into_iter()
+            .collect();
     let scopes: HashMap<&str, RunLimitScope> = defs
         .run_limits
         .iter()
+        .filter(|limit| !declared_twice.contains(limit.name.as_str()))
         .map(|limit| (limit.name.as_str(), limit.scope))
         .collect();
     for limit in &defs.run_limits {
@@ -303,7 +316,7 @@ pub(crate) fn run_limit_scope_problems(defs: &AppDefinitions, found: &mut Found)
 }
 
 fn hook_target_limit_problems(
-    defs: &AppDefinitions,
+    defs: &DeclaredDefinitions,
     scopes: &HashMap<&str, RunLimitScope>,
     found: &mut Found,
 ) {
@@ -323,22 +336,36 @@ fn hook_target_limit_problems(
     }
 }
 
-fn keyed_target_problem(found: &mut Found, owner: &str, hook: &HookTargetSpec, keyed: bool) {
+fn keyed_target_problem(found: &mut Found, owner: &str, hook: &DeclaredHookTarget, keyed: bool) {
     if keyed {
         found.add(
             CheckProblemCode::RunLimitKeyOnEndHookTarget,
             owner,
-            &format!("the hook target {hook:?} has a run limit keyed by an input field"),
+            &format!(
+                "the hook target {} has a run limit keyed by an input field",
+                hook_text(hook)
+            ),
         );
+    }
+}
+
+/// The text of a hook target in a problem. Pure.
+fn hook_text(hook: &DeclaredHookTarget) -> String {
+    match hook {
+        DeclaredHookTarget::Task { task_name, .. } => format!("task `{task_name}`"),
+        DeclaredHookTarget::WorkflowVersion {
+            workflow_name,
+            version,
+        } => format!("workflow `{workflow_name}` version {version}"),
     }
 }
 
 /// Whether the run limit of the target of `hook` is keyed by a field of the
 /// input of its run. Pure.
 fn hook_target_is_keyed(
-    defs: &AppDefinitions,
+    defs: &DeclaredDefinitions,
     scopes: &HashMap<&str, RunLimitScope>,
-    hook: &HookTargetSpec,
+    hook: &DeclaredHookTarget,
 ) -> bool {
     let keyed = |binding: Option<&RunLimitBinding>| {
         binding
@@ -346,11 +373,11 @@ fn hook_target_is_keyed(
             .is_some_and(|scope| *scope == RunLimitScope::InputField)
     };
     match hook {
-        HookTargetSpec::Task { task_name, .. } => defs
+        DeclaredHookTarget::Task { task_name, .. } => defs
             .tasks
             .iter()
             .any(|task| &task.name == task_name && keyed(task.run_limit())),
-        HookTargetSpec::WorkflowVersion {
+        DeclaredHookTarget::WorkflowVersion {
             workflow_name,
             version,
         } => defs.workflow_versions.iter().any(|candidate| {
@@ -364,13 +391,13 @@ fn hook_target_is_keyed(
 /// The rules that apply to each end hook of a step or a node: its target is
 /// listed, and its target has no run limit keyed by an input field.
 pub(super) struct NodeHookRules<'a> {
-    defs: &'a AppDefinitions,
+    defs: &'a DeclaredDefinitions,
     listed: Listed<'a>,
     scopes: HashMap<&'a str, RunLimitScope>,
 }
 
 impl<'a> NodeHookRules<'a> {
-    pub(super) fn of(defs: &'a AppDefinitions) -> Self {
+    pub(super) fn of(defs: &'a DeclaredDefinitions) -> Self {
         Self {
             defs,
             listed: Listed::of(defs),
@@ -384,7 +411,7 @@ impl<'a> NodeHookRules<'a> {
 
     /// Adds `DEFINITION_REFERENCED_NOT_LISTED` and
     /// `RUN_LIMIT_KEY_ON_END_HOOK_TARGET` for `hook`.
-    pub(super) fn check(&self, found: &mut Found, owner: &str, hook: &HookTargetSpec) {
+    pub(super) fn check(&self, found: &mut Found, owner: &str, hook: &DeclaredHookTarget) {
         hook_listed(found, owner, hook, &self.listed);
         let keyed = hook_target_is_keyed(self.defs, &self.scopes, hook);
         keyed_target_problem(found, owner, hook, keyed);
@@ -430,17 +457,18 @@ fn cyclic_nodes<N: Ord + Clone>(
 }
 
 /// `END_HOOK_CYCLE`: a workflow version whose run hooks lead back to it.
-pub(crate) fn end_hook_cycle_problems(defs: &AppDefinitions, found: &mut Found) {
-    let nodes: BTreeSet<(String, i16)> = defs
+pub(crate) fn end_hook_cycle_problems(defs: &DeclaredDefinitions, found: &mut Found) {
+    let nodes: BTreeSet<(String, DeclaredNumber)> = defs
         .workflow_versions
         .iter()
-        .map(|version| (version.workflow_name.clone(), version.version))
+        .map(|version| (version.workflow_name.clone(), version.version.clone()))
         .collect();
-    let mut edges: BTreeMap<(String, i16), BTreeSet<(String, i16)>> = BTreeMap::new();
+    let mut edges: BTreeMap<(String, DeclaredNumber), BTreeSet<(String, DeclaredNumber)>> =
+        BTreeMap::new();
     for version in &defs.workflow_versions {
-        let from = (version.workflow_name.clone(), version.version);
+        let from = (version.workflow_name.clone(), version.version.clone());
         for hook in &version.run_hooks {
-            if let HookTargetSpec::WorkflowVersion {
+            if let DeclaredHookTarget::WorkflowVersion {
                 workflow_name,
                 version,
             } = hook
@@ -448,7 +476,7 @@ pub(crate) fn end_hook_cycle_problems(defs: &AppDefinitions, found: &mut Found) 
                 edges
                     .entry(from.clone())
                     .or_default()
-                    .insert((workflow_name.clone(), *version));
+                    .insert((workflow_name.clone(), version.clone()));
             }
         }
     }
@@ -476,7 +504,7 @@ fn mode_supported(family: ClientFamily, mode: ExecutionMode, wake_up: bool) -> b
 /// `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT` and
 /// `EXECUTION_MODE_BODY_KIND_MISMATCH`.
 pub(crate) fn execution_mode_problems(
-    defs: &AppDefinitions,
+    defs: &DeclaredDefinitions,
     code: &AppCode,
     family: ClientFamily,
     found: &mut Found,
@@ -529,17 +557,37 @@ fn body_kind_problem(found: &mut Found, owner: &str, mode: ExecutionMode, body: 
     }
 }
 
-fn version_key(version: &WorkflowVersionDeclaration) -> Option<WorkflowCodeKey> {
+/// The key of the code of `version`, or none when the code registry cannot
+/// hold its body: a name, a version number or the segment limit of a durable
+/// function outside its bound. A client registers no body under such a key,
+/// and the rule of that bound reports the cause once.
+fn version_key(version: &DeclaredWorkflowVersion) -> Option<WorkflowCodeKey> {
+    if let DeclaredVersionBody::DurableFunction {
+        segment_limit: limit,
+        ..
+    } = &version.body
+    {
+        segment_limit(limit)?;
+    }
     Some(WorkflowCodeKey {
         name: RegisteredName::new(version.workflow_name.clone()).ok()?,
-        version: WorkflowVersionNumber::new(version.version).ok()?,
+        version: WorkflowVersionNumber::new(version_number(&version.version)?).ok()?,
     })
 }
 
 /// `IMPLEMENTATION_NOT_LISTED` and `DEFINITION_NOT_LISTED`: each definition has
 /// a body, and each body has a definition.
-pub(crate) fn implementation_problems(defs: &AppDefinitions, code: &AppCode, found: &mut Found) {
+pub(crate) fn implementation_problems(
+    defs: &DeclaredDefinitions,
+    code: &AppCode,
+    found: &mut Found,
+) {
     for task in &defs.tasks {
+        // A client registers no body under a name that the names rule
+        // refuses (`NAME_INVALID`), so such a task is not compared.
+        if !name_is_in_bounds(&task.name, REGISTRY_NAME_MAX_BYTES) {
+            continue;
+        }
         let has_body = match task.kind() {
             TaskKind::Queued => code.tasks().contains(&task.name),
             TaskKind::DatabaseStep => RegisteredName::new(task.name.clone())
@@ -555,19 +603,21 @@ pub(crate) fn implementation_problems(defs: &AppDefinitions, code: &AppCode, fou
         }
     }
     for version in &defs.workflow_versions {
-        let form = defs
+        let declared = defs
             .workflows
             .iter()
-            .find(|workflow| workflow.name == version.workflow_name)
-            .map(|workflow| workflow.form);
-        let has_body = match (form, version_key(version)) {
-            (Some(WorkflowForm::Graph), Some(key)) => {
+            .any(|workflow| workflow.name == version.workflow_name);
+        // A client registers the body of a version in the form of the
+        // version; a version whose form is not the form of its workflow is
+        // `WORKFLOW_FORM_MISMATCH` alone.
+        let has_body = match (declared, version_key(version), version.body.form()) {
+            (true, Some(key), WorkflowForm::Graph) => {
                 code.workflows().graph_builder(&key).is_some()
             }
-            (Some(WorkflowForm::DurableFunction), Some(key)) => {
+            (true, Some(key), WorkflowForm::DurableFunction) => {
                 code.workflows().durable_body(&key).is_some()
             }
-            (None, _) | (_, None) => true,
+            (false, _, _) | (_, None, _) => true,
         };
         if !has_body {
             found.add(
@@ -583,7 +633,7 @@ pub(crate) fn implementation_problems(defs: &AppDefinitions, code: &AppCode, fou
     body_without_definition_problems(defs, code, found);
 }
 
-fn body_without_definition_problems(defs: &AppDefinitions, code: &AppCode, found: &mut Found) {
+fn body_without_definition_problems(defs: &DeclaredDefinitions, code: &AppCode, found: &mut Found) {
     let task_names: HashSet<&str> = defs.tasks.iter().map(|task| task.name.as_str()).collect();
     let mut bodies: Vec<&str> = code.tasks().task_names().collect();
     bodies.extend(code.database_step_names().map(RegisteredName::as_str));
@@ -597,13 +647,13 @@ fn body_without_definition_problems(defs: &AppDefinitions, code: &AppCode, found
             );
         }
     }
-    let versions: HashSet<(&str, i16)> = defs
+    let versions: HashSet<(&str, &DeclaredNumber)> = defs
         .workflow_versions
         .iter()
-        .map(|version| (version.workflow_name.as_str(), version.version))
+        .map(|version| (version.workflow_name.as_str(), &version.version))
         .collect();
     for (name, version) in code.workflows().registered_versions() {
-        if !versions.contains(&(name, version)) {
+        if !versions.contains(&(name, &DeclaredNumber::from(version))) {
             found.add(
                 CheckProblemCode::DefinitionNotListed,
                 &format!("workflow {name} version {version}"),

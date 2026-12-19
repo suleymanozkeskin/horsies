@@ -1,5 +1,11 @@
-// A live worker and a real Postgres: the target that a refusal names when the database does not answer, and the
-// queues that the definitions declare (a priority outside 1 to 100 is refused with and without a worker).
+// A live worker and a real Postgres: the target that a refusal names when the database does not answer, the queues
+// that the definitions declare (a priority outside 1 to 100 is one problem with and without a worker: the worker serves
+// the queues of the definitions), and the numbers of a declaration, which reach the core's check as the app wrote them
+// (a number that its field does not hold is one problem at create with the code of its cause, never a defect; a retry
+// policy on the bounds of its numbers runs), and a declaration with one cause (a negative run deadline, a cluster
+// window of 36 hours, a signal with two buffer limits, two queues of one name, a fixed retry whose waits do not match
+// its attempts, a cron text that the core cannot parse), which is one problem with the code of its cause while the
+// worker serves the app.
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -17,7 +23,11 @@ import {
   definitionsWithQueuePriority,
   quickHighest,
   quickLowest,
+  retryOnBounds,
 } from "../support/call_kind_program.ts";
+import { clusterCases, definitionsCases, OPTION_CASES } from "../support/declared_numbers.ts";
+import type { RefusedDeclaration } from "../support/declared_numbers.ts";
+import { oneCauseCases } from "../support/one_cause_cases.ts";
 
 const PROGRAM_URL = pathToFileURL(path.resolve(import.meta.dirname, "../support/call_kind_program.ts")).href;
 const CHILD_HOST_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/v9/child_host.ts")).href;
@@ -217,25 +227,67 @@ describe("the target of a refusal and the declared queues, on a live worker", ()
     });
   });
 
-  for (const priority of [0, 101, -1]) {
-    // A negative priority of a queue that a worker serves fails in the worker settings of the bridge (`u32`) and
-    // `Horsies.create` raises a defect where it must answer `INVALID_CONFIG`; `it.failing` stays until `create` refuses it.
-    const define = priority < 0 ? it.failing : it;
+  it("a queue priority that its field does not hold is one problem with and without a worker, and priorities 1 and 100 run", async () => {
+    await withLiveWorker("cck_priorities", async (client, dbUrl) => {
+      for (const priority of [0, 101, -1, 1.5, 2 ** 64]) {
+        const definitions = definitionsWithQueuePriority(priority);
+        const producerOnly = Horsies.create(definitions, { database: { url: dbUrl } });
+        const withWorker = Horsies.create(definitions, { database: { url: dbUrl }, worker: WORKER });
 
-    define(`a queue priority of ${String(priority)} is refused with and without a worker, and priorities 1 and 100 run`, async () => {
-      const definitions = definitionsWithQueuePriority(priority);
-      const producerOnly = Horsies.create(definitions, { database: { url: UNREACHABLE_URL } });
-      const withWorker = Horsies.create(definitions, { database: { url: UNREACHABLE_URL }, worker: WORKER });
+        for (const created of [producerOnly, withWorker]) {
+          assert.equal(created.kind, "ERR", `${String(priority)}: ${JSON.stringify(created)}`);
 
-      const queueProblem = ["VALUE_OUT_OF_BOUND", "queue cck_probe"];
-      // A worker also refuses the queue as one of its settings (`queues[n].priority`), so its check has a second problem.
-      const workerProblem = ["VALUE_OUT_OF_BOUND", "worker"];
+          if (created.kind !== "ERR") {
+            return;
+          }
 
-      for (const [created, expected] of [
-        [producerOnly, [queueProblem]],
-        [withWorker, [queueProblem, workerProblem]],
-      ] as const) {
-        assert.equal(created.kind, "ERR", JSON.stringify(created));
+          assert.deepEqual(
+            created.error.problems.map((problem) => [problem.code, problem.subject.text]),
+            [["VALUE_OUT_OF_BOUND", "queue cck_probe"]],
+            String(priority),
+          );
+          assert.ok(created.error.problems[0]?.detail.includes(`\`priority\` is ${String(priority)};`), JSON.stringify(created));
+        }
+      }
+
+      const lowest = await whileLater(() => client.send(quickLowest, { n: 1 }));
+      const highest = await whileLater(() => client.send(quickHighest, { n: 1 }));
+
+      assert.equal(lowest.kind, "SENT", JSON.stringify(lowest));
+      assert.equal(highest.kind, "SENT", JSON.stringify(highest));
+
+      const ends = [
+        await client.wait(lowest.run, { maxWait: WAIT }),
+        await client.wait(highest.run, { maxWait: WAIT }),
+      ];
+
+      assert.deepEqual(
+        ends.map((end) => (end.kind === "COMPLETED" ? end.value.n : end.kind)),
+        [2, 3],
+      );
+    });
+  });
+
+  it("a declaration number that its field does not hold is one problem with the code of its cause at create, and a retry policy on its bounds runs", async () => {
+    await withLiveWorker("cck_wide_numbers", async (client, dbUrl) => {
+      const refused: readonly RefusedDeclaration[] = [
+        ...definitionsCases(1.5),
+        ...definitionsCases(2 ** 64),
+        ...clusterCases(Number.NaN),
+        ...OPTION_CASES,
+      ];
+
+      for (const declaration of refused) {
+        const created = Horsies.create(declaration.definitions, {
+          database: { url: dbUrl },
+          worker: {
+            ...WORKER,
+            workflows: { wakeUpCrashLimit: 3 },
+            ...(declaration.cluster === undefined ? {} : { cluster: declaration.cluster }),
+          },
+        });
+
+        assert.equal(created.kind, "ERR", `${declaration.label}: ${JSON.stringify(created)}`);
 
         if (created.kind !== "ERR") {
           return;
@@ -243,27 +295,56 @@ describe("the target of a refusal and the declared queues, on a live worker", ()
 
         assert.deepEqual(
           created.error.problems.map((problem) => [problem.code, problem.subject.text]),
-          expected,
+          [[declaration.code, declaration.subject]],
+          declaration.label,
+        );
+        assert.ok(created.error.problems[0]?.detail.includes(declaration.detail), JSON.stringify(created));
+      }
+
+      const sent = await whileLater(() => client.send(retryOnBounds, { n: 4 }));
+
+      assert.equal(sent.kind, "SENT", JSON.stringify(sent));
+
+      const end = await client.wait(sent.run, { maxWait: WAIT });
+
+      assert.equal(end.kind, "COMPLETED", JSON.stringify(end));
+      assert.deepEqual(end.value, { n: 4, attempt: 2 });
+    });
+  });
+
+  it("a declaration with one cause is one problem with the code of its cause at create, and the live worker serves the app", async () => {
+    await withLiveWorker("cck_one_cause", async (client, dbUrl) => {
+      for (const declaration of oneCauseCases()) {
+        const created = Horsies.create(declaration.definitions, {
+          database: { url: dbUrl },
+          worker: {
+            ...WORKER,
+            workflows: { wakeUpCrashLimit: 3 },
+            ...(declaration.cluster === undefined ? {} : { cluster: declaration.cluster }),
+          },
+        });
+
+        assert.equal(created.kind, "ERR", `${declaration.label}: ${JSON.stringify(created)}`);
+
+        if (created.kind !== "ERR") {
+          return;
+        }
+
+        assert.deepEqual(
+          created.error.problems.map((problem) => [problem.code, problem.subject.text]),
+          [[declaration.code, declaration.subject]],
+          declaration.label,
         );
       }
 
-      await withLiveWorker("cck_priorities", async (client) => {
-        const lowest = await whileLater(() => client.send(quickLowest, { n: 1 }));
-        const highest = await whileLater(() => client.send(quickHighest, { n: 1 }));
+      const sent = await whileLater(() => client.send(quickLowest, { n: 9 }));
 
-        assert.equal(lowest.kind, "SENT", JSON.stringify(lowest));
-        assert.equal(highest.kind, "SENT", JSON.stringify(highest));
+      assert.equal(sent.kind, "SENT", JSON.stringify(sent));
 
-        const ends = [
-          await client.wait(lowest.run, { maxWait: WAIT }),
-          await client.wait(highest.run, { maxWait: WAIT }),
-        ];
+      const end = await client.wait(sent.run, { maxWait: WAIT });
 
-        assert.deepEqual(
-          ends.map((end) => (end.kind === "COMPLETED" ? end.value.n : end.kind)),
-          [2, 3],
-        );
-      });
+      assert.equal(end.kind, "COMPLETED", JSON.stringify(end));
+      assert.deepEqual(end.value, { n: 10 });
     });
-  }
+  });
 });

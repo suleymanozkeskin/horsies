@@ -34,10 +34,14 @@ use stored_policy::{python_value, JsonInt, PolicyRead, PythonValue, RawMembers};
 pub const MIN_TASK_TIMEOUT_MICROS: u64 = 1_000_000;
 /// The largest stored `timeout_micros`: 4,294,967,295 ms, about 49.7 days.
 pub const MAX_TASK_TIMEOUT_MICROS: u64 = 4_294_967_295_000;
-/// The smallest stored `cancel_grace_micros`: one microsecond.
-pub const MIN_CANCEL_GRACE_MICROS: u64 = 1;
-/// The largest stored `cancel_grace_micros` (64-bit signed microsecond width).
-pub const MAX_CANCEL_GRACE_MICROS: u64 = i64::MAX as u64;
+/// The smallest stored `cancel_grace_micros`: one microsecond (the bound of
+/// the task options, in this unsigned form).
+pub const MIN_CANCEL_GRACE_MICROS: u64 =
+    crate::core::task::execution::MIN_CANCEL_GRACE_MICROS.unsigned_abs();
+/// The largest stored `cancel_grace_micros` (64-bit signed microsecond width;
+/// the bound of the task options, in this unsigned form).
+pub const MAX_CANCEL_GRACE_MICROS: u64 =
+    crate::core::task::execution::MAX_CANCEL_GRACE_MICROS.unsigned_abs();
 /// The most retries one task can have (Python `MAX_RETRY_ATTEMPTS`).
 pub const MAX_RETRY_ATTEMPTS: u32 = crate::core::task::options::MAX_RETRIES;
 /// The smallest retry interval in microseconds (1 second).

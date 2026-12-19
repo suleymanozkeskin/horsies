@@ -33,8 +33,11 @@ use pyo3::sync::PyOnceLock;
 use pyo3::IntoPyObjectExt;
 use tokio::sync::oneshot;
 
+use horsies_core::refusal::CoreComponent;
+
 use super::service_run::StopSignal;
 use super::{guard, guarded_into_result, CallKind};
+use crate::defect::catch_defect;
 use crate::errors::TooManyPendingCalls;
 use crate::logging::RecordLevel;
 use crate::process_core::{running_core, Core};
@@ -256,12 +259,18 @@ impl LoopQueue {
 }
 
 /// Set the result or the exception of a future that is not done.
+///
+/// A panic of the conversion of the outcome (a defect that the conversion
+/// raises) is caught and set as the exception of the future, a
+/// `HorsiesDefect` with its subject and cause: it never unwinds through the
+/// reader callback, which would leave the awaited future pending forever.
 fn deliver(py: Python<'_>, future: &Py<PyAny>, completion: Completion) -> PyResult<()> {
     let future = future.bind(py);
     match future.call_method0("done")?.is_truthy()? {
         true => Ok(()),
         false => {
-            let _set = match completion(py) {
+            let converted = catch_defect(py, CoreComponent::Dispatch, || completion(py));
+            let _set = match converted {
                 Ok(value) => future.call_method1("set_result", (value,))?,
                 Err(error) => future.call_method1("set_exception", (error.into_value(py),))?,
             };

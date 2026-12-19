@@ -1463,7 +1463,6 @@ class AsyncHorsies(AsyncNoWaitApp):
             CallName.CREATE,
             give_up_after=give_up_after,
             settings=client_settings_of(
-                definitions,
                 database=database,
                 worker=worker,
                 scheduler=scheduler,

@@ -1056,7 +1056,7 @@ mod tests {
                 retention: Retention::days(30),
                 run_limit: None,
             }],
-            stored_value_limit: 1 << 20,
+            stored_value_limit: crate::registry::StoredValueLimit::Bytes(1 << 20),
         }
     }
 

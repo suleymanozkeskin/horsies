@@ -282,6 +282,7 @@ export type {
   IsolatedProcesses,
   Join,
   JoinMember,
+  JoinMembers,
   JoinNode,
   JsonValue,
   KeyConflict,

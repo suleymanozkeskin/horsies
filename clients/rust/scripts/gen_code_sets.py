@@ -258,9 +258,21 @@ def raw_profiles() -> dict[str, tuple[str, ...]]:
     return result
 
 
+def rust_gives(model: model_module.Model, code: str) -> bool:
+    """`False` for a client-only code of other languages (model catalog_client_only): `TEXT_NOT_UTF8`, which a Rust
+    `String` cannot hold, and `WORKER_ENTRY_NOT_RERUNNABLE`, which the Rust worker binary cannot meet."""
+    return "rust" in model.client_only.get(code, model_module.LANGUAGES)
+
+
+def rust_catalog(model: model_module.Model, catalog: str) -> list[str]:
+    """The codes of one catalog that Rust can give, in catalog order: a code that `rust_gives` refuses is in no Rust
+    type."""
+    return [code for code in model.catalogs[catalog] if rust_gives(model, code)]
+
+
 def catalog_order(model: model_module.Model, class_name: str, codes: tuple[str, ...]) -> tuple[str, ...]:
-    order = [code for catalog in MODEL_CATALOGS[class_name] for code in model.catalogs[catalog]]
-    missing = [code for code in codes if code not in order]
+    order = [code for catalog in MODEL_CATALOGS[class_name] for code in rust_catalog(model, catalog)]
+    missing = [code for code in codes if code not in order and rust_gives(model, code)]
     if missing:
         raise SystemExit(f"{class_name}: codes {missing} are in no catalog of the class")
     return tuple(code for code in order if code in codes)
@@ -434,27 +446,28 @@ def render(model: model_module.Model) -> str:
     out: list[str] = [HEADER]
     flat: list[str] = []
     for part in FLAT_PARTS:
-        flat.extend(code for code in model.catalogs[part] if code not in flat)
+        flat.extend(code for code in rust_catalog(model, part) if code not in flat)
     out.extend(render_flat("ReasonCode", "/// Every reason code: one variant per code text (`\"RUN_NOT_FOUND\"`, "
                            "`\"DATABASE_UNREACHABLE\"`).", flat))
     out.append("")
-    failure = [c for part in MODEL_CATALOGS["SystemFailure"] for c in model.catalogs[part]]
+    failure = [c for part in MODEL_CATALOGS["SystemFailure"] for c in rust_catalog(model, part)]
     out.extend(render_flat("FailureCause", "/// Why a run failed when its code returned no declared error: a built-in "
                            "code or a workflow failure cause.", failure))
     out.append("")
     out.extend(render_flat("CallerTransactionCode", "/// The causes of `CallerTransactionFailed` that are neither a "
-                           "transient nor a deployment code.", list(model.catalogs["CallerTransactionCode"])))
+                           "transient nor a deployment code.", rust_catalog(model, "CallerTransactionCode")))
     out.append("")
-    caller = [c for part in MODEL_CATALOGS["CallerTransactionFailed"] for c in model.catalogs[part]]
+    caller = [c for part in MODEL_CATALOGS["CallerTransactionFailed"] for c in rust_catalog(model, part)]
     out.extend(render_flat("CallerStatementCause", "/// The cause of a failed statement on the caller's connection: a "
                            "transient or a deployment code, or the transaction was already aborted.", caller))
     out.append("")
     for name, catalog_codes in (
-        ("TransientCode", model.catalogs["TransientCode"]), ("DeployCode", model.catalogs["DeployCode"]),
-        ("InvalidCallCode", model.catalogs["InvalidCallCode"]), ("BuiltInCode", model.catalogs["BuiltInCode"]),
-        ("WorkflowFailureCause", model.catalogs["WorkflowFailureCause"]), ("FailureCause", failure),
-        ("CallerTransactionCode", model.catalogs["CallerTransactionCode"]), ("CallerStatementCause", caller),
-        ("CancelCause", model.catalogs["CancelCause"]), ("DeadlineCause", model.catalogs["DeadlineCause"]),
+        ("TransientCode", rust_catalog(model, "TransientCode")), ("DeployCode", rust_catalog(model, "DeployCode")),
+        ("InvalidCallCode", rust_catalog(model, "InvalidCallCode")),
+        ("BuiltInCode", rust_catalog(model, "BuiltInCode")),
+        ("WorkflowFailureCause", rust_catalog(model, "WorkflowFailureCause")), ("FailureCause", failure),
+        ("CallerTransactionCode", rust_catalog(model, "CallerTransactionCode")), ("CallerStatementCause", caller),
+        ("CancelCause", rust_catalog(model, "CancelCause")), ("DeadlineCause", rust_catalog(model, "DeadlineCause")),
     ):
         out.append(f"into_reason_code!({name} {{")
         out.extend(wrap([camel(c) for c in catalog_codes], "    "))
@@ -464,7 +477,7 @@ def render(model: model_module.Model) -> str:
     out.append("    /// The stable code text.")
     out.append("    pub fn text(self) -> &'static str {")
     out.append("        match self {")
-    out.extend(f'            QuarantineReason::{camel(code)} => "{code}",' for code in model.catalogs["QuarantineReason"])
+    out.extend(f'            QuarantineReason::{camel(code)} => "{code}",' for code in rust_catalog(model, "QuarantineReason"))
     out.extend(["        }", "    }", "}", "", "impl fmt::Display for QuarantineReason {",
                 "    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {", "        f.write_str(self.text())", "    }", "}"])
     out.append("")
@@ -474,19 +487,19 @@ def render(model: model_module.Model) -> str:
     out.append(");")
     out.append("")
     out.append("code_parts!(BuiltInCode => FailureCause {")
-    out.extend(wrap([camel(c) for c in model.catalogs["BuiltInCode"]], "    "))
+    out.extend(wrap([camel(c) for c in rust_catalog(model, "BuiltInCode")], "    "))
     out.append("});")
     out.append("code_parts!(WorkflowFailureCause => FailureCause {")
-    out.extend(wrap([camel(c) for c in model.catalogs["WorkflowFailureCause"]], "    "))
+    out.extend(wrap([camel(c) for c in rust_catalog(model, "WorkflowFailureCause")], "    "))
     out.append("});")
     out.append("code_parts!(TransientCode => CallerStatementCause {")
-    out.extend(wrap([camel(c) for c in model.catalogs["TransientCode"]], "    "))
+    out.extend(wrap([camel(c) for c in rust_catalog(model, "TransientCode")], "    "))
     out.append("});")
     out.append("code_parts!(DeployCode => CallerStatementCause {")
-    out.extend(wrap([camel(c) for c in model.catalogs["DeployCode"]], "    "))
+    out.extend(wrap([camel(c) for c in rust_catalog(model, "DeployCode")], "    "))
     out.append("});")
     out.append("code_parts!(CallerTransactionCode => CallerStatementCause {")
-    out.extend(wrap([camel(c) for c in model.catalogs["CallerTransactionCode"]], "    "))
+    out.extend(wrap([camel(c) for c in rust_catalog(model, "CallerTransactionCode")], "    "))
     out.append("});")
     out.append("")
     out.append("// " + "-" * 117)

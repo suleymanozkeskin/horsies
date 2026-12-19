@@ -644,14 +644,23 @@ fn timer_target_of(bound: Bound) -> GraphTimerTarget {
     }
 }
 
-fn plain_stored_json(val: &serde_json::Value, max_stored_bytes: usize) -> Result<Vec<u8>, String> {
+fn plain_stored_json(
+    val: &serde_json::Value,
+    limit: crate::registry::StoredValueLimit,
+) -> Result<Vec<u8>, String> {
     let plain = serde_json::to_vec(val)
         .map_err(|cause| format!("static node input did not encode as JSON: {cause}"))?;
     let ctx = CoreCodecContext::new(
         CoreCodecRole::Input,
         CoreCodecRoot::WorkflowRun(horsies_core::refusal::WorkflowRunId::new(Uuid::nil())),
     );
-    encode_stored_bytes(None, &plain, &ctx, Some(max_stored_bytes))
+    // A limit above `usize` is above every value of this process: the core's stored value ceiling (`None`) judges the
+    // input, and the check refuses the declared limit.
+    let max_stored_bytes = match limit {
+        crate::registry::StoredValueLimit::Bytes(bytes) => Some(bytes),
+        crate::registry::StoredValueLimit::AboveUsize { .. } => None,
+    };
+    encode_stored_bytes(None, &plain, &ctx, max_stored_bytes)
         .map_err(|cause| format!("static node input exceeds stored value limits: {cause}"))
 }
 
@@ -787,8 +796,10 @@ mod tests {
 
     fn specs() -> CallSpecs {
         CallSpecs {
-            stored_value_limit: 1 << 20,
-            ..CallSpecs::default()
+            tasks: Vec::new(),
+            database_steps: Vec::new(),
+            workflows: Vec::new(),
+            stored_value_limit: crate::registry::StoredValueLimit::Bytes(1 << 20),
         }
     }
 

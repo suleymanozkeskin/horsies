@@ -19,7 +19,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::paused_queue_timers::{run_paused_queue_timer_pass, PausedQueueTimerReport};
 use crate::broker::run_limits::acquire_limit_key_locks;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{BuiltInCode, WorkflowRunState};
+use crate::catalog::{DeadlineCause, WorkflowRunState};
 pub use crate::core::config::bounded::PassBatchSize;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
@@ -202,6 +202,29 @@ pub async fn run_lease_expiry_pass(
     Ok(usize::try_from(returned.max(0)).unwrap_or(0))
 }
 
+/// Where a task run waited when its deadline passed: the end cause that the
+/// deadline pass writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskDeadlinePlace {
+    /// Waiting for a place of its run limit.
+    WaitingForLimitPlace,
+    /// Waiting while its queue is paused.
+    WhileQueuePaused,
+    /// Waiting for its first attempt.
+    BeforeAttempt,
+}
+
+impl TaskDeadlinePlace {
+    /// The deadline cause of the place. Pure.
+    const fn cause(self) -> DeadlineCause {
+        match self {
+            Self::WaitingForLimitPlace => DeadlineCause::DeadlinePassedWaitingForLimitPlace,
+            Self::WhileQueuePaused => DeadlineCause::DeadlinePassedWhileQueuePaused,
+            Self::BeforeAttempt => DeadlineCause::DeadlinePassedBeforeAttempt,
+        }
+    }
+}
+
 /// Runs one bounded pre-attempt deadline expiry pass in a single synchronous
 /// transaction.
 ///
@@ -288,14 +311,14 @@ pub async fn run_deadline_pass(
         let state: i16 = column(row, &LOCK_DEADLINE_CANDIDATES, "state")?;
         let queue_paused: bool = column(row, &LOCK_DEADLINE_CANDIDATES, "queue_paused")?;
 
-        let code = if state == 6 {
-            BuiltInCode::DeadlinePassedWaitingForLimitPlace
+        let place = if state == 6 {
+            TaskDeadlinePlace::WaitingForLimitPlace
         } else if queue_paused {
-            BuiltInCode::DeadlinePassedWhileQueuePaused
+            TaskDeadlinePlace::WhileQueuePaused
         } else {
-            BuiltInCode::DeadlinePassedBeforeAttempt
+            TaskDeadlinePlace::BeforeAttempt
         };
-        let code_str = code.as_str();
+        let code_str = place.cause().as_str();
 
         let end_stmt = END_EXPIRED_TASK_RUN
             .bind()
@@ -308,14 +331,14 @@ pub async fn run_deadline_pass(
         let write_status: String = column(&end_row, &END_EXPIRED_TASK_RUN, "write_status")?;
 
         if write_status == "APPLIED" {
-            match code {
-                BuiltInCode::DeadlinePassedWaitingForLimitPlace => {
+            match place {
+                TaskDeadlinePlace::WaitingForLimitPlace => {
                     report.expired_waiting_for_limit_place += 1;
                 }
-                BuiltInCode::DeadlinePassedWhileQueuePaused => {
+                TaskDeadlinePlace::WhileQueuePaused => {
                     report.expired_while_queue_paused += 1;
                 }
-                _ => {
+                TaskDeadlinePlace::BeforeAttempt => {
                     report.expired_before_attempt += 1;
                 }
             }

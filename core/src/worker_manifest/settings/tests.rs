@@ -7,7 +7,7 @@ use std::num::NonZeroU16;
 use std::os::unix::ffi::OsStringExt;
 
 use super::*;
-use crate::broker::registries::ClusterCapDeclaration;
+use crate::broker::registries::{ClusterCapDeclaration, QueueDeclaration};
 use crate::broker::PoolProfile;
 use crate::client::worker_settings::SharedProcessSettings;
 use crate::client::{ConnectInputs, LogFormat, OtlpEndpointText};
@@ -15,9 +15,9 @@ use crate::manifest::core_database_url;
 use crate::worker_manifest::{ChildProgram, WorkerLogLevel};
 
 /// The settings of a worker of two isolated child processes, one shared
-/// async child process of 20 seats and a workflow policy, that serves the
-/// queues `high` and `low` and starts its child processes as the host
-/// program.
+/// async child process of 20 seats and a workflow policy, that starts its
+/// child processes as the host program. It serves the queues of
+/// [`queues`].
 fn settings() -> WorkerSettings {
     let launch = ChildLaunchSettings {
         command: ChildCommand {
@@ -28,18 +28,6 @@ fn settings() -> WorkerSettings {
         preload: PreloadSettings::NoPreload,
         log_level: WorkerLogLevel::Info,
     };
-    let queues = vec![
-        QueueSettings {
-            name: "high".to_owned(),
-            priority: 1,
-            cap: QueueCapSettings::AtMost(3),
-        },
-        QueueSettings {
-            name: "low".to_owned(),
-            priority: 100,
-            cap: QueueCapSettings::Unlimited,
-        },
-    ];
     WorkerSettings {
         isolated: IsolatedProcessesSettings::Processes {
             count: 2,
@@ -58,8 +46,27 @@ fn settings() -> WorkerSettings {
         workflows: WorkflowPolicySettings::with_defaults(5),
         child_process_start: ChildProcessStartSettings::Within(Duration::from_secs(2)),
         beat_interval: Duration::from_secs(20),
-        ..WorkerSettings::with_defaults("batch".to_owned(), queues, launch)
+        ..WorkerSettings::with_defaults("batch".to_owned(), launch)
     }
+}
+
+/// The queues of the definitions: `high` (priority 1, cap 3) and `low`
+/// (priority 100, no cap).
+fn queues() -> Vec<QueueDeclaration> {
+    vec![
+        QueueDeclaration {
+            name: "high".to_owned(),
+            priority: 1,
+            permit_limit: Some(3),
+            stripe_count: None,
+        },
+        QueueDeclaration {
+            name: "low".to_owned(),
+            priority: 100,
+            permit_limit: None,
+            stripe_count: None,
+        },
+    ]
 }
 
 /// The cluster settings of the definitions, with a cap of 20.
@@ -114,6 +121,7 @@ fn built_with_trace_endpoint(
     };
     WorkerManifest::of_settings(&WorkerManifestParts {
         worker,
+        queues: &queues(),
         database: &database,
         connect: connect.config(),
         app_databases: &AppDatabasesManifest::try_from(BTreeMap::new()).expect("an empty set"),
@@ -352,17 +360,19 @@ fn the_scheduler_check_interval_is_whole_seconds_from_one_to_sixty() {
         assert_eq!(u64::from(check_interval_seconds.0.get()), seconds);
     }
     let field = WorkerSettingField::SchedulerCheckInterval;
-    for outside in [Duration::ZERO, Duration::from_secs(61)] {
-        let refused = at(outside).expect_err("outside 1 to 60 seconds");
-        assert_eq!(refused.field, field);
-        assert_eq!(
-            refused.cause,
-            WorkerSettingCause::OutsideBound {
-                minimum: 1,
-                maximum: 60
-            }
-        );
-    }
+    let refused = at(Duration::from_secs(61)).expect_err("above 60 seconds");
+    assert_eq!(refused.field, field);
+    assert_eq!(
+        refused.cause,
+        WorkerSettingCause::OutsideBound {
+            minimum: 1,
+            maximum: 60
+        }
+    );
+    // A length of zero is not above zero: its own cause, not a bound.
+    let refused = at(Duration::ZERO).expect_err("a zero interval");
+    assert_eq!(refused.field, field);
+    assert_eq!(refused.cause, WorkerSettingCause::NotAboveZero);
     let refused = at(Duration::from_millis(1_500)).expect_err("a part below a second");
     assert_eq!(refused.field, field);
     assert_eq!(refused.cause, WorkerSettingCause::NotWholeSeconds);
@@ -398,6 +408,7 @@ fn the_worker_manifest_keeps_subsecond_database_durations() {
     let connect = ConnectInputs::parse(&database, PoolProfile::Worker).expect("valid database");
     let manifest = WorkerManifest::of_settings(&WorkerManifestParts {
         worker: &worker,
+        queues: &queues(),
         database: &database,
         connect: connect.config(),
         app_databases: &AppDatabasesManifest::try_from(BTreeMap::new()).expect("an empty set"),

@@ -76,7 +76,9 @@ def test_a_shared_task_with_a_def_body_and_a_cancel_grace_is_refused_because_a_t
     (problem,) = created.error.problems
     assert problem.code is horsies.CheckProblemCode.CANCEL_GRACE_ON_BLOCKING_SHARED_TASK
     assert problem.subject.text == 'task pu_def_grace'
-    assert 'remove `cancel_grace`' in problem.detail
+    # The detail is the core's (the rule moved to the core): the declared grace and why a thread seat takes none.
+    assert '`cancel_grace_micros` is 1000000' in problem.detail, problem.detail
+    assert 'thread seat, which cannot be cancelled' in problem.detail, problem.detail
 
 
 @pytest.mark.parametrize('execution', [horsies.Execution.SHARED, horsies.Execution.ISOLATED])
@@ -92,13 +94,17 @@ def test_an_execution_value_that_is_not_a_class_is_refused_with_an_error_that_na
         _async_task('pu_parallel', execution='PARALLEL')
 
 
-def test_a_queue_cap_of_zero_is_refused_naming_the_least_cap_when_a_worker_is_configured() -> None:
+def test_a_queue_cap_of_zero_is_refused_once_as_the_queue_naming_the_least_cap_when_a_worker_is_configured() -> None:
     queue = horsies.Queue('pu_cap', priority=1, cap=horsies.Cap.at_most(0))
     created = _create(_async_task('pu_cap_task', queue=queue))
     assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
     (problem,) = created.error.problems
-    assert problem.code is horsies.CheckProblemCode.VALUE_OUT_OF_BOUND
-    assert '`max_concurrency` is 0 tasks; a cap is at least 1' in problem.detail
+    # The check of the core owns the bound of a queue cap (spec: `Cap.at_most(1..2,147,483,647)`).
+    assert (problem.code, problem.subject.text, problem.detail) == (
+        horsies.CheckProblemCode.VALUE_OUT_OF_BOUND,
+        'queue pu_cap',
+        '`cap` is 0; the bound is 1..=2147483647',
+    )
 
 
 def test_a_negative_queue_cap_is_refused_as_an_invalid_config() -> None:

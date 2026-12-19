@@ -553,7 +553,7 @@ pub(crate) async fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
     let config = InlineStepConfig {
         retry: retry_of_stored(spec.and_then(|spec| spec.stored_options.as_ref())).into(),
         attempt_timeout: spec.map(|spec| spec.timeout),
-        stored_value_limit: inner.specs.stored_value_limit,
+        stored_value_limit: inner.specs.stored_value_limit.of_a_run(),
     };
     let step = CoreInlineStepCall {
         task_name: call.task_name().to_owned(),
@@ -585,7 +585,7 @@ pub(crate) async fn run_database_step<In: Value, T: Value, E: HorsiesError>(
     let config = DatabaseStepConfig {
         retry: retry_of_stored(spec.and_then(|spec| spec.stored_options.as_ref())).into(),
         step_timeout: spec.map(|spec| spec.timeout),
-        stored_value_limit: inner.specs.stored_value_limit,
+        stored_value_limit: inner.specs.stored_value_limit.of_a_run(),
     };
     let step = CoreDatabaseStepCall {
         task_name: call.task_name().to_owned(),

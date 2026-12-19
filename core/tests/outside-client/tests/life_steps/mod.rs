@@ -142,11 +142,10 @@ pub fn created_client(url: &str, worker: WorkerChoice) -> Result<ClientCore, Lif
     let inputs = ClientInputs {
         family: ClientFamily::Rust,
         config: client_config(url, worker)?,
-        definitions: definitions()?,
+        definitions: definitions(),
         code: AppCode::new(app_code_parts()?),
         host_problems: Vec::new(),
         blueprints: Vec::new(),
-        task_checks: Vec::new(),
         body_scans: Vec::new(),
     };
     let checked = check_client(inputs).map_err(LifeFailure::Invalid)?;

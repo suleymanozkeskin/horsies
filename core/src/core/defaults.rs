@@ -7,11 +7,15 @@
 // Storage, values & identifier limits
 // ---------------------------------------------------------------------------
 
-/// Minimum cluster `stored_value_limit_bytes` (1 KiB).
-pub const STORED_VALUE_MIN_BYTES: u64 = 1_024;
+/// Minimum cluster `stored_value_limit_bytes` (1 KiB): the bound of the
+/// registry, in this unsigned form.
+pub const STORED_VALUE_MIN_BYTES: u64 =
+    crate::broker::registries::STORED_VALUE_MIN_BYTES.unsigned_abs();
 
-/// Maximum encoded size of a single stored user value (256 MiB).
-pub const STORED_VALUE_MAXIMUM: u64 = 268_435_456;
+/// Maximum encoded size of a single stored user value (256 MiB): the bound of
+/// the registry, in this unsigned form.
+pub const STORED_VALUE_MAXIMUM: u64 =
+    crate::broker::registries::STORED_VALUE_MAXIMUM.unsigned_abs();
 
 /// Extra byte margin reserved for engine wrapper envelopes around stored values (1 MiB).
 pub const STORED_VALUE_WRAPPER_MARGIN: u64 = 1_048_576;
@@ -74,8 +78,10 @@ pub const DECLARED_ERROR_CODE_MAX_BYTES: usize = 64;
 // Partitions, retention & pinned-leaf purge
 // ---------------------------------------------------------------------------
 
-/// Maximum finite retention period in whole days (50 years).
-pub const RETENTION_PERIOD_MAXIMUM_DAYS: u16 = 18_250;
+/// Maximum finite retention period in whole days (50 years): the bound of
+/// the registry, in this unsigned form.
+pub const RETENTION_PERIOD_MAXIMUM_DAYS: u16 =
+    crate::broker::registries::RETENTION_PERIOD_MAXIMUM.unsigned_abs();
 
 /// Target number of leaf partitions per retention period (`leaf_days = max(1, ceil(days / 16))`).
 pub const LEAVES_PER_PERIOD: u16 = 16;
@@ -96,7 +102,8 @@ pub const DEFAULT_INCIDENT_RECORD_DAYS: u16 = 30;
 pub const DEFAULT_REQUEST_RECORD_DAYS: u16 = 1;
 
 /// Maximum allowed cluster operational retention window in days (5 years).
-pub const CLUSTER_WINDOW_MAX_DAYS: u16 = 1_825;
+pub const CLUSTER_WINDOW_MAX_DAYS: u16 =
+    crate::broker::registries::MAX_CLUSTER_WINDOW_DAYS.unsigned_abs();
 
 /// Retention duration for `horsies_schedule_fire_refusals` records in days.
 pub const SCHEDULE_REFUSAL_KEEP_DAYS: u16 = 30;
@@ -141,8 +148,10 @@ pub const PAGE_MAXIMUM: usize = 1_000;
 /// Default declared concurrent batches across the cluster.
 pub const DEFAULT_BATCHES_AT_ONCE: u32 = 4;
 
-/// Maximum declared concurrent batches across the cluster.
-pub const BATCHES_AT_ONCE_MAXIMUM: u32 = 10_000;
+/// Maximum declared concurrent batches across the cluster: the bound of the
+/// registry, in this unsigned form.
+pub const BATCHES_AT_ONCE_MAXIMUM: u32 =
+    crate::broker::registries::BATCHES_AT_ONCE_MAXIMUM.unsigned_abs();
 
 /// Default shared lock table entries reserved for non-horsies applications.
 pub const DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS: u32 = 1_000;
@@ -168,8 +177,9 @@ pub const MAX_ATTEMPTS_MIN: u16 = 1;
 /// Maximum total attempts configured on a task run (`smallint` storage ceiling).
 pub const MAX_ATTEMPTS_MAX: u16 = 32_767;
 
-/// Maximum `max_open` places per run-limit key.
-pub const RUN_LIMIT_MAXIMUM: u32 = 10_000;
+/// Maximum `max_open` places per run-limit key: the bound of the registry,
+/// in this unsigned form.
+pub const RUN_LIMIT_MAXIMUM: u32 = crate::broker::registries::RUN_LIMIT_MAXIMUM.unsigned_abs();
 
 /// Maximum run-limit keys processed per grow-pass transaction.
 pub const GROW_BATCH: usize = 64;
@@ -220,7 +230,8 @@ pub const WAIT_MEMBER_MAXIMUM: usize = 10_000;
 pub const STOP_STEPS_MAXIMUM: usize = 1_000;
 
 /// Maximum buffered signals per `(workflow_run_id, signal_name)`.
-pub const SIGNAL_BUFFER_LIMIT_MAXIMUM: u32 = 10_000;
+pub const SIGNAL_BUFFER_LIMIT_MAXIMUM: u32 =
+    crate::broker::registries::MAX_SIGNAL_BUFFER_LIMIT.unsigned_abs();
 
 /// Maximum number of end hooks attached to one run or step.
 pub const HOOKS_PER_SUBJECT_MAXIMUM: usize = 8;

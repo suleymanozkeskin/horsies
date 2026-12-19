@@ -42,7 +42,7 @@ from horsies.core.codec import (
     encode_value,
     extract_declared_error_payload,
 )
-from horsies.core.retry_wire import retry_dict, retry_entry_code, td_us
+from horsies.core.retry_wire import retry_declaration, td_us
 from horsies.core.worker.child_entry import child_launch_arguments
 from horsies.core.worker.rerun_entry import read_worker_entry
 from horsies.core.settings import app_locator_from_environment
@@ -72,8 +72,8 @@ if TYPE_CHECKING:
         Graph,
         KeyedRunLimit,
         OnStopRequest,
+        Queue,
         Retention,
-        Retry,
         RunLimit,
         Schedule,
         Task,
@@ -81,23 +81,24 @@ if TYPE_CHECKING:
     )
 
 
-def _td_days(td: timedelta) -> int:
-    return int(td.total_seconds() // 86_400)
+def _td_days(td: timedelta) -> int | float:
+    """The length `td` in days, for a declared length in whole days (a window of the cluster settings): an `int` when
+    `td` is a whole number of days, else its days with the fraction, as the `float` nearest to the exact quotient (the
+    check of the core refuses it with `DURATION_NOT_WHOLE_DAYS`, or `DURATION_NOT_ABOVE_ZERO` at or below zero). No
+    length is cut to whole days. Pure."""
+    one_day = timedelta(seconds=86_400)
+    whole_days, part_of_a_day = divmod(td, one_day)
+    match part_of_a_day == timedelta(0):
+        case True:
+            return whole_days
+        case False:
+            return td / one_day
 
 
 def _retention_dict(ret: Retention) -> BridgeDict:
     if ret._days is None:
         return {'kind': 'FOREVER'}
     return {'kind': 'PERIOD', 'days': ret._days}
-
-
-def _retry_check_entries(retry: Retry | None) -> list[dict[str, str]] | None:
-    if retry is None or retry._kind == 'NONE':
-        return None
-    return [
-        {'kind': 'BUILT_IN' if isinstance(item, BuiltInCode) else 'DECLARED', 'code': retry_entry_code(item)}
-        for item in retry._on
-    ]
 
 
 def _run_limit_binding(rl: RunLimit | KeyedRunLimit | None) -> dict[str, str] | None:
@@ -148,34 +149,37 @@ def _compile_cluster_settings(cluster: Cluster | None) -> BridgeDict:
     }
 
 
-def _collect_queues(definitions: Definitions) -> list[BridgeDict]:
+def _queue_declaration(queue: Queue) -> BridgeDict:
+    """A queue as the definitions declare it: its priority and its cap as given (the check of the core refuses a number
+    outside its bound). A Python cap names no stripes: the permit pool has the default stripes."""
+    limit = queue._cap._limit
+    return {
+        'name': queue.name,
+        'priority': queue._priority,
+        'cap': None if limit is None else {'limit': limit, 'stripes': None},
+    }
+
+
+def _queue_declarations(definitions: Definitions) -> list[BridgeDict]:
+    """The queues that the tasks and the workflows of `definitions` name: each distinct declaration once, in the order
+    of first use. Two identical declarations are one entry; two declarations of one name with other settings are two
+    entries, and the check of the core reports the name (`QUEUE_NAME_REPEATED`). Pure."""
     from horsies._definitions import Task
 
-    seen: dict[str, BridgeDict] = {}
-    for t in definitions._tasks:
-        if isinstance(t, Task):
-            q = t._execution.queue
-            if q.name not in seen:
-                seen[q.name] = {'name': q.name, 'priority': q._priority, 'cap': q._cap._limit}
+    queues: list[Queue] = [t._execution.queue for t in definitions._tasks if isinstance(t, Task)]
     for wf in definitions._workflows:
         # SAFETY: `AnyWorkflow` has one subclass, `_WorkflowBase`, whose subclasses are `DurableFunction` and `Graph`; `WorkflowDefinition` is that union.
-        wf_impl = cast('WorkflowDefinition', wf)
-        q = wf_impl._execution.queue
-        if q.name not in seen:
-            seen[q.name] = {'name': q.name, 'priority': q._priority, 'cap': q._cap._limit}
-    return list(seen.values())
+        queues.append(cast('WorkflowDefinition', wf)._execution.queue)
+    return _distinct([_queue_declaration(queue) for queue in queues])
 
 
-def _collect_queue_declarations(definitions: Definitions) -> list[BridgeDict]:
-    return [
-        {
-            'name': q['name'],
-            'priority': q['priority'],
-            'permit_limit': q['cap'],
-            'stripe_count': None,
-        }
-        for q in _collect_queues(definitions)
-    ]
+def _distinct(declarations: list[BridgeDict]) -> list[BridgeDict]:
+    """`declarations` without a later entry equal to an earlier one, in their order. Pure."""
+    distinct: list[BridgeDict] = []
+    for declaration in declarations:
+        if declaration not in distinct:
+            distinct.append(declaration)
+    return distinct
 
 
 def _compiled_cancel_grace_micros(
@@ -198,8 +202,9 @@ def compile_app_definitions(
     definitions: Definitions,
     *,
     cluster: Cluster | None = None,
-) -> tuple[BridgeDict, list[BridgeDict]]:
-    """Compile `Definitions` into `(app_definitions_dict, task_checks_list)` for core."""
+) -> BridgeDict:
+    """The definitions as the client declares them, for the check of the core: every number and every task option as
+    given (the check owns each bound), the retry codes and the declared error codes with each task. Pure."""
     from horsies._definitions import DatabaseStepTask, DurableFunction, RunLimit, Task, retention_of
 
     ret_seen: set[tuple[str, str, int | None]] = set()
@@ -207,14 +212,10 @@ def compile_app_definitions(
     error_codes: list[str] = []
     error_class_of_code: dict[str, type] = {}
     run_limits: list[BridgeDict] = []
-    run_limit_ids: set[int] = set()
     tasks_list: list[BridgeDict] = []
-    task_checks: list[BridgeDict] = []
-    workflows_by_name: dict[str, BridgeDict] = {}
+    workflows_by_name: dict[str, _WorkflowDeclaration] = {}
     workflow_versions: list[BridgeDict] = []
     code_schedules: list[BridgeDict] = []
-    signal_entries_of: dict[str, list[BridgeDict]] = {}
-    published_names_of: dict[str, list[str]] = {}
 
     def _add_ret(family: str, ret: Retention) -> None:
         key = (family, 'FOREVER' if ret._days is None else 'PERIOD', ret._days)
@@ -237,25 +238,25 @@ def compile_app_definitions(
                 error_codes.append(code)
 
     def _add_run_limit(rl: RunLimit | KeyedRunLimit | None) -> None:
+        """Lists the run limit declaration of `rl` once: two identical declarations are one entry; two declarations of
+        one name with other settings (or another scope) are two entries, and the core reports the name
+        (`RUN_LIMIT_NAME_REPEATED`)."""
         if rl is None:
             return
         if isinstance(rl, RunLimit):
             base, scope, key_field = rl, 'WHOLE_LIMIT', None
         else:
             base, scope, key_field = rl._limit, rl._scope, rl._field
-        if id(base) in run_limit_ids:
-            return
-        run_limit_ids.add(id(base))
-        run_limits.append(
-            {
-                'name': base._name,
-                'initial_max_open': base._initial_max_open,
-                'place_reuse_after_us': None if base._place_reuse_delay is None else td_us(base._place_reuse_delay),
-                'when_full': base._when_full.value,
-                'key_field': key_field,
-                'scope': scope,
-            }
-        )
+        declaration: BridgeDict = {
+            'name': base._name,
+            'initial_max_open': base._initial_max_open,
+            'place_reuse_after_us': None if base._place_reuse_delay is None else td_us(base._place_reuse_delay),
+            'when_full': base._when_full.value,
+            'key_field': key_field,
+            'scope': scope,
+        }
+        if declaration not in run_limits:
+            run_limits.append(declaration)
 
     for t in definitions._tasks:
         if isinstance(t, Task):
@@ -273,17 +274,9 @@ def compile_app_definitions(
                     'run_limit': _run_limit_binding(t._run_limit),
                     'timeout_micros': td_us(t._timeout),
                     'cancel_grace_micros': _compiled_cancel_grace_micros(t._execution.kind, t._execution._on_stop_request, t._execution._cancel_grace),
-                    'retry': retry_dict(t._retry),
+                    'retry': retry_declaration(t._retry),
                     'declared_error_codes': decl_codes,
                     'published_value_names': [p.name for p in t._published],
-                }
-            )
-            task_checks.append(
-                {
-                    'task_name': t.name,
-                    'timeout_us': td_us(t._timeout),
-                    'declared_error_codes': decl_codes,
-                    'retry_codes': _retry_check_entries(t._retry),
                 }
             )
         elif isinstance(t, DatabaseStepTask):
@@ -294,17 +287,9 @@ def compile_app_definitions(
                     'kind': 'DATABASE_STEP',
                     'name': t.name,
                     'timeout_micros': td_us(t._timeout),
-                    'retry': retry_dict(t._retry),
+                    'retry': retry_declaration(t._retry),
                     'declared_error_codes': decl_codes,
                     'published_value_names': [],
-                }
-            )
-            task_checks.append(
-                {
-                    'task_name': t.name,
-                    'timeout_us': td_us(t._timeout),
-                    'declared_error_codes': decl_codes,
-                    'retry_codes': _retry_check_entries(t._retry),
                 }
             )
 
@@ -315,32 +300,12 @@ def compile_app_definitions(
         _add_run_limit(wf_impl._run_limit)
         _add_error_codes(wf_impl._err_type)
         form = 'DURABLE_FUNCTION' if isinstance(wf, DurableFunction) else 'GRAPH'
-        sig_entries: list[BridgeDict] = []
-        sig_names: list[str] = []
-        for s in wf_impl._signals:
-            s_name = _declared_signal_name(s, 'compile.signal')
-            sig_entries.append({'name': s_name, 'buffer_limit': _declared_buffer_limit(s)})
-            sig_names.append(s_name)
-        if wf.name not in workflows_by_name:
-            published_names = [p.name for p in wf_impl._published]
-            signal_entries_of[wf.name] = sig_entries
-            published_names_of[wf.name] = published_names
-            workflows_by_name[wf.name] = {
-                'name': wf.name,
-                'form': form,
-                'signals': sig_entries,
-                'published_value_names': published_names,
-            }
-        else:
-            existing_sigs = signal_entries_of[wf.name]
-            existing_names = {str(s['name']) for s in existing_sigs}
-            for se in sig_entries:
-                if str(se['name']) not in existing_names:
-                    existing_sigs.append(se)
-            existing_pubs = published_names_of[wf.name]
-            for p in wf_impl._published:
-                if p.name not in existing_pubs:
-                    existing_pubs.append(p.name)
+        sig_names = [_declared_signal_name(s, 'compile.signal') for s in wf_impl._signals]
+        declaration = workflows_by_name.setdefault(wf.name, _WorkflowDeclaration(name=wf.name, form=form))
+        declaration.merge_version(
+            [(name, _declared_buffer_limit(s)) for name, s in zip(sig_names, wf_impl._signals, strict=True)],
+            [p.name for p in wf_impl._published],
+        )
 
         ver_entry: BridgeDict = {
             'workflow_name': wf.name,
@@ -367,17 +332,56 @@ def compile_app_definitions(
             code_schedules.append(code_schedule)
 
     app_defs: BridgeDict = {
-        'queues': _collect_queue_declarations(definitions),
+        'queues': _queue_declarations(definitions),
         'retention_classes': retention_classes,
         'error_codes': sorted(error_codes),
         'run_limits': run_limits,
         'tasks': tasks_list,
-        'workflows': list(workflows_by_name.values()),
+        'workflows': [declaration.bridge_dict() for declaration in workflows_by_name.values()],
         'workflow_versions': workflow_versions,
         'code_schedules': code_schedules,
         'cluster_settings': _compile_cluster_settings(cluster),
     }
-    return app_defs, task_checks
+    return app_defs
+
+
+@dataclasses.dataclass
+class _WorkflowDeclaration:
+    """The one declaration of a workflow name, merged from its versions in the order of the definitions: the form of
+    its first version, the signals and the published value names of all its versions (`merge_version`)."""
+
+    name: str
+    form: str
+    signals: list[tuple[str, int]] = dataclasses.field(default_factory=list[tuple[str, int]])
+    published_value_names: list[str] = dataclasses.field(default_factory=list[str])
+
+    def merge_version(self, signals: list[tuple[str, int]], published_names: list[str]) -> None:
+        """Merges the signals and the published value names of one version.
+
+        - `signals`: each distinct `(name, buffer_limit)` pair once, in the order of the versions. A name with two
+          limits is two entries, and the core reports `SIGNAL_BUFFER_LIMIT_CONFLICT`.
+        - `published_names`: a name is appended until the list holds it as many times as this version lists it. A
+          version that lists a name twice gives two entries, and the core reports `PUBLISHED_VALUE_NAME_REPEATED`;
+          two versions that list it once each give one entry.
+
+        A version of another form is not merged into the form: the core reports `WORKFLOW_FORM_MISMATCH`. The client
+        reports none of these codes itself. Effects: it changes this declaration only."""
+        for pair in signals:
+            if pair not in self.signals:
+                self.signals.append(pair)
+        for index, value_name in enumerate(published_names):
+            times_in_version = published_names[: index + 1].count(value_name)
+            if self.published_value_names.count(value_name) < times_in_version:
+                self.published_value_names.append(value_name)
+
+    def bridge_dict(self) -> BridgeDict:
+        """The declaration as the bridge reads it (`parse_workflow`). Pure."""
+        return {
+            'name': self.name,
+            'form': self.form,
+            'signals': [{'name': name, 'buffer_limit': limit} for name, limit in self.signals],
+            'published_value_names': list(self.published_value_names),
+        }
 
 
 def _declared_buffer_limit(signal_cls: type[object]) -> int:
@@ -638,7 +642,12 @@ def compile_app_code(
     value_codec: ValueCodec | None = None,
     event_loop: asyncio.AbstractEventLoop | None = None,
 ) -> BridgeDict:
-    """Compile Python task/db-step/workflow bodies, value checks, hooks, and codec for `parse_app_code`."""
+    """Compile Python task/db-step/workflow bodies, value checks, hooks, and codec for `parse_app_code`.
+
+    A task name of one kind is one body: the first queued task (database step task) of a name gives the body and the
+    value checks of the name, and a later one of the same kind and name gives none. The check of the core reports the
+    repeated name (`TASK_NAME_REPEATED`), and each declaration of the name has a body of its kind, so the repeat is its
+    one problem."""
     from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task
 
     tasks_map: dict[str, BridgeDict] = {}
@@ -648,6 +657,8 @@ def compile_app_code(
     value_types: list[BridgeDict] = []
 
     for t in definitions._tasks:
+        if t.name in (tasks_map if isinstance(t, Task) else db_steps_map):
+            continue
         if isinstance(t, Task):
             # SAFETY: the isinstance above narrows to `Task` with unknown type arguments; `Any` names them, and this code reads no type argument.
             t_impl = cast('Task[Any, Any, Any]', t)
@@ -764,7 +775,6 @@ def _default_child_launch() -> BridgeDict:
 
 
 def compile_client_config(
-    definitions: Definitions,
     *,
     database: Database,
     worker: Worker | None,
@@ -798,7 +808,6 @@ def compile_client_config(
     if worker is not None:
         worker_dict = {
             'name': worker._name,
-            'queues': _collect_queues(definitions),
             'launch': _default_child_launch(),
             'isolated': None
             if worker._isolated is None
@@ -1012,7 +1021,7 @@ def _enrich_workflow_version_targets(
 
 
 def compile_check_inputs(definitions: Definitions) -> BridgeDict:
-    app_defs, task_checks = compile_app_definitions(definitions)
+    app_defs = compile_app_definitions(definitions)
     found = run_client_checks(definitions)
     blueprints, body_scans, host_problems = found.blueprints, found.body_scans, found.host_problems
     _enrich_workflow_version_targets(app_defs, definitions, blueprints, body_scans)
@@ -1022,7 +1031,6 @@ def compile_check_inputs(definitions: Definitions) -> BridgeDict:
         'definitions': app_defs,
         'host_problems': host_problems,
         'blueprints': blueprints,
-        'task_checks': task_checks,
         'body_scans': body_scans,
     }
 
@@ -1040,13 +1048,12 @@ def compile_client_inputs(
     give_up_after: timedelta | None,
 ) -> BridgeDict:
     cluster = worker._cluster if worker is not None else None
-    app_defs, task_checks = compile_app_definitions(definitions, cluster=cluster)
+    app_defs = compile_app_definitions(definitions, cluster=cluster)
     found = run_client_checks(definitions)
     blueprints, body_scans, host_problems = found.blueprints, found.body_scans, found.host_problems
     _enrich_workflow_version_targets(app_defs, definitions, blueprints, body_scans)
     code = compile_app_code(definitions, worker=worker, value_codec=value_codec)
     config = compile_client_config(
-        definitions,
         database=database,
         worker=worker,
         scheduler=scheduler,
@@ -1061,13 +1068,12 @@ def compile_client_inputs(
         'definitions': app_defs,
         'host_problems': host_problems,
         'blueprints': blueprints,
-        'task_checks': task_checks,
         'body_scans': body_scans,
     }
 
 
 def compile_test_runtime_inputs(definitions: Definitions) -> BridgeDict:
-    app_defs, task_checks = compile_app_definitions(definitions)
+    app_defs = compile_app_definitions(definitions)
     found = run_client_checks(definitions)
     blueprints, body_scans, host_problems = found.blueprints, found.body_scans, found.host_problems
     _enrich_workflow_version_targets(app_defs, definitions, blueprints, body_scans)
@@ -1077,7 +1083,6 @@ def compile_test_runtime_inputs(definitions: Definitions) -> BridgeDict:
         'definitions': app_defs,
         'host_problems': host_problems,
         'blueprints': blueprints,
-        'task_checks': task_checks,
         'body_scans': body_scans,
     }
 
@@ -1179,13 +1184,16 @@ def client_refusal(
     give_up_after: timedelta | None = None,
     settings: ClientSettings | None = None,
 ) -> InvalidConfig | None:
-    """`InvalidConfig` when a value is outside the bound the core stores, else `None`.
+    """`InvalidConfig` for a problem that the core check cannot see, else `None`.
 
-    It checks `give_up_after`, the bounds of the tasks and queues of `definitions` (`definition_bound_problems`), and,
-    when `settings` is given, the bounds of the settings of the app (`config_bound_problems`). Every problem is in
-    the one refusal, after the problems that the core finds in the definitions, so the definitions are refused all at
-    once. A schedule pattern that the core cannot parse is refused with these bounds and without the core check of the
-    definitions (`schedule_pattern_refusal`): the core builds its checks from parsed patterns. A host problem is not decided here: `create` sends it, and the core gives it its severity. Pure, no I/O.
+    It checks `give_up_after`, the definitions that the core cannot read (`definition_bounds`: a name that UTF-8 cannot
+    encode, an error code that is not text), and, when `settings` is given, the settings of the app that the bridge
+    reads in a fixed width (`config_bound_problems`). The core owns every bound of the definitions: it reads each
+    declared number wide and refuses it at its check. Every problem is in the one refusal, after the problems that the
+    core finds in the definitions, so the definitions are refused all at once. A schedule pattern that the core cannot
+    parse is refused with these problems and without the core check of the definitions (`schedule_pattern_refusal`):
+    the core builds its checks from parsed patterns. A host problem is not decided here: `create` sends it, and the
+    core gives it its severity. Pure, no I/O.
     """
     from horsies._app import InvalidConfig as PublicInvalidConfig
 
@@ -1193,11 +1201,10 @@ def client_refusal(
     given_up = give_up_after_problem(give_up_after)
     if given_up is not None:
         bounds.append(given_up)
-    worker_configured = settings is not None and settings.config['worker'] is not None
-    definition_found = definition_bounds(definitions, queues_checked_by_core=worker_configured)
+    definition_found = definition_bounds(definitions)
     bounds.extend(definition_found.problems)
     if settings is not None:
-        bounds.extend(config_bound_problems(settings.config, settings.cluster_settings))
+        bounds.extend(config_bound_problems(settings.config))
     pattern_refusal = schedule_pattern_refusal(definitions, call)
     if pattern_refusal is not None:
         refused = (*pattern_refusal.problems, *bounds)
@@ -1215,15 +1222,13 @@ def client_refusal(
 
 @dataclasses.dataclass(frozen=True)
 class ClientSettings:
-    """The compiled settings of an app, as the bound check reads them: the config of the client and the cluster
-    settings of its worker."""
+    """The compiled settings of an app, as the bound check reads them: the config of the client. The cluster settings
+    are part of the definitions, whose bounds the core checks."""
 
     config: Mapping[str, object]
-    cluster_settings: Mapping[str, object]
 
 
 def client_settings_of(
-    definitions: Definitions,
     *,
     database: Database,
     worker: Worker | None,
@@ -1236,7 +1241,6 @@ def client_settings_of(
     """The compiled settings of the arguments of `create`. Pure."""
     return ClientSettings(
         config=compile_client_config(
-            definitions,
             database=database,
             worker=worker,
             scheduler=scheduler,
@@ -1245,7 +1249,6 @@ def client_settings_of(
             refuse_sends_and_starts=refuse_sends_and_starts,
             give_up_after=give_up_after,
         ),
-        cluster_settings=_compile_cluster_settings(worker._cluster if worker is not None else None),
     )
 
 

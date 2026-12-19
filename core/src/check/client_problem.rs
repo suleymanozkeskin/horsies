@@ -15,6 +15,7 @@
 )]
 
 use crate::catalog::CodeEnum;
+use crate::check::declared::DeclaredNumber;
 use crate::check::problem_code::CheckProblemCode;
 use crate::check::types::{CheckProblem, CheckSeverity, CheckText};
 
@@ -53,7 +54,7 @@ pub enum ClientCheckCode {
     AppImportRaised,
     OutcomeDiscardedWithoutIgnore,
     DeclaredErrorIsFinal,
-    CancelGraceOnBlockingSharedTask,
+    ScheduleOptionNotForTarget,
 }
 
 /// Why a code is not a client check code.
@@ -100,7 +101,7 @@ impl ClientCheckCode {
         ClientCheckCode::AppImportRaised,
         ClientCheckCode::OutcomeDiscardedWithoutIgnore,
         ClientCheckCode::DeclaredErrorIsFinal,
-        ClientCheckCode::CancelGraceOnBlockingSharedTask,
+        ClientCheckCode::ScheduleOptionNotForTarget,
     ];
 
     /// The member of the closed catalog of check problem codes. Pure.
@@ -162,8 +163,8 @@ impl ClientCheckCode {
                 CheckProblemCode::OutcomeDiscardedWithoutIgnore
             }
             ClientCheckCode::DeclaredErrorIsFinal => CheckProblemCode::DeclaredErrorIsFinal,
-            ClientCheckCode::CancelGraceOnBlockingSharedTask => {
-                CheckProblemCode::CancelGraceOnBlockingSharedTask
+            ClientCheckCode::ScheduleOptionNotForTarget => {
+                CheckProblemCode::ScheduleOptionNotForTarget
             }
         }
     }
@@ -204,7 +205,7 @@ impl ClientCheckCode {
             | ClientCheckCode::NewSegmentOfAnotherWorkflow
             | ClientCheckCode::AppImportRaised
             | ClientCheckCode::DeclaredErrorIsFinal
-            | ClientCheckCode::CancelGraceOnBlockingSharedTask => CheckSeverity::Problem,
+            | ClientCheckCode::ScheduleOptionNotForTarget => CheckSeverity::Problem,
         }
     }
 
@@ -233,13 +234,16 @@ impl ClientCheckCode {
 pub enum CheckSubject {
     /// A task, by its name.
     Task { name: String },
-    /// A version of a workflow.
-    WorkflowVersion { name: String, version: i16 },
+    /// A version of a workflow, with the version as the client declares it.
+    WorkflowVersion {
+        name: String,
+        version: DeclaredNumber,
+    },
     /// One check input of the graph builder of a workflow version, by its
     /// position in the list of check inputs.
     CheckInput {
         name: String,
-        version: i16,
+        version: DeclaredNumber,
         index: u16,
     },
     /// A code schedule, by its name.

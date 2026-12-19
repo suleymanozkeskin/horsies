@@ -393,13 +393,41 @@ pub(crate) struct WorkflowCallSpec {
     pub(crate) run_limit: Option<RunLimitData>,
 }
 
+/// The stored value limit of the cluster as the bodies of an app read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StoredValueLimit {
+    /// The declared limit, in bytes.
+    Bytes(usize),
+    /// The declared limit does not fit `usize` on this target, so it is above `STORED_VALUE_MAXIMUM`: the check
+    /// refuses it, and no body of the app runs. A graph builder that runs on its check inputs before the check judges
+    /// a static input by the core's stored value ceiling only.
+    AboveUsize { declared_bytes: u64 },
+}
+
+impl StoredValueLimit {
+    /// The limit that a body passes to the core on a run. A body runs only after the check accepted the limit, so a
+    /// limit above `usize` here is a defect of this client.
+    pub(crate) fn of_a_run(self) -> usize {
+        match self {
+            StoredValueLimit::Bytes(bytes) => bytes,
+            StoredValueLimit::AboveUsize { declared_bytes } => crate::link::defect(
+                "stored value limit".to_owned(),
+                format!(
+                    "a body runs with the stored value limit {declared_bytes}, which the check refuses (it does not \
+                     fit usize)"
+                ),
+            ),
+        }
+    }
+}
+
 /// Lightweight, body-free lookup table for building task sends, workflow starts, and graph nodes.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct CallSpecs {
     pub(crate) tasks: Vec<TaskCallSpec>,
     pub(crate) database_steps: Vec<DatabaseStepCallSpec>,
     pub(crate) workflows: Vec<WorkflowCallSpec>,
-    pub(crate) stored_value_limit: usize,
+    pub(crate) stored_value_limit: StoredValueLimit,
 }
 
 impl CallSpecs {
@@ -467,24 +495,6 @@ impl Registry {
         }
     }
 
-    /// The queues of the definitions, once each, in the order of their first use.
-    pub(crate) fn queues(&self) -> Vec<Queue> {
-        let mut queues: Vec<Queue> = Vec::new();
-        for entry in &self.tasks {
-            let queue = entry.spec.execution.queue;
-            if !queues.iter().any(|seen| seen.name() == queue.name()) {
-                queues.push(queue);
-            }
-        }
-        for entry in &self.workflows {
-            let queue = entry.execution().queue;
-            if !queues.iter().any(|seen| seen.name() == queue.name()) {
-                queues.push(queue);
-            }
-        }
-        queues
-    }
-
     pub(crate) fn retention_periods(&self) -> RetentionPeriods {
         let mut days: Vec<u32> = self
             .tasks
@@ -527,12 +537,13 @@ impl Registry {
             .max_by_key(|entry| entry.version)
     }
 
-    /// Lightweight, body-free call metadata for building sends, starts, and graph nodes.
-    pub(crate) fn call_specs(&self) -> Arc<CallSpecs> {
+    /// Lightweight, body-free call metadata for building sends, starts, and graph nodes, under the stored value limit
+    /// `stored_value_limit` of the cluster; no stored options of the steps.
+    pub(crate) fn call_specs(&self, stored_value_limit: StoredValueLimit) -> Arc<CallSpecs> {
         Arc::new(self.call_specs_with(
             &std::collections::HashMap::new(),
             &std::collections::HashMap::new(),
-            horsies_core::values::STORED_VALUE_MAXIMUM,
+            stored_value_limit,
         ))
     }
 
@@ -541,7 +552,7 @@ impl Registry {
         &self,
         task_options: &std::collections::HashMap<&'static str, String>,
         db_step_options: &std::collections::HashMap<&'static str, String>,
-        stored_value_limit: usize,
+        stored_value_limit: StoredValueLimit,
     ) -> CallSpecs {
         let tasks = self
             .tasks

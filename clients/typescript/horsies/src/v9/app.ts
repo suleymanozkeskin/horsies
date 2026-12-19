@@ -10,7 +10,9 @@ import { workerEntryOf, type ProcessCommand } from "./worker_entry.ts";
 import { firstSendOptionRefusal } from "./send_option_checks.ts";
 import { runLimitWireOf } from "./run_limit_key.ts";
 import { whileRunning } from "./detached_failures.ts";
-import { scheduleProblems } from "./schedule_checks.ts";
+import { definitionTextProblems } from "./definition_texts.ts";
+import { problemsOfRefusedCheck } from "./native_problems.ts";
+import { schedulePatternProblems } from "./schedule_checks.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import {
   decodeCallAnswerAnswer,
@@ -121,7 +123,6 @@ import { failureTextOf, judgeBodyEnd, unhandledMaybeOutcomeAnswer } from "./body
 import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type {
-  NativeCheckProblem,
   NativeChildHookAnswer,
   NativeChildHookInvocation,
   NativeCodecAnswer,
@@ -151,7 +152,6 @@ import type {
   GraphDefinitionInternal,
   OnceInternal,
   PublishedValueInternal,
-  QueueInternal,
   RetentionInternal,
   RunLimitInternal,
   SignalDefinitionInternal,
@@ -270,7 +270,6 @@ import type {
   CallName,
   ChangeToken,
   CheckPassed,
-  CheckProblemCode,
   CodecContext,
   CodecRole,
   CodecRoot,
@@ -393,32 +392,6 @@ function makeValueErased(call: CallName): ValueErased {
   });
 }
 
-function convertNativeProblems(
-  raw: ReadonlyArray<NativeCheckProblem> | null | undefined,
-): readonly [ConfigProblem, ...ConfigProblem[]] {
-  const list: ConfigProblem[] = (raw ?? []).map((p) => ({
-    severity: p.severity === "FINDING" ? "FINDING" : "PROBLEM",
-    code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ p.code as CheckProblemCode,
-    subject: checkSubject(p.subject),
-    detail: p.detail,
-  }));
-
-  const first = list[0];
-
-  if (first === undefined) {
-    return [
-      {
-        severity: "PROBLEM",
-        code: "VALUE_OUT_OF_BOUND",
-        subject: checkSubject("horsies"),
-        detail: "configuration check failed",
-      },
-    ];
-  }
-
-  return [first, ...list.slice(1)];
-}
-
 // =============================================================================
 // Static check
 // =============================================================================
@@ -512,90 +485,26 @@ function metricsPortProblems(metricsPort: number | undefined): readonly [ConfigP
   ];
 }
 
-/** The problems of the code schedules as a non-empty list, or `undefined` when they have none. Pure. */
-export function firstScheduleProblems(definitions: Definitions): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
-  const [first, ...rest] = scheduleProblems(definitions);
-
-  return first === undefined ? undefined : [first, ...rest];
-}
-
 /**
- * The `NAME_INVALID` problems of definition names that hold a lone surrogate (a name that UTF-8 cannot encode), as a
- * non-empty list, or `undefined` when they have none. Pure; the core is not asked when a name cannot be encoded.
+ * The problems of the definitions that the core cannot read or parse, as a non-empty list, or `undefined` when it can:
+ * the pattern texts that the core cannot parse, then the texts that UTF-8 cannot encode. `check`, `Horsies.create` and
+ * `TestRuntime.create` answer them without the core check. Effects: one call of the addon; reads no database.
  */
-export function firstDefinitionNameProblems(
-  definitions: Definitions,
-): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const defs = definitions as unknown as DefinitionsInternal;
-  const found: ConfigProblem[] = [];
-
-  const addProblem = (subject: string, name: string): void => {
-    if (hasLoneSurrogate(name)) {
-      found.push({
-        severity: "PROBLEM",
-        code: "NAME_INVALID",
-        subject: checkSubject(subject),
-        detail: "the name has a lone surrogate that UTF-8 cannot encode",
-      });
-    }
-  };
-
-  for (const task of defs._tasks) {
-    addProblem(`task ${task._definition.name}`, task._definition.name);
-  }
-
-  for (const workflow of defs._workflows) {
-    addProblem(`workflow ${workflow._definition.name}`, workflow._definition.name);
-  }
-
-  for (const schedule of defs._schedules) {
-    addProblem(`schedule ${schedule.name}`, schedule.name);
-  }
-
-  const queues = new Map<string, QueueInternal>();
-
-  for (const task of defs._tasks) {
-    if (task._kind === "TASK") {
-      // SAFETY: a task definition has the execution and queue of a task.
-      const def = task._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
-      queues.set(def._execution._queue.name, def._execution._queue);
-    }
-  }
-
-  for (const workflow of defs._workflows) {
-    const queue = workflow._definition._execution._queue;
-    queues.set(queue.name, queue);
-  }
-
-  for (const queue of queues.values()) {
-    addProblem(`queue ${queue.name}`, queue.name);
-  }
-
-  const [first, ...rest] = found;
+export function problemsBeforeCore(definitions: Definitions): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
+  const [first, ...rest] = [...schedulePatternProblems(definitions), ...definitionTextProblems(definitions)];
 
   return first === undefined ? undefined : [first, ...rest];
 }
 
 /** Pure synchronous static check of `Definitions` with no I/O. */
 export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidConfig> {
-  const refused = firstScheduleProblems(definitions);
+  const refused = problemsBeforeCore(definitions);
 
   if (refused !== undefined) {
     return makeErr(invalidConfig(refused, "CHECK"), undefined, "check");
   }
 
-  const refusedNames = firstDefinitionNameProblems(definitions);
-
-  if (refusedNames !== undefined) {
-    return makeErr(invalidConfig(refusedNames, "CHECK"), undefined, "check");
-  }
-
-  const serialized = encodingDurations(() => serializeDefinitions(definitions, { parseProgram: parseWithAcorn }));
-
-  if (serialized instanceof DurationNotWholeMicroseconds) {
-    return makeErr(invalidConfigOfFractionalDuration(serialized.message, "CHECK"), undefined, "check");
-  }
+  const serialized = serializeDefinitions(definitions, { parseProgram: parseWithAcorn });
 
   const outcome = unwrapSync("checkDefinitionsStatic", () =>
     getAddon().checkDefinitionsStatic(
@@ -618,7 +527,7 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
     });
   }
 
-  return makeErr(invalidConfig(convertNativeProblems(outcome.problems), "CHECK"), undefined, "check");
+  return makeErr(invalidConfig(problemsOfRefusedCheck(outcome.problems, "app.check"), "CHECK"), undefined, "check");
 }
 
 // =============================================================================
@@ -2386,7 +2295,8 @@ function durationOrDefaultUs(value: Duration | undefined, defaultSeconds: number
   return value !== undefined ? durationToMicros(value, field) : defaultSeconds * MICROS_PER_SECOND;
 }
 
-/** The JSON client configuration that the bridge reads. `giveUpAfterMicros`: the `giveUpAfter` of the app (`null`: none named). */
+/** The JSON client configuration that the bridge reads. `giveUpAfterMicros`: the `giveUpAfter` of the app (`null`: none
+ * named). The worker serves every queue of the definitions: the queues travel in the definitions bundle, not here. */
 export function serializeAppConfigForBridge(
   config: {
     readonly database: Database;
@@ -2396,7 +2306,6 @@ export function serializeAppConfigForBridge(
     readonly telemetry?: Telemetry | undefined;
     readonly refuseSendsAndStarts?: boolean | undefined;
   },
-  definitions: Definitions,
   giveUpAfterMicros: number | null,
 ): string {
   const appDatabases: Record<string, unknown> = {};
@@ -2423,24 +2332,6 @@ export function serializeAppConfigForBridge(
 
   if (config.worker !== undefined) {
     const w = config.worker;
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    const defs = definitions as unknown as DefinitionsInternal;
-    const queueMap = new Map<string, QueueInternal>();
-
-    for (const t of defs._tasks) {
-      if (t._kind === "TASK") {
-        const qi = (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ t._definition as TaskDefinitionInternal<unknown, unknown, unknown>)._execution
-          ._queue;
-
-        queueMap.set(qi.name, qi);
-      }
-    }
-
-    for (const wf of defs._workflows) {
-      const qi = wf._definition._execution._queue;
-
-      queueMap.set(qi.name, qi);
-    }
 
     const serializeShared = (
       s: Worker["sharedAsync"] | Worker["sharedThread"],
@@ -2461,11 +2352,6 @@ export function serializeAppConfigForBridge(
 
     workerDto = {
       name: w.name,
-      queues: [...queueMap.values()].map((q) => ({
-        name: q.name,
-        priority: q._priority,
-        cap: q._cap._limit,
-      })),
       launch: {
         command: launchCommandOfProcess(),
         preload: null,
@@ -4650,16 +4536,10 @@ export const Horsies: HorsiesApi = Object.freeze({
       readonly refuseSendsAndStarts?: boolean | undefined;
     },
   ): Ok<HorsiesApp> | Err<InvalidConfig> {
-    const refusedSchedules = firstScheduleProblems(definitions);
+    const refusedDefinitions = problemsBeforeCore(definitions);
 
-    if (refusedSchedules !== undefined) {
-      return makeErr(invalidConfig(refusedSchedules, "CREATE"), undefined, "Horsies.create");
-    }
-
-    const refusedNames = firstDefinitionNameProblems(definitions);
-
-    if (refusedNames !== undefined) {
-      return makeErr(invalidConfig(refusedNames, "CREATE"), undefined, "Horsies.create");
+    if (refusedDefinitions !== undefined) {
+      return makeErr(invalidConfig(refusedDefinitions, "CREATE"), undefined, "Horsies.create");
     }
 
     const refusedTexts = textProblemsOfConfig(config.database.url, config.worker?.name);
@@ -4680,17 +4560,11 @@ export const Horsies: HorsiesApi = Object.freeze({
       return makeErr(invalidConfigOfFractionalDuration(giveUpAfterMicros.message, "CREATE"), undefined, "Horsies.create");
     }
 
-    const serialized = encodingDurations(() =>
-      serializeDefinitions(definitions, {
-        cluster: config.worker?.cluster,
-        valueCodec: config.valueCodec,
-        parseProgram: parseWithAcorn,
-      }),
-    );
-
-    if (serialized instanceof DurationNotWholeMicroseconds) {
-      return makeErr(invalidConfigOfFractionalDuration(serialized.message, "CREATE"), undefined, "Horsies.create");
-    }
+    const serialized = serializeDefinitions(definitions, {
+      cluster: config.worker?.cluster,
+      valueCodec: config.valueCodec,
+      parseProgram: parseWithAcorn,
+    });
 
     let codeManifestJson = serialized.codeManifestJson;
 
@@ -4698,7 +4572,7 @@ export const Horsies: HorsiesApi = Object.freeze({
       codeManifestJson = withChildStartHook(codeManifestJson);
     }
 
-    const configJson = encodingDurations(() => serializeAppConfigForBridge(config, definitions, giveUpAfterMicros));
+    const configJson = encodingDurations(() => serializeAppConfigForBridge(config, giveUpAfterMicros));
 
     if (configJson instanceof DurationNotWholeMicroseconds) {
       return makeErr(invalidConfigOfFractionalDuration(configJson.message, "CREATE"), undefined, "Horsies.create");
@@ -4715,7 +4589,7 @@ export const Horsies: HorsiesApi = Object.freeze({
     );
 
     if (!outcome.ok || outcome.client === null || outcome.client === undefined) {
-      return makeErr(invalidConfig(convertNativeProblems(outcome.problems), "CREATE"), undefined, "Horsies.create");
+      return makeErr(invalidConfig(problemsOfRefusedCheck(outcome.problems, "Horsies.create"), "CREATE"), undefined, "Horsies.create");
     }
 
     return makeOk(

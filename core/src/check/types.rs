@@ -21,7 +21,8 @@ use crate::broker::client_family::ClientFamily;
 use crate::broker::terminalization::truncate_utf8_to_bytes;
 use crate::check::blueprint::BuiltBlueprint;
 use crate::check::client_problem::ClientCheckProblem;
-use crate::check::inputs::{DurableBodyScan, TaskCheckDeclaration};
+use crate::check::declared::DeclaredDefinitions;
+use crate::check::inputs::DurableBodyScan;
 use crate::check::problem_code::CheckProblemCode;
 use crate::client::{ClientConfig, ClientConfigData};
 use crate::host::AppCode;
@@ -177,15 +178,15 @@ pub struct CheckPassed {
 pub struct ClientInputs {
     pub family: ClientFamily,
     pub config: ClientConfigData,
-    pub definitions: AppDefinitions,
+    /// The definitions as the client declares them; the check builds the
+    /// definitions that registration reads.
+    pub definitions: DeclaredDefinitions,
     pub code: AppCode,
     /// The problems of the checks that only the host can run. A problem of
     /// severity `Finding` does not stop `create`; `check` reports it.
     pub host_problems: Vec<ClientCheckProblem>,
     /// The graphs that the builders gave for their check inputs.
     pub blueprints: Vec<BuiltBlueprint>,
-    /// The retry, timeout and error codes of each task.
-    pub task_checks: Vec<TaskCheckDeclaration>,
     /// The scan of the body of each durable function version.
     pub body_scans: Vec<DurableBodyScan>,
 }

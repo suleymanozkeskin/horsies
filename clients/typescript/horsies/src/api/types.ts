@@ -212,7 +212,7 @@ export type InvalidCallCode =
   | "TEXT_NOT_UTF8";
 
 /** Built-in failure codes that horsies writes for a task run, a step or a workflow run. `Retry.on` can name the
- * retryable attempt codes; the `DEADLINE_PASSED_*` codes are attempt history and never retried.
+ * retryable attempt codes. A passed deadline is no failure: its codes are a `DeadlineCause`.
  * `UNHANDLED_FAILED_OUTCOME`: the body never looked at a failed outcome of one of its calls.
  * `FAILED_OUTCOME_RETURNED`: the body returned the failed outcome of one of its calls.
  * `UNHANDLED_MAYBE_OUTCOME`: the body never looked at a Maybe outcome of one of its calls (the write may have
@@ -236,9 +236,6 @@ export type BuiltInCode =
   | "NEIGHBOUR_BLOCKED_LOOP"
   | "NEIGHBOUR_STUCK"
   | "TASK_BLOCKED_EVENT_LOOP"
-  | "DEADLINE_PASSED_BEFORE_ATTEMPT"
-  | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
-  | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED"
   | "STEP_INPUT_REFUSED"
   | "RUN_LIMIT_FULL"
   | "CHILD_DEPTH_LIMIT_REACHED"
@@ -4289,6 +4286,8 @@ export interface Join {
   readonly [brand]: "Join";
 }
 export type JoinMember = Node | Ended | Join;
+/** The members of a join: at least one. A join built with none anyway is the check problem `GRAPH_JOIN_WITHOUT_MEMBERS`. */
+export type JoinMembers = readonly [JoinMember, ...JoinMember[]];
 
 /** The node-end reasons of a task node and of a durable child node. */
 export type GraphNodeEndReason = NodeEndReason | NodeSkipped | EndJoinNotMet;
@@ -4637,10 +4636,6 @@ export type CheckProblemCode =
   | "POOLER_SESSION_URL_EQUALS_DATABASE_URL"
   | "WORKFLOW_POLICY_MISSING"
   | "WORKER_HAS_NO_CHILD_PROCESSES"
-  | "WORKER_HAS_NO_SEAT_FOR_TASK_MODE"
-  | "TIME_ZONE_UNKNOWN"
-  | "CRON_EXPRESSION_MALFORMED"
-  | "DURATION_NOT_WHOLE_SECONDS"
   | "WORKER_SERVES_NO_QUEUE"
   | "WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT"
   | "SELF_STOP_NOT_ABOVE_BEAT_INTERVAL"
@@ -4731,7 +4726,19 @@ export type CheckProblemCode =
   | "SERVER_CONNECTION_LIMIT_UNREADABLE"
   | "BODY_SOURCE_NOT_AVAILABLE"
   | "BODY_SCAN_BOUND_REACHED"
-  | "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE";
+  | "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE"
+  | "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK"
+  | "WORKER_HAS_NO_SEAT_FOR_TASK_MODE"
+  | "TIME_ZONE_UNKNOWN"
+  | "CRON_EXPRESSION_MALFORMED"
+  | "DURATION_NOT_WHOLE_SECONDS"
+  | "GRAPH_JOIN_WITHOUT_MEMBERS"
+  | "GRAPH_JOIN_MEMBER_REPEATED"
+  | "OUTPUT_NODE_HAS_NO_VALUE"
+  | "NODE_VALUE_OF_NODE_WITHOUT_VALUE"
+  | "RETRY_WAIT_COUNT_MISMATCH"
+  | "DURATION_NOT_WHOLE_DAYS"
+  | "COMMAND_NOT_UTF8";
 
 /** What a problem or a finding of `Horsies.create`, `check` or `ops.checkLive` is about (a task, a workflow version, a
  * schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`,
@@ -7258,14 +7265,14 @@ export type DefinitionsApi = {
 }): Definitions;
 };
 export type AllOfApi = {
-  (members: readonly JoinMember[]): Join;
+  (members: JoinMembers): Join;
 };
 export type AnyOfApi = {
-  (members: readonly JoinMember[]): Join;
+  (members: JoinMembers): Join;
 };
 export type QuorumOfApi = {
   /** Holds when at least `minCompleted` members hold. */
-  (minCompleted: number, members: readonly JoinMember[]): Join;
+  (minCompleted: number, members: JoinMembers): Join;
 };
 export type outcomesOfApi = {
   /** A stand-in for the outcomes of `nodes`, in order, only for a field of the input of another node. */

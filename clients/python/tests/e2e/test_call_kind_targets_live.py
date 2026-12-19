@@ -171,8 +171,8 @@ async def test_on_a_live_worker_the_calls_of_an_app_whose_database_does_not_answ
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.parametrize('priority', [0, 101, -1])
-async def test_a_queue_priority_outside_1_to_100_is_refused_with_and_without_a_worker_while_the_bounds_run_on_a_live_worker(
+@pytest.mark.parametrize('priority', [0, 101, -1, 2**70, -(2**70)])
+async def test_a_queue_priority_outside_1_to_100_is_one_problem_with_and_without_a_worker_while_the_bounds_run_on_a_live_worker(
     db_url: str, priority: int
 ) -> None:
     definitions = apps.definitions_with_queue_priority(priority)
@@ -182,16 +182,17 @@ async def test_a_queue_priority_outside_1_to_100_is_refused_with_and_without_a_w
         database=horsies.Database(url=UNREACHABLE_URL),
         worker=horsies.Worker('cck-refused', isolated=horsies.IsolatedProcesses(count=1)),
     )
-    queue_problem = (horsies.CheckProblemCode.VALUE_OUT_OF_BOUND, 'queue cck_probe')
-    # The core refuses 0 and 101 for the queue and, with a worker, again for the worker setting `queues[n].priority`.
-    # A priority that the bridge cannot hand to the core (-1) is refused once, as the queue, before the core.
-    with_worker_expected = (
-        [queue_problem] if priority < 0 else [queue_problem, (horsies.CheckProblemCode.VALUE_OUT_OF_BOUND, 'worker')]
+    # The check of the core owns the bound of a priority of any width (spec: 1..100); a worker serves the queues of the
+    # definitions and holds no copy of a priority, so the cause is one problem of the queue with or without a worker.
+    queue_problem = (
+        horsies.CheckProblemCode.VALUE_OUT_OF_BOUND,
+        'queue cck_probe',
+        f'`priority` is {priority}; the bound is 1..=100',
     )
-    for created, expected in ((producer_only, [queue_problem]), (with_worker, with_worker_expected)):
+    for created in (producer_only, with_worker):
         assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
         problems = created.error.problems
-        assert [(p.code, p.subject.text) for p in problems] == expected, problems
+        assert [(p.code, p.subject.text, p.detail) for p in problems] == [queue_problem], problems
     env = dict(os.environ, DATABASE_URL=db_url, HORSIES_APP_LOCATOR=BAD_PRIORITY_LOCATOR, CCK_PRIORITY=str(priority))
     env['PYTHONPATH'] = str(PY_ROOT)
     refused = await asyncio.to_thread(

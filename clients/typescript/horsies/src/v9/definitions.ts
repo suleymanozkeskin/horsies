@@ -121,7 +121,9 @@ export interface WorkflowExecutionInternal {
 
 export interface RetryInternal<X extends AnyErrorDefinition> extends RetryType<X> {
   readonly _kind: "NONE" | "FIXED" | "EXPONENTIAL";
-  readonly _maxRetries: number;
+  /** The attempts as declared (the first attempt and its retries; 1 for no retry). The core refuses a policy
+   * outside 2 to 32,767 attempts; the client never coerces the count. */
+  readonly _maxAttempts: number;
   readonly _intervals?: readonly Duration[] | undefined;
   readonly _base?: Duration | undefined;
   readonly _maxDelay?: Duration | undefined;
@@ -345,7 +347,9 @@ function taskExecutionOf(parts: {
     case "SHARED_ASYNC":
       return Object.freeze({ _mode: "SHARED_ASYNC", _queue: queue, _grace: parts.cancelGrace ?? DEFAULT_CANCEL_GRACE });
     case "SHARED_THREAD":
-      return Object.freeze({ _mode: "SHARED_THREAD", _queue: queue });
+      // No default grace: a thread cannot be cancelled. A declared grace is kept, and the check refuses it
+      // (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
+      return Object.freeze({ _mode: "SHARED_THREAD", _queue: queue, _grace: parts.cancelGrace });
     case "ISOLATED":
       return Object.freeze({
         _mode: "ISOLATED",
@@ -414,7 +418,7 @@ function retryFixed<X extends AnyErrorDefinition = never>(options: {
   const r: RetryInternal<X> = {
     [brand]: "Retry",
     _kind: "FIXED",
-    _maxRetries: Math.max(0, options.maxAttempts - 1),
+    _maxAttempts: options.maxAttempts,
     _intervals: [options.delay],
     _jitterPct: options.jitterPct ?? 0,
     _on: [...options.on],
@@ -447,7 +451,7 @@ function retryExponential<X extends AnyErrorDefinition = never>(options: {
   const r: RetryInternal<X> = {
     [brand]: "Retry",
     _kind: "EXPONENTIAL",
-    _maxRetries: Math.max(0, options.maxAttempts - 1),
+    _maxAttempts: options.maxAttempts,
     _base: options.base,
     _maxDelay: options.maxDelay,
     _jitterPct: options.jitterPct,
@@ -462,7 +466,7 @@ export const Retry: RetryApi = Object.freeze({
     const r: RetryInternal<never> = {
       [brand]: "Retry",
       _kind: "NONE",
-      _maxRetries: 0,
+      _maxAttempts: 1,
       _jitterPct: 0,
       _on: [],
     };
@@ -827,7 +831,7 @@ function defineTaskImpl<I, O, X extends AnyErrorDefinition>(declaration: {
     _runLimit: limit,
     _runLimitKeyField: limit?._keyField,
     _runLimitKeyFn: limit?._keyFn,
-    _maxAttempts: 1 + retry._maxRetries,
+    _maxAttempts: retry._maxAttempts,
     ref(id: TaskRunId): TaskRunRef<I, O, ErrorOf<X>> {
       return makeTaskRunRef<I, O, ErrorOf<X>>(id, def);
     },

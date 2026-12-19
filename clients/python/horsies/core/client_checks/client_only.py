@@ -1,8 +1,10 @@
-"""Host problems of the three codes that only a Python body can have.
+"""Host problems of the two codes that only a Python body can have.
 
-`OUTCOME_DISCARDED_WITHOUT_IGNORE`, `DECLARED_ERROR_IS_FINAL` and `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK` go to the
-core as host problems. The core gives the severity. A discarded outcome is a finding: `check` names the line and
-`create` does not refuse the app. The other two codes are problems. This module does not give a severity.
+`OUTCOME_DISCARDED_WITHOUT_IGNORE` and `DECLARED_ERROR_IS_FINAL` go to the core as host problems. The core gives the
+severity. A discarded outcome is a finding: `check` names the line and `create` does not refuse the app. A final
+declared error is a problem. This module does not give a severity. A cancel grace on a shared task with a `def` body is
+a rule of the core (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`): the definitions send the seat kind and the grace as
+declared.
 """
 # pyright: reportPrivateUsage=false
 
@@ -19,7 +21,7 @@ from horsies.core.client_checks.names import dotted_name, resolve_name
 from horsies.core.client_checks.subject import HostProblem, HostSubject, host_problem, workflow_subject
 
 if TYPE_CHECKING:
-    from horsies._definitions import Definitions, Task
+    from horsies._definitions import Definitions
 
 
 def scan_discarded_outcomes(function: Callable[..., object], subject: HostSubject) -> list[HostProblem]:
@@ -81,27 +83,10 @@ def scan_declared_errors_final(error_map: Mapping[str, type], subject: HostSubje
     ]
 
 
-def scan_cancel_grace_on_blocking_shared_task(task: Task[Any, Any, Any]) -> list[HostProblem]:
-    """`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`: a shared task with a `def` body takes no `cancel_grace`: a thread seat
-    cannot be cancelled."""
-    from horsies._definitions import ExecutionKind
-
-    execution = task._execution
-    if execution.kind is ExecutionKind.SHARED_THREAD and execution._cancel_grace is not None:
-        return [
-            host_problem(
-                CheckProblemCode.CANCEL_GRACE_ON_BLOCKING_SHARED_TASK,
-                HostSubject('TASK', name=task.name),
-                'a shared task with a `def` body runs on a thread seat that cannot be cancelled; remove `cancel_grace`',
-            )
-        ]
-    return []
-
-
 def python_language_problems(definitions: Definitions) -> list[HostProblem]:
-    """The three Python body checks, as host problems. The core gives the severity. A discarded outcome is a finding.
+    """The two Python body checks, as host problems. The core gives the severity. A discarded outcome is a finding.
 
-    It reads the source of each body and does no other I/O. A graph builder is not a body of these three checks.
+    It reads the source of each body and does no other I/O. A graph builder is not a body of these two checks.
     """
     from horsies._definitions import DatabaseStepTask, DurableFunction, Task
 
@@ -113,7 +98,6 @@ def python_language_problems(definitions: Definitions) -> list[HostProblem]:
             typed_task = cast('Task[Any, Any, Any]', task)
             found.extend(scan_discarded_outcomes(typed_task._body, subject))
             found.extend(scan_declared_errors_final(typed_task._error_map, subject))
-            found.extend(scan_cancel_grace_on_blocking_shared_task(typed_task))
         elif isinstance(task, DatabaseStepTask):
             # SAFETY: the isinstance above narrows to `DatabaseStepTask` with unknown type arguments; `Any` names them, and this code reads no type argument.
             typed_step = cast('DatabaseStepTask[Any, Any, Any]', task)

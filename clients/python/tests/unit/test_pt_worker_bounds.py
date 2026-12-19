@@ -201,27 +201,29 @@ def test_a_queue_priority_of_one_and_of_a_hundred_is_accepted() -> None:
         assert isinstance(_create(_async_processes(), horsies.Definitions(tasks=(_queue_task(accepted),))), horsies.Ok)
 
 
+QUEUE_PRIORITY_BOUND = '1..=100'
+"""The bound of a queue priority (spec `definitions.toml`: `Queue.priority` 1..100), as the check of the core writes it."""
+
+
 @pytest.mark.parametrize('refused', [0, 101])
-def test_a_queue_priority_outside_1_to_100_is_refused_by_the_core_as_the_queue_and_with_a_worker_also_as_the_worker_setting(
-    refused: int,
-) -> None:
+def test_a_queue_priority_outside_1_to_100_is_one_problem_of_the_queue_with_and_without_a_worker(refused: int) -> None:
     definitions = horsies.Definitions(tasks=(_queue_task(refused),))
-    out_of_bound = horsies.CheckProblemCode.VALUE_OUT_OF_BOUND
-    assert _problem_pairs(_producer_only(definitions)) == [(out_of_bound, 'queue pt_queue')]
-    assert _problem_pairs(_create(_async_processes(), definitions)) == [
-        (out_of_bound, 'queue pt_queue'),
-        (out_of_bound, 'worker'),
-    ]
+    expected = [(horsies.CheckProblemCode.VALUE_OUT_OF_BOUND, 'queue pt_queue')]
+    assert _problem_pairs(_producer_only(definitions)) == expected
+    assert _problem_pairs(_create(_async_processes(), definitions)) == expected
 
 
-@pytest.mark.parametrize('refused', [-1, 32_768, 70_000, 2**32, 2**64])
-def test_a_queue_priority_that_the_bridge_cannot_hand_to_the_core_is_refused_once_as_the_queue_not_raised(
+@pytest.mark.parametrize('refused', [-1, 32_768, 70_000, 2**32, 2**63, 2**64, 2**70, -(2**70)])
+def test_a_queue_priority_of_any_width_is_refused_once_as_the_queue_naming_the_priority_as_written_not_raised(
     refused: int,
 ) -> None:
     definitions = horsies.Definitions(tasks=(_queue_task(refused),))
     expected = [(horsies.CheckProblemCode.VALUE_OUT_OF_BOUND, 'queue pt_queue')]
     assert _problem_pairs(_producer_only(definitions)) == expected
-    assert _problem_pairs(_create(_async_processes(), definitions)) == expected
+    with_worker = _create(_async_processes(), definitions)
+    assert _problem_pairs(with_worker) == expected
+    (problem,) = with_worker.error.problems
+    assert problem.detail == f'`priority` is {refused}; the bound is {QUEUE_PRIORITY_BOUND}', problem.detail
 
 
 # --- the largest cluster cap ---------------------------------------------------------------------------------------
@@ -254,7 +256,7 @@ async def _async_shared(attempt: horsies.AsyncAttempt, value: int) -> horsies.Ta
 
 def test_each_execution_class_of_a_task_is_compiled_to_its_text() -> None:
     app_defs: Any
-    app_defs, _ = compile_mod.compile_app_definitions(
+    app_defs = compile_mod.compile_app_definitions(
         horsies.Definitions(tasks=(_async_shared, _isolated, _blocking_shared))
     )
     assert {task['name']: task['execution_mode'] for task in app_defs['tasks']} == {
@@ -289,7 +291,6 @@ def test_a_child_is_started_with_the_interpreter_of_the_parent_and_the_child_mod
 def _compiled_worker(worker: horsies.Worker, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setenv('HORSIES_APP_LOCATOR', 'package.module:app')
     config = compile_mod.compile_client_config(
-        _ASYNC_DEFINITIONS,
         database=horsies.Database(url='postgresql://u@h/d'),
         worker=worker,
         scheduler=None,
@@ -329,18 +330,19 @@ def test_a_process_class_with_no_recycle_setting_is_compiled_with_no_recycle_and
     assert (isolated['recycle_after_count'], isolated['recycle_above_memory_bytes']) == (100, 1024)
 
 
-def test_a_horizon_of_the_cluster_is_compiled_to_whole_days_and_a_part_of_a_day_is_dropped() -> None:
+def test_a_horizon_of_the_cluster_is_compiled_to_its_days_and_a_part_of_a_day_is_kept_as_a_fraction() -> None:
+    """The check of the core refuses a part of a day (`DURATION_NOT_WHOLE_DAYS`): the compile cuts nothing."""
     cluster = horsies.Cluster(
         worker_snapshots=timedelta(days=2),
-        incident_records=timedelta(days=14, hours=23),
+        incident_records=timedelta(days=14, hours=18),
         repeat_records=timedelta(days=3, hours=12),
     )
     app_defs: Any
-    app_defs, _ = compile_mod.compile_app_definitions(_ASYNC_DEFINITIONS, cluster=cluster)
+    app_defs = compile_mod.compile_app_definitions(_ASYNC_DEFINITIONS, cluster=cluster)
     settings = app_defs['cluster_settings']
-    assert (settings['worker_snapshot_days'], settings['incident_record_days'], settings['request_record_days']) == (2, 14, 3)
+    assert (settings['worker_snapshot_days'], settings['incident_record_days'], settings['request_record_days']) == (2, 14.75, 3.5)
     below_a_day: Any
-    below_a_day, _ = compile_mod.compile_app_definitions(
+    below_a_day = compile_mod.compile_app_definitions(
         _ASYNC_DEFINITIONS, cluster=horsies.Cluster(worker_snapshots=timedelta(hours=12))
     )
-    assert below_a_day['cluster_settings']['worker_snapshot_days'] == 0
+    assert below_a_day['cluster_settings']['worker_snapshot_days'] == 0.5

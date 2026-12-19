@@ -34,11 +34,7 @@ pub(crate) fn detect_child_mode(registry: &Registry, config: &Config) -> Option<
     match child_mode(std::env::args_os()) {
         ChildMode::Worker => None,
         ChildMode::Child(args) => {
-            let cluster = config
-                .worker
-                .as_ref()
-                .map(|worker| worker.cluster.clone())
-                .unwrap_or_else(crate::client::Cluster::new);
+            let cluster = config.cluster();
             let child_start = config
                 .worker
                 .as_ref()

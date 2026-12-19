@@ -44,8 +44,8 @@ use crate::defect::catch_defect;
 use crate::errors::refusal_error;
 use crate::parse_config::{parse_client_config, req_dict, req_list};
 use crate::parse_definitions::{
-    check_problems_to_py, parse_app_definitions, parse_blueprints, parse_body_scans,
-    parse_host_problems, parse_task_checks,
+    check_problems_to_py, parse_blueprints, parse_body_scans, parse_declared_definitions,
+    parse_host_problems,
 };
 use crate::process_core::core_for_call;
 
@@ -192,10 +192,9 @@ impl CoreClient {
             let code_parts = parse_app_code(py, &req_dict(inputs, "code")?, &loop_slot)?;
             let codec = code_parts.codec.clone();
             let config = parse_client_config(&req_dict(inputs, "config")?, codec)?;
-            let definitions = parse_app_definitions(&req_dict(inputs, "definitions")?)?;
+            let definitions = parse_declared_definitions(&req_dict(inputs, "definitions")?)?;
             let host_problems = parse_host_problems(&req_list(inputs, "host_problems")?)?;
             let blueprints = parse_blueprints(&req_list(inputs, "blueprints")?)?;
-            let task_checks = parse_task_checks(&req_list(inputs, "task_checks")?)?;
             let body_scans = parse_body_scans(&req_list(inputs, "body_scans")?)?;
             let checked = check_client(ClientInputs {
                 family: ClientFamily::Python,
@@ -204,7 +203,6 @@ impl CoreClient {
                 code: AppCode::new(code_parts),
                 host_problems,
                 blueprints,
-                task_checks,
                 body_scans,
             });
             match checked {
@@ -543,17 +541,15 @@ pub fn check_definitions<'py>(
         let loop_slot = EventLoopSlot::default();
         let code_parts = parse_app_code(py, &req_dict(inputs, "code")?, &loop_slot)?;
         let code = AppCode::new(code_parts);
-        let definitions = parse_app_definitions(&req_dict(inputs, "definitions")?)?;
+        let definitions = parse_declared_definitions(&req_dict(inputs, "definitions")?)?;
         let host_problems = parse_host_problems(&req_list(inputs, "host_problems")?)?;
         let blueprints = parse_blueprints(&req_list(inputs, "blueprints")?)?;
-        let task_checks = parse_task_checks(&req_list(inputs, "task_checks")?)?;
         let body_scans = parse_body_scans(&req_list(inputs, "body_scans")?)?;
         let res = core_check_definitions(&DefinitionInputs {
             family: ClientFamily::Python,
             definitions: &definitions,
             code: &code,
             blueprints: &blueprints,
-            task_checks: &task_checks,
             body_scans: &body_scans,
             host_problems: &host_problems,
         });

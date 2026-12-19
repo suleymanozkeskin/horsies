@@ -47,12 +47,11 @@ use super::{
     WorkerDatabaseManifest, WorkerEndedSpans, WorkerManifest, WorkerManifestVersion,
     WorkerProfileManifest,
 };
-use crate::broker::registries::ClusterSettingsDeclaration;
+use crate::broker::registries::{ClusterSettingsDeclaration, QueueDeclaration, MAX_PRIORITY};
 use crate::client::worker_settings::{
     ChildLaunchSettings, ChildProcessStartSettings, IsolatedProcessesSettings, PreloadImports,
-    PreloadSettings, QueueCapSettings, QueueSettings, RecycleAboveMemory, RecycleAfterCount,
-    RecycleSettings, SchedulerSettings, SharedProcessSettings, SharedProcessesSettings,
-    WorkerSettings, WorkflowPolicySettings,
+    PreloadSettings, RecycleAboveMemory, RecycleAfterCount, RecycleSettings, SchedulerSettings,
+    SharedProcessSettings, SharedProcessesSettings, WorkerSettings, WorkflowPolicySettings,
 };
 use crate::client::{
     DatabaseSettings, MetricsPort, OtlpEndpoint, SessionConnection, TelemetrySettings,
@@ -154,6 +153,31 @@ pub(crate) enum ClusterSettingField {
     ClusterCap,
 }
 
+impl WorkerSettingField {
+    /// `true` when the setting is a length of time. Pure.
+    const fn is_length(self) -> bool {
+        match self {
+            Self::Isolated(field) | Self::SharedAsync(field) | Self::SharedThread(field) => {
+                matches!(field, ProcessSettingField::MaxDrainTime)
+            }
+            Self::Workflows(field) => !matches!(field, WorkflowPolicyField::WakeUpCrashLimit),
+            Self::ChildProcessStart
+            | Self::ClaimLease
+            | Self::BeatInterval
+            | Self::SelfStopAfter
+            | Self::LivenessMargin
+            | Self::ShutdownWaitLimit
+            | Self::SchedulerCheckInterval => true,
+            Self::PrefetchBuffer
+            | Self::Queue { .. }
+            | Self::LaunchCommand
+            | Self::PreloadCommand
+            | Self::Cluster(_)
+            | Self::MetricsPort => false,
+        }
+    }
+}
+
 impl ProcessSettingField {
     const fn name(self) -> &'static str {
         match self {
@@ -229,6 +253,9 @@ pub(crate) enum WorkerSettingCause {
     /// The length has a part below a second.
     #[error("it has a part below a second")]
     NotWholeSeconds,
+    /// The length is zero, and its field takes a length above zero.
+    #[error("it is not above zero")]
+    NotAboveZero,
     /// A part of the command is not UTF-8 text.
     #[error("a part of it is not UTF-8 text")]
     NotUtf8,
@@ -243,9 +270,13 @@ pub(crate) struct WorkerSettingRefused {
     pub(crate) cause: WorkerSettingCause,
 }
 
-/// The parts of the config of a client that its worker manifest is built of.
+/// The parts of the config of a client that its worker manifest is built of,
+/// with the parts of the definitions that it reads: the queues (a worker
+/// serves every queue of its app) and the cluster settings.
 pub(crate) struct WorkerManifestParts<'a> {
     pub(crate) worker: &'a WorkerSettings,
+    /// The queues of the definitions, after the check of their numbers.
+    pub(crate) queues: &'a [QueueDeclaration],
     pub(crate) database: &'a DatabaseSettings,
     /// The broker config that the check parsed of `database`.
     pub(crate) connect: &'a PostgresConfig,
@@ -263,9 +294,28 @@ const fn outside(field: WorkerSettingField, minimum: u64, maximum: u64) -> Worke
     }
 }
 
-/// `value` as the bounded count of `field`. Pure.
+/// The refusal of `value` of `field` outside `minimum..=maximum`: a length
+/// of zero is [`WorkerSettingCause::NotAboveZero`], any other value is
+/// [`WorkerSettingCause::OutsideBound`]. Pure.
+const fn refused_value(
+    field: WorkerSettingField,
+    value: u64,
+    minimum: u64,
+    maximum: u64,
+) -> WorkerSettingRefused {
+    match (field.is_length(), value) {
+        (true, 0) => WorkerSettingRefused {
+            field,
+            cause: WorkerSettingCause::NotAboveZero,
+        },
+        (true, _) | (false, _) => outside(field, minimum, maximum),
+    }
+}
+
+/// `value` as the bounded count (or length in whole units) of `field`. Pure.
 ///
-/// Errors: [`WorkerSettingCause::OutsideBound`] outside `MIN..=MAX`.
+/// Errors: [`WorkerSettingCause::OutsideBound`] outside `MIN..=MAX`, and
+/// [`WorkerSettingCause::NotAboveZero`] for a length of zero.
 fn bounded<const MIN: u32, const MAX: u32>(
     value: u64,
     field: WorkerSettingField,
@@ -273,17 +323,18 @@ fn bounded<const MIN: u32, const MAX: u32>(
     u32::try_from(value)
         .ok()
         .and_then(|value| BoundedU32::try_from(value).ok())
-        .ok_or(outside(field, u64::from(MIN), u64::from(MAX)))
+        .ok_or(refused_value(field, value, u64::from(MIN), u64::from(MAX)))
 }
 
 /// `value` as the bounded length of `field`. Pure.
 ///
-/// Errors: [`WorkerSettingCause::OutsideBound`] outside `MIN..=MAX`.
+/// Errors: [`WorkerSettingCause::OutsideBound`] outside `MIN..=MAX`, and
+/// [`WorkerSettingCause::NotAboveZero`] for a length of zero.
 fn bounded_u64<const MIN: u64, const MAX: u64>(
     value: u64,
     field: WorkerSettingField,
 ) -> Result<BoundedU64<MIN, MAX>, WorkerSettingRefused> {
-    BoundedU64::try_from(value).map_err(|_out_of_bounds| outside(field, MIN, MAX))
+    BoundedU64::try_from(value).map_err(|_out_of_bounds| refused_value(field, value, MIN, MAX))
 }
 
 /// `length` in whole microseconds. Pure.
@@ -430,8 +481,9 @@ fn shared_parts(
         )?,
     };
     let drain_field = field(ProcessSettingField::MaxDrainTime);
-    let drain = MaxDrainTimeMicros::try_from(micros(settings.max_drain_time, drain_field)?)
-        .map_err(|_| outside(drain_field, 1, u64::MAX))?;
+    let drain_micros = micros(settings.max_drain_time, drain_field)?;
+    let drain = MaxDrainTimeMicros::try_from(drain_micros)
+        .map_err(|_| refused_value(drain_field, drain_micros, 1, u64::MAX))?;
     let connections = DatabaseStepConnections(bounded(
         u64::from(settings.database_step_connections),
         field(ProcessSettingField::DatabaseStepConnections),
@@ -493,9 +545,15 @@ fn shared_thread_of(
 /// The profile of the settings. Pure.
 fn profile_of(worker: &WorkerSettings) -> Result<WorkerProfileManifest, WorkerSettingRefused> {
     let drain_field = WorkerSettingField::ShutdownWaitLimit;
-    let drain_timeout_micros =
-        DrainTimeoutMicros::try_from(micros(worker.shutdown_wait_limit, drain_field)?)
-            .map_err(|_| outside(drain_field, 1, super::MAX_DRAIN_TIMEOUT_MICROS))?;
+    let drain_micros = micros(worker.shutdown_wait_limit, drain_field)?;
+    let drain_timeout_micros = DrainTimeoutMicros::try_from(drain_micros).map_err(|_| {
+        refused_value(
+            drain_field,
+            drain_micros,
+            1,
+            super::MAX_DRAIN_TIMEOUT_MICROS,
+        )
+    })?;
     Ok(WorkerProfileManifest {
         isolated: isolated_of(worker.isolated)?,
         shared_async: shared_async_of(worker.shared_async)?,
@@ -629,27 +687,34 @@ fn recovery_of(worker: &WorkerSettings) -> Result<RecoveryManifest, WorkerSettin
     })
 }
 
-/// The served queues of the settings, in their order. Pure.
-fn queues_of(queues: &[QueueSettings]) -> Result<Queues, WorkerSettingRefused> {
+/// The served queues: the queues of the definitions, in their order. Pure.
+fn queues_of(queues: &[QueueDeclaration]) -> Result<Queues, WorkerSettingRefused> {
     let manifests = queues
         .iter()
         .enumerate()
         .map(|(position, queue)| {
             let field = |field| WorkerSettingField::Queue { position, field };
+            let priority_field = field(QueueSettingField::Priority);
+            let priority = u64::try_from(queue.priority)
+                .map_err(|_| outside(priority_field, 1, u64::from(MAX_PRIORITY.unsigned_abs())))
+                .and_then(|priority| bounded(priority, priority_field))?;
             Ok(CustomQueueManifest {
                 name: queue.name.clone(),
-                priority: QueuePriority(bounded(
-                    u64::from(queue.priority),
-                    field(QueueSettingField::Priority),
-                )?),
-                max_concurrency: match queue.cap {
-                    QueueCapSettings::Unlimited => QueueConcurrency::NoLimit,
-                    QueueCapSettings::AtMost(tasks) => QueueConcurrency::Tasks {
-                        tasks: QueueConcurrencyLimit(bounded(
-                            u64::from(tasks),
-                            field(QueueSettingField::Cap),
-                        )?),
-                    },
+                priority: QueuePriority(priority),
+                max_concurrency: match queue.permit_limit {
+                    None => QueueConcurrency::NoLimit,
+                    Some(limit) => {
+                        let cap_field = field(QueueSettingField::Cap);
+                        QueueConcurrency::Tasks {
+                            tasks: QueueConcurrencyLimit(
+                                u64::try_from(limit)
+                                    .map_err(|_| {
+                                        outside(cap_field, 1, u64::from(i32::MAX.unsigned_abs()))
+                                    })
+                                    .and_then(|limit| bounded(limit, cap_field))?,
+                            ),
+                        }
+                    }
                 },
             })
         })
@@ -661,11 +726,12 @@ fn queues_of(queues: &[QueueSettings]) -> Result<Queues, WorkerSettingRefused> {
 /// definitions. Pure.
 fn claim_of(
     worker: &WorkerSettings,
+    queues: &[QueueDeclaration],
     cluster: &ClusterSettingsDeclaration,
 ) -> Result<WorkerClaimManifest, WorkerSettingRefused> {
     let cap_field = WorkerSettingField::Cluster(ClusterSettingField::ClusterCap);
     Ok(WorkerClaimManifest {
-        queues: queues_of(&worker.queues)?,
+        queues: queues_of(queues)?,
         prefetch_buffer: ClaimCount(bounded(
             u64::from(worker.prefetch_buffer),
             WorkerSettingField::PrefetchBuffer,
@@ -796,10 +862,13 @@ fn launch_of(
         log_level: launch.log_level,
         start_hook: match start {
             ChildProcessStartSettings::NoStart => ChildStartHookManifest::NoStartHook,
-            ChildProcessStartSettings::Within(limit) => ChildStartHookManifest::StartHook {
-                max_duration_micros: ChildStartHookMicros::try_from(micros(limit, start_field)?)
-                    .map_err(|_| outside(start_field, 1, u64::MAX))?,
-            },
+            ChildProcessStartSettings::Within(limit) => {
+                let limit_micros = micros(limit, start_field)?;
+                ChildStartHookManifest::StartHook {
+                    max_duration_micros: ChildStartHookMicros::try_from(limit_micros)
+                        .map_err(|_| refused_value(start_field, limit_micros, 1, u64::MAX))?,
+                }
+            }
         },
     })
 }
@@ -852,6 +921,92 @@ fn listen_port(port: NonZeroU16) -> ListenPort {
     }
 }
 
+/// The claim section of a worker as the check reads it.
+pub(crate) enum ClaimSection {
+    /// Built of the settings and of the queues and the cluster settings of
+    /// the definitions.
+    Built(WorkerClaimManifest),
+    /// A setting of the claim section is refused.
+    Refused(WorkerSettingRefused),
+    /// The queues or the cluster settings of the definitions are refused:
+    /// the definitions rules report them, and the section, which reads
+    /// them, is not built.
+    DefinitionsRefused,
+}
+
+/// The sections of the worker manifest that the rules of the check read,
+/// each built on its own: a refused section does not hide the problems of
+/// another, and refused definitions do not hide the sections that do not
+/// read them.
+pub(crate) struct WorkerSections {
+    pub(crate) profile: Result<WorkerProfileManifest, WorkerSettingRefused>,
+    pub(crate) recovery: Result<RecoveryManifest, WorkerSettingRefused>,
+    pub(crate) claim: ClaimSection,
+    /// The refusals of the sections that no rule reads: the retention
+    /// windows, the launch and the scheduler.
+    pub(crate) other_refusals: Vec<WorkerSettingRefused>,
+}
+
+impl WorkerSections {
+    /// Every section of `worker`. `definitions` is the queues and the
+    /// cluster settings of the definitions after their parse, or none when
+    /// the parse refused them. Pure.
+    pub(crate) fn of(
+        worker: &WorkerSettings,
+        scheduler: &SchedulerSettings,
+        definitions: Option<(&[QueueDeclaration], &ClusterSettingsDeclaration)>,
+    ) -> Self {
+        let (claim, retention) = match definitions {
+            None => (ClaimSection::DefinitionsRefused, Ok(())),
+            Some((queues, cluster)) => (
+                match claim_of(worker, queues, cluster) {
+                    Ok(claim) => ClaimSection::Built(claim),
+                    Err(refused) => ClaimSection::Refused(refused),
+                },
+                retention_of(cluster).map(|_retention| ()),
+            ),
+        };
+        let other_refusals = [
+            retention,
+            launch_of(&worker.launch, worker.child_process_start).map(|_launch| ()),
+            scheduler_of(scheduler).map(|_scheduler| ()),
+        ]
+        .into_iter()
+        .filter_map(Result::err)
+        .collect();
+        Self {
+            profile: profile_of(worker),
+            recovery: recovery_of(worker),
+            claim,
+            other_refusals,
+        }
+    }
+
+    /// Every refused setting once: the refusals of the profile, the
+    /// recovery, the claim, then the others; a setting that two sections
+    /// read (the shutdown wait limit) is listed with its first refusal.
+    /// Pure.
+    pub(crate) fn refusals(&self) -> Vec<WorkerSettingRefused> {
+        let claim = match &self.claim {
+            ClaimSection::Refused(refused) => Some(*refused),
+            ClaimSection::Built(_) | ClaimSection::DefinitionsRefused => None,
+        };
+        let mut listed: Vec<WorkerSettingRefused> = Vec::new();
+        let all = [self.profile.as_ref().err(), self.recovery.as_ref().err()]
+            .into_iter()
+            .flatten()
+            .copied()
+            .chain(claim)
+            .chain(self.other_refusals.iter().copied());
+        for refused in all {
+            if !listed.iter().any(|seen| seen.field == refused.field) {
+                listed.push(refused);
+            }
+        }
+        listed
+    }
+}
+
 impl WorkerManifest {
     /// The worker manifest of a client: its worker settings, its database,
     /// its app databases, its scheduler and its telemetry, with the cluster
@@ -881,7 +1036,7 @@ impl WorkerManifest {
             },
             metrics_endpoint: metrics_of(parts.telemetry.metrics),
             recovery: recovery_of(worker)?,
-            claim: claim_of(worker, parts.cluster)?,
+            claim: claim_of(worker, parts.queues, parts.cluster)?,
             retention: retention_of(parts.cluster)?,
             payload: payload_default(),
             idempotency_key_horizon: default_inside(

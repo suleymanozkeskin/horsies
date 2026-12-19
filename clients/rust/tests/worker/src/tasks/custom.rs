@@ -7,7 +7,7 @@ use horsies::{
     TaskSpec, blocking,
 };
 
-use crate::instance::{HIGH_QUEUE, LOW_QUEUE, NORMAL_QUEUE};
+use crate::instance::{HIGH_QUEUE, LOW_QUEUE, NORMAL_QUEUE, PRIORITY_ZERO_QUEUE};
 use crate::tasks::basic::DurationInput;
 
 pub struct CustomHealthcheck;
@@ -138,5 +138,23 @@ impl BlockingTask for SlowLowTask {
     ) -> Result<String, AttemptStop<NoError>> {
         std::thread::sleep(Duration::from_millis(input.duration_ms));
         Ok(format!("slept_{}", input.duration_ms))
+    }
+}
+
+/// The task of [`crate::instance::Instance::QueuePriorityOutOfBound`]: its queue's priority is outside 1 to 100.
+pub struct PriorityZeroTask;
+impl Task for PriorityZeroTask {
+    const NAME: &'static str = "e2e_priority_zero";
+    type Input = ();
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(PRIORITY_ZERO_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
+        Ok("never runs".to_owned())
     }
 }

@@ -212,8 +212,13 @@ def test_a_retry_policy_of_the_least_and_the_greatest_number_of_attempts_is_acce
     assert isinstance(_created(_retrying_task(retry)), horsies.Ok)
 
 
-@pytest.mark.parametrize('attempts', [32_768, 1, 0])
+@pytest.mark.parametrize('attempts', [32_768, 40_000, 1, 0, -5])
 def test_a_retry_policy_outside_2_to_32767_attempts_is_refused_at_create(attempts: int) -> None:
+    """The core refuses the count as declared, once (`VALUE_OUT_OF_BOUND`): the client passes it as given, never
+    coerced to a count of retries that the core would accept."""
     retry = horsies.Retry.fixed(max_attempts=attempts, delay=SECONDS, on=(FlowError,))
     created = _created(_retrying_task(retry))
-    assert isinstance(created, horsies.Err), created
+    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+    problems = [(problem.code, problem.subject.text) for problem in created.error.problems]
+    assert problems == [(horsies.CheckProblemCode.VALUE_OUT_OF_BOUND, 'task pv_retry')], problems
+    assert created.error.problems[0].detail == f'`max_attempts` is {attempts}; the bound is 2..=32767'

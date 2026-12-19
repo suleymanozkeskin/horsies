@@ -15,7 +15,10 @@ use uuid::Uuid;
 
 use super::tests::{definitions, end_outcome, idle, runtime_with, ECHO};
 use super::*;
-use crate::broker::registries::{CodeScheduleDeclaration, RetentionKind, ScheduleTargetSpec};
+use crate::check::{
+    DeclaredCodeSchedule, DeclaredNumber, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
+    DeclaredScheduleTarget,
+};
 use crate::core::{IntervalSchedule, SchedulePattern};
 use crate::test_support::TestDatabase;
 
@@ -23,18 +26,18 @@ const SCHEDULE_NAME: &str = "every.minute";
 const SCHEDULE_INPUT: &[u8] = b"\"scheduled\"";
 const ONE_MINUTE: Duration = Duration::from_secs(60);
 
-fn every_minute_schedule() -> CodeScheduleDeclaration {
-    CodeScheduleDeclaration {
+fn every_minute_schedule() -> DeclaredCodeSchedule {
+    DeclaredCodeSchedule {
         name: SCHEDULE_NAME.to_owned(),
-        target: ScheduleTargetSpec::Task {
+        target: DeclaredScheduleTarget::Task {
             task_name: ECHO.to_owned(),
             priority: None,
-            deadline_after: None,
-            retention: RetentionKind::Period { days: 14 },
+            deadline_after_micros: None,
+            retention: DeclaredRetention::Days(14.into()),
         },
         pattern: SchedulePattern::Interval(IntervalSchedule { every: ONE_MINUTE }),
         time_zone: "UTC".to_owned(),
-        catch_up: 1,
+        catch_up: 1.into(),
         input: SCHEDULE_INPUT.to_vec(),
     }
 }
@@ -124,24 +127,39 @@ async fn a_schedule_time_zone_that_is_no_iana_name_is_refused_by_create() {
 }
 
 /// A queue priority outside 1 to 100 is refused by `create` as
-/// `VALUE_OUT_OF_BOUND`; the core never panics at registration.
+/// `VALUE_OUT_OF_BOUND`, also a priority that no 16-bit or 64-bit integer
+/// holds and a number with a fraction; the core never panics at
+/// registration.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_queue_priority_outside_1_to_100_is_refused_by_create() {
     use crate::check::CheckProblemCode;
 
     let database = TestDatabase::create_empty().await;
-    for priority in [-1, 0, 101, i16::MAX] {
+    let priorities = [
+        DeclaredNumber::Whole(-1),
+        DeclaredNumber::Whole(0),
+        DeclaredNumber::Whole(101),
+        DeclaredNumber::Whole(i64::from(i16::MAX) + 1),
+        DeclaredNumber::Whole(i64::MAX),
+        DeclaredNumber::WholeOutside64Bits {
+            text: "18446744073709551616".to_owned(),
+        },
+        DeclaredNumber::NotWhole {
+            text: "1.5".to_owned(),
+        },
+    ];
+    for priority in priorities {
         let mut inputs = definitions();
-        inputs.definitions.queues = vec![QueueDeclaration {
+        inputs.definitions.queues = vec![DeclaredQueue {
             name: "default".to_owned(),
-            priority,
-            permit_limit: None,
-            stripe_count: None,
+            priority: priority.clone(),
+            cap: DeclaredQueueCap::Unlimited,
         }];
         let codes = refused_codes(inputs, &database).await;
-        assert!(
-            codes.contains(&CheckProblemCode::ValueOutOfBound),
-            "priority {priority}: {codes:?}"
+        assert_eq!(
+            codes,
+            vec![CheckProblemCode::ValueOutOfBound],
+            "priority {priority}: one problem for one cause"
         );
     }
 }

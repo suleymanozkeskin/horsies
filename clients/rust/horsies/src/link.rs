@@ -51,11 +51,21 @@ pub(crate) fn text_of(text: Result<String, TextFormError>) -> String {
     }
 }
 
-/// The code of the client for a core `InvalidCallCode`.
+/// The code of the client for a core `InvalidCallCode`. The client lists every code of the core (it also lists
+/// `CALLER_TRANSACTION_NOT_OPEN`, which no core refusal carries), so a code that the client does not list is a defect of
+/// this client.
 pub(crate) fn invalid_call_code_of_core(
     code: horsies_core::catalog::InvalidCallCode,
 ) -> crate::reasons::InvalidCallCode {
-    crate::mirror::invalid_call_code_of_core(code)
+    match crate::mirror::invalid_call_code_of_core(code) {
+        Some(found) => found,
+        None => defect(
+            "core".to_owned(),
+            format!(
+                "the core gave the invalid call code {code:?}, which this client does not list"
+            ),
+        ),
+    }
 }
 
 /// The call name of the client for a core call name. A name that API v10 does not list is a defect of the core.

@@ -86,6 +86,7 @@ from horsies._runs import (
 )
 from horsies.core.caller_tx import AsyncStepConnection, make_async_driver_runner, refusal_if_transaction_not_open
 from horsies.core.outcome_map import WriteVerb
+from horsies.core.wire_fields import required_field
 from horsies.core.wire_reads import (
     build_end_hooks_call,
     build_input_call,
@@ -597,9 +598,28 @@ def create(
 ) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
     from horsies._app import _DEFAULT_TELEMETRY
     from horsies._outcomes import Err as _Err, Ok as _Ok
-    from horsies.core.compile import client_refusal, compile_client_inputs, decode_invalid_config
+    from horsies.core.compile import (
+        client_refusal,
+        client_settings_of,
+        compile_client_inputs,
+        decode_invalid_config,
+    )
 
-    refusal = client_refusal(definitions, CallName.CREATE, give_up_after=give_up_after)
+    telemetry = telemetry if telemetry is not None else _DEFAULT_TELEMETRY
+    refusal = client_refusal(
+        definitions,
+        CallName.CREATE,
+        give_up_after=give_up_after,
+        settings=client_settings_of(
+            database=database,
+            worker=worker,
+            scheduler=scheduler,
+            app_databases=app_databases,
+            telemetry=telemetry,
+            refuse_sends_and_starts=refuse_sends_and_starts,
+            give_up_after=give_up_after,
+        ),
+    )
     if refusal is not None:
         return _Err(refusal)
     inputs = compile_client_inputs(
@@ -608,15 +628,16 @@ def create(
         worker=worker,
         scheduler=scheduler,
         app_databases=app_databases,
-        telemetry=telemetry if telemetry is not None else _DEFAULT_TELEMETRY,
+        telemetry=telemetry,
         value_codec=value_codec,
         refuse_sends_and_starts=refuse_sends_and_starts,
         give_up_after=give_up_after,
     )
     core_client, err_dict = _core.CoreClient.create(inputs)
     if core_client is None:
-        problems: object = err_dict.get('problems', []) if err_dict is not None else []
-        return _Err(decode_invalid_config(problems, CallName.CREATE))
+        if err_dict is None:
+            raise HorsiesDefect('AsyncHorsies.create', 'core fact missing: the core gave neither a client nor an error')
+        return _Err(decode_invalid_config(required_field(err_dict, 'problems', 'AsyncHorsies.create'), CallName.CREATE))
     return _Ok(AsyncHorsies(core_client, definitions, database, worker, value_codec))'''
 for _name, _attr in (('schedules', '_schedules'), ('queues', '_queues'), ('limits', '_limits'), ('feed', '_feed'), ('ops', '_ops')):
     APP_BODIES[(_H, _name)] = f'return self.{_attr}'
@@ -1023,6 +1044,8 @@ APP_BODIES[(_O, 'on_notice')] = '''\
 from horsies._app import _MAX_NOTICE_HANDLERS
 from horsies.core.events_conv import decode_feed_event_raw
 
+if not callable(handler):
+    raise HorsiesDefect('ops.on_notice', f'the handler is {handler!r}; it is a function that takes one FeedEvent')
 if self._worker is None:
     raise HorsiesDefect('ops.on_notice', 'on_notice requires a Worker configuration')
 if len(self._notice_handlers) >= _MAX_NOTICE_HANDLERS:

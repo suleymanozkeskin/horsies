@@ -1,6 +1,12 @@
 // Serialization of Definitions, ClientConfig, Database, and CodeManifest into
 // the exact JSON DTOs parsed by the native Rust bridge (`parse_config.rs`,
 // `parse_definitions.rs`, `app_code.rs`).
+//
+// Every number of a declaration is written as the app gives it: the core's check owns every bound and refuses a number
+// outside the bound of its field (`VALUE_OUT_OF_BOUND`), also one that is not whole or not finite. A length of a
+// declaration is written in microseconds as the app gives it, also one at or below zero or with a part below one
+// microsecond (the check refuses it with `DURATION_NOT_ABOVE_ZERO` or `DURATION_NOT_WHOLE_MICROSECONDS`). The client
+// checks no bound of its own.
 
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import { walkChildNesting } from "../check/child_nesting.ts";
@@ -14,13 +20,16 @@ import type { BodyCheckProblem } from "../check/host_problems.ts";
 import { parseJsonText } from "./json_text.ts";
 import { encodeSchemaBytes, fromWireJsonValue } from "./schema.ts";
 import { UTF8_DECODER } from "./ids.ts";
-import { durationToMicros, MICROS_PER_SECOND } from "./units.ts";
+import { HorsiesDefect } from "../defect.ts";
+import { schedulePatternText } from "./schedule_checks.ts";
+import { durationToMicros, MICROS_PER_DAY, MICROS_PER_SECOND } from "./units.ts";
 import type {
   CapInternal,
   DatabaseStepTaskDefinitionInternal,
   DefinitionsInternal,
   DurableFunctionDefinitionInternal,
   EndHookInternal,
+  ExecutionInternal,
   GraphDefinitionInternal,
   QueueInternal,
   RetentionInternal,
@@ -42,10 +51,6 @@ import type {
 } from "./types.ts";
 
 
-/** The base delay that the wire writes when an exponential retry names none (the `Retry` builders always name one). */
-const RETRY_DELAY_FALLBACK_MICROSECONDS = 1_000_000;
-const SECONDS_PER_DAY = 86_400;
-
 export interface SerializedDefinitions {
   readonly bundleJson: string;
   readonly codeManifestJson: string;
@@ -59,16 +64,92 @@ function durationOrDefaultUs(value: Duration | undefined, defaultSeconds: number
   return value !== undefined ? durationToMicros(value, field) : defaultSeconds * MICROS_PER_SECOND;
 }
 
-function durationDaysOrDefault(value: Duration | undefined, defaultSeconds: number, field: string): number {
-  const secs = value !== undefined ? Math.trunc(durationToMicros(value, field) / MICROS_PER_SECOND) : defaultSeconds;
+/** The microseconds of a length of a declaration as the app gives it: a number at or below zero, or with a part below
+ * one microsecond, is written as it is, and the check refuses it with the code of its cause. Defect: a value that was
+ * not built by `Duration` (no finite number of microseconds). Pure. */
+function declaredMicros(value: Duration, field: string): number {
+  const micros: unknown = value.microseconds;
 
-  return Math.max(1, Math.trunc(secs / SECONDS_PER_DAY));
+  if (typeof micros !== "number" || !Number.isFinite(micros)) {
+    throw new HorsiesDefect("Duration", `${field}: expected a Duration built with Duration.microseconds / milliseconds / seconds / minutes / hours / days`);
+  }
+
+  return micros;
 }
 
-function serializeRetentionKind(ret: RetentionInternal): { readonly kind: string; readonly days: number | null } {
-  return ret._kind === "FOREVER"
-    ? { kind: "FOREVER", days: null }
-    : { kind: "PERIOD", days: ret._days ?? 1 };
+/** The days of a record window as given: a length that is not a whole number of days is a number with a fraction,
+ * which the check refuses (`DURATION_NOT_WHOLE_DAYS`: the windows are whole days). */
+function declaredDaysOrDefault(value: Duration | undefined, defaultSeconds: number, field: string): number {
+  return value === undefined ? (defaultSeconds * MICROS_PER_SECOND) / MICROS_PER_DAY : declaredMicros(value, field) / MICROS_PER_DAY;
+}
+
+/** `JSON.stringify` writes `null` for a number that is not finite. This replacer writes its text instead (`NaN`,
+ * `Infinity`, `-Infinity`), which the bridge reads as a number that is not whole, so the check refuses it with the
+ * field that holds it. */
+function notFiniteAsText(_key: string, value: unknown): unknown {
+  return typeof value === "number" && !Number.isFinite(value) ? String(value) : value;
+}
+
+type RetentionDto = { readonly kind: "FOREVER" } | { readonly kind: "PERIOD"; readonly days: number };
+
+function serializeRetention(ret: RetentionInternal): RetentionDto {
+  if (ret._kind === "FOREVER") {
+    return { kind: "FOREVER" };
+  }
+
+  if (ret._days === undefined) {
+    throw new HorsiesDefect("Retention", "a period retention holds no days: it was not built by Retention.days");
+  }
+
+  return { kind: "PERIOD", days: ret._days };
+}
+
+/** A cap of running tasks, of a queue or of the cluster: `UNLIMITED`, or at most `limit` with the default stripes. */
+function serializeCap(cap: CapInternal): unknown {
+  return cap._limit === null
+    ? { kind: "UNLIMITED" }
+    : { kind: "AT_MOST", limit: cap._limit, stripes: cap._stripes ?? null };
+}
+
+/** The cancel grace of a task as declared, in microseconds, or `null` for none. An isolated task whose body decides at
+ * a stop request sends none (the core waits for the body). A shared thread task sends the grace that it declares, and
+ * the check refuses it (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`: a thread cannot be cancelled); it has no default
+ * grace. Pure. */
+function cancelGraceOf(execution: ExecutionInternal): number | null {
+  switch (execution._mode) {
+    case "ISOLATED":
+      return execution._onStopRequest === "KILL_AFTER_GRACE" && execution._grace !== undefined
+        ? declaredMicros(execution._grace, "execution.cancelGrace")
+        : null;
+    case "SHARED_ASYNC":
+    case "SHARED_THREAD":
+      return execution._grace === undefined ? null : declaredMicros(execution._grace, "execution.cancelGrace");
+    default:
+      return execution._mode satisfies never;
+  }
+}
+
+/** The key of a declaration in the bundle: its JSON text, as the bundle writes it. Two declarations with one key are
+ * the same declaration and are listed once. Pure. */
+function declarationKey(dto: unknown): string {
+  return JSON.stringify(dto, notFiniteAsText);
+}
+
+/** Appends to `merged` each published value name of one workflow version, in its order, until `merged` holds the name
+ * as many times as the version lists it: two versions that list a name once give one entry, and a version that lists a
+ * name twice gives two (the check refuses that version: `PUBLISHED_VALUE_NAME_REPEATED`). */
+function mergePublishedNames(merged: string[], version: readonly string[]): void {
+  const listed = new Map<string, number>();
+
+  for (const name of version) {
+    listed.set(name, (listed.get(name) ?? 0) + 1);
+  }
+
+  for (const name of version) {
+    if (merged.filter((held) => held === name).length < (listed.get(name) ?? 0)) {
+      merged.push(name);
+    }
+  }
 }
 
 function serializeRunLimitBinding(
@@ -81,53 +162,70 @@ function serializeRunLimitBinding(
   return { limit_name: limit.name, scope: limit._scope };
 }
 
-function retryCodeStrings(retry: RetryInternal<AnyErrorDefinition>): {
+/** The codes that a retry policy names, as texts and as typed codes (a built-in code or a declared error code). Pure. */
+export function retryCodeStrings(retry: RetryInternal<AnyErrorDefinition>): {
   readonly strings: string[];
-  readonly checks: readonly { readonly kind: string; readonly code: string }[];
+  readonly codes: readonly { readonly kind: "BUILT_IN" | "DECLARED"; readonly code: string }[];
 } {
   const strings: string[] = [];
-  const checks: { readonly kind: string; readonly code: string }[] = [];
+  const codes: { readonly kind: "BUILT_IN" | "DECLARED"; readonly code: string }[] = [];
 
   for (const item of retry._on) {
     if (typeof item === "string") {
       strings.push(item);
-      checks.push({ kind: "BUILT_IN", code: item });
+      codes.push({ kind: "BUILT_IN", code: item });
     } else {
       strings.push(item.code);
-      checks.push({ kind: "DECLARED", code: item.code });
+      codes.push({ kind: "DECLARED", code: item.code });
     }
   }
 
-  return { strings, checks };
+  return { strings, codes };
 }
 
+/** The waits of a fixed retry. Defect when the policy holds none: it was not built by `Retry.fixed`. */
+function fixedIntervalsOf(retry: RetryInternal<AnyErrorDefinition>): readonly Duration[] {
+  if (retry._intervals === undefined) {
+    throw new HorsiesDefect("Retry", "a fixed retry holds no waits: it was not built by Retry.fixed");
+  }
+
+  return retry._intervals;
+}
+
+/** The base wait of an exponential retry. Defect when the policy holds none: it was not built by `Retry.exponential`. */
+function exponentialBaseOf(retry: RetryInternal<AnyErrorDefinition>): Duration {
+  if (retry._base === undefined) {
+    throw new HorsiesDefect("Retry", "an exponential retry holds no base wait: it was not built by Retry.exponential");
+  }
+
+  return retry._base;
+}
+
+/** The retry policy of a task as declared: its codes (typed built-in or declared), its attempts, its jitter and its
+ * waits as given. The check refuses each number outside its bound. */
 function serializeRetry(retry: RetryInternal<AnyErrorDefinition> | undefined): unknown {
   if (retry === undefined || retry._kind === "NONE") {
-    return null;
+    return { kind: "NO_RETRY" };
   }
 
-  const { strings } = retryCodeStrings(retry);
-
-  if (retry._kind === "FIXED") {
-    return {
-      kind: "FIXED",
-      max_retries: retry._maxRetries,
-      jitter_pct: retry._jitterPct,
-      retry_for: strings,
-      intervals_us: (retry._intervals ?? []).map((interval) => durationToMicros(interval, "retry.intervals")),
-      base_us: null,
-      max_delay_us: null,
-    };
-  }
+  const backoff =
+    retry._kind === "FIXED"
+      ? {
+          kind: "FIXED",
+          intervals_micros: fixedIntervalsOf(retry).map((interval) => declaredMicros(interval, "retry.intervals")),
+        }
+      : {
+          kind: "EXPONENTIAL",
+          base_micros: declaredMicros(exponentialBaseOf(retry), "retry.base"),
+          max_delay_micros: retry._maxDelay !== undefined ? declaredMicros(retry._maxDelay, "retry.maxDelay") : null,
+        };
 
   return {
-    kind: "EXPONENTIAL",
-    max_retries: retry._maxRetries,
-    jitter_pct: retry._jitterPct,
-    retry_for: strings,
-    intervals_us: null,
-    base_us: retry._base !== undefined ? durationToMicros(retry._base, "retry.base") : RETRY_DELAY_FALLBACK_MICROSECONDS,
-    max_delay_us: retry._maxDelay !== undefined ? durationToMicros(retry._maxDelay, "retry.maxDelay") : null,
+    kind: "RETRY_ON",
+    codes: retryCodeStrings(retry).codes,
+    max_attempts: retry._maxAttempts,
+    jitter_percent: retry._jitterPct,
+    backoff,
   };
 }
 
@@ -148,15 +246,15 @@ export function storedStepOptionsText(
   const policy =
     retry._kind === "FIXED"
       ? {
-          max_retries: retry._maxRetries,
-          intervals_micros: (retry._intervals ?? []).map((interval) => durationToMicros(interval, "retry.intervals")),
+          max_retries: retry._maxAttempts - 1,
+          intervals_micros: fixedIntervalsOf(retry).map((interval) => durationToMicros(interval, "retry.intervals")),
           backoff_strategy: "fixed",
           jitter_percent: retry._jitterPct,
           retry_for: strings,
         }
       : {
-          max_retries: retry._maxRetries,
-          intervals_micros: [retry._base !== undefined ? durationToMicros(retry._base, "retry.base") : RETRY_DELAY_FALLBACK_MICROSECONDS],
+          max_retries: retry._maxAttempts - 1,
+          intervals_micros: [durationToMicros(exponentialBaseOf(retry), "retry.base")],
           backoff_strategy: "exponential",
           jitter_percent: retry._jitterPct,
           ...(retry._maxDelay !== undefined
@@ -174,18 +272,22 @@ export function storedStepOptionsText(
 
 function serializeHookTarget(hook: EndHookInternal<unknown>): unknown {
   if (hook._kind === "TASK") {
+    if (hook._taskName === undefined) {
+      throw new HorsiesDefect("EndHook", "a task end hook names no task: it was not built by EndHook.task");
+    }
+
     return {
       kind: "TASK",
-      task_name: hook._taskName ?? "",
-      deadline_us: hook._deadline !== undefined ? durationToMicros(hook._deadline, "endHooks.deadline") : null,
+      task_name: hook._taskName,
+      deadline_us: hook._deadline !== undefined ? declaredMicros(hook._deadline, "endHooks.deadline") : null,
     };
   }
 
-  return {
-    kind: "WORKFLOW_VERSION",
-    workflow_name: hook._workflowName ?? "",
-    version: hook._workflowVersion ?? 1,
-  };
+  if (hook._workflowName === undefined || hook._workflowVersion === undefined) {
+    throw new HorsiesDefect("EndHook", "a workflow end hook names no workflow version: it was not built by EndHook.workflow");
+  }
+
+  return { kind: "WORKFLOW_VERSION", workflow_name: hook._workflowName, version: hook._workflowVersion };
 }
 
 function serializeWaitTarget(target: { readonly kind: string; readonly name: string }): unknown {
@@ -197,20 +299,17 @@ function serializeWaitTarget(target: { readonly kind: string; readonly name: str
 }
 
 function serializeClusterSettings(cluster: Cluster | undefined): unknown {
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
+  // SAFETY: a cap is made by `Cap`, which builds a `CapInternal`.
   const cap = cluster?.clusterCap as unknown as CapInternal | undefined;
 
   return {
     stored_value_limit: cluster?.storedValueLimitBytes ?? CLIENT_DEFAULTS.cluster.storedValueLimitBytes,
-    cluster_cap:
-      cap !== undefined && cap._limit !== null
-        ? { limit: cap._limit, stripes: cap._stripes ?? null }
-        : null,
-    worker_snapshot_days: durationDaysOrDefault(cluster?.workerSnapshots, CLIENT_DEFAULTS.cluster.workerSnapshotsSeconds, "cluster.workerSnapshots",
+    cluster_cap: cap === undefined ? { kind: "UNLIMITED" } : serializeCap(cap),
+    worker_snapshot_days: declaredDaysOrDefault(cluster?.workerSnapshots, CLIENT_DEFAULTS.cluster.workerSnapshotsSeconds, "cluster.workerSnapshots",
     ),
-    incident_record_days: durationDaysOrDefault(cluster?.incidentRecords, CLIENT_DEFAULTS.cluster.incidentRecordsSeconds, "cluster.incidentRecords",
+    incident_record_days: declaredDaysOrDefault(cluster?.incidentRecords, CLIENT_DEFAULTS.cluster.incidentRecordsSeconds, "cluster.incidentRecords",
     ),
-    request_record_days: durationDaysOrDefault(cluster?.repeatRecords, CLIENT_DEFAULTS.cluster.repeatRecordsSeconds, "cluster.repeatRecords",
+    request_record_days: declaredDaysOrDefault(cluster?.repeatRecords, CLIENT_DEFAULTS.cluster.repeatRecordsSeconds, "cluster.repeatRecords",
     ),
     batches_at_once: cluster?.batchesAtOnce ?? CLIENT_DEFAULTS.cluster.batchesAtOnce,
     lock_entries_for_other_apps:
@@ -230,20 +329,24 @@ export function serializeDefinitions(
 ): SerializedDefinitions {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const defs = definitions as unknown as DefinitionsInternal;
-  const retentionMap = new Map<string, { readonly family: string; readonly kind: string; readonly days: number | null }>();
+  const retentionMap = new Map<string, { readonly family: string; readonly retention: RetentionDto }>();
   const errorCodes = new Set<string>();
+  // One entry for each distinct declaration, keyed by its JSON text: two declarations of one name with different
+  // settings are two entries, and the check refuses the name (`RUN_LIMIT_NAME_REPEATED`, `QUEUE_NAME_REPEATED`).
   const runLimitMap = new Map<string, unknown>();
-  const queueMap = new Map<string, QueueInternal>();
+  const queueMap = new Map<string, unknown>();
   const tasksDto: unknown[] = [];
-  const taskChecksDto: unknown[] = [];
 
+  /** One workflow of the bundle: the form of its first version, the distinct (name, buffer limit) signals of all its
+   * versions in version order (a name with two limits is two entries, which the check refuses:
+   * `SIGNAL_BUFFER_LIMIT_CONFLICT`), and its published value names (`mergePublishedNames`). */
   const workflowsMap = new Map<
     string,
     {
       readonly name: string;
       readonly form: string;
-      readonly signals: Map<string, number>;
-      readonly published: Set<string>;
+      readonly signals: Map<string, { readonly name: string; readonly buffer_limit: number }>;
+      readonly published: string[];
     }
   >();
 
@@ -268,33 +371,42 @@ export function serializeDefinitions(
   const valueTypeOwners: unknown[] = [];
 
   const addRetention = (family: "TASK" | "WORKFLOW", ret: RetentionInternal): void => {
-    const rk = serializeRetentionKind(ret);
-    const key = `${family}:${rk.kind}:${rk.days ?? ""}`;
+    const retention = serializeRetention(ret);
+    const key = `${family}:${retention.kind}:${retention.kind === "PERIOD" ? String(retention.days) : ""}`;
 
     if (!retentionMap.has(key)) {
-      retentionMap.set(key, { family, kind: rk.kind, days: rk.days });
+      retentionMap.set(key, { family, retention });
     }
   };
 
   const addRunLimit = (limit: RunLimitInternal | undefined): void => {
-    if (limit === undefined || runLimitMap.has(limit.name)) {
+    if (limit === undefined) {
       return;
     }
 
-    runLimitMap.set(limit.name, {
+    const dto = {
       name: limit.name,
       initial_max_open: limit._initialMaxOpen,
       place_reuse_after_us:
-        limit._placeReuseAfter !== undefined ? durationToMicros(limit._placeReuseAfter, "runLimit.placeReuseAfter") : null,
+        limit._placeReuseAfter !== undefined ? declaredMicros(limit._placeReuseAfter, "runLimit.placeReuseAfter") : null,
       when_full: limit._whenFull,
       key_field: limit._keyField ?? null,
       scope: limit._scope,
-    });
+    };
+
+    const key = declarationKey(dto);
+
+    if (!runLimitMap.has(key)) {
+      runLimitMap.set(key, dto);
+    }
   };
 
   const addQueue = (queue: QueueInternal): void => {
-    if (!queueMap.has(queue.name)) {
-      queueMap.set(queue.name, queue);
+    const dto = { name: queue.name, priority: queue._priority, cap: serializeCap(queue._cap) };
+    const key = declarationKey(dto);
+
+    if (!queueMap.has(key)) {
+      queueMap.set(key, dto);
     }
   };
 
@@ -346,35 +458,21 @@ export function serializeDefinitions(
         errorCodes.add(code);
       }
 
-      const cancelGraceMicros =
-        def._execution._mode === "ISOLATED"
-          ? def._execution._onStopRequest === "KILL_AFTER_GRACE" &&
-            def._execution._grace !== undefined
-            ? durationToMicros(def._execution._grace, "execution.grace")
-            : null
-          : def._execution._mode === "SHARED_ASYNC" && def._execution._grace !== undefined
-            ? durationToMicros(def._execution._grace, "execution.grace")
-            : null;
+      const cancelGraceMicros = cancelGraceOf(def._execution);
 
       tasksDto.push({
         name: def.name,
-        kind: "QUEUED",
-        queue_name: def._execution._queue.name,
-        execution_mode: def._execution._mode,
-        run_limit: serializeRunLimitBinding(def._runLimit),
-        timeout_micros: durationToMicros(def._timeout, "timeout"),
-        cancel_grace_micros: cancelGraceMicros,
+        placement: {
+          kind: "QUEUED",
+          queue_name: def._execution._queue.name,
+          execution_mode: def._execution._mode,
+          run_limit: serializeRunLimitBinding(def._runLimit),
+          cancel_grace_micros: cancelGraceMicros,
+        },
+        timeout_micros: declaredMicros(def._timeout, "timeout"),
         retry: serializeRetry(def._retry),
-        published_value_names: def._published.map((p) => p.name),
-      });
-
-      const retryCheck = def._retry._kind === "NONE" ? null : retryCodeStrings(def._retry).checks;
-
-      taskChecksDto.push({
-        task_name: def.name,
-        timeout_us: durationToMicros(def._timeout, "timeout"),
         declared_error_codes: declaredErrors,
-        retry_codes: retryCheck,
+        published_value_names: def._published.map((p) => p.name),
       });
 
       valueTypeOwners.push(
@@ -398,26 +496,11 @@ export function serializeDefinitions(
 
     tasksDto.push({
       name: def.name,
-      kind: "DATABASE_STEP",
-      queue_name: null,
-      execution_mode: null,
-      run_limit: null,
-      timeout_micros: durationToMicros(def._timeout, "timeout"),
-      cancel_grace_micros: null,
+      placement: { kind: "DATABASE_STEP" },
+      timeout_micros: declaredMicros(def._timeout, "timeout"),
       retry: serializeRetry(def._retry),
-      published_value_names: [],
-    });
-
-    const retryCheck =
-      def._retry === undefined || def._retry._kind === "NONE"
-        ? null
-        : retryCodeStrings(def._retry).checks;
-
-    taskChecksDto.push({
-      task_name: def.name,
-      timeout_us: durationToMicros(def._timeout, "timeout"),
       declared_error_codes: declaredErrors,
-      retry_codes: retryCheck,
+      published_value_names: [],
     });
   }
 
@@ -473,7 +556,7 @@ export function serializeDefinitions(
         name: def.name,
         form: impl._kind,
         signals: new Map(),
-        published: new Set(),
+        published: [],
       };
       workflowsMap.set(def.name, wfAgg);
     }
@@ -481,13 +564,15 @@ export function serializeDefinitions(
     for (const sig of def._signals) {
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const s = sig as unknown as SignalDefinitionInternal<string, unknown, unknown>;
+      const signal = { name: s.name, buffer_limit: s._bufferLimit };
+      const key = declarationKey(signal);
 
-      wfAgg.signals.set(s.name, s._bufferLimit);
+      if (!wfAgg.signals.has(key)) {
+        wfAgg.signals.set(key, signal);
+      }
     }
 
-    for (const pub of def._published) {
-      wfAgg.published.add(pub.name);
-    }
+    mergePublishedNames(wfAgg.published, def._published.map((pub) => pub.name));
 
     if (impl._kind === "DURABLE_FUNCTION") {
       // SAFETY: public branded handle was constructed by this package with its internal metadata.
@@ -562,15 +647,17 @@ export function serializeDefinitions(
       workflowVersionsDto.push({
         workflow_name: durDef.name,
         version: durDef.version,
-        form: "DURABLE_FUNCTION",
         wake_up_queue: durDef._execution._queue.name,
         wake_up_priority: durDef._execution._queue._priority,
         execution_mode: durDef._execution._mode,
         run_limit: serializeRunLimitBinding(durDef._runLimit),
-        run_deadline_us: durDef._deadline !== null ? durationToMicros(durDef._deadline, "deadline") : null,
-        max_steps_per_segment: durDef._maxStepsPerSegment,
-        observed_definitions: explicitWaits,
-        sent_definitions: [],
+        run_deadline_us: durDef._deadline !== null ? declaredMicros(durDef._deadline, "deadline") : null,
+        body: {
+          kind: "DURABLE_FUNCTION",
+          max_steps_per_segment: durDef._maxStepsPerSegment,
+          observed_definitions: explicitWaits,
+          sent_definitions: [],
+        },
         run_hooks: durDef._endHooks.map(serializeHookTarget),
         step_definitions: stepDefs,
         signals: durDef._signals.map((s) => s.name),
@@ -689,15 +776,12 @@ export function serializeDefinitions(
       workflowVersionsDto.push({
         workflow_name: graphDef.name,
         version: graphDef.version,
-        form: "GRAPH",
         wake_up_queue: graphDef._execution._queue.name,
         wake_up_priority: graphDef._execution._queue._priority,
         execution_mode: graphDef._execution._mode,
         run_limit: serializeRunLimitBinding(graphDef._runLimit),
-        run_deadline_us: graphDef._deadline !== null ? durationToMicros(graphDef._deadline, "deadline") : null,
-        max_steps_per_segment: null,
-        observed_definitions: [],
-        sent_definitions: [],
+        run_deadline_us: graphDef._deadline !== null ? declaredMicros(graphDef._deadline, "deadline") : null,
+        body: { kind: "GRAPH" },
         run_hooks: graphDef._endHooks.map(serializeHookTarget),
         step_definitions: dedupeTargets(graphStepTargets),
         signals: graphDef._signals.map((s) => s.name),
@@ -751,20 +835,20 @@ export function serializeDefinitions(
             task_name: target.name,
             priority: sched._priority ?? null,
             deadline_after_us:
-              sched._deadlineAfter !== undefined ? durationToMicros(sched._deadlineAfter, "deadlineAfter") : null,
-            retention: serializeRetentionKind(retention),
+              sched._deadlineAfter !== undefined ? declaredMicros(sched._deadlineAfter, "deadlineAfter") : null,
+            retention: serializeRetention(retention),
           }
         : {
             kind: "WORKFLOW",
             workflow_name: target.name,
             version: target.version,
-            retention: serializeRetentionKind(retention),
+            retention: serializeRetention(retention),
           };
 
     codeSchedulesDto.push({
       name: sched.name,
       target: targetDto,
-      pattern_json: sched._pattern._patternText ?? sched._pattern._patternJson,
+      pattern_json: schedulePatternText(sched._pattern),
       time_zone: sched._timeZone,
       catch_up: sched._catchUp,
       input_utf8: inputUtf8,
@@ -774,19 +858,15 @@ export function serializeDefinitions(
   const workflowsDto = [...workflowsMap.values()].map((wf) => ({
     name: wf.name,
     form: wf.form,
-    signals: [...wf.signals.entries()].map(([name, buffer_limit]) => ({ name, buffer_limit })),
+    signals: [...wf.signals.values()],
     published_value_names: [...wf.published],
   }));
 
-  const queuesDto = [...queueMap.values()].map((q) => ({
-    name: q.name,
-    priority: q._priority,
-    permit_limit: q._cap._limit,
-    stripe_count: q._cap._stripes ?? null,
-  }));
+  const queuesDto = [...queueMap.values()];
 
   const bundleDto = {
     definitions: {
+      queues: queuesDto,
       retention_classes: [...retentionMap.values()],
       error_codes: [...errorCodes],
       run_limits: [...runLimitMap.values()],
@@ -796,8 +876,6 @@ export function serializeDefinitions(
       code_schedules: codeSchedulesDto,
       cluster_settings: serializeClusterSettings(options?.cluster),
     },
-    queues: queuesDto,
-    task_checks: taskChecksDto,
     body_scans: bodyScansDto,
     blueprints: blueprintsDto,
     host_problems: hostProblemsDto,
@@ -814,8 +892,8 @@ export function serializeDefinitions(
   };
 
   return {
-    bundleJson: JSON.stringify(bundleDto),
-    codeManifestJson: JSON.stringify(codeManifestDto),
+    bundleJson: JSON.stringify(bundleDto, notFiniteAsText),
+    codeManifestJson: JSON.stringify(codeManifestDto, notFiniteAsText),
     registeredTaskNames,
     registeredDbStepNames,
     registeredDurableKeys,

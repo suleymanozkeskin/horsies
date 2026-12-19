@@ -131,9 +131,9 @@ def test_a_worker_setting_at_its_least_and_greatest_bound_is_accepted(
     ('setting', 'below', 'above'),
     [
         pytest.param('claim_lease', timedelta(milliseconds=999), timedelta(hours=1, seconds=1), id='claim_lease'),
-        pytest.param('beat_interval', timedelta(0), timedelta(minutes=2, seconds=1), id='beat_interval'),
+        pytest.param('beat_interval', timedelta(microseconds=1), timedelta(minutes=2, seconds=1), id='beat_interval'),
         pytest.param('self_stop_after', timedelta(seconds=1), timedelta(hours=1, seconds=1), id='self_stop_after'),
-        pytest.param('liveness_margin', timedelta(0), timedelta(minutes=10, seconds=1), id='liveness_margin'),
+        pytest.param('liveness_margin', timedelta(microseconds=1), timedelta(minutes=10, seconds=1), id='liveness_margin'),
     ],
 )
 def test_a_worker_setting_outside_its_bound_is_refused_naming_the_setting_and_its_bound(
@@ -143,6 +143,14 @@ def test_a_worker_setting_outside_its_bound_is_refused_naming_the_setting_and_it
         code, subject, detail = _only_problem(_create(worker=_shared_worker(**{setting: value})))
         assert code is horsies.CheckProblemCode.VALUE_OUT_OF_BOUND and subject == 'worker', (setting, value)
         assert f'`{setting}`' in detail and 'is outside' in detail, detail
+
+
+@pytest.mark.parametrize('setting', ['claim_lease', 'beat_interval', 'self_stop_after', 'liveness_margin'])
+def test_a_worker_setting_of_zero_length_is_one_duration_not_above_zero(setting: str) -> None:
+    """Spec (`catalog.toml`): a length at or below zero is `DURATION_NOT_ABOVE_ZERO`, not a bound of the setting."""
+    code, subject, detail = _only_problem(_create(worker=_shared_worker(**{setting: timedelta(0)})))
+    assert (code, subject) == (horsies.CheckProblemCode.DURATION_NOT_ABOVE_ZERO, 'worker'), (setting, code)
+    assert f'`{setting}`' in detail and 'not above zero' in detail, detail
 
 
 def test_a_self_stop_that_is_not_above_the_beat_interval_is_refused_and_one_above_it_is_accepted() -> None:
@@ -171,14 +179,16 @@ def test_a_cluster_cap_with_a_prefetch_buffer_is_refused_and_each_alone_is_accep
     assert isinstance(_create(worker=_shared_worker(prefetch_buffer=4)), horsies.Ok)
 
 
-def test_a_cluster_cap_of_one_is_accepted_and_a_cap_of_zero_is_refused_naming_the_cluster_setting_and_the_worker() -> None:
+def test_a_cluster_cap_of_one_is_accepted_and_a_cap_of_zero_is_one_problem_of_the_cluster_settings() -> None:
     assert isinstance(
         _create(worker=_shared_worker(cluster=horsies.Cluster(cluster_cap=horsies.Cap.at_most(1)))), horsies.Ok
     )
+    # The cluster settings are part of the definitions: the check of the core refuses the cap once, and the worker
+    # (which reads the checked cluster settings) is not built from a refused one.
     problems = _problems(_create(worker=_shared_worker(cluster=horsies.Cluster(cluster_cap=horsies.Cap.at_most(0)))))
-    assert {subject for _, subject, _ in problems} == {'cluster settings', 'worker'}
-    assert all(code is horsies.CheckProblemCode.VALUE_OUT_OF_BOUND for code, _, _ in problems)
-    assert any('`cluster_cap` is 0; the bound is 1..=2147483647' in detail for _, _, detail in problems)
+    assert problems == [
+        (horsies.CheckProblemCode.VALUE_OUT_OF_BOUND, 'cluster settings', '`cluster_cap` is 0; the bound is 1..=2147483647')
+    ]
 
 
 @pytest.mark.parametrize(
@@ -202,15 +212,28 @@ def test_a_number_of_the_cluster_settings_at_its_bounds_is_accepted_and_outside_
 
 
 def test_the_record_days_of_the_cluster_are_whole_days_from_one_to_1825() -> None:
+    """Spec: `repeat_records` is whole days, 1 to 1,825; each cause has its code (`catalog.toml`)."""
     for days in (1, 1825):
         cluster = horsies.Cluster(repeat_records=timedelta(days=days))
         assert isinstance(_create(worker=_shared_worker(cluster=cluster)), horsies.Ok), days
-    for refused in (timedelta(0), timedelta(days=1826)):
-        problems = _problems(_create(worker=_shared_worker(cluster=horsies.Cluster(repeat_records=refused))))
-        assert any('the bound is 1..=1825' in detail for _, _, detail in problems), problems
-    assert isinstance(
-        _create(worker=_shared_worker(cluster=horsies.Cluster(repeat_records=timedelta(days=1, hours=12)))), horsies.Ok
-    ), 'a part of a day is refused by `horsies check`, not by create'
+    refused = [
+        (timedelta(0), horsies.CheckProblemCode.DURATION_NOT_ABOVE_ZERO, '`request_record_days` is 0; a duration is above zero'),
+        (
+            timedelta(days=1826),
+            horsies.CheckProblemCode.VALUE_OUT_OF_BOUND,
+            '`request_record_days` is 1826; the bound is 1..=1825',
+        ),
+        (
+            timedelta(days=1, hours=12),
+            horsies.CheckProblemCode.DURATION_NOT_WHOLE_DAYS,
+            '`request_record_days` is 1.5; a duration is a whole number of days',
+        ),
+    ]
+    for window, code, detail in refused:
+        created = _create(worker=_shared_worker(cluster=horsies.Cluster(repeat_records=window)))
+        assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+        problems = [(problem.code, problem.subject.text, problem.detail) for problem in created.error.problems]
+        assert problems == [(code, 'cluster settings', detail)], problems
 
 
 # --- child process counts ----------------------------------------------------------------------------------------

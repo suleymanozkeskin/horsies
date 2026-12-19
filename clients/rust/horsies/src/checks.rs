@@ -58,7 +58,7 @@ pub(crate) fn invalid_config_of(call: CallName, problems: Vec<ConfigProblem>) ->
 }
 
 /// The answer of the core, with the refusals of the compile listed beside the problems of the core. A refusal is a
-/// definition that does not convert to the data of the core, so the core did not read it.
+/// problem that this client finds in what the core does not receive (`Compiled::refusals`).
 fn answer_with_refusals<Passed>(
     call: CallName,
     core: Result<Passed, CoreInvalidConfig>,
@@ -109,7 +109,6 @@ pub(crate) fn check_definitions_only(registry: &Registry) -> Result<CheckPassed,
         definitions: &compiled.definitions,
         code: &code,
         blueprints: &compiled.blueprints,
-        task_checks: &compiled.task_checks,
         body_scans: &[],
         host_problems: &compiled.client_problems,
     };
@@ -130,11 +129,7 @@ pub(crate) fn check_config(
     registry: &Registry,
     config: &Config,
 ) -> Result<CheckedClient, InvalidConfig> {
-    let cluster = config
-        .worker
-        .as_ref()
-        .map(|worker| worker.cluster.clone())
-        .unwrap_or_else(Cluster::new);
+    let cluster = config.cluster();
     let child_start = config
         .worker
         .as_ref()
@@ -142,7 +137,7 @@ pub(crate) fn check_config(
     let compiled = compile(registry, &cluster, config.value_codec.as_ref(), child_start);
     let child = child_command()?;
     let codec = crate::bodies::app_codec_of(config.value_codec.as_ref());
-    let data = match client_config_data(config, registry, codec, &child) {
+    let data = match client_config_data(config, codec, &child) {
         Ok(data) => data,
         Err(refused) => {
             return Err(invalid_config_of(
@@ -166,7 +161,6 @@ pub(crate) fn check_config(
         code: AppCode::new(compiled.parts),
         host_problems: compiled.client_problems,
         blueprints: compiled.blueprints,
-        task_checks: compiled.task_checks,
         body_scans: Vec::new(),
     };
     answer_with_refusals(CallName::Create, check_client(inputs), &refusals)

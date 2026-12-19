@@ -70,10 +70,12 @@ _IN_V10_NOT_IN_CORE: dict[str, set[str]] = {
 }
 """Names that the v10 public enum has and the generated core catalog has not yet. The test fails when the core catalog adds one."""
 _IN_CORE_NOT_IN_V10: dict[str, set[str]] = {
-    # Codes of the Rust client (a panic strategy). The worker seat check is on this surface.
+    # Codes of the Rust client only (a panic strategy; an option that a typed schedule target does not take). The
+    # worker seat check is on this surface.
     'CheckProblemCode': {
         'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND',
         'PANIC_STRATEGY_IS_ABORT',
+        'SCHEDULE_OPTION_NOT_FOR_TARGET',
     },
 }
 """Names that the generated core catalog has and the v10 public enum has not. The test fails when the core catalog removes one."""

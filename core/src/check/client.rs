@@ -15,27 +15,25 @@ use std::time::Duration;
 
 use crate::broker::client_family::ClientFamily;
 use crate::check::client_problem::ClientCheckProblem;
+use crate::check::declared::DeclaredDefinitions;
 use crate::check::merge::merge_problems;
 use crate::check::rules::{config_problems, definition_problems, DefinitionsUnderCheck};
 use crate::check::{
     BuiltBlueprint, CheckPassed, CheckProblem, CheckSeverity, CheckedClient, ClientInputs,
-    DurableBodyScan, InvalidConfig, ProblemList, TaskCheckDeclaration, WakeUpTimeLimit,
-    CHECK_PROBLEM_LIST_MAXIMUM,
+    DurableBodyScan, InvalidConfig, ProblemList, WakeUpTimeLimit, CHECK_PROBLEM_LIST_MAXIMUM,
 };
 use crate::client::config::CheckedWorker;
 use crate::client::ClientConfig;
 use crate::host::AppCode;
-use crate::worker::from_manifest::AppDefinitions;
 
 /// What `check_definitions` reads.
 pub struct DefinitionInputs<'a> {
     pub family: ClientFamily,
-    pub definitions: &'a AppDefinitions,
+    /// The definitions as the client declares them.
+    pub definitions: &'a DeclaredDefinitions,
     pub code: &'a AppCode,
     /// The graphs that the builders gave for their check inputs.
     pub blueprints: &'a [BuiltBlueprint],
-    /// The retry, timeout and error codes of each task.
-    pub task_checks: &'a [TaskCheckDeclaration],
     /// The scan of the body of each durable function version.
     pub body_scans: &'a [DurableBodyScan],
     /// The problems of the checks that only the host can run.
@@ -109,18 +107,21 @@ fn count_of(len: usize) -> u32 {
 ///
 /// # Panics
 ///
-/// When a blueprint has a structure that no builder of a client makes.
+/// When a blueprint has a structure that no builder of a client makes, and
+/// when a declaration that no rule refuses cannot be built.
 pub fn check_definitions(input: &DefinitionInputs<'_>) -> Result<CheckPassed, InvalidConfig> {
     let core = definition_problems(&DefinitionsUnderCheck {
         family: input.family,
         definitions: input.definitions,
         code: input.code,
         blueprints: input.blueprints,
-        task_checks: input.task_checks,
         body_scans: input.body_scans,
         wake_up_time_limit: WakeUpTimeLimit::NoWorker,
     });
-    let merged = merge_problems(core, listed_host_problems(input.host_problems, false));
+    let merged = merge_problems(
+        core.problems,
+        listed_host_problems(input.host_problems, false),
+    );
     let findings = blocked_or_findings(merged)?;
     Ok(CheckPassed {
         definitions: count_of(
@@ -134,7 +135,8 @@ pub fn check_definitions(input: &DefinitionInputs<'_>) -> Result<CheckPassed, In
 }
 
 /// Checks the config and the definitions of a client, and builds the checked
-/// inputs that `create` takes. It is the only builder of a [`CheckedClient`].
+/// inputs that `create` takes: the parsed config and the definitions that
+/// registration reads. It is the only builder of a [`CheckedClient`].
 ///
 /// Pure. Reads no file, no variable and no database.
 ///
@@ -144,7 +146,9 @@ pub fn check_definitions(input: &DefinitionInputs<'_>) -> Result<CheckPassed, In
 ///
 /// # Panics
 ///
-/// When a blueprint has a structure that no builder of a client makes.
+/// When a blueprint has a structure that no builder of a client makes, and
+/// when a declaration that no rule refuses cannot be built (a refusal of the
+/// stored-options constructor that no rule of the check reports).
 pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig> {
     let ClientInputs {
         family,
@@ -153,19 +157,18 @@ pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig
         code,
         host_problems,
         blueprints,
-        task_checks,
         body_scans,
     } = inputs;
     let (built, mut problems) = config_problems(&config, &definitions);
-    problems.extend(definition_problems(&DefinitionsUnderCheck {
+    let defined = definition_problems(&DefinitionsUnderCheck {
         family,
         definitions: &definitions,
         code: &code,
         blueprints: &blueprints,
-        task_checks: &task_checks,
         body_scans: &body_scans,
         wake_up_time_limit: wake_up_time_limit_of(built.worker.as_ref()),
-    }));
+    });
+    problems.extend(defined.problems);
     let merged = merge_problems(problems, listed_host_problems(&host_problems, true));
     if let Some(invalid) = invalid_config_of(merged) {
         return Err(invalid);
@@ -173,6 +176,17 @@ pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig
     let (Some(connect), Some(worker)) = (built.connect, built.worker) else {
         panic!("the database and worker settings parse when the check found no problem");
     };
+    let Some(checked_definitions) = defined.checked else {
+        panic!(
+            "the declared definitions build when the check found no problem: \
+             definition_problems refuses a declaration only with a problem"
+        );
+    };
     let checked = ClientConfig::of_checked(config, connect, worker);
-    Ok(CheckedClient::new(family, checked, definitions, code))
+    Ok(CheckedClient::new(
+        family,
+        checked,
+        checked_definitions,
+        code,
+    ))
 }

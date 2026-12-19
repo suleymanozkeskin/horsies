@@ -84,17 +84,6 @@ uses = [
 ]
 
 [[bound]]
-name = "RETRY_DELAY_FALLBACK_MICROSECONDS"
-value = 1000000
-unit = "microseconds"
-kind = "DEFAULT"
-status = "open"
-question = "A fallback that the TypeScript client writes when an exponential retry names no base. The retry builders always name one, so the fallback never runs; it is a made-up value for a missing fact. The core refuses a retry interval below 1 s (`MIN_RETRY_INTERVAL_MICROS`). The Python client treats a missing delay or base as a defect (`retry_dict`); the TypeScript client is to follow."
-uses = [
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/serialize.ts", name = "RETRY_DELAY_FALLBACK_MICROSECONDS", expr = "1_000_000" },
-]
-
-[[bound]]
 name = "RETRY_INTERVAL_MINIMUM_MICROSECONDS"
 value = 1000000
 unit = "microseconds"
@@ -604,19 +593,20 @@ uses = [
 ]
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Bounds that the Python client checks before the core is asked (clients/python/horsies/core/client_checks/bounds.py)
+# Bounds of the declarations (the core check's parse owns them) and of the settings that the Python client checks
+# before the core is asked (clients/python/horsies/core/client_checks/bounds.py)
 # ---------------------------------------------------------------------------------------------------------------------
 
 [[bound]]
-name = "TASK_TIMEOUT_MAXIMUM_MILLISECONDS"
-value = 4294967295
-unit = "milliseconds"
+name = "TASK_TIMEOUT_MAXIMUM_MICROSECONDS"
+value = 4294967295000
+unit = "microseconds"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The longest task timeout: the core stores it as an unsigned 32-bit count of milliseconds (about 49.7 days)."
-reason_source = "roadmap api/v10 model (task timeout `1 s..49.7 days`); the docstring of `TIMEOUT_MAXIMUM`"
+reason_source = "roadmap api/v10 model (task timeout `1 s..49.7 days`); core/src/worker/retry.rs `MAX_TASK_TIMEOUT_MICROS` (the check's parse owns the bound)"
 uses = [
-  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "TIMEOUT_MAXIMUM", expr = "timedelta(milliseconds=4_294_967_295)" },
+  { language = "core", file = "core/src/worker/retry.rs", name = "MAX_TASK_TIMEOUT_MICROS", expr = "4_294_967_295_000" },
 ]
 
 [[bound]]
@@ -627,9 +617,9 @@ kind = "CALLER_CAP"
 status = "reasoned"
 reason = "The fewest attempts of a retry policy: the first attempt and one more; `Retry.none()` is no policy."
 no_limit = "none: a policy of one attempt is `Retry.none()`, so a smaller count is refused as `VALUE_OUT_OF_BOUND`."
-reason_source = "the docstring of `RETRY_ATTEMPTS_MINIMUM` (`Retry.none()` is the policy of one attempt)"
+reason_source = "core/src/core/task/options.rs `RETRY_POLICY_ATTEMPTS_MINIMUM` (the first attempt and `MIN_RETRIES` retries; `Retry.none()` is the policy of one attempt)"
 uses = [
-  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "RETRY_ATTEMPTS_MINIMUM", expr = "2" },
+  { language = "core", file = "core/src/core/task/options.rs", name = "RETRY_POLICY_ATTEMPTS_MINIMUM", expr = "MIN_RETRIES as i64 + 1" },
 ]
 
 [[bound]]
@@ -641,8 +631,8 @@ status = "reasoned"
 reason = "The most attempts of a retry policy: the core stores the attempt count as a signed 16-bit integer."
 reason_source = "core/src/core/defaults.rs `MAX_ATTEMPTS_MAX`; the `max_attempts: i16` columns of the broker"
 uses = [
-  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "RETRY_ATTEMPTS_MAXIMUM", expr = "32_767" },
   { language = "core", file = "core/src/core/defaults.rs", name = "MAX_ATTEMPTS_MAX", expr = "32_767" },
+  { language = "core", file = "core/src/core/task/options.rs", name = "RETRY_POLICY_ATTEMPTS_MAXIMUM", expr = "MAX_RETRIES as i64 + 1" },
 ]
 
 [[bound]]
@@ -655,19 +645,7 @@ reason = "The last queue priority: priorities are 1 (first) to 100 (last)."
 no_limit = "none: the priority is a position in the closed range 1 to 100; a value outside it is refused as `VALUE_OUT_OF_BOUND`."
 reason_source = "roadmap api/v10 model (`Queue.priority` 1 to 100); core/src/broker/registries.rs `MAX_PRIORITY`"
 uses = [
-  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "QUEUE_PRIORITY_MAXIMUM", expr = "100" },
-]
-
-[[bound]]
-name = "QUEUE_PRIORITY_WIRE_MAXIMUM"
-value = 32767
-unit = "priority"
-kind = "STORAGE"
-status = "reasoned"
-reason = "The largest queue priority that the bridge hands to the core: the queue declarations hold a signed 16-bit priority."
-reason_source = "core/src/broker/registries.rs `QueueDeclaration.priority: i16`; the worker settings hold an unsigned 32-bit priority"
-uses = [
-  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "QUEUE_PRIORITY_WIRE_MAXIMUM", expr = "32_767" },
+  { language = "core", file = "core/src/broker/registries.rs", name = "MAX_PRIORITY", expr = "100" },
 ]
 
 [[bound]]
@@ -680,7 +658,6 @@ reason = "The longest registered name (task, workflow, schedule, queue, run limi
 reason_source = "core/baseline/0001_schema.sql (`horsies_task_names_name_length`, `horsies_workflows_name_length`, `horsies_schedule_names_name_length`: `octet_length(name) BETWEEN 1 AND 255`); core/src/core/defaults.rs `DEFINITION_NAME_MAX_BYTES`"
 uses = [
   { language = "core", file = "core/src/core/defaults.rs", name = "DEFINITION_NAME_MAX_BYTES", expr = "255" },
-  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "REGISTRY_NAME_MAX_BYTES", expr = "255" },
 ]
 
 [[bound]]
@@ -693,7 +670,6 @@ reason = "The highest workflow version: the stored version is a signed 16-bit nu
 reason_source = "core/src/core/workflow/definition.rs `MAX_WORKFLOW_VERSION` (`smallint` storage ceiling)"
 uses = [
   { language = "core", file = "core/src/core/workflow/definition.rs", name = "MAX_WORKFLOW_VERSION", expr = "i16::MAX" },
-  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "WORKFLOW_VERSION_MAXIMUM", expr = "32_767" },
 ]
 
 [[bound]]
@@ -706,7 +682,6 @@ no_limit = "none: a `max_steps_per_segment` above it is refused as `VALUE_OUT_OF
 question = "Limits the `max_steps_per_segment` that a durable function declares. Above it the definition is refused. The core states it as the upper bound of `SegmentStepLimit` and gives no reason for 10,000. Give the constraint, or lift the cap and let the wake-up time limit bound a segment."
 uses = [
   { language = "core", file = "core/src/core/defaults.rs", name = "MAX_STEPS_PER_SEGMENT_MAXIMUM", expr = "10_000" },
-  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "MAX_STEPS_PER_SEGMENT_MAXIMUM", expr = "10_000" },
 ]
 
 [[bound]]
@@ -716,9 +691,9 @@ unit = "count"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The largest queue cap: the core stores it as a signed 32-bit count."
-reason_source = "core/src/broker/registries.rs `QueueDeclaration.permit_limit: Option<i32>`"
+reason_source = "core/src/broker/registries.rs `QueueDeclaration.permit_limit: Option<i32>`; core/src/check/rules/parse.rs `CAP_BOUND` (the check's parse owns the bound)"
 uses = [
-  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "QUEUE_CAP_MAXIMUM", expr = "2_147_483_647" },
+  { language = "core", file = "core/src/check/rules/parse.rs", name = "CAP_BOUND", expr = "(1, i32::MAX as i64)" },
 ]
 
 [[bound]]
@@ -790,9 +765,9 @@ unit = "count"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The largest catch-up count of a schedule: the core stores it as a signed 32-bit number."
-reason_source = "the docstring of `CATCH_UP_MAXIMUM` in clients/typescript/horsies/src/v9/schedule_checks.ts"
+reason_source = "core/src/check/rules/parse.rs `CATCH_UP_BOUND` (the `integer` of the stored schedule; the check's parse owns the bound)"
 uses = [
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/schedule_checks.ts", name = "CATCH_UP_MAXIMUM", expr = "2_147_483_647" },
+  { language = "core", file = "core/src/check/rules/parse.rs", name = "CATCH_UP_BOUND", expr = "(1, i32::MAX as i64)" },
 ]
 
 [[bound]]
@@ -1157,13 +1132,6 @@ reason = "The HTTP status `413 Content Too Large`."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/serialize.ts"
-scopes = ["SECONDS_PER_DAY"]
-values = [86400]
-reason = "Unit factor: seconds per day."
-
-[[structural]]
-language = "typescript"
 file = "clients/typescript/horsies/src/v9/units.ts"
 scopes = ["MICROS_PER_MILLISECOND", "MICROS_PER_SECOND", "MICROS_PER_MINUTE", "MICROS_PER_HOUR", "MICROS_PER_DAY"]
 values = [1000, 1000000, 60000000, 3600000000, 86400000000]
@@ -1266,13 +1234,6 @@ file = "clients/typescript/horsies/src/v9/definitions.ts"
 scopes = ["fractionalIsoSeconds"]
 values = [6, 1000000]
 reason = "Unit factor: microseconds per second; the fraction of a second has 6 digits (microseconds)."
-
-[[structural]]
-language = "typescript"
-file = "clients/typescript/horsies/src/v9/schedule_checks.ts"
-scopes = ["PROBE_WINDOW_MS"]
-values = [86400000]
-reason = "Unit factor: milliseconds per day; the fire times of a pattern are asked for one day, and any one day reads the pattern the same way."
 
 [[structural]]
 language = "typescript"

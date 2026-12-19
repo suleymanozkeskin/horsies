@@ -159,6 +159,7 @@ pub enum ReasonCode {
     TimeZoneMissing,
     NameInvalid,
     TextFormMalformed,
+    CallerTransactionNotOpen,
     TextOfAnotherKind,
     TextFromNewerFormat,
     TextOfAnotherDefinition,
@@ -207,9 +208,6 @@ pub enum ReasonCode {
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
-    DeadlinePassedBeforeAttempt,
-    DeadlinePassedWaitingForLimitPlace,
-    DeadlinePassedWhileQueuePaused,
     StepInputRefused,
     ChildDepthLimitReached,
     SignalWaitTimedOut,
@@ -229,6 +227,9 @@ pub enum ReasonCode {
     EndWindowPassedWaitingForLimitPlace,
     EndWindowPassedWhileQueuePaused,
     RefusedByRunLimit,
+    DeadlinePassedBeforeAttempt,
+    DeadlinePassedWaitingForLimitPlace,
+    DeadlinePassedWhileQueuePaused,
     WorkflowRunDeadlinePassed,
     WorkflowRunDeadlinePassedWaitingForLimitPlace,
     WorkflowRunDeadlinePassedWhileQueuePaused,
@@ -375,6 +376,7 @@ impl ReasonCode {
         ReasonCode::TimeZoneMissing,
         ReasonCode::NameInvalid,
         ReasonCode::TextFormMalformed,
+        ReasonCode::CallerTransactionNotOpen,
         ReasonCode::TextOfAnotherKind,
         ReasonCode::TextFromNewerFormat,
         ReasonCode::TextOfAnotherDefinition,
@@ -423,9 +425,6 @@ impl ReasonCode {
         ReasonCode::NeighbourBlockedLoop,
         ReasonCode::NeighbourStuck,
         ReasonCode::TaskBlockedEventLoop,
-        ReasonCode::DeadlinePassedBeforeAttempt,
-        ReasonCode::DeadlinePassedWaitingForLimitPlace,
-        ReasonCode::DeadlinePassedWhileQueuePaused,
         ReasonCode::StepInputRefused,
         ReasonCode::ChildDepthLimitReached,
         ReasonCode::SignalWaitTimedOut,
@@ -445,6 +444,9 @@ impl ReasonCode {
         ReasonCode::EndWindowPassedWaitingForLimitPlace,
         ReasonCode::EndWindowPassedWhileQueuePaused,
         ReasonCode::RefusedByRunLimit,
+        ReasonCode::DeadlinePassedBeforeAttempt,
+        ReasonCode::DeadlinePassedWaitingForLimitPlace,
+        ReasonCode::DeadlinePassedWhileQueuePaused,
         ReasonCode::WorkflowRunDeadlinePassed,
         ReasonCode::WorkflowRunDeadlinePassedWaitingForLimitPlace,
         ReasonCode::WorkflowRunDeadlinePassedWhileQueuePaused,
@@ -603,6 +605,7 @@ impl ReasonCode {
             ReasonCode::TimeZoneMissing => "TIME_ZONE_MISSING",
             ReasonCode::NameInvalid => "NAME_INVALID",
             ReasonCode::TextFormMalformed => "TEXT_FORM_MALFORMED",
+            ReasonCode::CallerTransactionNotOpen => "CALLER_TRANSACTION_NOT_OPEN",
             ReasonCode::TextOfAnotherKind => "TEXT_OF_ANOTHER_KIND",
             ReasonCode::TextFromNewerFormat => "TEXT_FROM_NEWER_FORMAT",
             ReasonCode::TextOfAnotherDefinition => "TEXT_OF_ANOTHER_DEFINITION",
@@ -657,11 +660,6 @@ impl ReasonCode {
             ReasonCode::NeighbourBlockedLoop => "NEIGHBOUR_BLOCKED_LOOP",
             ReasonCode::NeighbourStuck => "NEIGHBOUR_STUCK",
             ReasonCode::TaskBlockedEventLoop => "TASK_BLOCKED_EVENT_LOOP",
-            ReasonCode::DeadlinePassedBeforeAttempt => "DEADLINE_PASSED_BEFORE_ATTEMPT",
-            ReasonCode::DeadlinePassedWaitingForLimitPlace => {
-                "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
-            }
-            ReasonCode::DeadlinePassedWhileQueuePaused => "DEADLINE_PASSED_WHILE_QUEUE_PAUSED",
             ReasonCode::StepInputRefused => "STEP_INPUT_REFUSED",
             ReasonCode::ChildDepthLimitReached => "CHILD_DEPTH_LIMIT_REACHED",
             ReasonCode::SignalWaitTimedOut => "SIGNAL_WAIT_TIMED_OUT",
@@ -683,6 +681,11 @@ impl ReasonCode {
             }
             ReasonCode::EndWindowPassedWhileQueuePaused => "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED",
             ReasonCode::RefusedByRunLimit => "REFUSED_BY_RUN_LIMIT",
+            ReasonCode::DeadlinePassedBeforeAttempt => "DEADLINE_PASSED_BEFORE_ATTEMPT",
+            ReasonCode::DeadlinePassedWaitingForLimitPlace => {
+                "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
+            }
+            ReasonCode::DeadlinePassedWhileQueuePaused => "DEADLINE_PASSED_WHILE_QUEUE_PAUSED",
             ReasonCode::WorkflowRunDeadlinePassed => "WORKFLOW_RUN_DEADLINE_PASSED",
             ReasonCode::WorkflowRunDeadlinePassedWaitingForLimitPlace => {
                 "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
@@ -722,9 +725,6 @@ pub enum FailureCause {
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
-    DeadlinePassedBeforeAttempt,
-    DeadlinePassedWaitingForLimitPlace,
-    DeadlinePassedWhileQueuePaused,
     StepInputRefused,
     RunLimitFull,
     ChildDepthLimitReached,
@@ -918,6 +918,7 @@ into_reason_code!(InvalidCallCode {
     TimeZoneMissing,
     NameInvalid,
     TextFormMalformed,
+    CallerTransactionNotOpen,
     TextOfAnotherKind,
     TextFromNewerFormat,
     TextOfAnotherDefinition,
@@ -968,9 +969,6 @@ into_reason_code!(BuiltInCode {
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
-    DeadlinePassedBeforeAttempt,
-    DeadlinePassedWaitingForLimitPlace,
-    DeadlinePassedWhileQueuePaused,
     StepInputRefused,
     RunLimitFull,
     ChildDepthLimitReached,
@@ -1003,9 +1001,6 @@ into_reason_code!(FailureCause {
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
-    DeadlinePassedBeforeAttempt,
-    DeadlinePassedWaitingForLimitPlace,
-    DeadlinePassedWhileQueuePaused,
     StepInputRefused,
     RunLimitFull,
     ChildDepthLimitReached,
@@ -1168,9 +1163,8 @@ code_parts!(BuiltInCode => FailureCause {
     TaskStuck, InlineStepStoppedByWakeUpTimeLimit, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    DeadlinePassedBeforeAttempt, DeadlinePassedWaitingForLimitPlace, DeadlinePassedWhileQueuePaused, StepInputRefused,
-    RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome, FailedOutcomeReturned,
-    UnhandledMaybeOutcome,
+    StepInputRefused, RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome,
+    FailedOutcomeReturned, UnhandledMaybeOutcome,
 });
 code_parts!(WorkflowFailureCause => FailureCause {
     FailedByOperator, FailedByRun, EndJoinNotMet,
@@ -2326,6 +2320,7 @@ pub enum OutboxCallInvalid {
     DurationOutOfRange,
     TimeZoneMissing,
     NameInvalid,
+    CallerTransactionNotOpen,
     SignalNotDeclared,
     DurationOverMaximum,
     AppDatabaseNotInConfig,
@@ -2338,8 +2333,8 @@ pub enum OutboxCallInvalid {
 
 code_set!(OutboxCallInvalid => InvalidCallCode {
     InputRefused, PayloadRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange,
-    TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, NameInvalid, SignalNotDeclared, DurationOverMaximum,
-    AppDatabaseNotInConfig, KeyRepeatedInBatch, BatchItemOfAnotherDefinition, TimeBeforeMinimum,
+    TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, NameInvalid, CallerTransactionNotOpen, SignalNotDeclared,
+    DurationOverMaximum, AppDatabaseNotInConfig, KeyRepeatedInBatch, BatchItemOfAnotherDefinition, TimeBeforeMinimum,
     TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
 });
 
@@ -5826,10 +5821,11 @@ code_set!(TxRerunDeploy => DeployCode {
 pub enum TxRerunInvalid {
     TextSizeOutOfRange,
     NameInvalid,
+    CallerTransactionNotOpen,
 }
 
 code_set!(TxRerunInvalid => InvalidCallCode {
-    TextSizeOutOfRange, NameInvalid,
+    TextSizeOutOfRange, NameInvalid, CallerTransactionNotOpen,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_rerun_keyed`.
@@ -5898,12 +5894,14 @@ pub enum TxRerunKeyedInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     NameInvalid,
+    CallerTransactionNotOpen,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
 }
 
 code_set!(TxRerunKeyedInvalid => InvalidCallCode {
-    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds,
+    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, CallerTransactionNotOpen, DurationOverMaximum,
+    DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_send_batch`.
@@ -5984,6 +5982,7 @@ pub enum TxSendBatchInvalid {
     CountOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
+    CallerTransactionNotOpen,
     DurationOverMaximum,
     KeyRepeatedInBatch,
     BatchItemOfAnotherDefinition,
@@ -5994,8 +5993,8 @@ pub enum TxSendBatchInvalid {
 
 code_set!(TxSendBatchInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
-    TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition, TimeBeforeMinimum,
-    TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+    TimeZoneMissing, CallerTransactionNotOpen, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
+    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_send_batch_keyed`.
@@ -6078,6 +6077,7 @@ pub enum TxSendBatchKeyedInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
+    CallerTransactionNotOpen,
     DurationOverMaximum,
     KeyRepeatedInBatch,
     BatchItemOfAnotherDefinition,
@@ -6088,8 +6088,8 @@ pub enum TxSendBatchKeyedInvalid {
 
 code_set!(TxSendBatchKeyedInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
-    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+    DurationOutOfRange, TimeZoneMissing, CallerTransactionNotOpen, DurationOverMaximum, KeyRepeatedInBatch,
+    BatchItemOfAnotherDefinition, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_send`.
@@ -6168,6 +6168,7 @@ pub enum TxSendInvalid {
     CountOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
+    CallerTransactionNotOpen,
     DurationOverMaximum,
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
@@ -6176,7 +6177,8 @@ pub enum TxSendInvalid {
 
 code_set!(TxSendInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
-    TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+    TimeZoneMissing, CallerTransactionNotOpen, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_send_keyed`.
@@ -6258,6 +6260,7 @@ pub enum TxSendKeyedInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
+    CallerTransactionNotOpen,
     DurationOverMaximum,
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
@@ -6266,8 +6269,8 @@ pub enum TxSendKeyedInvalid {
 
 code_set!(TxSendKeyedInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds,
+    DurationOutOfRange, TimeZoneMissing, CallerTransactionNotOpen, DurationOverMaximum, TimeBeforeMinimum,
+    TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_signal`.
@@ -6335,11 +6338,12 @@ pub enum TxSignalInvalid {
     ValueTooLarge,
     TextSizeOutOfRange,
     NameInvalid,
+    CallerTransactionNotOpen,
     SignalNotDeclared,
 }
 
 code_set!(TxSignalInvalid => InvalidCallCode {
-    PayloadRefused, ValueTooLarge, TextSizeOutOfRange, NameInvalid, SignalNotDeclared,
+    PayloadRefused, ValueTooLarge, TextSizeOutOfRange, NameInvalid, CallerTransactionNotOpen, SignalNotDeclared,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_signal_or_start`.
@@ -6417,6 +6421,7 @@ pub enum TxSignalOrStartInvalid {
     CountOutOfRange,
     TextSizeOutOfRange,
     DurationOutOfRange,
+    CallerTransactionNotOpen,
     SignalNotDeclared,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
@@ -6424,7 +6429,8 @@ pub enum TxSignalOrStartInvalid {
 
 code_set!(TxSignalOrStartInvalid => InvalidCallCode {
     InputRefused, PayloadRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange,
-    TextSizeOutOfRange, DurationOutOfRange, SignalNotDeclared, DurationOverMaximum, DurationNotWholeMicroseconds,
+    TextSizeOutOfRange, DurationOutOfRange, CallerTransactionNotOpen, SignalNotDeclared, DurationOverMaximum,
+    DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_start_batch`.
@@ -6503,6 +6509,7 @@ pub enum TxStartBatchInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
+    CallerTransactionNotOpen,
     DurationOverMaximum,
     KeyRepeatedInBatch,
     BatchItemOfAnotherDefinition,
@@ -6513,8 +6520,8 @@ pub enum TxStartBatchInvalid {
 
 code_set!(TxStartBatchInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
-    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+    DurationOutOfRange, TimeZoneMissing, CallerTransactionNotOpen, DurationOverMaximum, KeyRepeatedInBatch,
+    BatchItemOfAnotherDefinition, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_start`.
@@ -6591,6 +6598,7 @@ pub enum TxStartInvalid {
     CountOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
+    CallerTransactionNotOpen,
     DurationOverMaximum,
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
@@ -6599,7 +6607,8 @@ pub enum TxStartInvalid {
 
 code_set!(TxStartInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
-    TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+    TimeZoneMissing, CallerTransactionNotOpen, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_start_keyed`.
@@ -6678,6 +6687,7 @@ pub enum TxStartKeyedInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
+    CallerTransactionNotOpen,
     DurationOverMaximum,
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
@@ -6686,8 +6696,8 @@ pub enum TxStartKeyedInvalid {
 
 code_set!(TxStartKeyedInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds,
+    DurationOutOfRange, TimeZoneMissing, CallerTransactionNotOpen, DurationOverMaximum, TimeBeforeMinimum,
+    TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
 });
 
 /// The `DeployError` codes of the calls of profile `wait_change`.

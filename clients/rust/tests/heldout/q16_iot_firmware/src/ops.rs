@@ -51,9 +51,6 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
         | BuiltInCode::ReturnNotATaskResult
         | BuiltInCode::StoredInputUnreadable
         | BuiltInCode::ResultTooLarge
-        | BuiltInCode::DeadlinePassedBeforeAttempt
-        | BuiltInCode::DeadlinePassedWaitingForLimitPlace
-        | BuiltInCode::DeadlinePassedWhileQueuePaused
         | BuiltInCode::StepInputRefused
         | BuiltInCode::RunLimitFull
         | BuiltInCode::ChildDepthLimitReached

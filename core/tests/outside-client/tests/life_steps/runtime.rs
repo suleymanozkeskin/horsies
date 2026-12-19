@@ -17,7 +17,7 @@ const IDLE_STEPS: u32 = 1_000;
 ///
 /// Errors: the first failure; the runtime is closed first.
 pub async fn runtime_life(url: &str) -> Result<(), LifeFailure> {
-    let inputs = TestRuntimeInputs::new(ClientFamily::Rust, definitions()?, app_code_parts()?);
+    let inputs = TestRuntimeInputs::new(ClientFamily::Rust, definitions(), app_code_parts()?);
     let runtime = TestRuntime::create(inputs, url)
         .await
         .map_err(|cause| LifeFailure::runtime("the create", &cause))?;

@@ -19,6 +19,8 @@ mod found;
 mod graphs;
 mod modes;
 mod names;
+mod parse;
+mod parse_task;
 mod references;
 mod scans;
 mod tasks;
@@ -30,10 +32,12 @@ pub(crate) use graphs::{route_of, BlueprintProblemRoute};
 pub use values::schedule_pattern_text_problems;
 pub(crate) use wait_cycle::closing_limit_edges;
 
+#[cfg(test)]
+pub(crate) use config::database_problem_code as database_problem_code_for_test;
+
 use crate::broker::client_family::ClientFamily;
-use crate::check::{
-    BuiltBlueprint, CheckProblem, DurableBodyScan, TaskCheckDeclaration, WakeUpTimeLimit,
-};
+use crate::check::declared::DeclaredDefinitions;
+use crate::check::{BuiltBlueprint, CheckProblem, CheckSeverity, DurableBodyScan, WakeUpTimeLimit};
 use crate::client::config::CheckedWorker;
 use crate::client::{ClientConfigData, ConnectInputs};
 use crate::host::AppCode;
@@ -42,29 +46,43 @@ use crate::worker::from_manifest::AppDefinitions;
 /// What the definition rules read.
 pub(crate) struct DefinitionsUnderCheck<'a> {
     pub family: ClientFamily,
-    pub definitions: &'a AppDefinitions,
+    pub definitions: &'a DeclaredDefinitions,
     pub code: &'a AppCode,
     pub blueprints: &'a [BuiltBlueprint],
-    pub task_checks: &'a [TaskCheckDeclaration],
     pub body_scans: &'a [DurableBodyScan],
     /// The wake-up time limit of the worker of the config; none for a check of
     /// definitions alone.
     pub wake_up_time_limit: WakeUpTimeLimit,
 }
 
+/// What the definition rules found: their problems, and the definitions that
+/// registration reads when every number and option of the declaration is
+/// inside its bound.
+pub(crate) struct DefinitionsChecked {
+    pub problems: Vec<CheckProblem>,
+    /// None when a number or an option of the declaration is refused.
+    pub checked: Option<AppDefinitions>,
+}
+
 /// The problems of the definitions, in the order of the rule groups: names,
-/// values, references, graphs.
-pub(crate) fn definition_problems(input: &DefinitionsUnderCheck<'_>) -> Vec<CheckProblem> {
+/// values, references, graphs; and the definitions that registration reads.
+///
+/// # Panics
+///
+/// When the declaration cannot be built and no rule reported a problem: a
+/// refusal of the stored-options constructor that has no rule is a defect of
+/// the check.
+pub(crate) fn definition_problems(input: &DefinitionsUnderCheck<'_>) -> DefinitionsChecked {
     let defs = input.definitions;
     let mut found = Found::none();
     names::name_problems(defs, &mut found);
     names::repeated_name_problems(defs, &mut found);
     names::list_size_problems(defs, &mut found);
     names::error_code_problems(defs, &mut found);
-    values::bound_problems(defs, &mut found);
-    values::duration_problems(defs, &mut found);
+    let checked = parse::checked_definitions(defs, &mut found);
+    values::time_zone_problems(defs, &mut found);
     values::size_and_count_problems(defs, &mut found);
-    tasks::retry_code_problems(defs, input.task_checks, &mut found);
+    tasks::retry_code_problems(defs, &mut found);
     references::listed_problems(defs, &mut found);
     references::signal_problems(defs, &mut found);
     references::run_limit_scope_problems(defs, &mut found);
@@ -74,7 +92,16 @@ pub(crate) fn definition_problems(input: &DefinitionsUnderCheck<'_>) -> Vec<Chec
     references::implementation_problems(defs, input.code, &mut found);
     scans::scan_problems(input, &mut found);
     graphs::blueprint_problems(defs, input.blueprints, &mut found);
-    found.into_problems()
+    let problems = found.into_problems();
+    let refused_by_a_problem = problems
+        .iter()
+        .any(|problem| problem.severity == CheckSeverity::Problem);
+    assert!(
+        checked.is_some() || refused_by_a_problem,
+        "the declared definitions build when no rule of the check refuses them: the \
+         stored-options constructor refused a task option that no rule reported"
+    );
+    DefinitionsChecked { problems, checked }
 }
 
 /// What the check of the config built: the parsed database settings and
@@ -87,12 +114,10 @@ pub(crate) struct ConfigUnderCheck {
 /// The problems of the config, and what the check built of it.
 pub(crate) fn config_problems(
     config: &ClientConfigData,
-    defs: &AppDefinitions,
+    defs: &DeclaredDefinitions,
 ) -> (ConfigUnderCheck, Vec<CheckProblem>) {
     let mut found = Found::none();
     let connect = config::database_problems(config, &mut found);
-    let worker = connect
-        .as_ref()
-        .and_then(|connect| config::worker_problems(config, connect, defs, &mut found));
+    let worker = config::worker_problems(config, connect.as_ref(), defs, &mut found);
     (ConfigUnderCheck { connect, worker }, found.into_problems())
 }

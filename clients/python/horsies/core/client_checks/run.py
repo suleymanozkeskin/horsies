@@ -28,7 +28,7 @@ class ClientCheckFindings:
 
 
 def run_client_checks(definitions: Definitions) -> ClientCheckFindings:
-    """Runs every host check on `definitions`: the read of the definitions, the three Python body checks, the scan of
+    """Runs every host check on `definitions`: the read of the definitions, the two Python body checks, the scan of
     each durable body, the run of each graph builder on its check inputs, and the body that no scan can read. Pure: it
     runs the builders of the graphs and reads source files, and does no other I/O."""
     from horsies._definitions import DurableFunction, Graph

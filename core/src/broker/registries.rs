@@ -86,11 +86,9 @@ pub const MAX_PERMIT_STRIPES: i16 = 64;
 
 pub use crate::core::defaults::QUEUE_NAME_MAX_BYTES;
 
-/// Maximum UTF-8 byte length of general registry names.
-pub const REGISTRY_NAME_MAX_BYTES: usize = 255;
-
-/// Maximum UTF-8 byte length of a schedule IANA time-zone name.
-pub const SCHEDULE_TIME_ZONE_MAX_BYTES: usize = 64;
+/// Maximum UTF-8 byte length of general registry names: the bound of a
+/// definition name.
+pub const REGISTRY_NAME_MAX_BYTES: usize = crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
 
 /// Upper bound on `horsies_signal_names.buffer_limit`.
 pub const MAX_SIGNAL_BUFFER_LIMIT: i32 = 10_000;
@@ -916,21 +914,28 @@ impl WorkflowVersionDeclaration {
     /// (`WaitEdgeKind::Step`) and `observed_definitions` (`WaitEdgeKind::Observed`).
     /// `sent_definitions` produce no wait edges.
     pub fn wait_edges(&self) -> Vec<WaitEdgeSpec> {
-        let mut edges = BTreeSet::new();
-        for target in &self.step_definitions {
-            edges.insert(WaitEdgeSpec {
-                edge_kind: WaitEdgeKind::Step,
-                target: target.clone(),
-            });
-        }
-        for target in self.observed_definitions() {
-            edges.insert(WaitEdgeSpec {
-                edge_kind: WaitEdgeKind::Observed,
-                target: target.clone(),
-            });
-        }
-        edges.into_iter().collect()
+        wait_edges_of(&self.step_definitions, self.observed_definitions())
     }
+}
+
+/// The deduplicated static wait edges of a workflow version: one `Step` edge
+/// for each target of `steps`, one `Observed` edge for each target of
+/// `observed`, in their order. Pure.
+pub(crate) fn wait_edges_of(steps: &[WaitTarget], observed: &[WaitTarget]) -> Vec<WaitEdgeSpec> {
+    let mut edges = BTreeSet::new();
+    for target in steps {
+        edges.insert(WaitEdgeSpec {
+            edge_kind: WaitEdgeKind::Step,
+            target: target.clone(),
+        });
+    }
+    for target in observed {
+        edges.insert(WaitEdgeSpec {
+            edge_kind: WaitEdgeKind::Observed,
+            target: target.clone(),
+        });
+    }
+    edges.into_iter().collect()
 }
 
 /// Target of a code-owned schedule (`horsies_schedule_definitions`), with the
@@ -1802,7 +1807,7 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
         validate_non_empty_text(
             "schedule time_zone",
             &sched.time_zone,
-            SCHEDULE_TIME_ZONE_MAX_BYTES,
+            crate::worker::scheduler::calculator::SCHEDULE_TIMEZONE_MAX_BYTES,
         )?;
         parse_timezone(&sched.time_zone).map_err(|err| {
             RegistrationError::InvalidDeclaration(format!(

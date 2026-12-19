@@ -1,6 +1,6 @@
 // Deterministic in-process test runtime backed by a real PostgreSQL test database.
 
-import { checkSubject, invalidConfig, invalidConfigOfFractionalDuration } from "../api/invalid_config.ts";
+import { invalidConfig } from "../api/invalid_config.ts";
 import { DEFAULT_WAKE_UP_CRASH_LIMIT } from "../_catalog/defaults.ts";
 import {
   decodeTestClockAdvanceAnswer,
@@ -14,11 +14,11 @@ import {
   encodeTestRunUntilIdle,
   encodeTestStep,
 } from "../_catalog/wire_test_runtime.ts";
-import { createHorsiesApp, createHostCallbacks, firstDefinitionNameProblems, firstScheduleProblems, encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "./app.ts";
+import { createHorsiesApp, createHostCallbacks, problemsBeforeCore, encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "./app.ts";
+import { problemsOfRefusedCheck } from "./native_problems.ts";
 import { createAttempt } from "./attempt.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type {
-  NativeCheckProblem,
   NativeCoreTestRuntime,
   NativeDbStepInvocation,
   NativeTaskAnswer,
@@ -38,13 +38,12 @@ import type { WireRefusal } from "./results.ts";
 import { decodeSchemaBytes } from "./schema.ts";
 import { parseWithAcorn } from "../check/acorn_parser.ts";
 import { serializeDefinitions } from "./serialize.ts";
-import { DurationNotWholeMicroseconds, durationToMicros, encodingDurations } from "./units.ts";
+import { durationToMicros } from "./units.ts";
 import { microsToDate } from "./wire_convert.ts";
 import type {
   Attempt,
   CallerTransaction,
   CallName,
-  CheckProblemCode,
   ConfigProblem,
   CrashPoint,
   DatabaseStepTaskDefinition,
@@ -89,32 +88,6 @@ function invalidConfigOf(problems: readonly [ConfigProblem, ...ConfigProblem[]])
     detail: `${problems.length} problem(s) in the configuration or the definitions`,
     problems,
   };
-}
-
-function convertProblems(
-  raw: ReadonlyArray<NativeCheckProblem> | null | undefined,
-): readonly [ConfigProblem, ...ConfigProblem[]] {
-  const list: ConfigProblem[] = (raw ?? []).map((p) => ({
-    severity: p.severity === "FINDING" ? "FINDING" : "PROBLEM",
-    code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ p.code as CheckProblemCode,
-    subject: checkSubject(p.subject),
-    detail: p.detail,
-  }));
-
-  const first = list[0];
-
-  if (first === undefined) {
-    return [
-      {
-        severity: "PROBLEM",
-        code: "VALUE_OUT_OF_BOUND",
-        subject: checkSubject("TestRuntime"),
-        detail: "invalid configuration",
-      },
-    ];
-  }
-
-  return [first, ...list.slice(1)];
 }
 
 function buildTestRuntimeInstance(
@@ -382,23 +355,13 @@ export const TestRuntime: TestRuntimeApi = Object.freeze({
     definitions: Definitions,
     options: { readonly url: string; readonly wakeUpCrashLimit?: number | undefined },
   ): Promise<Ok<TestRuntimeType> | Err<InvalidConfig | TestCreateFaults>> {
-    const refusedSchedules = firstScheduleProblems(definitions);
+    const refusedDefinitions = problemsBeforeCore(definitions);
 
-    if (refusedSchedules !== undefined) {
-      return makeErr(invalidConfig(refusedSchedules, "TEST_RUNTIME"), undefined, "TestRuntime.create");
+    if (refusedDefinitions !== undefined) {
+      return makeErr(invalidConfig(refusedDefinitions, "TEST_RUNTIME"), undefined, "TestRuntime.create");
     }
 
-    const refusedNames = firstDefinitionNameProblems(definitions);
-
-    if (refusedNames !== undefined) {
-      return makeErr(invalidConfig(refusedNames, "TEST_RUNTIME"), undefined, "TestRuntime.create");
-    }
-
-    const serialized = encodingDurations(() => serializeDefinitions(definitions, { parseProgram: parseWithAcorn }));
-
-    if (serialized instanceof DurationNotWholeMicroseconds) {
-      return makeErr(invalidConfigOfFractionalDuration(serialized.message, "TEST_RUNTIME"), undefined, "TestRuntime.create");
-    }
+    const serialized = serializeDefinitions(definitions, { parseProgram: parseWithAcorn });
 
     const callbacks = createHostCallbacks(definitions);
     const crashLimit = options.wakeUpCrashLimit ?? DEFAULT_WAKE_UP_CRASH_LIMIT;
@@ -418,7 +381,7 @@ export const TestRuntime: TestRuntimeApi = Object.freeze({
     }
 
     if (outcome.kind === "invalid_config") {
-      return makeErr(invalidConfigOf(convertProblems(outcome.problems)), undefined, "TestRuntime.create");
+      return makeErr(invalidConfigOf(problemsOfRefusedCheck(outcome.problems, "TestRuntime.create")), undefined, "TestRuntime.create");
     }
 
     if (outcome.refusalMeta === null || outcome.refusalMeta === undefined) {

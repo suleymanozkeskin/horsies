@@ -18,14 +18,11 @@
 
 use super::found::Found;
 use crate::broker::registries::ExecutionMode;
+use crate::check::declared::DeclaredDefinitions;
 use crate::check::CheckProblemCode;
 use crate::core::config::queue::DEFAULT_QUEUE_NAME;
-use crate::core::config::worker_profile::ProfileRequest;
 use crate::worker::executor::slots::route::{ClaimPlan, ClaimRoute};
-use crate::worker::from_manifest::AppDefinitions;
-use crate::worker_manifest::{
-    Isolated, Queues, SharedAsync, SharedThread, WorkerManifest, WorkerProfileManifest,
-};
+use crate::worker_manifest::{Isolated, Queues, SharedAsync, SharedThread, WorkerProfileManifest};
 
 /// How many definition names the detail of one problem lists.
 const DEFINITION_NAMES_LISTED: usize = 3;
@@ -74,7 +71,7 @@ fn queue_is_served(queues: &Queues, queue_name: &str) -> bool {
 
 /// The modes of the queued tasks and workflow versions on a queue that the
 /// worker serves. Pure.
-fn needs_of(defs: &AppDefinitions, queues: &Queues) -> ModeNeeds {
+fn needs_of(defs: &DeclaredDefinitions, queues: &Queues) -> ModeNeeds {
     let mut needs = ModeNeeds {
         isolated: Vec::new(),
         shared_async: Vec::new(),
@@ -123,29 +120,25 @@ fn problem_of_mode(profile_name: &str, mode: ExecutionMode, names: &[String], fo
 }
 
 /// Adds a problem for each execution mode that the definitions on a served
-/// queue use and that the profile in use cannot serve. A profile that the
-/// start names is the one in use; with no profile named, every profile is
-/// checked. Adds nothing for a profile name that the manifest does not hold:
-/// the profile selection refuses it.
-pub(super) fn mode_problems(manifest: &WorkerManifest, defs: &AppDefinitions, found: &mut Found) {
-    let needs = needs_of(defs, &manifest.claim.queues);
-    let profiles: Vec<(&String, &WorkerProfileManifest)> = match &manifest.profile {
-        ProfileRequest::Named { name } => {
-            manifest.profiles.get_key_value(name).into_iter().collect()
-        }
-        ProfileRequest::NotGiven => manifest.profiles.iter().collect(),
-    };
-    for (name, profile) in profiles {
-        let plan = claim_plan_of(profile);
-        for (mode, names) in [
-            (ExecutionMode::Isolated, &needs.isolated),
-            (ExecutionMode::SharedAsync, &needs.shared_async),
-            (ExecutionMode::SharedThread, &needs.shared_thread),
-        ] {
-            match (plan.route(mode), names.is_empty()) {
-                (ClaimRoute::NotServed, false) => problem_of_mode(name, mode, names, found),
-                (ClaimRoute::NotServed, true) | (ClaimRoute::ServedBy(_), _) => {}
-            }
+/// queue use and that the profile of the worker (`profile_name`, the one
+/// profile that the worker settings of a client give) cannot serve.
+pub(super) fn mode_problems(
+    profile_name: &str,
+    profile: &WorkerProfileManifest,
+    queues: &Queues,
+    defs: &DeclaredDefinitions,
+    found: &mut Found,
+) {
+    let needs = needs_of(defs, queues);
+    let plan = claim_plan_of(profile);
+    for (mode, names) in [
+        (ExecutionMode::Isolated, &needs.isolated),
+        (ExecutionMode::SharedAsync, &needs.shared_async),
+        (ExecutionMode::SharedThread, &needs.shared_thread),
+    ] {
+        match (plan.route(mode), names.is_empty()) {
+            (ClaimRoute::NotServed, false) => problem_of_mode(profile_name, mode, names, found),
+            (ClaimRoute::NotServed, true) | (ClaimRoute::ServedBy(_), _) => {}
         }
     }
 }

@@ -592,6 +592,155 @@ impl Graph for BadGraphQuorumZero {
     }
 }
 
+macro_rules! bad_graph {
+    ($name:ident, $text:literal, |$g:ident| $build:block) => {
+        struct $name;
+        impl Graph for $name {
+            const NAME: &'static str = $text;
+            const VERSION: u16 = 1;
+            const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+            type Input = ();
+            type Output = ();
+            fn spec() -> GraphSpec<Self> {
+                GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ())
+                    .queue(Q_DEFAULT)
+                    .retention(Retention::days(7))
+            }
+            fn build($g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> $build
+        }
+    };
+}
+
+bad_graph!(BadGraphEmptyEndJoin, "bad_graph_empty_end_join", |g| {
+    let a = g.task("a", HighQueueTask::call(()));
+    g.end(&a, AllOf::new())
+});
+
+bad_graph!(BadGraphEmptyJoinNode, "bad_graph_empty_join_node", |g| {
+    let a = g.task("a", HighQueueTask::call(()));
+    let empty = g.join("j", AllOf::new());
+    g.end(&a, AllOf::new().completed(&a).completed(&empty))
+});
+
+bad_graph!(BadGraphDependencyTwice, "bad_graph_dependency_twice", |g| {
+    let a = g.task("a", HighQueueTask::call(()));
+    let b = g.task_after(
+        "b",
+        HighQueueTask::call(()),
+        AllOf::new().completed(&a).completed(&a),
+    );
+    g.end(&b, AllOf::new().completed(&b))
+});
+
+bad_graph!(BadGraphEndMemberTwice, "bad_graph_end_member_twice", |g| {
+    let a = g.task("a", HighQueueTask::call(()));
+    g.end(&a, AllOf::new().completed(&a).completed(&a))
+});
+
+struct OneAttemptRetryTask;
+impl Task for OneAttemptRetryTask {
+    const NAME: &'static str = "one_attempt_retry_task";
+    type Input = ();
+    type Output = ();
+    type Error = WorkErr;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(Q_DEFAULT)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::fixed(1, Duration::from_secs(1)).on(WorkErr::TRANSIENT))
+            .retention(Retention::days(7))
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<WorkErr>> {
+        Ok(())
+    }
+}
+
+struct OverMostAttemptsRetryTask;
+impl Task for OverMostAttemptsRetryTask {
+    const NAME: &'static str = "over_most_attempts_retry_task";
+    type Input = ();
+    type Output = ();
+    type Error = WorkErr;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(Q_DEFAULT)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::fixed(32_768, Duration::from_secs(1)).on(WorkErr::TRANSIENT))
+            .retention(Retention::days(7))
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<WorkErr>> {
+        Ok(())
+    }
+}
+
+/// The codes and subjects of a refused check, in their order.
+fn codes_and_subjects(err: &horsies::InvalidConfig) -> Vec<(CheckProblemCode, String)> {
+    err.problems
+        .iter()
+        .map(|problem| (problem.code, problem.subject.text.clone()))
+        .collect()
+}
+
+#[test]
+fn each_blueprint_mistake_of_the_builder_has_its_own_code() {
+    let cases: [(Definitions, CheckProblemCode); 4] = [
+        (
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .graph::<BadGraphEmptyEndJoin>(),
+            CheckProblemCode::GraphJoinWithoutMembers,
+        ),
+        (
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .graph::<BadGraphEmptyJoinNode>(),
+            CheckProblemCode::GraphJoinWithoutMembers,
+        ),
+        (
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .graph::<BadGraphDependencyTwice>(),
+            CheckProblemCode::GraphJoinMemberRepeated,
+        ),
+        (
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .graph::<BadGraphEndMemberTwice>(),
+            CheckProblemCode::GraphJoinMemberRepeated,
+        ),
+    ];
+    for (definitions, code) in cases {
+        let err = horsies::check(&definitions).expect_err("the mistake is refused");
+        let codes: Vec<CheckProblemCode> =
+            err.problems.iter().map(|problem| problem.code).collect();
+        assert_eq!(codes, vec![code], "{err:?}");
+    }
+}
+
+#[test]
+fn a_retry_policy_outside_2_to_32767_attempts_is_value_out_of_bound_once() {
+    let err = horsies::check(&Definitions::new().task::<OneAttemptRetryTask>())
+        .expect_err("one attempt is refused");
+    assert_eq!(
+        codes_and_subjects(&err),
+        vec![(
+            CheckProblemCode::ValueOutOfBound,
+            "task one_attempt_retry_task".to_owned()
+        )],
+        "{err:?}"
+    );
+    let err = horsies::check(&Definitions::new().task::<OverMostAttemptsRetryTask>())
+        .expect_err("32,768 attempts are refused");
+    assert_eq!(
+        codes_and_subjects(&err),
+        vec![(
+            CheckProblemCode::ValueOutOfBound,
+            "task over_most_attempts_retry_task".to_owned()
+        )],
+        "{err:?}"
+    );
+}
+
 struct BadGraphQuorumTooHigh;
 impl Graph for BadGraphQuorumTooHigh {
     const NAME: &'static str = "bad_graph_quorum_too_high";
@@ -1115,7 +1264,10 @@ fn definitions_refuse_invalid_retry_policies_hooks_limits_and_schedules() {
             )),
     )
     .expect_err("invalid cron must fail");
-    assert!(has_code(&err, CheckProblemCode::ValueOutOfBound), "{err:?}");
+    assert!(
+        has_code(&err, CheckProblemCode::CronExpressionMalformed),
+        "{err:?}"
+    );
 
     // Database step task alone passes check
     horsies::check(&Definitions::new().database_step_task::<DbStepTask>())
@@ -1443,9 +1595,15 @@ fn seat_and_cancel_grace_rules_are_refused() {
 }
 
 #[test]
-#[ignore = "known bug: Client::create refuses a cancel grace on a blocking shared task with ValueOutOfBound (detail GraceNotTaken) and a second problem DefinitionReferencedNotListed, not with CancelGraceOnBlockingSharedTask"]
 fn a_cancel_grace_on_a_blocking_shared_task_is_refused_with_its_own_code() {
-    // (c) a cancel grace on a blocking shared task.
+    // (c) a cancel grace on a blocking shared task: one problem of the core, at create and at check.
+    let expected = vec![(
+        CheckProblemCode::CancelGraceOnBlockingSharedTask,
+        "task blocking_shared_with_grace".to_owned(),
+        "`cancel_grace_micros` is 2000000; a blocking task of the shared mode runs on a thread seat, which cannot \
+         be cancelled, and takes no cancel grace"
+            .to_owned(),
+    )];
     let err = Client::create(
         Definitions::new().blocking_task::<BlockingSharedWithGraceTask>(),
         Config::new(Database::new(UNUSED_DB)).worker(Worker::new("shared-thread").shared_thread(
@@ -1457,22 +1615,26 @@ fn a_cancel_grace_on_a_blocking_shared_task_is_refused_with_its_own_code() {
         )),
     )
     .expect_err("a thread seat cannot be cancelled");
-    assert!(
-        has_code(&err, CheckProblemCode::CancelGraceOnBlockingSharedTask),
-        "{err:?}"
-    );
+    assert_eq!(listed(&err), expected, "{err:?}");
+    let err = horsies::check(&Definitions::new().blocking_task::<BlockingSharedWithGraceTask>())
+        .expect_err("a thread seat cannot be cancelled");
+    assert_eq!(listed(&err), expected, "{err:?}");
 }
 
 #[test]
-#[ignore = "known bug: Client::create refuses cancel_grace(Duration::ZERO) of an isolated task with ValueOutOfBound (detail GraceOutOfRange) and the follow-on problems DefinitionReferencedNotListed and DefinitionNotListed, not with DurationNotAboveZero"]
 fn a_zero_cancel_grace_of_an_isolated_task_is_refused_with_its_own_code() {
     let err = Client::create(
         Definitions::new().task::<ZeroGraceTask>(),
         isolated_only_worker(),
     )
     .expect_err("a zero cancel grace must fail");
-    assert!(
-        has_code(&err, CheckProblemCode::DurationNotAboveZero),
+    assert_eq!(
+        listed(&err),
+        vec![(
+            CheckProblemCode::DurationNotAboveZero,
+            "task zero_grace".to_owned(),
+            "`cancel_grace_micros` is 0; a duration is above zero".to_owned(),
+        )],
         "{err:?}"
     );
 }
@@ -1487,7 +1649,7 @@ fn the_smallest_cancel_grace_of_an_isolated_task_is_accepted() {
 }
 
 #[test]
-#[ignore = "known bug: Client::create refuses cancel_grace(i64::MAX ms) with ValueOutOfBound (\"the cancel grace is above 64 bits of microseconds\"); the cancel grace has no maximum below i64::MAX ms"]
+#[ignore = "known bug: the core's check refuses cancel_grace(i64::MAX ms) with one ValueOutOfBound (the bound of `cancel_grace_micros` is 1..=9223372036854775807 microseconds); the spec names no maximum"]
 fn the_largest_cancel_grace_of_an_isolated_task_is_accepted() {
     Client::create(
         Definitions::new().task::<LargestGraceTask>(),
@@ -1528,4 +1690,792 @@ fn a_declared_error_code_that_is_a_built_in_code_is_refused_by_check() {
         has_code(&err, CheckProblemCode::ErrorCodeReserved),
         "{err:?}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Declared numbers: the core's check owns the bound of every number, and a number outside it is one problem with the
+// core's text. The bounds are the spec's (`api/v10/model/definitions.toml`); the text is the check's form
+// "`<field>` is <number>; the bound is <minimum>..=<maximum>".
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// One problem as the test compares it: its code, its subject and its detail.
+type Listed = (CheckProblemCode, String, String);
+
+/// Definitions that the check refuses, with the problems that it lists.
+type RefusedCase = (fn() -> Definitions, Vec<Listed>);
+
+fn listed(err: &horsies::InvalidConfig) -> Vec<Listed> {
+    err.problems
+        .iter()
+        .map(|problem| {
+            (
+                problem.code,
+                problem.subject.text.clone(),
+                problem.detail.clone(),
+            )
+        })
+        .collect()
+}
+
+/// The one `VALUE_OUT_OF_BOUND` problem of the check for `field` of `subject`.
+fn one_out_of_bound(subject: &str, field: &str, number: &str, bound: &str) -> Vec<Listed> {
+    vec![(
+        CheckProblemCode::ValueOutOfBound,
+        subject.to_owned(),
+        format!("`{field}` is {number}; the bound is {bound}"),
+    )]
+}
+
+/// A worker with a seat for every task mode and a workflow policy, so `create` reaches the check of the definitions.
+fn worker_with_every_seat() -> Config {
+    Config::new(Database::new(UNUSED_DB)).worker(
+        Worker::new("every-seat")
+            .isolated(IsolatedProcesses::new(1))
+            .shared_async(SharedAsyncProcesses::new(SharedProcessSpec {
+                count: 1,
+                seats_per_process: 2,
+                max_drain_time: Duration::from_secs(5),
+            }))
+            .workflows(WorkflowPolicy::new(3)),
+    )
+}
+
+/// The problems of `definitions` at `horsies::check` and at `Client::create` with a worker.
+fn refused_at_check_and_create(definitions: fn() -> Definitions) -> (Vec<Listed>, Vec<Listed>) {
+    let at_check = horsies::check(&definitions()).expect_err("the check refuses the definitions");
+    let at_create = Client::create(definitions(), worker_with_every_seat())
+        .expect_err("create refuses the definitions");
+    (listed(&at_check), listed(&at_create))
+}
+
+macro_rules! isolated_task {
+    ($name:ident, $text:literal, $timeout:expr, $retry:expr, $retention:expr) => {
+        struct $name;
+        impl Task for $name {
+            const NAME: &'static str = $text;
+            type Input = ();
+            type Output = ();
+            type Error = WorkErr;
+            fn spec() -> TaskSpec<Self> {
+                TaskSpec::new(Execution::Isolated, $timeout)
+                    .queue(Q_DEFAULT)
+                    .retry($retry)
+                    .retention($retention)
+            }
+            async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<WorkErr>> {
+                Ok(())
+            }
+        }
+    };
+}
+
+/// A run limit above the signed 32-bit range; the spec bounds `initial_max_open` to 1..10,000.
+const LIMIT_ABOVE_32_BITS: RunLimit =
+    RunLimit::new("limit_above_32_bits", 3_000_000_000, WhenFull::Refuse);
+
+struct LimitAbove32BitsTask;
+impl Task for LimitAbove32BitsTask {
+    const NAME: &'static str = "limit_above_32_bits_task";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(Q_DEFAULT)
+            .retry(Retry::none())
+            .retention(Retention::days(7))
+            .run_limit(LIMIT_ABOVE_32_BITS)
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
+        Ok(())
+    }
+}
+
+/// A workflow version above 32,767 (the spec's bound of a version is 1..32,767).
+struct VersionAbove16BitsWf;
+impl DurableFunction for VersionAbove16BitsWf {
+    const NAME: &'static str = "version_above_16_bits";
+    const VERSION: u16 = 40_000;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(60)),
+        )
+        .queue(Q_DEFAULT)
+        .retention(Retention::days(7))
+    }
+    async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
+        Ok(())
+    }
+}
+
+// A retention above 18,250 days (the spec's bound of a retention is 1..18,250 days).
+isolated_task!(
+    RetentionAboveBoundTask,
+    "retention_above_bound",
+    Duration::from_secs(30),
+    Retry::none(),
+    Retention::days(20_000)
+);
+
+#[test]
+fn a_declared_number_outside_its_bound_is_one_core_problem_at_check_and_create() {
+    let cases: [RefusedCase; 3] = [
+        (
+            || Definitions::new().task::<LimitAbove32BitsTask>(),
+            one_out_of_bound(
+                "run limit limit_above_32_bits",
+                "initial_max_open",
+                "3000000000",
+                "1..=10000",
+            ),
+        ),
+        (
+            || Definitions::new().durable_function::<VersionAbove16BitsWf>(),
+            one_out_of_bound(
+                "workflow version_above_16_bits version 40000",
+                "version",
+                "40000",
+                "1..=32767",
+            ),
+        ),
+        (
+            || Definitions::new().task::<RetentionAboveBoundTask>(),
+            one_out_of_bound("retention classes", "retention days", "20000", "1..=18250"),
+        ),
+    ];
+    for (definitions, expected) in cases {
+        let (at_check, at_create) = refused_at_check_and_create(definitions);
+        assert_eq!(at_check, expected, "check");
+        assert_eq!(at_create, expected, "create");
+    }
+}
+
+// A retry wait below 1 second (the spec: each wait at least 1 s).
+isolated_task!(
+    ShortRetryWaitTask,
+    "short_retry_wait",
+    Duration::from_secs(30),
+    Retry::fixed(3, Duration::from_millis(500)).on(WorkErr::TRANSIENT),
+    Retention::days(7)
+);
+// A jitter above 100 percent (the spec: 0 to 100).
+isolated_task!(
+    JitterAboveHundredTask,
+    "jitter_above_hundred",
+    Duration::from_secs(30),
+    Retry::fixed(3, Duration::from_secs(1))
+        .on(WorkErr::TRANSIENT)
+        .jitter_pct(101),
+    Retention::days(7)
+);
+// A jitter above the 8 bits that store it.
+isolated_task!(
+    JitterAboveEightBitsTask,
+    "jitter_above_eight_bits",
+    Duration::from_secs(30),
+    Retry::fixed(3, Duration::from_secs(1))
+        .on(WorkErr::TRANSIENT)
+        .jitter_pct(300),
+    Retention::days(7)
+);
+// A timeout of 50 days (the spec: 1 s..49.7 days).
+isolated_task!(
+    TimeoutAboveBoundTask,
+    "timeout_above_bound",
+    Duration::from_secs(50 * 24 * 60 * 60),
+    Retry::none(),
+    Retention::days(7)
+);
+
+#[test]
+fn a_task_option_outside_its_bound_is_one_core_problem_at_check_and_create() {
+    let cases: [RefusedCase; 4] = [
+        (
+            || Definitions::new().task::<ShortRetryWaitTask>(),
+            one_out_of_bound(
+                "task short_retry_wait",
+                "interval_micros",
+                "500000",
+                "1000000..=9223372036854775807",
+            ),
+        ),
+        (
+            || Definitions::new().task::<JitterAboveHundredTask>(),
+            one_out_of_bound(
+                "task jitter_above_hundred",
+                "jitter_percent",
+                "101",
+                "0..=100",
+            ),
+        ),
+        (
+            || Definitions::new().task::<JitterAboveEightBitsTask>(),
+            one_out_of_bound(
+                "task jitter_above_eight_bits",
+                "jitter_percent",
+                "300",
+                "0..=100",
+            ),
+        ),
+        (
+            || Definitions::new().task::<TimeoutAboveBoundTask>(),
+            one_out_of_bound(
+                "task timeout_above_bound",
+                "timeout_micros",
+                "4320000000000",
+                "1000000..=4294967295000",
+            ),
+        ),
+    ];
+    for (definitions, expected) in cases {
+        let (at_check, at_create) = refused_at_check_and_create(definitions);
+        assert_eq!(at_check, expected, "check");
+        assert_eq!(at_create, expected, "create");
+    }
+}
+
+#[test]
+fn a_queue_number_outside_its_bound_is_one_problem_with_a_worker() {
+    let cases: [RefusedCase; 3] = [
+        (
+            || Definitions::new().task::<ZeroPrioTask>(),
+            one_out_of_bound("queue zero_prio", "priority", "0", "1..=100"),
+        ),
+        (
+            || Definitions::new().task::<OverPrioTask>(),
+            one_out_of_bound("queue over_prio", "priority", "101", "1..=100"),
+        ),
+        (
+            || Definitions::new().task::<ZeroCapTask>(),
+            one_out_of_bound("queue zero_cap", "cap", "0", "1..=2147483647"),
+        ),
+    ];
+    for (definitions, expected) in cases {
+        let (at_check, at_create) = refused_at_check_and_create(definitions);
+        assert_eq!(at_check, expected, "check");
+        assert_eq!(at_create, expected, "create");
+    }
+}
+
+#[test]
+fn a_cluster_number_outside_its_bound_is_one_core_problem_at_create() {
+    let with_cluster = |cluster: Cluster| {
+        Config::new(Database::new(UNUSED_DB)).worker(
+            Worker::new("cluster")
+                .isolated(IsolatedProcesses::new(1))
+                .cluster(cluster),
+        )
+    };
+    let cases: [(Cluster, Vec<Listed>); 2] = [
+        (
+            Cluster::new().cluster_cap(Cap::AtMost(3_000_000_000)),
+            one_out_of_bound(
+                "cluster settings",
+                "cluster_cap",
+                "3000000000",
+                "1..=2147483647",
+            ),
+        ),
+        // The spec: a window is whole days, 1..1,825; 36 hours is 1.5 days.
+        (
+            Cluster::new().repeat_records(Duration::from_secs(36 * 60 * 60)),
+            vec![(
+                CheckProblemCode::DurationNotWholeDays,
+                "cluster settings".to_owned(),
+                "`request_record_days` is 1.5; a duration is a whole number of days".to_owned(),
+            )],
+        ),
+    ];
+    for (cluster, expected) in cases {
+        let err = Client::create(
+            Definitions::new().task::<HighQueueTask>(),
+            with_cluster(cluster),
+        )
+        .expect_err("create refuses the cluster settings");
+        assert_eq!(listed(&err), expected);
+    }
+}
+
+/// A segment limit above 10,000 (the spec's bound of `max_steps_per_segment` is 1..10,000).
+struct SegmentLimitAboveBoundWf;
+impl DurableFunction for SegmentLimitAboveBoundWf {
+    const NAME: &'static str = "segment_limit_above_bound";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(60)),
+        )
+        .queue(Q_DEFAULT)
+        .retention(Retention::days(7))
+        .max_steps_per_segment(10_001)
+    }
+    async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_segment_limit_outside_its_bound_is_one_core_problem_at_check_and_create() {
+    let (at_check, at_create) = refused_at_check_and_create(|| {
+        Definitions::new().durable_function::<SegmentLimitAboveBoundWf>()
+    });
+    let expected = one_out_of_bound(
+        "workflow segment_limit_above_bound version 1",
+        "max_steps_per_segment",
+        "10001",
+        "1..=10000",
+    );
+    assert_eq!(at_check, expected, "check");
+    assert_eq!(at_create, expected, "create");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// One cause, one code: the core's check owns every repeated name, the workflow merge, every duration and every
+// schedule pattern; this client sends each declaration as given and reports none of these problems itself. The
+// expected problems are the core's: its codes (spec `api/v10/model/catalog.toml`), its subjects and its texts
+// (`core/src/check/rules/names.rs`, `parse.rs`, `parse_task.rs`, `core/src/worker/scheduler/calculator.rs`), in the
+// order of the catalog, then subject.
+// ---------------------------------------------------------------------------------------------------------------------
+
+fn repeated(code: CheckProblemCode, subject: &str, name: &str) -> Listed {
+    (
+        code,
+        subject.to_owned(),
+        format!("`{name}` is declared more than once"),
+    )
+}
+
+/// The problems of `definitions` at `horsies::check` and at `Client::create` are both `expected`.
+fn refused_with(definitions: fn() -> Definitions, expected: &[Listed]) {
+    let (at_check, at_create) = refused_at_check_and_create(definitions);
+    assert_eq!(at_check, expected, "check");
+    assert_eq!(at_create, expected, "create");
+}
+
+fn durable_and_graph_under_one_name() -> Definitions {
+    Definitions::new()
+        .task::<HighQueueTask>()
+        .durable_function::<SimpleDurableV1>()
+        .graph::<SimpleDurableAsGraph>()
+}
+
+fn form_mismatch_of_version_2() -> Listed {
+    (
+        CheckProblemCode::WorkflowFormMismatch,
+        "workflow simple_durable version 2".to_owned(),
+        "the workflow is a DurableFunction and the version is a Graph".to_owned(),
+    )
+}
+
+#[test]
+fn a_workflow_name_under_two_forms_is_one_workflow_form_mismatch_of_the_core() {
+    let (at_check, at_create) = refused_at_check_and_create(durable_and_graph_under_one_name);
+    for listed in [at_check, at_create] {
+        let mismatches: Vec<&Listed> = listed
+            .iter()
+            .filter(|(code, _, _)| *code == CheckProblemCode::WorkflowFormMismatch)
+            .collect();
+        assert_eq!(
+            mismatches,
+            vec![&form_mismatch_of_version_2()],
+            "{listed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_workflow_name_under_two_forms_is_one_core_problem() {
+    refused_with(
+        durable_and_graph_under_one_name,
+        &[form_mismatch_of_version_2()],
+    );
+}
+
+#[test]
+fn a_signal_with_two_buffer_limits_on_two_versions_is_one_core_conflict() {
+    refused_with(
+        || {
+            Definitions::new()
+                .durable_function::<SimpleDurableV1>()
+                .durable_function::<SimpleDurableV2ConflictSignal>()
+        },
+        &[(
+            CheckProblemCode::SignalBufferLimitConflict,
+            "workflow simple_durable".to_owned(),
+            "signal `ping` is declared with the buffer limits [8, 16]".to_owned(),
+        )],
+    );
+}
+
+#[test]
+fn a_signal_and_a_published_name_listed_twice_on_one_version_are_each_one_core_problem() {
+    refused_with(
+        || Definitions::new().durable_function::<DupSignalAndPubWf>(),
+        &[
+            repeated(
+                CheckProblemCode::SignalNameRepeated,
+                "workflow dup_signal_and_pub version 1",
+                "ping",
+            ),
+            repeated(
+                CheckProblemCode::PublishedValueNameRepeated,
+                "workflow dup_signal_and_pub",
+                "stage",
+            ),
+        ],
+    );
+}
+
+/// Version 2 of `simple_durable` with the signal and the published value of version 1, each listed once.
+struct SimpleDurableV2SameSignalAndValue;
+impl DurableFunction for SimpleDurableV2SameSignalAndValue {
+    const NAME: &'static str = "simple_durable";
+    const VERSION: u16 = 2;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(60)),
+        )
+        .queue(Q_DEFAULT)
+        .retention(Retention::days(7))
+        .signal(SIG_PING)
+        .publish(PUB_STAGE)
+    }
+    async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
+        Ok(())
+    }
+}
+
+#[test]
+fn two_versions_that_each_list_a_signal_and_a_published_name_once_pass() {
+    horsies::check(
+        &Definitions::new()
+            .durable_function::<SimpleDurableV1>()
+            .durable_function::<SimpleDurableV2SameSignalAndValue>(),
+    )
+    .expect("one signal limit and one published name over two versions");
+}
+
+#[test]
+fn a_task_declared_twice_is_one_core_problem() {
+    refused_with(
+        || {
+            Definitions::new()
+                .task::<GoodTask>()
+                .task::<GoodTaskDupName>()
+        },
+        &[repeated(
+            CheckProblemCode::TaskNameRepeated,
+            "tasks",
+            "good_task",
+        )],
+    );
+}
+
+struct DbStepTaskDupName;
+impl DatabaseStepTask for DbStepTaskDupName {
+    const NAME: &'static str = "db_step_task";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DatabaseStepSpec<Self> {
+        DatabaseStepSpec::new(Duration::from_secs(5))
+    }
+    async fn run(_tx: &mut CallerTransaction<'_>, _input: ()) -> Result<(), NoError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_database_step_task_declared_twice_is_one_core_problem() {
+    refused_with(
+        || {
+            // A queued task gives the worker of `create` a queue to serve.
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .database_step_task::<DbStepTask>()
+                .database_step_task::<DbStepTaskDupName>()
+        },
+        &[repeated(
+            CheckProblemCode::TaskNameRepeated,
+            "tasks",
+            "db_step_task",
+        )],
+    );
+}
+
+// A task whose name is empty: the registry of bodies refuses the name and registers nothing under it.
+isolated_task!(
+    EmptyNameTask,
+    "",
+    Duration::from_secs(30),
+    Retry::none(),
+    Retention::days(7)
+);
+
+#[test]
+fn a_task_with_an_empty_name_is_one_name_problem_of_the_core() {
+    refused_with(
+        || Definitions::new().task::<EmptyNameTask>(),
+        &[(
+            CheckProblemCode::NameInvalid,
+            "task ".to_owned(),
+            "a name is 1 to 255 bytes; the name `` has 0 bytes".to_owned(),
+        )],
+    );
+}
+
+// A second task on the queue `default` of `Q_DEFAULT`, with the same settings.
+isolated_task!(
+    SecondDefaultQueueTask,
+    "second_default_queue",
+    Duration::from_secs(30),
+    Retry::none(),
+    Retention::days(7)
+);
+
+#[test]
+fn a_queue_declared_with_two_settings_is_one_core_problem_and_the_same_settings_pass() {
+    refused_with(
+        || {
+            Definitions::new()
+                .task::<GoodTask>()
+                .task::<ConflictPrioTask>()
+        },
+        &[repeated(
+            CheckProblemCode::QueueNameRepeated,
+            "queues",
+            "default",
+        )],
+    );
+    horsies::check(
+        &Definitions::new()
+            .task::<GoodTask>()
+            .task::<SecondDefaultQueueTask>(),
+    )
+    .expect("one queue declared twice with the same settings is one queue");
+}
+
+const SHARED_LIMIT_OF_TWO: RunLimit = RunLimit::new("shared_limit", 2, WhenFull::Refuse);
+const SHARED_LIMIT_OF_THREE: RunLimit = RunLimit::new("shared_limit", 3, WhenFull::Refuse);
+
+macro_rules! limited_task {
+    ($name:ident, $text:literal, $limit:expr) => {
+        struct $name;
+        impl Task for $name {
+            const NAME: &'static str = $text;
+            type Input = ();
+            type Output = ();
+            type Error = NoError;
+            fn spec() -> TaskSpec<Self> {
+                TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+                    .queue(Q_DEFAULT)
+                    .retry(Retry::none())
+                    .retention(Retention::days(7))
+                    .run_limit($limit)
+            }
+            async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
+                Ok(())
+            }
+        }
+    };
+}
+
+limited_task!(LimitOfTwoTask, "limit_of_two", SHARED_LIMIT_OF_TWO);
+limited_task!(
+    SecondLimitOfTwoTask,
+    "second_limit_of_two",
+    SHARED_LIMIT_OF_TWO
+);
+limited_task!(LimitOfThreeTask, "limit_of_three", SHARED_LIMIT_OF_THREE);
+
+#[test]
+fn a_run_limit_declared_with_two_settings_is_one_core_problem_and_the_same_settings_pass() {
+    refused_with(
+        || {
+            Definitions::new()
+                .task::<LimitOfTwoTask>()
+                .task::<LimitOfThreeTask>()
+        },
+        &[repeated(
+            CheckProblemCode::RunLimitNameRepeated,
+            "run limits",
+            "shared_limit",
+        )],
+    );
+    horsies::check(
+        &Definitions::new()
+            .task::<LimitOfTwoTask>()
+            .task::<SecondLimitOfTwoTask>(),
+    )
+    .expect("one run limit declared twice with the same settings is one run limit");
+}
+
+fn schedule_of(name: &'static str, pattern: SchedulePattern) -> Definitions {
+    Definitions::new()
+        .task::<HighQueueTask>()
+        .schedule(Schedule::new(
+            name,
+            HighQueueTask::call(()),
+            pattern,
+            Tz::UTC,
+            1,
+        ))
+}
+
+#[test]
+fn a_refused_schedule_pattern_is_the_core_code_of_its_cause() {
+    refused_with(
+        || schedule_of("bad_cron", SchedulePattern::cron("not a cron")),
+        &[(
+            CheckProblemCode::CronExpressionMalformed,
+            "schedule bad_cron".to_owned(),
+            "invalid schedule pattern: expected 5 whitespace-separated cron fields, got 3"
+                .to_owned(),
+        )],
+    );
+    refused_with(
+        || {
+            schedule_of(
+                "fraction_interval",
+                SchedulePattern::interval(Duration::from_millis(1_500)),
+            )
+        },
+        &[(
+            CheckProblemCode::DurationNotWholeSeconds,
+            "schedule fraction_interval".to_owned(),
+            "invalid schedule pattern: IntervalSchedule every 'PT1.5S' has a fraction: give whole seconds"
+                .to_owned(),
+        )],
+    );
+}
+
+#[test]
+fn a_schedule_option_that_its_target_does_not_take_is_one_problem_per_schedule() {
+    let definitions = || {
+        Definitions::new()
+            .task::<HighQueueTask>()
+            .durable_function::<SimpleDurableV1>()
+            .schedule(Schedule::new(
+                "task_call_option",
+                HighQueueTask::call(()).priority(3),
+                SchedulePattern::interval(Duration::from_secs(60)),
+                Tz::UTC,
+                1,
+            ))
+            .schedule(
+                Schedule::new(
+                    "workflow_options",
+                    SimpleDurableV1::call(()),
+                    SchedulePattern::interval(Duration::from_secs(60)),
+                    Tz::UTC,
+                    1,
+                )
+                .deadline_after(Duration::from_secs(60))
+                .priority(2),
+            )
+    };
+    let (at_check, at_create) = refused_at_check_and_create(definitions);
+    for listed in [at_check, at_create] {
+        let codes_and_subjects: Vec<(CheckProblemCode, String)> = listed
+            .iter()
+            .map(|(code, subject, _detail)| (*code, subject.clone()))
+            .collect();
+        assert_eq!(
+            codes_and_subjects,
+            vec![
+                (
+                    CheckProblemCode::ScheduleOptionNotForTarget,
+                    "schedule task_call_option".to_owned(),
+                ),
+                (
+                    CheckProblemCode::ScheduleOptionNotForTarget,
+                    "schedule workflow_options".to_owned(),
+                ),
+            ],
+            "{listed:?}"
+        );
+        assert!(listed[0].2.contains("priority"), "{listed:?}");
+        assert!(
+            listed[1].2.contains("deadline_after") && listed[1].2.contains("priority"),
+            "{listed:?}"
+        );
+    }
+}
+
+// A timeout, a retry wait and a cancel grace with a part below one microsecond: the core receives each as the decimal
+// number of its microseconds (three digits of nanoseconds).
+isolated_task!(
+    SubMicrosecondTimeoutTask,
+    "sub_microsecond_timeout",
+    Duration::new(30, 500),
+    Retry::none(),
+    Retention::days(7)
+);
+isolated_task!(
+    SubMicrosecondRetryWaitTask,
+    "sub_microsecond_retry_wait",
+    Duration::from_secs(30),
+    Retry::fixed(3, Duration::new(1, 1)).on(WorkErr::TRANSIENT),
+    Retention::days(7)
+);
+isolated_grace_task!(
+    SubMicrosecondGraceTask,
+    "sub_microsecond_grace",
+    Duration::new(2, 7)
+);
+
+fn not_whole_microseconds(subject: &str, field: &str, number: &str) -> Vec<Listed> {
+    vec![(
+        CheckProblemCode::DurationNotWholeMicroseconds,
+        subject.to_owned(),
+        format!("`{field}` is {number}; a duration is a whole number of microseconds"),
+    )]
+}
+
+#[test]
+fn a_duration_with_a_part_below_a_microsecond_is_one_core_problem() {
+    let cases: [RefusedCase; 3] = [
+        (
+            || Definitions::new().task::<SubMicrosecondTimeoutTask>(),
+            not_whole_microseconds(
+                "task sub_microsecond_timeout",
+                "timeout_micros",
+                "30000000.500",
+            ),
+        ),
+        (
+            || Definitions::new().task::<SubMicrosecondRetryWaitTask>(),
+            not_whole_microseconds(
+                "task sub_microsecond_retry_wait",
+                "interval_micros",
+                "1000000.001",
+            ),
+        ),
+        (
+            || Definitions::new().task::<SubMicrosecondGraceTask>(),
+            not_whole_microseconds(
+                "task sub_microsecond_grace",
+                "cancel_grace_micros",
+                "2000000.007",
+            ),
+        ),
+    ];
+    for (definitions, expected) in cases {
+        refused_with(definitions, &expected);
+    }
 }

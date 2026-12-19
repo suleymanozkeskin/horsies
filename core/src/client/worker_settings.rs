@@ -1,14 +1,15 @@
-//! The v9 `Worker` of a client, as boundary data, with the queues that the
-//! worker serves and how its child processes start.
+//! The v9 `Worker` of a client, as boundary data: its child processes and
+//! how they start.
 //!
 //! A client gives [`WorkerSettings`] in its config
 //! ([`ClientConfigData`](crate::client::ClientConfigData)); the check builds
 //! the worker manifest of it once, as it parses the database settings. A
 //! client holds no rule of a worker setting and never writes manifest text.
 //!
-//! v9 `Worker.cluster` is not here: the cluster settings are part of the
-//! definitions (`AppDefinitions::cluster_settings`), which every process of
-//! an app shares.
+//! v9 `Worker.cluster` and the queues are not here: they are part of the
+//! definitions (`AppDefinitions::cluster_settings`, `AppDefinitions::queues`),
+//! which every process of an app shares. A worker serves every queue of its
+//! app.
 
 #![deny(
     clippy::too_many_lines,
@@ -179,24 +180,6 @@ impl SchedulerSettings {
     }
 }
 
-/// The most attempts and wake-ups of one queue claimed or running at once
-/// (v9 `Cap`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QueueCapSettings {
-    Unlimited,
-    AtMost(u32),
-}
-
-/// One queue that the worker serves: the v9 `Queue` of the `Execution` of a
-/// definition. A worker serves every queue of its app.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueueSettings {
-    pub name: String,
-    /// 1 is claimed first, 100 last.
-    pub priority: u32,
-    pub cap: QueueCapSettings,
-}
-
 /// What a preload parent imports before it forks child processes (Linux).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreloadImports {
@@ -232,8 +215,8 @@ pub struct ChildLaunchSettings {
     pub log_level: WorkerLogLevel,
 }
 
-/// The v9 `Worker` of a client, with the queues that it serves and how its
-/// child processes start. Each length of time is whole microseconds.
+/// The v9 `Worker` of a client: its child processes and how they start.
+/// Each length of time is whole microseconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerSettings {
     /// The name of the worker profile (v9 `Worker(name)`).
@@ -257,21 +240,15 @@ pub struct WorkerSettings {
     /// refuses a platform or a CPU set that cannot carry it
     /// (`WORKER_PLACEMENT_NOT_ON_LINUX` and the sibling codes).
     pub parent_cpu: ParentCpu,
-    /// Every queue of the definitions of the app.
-    pub queues: Vec<QueueSettings>,
     pub launch: ChildLaunchSettings,
 }
 
 impl WorkerSettings {
-    /// The settings of v9 `Worker(name)` that serves `queues` with child
-    /// processes that start as `launch`: no child process group, no workflow
-    /// policy, no prefetch, no start hook, and the v9 defaults of every
-    /// length ([`CLIENT_DEFAULTS`]).
-    pub fn with_defaults(
-        name: String,
-        queues: Vec<QueueSettings>,
-        launch: ChildLaunchSettings,
-    ) -> WorkerSettings {
+    /// The settings of v9 `Worker(name)` with child processes that start as
+    /// `launch`: no child process group, no workflow policy, no prefetch, no
+    /// start hook, and the v9 defaults of every length ([`CLIENT_DEFAULTS`]).
+    /// The worker serves every queue of the definitions of its app.
+    pub fn with_defaults(name: String, launch: ChildLaunchSettings) -> WorkerSettings {
         let defaults = CLIENT_DEFAULTS.worker;
         WorkerSettings {
             name,
@@ -287,7 +264,6 @@ impl WorkerSettings {
             liveness_margin: defaults.liveness_margin,
             shutdown_wait_limit: defaults.shutdown_wait_limit,
             parent_cpu: ParentCpu::Shared,
-            queues,
             launch,
         }
     }

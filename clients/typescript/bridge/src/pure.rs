@@ -3,7 +3,7 @@
 //! installation reset CLI bridge.
 
 use chrono::{DateTime, Utc};
-use horsies_core::check::{check_definitions, DefinitionInputs};
+use horsies_core::check::{check_definitions, schedule_pattern_text_problems, DefinitionInputs};
 use horsies_core::client::{ClientFamily, ConnectInputs, PoolProfile};
 use horsies_core::definitions::{fire_times_between, parse_schedule_pattern, WorkflowForm};
 use horsies_core::host::{
@@ -594,6 +594,31 @@ pub fn schedule_fire_times(
     })
 }
 
+/// The name of a code schedule and the text of its pattern.
+#[napi(object)]
+pub struct NativeSchedulePatternText {
+    pub name: String,
+    pub text: String,
+}
+
+/// The check problems of the pattern texts of code schedules, one for each
+/// text that the core cannot parse, with the code of its refusal
+/// (`CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`,
+/// `VALUE_OUT_OF_BOUND`); an empty list when every text parses. Pure.
+#[napi(ts_return_type = "NativeEnvelope<Array<NativeCheckProblem>>")]
+pub fn schedule_pattern_problems(
+    schedules: Vec<NativeSchedulePatternText>,
+) -> Envelope<Vec<NativeCheckProblem>> {
+    sync_call("schedule_pattern_problems", || {
+        let problems = schedule_pattern_text_problems(
+            schedules
+                .into_iter()
+                .map(|schedule| (schedule.name, schedule.text)),
+        );
+        Envelope::Value(native_check_problems(&problems))
+    })
+}
+
 #[napi(ts_return_type = "NativeEnvelope<NativeTextOutcome>")]
 pub fn parse_graph_blueprint_data(text: String) -> Envelope<NativeTextOutcome> {
     sync_call(
@@ -647,7 +672,6 @@ pub fn check_definitions_static(
             definitions: &bundle.definitions,
             code: &code,
             blueprints: &bundle.blueprints,
-            task_checks: &bundle.task_checks,
             body_scans: &bundle.body_scans,
             host_problems: &bundle.host_problems,
         };
@@ -679,7 +703,6 @@ fn build_check_only_app_code(
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use horsies_core::definitions::SegmentStepLimit;
     use horsies_core::host::{
         AsyncTaskFn, BuiltInTaskCode, ChildStartHook, DatabaseStepBody, DatabaseStepBodyError,
         DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture, DurableContextHandle,
@@ -765,7 +788,6 @@ fn build_check_only_app_code(
         }
     }
     let mut workflows = WorkflowCode::new();
-    let default_limit = SegmentStepLimit::new(1_000).expect("1000 is within SegmentStepLimit");
     for key_str in durable_keys {
         if let Some((name, version)) = parse_workflow_key(key_str) {
             if let Ok(reg_name) = RegisteredName::new(name) {
@@ -774,7 +796,7 @@ fn build_check_only_app_code(
                         name: reg_name,
                         version,
                     },
-                    default_limit,
+                    crate::app_code::UNREAD_SEGMENT_LIMIT,
                     Arc::new(CheckStubDurable),
                 );
             }
@@ -802,11 +824,14 @@ fn build_check_only_app_code(
     })
 }
 
+/// The name and the version of a registered key `"name@version"`, or none
+/// when the version is no number or outside the code key: such a version
+/// registers no code (`crate::declared_number::code_key_version`). Pure.
 fn parse_workflow_key(text: &str) -> Option<(String, horsies_core::host::WorkflowVersionNumber)> {
-    let (name, ver_str) = text.rsplit_once('@')?;
-    let ver_i16: i16 = ver_str.parse().ok()?;
-    let ver = horsies_core::host::WorkflowVersionNumber::new(ver_i16).ok()?;
-    Some((name.to_owned(), ver))
+    let (name, version_text) = text.rsplit_once('@')?;
+    let version = serde_json::from_str::<crate::declared_number::WideNumber>(version_text).ok()?;
+    let version = crate::declared_number::code_key_version(&version.declared())?;
+    Some((name.to_owned(), version))
 }
 
 #[napi(ts_return_type = "Promise<NativeEnvelope<NativeResetOutcome>>")]

@@ -5271,7 +5271,9 @@ async fn load_registry_lookup_in(
         BuiltInCode::SignalWaitTimedOut.as_str().to_owned(),
         CancelCause::CancelledByWorkflowEnding.as_str().to_owned(),
         CancelCause::CancelledByOperator.as_str().to_owned(),
-        BuiltInCode::DeadlinePassedBeforeAttempt.as_str().to_owned(),
+        crate::catalog::DeadlineCause::DeadlinePassedBeforeAttempt
+            .as_str()
+            .to_owned(),
         "END_JOIN_NOT_MET".to_owned(),
     ];
     let code_rows = query_in(

@@ -610,6 +610,13 @@ impl Config {
             sends_and_starts_allowed: true,
         }
     }
+    /// The cluster settings that this config declares: the settings of its worker, or the defaults with no worker.
+    pub(crate) fn cluster(&self) -> Cluster {
+        match &self.worker {
+            Some(worker) => worker.cluster.clone(),
+            None => Cluster::new(),
+        }
+    }
     /// A write repeats a lost reply and retries a passing fault for at most this long, always with the same run id.
     /// Zero is one try. No call: 5 seconds.
     pub fn give_up_after(mut self, bound: Duration) -> Config {
@@ -653,8 +660,8 @@ impl Config {
 // `SignalPayloadIsEndRequest`, `SignalReplyOnGraph`, `InlineStepHasDeadline`, `InlineStepHasPriority`,
 // `NodeInputTypeMismatch`, `BuilderBranchNotRunByCheckInputs`; new `BodySourceNotAvailable`, `BodyScanBoundReached`
 // (findings of `horsies check`, never a refusal at `create`), `GraphCheckInputDoesNotEncode`. A client-only code of the
-// model is in the list of its clients only: Rust has `CancelGraceOnBlockingSharedTask` and
-// `BlockingDurableBodyNeedsPanicUnwind`, and not the Python-only `OutcomeDiscardedWithoutIgnore`, `DeclaredErrorIsFinal`.
+// model is in the list of its clients only: Rust has `BlockingDurableBodyNeedsPanicUnwind` and
+// `ScheduleOptionNotForTarget`, and not the Python-only `OutcomeDiscardedWithoutIgnore`, `DeclaredErrorIsFinal`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CheckProblemCode {
     NodeIdRepeated,
@@ -803,7 +810,8 @@ pub enum CheckProblemCode {
     BodyScanBoundReached,
     /// A check input of a graph does not encode, so the builder could not run on it.
     GraphCheckInputDoesNotEncode,
-    /// A cancel grace on a blocking task with `Execution::Shared`: a thread seat cannot be cancelled.
+    /// A cancel grace on a blocking task with `Execution::Shared`: a thread seat cannot be cancelled. A check of the
+    /// core: every client gives it.
     CancelGraceOnBlockingSharedTask,
     /// The worker config has no seat for the execution mode of a task of the definitions, and no isolated seat that
     /// serves it. A core check of the worker config: `create` gives it in every client.
@@ -815,6 +823,24 @@ pub enum CheckProblemCode {
     CronExpressionMalformed,
     /// A duration is not a whole number of seconds (the interval of a schedule).
     DurationNotWholeSeconds,
+    /// A join of a graph has no member (a join node with no `waits_for`, or an empty join in a `waits_for`, a nested
+    /// join or the end join).
+    GraphJoinWithoutMembers,
+    /// One level of a join of a graph (a `waits_for` or the end join) names the same node twice.
+    GraphJoinMemberRepeated,
+    /// The output of the end of a graph is a node that gives no value (a sleep or a join).
+    OutputNodeHasNoValue,
+    /// A node input reads the value of a node that gives no value (a sleep or a join).
+    NodeValueOfNodeWithoutValue,
+    /// A fixed retry policy lists no wait, or a number of waits that is neither 1 nor its number of retries.
+    RetryWaitCountMismatch,
+    /// A window of the cluster settings is not a whole number of days.
+    DurationNotWholeDays,
+    /// A schedule names an option that its target does not take: an option of the target call (a schedule takes
+    /// none), or `priority` or `deadline_after` on a workflow target.
+    ScheduleOptionNotForTarget,
+    /// A part of the launch or the preload command of the worker is not UTF-8 text.
+    CommandNotUtf8,
 }
 
 impl CheckProblemCode {
@@ -2437,7 +2463,7 @@ impl Client {
         let checked = crate::checks::check_config(definitions.registry(), config)?;
         let core = Arc::new(horsies_core::client::ClientCore::create(checked));
         let registry = Arc::new(definitions.into_registry());
-        let specs = registry.call_specs();
+        let specs = registry.call_specs(crate::compile::stored_value_limit_of(&config.cluster()));
         Ok(Client::over(Arc::new(ClientShared {
             link: Link::new(core, form),
             registry,

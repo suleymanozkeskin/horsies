@@ -10,6 +10,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -18,10 +19,10 @@ use horsies_core::client::{
     AppDatabaseManifest, AppDatabasesManifest, ChildLaunchSettings, ChildProcessStartSettings,
     ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat, MetricsPort,
     OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports, PreloadSettings,
-    ProcessExit, QueueCapSettings, QueueSettings, RecycleAboveMemory, RecycleAfterCount,
-    RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings, SendsAndStarts,
-    SessionConnection, SharedProcessSettings, SharedProcessesSettings, TelemetrySettings,
-    WorkerChoice, WorkerSettings, WorkflowPolicySettings,
+    ProcessExit, RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
+    RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection, SharedProcessSettings,
+    SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
+    WorkflowPolicySettings,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::core_database_url;
@@ -136,9 +137,8 @@ fn parse_relay_wake(dict: &Bound<'_, PyDict>) -> PyResult<RelayWakeManifest> {
 
 fn parse_worker_settings(dict: &Bound<'_, PyDict>) -> PyResult<WorkerSettings> {
     let name = req_str(dict, "name")?;
-    let queues = parse_queue_settings(&req_list(dict, "queues")?)?;
     let launch = parse_child_launch(&req_dict(dict, "launch")?)?;
-    let mut settings = WorkerSettings::with_defaults(name, queues, launch);
+    let mut settings = WorkerSettings::with_defaults(name, launch);
     settings.isolated = parse_isolated(opt_dict(dict, "isolated")?.as_ref())?;
     settings.shared_async = parse_shared(opt_dict(dict, "shared_async")?.as_ref())?;
     settings.shared_thread = parse_shared(opt_dict(dict, "shared_thread")?.as_ref())?;
@@ -216,25 +216,6 @@ fn parse_workflow_policy(dict: Option<&Bound<'_, PyDict>>) -> PyResult<WorkflowP
     })
 }
 
-fn parse_queue_settings(list: &Bound<'_, PyList>) -> PyResult<Vec<QueueSettings>> {
-    let mut out = Vec::with_capacity(list.len());
-    for item in list.iter() {
-        let d = item
-            .cast::<PyDict>()
-            .map_err(|_| PyValueError::new_err("queue entry must be dict"))?;
-        let cap = match opt_u32(d, "cap")? {
-            Some(n) => QueueCapSettings::AtMost(n),
-            None => QueueCapSettings::Unlimited,
-        };
-        out.push(QueueSettings {
-            name: req_str(d, "name")?,
-            priority: req_u32(d, "priority")?,
-            cap,
-        });
-    }
-    Ok(out)
-}
-
 fn parse_child_launch(dict: &Bound<'_, PyDict>) -> PyResult<ChildLaunchSettings> {
     let command = parse_command(&req_dict(dict, "command")?)?;
     let preload = match opt_dict(dict, "preload")? {
@@ -275,13 +256,20 @@ fn parse_child_launch(dict: &Bound<'_, PyDict>) -> PyResult<ChildLaunchSettings>
     })
 }
 
+/// The command of a child: the program and its arguments as the operating
+/// system reads them. A `str` is read as an OS string (`os.fsencode`): a part
+/// that holds bytes that are not UTF-8 (a path that Python decoded with
+/// `surrogateescape`) reaches the check, which refuses it with
+/// `COMMAND_NOT_UTF8`.
+///
+/// Errors: `ValueError` for a dict that is not shaped as the wire form; a
+/// `TypeError` of the interpreter for a part that is not a `str`.
 fn parse_command(dict: &Bound<'_, PyDict>) -> PyResult<ChildCommand> {
-    let program = PathBuf::from(req_str(dict, "program")?);
+    let program: PathBuf = req_item(dict, "program")?.extract()?;
     let args_list = req_list(dict, "args")?;
     let mut args = Vec::with_capacity(args_list.len());
     for item in args_list.iter() {
-        let s: String = item.extract()?;
-        args.push(s.into());
+        args.push(item.extract::<OsString>()?);
     }
     Ok(ChildCommand { program, args })
 }

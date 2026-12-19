@@ -24,7 +24,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::DateTime;
-use horsies_core::check::CheckText;
+use horsies_core::check::{CheckText, DeclaredNumber};
 use horsies_core::client::{AttemptHandle, ClientFamily};
 use horsies_core::definitions::SegmentStepLimit;
 use horsies_core::events::{encode_event, AnyEvent, FeedNotice};
@@ -39,11 +39,11 @@ use horsies_core::host::{
     GraphBuildContext, GraphBuildUserError, GraphTextBuilder, GraphTextFuture, HandlerError,
     HostBodyEnd, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks,
     ReturnedFailedOutcome, RunStopRequest, StoredValueOwner, StoredValueTypeCheck, TaskError,
-    TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistry, TextGraphBuilder, TypeMismatch,
-    UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkflowCode, WorkflowCodeKey,
-    WorkflowVersionNumber,
+    TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
+    TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkflowCode,
+    WorkflowCodeKey, WorkflowVersionNumber,
 };
-use horsies_core::refusal::{BoundedText, RegisteredName};
+use horsies_core::refusal::{BoundedText, RegisteredName, RegisteredNameRefused};
 use horsies_core::testing::{
     AsyncStandIn, AttemptView, BlockingStandIn, DatabaseStepStandIn, StandInFailure, StandInResult,
 };
@@ -56,7 +56,8 @@ use uuid::Uuid;
 
 use crate::attempt::{CoreAttempt, StopSlot};
 use crate::durable_context::{CoreDurableContext, CoreStepTx, StepTxMsg};
-use crate::parse_config::{req_bool, req_dict, req_item, req_list, req_str, req_u32};
+use crate::parse_config::{req_bool, req_dict, req_item, req_list, req_str};
+use crate::parse_definitions::req_number;
 use crate::value_codec::PyValueCodec;
 
 /// Whether the core watches the `asyncio` event loop of the host.
@@ -169,6 +170,10 @@ pub fn parse_app_code(
 }
 
 /// Build `WorkflowCode` from Python's `workflows` dict (also used by `TestRuntime.deploy`).
+///
+/// A version whose key (`workflow_code_key`) or step limit (`segment_limit_of`)
+/// the registry cannot hold is not registered: the check refuses its
+/// declaration (`NAME_INVALID`, `VALUE_OUT_OF_BOUND`), so no engine runs it.
 pub fn parse_workflow_code(
     workflows_dict: &Bound<'_, PyDict>,
     loop_slot: &EventLoopSlot,
@@ -180,8 +185,10 @@ pub fn parse_workflow_code(
             .cast::<PyDict>()
             .map_err(|_| PyValueError::new_err("durable workflow entry must be dict"))?;
         let key = workflow_code_key(d)?;
-        let limit = SegmentStepLimit::new(req_u32(d, "max_steps_per_segment")?)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let limit = segment_limit_of(&req_number(d, "max_steps_per_segment")?);
+        let (Some(key), Some(limit)) = (key, limit) else {
+            continue;
+        };
         let is_blocking = req_bool(d, "is_blocking")?;
         let callable = req_item(d, "body")?.unbind();
         let body: Arc<dyn DurableBody> = Arc::new(PyDurableBody {
@@ -198,7 +205,9 @@ pub fn parse_workflow_code(
         let d = item
             .cast::<PyDict>()
             .map_err(|_| PyValueError::new_err("graph workflow entry must be dict"))?;
-        let key = workflow_code_key(d)?;
+        let Some(key) = workflow_code_key(d)? else {
+            continue;
+        };
         let callable = req_item(d, "builder")?.unbind();
         let builder = Arc::new(TextGraphBuilder(PyGraphTextBuilder {
             callable,
@@ -299,16 +308,48 @@ pub fn make_db_step_stand_in(
     })
 }
 
-fn workflow_code_key(d: &Bound<'_, PyDict>) -> PyResult<WorkflowCodeKey> {
-    let name_str = req_str(d, "workflow_name")?;
-    let name = RegisteredName::new(name_str)
-        .map_err(|e| PyValueError::new_err(format!("workflow_name: {e}")))?;
-    let raw_v: i16 = req_item(d, "version")?.extract()?;
-    let version = WorkflowVersionNumber::new(raw_v)
-        .map_err(|e| PyValueError::new_err(format!("version: {e}")))?;
-    Ok(WorkflowCodeKey { name, version })
+/// The key of the code of the workflow version entry `d`, or none when the
+/// registry cannot hold its name or its version.
+///
+/// The check refuses the declaration of such a version (`NAME_INVALID` for
+/// the name, `VALUE_OUT_OF_BOUND` for a version outside 1 to 32,767) and
+/// reads no code under a key it cannot build, so the body is not registered:
+/// one cause, one problem, and never a raise here.
+///
+/// Errors: `ValueError` for an entry that is not shaped as the wire form.
+fn workflow_code_key(d: &Bound<'_, PyDict>) -> PyResult<Option<WorkflowCodeKey>> {
+    let name = RegisteredName::new(req_str(d, "workflow_name")?).ok();
+    let version = registrable_version(&req_number(d, "version")?);
+    Ok(name
+        .zip(version)
+        .map(|(name, version)| WorkflowCodeKey { name, version }))
 }
 
+/// The version number of a declared version when the registry can hold it
+/// (1 to 32,767); none otherwise. Pure.
+fn registrable_version(version: &DeclaredNumber) -> Option<WorkflowVersionNumber> {
+    let narrow = i16::try_from(version.whole()?).ok()?;
+    WorkflowVersionNumber::new(narrow).ok()
+}
+
+/// The step limit of the segments of a declared durable function version
+/// when the registry can hold it (1 to `MAX_STEPS_PER_SEGMENT_MAXIMUM`);
+/// none otherwise: the check refuses the declaration with
+/// `VALUE_OUT_OF_BOUND` of `max_steps_per_segment`. Pure.
+fn segment_limit_of(limit: &DeclaredNumber) -> Option<SegmentStepLimit> {
+    let narrow = u32::try_from(limit.whole()?).ok()?;
+    SegmentStepLimit::new(narrow).ok()
+}
+
+/// The bodies of the queued tasks of the `tasks` dict, each under its name.
+///
+/// A name that the task registry refuses (an empty name), or a name that has
+/// a body already, gets no body and raises nothing: the check refuses the
+/// declaration (`NAME_INVALID`, `TASK_NAME_REPEATED`) and reads no body under
+/// such a name, so the cause is one problem of the check. The first body of
+/// a name is its body.
+///
+/// Errors: `ValueError` for an entry that is not shaped as the wire form.
 fn parse_task_bodies(
     dict: &Bound<'_, PyDict>,
     loop_slot: &EventLoopSlot,
@@ -339,13 +380,28 @@ fn parse_task_bodies(
                 metadata: TaskMetadata::default(),
             }
         };
-        registry
-            .register(name, registered)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        match registry.register(name, registered) {
+            Ok(()) => {}
+            // The check reports the name (`NAME_INVALID`) or its repeat
+            // (`TASK_NAME_REPEATED`); the body is not registered.
+            Err(
+                TaskRegistrationRefused::NameEmpty | TaskRegistrationRefused::NameRegistered { .. },
+            ) => {}
+        }
     }
     Ok(registry)
 }
 
+/// The bodies of the database step tasks of the `database_steps` dict, each
+/// under its name.
+///
+/// A name that a registered name cannot hold (empty, or above
+/// `DEFINITION_NAME_MAX_BYTES`), or a name that has a body already, gets no
+/// body and raises nothing: the check refuses the declaration
+/// (`NAME_INVALID`, `TASK_NAME_REPEATED`) and reads no body under such a
+/// name. The first body of a name is its body.
+///
+/// Errors: `ValueError` for an entry that is not shaped as the wire form.
 fn parse_db_step_bodies(
     dict: &Bound<'_, PyDict>,
     loop_slot: &EventLoopSlot,
@@ -353,23 +409,32 @@ fn parse_db_step_bodies(
     let mut map = BTreeMap::new();
     for (k, v) in dict.iter() {
         let name_str: String = k.extract()?;
-        let name = RegisteredName::new(name_str.clone())
-            .map_err(|e| PyValueError::new_err(format!("database_steps[{name_str}]: {e}")))?;
         let entry = v.cast::<PyDict>().map_err(|_| {
             PyValueError::new_err(format!("database_steps[{name_str}] must be dict"))
         })?;
         let is_blocking = req_bool(entry, "is_blocking")?;
         let callable = req_item(entry, "body")?.unbind();
+        let name = match RegisteredName::new(name_str) {
+            Ok(name) => name,
+            // The check reports the name (`NAME_INVALID`); the body is not
+            // registered.
+            Err(RegisteredNameRefused::Empty | RegisteredNameRefused::AboveMaximum { .. }) => {
+                continue
+            }
+        };
         let body: Arc<dyn DatabaseStepBody> = Arc::new(PyDatabaseStepBody {
             callable,
             is_blocking,
             loop_slot: loop_slot.clone(),
         });
-        let _prev = map.insert(name, body);
+        let _first_body = map.entry(name).or_insert(body);
     }
     Ok(map)
 }
 
+/// The stored value type checks of the `value_types` list. An entry whose
+/// owner the registry cannot hold (a name or a version that the check
+/// refuses) has no check: no value of that owner is stored.
 fn parse_value_types(
     list: &Bound<'_, PyList>,
 ) -> PyResult<BTreeMap<StoredValueOwner, Arc<dyn StoredValueTypeCheck>>> {
@@ -378,33 +443,38 @@ fn parse_value_types(
         let d = item
             .cast::<PyDict>()
             .map_err(|_| PyValueError::new_err("value_type entry must be dict"))?;
-        let name = RegisteredName::new(req_str(d, "name")?)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let owner = match req_str(d, "kind")?.as_str() {
-            "TASK_OUTCOME" => StoredValueOwner::TaskOutcome(name),
-            "TASK_INPUT" => StoredValueOwner::TaskInput(name),
-            "WORKFLOW_OUTCOME" => {
-                let v: i16 = req_item(d, "version")?.extract()?;
-                let version = WorkflowVersionNumber::new(v)
-                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
-                StoredValueOwner::WorkflowOutcome { name, version }
-            }
-            "WORKFLOW_INPUT" => {
-                let v: i16 = req_item(d, "version")?.extract()?;
-                let version = WorkflowVersionNumber::new(v)
-                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
-                StoredValueOwner::WorkflowInput { name, version }
-            }
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "unknown value_type kind {other:?}"
-                )))
-            }
+        let Some(owner) = value_owner(d)? else {
+            continue;
         };
         let checker = req_item(d, "check")?.unbind();
         let _prev = map.insert(owner, Arc::new(PyStoredValueTypeCheck { checker }) as _);
     }
     Ok(map)
+}
+
+/// The owner of the value type entry `d`, or none when the registry cannot
+/// hold its name or its version (see `workflow_code_key`).
+///
+/// Errors: `ValueError` for an entry that is not shaped as the wire form.
+fn value_owner(d: &Bound<'_, PyDict>) -> PyResult<Option<StoredValueOwner>> {
+    let name = RegisteredName::new(req_str(d, "name")?).ok();
+    let kind = req_str(d, "kind")?;
+    let owner = match kind.as_str() {
+        "TASK_OUTCOME" => name.map(StoredValueOwner::TaskOutcome),
+        "TASK_INPUT" => name.map(StoredValueOwner::TaskInput),
+        "WORKFLOW_OUTCOME" => name
+            .zip(registrable_version(&req_number(d, "version")?))
+            .map(|(name, version)| StoredValueOwner::WorkflowOutcome { name, version }),
+        "WORKFLOW_INPUT" => name
+            .zip(registrable_version(&req_number(d, "version")?))
+            .map(|(name, version)| StoredValueOwner::WorkflowInput { name, version }),
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown value_type kind {other:?}"
+            )))
+        }
+    };
+    Ok(owner)
 }
 
 pub(crate) fn parse_child_start_hooks(
@@ -932,40 +1002,68 @@ struct PyCoroStart {
 
 #[pymethods]
 impl PyCoroStart {
+    /// Start the coroutine. A panic of the start (a defect of the factory
+    /// that builds the coroutine) is caught and answered on the reply slot
+    /// as the defect, with its subject and cause: it never unwinds into the
+    /// loop, where the awaiting core call would wait forever.
     fn __call__(&self, py: Python<'_>) -> PyResult<()> {
+        if let Err(payload) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.start(py)))
+        {
+            let defect = crate::defect::panic_to_defect(
+                payload,
+                horsies_core::refusal::CoreComponent::HostCallback,
+            );
+            finish_coro_err(
+                &self.reply,
+                format!(
+                    "HorsiesDefect: {}: {}",
+                    defect.subject.text(),
+                    defect.cause.text()
+                ),
+            );
+        }
+        Ok(())
+    }
+}
+
+impl PyCoroStart {
+    /// The body of [`PyCoroStart::__call__`]: every failure is answered on
+    /// the reply slot.
+    fn start(&self, py: Python<'_>) {
         let Some(make) = self
             .make_coro
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
         else {
-            return Ok(());
+            return;
         };
         let coro = match make(py) {
             Ok(c) => c,
             Err(err) => {
                 finish_coro_err(&self.reply, format_py_err(py, &err));
-                return Ok(());
+                return;
             }
         };
         let ctx_mod = match py.import("contextvars") {
             Ok(m) => m,
             Err(err) => {
                 finish_coro_err(&self.reply, format_py_err(py, &err));
-                return Ok(());
+                return;
             }
         };
         let fresh_ctx = match ctx_mod.call_method0("copy_context") {
             Ok(c) => c,
             Err(err) => {
                 finish_coro_err(&self.reply, format_py_err(py, &err));
-                return Ok(());
+                return;
             }
         };
         let kwargs = PyDict::new(py);
         if let Err(err) = kwargs.set_item("context", fresh_ctx) {
             finish_coro_err(&self.reply, format_py_err(py, &err));
-            return Ok(());
+            return;
         }
         let task = match self
             .event_loop
@@ -975,7 +1073,7 @@ impl PyCoroStart {
             Ok(t) => t,
             Err(err) => {
                 finish_coro_err(&self.reply, format_py_err(py, &err));
-                return Ok(());
+                return;
             }
         };
         *self
@@ -988,7 +1086,6 @@ impl PyCoroStart {
         if let Err(err) = task.call_method1("add_done_callback", (done,)) {
             finish_coro_err(&self.reply, format_py_err(py, &err));
         }
-        Ok(())
     }
 }
 
@@ -1058,6 +1155,9 @@ where
             .map_err(|e| format_py_err(py, &e))?;
         Ok(Some(ev_copy))
     });
+    // The callbacks hold the only senders from here: when one of them ends
+    // without an answer, the sender is dropped and the wait below ends.
+    drop(reply);
     match scheduled {
         Some(Ok(Some(ev_loop))) => {
             cancel_guard.event_loop = Some(ev_loop);

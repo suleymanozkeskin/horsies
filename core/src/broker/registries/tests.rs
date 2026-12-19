@@ -3494,7 +3494,9 @@ async fn offline_wait_cycle_check_and_registration_name_the_same_limit_pairs_for
     let mut accepted = 0_usize;
     for case in agreement_cases() {
         let request = agreement_request(&case);
-        let offline = crate::check::rules::closing_limit_edges(&offline_definitions(&request));
+        let offline = crate::check::rules::closing_limit_edges(
+            &crate::check::DeclaredDefinitions::widened_for_test(&offline_definitions(&request)),
+        );
         let registered = register_worker(&mut client, &request).await;
         match registered {
             Ok(_) => {
