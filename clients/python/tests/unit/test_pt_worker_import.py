@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
 from horsies.core import cli as cli_mod
 
 _PY_CLIENT_DIR = Path(__file__).resolve().parents[2]
@@ -90,10 +91,12 @@ def test_a_preload_parent_refuses_to_start_when_the_import_of_the_app_starts_the
     ]
 
 
-def test_the_worker_command_stops_with_the_import_exit_code_and_prints_the_text_of_the_import_error(
+def test_the_worker_command_stops_with_the_module_import_failed_exit_code_and_prints_the_text_of_the_import_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (tmp_path / 'pt_boom_cli_app.py').write_text(_BOOM_MODULE)
     monkeypatch.syspath_prepend(str(tmp_path))  # pyright: ignore[reportUnknownMemberType]
-    assert cli_mod.main(['worker', 'pt_boom_cli_app:app']) == cli_mod.EXIT_IMPORT_ERROR
+    assert (
+        cli_mod.main(['worker', 'pt_boom_cli_app:app']) == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.MODULE_IMPORT_FAILED]
+    )
     assert 'APP_IMPORT_RAISED: boom at import' in capsys.readouterr().err

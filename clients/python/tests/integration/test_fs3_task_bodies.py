@@ -158,24 +158,26 @@ asyncio.run(main())
 
 
 @pytest.mark.integration
-def test_a_keyboard_interrupt_of_an_async_body_leaves_the_body_and_the_process_and_is_not_a_task_result(db_url: str) -> None:
+def test_a_keyboard_interrupt_of_an_async_body_ends_the_attempt_as_unhandled_exception_and_the_process_goes_on(
+    db_url: str,
+) -> None:
     env = dict(os.environ, FS3_DB=db_url, PYTHONPATH=str(_PY_CLIENT_DIR), PYTHONDONTWRITEBYTECODE='1')
     done = subprocess.run(
         [sys.executable, '-c', _INTERRUPT_SCRIPT], env=env, capture_output=True, text=True, timeout=60, check=False
     )
+    assert done.returncode == 0, (done.returncode, done.stdout, done.stderr)
     assert 'SENT' in done.stdout, (done.stdout, done.stderr)
-    assert 'ENDED' not in done.stdout, done.stdout
-    assert 'KeyboardInterrupt' in done.stderr, done.stderr
-    assert done.returncode != 0, done.returncode
+    assert "code=<BuiltInCode.UNHANDLED_EXCEPTION: 'UNHANDLED_EXCEPTION'>, detail='KeyboardInterrupt: '" in done.stdout, (
+        done.stdout
+    )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a KeyboardInterrupt of a def body leaves the body and is not a task result, as the one of an async body '
-    'does: the attempt ends UNHANDLED_EXCEPTION with the detail "KeyboardInterrupt: "',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_a_keyboard_interrupt_of_a_def_body_is_not_turned_into_a_task_failure(db_url: str) -> None:
+async def test_a_keyboard_interrupt_of_a_def_body_ends_the_attempt_as_unhandled_exception_naming_the_type(
+    db_url: str,
+) -> None:
     ended = await _end_of(db_url, _def_interrupt, 'x')
-    assert not isinstance(ended, horsies.NotCompleted), ended
+    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
+    assert ended.reason.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
+    assert ended.reason.detail == 'KeyboardInterrupt: '
