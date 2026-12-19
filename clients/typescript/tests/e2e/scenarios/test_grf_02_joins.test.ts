@@ -344,11 +344,10 @@ describe("GRF-02 join edge cases skip fail and complete as the joins say", () =>
   }
 
   for (const mode of MODES) {
-    // TypeScript finding (the same defect as the Python BUG_NODE_DEADLINE): a graph node whose start-by deadline
-    // passed before a claim reads NotCompleted(SystemFailure(code DEADLINE_PASSED_BEFORE_ATTEMPT)) instead of
-    // NotCompleted(DeadlinePassed(code DEADLINE_PASSED_BEFORE_ATTEMPT)), and its step facts end FAILED instead of
-    // DEADLINE_PASSED. Smallest reproduction: this test (one seat, one blocker node, one late node with its deadline).
-    test.failing(`grf_02_repro_a_node_that_misses_its_start_by_time_reads_deadline_passed [${mode}]`, async () => {
+    // Regression test (the Python BUG_NODE_DEADLINE): a graph node whose start-by deadline passed before a claim reads
+    // NotCompleted(DeadlinePassed(code DEADLINE_PASSED_BEFORE_ATTEMPT)) and its step facts end DEADLINE_PASSED (the core
+    // since `4ed81afea`; the client decodes a deadline cause code as DeadlinePassed, `schema.ts` `stepEndCauseOf`).
+    test(`grf_02_repro_a_node_that_misses_its_start_by_time_reads_deadline_passed [${mode}]`, async () => {
       await harness.withScenario(`grf02_repro_${mode}`, async ({ url, workers }) => {
         const prog: Program = program(mode);
         const worker = workers.start(`joins_one_seat:${mode}`, { name: "w1" });
