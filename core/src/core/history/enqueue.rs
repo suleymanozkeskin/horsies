@@ -74,12 +74,37 @@ impl TaskSendDeadline {
     }
 }
 
+/// How a run limit keys its runs: its scope, with the key field of a limit
+/// keyed by an input field (`horsies_run_limits.key_field`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunLimitKeying {
+    /// One key for the whole limit (`run_limit_scope = 1`).
+    WholeLimit,
+    /// One key per value of the top-level input field `key_field`
+    /// (`run_limit_scope = 2`).
+    InputField { key_field: String },
+    /// One key per creating run (`run_limit_scope = 3`).
+    CreatingRun,
+}
+
+impl RunLimitKeying {
+    /// The stored scope of this keying. Pure.
+    pub const fn scope(&self) -> RunLimitScope {
+        match self {
+            Self::WholeLimit => RunLimitScope::WholeLimit,
+            Self::InputField { .. } => RunLimitScope::InputField,
+            Self::CreatingRun => RunLimitScope::CreatingRun,
+        }
+    }
+}
+
 /// Caller's declared run-limit binding for a task definition, verified against
-/// `horsies_task_names` in the deciding transaction.
+/// `horsies_task_names` in the deciding transaction: the name, the keying
+/// (with the key field of an input-field limit) and the key digest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclaredRunLimit {
     pub limit_name: String,
-    pub scope: RunLimitScope,
+    pub keying: RunLimitKeying,
     pub limit_key_digest: Uuid,
 }
 
@@ -90,7 +115,7 @@ impl DeclaredRunLimit {
         let limit_key_digest = whole_limit_key_digest(&limit_name);
         Self {
             limit_name,
-            scope: RunLimitScope::WholeLimit,
+            keying: RunLimitKeying::WholeLimit,
             limit_key_digest,
         }
     }
@@ -107,7 +132,9 @@ impl DeclaredRunLimit {
             input_field_limit_key_digest(&limit_name, field_name, plain_canonical_field_bytes);
         Self {
             limit_name,
-            scope: RunLimitScope::InputField,
+            keying: RunLimitKeying::InputField {
+                key_field: field_name.to_owned(),
+            },
             limit_key_digest,
         }
     }
@@ -121,9 +148,16 @@ impl DeclaredRunLimit {
         };
         Self {
             limit_name,
-            scope: RunLimitScope::CreatingRun,
+            keying: RunLimitKeying::CreatingRun,
             limit_key_digest,
         }
+    }
+
+    /// Whether this binding names the limit `limit_name` keyed by `keying`, as
+    /// the target registers it: one name and one keying (an input-field limit
+    /// with the key field the limit stores). Pure.
+    pub fn binds(&self, limit_name: &str, keying: &RunLimitKeying) -> bool {
+        self.limit_name == limit_name && self.keying == *keying
     }
 }
 
@@ -394,7 +428,7 @@ pub(crate) fn encode_send_options_fingerprint(item: &TaskSendItem) -> Vec<u8> {
             out.push(1);
             out.extend_from_slice(&(limit.limit_name.len() as u32).to_be_bytes());
             out.extend_from_slice(limit.limit_name.as_bytes());
-            out.extend_from_slice(&limit.scope.as_i16().to_be_bytes());
+            out.extend_from_slice(&limit.keying.scope().as_i16().to_be_bytes());
             out.extend_from_slice(limit.limit_key_digest.as_bytes());
         }
     }

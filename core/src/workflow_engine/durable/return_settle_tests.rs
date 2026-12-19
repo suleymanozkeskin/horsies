@@ -1,8 +1,10 @@
 //! Tests of the settle of a durable body's return against the run as its
 //! locked row shows it: a command that moved the run into its ending while the
 //! body ran keeps the ending's end and result (the return is dropped); a
-//! wake-up that lost its claim writes nothing; and a wake-up that ends before
-//! it loads a segment reports no segment. Each test runs the engine's
+//! wake-up that lost its claim writes nothing; a wake-up that ends before
+//! it loads a segment reports no segment; and a new segment that meets a
+//! pause or an ending writes nothing of the segment, each for its own cause.
+//! Each test runs the engine's
 //! production path (`run_durable_wake_up`) on PostgreSQL; the command is the
 //! operator's command (`run_workflow_run_command`), issued from the body while
 //! the wake-up holds its claim.
@@ -330,5 +332,97 @@ async fn a_wake_up_that_lost_its_claim_before_its_load_reports_no_segment() {
             outcome: DurableTurnOutcome::LostClaim,
             segment: SegmentLoad::NotLoaded,
         }
+    );
+}
+
+/// One turn of `run` whose body has the operator run `action` on the run,
+/// then asks for a new segment.
+async fn new_segment_after_command(
+    fx: &DurableFixture,
+    begun: &BegunWakeUp,
+    run: Uuid,
+    action: WorkflowRunCommandAction,
+) -> DurableWakeUpReport {
+    let pool = Arc::clone(&fx.pool);
+    let class = fx.wf_rc_id;
+    run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        begun,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                operator_command(&pool, run, class, action).await;
+                ctx.new_segment(b"{}".to_vec(), None)
+            })
+        },
+    )
+    .await
+    .expect("the turn runs")
+}
+
+/// The state, the segment and the wake-up state of `run`.
+async fn segment_facts_of(fx: &DurableFixture, run: Uuid) -> (i16, Option<i32>, i16) {
+    let row = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT state, segment, wake_up_state FROM horsies.horsies_workflow_runs \
+             WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the segment of the run");
+    (row.get(0), row.get(1), row.get(2))
+}
+
+/// A body that asks for a new segment after an operator's pause moved its
+/// run to paused (the claim stays): nothing of the segment is written, and
+/// the engine yields the wake-up (its state goes back to 1), so the next
+/// wake-up finds the run paused. The engine once answered `LostClaim` for
+/// the held claim and left the wake-up claimed.
+#[tokio::test]
+async fn a_new_segment_after_an_operator_pause_writes_no_segment_and_yields_the_wake_up() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+
+    let report = new_segment_after_command(&fx, &begun, run, WorkflowRunCommandAction::Pause).await;
+
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::RunPausedAtNewSegment { .. }
+        ),
+        "{:?}",
+        report.outcome
+    );
+    assert_eq!(
+        segment_facts_of(&fx, run).await,
+        (WorkflowRunState::Paused.to_db_code(), Some(1), 1)
+    );
+}
+
+/// A body that asks for a new segment after an operator's cancel moved its
+/// run into its ending: the ending keeps its end, so the new segment is
+/// dropped and the ending drains: the run ends cancelled in its first
+/// segment. The engine once answered `LostClaim` and left the run ending.
+#[tokio::test]
+async fn a_new_segment_after_an_operator_cancel_drains_the_ending() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+
+    let report = new_segment_after_command(&fx, &begun, run, CANCEL).await;
+
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Cancelled { .. }),
+        "{:?}",
+        report.outcome
+    );
+    let (state, segment, _wake_up_state) = segment_facts_of(&fx, run).await;
+    assert_eq!(
+        (state, segment),
+        (WorkflowRunState::Cancelled.to_db_code(), Some(1))
     );
 }

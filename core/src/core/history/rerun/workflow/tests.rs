@@ -358,15 +358,20 @@ fn the_key_of_a_workflow_rerun_limit_follows_the_scope_of_its_limit() {
     };
     let source_key = creating_run_limit_key_digest(Uuid::from_u128(0x77));
     assert_eq!(
-        rerun_limit_key(RunLimitScope::WholeLimit, source_key),
+        rerun_limit_key(&RunLimitKeying::WholeLimit, source_key),
         source_key
     );
     assert_eq!(
-        rerun_limit_key(RunLimitScope::InputField, source_key),
+        rerun_limit_key(
+            &RunLimitKeying::InputField {
+                key_field: "tenant".to_owned()
+            },
+            source_key
+        ),
         source_key
     );
     assert_eq!(
-        rerun_limit_key(RunLimitScope::CreatingRun, source_key),
+        rerun_limit_key(&RunLimitKeying::CreatingRun, source_key),
         no_creating_run_limit_key_digest(),
         "a rerun is created by no run"
     );

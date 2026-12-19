@@ -15,6 +15,7 @@
 use super::*;
 use crate::broker::claims::load_retention_classes_in;
 use crate::catalog::{CancelCause, DeadlineCause, RunEndKind};
+use crate::workflow_engine::child_failure::{child_run_failure_in, ChildRunFailure, EndedChild};
 use crate::workflow_engine::hooks::end_cause::{
     cancel_cause_of_stopper, read_run_ending_event_in, run_end_cause, ResolvedEndCause,
 };
@@ -111,7 +112,7 @@ pub(super) async fn start_phase1_step_hooks_in(
     if ended.is_empty() {
         return Ok(());
     }
-    let (now, _limit) = read_clock_and_limit_in(tx, log, deadline).await?;
+    let (now, _limit) = read_clock_and_stored_value_limit_in(tx, log, deadline).await?;
     let _reports = out
         .step_hooks
         .start_for_ended_in(tx, log, &ended, now, deadline)
@@ -192,7 +193,8 @@ async fn load_phase1(
     if !run.is_claimed_by(begun) {
         return Ok(Phase1Load::Ended(Phase1Result::LostClaim));
     }
-    let (db_now, stored_value_limit) = read_clock_and_limit_in(tx, log, deadline).await?;
+    let (db_now, stored_value_limit) =
+        read_clock_and_stored_value_limit_in(tx, log, deadline).await?;
     let Some(version_meta) = read_version_meta_of(tx, input, run.workflow_version_id).await? else {
         return Ok(Phase1Load::Ended(Phase1Result::RunAbsent));
     };
@@ -660,15 +662,27 @@ async fn apply_step_or_child_end(
     // `result_or_error` into `horsies_workflow_run_step_outcomes_<leaf>`
     // on the parent so replay reads it directly.
     if item.kind == 3 {
-        if let Some(cid) = state.steps[idx].child_workflow_run_id {
-            mirror_child_outcome(tx, cx, cid, sseq, new_state).await?;
-        }
+        let step = &state.steps[idx];
+        let Some(cid) = step.child_workflow_run_id else {
+            return Err(started_step_without_work(
+                cx.begun.workflow_run_id,
+                step,
+                "child_workflow_run_id",
+            ));
+        };
+        mirror_child_outcome(tx, cx, cid, sseq, new_state).await?;
     }
     end_step_from_inbox(tx, cx, state, idx, new_state).await
 }
 
 /// Writes the outcome of the ended child `child_run_id` as the outcome of
-/// step `step_seq` of the parent, when the child's run row exists.
+/// step `step_seq` of the parent.
+///
+/// Errors: [`BrokerError`] for a statement that failed, and
+/// [`BrokerError::HistoryReadContract`] for a child with no row: the end of
+/// a child writes the parent's inbox item in its own transaction, and the
+/// child's row is in the tree's range, which cannot close while the parent
+/// runs.
 async fn mirror_child_outcome(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
@@ -676,18 +690,21 @@ async fn mirror_child_outcome(
     step_seq: i32,
     new_state: DurableStepState,
 ) -> Result<(), BrokerError> {
-    let Some(child_run) = load_durable_run_row_in(
+    let Some(child_run) = load_child_run_row_in(
         tx,
         cx.log,
         &cx.leaves.run_leaf,
         child_run_id,
         cx.begun.retention_class_id,
-        false,
         cx.deadline,
     )
     .await?
     else {
-        return Ok(());
+        return Err(BrokerError::HistoryReadContract(format!(
+            "the child run {child_run_id} of step {step_seq} of durable run {} has ended and \
+             has no row",
+            cx.begun.workflow_run_id
+        )));
     };
     match new_state {
         DurableStepState::Succeeded => {
@@ -708,7 +725,7 @@ async fn insert_child_success_outcome(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
     step_seq: i32,
-    child_run: DurableRunRow,
+    child_run: ChildRunRow,
 ) -> Result<(), BrokerError> {
     let env = child_run
         .result_or_error
@@ -746,71 +763,30 @@ async fn insert_child_success_outcome(
     Ok(())
 }
 
-/// The error code of a child that ended with no readable error envelope.
-fn child_failure_code_of(child_state: i16) -> String {
-    if child_state == 9 {
-        "WORKFLOW_CANCELLED".to_owned()
-    } else {
-        BuiltInCode::UnhandledException.as_str().to_owned()
-    }
-}
-
-/// Resolves the error code and envelope of a failed or expired child workflow.
-async fn resolve_child_failure_in(
-    tx: &mut Transaction<'_>,
-    cx: &Phase1Context<'_>,
-    child_run: DurableRunRow,
-) -> Result<(String, Vec<u8>), BrokerError> {
-    let child_state = child_run.state;
-    if let Some(raw) = child_run.result_or_error {
-        if let Ok(decoded) = crate::workflow_engine::args_merge::decode_step_error_envelope(&raw) {
-            return Ok((decoded.code, raw));
-        }
-        return Ok((child_failure_code_of(child_state), raw));
-    }
-    let child_loc = WorkflowRunLocation {
-        workflow_run_id: child_run.id,
-        retention_class_id: cx.begun.retention_class_id,
-    };
-    let end_kind = match child_state {
-        8 => Some(RunEndKind::Failed),
-        9 => Some(RunEndKind::Cancelled),
-        10 => Some(RunEndKind::DeadlinePassed),
-        _ => None,
-    };
-    if let (Some(kind), Some(leaves)) = (
-        end_kind,
-        workflow_run_leaves_in(tx, cx.log, child_loc, cx.deadline).await?,
-    ) {
-        let event =
-            read_run_ending_event_in(tx, cx.log, &leaves.events, child_loc, cx.deadline).await?;
-        let (code, message) = match run_end_cause(child_run.id, kind, event) {
-            ResolvedEndCause::Deadline(cause) => (cause.as_str().to_owned(), None),
-            ResolvedEndCause::Cancel(cause) => (cause.as_str().to_owned(), None),
-            ResolvedEndCause::FailedByCommand { issuer, reason } => {
-                (issuer.failure_cause().as_str().to_owned(), Some(reason))
-            }
-            ResolvedEndCause::NoCause | ResolvedEndCause::StoredError => (
-                child_failure_code_of(child_state),
-                Some("child workflow did not complete".to_owned()),
-            ),
-        };
-        let env = encode_step_error_envelope(&code, message.as_deref(), None);
-        return Ok((code, env));
-    }
-    let code = child_failure_code_of(child_state);
-    let env = encode_step_error_envelope(&code, Some("child workflow did not complete"), None);
-    Ok((code, env))
-}
-
 /// Inserts the failed outcome of a step that ended with its child's failure.
 async fn insert_child_failed_outcome(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
     step_seq: i32,
-    child_run: DurableRunRow,
+    child_run: ChildRunRow,
 ) -> Result<(), BrokerError> {
-    let (code_str, env) = resolve_child_failure_in(tx, cx, child_run).await?;
+    let ChildRunFailure {
+        code: code_str,
+        envelope: env,
+    } = child_run_failure_in(
+        tx,
+        cx.log,
+        EndedChild {
+            run: WorkflowRunLocation {
+                workflow_run_id: child_run.id,
+                retention_class_id: cx.begun.retention_class_id,
+            },
+            state: child_run.state,
+            stored: child_run.result_or_error.as_deref(),
+        },
+        cx.deadline,
+    )
+    .await?;
     let code = stored_error_code_of(&code_str)?;
     let err_id = lookup_error_code_id_in(tx, cx.log, &code, cx.deadline).await?;
     let ins_out_sql = format!(
@@ -932,14 +908,14 @@ async fn apply_command(
         // The pause follow-up: park the waiting step tasks, pause the children.
         Some(1) if state.run.state == 2 => {
             park_waiting_step_tasks(tx, cx).await?;
-            cascade_to_started_children(state, CascadeKind::Pause);
+            cascade_to_started_children(cx.begun.workflow_run_id, state, CascadeKind::Pause)?;
         }
         // The resume and unblock follow-up (the restore): unpark the step
         // tasks; a resume also resumes the children.
         Some(2) | Some(4) if state.run.state == 1 => {
             unpark_waiting_step_tasks(tx, cx, state).await?;
             if item.command == Some(2) {
-                cascade_to_started_children(state, CascadeKind::Resume);
+                cascade_to_started_children(cx.begun.workflow_run_id, state, CascadeKind::Resume)?;
             }
         }
         Some(8) if state.run.state == 1 => {
@@ -965,18 +941,32 @@ enum CascadeKind {
     Resume,
 }
 
-/// Queues `kind` for each child that a started step waits on.
-fn cascade_to_started_children(state: &mut Phase1State, kind: CascadeKind) {
+/// Queues `kind` for each child that a started step waits on. Pure.
+///
+/// Errors: [`BrokerError::RowDecode`] for a started child step of run
+/// `workflow_run_id` that names no child run (see
+/// [`started_step_without_work`]).
+fn cascade_to_started_children(
+    workflow_run_id: Uuid,
+    state: &mut Phase1State,
+    kind: CascadeKind,
+) -> Result<(), BrokerError> {
     for s in &state.steps {
         if s.kind == DurableStepKind::ChildWorkflow && s.state == DurableStepState::Started {
-            if let Some(child_run_id) = s.child_workflow_run_id {
-                state.child_cascades.push(match kind {
-                    CascadeKind::Pause => ChildCascadeAction::Pause { child_run_id },
-                    CascadeKind::Resume => ChildCascadeAction::Resume { child_run_id },
-                });
-            }
+            let Some(child_run_id) = s.child_workflow_run_id else {
+                return Err(started_step_without_work(
+                    workflow_run_id,
+                    s,
+                    "child_workflow_run_id",
+                ));
+            };
+            state.child_cascades.push(match kind {
+                CascadeKind::Pause => ChildCascadeAction::Pause { child_run_id },
+                CascadeKind::Resume => ChildCascadeAction::Resume { child_run_id },
+            });
         }
     }
+    Ok(())
 }
 
 /// Parks the step tasks that wait to be claimed.
@@ -1099,7 +1089,7 @@ async fn pause_run_by_parent(
     state.run.state = 2;
     owe_run_change_for_state_change(tx, cx, state).await?;
     park_waiting_step_tasks(tx, cx).await?;
-    cascade_to_started_children(state, CascadeKind::Pause);
+    cascade_to_started_children(cx.begun.workflow_run_id, state, CascadeKind::Pause)?;
     Ok(())
 }
 
@@ -1146,7 +1136,7 @@ async fn resume_run_by_parent(
     state.run.state = 1;
     owe_run_change_for_state_change(tx, cx, state).await?;
     unpark_waiting_step_tasks(tx, cx, state).await?;
-    cascade_to_started_children(state, CascadeKind::Resume);
+    cascade_to_started_children(cx.begun.workflow_run_id, state, CascadeKind::Resume)?;
     Ok(())
 }
 

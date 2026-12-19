@@ -25,9 +25,9 @@ use chrono::{DateTime, Utc};
 use super::engine::form_of;
 use super::insert::{insert_statements, owe_notices_statement, started_of};
 use super::resolve::{
-    closed_range_refusal, period_entries, range_assignments, resolve_items, resolve_timings,
-    stored_limit_of, ClassKinds, PreparedInsertRow, RegisteredVersionMeta, ResolvedWorkflowItem,
-    VersionRow,
+    closed_range_refusal, period_entries, range_assignments, registered_limit_of, resolve_items,
+    resolve_timings, stored_limit_of, ClassKinds, PreparedInsertRow, RegisteredVersionMeta,
+    ResolvedWorkflowItem, VersionRow,
 };
 use super::{
     AppliedStartBatch, StartLineage, StartMode, StartWorkflowBatchAnswer, StartWorkflowError,
@@ -42,6 +42,7 @@ use crate::core::history::rerun::{
 };
 use crate::operations::caller::runner::{CallerRun, CallerTxError};
 use crate::operations::caller::values::{param, read, read_opt};
+use crate::workflow_engine::limit_keying::RegisteredLimitColumns;
 use crate::workflow_engine::start::PreparedWorkflowStart;
 
 /// Why the inline start did not write its run.
@@ -88,6 +89,7 @@ const VERSION_COLUMNS: &[CallerColumn] = &[
     column("run_limit_id", CallerType::Int4),
     column("run_limit_scope", CallerType::Int2),
     column("run_limit_name", CallerType::Text),
+    column("run_limit_key_field", CallerType::Text),
     column("route_id", CallerType::Int4),
     column("run_deadline_kind", CallerType::Int2),
     column("run_deadline_micros", CallerType::Int8),
@@ -253,6 +255,8 @@ fn version_row(
     let workflow_version_id: i32 = read(row, statement, "workflow_version_id")?;
     let kind: i16 = read(row, statement, "run_deadline_kind")?;
     let micros: Option<i64> = read_opt(row, statement, "run_deadline_micros")?;
+    let run_limit_name: Option<String> = read_opt(row, statement, "run_limit_name")?;
+    let run_limit_key_field: Option<String> = read_opt(row, statement, "run_limit_key_field")?;
     let run_deadline = WorkflowRunDeadline::from_stored(kind, micros).unwrap_or_else(|cause| {
         panic!("workflow version {workflow_version_id}: {cause}, outside its CHECK")
     });
@@ -263,9 +267,15 @@ fn version_row(
             version: read(row, statement, "version")?,
             form: form_of(read(row, statement, "form")?)?,
             wake_up_priority: read(row, statement, "wake_up_priority")?,
-            run_limit_id: read_opt(row, statement, "run_limit_id")?,
-            run_limit_scope: read_opt(row, statement, "run_limit_scope")?,
-            run_limit_name: read_opt(row, statement, "run_limit_name")?,
+            run_limit: registered_limit_of(
+                workflow_version_id,
+                RegisteredLimitColumns {
+                    run_limit_id: read_opt(row, statement, "run_limit_id")?,
+                    scope: read_opt(row, statement, "run_limit_scope")?,
+                    name: run_limit_name.as_deref(),
+                    key_field: run_limit_key_field.as_deref(),
+                },
+            )?,
             route_id: read_opt(row, statement, "route_id")?,
             run_deadline,
         },

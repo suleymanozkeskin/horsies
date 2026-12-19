@@ -95,6 +95,68 @@ fn a_start_with_no_deadline_has_none_whatever_its_version_declares() {
     }
 }
 
+/// The registered version of `per_tenant.graph`: run limit 7 `per_tenant`,
+/// keyed by the input field `tenant`.
+fn version_keyed_by_tenant() -> super::resolve::VersionRow {
+    super::resolve::VersionRow {
+        workflow_name: "per_tenant.graph".to_owned(),
+        meta: super::resolve::RegisteredVersionMeta {
+            workflow_version_id: 11,
+            version: 1,
+            form: crate::broker::registries::WorkflowForm::Graph,
+            wake_up_priority: 50,
+            run_limit: Some(crate::workflow_engine::limit_keying::RegisteredRunLimit {
+                run_limit_id: 7,
+                limit_name: "per_tenant".to_owned(),
+                keying: crate::core::history::enqueue::RunLimitKeying::InputField {
+                    key_field: "tenant".to_owned(),
+                },
+            }),
+            route_id: Some(3),
+            run_deadline: WorkflowRunDeadline::NoDeadline,
+        },
+    }
+}
+
+/// The resolve of one start of `per_tenant.graph` that declares its limit
+/// keyed by the input field `field`.
+fn resolve_start_keyed_by(
+    field: &str,
+) -> Result<Vec<super::resolve::ResolvedWorkflowItem>, StartWorkflowError> {
+    let mut item = WorkflowStartItem::new("per_tenant.graph", Some(1), 1, br#"{}"#.to_vec());
+    item.declared_run_limit = Some(
+        crate::core::history::enqueue::DeclaredRunLimit::input_field(
+            "per_tenant",
+            field,
+            br#""acme""#,
+        ),
+    );
+    let prepared = prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default())
+        .expect("prepare the start");
+    let timing = super::resolve::ResolvedTiming {
+        started_at: utc(1_000),
+        due_at: utc(1_000),
+        is_delayed: false,
+        deadline: TimingDeadline::OfVersion,
+    };
+    super::resolve::resolve_items(&[prepared], vec![version_keyed_by_tenant()], vec![timing])
+}
+
+#[test]
+fn a_start_that_declares_another_key_field_than_the_registered_one_is_refused() {
+    assert!(matches!(
+        resolve_start_keyed_by("org"),
+        Err(StartWorkflowError::RunLimitOfDefinitionDiffers {
+            item_index: 0,
+            version: 1,
+            ..
+        })
+    ));
+    let resolved = resolve_start_keyed_by("tenant").expect("the registered key field resolves");
+    assert_eq!(resolved[0].run_limit_id, Some(7));
+    assert_eq!(resolved[0].run_limit_name.as_deref(), Some("per_tenant"));
+}
+
 #[test]
 fn each_lineage_writes_its_origin_and_only_its_own_columns() {
     let run = Uuid::from_u128(7);

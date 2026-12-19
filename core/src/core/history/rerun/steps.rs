@@ -7,7 +7,6 @@ use uuid::Uuid;
 use crate::broker::enqueue_task::{ReplayedRunEnd, RerunLineage};
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::TaskReadError;
-use crate::broker::registries::RunLimitScope;
 use crate::catalog::{RunEndKind, TaskRunStateCode};
 use crate::core::defaults::{
     KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
@@ -15,8 +14,8 @@ use crate::core::defaults::{
 };
 use crate::core::history::enqueue::{
     encode_send_options_fingerprint, DeclaredRunLimit, PrepareSendConfig, PreparedOnceKey,
-    PreparedTaskSend, SendValidationError, TaskSendDeadline, TaskSendDue, TaskSendItem,
-    TaskSendTrace,
+    PreparedTaskSend, RunLimitKeying, SendValidationError, TaskSendDeadline, TaskSendDue,
+    TaskSendItem, TaskSendTrace,
 };
 use crate::core::history::identity::fingerprint::task_rerun_request_digest;
 use crate::core::history::identity::key_horizon::{KeyKeepWindow, KeyKeepWindowError};
@@ -262,15 +261,15 @@ fn rerun_run_limit(
     let Some(declared) = declared else {
         return Ok(None);
     };
-    let limit = match (declared.scope, facts.input_overridden, facts.source_key) {
-        (RunLimitScope::WholeLimit, _, _) | (RunLimitScope::InputField, true, _) => {
+    let limit = match (&declared.keying, facts.input_overridden, facts.source_key) {
+        (RunLimitKeying::WholeLimit, _, _) | (RunLimitKeying::InputField { .. }, true, _) => {
             declared.clone()
         }
-        (RunLimitScope::InputField, false, Some(limit_key_digest)) => DeclaredRunLimit {
+        (RunLimitKeying::InputField { .. }, false, Some(limit_key_digest)) => DeclaredRunLimit {
             limit_key_digest,
             ..declared.clone()
         },
-        (RunLimitScope::InputField, false, None) => {
+        (RunLimitKeying::InputField { .. }, false, None) => {
             return Err(TaskRerunError::CorruptCommandRecord {
                 reason: format!(
                     "the source of a rerun holds no key of the input-field run limit `{}`",
@@ -278,7 +277,7 @@ fn rerun_run_limit(
                 ),
             });
         }
-        (RunLimitScope::CreatingRun, _, _) => {
+        (RunLimitKeying::CreatingRun, _, _) => {
             DeclaredRunLimit::creating_run(declared.limit_name.clone(), None)
         }
     };

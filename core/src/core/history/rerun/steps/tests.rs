@@ -127,7 +127,12 @@ fn an_input_field_limit_of_a_rerun_keeps_the_key_of_the_source_run() {
         .expect("a ready rerun")
         .expect("a limit");
     assert_eq!(limit.limit_key_digest, source_key);
-    assert_eq!(limit.scope, RunLimitScope::InputField);
+    assert_eq!(
+        limit.keying,
+        RunLimitKeying::InputField {
+            key_field: "tenant".to_owned()
+        }
+    );
     assert_eq!(limit.limit_name, "l");
 }
 
@@ -161,7 +166,7 @@ fn a_per_creating_run_limit_of_a_rerun_counts_the_issuer_of_the_rerun_which_is_n
         .expect("a ready rerun")
         .expect("a limit");
     assert_eq!(limit.limit_key_digest, no_creating_run_limit_key_digest());
-    assert_eq!(limit.scope, RunLimitScope::CreatingRun);
+    assert_eq!(limit.keying, RunLimitKeying::CreatingRun);
 }
 
 #[test]

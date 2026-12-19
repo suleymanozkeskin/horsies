@@ -49,9 +49,10 @@ use crate::catalog::RunEndKind;
 use crate::db::IsolationLevel;
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::change_waiters::TaskRunLocation;
-use crate::workflow_engine::durable::frontier::{read_clock_and_limit_in, DurableContext};
+use crate::workflow_engine::durable::frontier::DurableContext;
 use crate::workflow_engine::durable::replay::{compute_durable_input_digest, ReplayDecision};
 use crate::workflow_engine::durable::{DeferredCallCause, DurableBodyError, DurableStepKind};
+use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::lifecycle::{
     run_command_locked_in_tx, validate_command, CommandAnswer, CommandError, CommandIssuer,
     CommandOutcome, CommandRefusal, NoWriteAnswer, StoredAnswer, WorkflowRunCommand,
@@ -214,7 +215,7 @@ impl DurableContext {
             .map_err(BrokerError::from)?;
         self.lock_run_rows_in_id_order(&mut tx, command.target, deadline)
             .await?;
-        let (db_now, _) = read_clock_and_limit_in(&mut tx, self.log, deadline).await?;
+        let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
         let outcome = run_command_locked_in_tx(&mut tx, self.log, command, deadline).await;
         let recorded = recorded_command_of(command, outcome)?;
         let write = RecordedStepWrite {
@@ -429,7 +430,7 @@ impl DurableContext {
             .await
             .map_err(BrokerError::from)?;
         self.fence_with_run_locks(&mut tx, &[], deadline).await?;
-        let (db_now, _) = read_clock_and_limit_in(&mut tx, self.log, deadline).await?;
+        let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
         let (outcome, _writes) = cancel_task_run_in_tx(&mut tx, self.log, cancel, deadline)
             .await
             .map_err(|err| task_cancel_failure(cancel, err))?;

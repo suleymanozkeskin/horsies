@@ -6,8 +6,8 @@ core/src/broker/class_coverage_reads.rs	27	PENDING_STREAM_LIMIT	usize	3_000	no
 core/src/broker/class_coverage_reads.rs	29	LIVE_WINDOW_SECONDS	f64	WORKER_STATE_LIVE_WINDOW_SECONDS as f64	no
 core/src/broker/class_coverage_reads.rs	30	LIVE_SNAPSHOT_READ_LIMIT	i64	LIVE_SNAPSHOT_ROW_LIMIT as i64 + 1	no
 core/src/broker/class_coverage_reads.rs	31	PENDING_STREAM_READ_LIMIT	i64	PENDING_STREAM_LIMIT as i64 + 1	no
-core/src/broker/enqueue_task/caller_tx.rs	50	ORIGIN_RERUN	i16	3	no
-core/src/broker/enqueue_task/caller_tx.rs	52	ORIGIN_SEND	i16	1	no
+core/src/broker/enqueue_task/caller_tx.rs	51	ORIGIN_RERUN	i16	3	no
+core/src/broker/enqueue_task/caller_tx.rs	53	ORIGIN_SEND	i16	1	no
 core/src/broker/history_reads/step_values.rs	41	OUTCOME_KIND_SUCCEEDED	i16	1	no
 core/src/broker/history_reads/step_values.rs	44	OUTCOME_KIND_FAILED	i16	2	no
 core/src/broker/history_reads.rs	340	MAX_DRAIN_RELEASES_PER_RUN	usize	32_767	no
@@ -46,9 +46,9 @@ core/src/broker/outbox/held_signal_answers.rs	38	SIGNAL_REFUSAL_BUFFER_FULL	u8	3
 core/src/broker/outbox/held_signal_answers.rs	39	SIGNAL_REFUSAL_DEDUP_KEY_CONFLICT	u8	4	no
 core/src/broker/outbox/held_signal_answers.rs	40	SIGNAL_REFUSAL_KEY_RUN_ENDING	u8	5	no
 core/src/broker/outbox/held_signal_answers.rs	41	SIGNAL_REFUSAL_KEY_RUN_ENDED_INSIDE_WINDOW	u8	6	no
-core/src/broker/outbox/held_workflow_calls.rs	73	ANSWER_TAG_WORKFLOW_STARTED	u8	6	no
-core/src/broker/outbox/held_workflow_calls.rs	74	ANSWER_TAG_WORKFLOW_KEY_REPLAYED	u8	7	no
-core/src/broker/outbox/held_workflow_calls.rs	75	ANSWER_TAG_WORKFLOW_BATCH_APPLIED	u8	8	no
+core/src/broker/outbox/held_workflow_calls.rs	74	ANSWER_TAG_WORKFLOW_STARTED	u8	6	no
+core/src/broker/outbox/held_workflow_calls.rs	75	ANSWER_TAG_WORKFLOW_KEY_REPLAYED	u8	7	no
+core/src/broker/outbox/held_workflow_calls.rs	76	ANSWER_TAG_WORKFLOW_BATCH_APPLIED	u8	8	no
 core/src/broker/outbox/held_workflow_reruns.rs	47	ANSWER_TAG_WORKFLOW_RERUN_STARTED	u8	12	no
 core/src/broker/outbox/held_workflow_reruns.rs	50	ANSWER_TAG_WORKFLOW_KEY_REPLAYED	u8	7	no
 core/src/broker/owed_notices.rs	50	DRAIN_MEMORY_BOUND_BYTES	usize	8 * 1024 * 1024	no
@@ -310,8 +310,8 @@ core/src/core/defaults.rs	436	LOCK_NS_PARTITION_DDL	i32	1_213_354_833	no
 core/src/core/defaults.rs	441	LOCK_NS_SCHEMA_REGISTRATION	i32	1_213_354_834	no
 core/src/core/history/commands.rs	15	DETACH_STATEMENT_TIMEOUT_MICROS	u64	5_000_000	no
 core/src/core/history/ddl/classes.rs	9	DEFAULT_RETENTION_CLASS_KEY	&str	"standard_30d"	no
-core/src/core/history/enqueue.rs	648	MIN_OPTIONS_INTEGER	i64	i64::MIN	no
-core/src/core/history/enqueue.rs	650	MAX_OPTIONS_INTEGER	u64	u64::MAX	no
+core/src/core/history/enqueue.rs	682	MIN_OPTIONS_INTEGER	i64	i64::MIN	no
+core/src/core/history/enqueue.rs	684	MAX_OPTIONS_INTEGER	u64	u64::MAX	no
 core/src/core/history/errors.rs	13	HISTORY_LEAF_MISSING_SQLSTATE	&str	"55H01"	no
 core/src/core/history/identity/fingerprint.rs	11	DOMAIN_TASK_REQUEST_DIGEST	&[u8]	b"horsies:0.9:task_request"	no
 core/src/core/history/identity/fingerprint.rs	14	DOMAIN_TASK_RERUN_REQUEST_DIGEST	&[u8]	b"horsies:0.9:task_rerun_request"	no
@@ -370,7 +370,7 @@ core/src/core/history/rerun/operations.rs	35	OPERATOR_COMMAND_TASK_RERUN	i16	10	
 core/src/core/history/rerun/operations.rs	38	OPERATOR_ANSWER_RUN_CREATED	i16	3	no
 core/src/core/history/rerun/operations.rs	40	RERUN_OPERATOR_DETAIL_VERSION	u8	1	no
 core/src/core/history/rerun/workflow.rs	78	OPERATOR_COMMAND_WORKFLOW_RERUN	i16	12	no
-core/src/core/history/rerun/workflow.rs	882	RERUN_DETAIL_BYTES	usize	34	no
+core/src/core/history/rerun/workflow.rs	909	RERUN_DETAIL_BYTES	usize	34	no
 core/src/core/length.rs	9	MICROS_PER_MILLI	u64	1_000	no
 core/src/core/lifecycle/attempt.rs	12	MAX_TASK_ATTEMPTS	i16	32_767	no
 core/src/core/lifecycle/attempt.rs	15	MAX_SUSPECT_COUNT	u8	2	no
@@ -810,7 +810,7 @@ core/src/worker_manifest.rs	677	MAX_DRAIN_TIME_MICROS	u64	u64::MAX	no
 core/src/worker_manifest.rs	973	MAX_CHILD_START_HOOK_MICROS	u64	u64::MAX	no
 core/src/workflow_engine/args_merge.rs	33	STEP_ERROR_ENVELOPE_MAGIC	&[u8; 5]	b"HSTE\x01"	no
 core/src/workflow_engine/durable/database_step.rs	1062	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
-core/src/workflow_engine/durable/frontier/dry_replay.rs	52	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
+core/src/workflow_engine/durable/frontier/dry_replay.rs	53	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
 core/src/workflow_engine/durable/linger.rs	87	READ_LINGER_CHECKOUT	TypedStatement	TypedStatement::new(READ_LINGER, "SELECT 1", &[])	no
 core/src/workflow_engine/durable/observed_definitions.rs	41	EDGE_KIND_OBSERVED	i16	2	no
 core/src/workflow_engine/durable/recorded_calls.rs	73	DOMAIN_RECORDED_COMMAND_ID	&[u8]	b"horsies:0.9:recorded_command_id"	no
@@ -862,9 +862,9 @@ core/src/workflow_engine/signals/replies.rs	38	REPLY_POLL_FIRST_PAUSE	Duration	D
 core/src/workflow_engine/signals/replies.rs	40	REPLY_POLL_LONGEST_PAUSE	Duration	Duration::from_secs(1)	no
 core/src/workflow_engine/signals/replies.rs	44	CHECKOUT_TAG	TypedStatement	TypedStatement::new(READ_REPLY_FACT, "SELECT 1", &[])	no
 core/src/workflow_engine/start.rs	39	MAX_SUBWORKFLOW_DEPTH	i32	32	no
-core/src/workflow_engine/start_statement/resolve.rs	333	WORKFLOW_FAMILY	i16	2	no
-core/src/workflow_engine/start_statement/resolve.rs	335	PERIOD_KIND	i16	1	no
-core/src/workflow_engine/start_statement/resolve.rs	337	FOREVER_KIND	i16	2	no
+core/src/workflow_engine/start_statement/resolve.rs	346	WORKFLOW_FAMILY	i16	2	no
+core/src/workflow_engine/start_statement/resolve.rs	348	PERIOD_KIND	i16	1	no
+core/src/workflow_engine/start_statement/resolve.rs	350	FOREVER_KIND	i16	2	no
 core/src/workflow_engine/steps/step_flush.rs	547	TASK_STEP_KIND	i16	1	no
 core/src/workflow_engine/stored_input.rs	35	FIRST_SEGMENT	i32	1	no
 clients/rust/horsies/src/caller_adapter.rs	180	HEX	&[u8; 16]	b"0123456789abcdef"	no

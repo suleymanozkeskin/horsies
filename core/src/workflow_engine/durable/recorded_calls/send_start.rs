@@ -50,9 +50,10 @@ use crate::operations::CallName;
 use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
 use crate::refusal::convert::RefusalOf;
 use crate::worker::executor::protocol::WakeUpPhase;
-use crate::workflow_engine::durable::frontier::{read_clock_and_limit_in, DurableContext};
+use crate::workflow_engine::durable::frontier::DurableContext;
 use crate::workflow_engine::durable::replay::{compute_durable_input_digest, ReplayDecision};
 use crate::workflow_engine::durable::{DeferredCallCause, DurableBodyError, DurableStepKind};
+use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::quarantine::{DetailTarget, QuarantineDetail, SentCall, StepCallKind};
 use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart, WorkflowStartItem,
@@ -468,7 +469,7 @@ impl DurableContext {
             .await
             .map_err(BrokerError::from)?;
         let _run = self.fence_with_run_locks(&mut tx, &[], deadline).await?;
-        let (db_now, _) = read_clock_and_limit_in(&mut tx, self.log, deadline).await?;
+        let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
         let write = RecordedStepWrite {
             step_seq: step.step_seq,
             kind: step.kind,
@@ -498,7 +499,7 @@ impl DurableContext {
             .await
             .map_err(BrokerError::from)?;
         let _run = self.fence_with_run_locks(&mut tx, &[], deadline).await?;
-        let (db_now, _) = read_clock_and_limit_in(&mut tx, self.log, deadline).await?;
+        let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
         let lineage = [Some(SendTaskLineage::SentByDurableRun(
             DurableSendLineage {
                 sent_by_workflow_run_id: self.begun.workflow_run_id,
@@ -568,7 +569,7 @@ impl DurableContext {
             .await
             .map_err(BrokerError::from)?;
         let _run = self.fence_with_run_locks(&mut tx, &[], deadline).await?;
-        let (db_now, _) = read_clock_and_limit_in(&mut tx, self.log, deadline).await?;
+        let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
         let lineage = StartLineage::StartedByDurableRun {
             started_by_workflow_run_id: self.begun.workflow_run_id,
             started_by_step_seq: step.step_seq,

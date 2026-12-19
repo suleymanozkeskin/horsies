@@ -538,10 +538,11 @@ impl DurableContext {
                 deadline,
             )
             .await?;
-        let (db_now, _) = crate::workflow_engine::durable::frontier::read_clock_and_limit_in(
-            &mut tx, self.log, deadline,
-        )
-        .await?;
+        let (db_now, _) =
+            crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in(
+                &mut tx, self.log, deadline,
+            )
+            .await?;
         let outcome = apply_signal_locked_in_tx(
             &mut tx,
             self.log,
@@ -704,10 +705,11 @@ impl DurableContext {
             .map(|run| (run.workflow_run_id, RunLockMode::Shared))
             .collect();
         let _run = self.fence_with_run_locks(&mut tx, &locks, deadline).await?;
-        let (db_now, _) = crate::workflow_engine::durable::frontier::read_clock_and_limit_in(
-            &mut tx, self.log, deadline,
-        )
-        .await?;
+        let (db_now, _) =
+            crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in(
+                &mut tx, self.log, deadline,
+            )
+            .await?;
         let recorded = self
             .insert_reply_row(&mut tx, received, step_seq, db_now, deadline)
             .await?;
@@ -999,10 +1001,11 @@ impl DurableContext {
             .map_err(BrokerError::from)?;
         self.lock_run_rows_in_id_order(&mut tx, target, deadline)
             .await?;
-        let (db_now, _) = crate::workflow_engine::durable::frontier::read_clock_and_limit_in(
-            &mut tx, self.log, deadline,
-        )
-        .await?;
+        let (db_now, _) =
+            crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in(
+                &mut tx, self.log, deadline,
+            )
+            .await?;
         let outcome = request_end_locked_in_tx(
             &mut tx,
             self.log,

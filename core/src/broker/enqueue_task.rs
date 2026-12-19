@@ -62,6 +62,7 @@ use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, PooledConnection,
     RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
+use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
 
 pub(crate) static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     "enqueue_read_clock_and_settings",
@@ -114,7 +115,8 @@ pub(crate) static LOAD_TASK_REGISTRATIONS: TypedStatement = TypedStatement::new(
          t.options_id, \
          t.run_limit_id, \
          t.run_limit_scope, \
-         l.name AS run_limit_name \
+         l.name AS run_limit_name, \
+         l.key_field AS run_limit_key_field \
      FROM horsies.horsies_task_names t \
      LEFT JOIN horsies.horsies_run_limits l ON l.run_limit_id = t.run_limit_id \
      WHERE t.name = ANY($1::text[])",
@@ -842,38 +844,44 @@ fn decode_task_registrations(
 ) -> Result<HashMap<String, RegisteredTaskMeta>, SendTaskError> {
     let mut task_map: HashMap<String, RegisteredTaskMeta> = HashMap::with_capacity(task_rows.len());
     for row in task_rows {
-        let name: String =
-            column(row, &LOAD_TASK_REGISTRATIONS, "name").map_err(BrokerError::from)?;
-        let task_name_id: i32 =
-            column(row, &LOAD_TASK_REGISTRATIONS, "task_name_id").map_err(BrokerError::from)?;
-        let kind: i16 = column(row, &LOAD_TASK_REGISTRATIONS, "kind").map_err(BrokerError::from)?;
-        let queue_id: Option<i16> =
-            column(row, &LOAD_TASK_REGISTRATIONS, "queue_id").map_err(BrokerError::from)?;
-        let execution_mode: Option<i16> =
-            column(row, &LOAD_TASK_REGISTRATIONS, "execution_mode").map_err(BrokerError::from)?;
-        let options_id: i32 =
-            column(row, &LOAD_TASK_REGISTRATIONS, "options_id").map_err(BrokerError::from)?;
-        let run_limit_id: Option<i32> =
-            column(row, &LOAD_TASK_REGISTRATIONS, "run_limit_id").map_err(BrokerError::from)?;
-        let run_limit_scope: Option<i16> =
-            column(row, &LOAD_TASK_REGISTRATIONS, "run_limit_scope").map_err(BrokerError::from)?;
-        let run_limit_name: Option<String> =
-            column(row, &LOAD_TASK_REGISTRATIONS, "run_limit_name").map_err(BrokerError::from)?;
-        task_map.insert(
-            name,
-            RegisteredTaskMeta {
-                task_name_id,
-                kind,
-                queue_id,
-                execution_mode,
-                options_id,
-                run_limit_id,
-                run_limit_scope,
-                run_limit_name,
-            },
-        );
+        let (name, meta) = task_registration_of_row(row)?;
+        task_map.insert(name, meta);
     }
     Ok(task_map)
+}
+
+/// The task name and the registration of one row of
+/// [`LOAD_TASK_REGISTRATIONS`]. Pure.
+///
+/// Errors: a column that does not decode, and a run limit whose columns break
+/// their CHECKs (see [`RegisteredRunLimit::of_columns`]).
+fn task_registration_of_row(
+    row: &crate::db::Row,
+) -> Result<(String, RegisteredTaskMeta), BrokerError> {
+    let statement = &LOAD_TASK_REGISTRATIONS;
+    let name: String = column(row, statement, "name")?;
+    let run_limit_id: Option<i32> = column(row, statement, "run_limit_id")?;
+    let run_limit_scope: Option<i16> = column(row, statement, "run_limit_scope")?;
+    let run_limit_name: Option<String> = column(row, statement, "run_limit_name")?;
+    let run_limit_key_field: Option<String> = column(row, statement, "run_limit_key_field")?;
+    let run_limit = RegisteredRunLimit::of_columns(
+        &format!("task {name:?}"),
+        RegisteredLimitColumns {
+            run_limit_id,
+            scope: run_limit_scope,
+            name: run_limit_name.as_deref(),
+            key_field: run_limit_key_field.as_deref(),
+        },
+    )?;
+    let meta = RegisteredTaskMeta {
+        task_name_id: column(row, statement, "task_name_id")?,
+        kind: column(row, statement, "kind")?,
+        queue_id: column(row, statement, "queue_id")?,
+        execution_mode: column(row, statement, "execution_mode")?,
+        options_id: column(row, statement, "options_id")?,
+        run_limit,
+    };
+    Ok((name, meta))
 }
 
 fn decode_override_queues(
@@ -1381,39 +1389,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     )
     .await
     .map_err(BrokerError::from)?;
-    let mut task_map: HashMap<String, RegisteredTaskMeta> = HashMap::with_capacity(task_rows.len());
-    for row in &task_rows {
-        let name: String =
-            column(row, &LOAD_TASK_REGISTRATIONS, "name").map_err(BrokerError::from)?;
-        let task_name_id: i32 =
-            column(row, &LOAD_TASK_REGISTRATIONS, "task_name_id").map_err(BrokerError::from)?;
-        let kind: i16 = column(row, &LOAD_TASK_REGISTRATIONS, "kind").map_err(BrokerError::from)?;
-        let queue_id: Option<i16> =
-            column(row, &LOAD_TASK_REGISTRATIONS, "queue_id").map_err(BrokerError::from)?;
-        let execution_mode: Option<i16> =
-            column(row, &LOAD_TASK_REGISTRATIONS, "execution_mode").map_err(BrokerError::from)?;
-        let options_id: i32 =
-            column(row, &LOAD_TASK_REGISTRATIONS, "options_id").map_err(BrokerError::from)?;
-        let run_limit_id: Option<i32> =
-            column(row, &LOAD_TASK_REGISTRATIONS, "run_limit_id").map_err(BrokerError::from)?;
-        let run_limit_scope: Option<i16> =
-            column(row, &LOAD_TASK_REGISTRATIONS, "run_limit_scope").map_err(BrokerError::from)?;
-        let run_limit_name: Option<String> =
-            column(row, &LOAD_TASK_REGISTRATIONS, "run_limit_name").map_err(BrokerError::from)?;
-        task_map.insert(
-            name,
-            RegisteredTaskMeta {
-                task_name_id,
-                kind,
-                queue_id,
-                execution_mode,
-                options_id,
-                run_limit_id,
-                run_limit_scope,
-                run_limit_name,
-            },
-        );
-    }
+    let task_map = decode_task_registrations(&task_rows)?;
 
     let unique_override_queues: Vec<String> = items
         .iter()
@@ -1777,19 +1753,15 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
 
                 match status.as_str() {
                     "REFUSED" => {
-                        // The registration names the limit of every limited task
-                        // (CHECK `horsies_task_names_run_limit_shape`, foreign key
-                        // to `horsies_run_limits`, whose name is NOT NULL).
+                        // `bind_registrations` gives a limited item the id, the
+                        // name and the key of its registered limit together.
                         let Some(limit_name) = r.run_limit_name.clone() else {
-                            return Err(BrokerError::RowDecode(RowDecodeError::Shape {
-                                statement: LOAD_TASK_REGISTRATIONS.name(),
-                                reason: format!(
-                                    "task send item {} arrives at run limit {run_limit_id}, whose \
-                                     name the task registration does not hold",
-                                    r.index
-                                ),
-                            })
-                            .into());
+                            panic!(
+                                "task send item {} arrives at run limit {run_limit_id} and holds \
+                                 no limit name: the resolve of its registration gives the id, \
+                                 the name and the key together",
+                                r.index
+                            );
                         };
                         let max_open =
                             read_run_limit_max_open(tx, log, run_limit_id, deadline).await?;

@@ -60,10 +60,12 @@ use crate::workflow_engine::args_merge::{
     decode_step_error_envelope, encode_end_join_not_met_envelope, encode_plain_null_bytes,
     encode_step_error_envelope, is_step_error_envelope, EndJoinNotMetDetail, UpstreamStepOutcome,
 };
+use crate::workflow_engine::child_failure::{child_run_failure_in, ChildRunFailure, EndedChild};
 use crate::workflow_engine::durable::step_hooks::hook_detail_target;
 use crate::workflow_engine::durable::{
     insert_durable_workflow_event_in, resolved_signal_event_at, DurableWorkflowEvent,
 };
+use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::graph_runtime::{
     encode_graph_shape, load_graph_shape_in, persist_and_lock_graph_shape_in,
     validate_graph_blueprint, ChildAtParentEnd, DecodedGraphShape, GraphBlueprint,
@@ -144,14 +146,6 @@ static LOCK_LIMIT_KEYS_EXCL_ASC: TypedStatement = TypedStatement::new(
         ParameterType::Int4Array,
         ParameterType::UuidArray,
     ],
-);
-
-static READ_CLOCK_AND_STORED_LIMIT: TypedStatement = TypedStatement::new(
-    "graph_steps_read_clock_and_limit",
-    "SELECT \
-         horsies.horsies_now() AS db_now, \
-         coalesce((SELECT stored_value_limit FROM horsies.horsies_cluster_settings LIMIT 1), $1::bigint) AS stored_value_limit",
-    &[ParameterType::Int8],
 );
 
 static LOAD_WORKFLOW_VERSION_META: TypedStatement = TypedStatement::new(
@@ -615,6 +609,8 @@ struct WorkflowRunLeafRow {
 
 /// The statement that reads a [`WorkflowRunLeafRow`].
 const LOAD_RUN_LEAF: &str = "graph_steps_load_run_leaf";
+/// The statement that reads every step row of a graph run.
+const LOAD_ALL_STEPS: &str = "graph_steps_load_all_steps";
 
 impl WorkflowRunLeafRow {
     /// The end and the task policy of this run in ending (state 4 or 5), as
@@ -1412,7 +1408,7 @@ async fn apply_stage2_commands_in(
         .await?;
     }
     if state != run.state {
-        let (db_now, _) = read_clock_and_limit_in(tx, log, deadline).await?;
+        let (db_now, _) = read_clock_and_stored_value_limit_in(tx, log, deadline).await?;
         let event_leaf =
             run_leaf.replacen("horsies_workflow_runs", "horsies_workflow_run_events", 1);
         // Cause 3: paused by the parent; cause 5: resumed by the parent.
@@ -1574,7 +1570,8 @@ async fn commit_stage2_build_and_dispatch_in(
         })?;
 
     // 3. Resolve registry metadata for all nodes in the shape (read-only).
-    let (db_now, stored_value_limit) = read_clock_and_limit_in(tx, log, deadline).await?;
+    let (db_now, stored_value_limit) =
+        read_clock_and_stored_value_limit_in(tx, log, deadline).await?;
     let reg = load_registry_lookup_in(tx, log, version_meta.workflow_id, &shape, deadline).await?;
 
     // Validate all referenced tasks, child workflows, and signals exist in registry!
@@ -1767,7 +1764,8 @@ async fn execute_stage1_slice_in(
         })?;
 
     // 2. Read-only snapshot BEFORE any in-flight row lock or write.
-    let (db_now, stored_value_limit) = read_clock_and_limit_in(tx, log, deadline).await?;
+    let (db_now, stored_value_limit) =
+        read_clock_and_stored_value_limit_in(tx, log, deadline).await?;
     let inbox = load_inbox_in(tx, log, begun.workflow_run_id, deadline).await?;
     let mut open_waits = load_open_waits_in(tx, log, begun.workflow_run_id, deadline).await?;
     let persisted_ready = load_ready_steps_in(tx, log, begun.workflow_run_id, deadline).await?;
@@ -1970,11 +1968,7 @@ async fn execute_stage1_slice_in(
                 // runs. A missing child is a defect, never an end made up from
                 // the item's outcome kind.
                 let Some(cid) = step.child_workflow_run_id else {
-                    return Err(inbox_shape_defect(
-                        begun.workflow_run_id,
-                        item,
-                        "names a step that holds no child run",
-                    ));
+                    return Err(started_child_step_without_child(begun.workflow_run_id, seq));
                 };
                 let (child_state, child_payload) = match load_run_row_in(
                     tx,
@@ -2026,31 +2020,23 @@ async fn execute_stage1_slice_in(
                 } else {
                     // Child failed/cancelled/expired: preserve child's direct error or
                     // EndJoinNotMet directly with no wrapper error code.
-                    let (err_code_str, envelope) = match child_payload {
-                        Some(raw) if is_step_error_envelope(&raw) => {
-                            let code = decode_step_error_envelope(&raw)
-                                .map_err(|err| RowDecodeError::Shape {
-                                    statement: LOAD_RUN_LEAF,
-                                    reason: format!(
-                                        "child workflow run {cid} of step {seq} stores an \
-                                         error envelope that does not decode: {err}"
-                                    ),
-                                })?
-                                .code;
-                            (code, raw)
-                        }
-                        _ => {
-                            resolve_graph_child_error_in(
-                                tx,
-                                log,
-                                cid,
-                                begun.retention_class_id,
-                                child_state,
-                                deadline,
-                            )
-                            .await?
-                        }
-                    };
+                    let ChildRunFailure {
+                        code: err_code_str,
+                        envelope,
+                    } = child_run_failure_in(
+                        tx,
+                        log,
+                        EndedChild {
+                            run: WorkflowRunLocation {
+                                workflow_run_id: cid,
+                                retention_class_id: begun.retention_class_id,
+                            },
+                            state: child_state,
+                            stored: child_payload.as_deref(),
+                        },
+                        deadline,
+                    )
+                    .await?;
                     let err_code_id =
                         resolve_or_fallback_error_code_id(tx, log, &reg, &err_code_str, deadline)
                             .await?;
@@ -2169,13 +2155,8 @@ async fn execute_stage1_slice_in(
                         deadline,
                     )
                     .await?;
-                    for step in steps.values() {
-                        if step.kind == 4 && step.state == 3 {
-                            if let Some(cid) = step.child_workflow_run_id {
-                                child_cascades
-                                    .push(ChildCascadeAction::Pause { child_run_id: cid });
-                            }
-                        }
+                    for cid in started_children_of(begun.workflow_run_id, &steps)? {
+                        child_cascades.push(ChildCascadeAction::Pause { child_run_id: cid });
                     }
                 }
                 Some(2) | Some(4) if run.state == 1 => {
@@ -2185,13 +2166,8 @@ async fn execute_stage1_slice_in(
                         emitted_notices = true;
                     }
                     if item.command == Some(2) {
-                        for step in steps.values() {
-                            if step.kind == 4 && step.state == 3 {
-                                if let Some(cid) = step.child_workflow_run_id {
-                                    child_cascades
-                                        .push(ChildCascadeAction::Resume { child_run_id: cid });
-                                }
-                            }
+                        for cid in started_children_of(begun.workflow_run_id, &steps)? {
+                            child_cascades.push(ChildCascadeAction::Resume { child_run_id: cid });
                         }
                     }
                 }
@@ -2263,13 +2239,8 @@ async fn execute_stage1_slice_in(
                     .await?;
 
                     // Cascade pause to open child workflows.
-                    for step in steps.values() {
-                        if step.kind == 4 && step.state == 3 {
-                            if let Some(cid) = step.child_workflow_run_id {
-                                child_cascades
-                                    .push(ChildCascadeAction::Pause { child_run_id: cid });
-                            }
-                        }
+                    for cid in started_children_of(begun.workflow_run_id, &steps)? {
+                        child_cascades.push(ChildCascadeAction::Pause { child_run_id: cid });
                     }
                 }
                 Some(7) if run.state == 2 => {
@@ -2321,13 +2292,8 @@ async fn execute_stage1_slice_in(
                     }
 
                     // Cascade resume to open child workflows.
-                    for step in steps.values() {
-                        if step.kind == 4 && step.state == 3 {
-                            if let Some(cid) = step.child_workflow_run_id {
-                                child_cascades
-                                    .push(ChildCascadeAction::Resume { child_run_id: cid });
-                            }
-                        }
+                    for cid in started_children_of(begun.workflow_run_id, &steps)? {
+                        child_cascades.push(ChildCascadeAction::Resume { child_run_id: cid });
                     }
                 }
                 Some(3) | Some(5) => {
@@ -3433,7 +3399,7 @@ async fn advance_graph_state_in(
         let mut open_child_steps: Vec<(i32, Uuid, ChildAtParentEnd)> = Vec::new();
         for s in steps.values().filter(|s| s.kind == 4 && s.state == 3) {
             let Some(cid) = s.child_workflow_run_id else {
-                continue;
+                return Err(started_child_step_without_child(run.id, s.step_seq));
             };
             open_child_steps.push((
                 s.step_seq,
@@ -3669,64 +3635,6 @@ fn build_graph_failure_envelope(
         primary_message,
     );
     encode_end_join_not_met_envelope(&detail)
-}
-
-async fn resolve_graph_child_error_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    cid: Uuid,
-    retention_class_id: i16,
-    child_state: i16,
-    deadline: WorkDeadline,
-) -> Result<(String, Vec<u8>), BrokerError> {
-    use crate::catalog::RunEndKind;
-    use crate::workflow_engine::hooks::end_cause::{
-        read_run_ending_event_in, run_end_cause, ResolvedEndCause,
-    };
-    use crate::workflow_engine::signals::target_run::workflow_run_leaves_in;
-
-    let end_kind = match child_state {
-        8 => Some(RunEndKind::Failed),
-        9 => Some(RunEndKind::Cancelled),
-        10 => Some(RunEndKind::DeadlinePassed),
-        _ => None,
-    };
-    if let Some(kind) = end_kind {
-        let child_loc = WorkflowRunLocation {
-            workflow_run_id: cid,
-            retention_class_id,
-        };
-        if let Some(leaves) = workflow_run_leaves_in(tx, log, child_loc, deadline).await? {
-            let event =
-                read_run_ending_event_in(tx, log, &leaves.events, child_loc, deadline).await?;
-            match run_end_cause(cid, kind, event) {
-                ResolvedEndCause::Cancel(cause) => {
-                    let code = cause.as_str().to_owned();
-                    let env = encode_step_error_envelope(&code, None, None);
-                    return Ok((code, env));
-                }
-                ResolvedEndCause::Deadline(cause) => {
-                    let code = cause.as_str().to_owned();
-                    let env = encode_step_error_envelope(&code, None, None);
-                    return Ok((code, env));
-                }
-                ResolvedEndCause::FailedByCommand { issuer, reason } => {
-                    let code = issuer.failure_cause().as_str().to_owned();
-                    let env = encode_step_error_envelope(&code, Some(&reason), None);
-                    return Ok((code, env));
-                }
-                ResolvedEndCause::NoCause | ResolvedEndCause::StoredError => {}
-            }
-        }
-    }
-    let fallback_code = match child_state {
-        9 => CancelCause::CancelledByOperator.as_str(),
-        10 => crate::catalog::DeadlineCause::WorkflowRunDeadlinePassed.as_str(),
-        _ => "END_JOIN_NOT_MET",
-    };
-    let env =
-        encode_step_error_envelope(fallback_code, Some("child workflow did not complete"), None);
-    Ok((fallback_code.to_owned(), env))
 }
 
 fn build_upstream_outcome_map(
@@ -4178,7 +4086,7 @@ async fn deliver_child_cascades(
     )
     .await?;
 
-    let (db_now, _) = read_clock_and_limit_in(&mut tx, log, deadline).await?;
+    let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, log, deadline).await?;
 
     let mut ordered: Vec<&ChildCascadeAction> = cascades.iter().collect();
     ordered.sort_by_key(|a| match a {
@@ -4483,28 +4391,6 @@ fn decode_build_input(
         .map_err(|err| format!("failed to decode workflow input: {err}"))
 }
 
-async fn read_clock_and_limit_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    deadline: WorkDeadline,
-) -> Result<(DateTime<Utc>, usize), BrokerError> {
-    let default_lim = i64::try_from(DEFAULT_STORED_VALUE_LIMIT_BYTES).unwrap_or(8_388_608);
-    let rows = query_in(
-        tx,
-        log,
-        &READ_CLOCK_AND_STORED_LIMIT
-            .bind()
-            .value(&default_lim)
-            .finish(),
-        deadline,
-    )
-    .await?;
-    let row = one_row(rows, &READ_CLOCK_AND_STORED_LIMIT)?;
-    let db_now: DateTime<Utc> = column(&row, &READ_CLOCK_AND_STORED_LIMIT, "db_now")?;
-    let lim: i64 = column(&row, &READ_CLOCK_AND_STORED_LIMIT, "stored_value_limit")?;
-    Ok((db_now, usize::try_from(lim.max(1_024)).unwrap_or(8_388_608)))
-}
-
 async fn load_inbox_on(
     conn: &mut crate::db::PooledConnection,
     log: StatementLog,
@@ -4562,6 +4448,40 @@ fn inbox_shape_defect(workflow_run_id: Uuid, item: &InboxRow, what: &str) -> Bro
             "inbox item {} (kind {}) of workflow run {workflow_run_id} {what} (CHECK \
              horsies_workflow_run_inbox_shape_by_kind)",
             item.seq, item.kind
+        ),
+    }
+    .into()
+}
+
+/// The child runs of the started child steps of graph run `workflow_run_id`,
+/// in step order. Pure.
+///
+/// Errors: [`BrokerError::RowDecode`] for a started child step that names no
+/// child run (see [`started_child_step_without_child`]).
+fn started_children_of(
+    workflow_run_id: Uuid,
+    steps: &BTreeMap<i32, StepRow>,
+) -> Result<Vec<Uuid>, BrokerError> {
+    steps
+        .values()
+        .filter(|step| step.kind == 4 && step.state == 3)
+        .map(|step| {
+            step.child_workflow_run_id
+                .ok_or_else(|| started_child_step_without_child(workflow_run_id, step.step_seq))
+        })
+        .collect()
+}
+
+/// The defect of the child step `step_seq` of graph run `workflow_run_id`,
+/// started and naming no child run: the start of a child step
+/// (`prepare_child_root_in`) writes the child run's id in the statement that
+/// writes its state 3, and no writer clears it. Pure.
+fn started_child_step_without_child(workflow_run_id: Uuid, step_seq: i32) -> BrokerError {
+    RowDecodeError::Shape {
+        statement: LOAD_ALL_STEPS,
+        reason: format!(
+            "child step {step_seq} of graph run {workflow_run_id} is started and names no child \
+             run: the start of a child step writes its child run with its state"
         ),
     }
     .into()
@@ -4666,7 +4586,7 @@ async fn load_all_steps_in(
     let rows = query_unnamed_in(
         tx,
         log,
-        "graph_steps_load_all_steps",
+        LOAD_ALL_STEPS,
         &sql,
         &[ParameterType::Uuid, ParameterType::Int2],
         &[&workflow_run_id, &retention_class_id],
@@ -4679,7 +4599,7 @@ async fn load_all_steps_in(
         let col = |name: &'static str| {
             move |cause: tokio_postgres::Error| {
                 BrokerError::RowDecode(RowDecodeError::Column {
-                    statement: "graph_steps_load_all_steps",
+                    statement: LOAD_ALL_STEPS,
                     column: name,
                     cause,
                 })
@@ -4707,7 +4627,7 @@ async fn load_all_steps_in(
             (rem, succ, fail)
         else {
             return Err(RowDecodeError::Shape {
-                statement: "graph_steps_load_all_steps",
+                statement: LOAD_ALL_STEPS,
                 reason: format!(
                     "graph step {step_seq} of workflow run {workflow_run_id} has the dependency \
                      counters {rem:?}, {succ:?}, {fail:?}: the step flush writes all three"

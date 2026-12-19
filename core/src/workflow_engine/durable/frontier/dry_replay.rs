@@ -28,8 +28,8 @@ use std::time::Instant;
 
 use super::{
     durable_run_input, load_active_segment_outcomes_in, load_active_segment_steps_in,
-    load_durable_run_row_in, load_root_origin_on, read_clock_and_limit_in, DurableContext,
-    LeafNames, VersionMeta, LOAD_VERSION_META,
+    load_durable_run_row_in, load_root_origin_on, DurableContext, LeafNames, VersionMeta,
+    LOAD_VERSION_META,
 };
 use crate::broker::claims::{load_retention_classes_on, retention_leaf_name};
 use crate::broker::core_rows::{checkout_batch, column, query_in, StatementLog};
@@ -44,6 +44,7 @@ use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::workflow_engine::durable::body_panic::{legacy_result, settle_raw_body_end, CaughtBody};
 use crate::workflow_engine::durable::replay::ReplayCursor;
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult};
+use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::hooks::HookTargetCache;
 use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineDetail};
 use crate::workflow_engine::wake_up::BegunWakeUp;
@@ -383,7 +384,8 @@ async fn read_journal(
     else {
         return Ok(None);
     };
-    let (_now, stored_value_limit) = read_clock_and_limit_in(tx, log, deadline).await?;
+    let (_now, stored_value_limit) =
+        read_clock_and_stored_value_limit_in(tx, log, deadline).await?;
     let Some(version_meta) =
         load_version_meta_in(tx, log, row.workflow_version_id, deadline).await?
     else {
