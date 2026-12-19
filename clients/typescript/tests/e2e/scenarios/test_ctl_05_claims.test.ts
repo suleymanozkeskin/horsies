@@ -250,7 +250,7 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
 
           for (const stage of ["assess", "verify"]) {
             for (const label of ["C1", "C2", "C3"]) {
-              starts[`${stage}:${label}`] = 1;
+              starts[invariants.pairKey(stage, label)] = 1;
             }
           }
 

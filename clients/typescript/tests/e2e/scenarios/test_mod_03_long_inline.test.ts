@@ -55,8 +55,8 @@ async function runScenario(mode: Mode): Promise<void> {
         nap: new Set([napKey(KEY, "warm")]),
       });
       await invariants.checkBodyStarts(url, {
-        [`nap:${napKey(KEY, "warm")}`]: 1,
-        [`nap:${napKey(KEY, "long")}`]: 1,
+        [invariants.pairKey("nap", napKey(KEY, "warm"))]: 1,
+        [invariants.pairKey("nap", napKey(KEY, "long"))]: 1,
       });
 
       // crash_traceable: the wake-up that the limit ended names the code that the mode gives it, once.

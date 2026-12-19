@@ -326,16 +326,16 @@ describe("GRF-02 join edge cases skip fail and complete as the joins say", () =>
           const starts: Record<string, number> = {};
 
           for (const key of EXPECTED_OK) {
-            starts[`ok:${key}`] = 1;
+            starts[invariants.pairKey("ok", key)] = 1;
           }
 
           for (const key of EXPECTED_BOOM) {
-            starts[`boom:${key}`] = 1;
+            starts[invariants.pairKey("boom", key)] = 1;
           }
 
-          starts[`slow:${QUORUM}:p3`] = 1;
-          starts[`blocker:${LATE}:blocker`] = 1;
-          starts[`flaky:${RETRY}:flaky`] = 1;
+          starts[invariants.pairKey("slow", `${QUORUM}:p3`)] = 1;
+          starts[invariants.pairKey("blocker", `${LATE}:blocker`)] = 1;
+          starts[invariants.pairKey("flaky", `${RETRY}:flaky`)] = 1;
           await invariants.checkBodyStarts(url, starts);
           await invariants.checkNoStuckRun(app);
         });

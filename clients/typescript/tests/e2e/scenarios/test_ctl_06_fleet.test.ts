@@ -268,9 +268,9 @@ async function runFleet(
       checkpoint: new Set([LABEL]),
     });
     await invariants.checkBodyStarts(url, {
-      [`tidy:${SWEEPER}`]: 1,
-      [`checkpoint:${LABEL}`]: 2,
-      [`hold:${LISTENER}`]: 2,
+      [invariants.pairKey("tidy", SWEEPER)]: 1,
+      [invariants.pairKey("checkpoint", LABEL)]: 2,
+      [invariants.pairKey("hold", LISTENER)]: 2,
     });
     await invariants.checkTokensGrow(url, "hold");
     await invariants.checkOrigin(app, root, { kind: "SENT_BY_CALLER" });

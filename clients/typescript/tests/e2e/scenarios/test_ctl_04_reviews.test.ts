@@ -238,14 +238,14 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
             saw_stop: new Set([`${CASE}:TASK_RUN_CANCEL`]),
           };
           const starts: Record<string, number> = {
-            [`score:${CASE}`]: 1,
-            [`notify:${CASE}`]: 1,
+            [invariants.pairKey("score", CASE)]: 1,
+            [invariants.pairKey("notify", CASE)]: 1,
           };
 
           if (isolated) {
             effects["hold_left"] = new Set([CASE]);
-            starts[`hold_killed:${CASE}`] = 1;
-            starts[`hold_left:${CASE}`] = 1;
+            starts[invariants.pairKey("hold_killed", CASE)] = 1;
+            starts[invariants.pairKey("hold_left", CASE)] = 1;
           }
 
           await invariants.checkEffectsOnce(url, effects);

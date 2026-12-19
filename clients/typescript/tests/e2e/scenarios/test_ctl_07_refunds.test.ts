@@ -238,8 +238,8 @@ describe("CTL-07 the refund desk", () => {
         });
         assert.deepEqual(await ledger.repeats(url), []);
         await invariants.checkBodyStarts(url, {
-          [`pay:${GRAPH}`]: 3,
-          [`flow:${FLOW}`]: 2,
+          [invariants.pairKey("pay", GRAPH)]: 3,
+          [invariants.pairKey("flow", FLOW)]: 2,
         });
         await invariants.checkNoStuckRun(app);
       });

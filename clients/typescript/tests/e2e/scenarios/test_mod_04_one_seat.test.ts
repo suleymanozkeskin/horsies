@@ -96,7 +96,7 @@ describe("MOD-04 one seat", () => {
           await invariants.checkEffectsOnce(url, { step: keys });
           await invariants.checkBodyStarts(
             url,
-            Object.fromEntries([...keys].map((key) => [`step:${key}`, 1])),
+            Object.fromEntries([...keys].map((key) => [invariants.pairKey("step", key), 1])),
           );
 
           // No step ended TASK_TIMEOUT (its wait for the seat is not part of its timeout): one completed attempt each.

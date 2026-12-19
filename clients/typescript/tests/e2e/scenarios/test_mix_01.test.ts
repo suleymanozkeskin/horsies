@@ -1,11 +1,10 @@
 // Scenario MIX-01: claims intake across the two seat kinds the TypeScript client supports.
 // Ported: worker kill, isolated scan child kill, blocked shared loop (costs only its own child, names culprit and
 // neighbour).
-// The blocked-loop tests are test.failing because of the TypeScript product finding in
-// test_ts_bug_blocked_loop_culprit.test.ts: the client never calls addon.loopHold/loopRelease around task bodies, so
-// the host-loop watch reports holder Unknown and the worker loses the culprit with
-// ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS (and its neighbour too) instead of TASK_BLOCKED_EVENT_LOOP and
-// NEIGHBOUR_BLOCKED_LOOP.
+// The blocked-loop tests run their worker on Node: Node's Promise hooks mark the run at each continuation, so the
+// host-loop watch names the run whose code blocks the loop after an await (TASK_BLOCKED_EVENT_LOOP) and its neighbours
+// (NEIGHBOUR_BLOCKED_LOOP). Bun has no Promise hooks; there only a block before the first await of a body is named
+// (horsies/src/v9/loop_marks.ts). Regression test: test_ts_bug_blocked_loop_culprit.test.ts.
 // Not ported because their point is a shared_thread seat that cannot be interrupted (the TypeScript client has no
 // thread seat):
 // - mix_01_a_cancel_while_the_thread_step_runs_ends_the_run_after_the_thread_body_returns
@@ -79,7 +78,7 @@ async function runBlockedLoopEvent(
   claimId: string,
 ): Promise<BlockedLoopRun> {
   const prog = program();
-  const worker = workers.start(CLAIMS_LOCATOR, { name: "w1" });
+  const worker = workers.start(CLAIMS_LOCATOR, { name: "w1", runtime: "NODE" });
 
   return await harness.openApp(prog.definitions, url, async (app) => {
     await helpersH.liveWorkerId(app, worker.pid);
@@ -123,10 +122,10 @@ async function runBlockedLoopEvent(
       block: new Set([claimId]),
     });
     await invariants.checkBodyStarts(url, {
-      [`scan:${claimId}`]: 1,
-      [`score:${claimId}`]: 1,
-      [`record:${claimId}`]: 2,
-      [`block:${claimId}`]: 2,
+      [invariants.pairKey("scan", claimId)]: 1,
+      [invariants.pairKey("score", claimId)]: 1,
+      [invariants.pairKey("record", claimId)]: 2,
+      [invariants.pairKey("block", claimId)]: 2,
     });
     await invariants.checkTokensGrow(url, "record");
     await invariants.checkTokensGrow(url, "block");
@@ -175,9 +174,9 @@ describe("MIX-01 claims intake across two seat kinds", () => {
           record: new Set([claimId]),
         });
         await invariants.checkBodyStarts(url, {
-          [`scan:${claimId}`]: 2,
-          [`score:${claimId}`]: 2,
-          [`record:${claimId}`]: 1,
+          [invariants.pairKey("scan", claimId)]: 2,
+          [invariants.pairKey("score", claimId)]: 2,
+          [invariants.pairKey("record", claimId)]: 1,
         });
         await invariants.checkTokensGrow(url, "scan");
         await invariants.checkTokensGrow(url, "score");
@@ -227,9 +226,9 @@ describe("MIX-01 claims intake across two seat kinds", () => {
           record: new Set([claimId]),
         });
         await invariants.checkBodyStarts(url, {
-          [`scan:${claimId}`]: 2,
-          [`score:${claimId}`]: 1,
-          [`record:${claimId}`]: 1,
+          [invariants.pairKey("scan", claimId)]: 2,
+          [invariants.pairKey("score", claimId)]: 1,
+          [invariants.pairKey("record", claimId)]: 1,
         });
         await invariants.checkTokensGrow(url, "scan");
         const scanAttempts = await invariants.attempts(app, scanRun);
@@ -264,7 +263,7 @@ describe("MIX-01 claims intake across two seat kinds", () => {
     });
   }, 180_000);
 
-  test.failing("mix_01_a_blocked_shared_loop_costs_only_its_own_child_and_intake_completes", async () => {
+  test("mix_01_a_blocked_shared_loop_costs_only_its_own_child_and_intake_completes", async () => {
     await harness.withScenario("mix01_blocked_loop_costs", async ({ url, workers }) => {
       const found = await runBlockedLoopEvent(url, workers, "claim-b");
       const culpritEnd = found.culpritFirstAttempt.end;
@@ -293,7 +292,7 @@ describe("MIX-01 claims intake across two seat kinds", () => {
     });
   }, 240_000);
 
-  test.failing("mix_01_a_blocked_shared_loop_names_the_culprit_and_the_neighbour", async () => {
+  test("mix_01_a_blocked_shared_loop_names_the_culprit_and_the_neighbour", async () => {
     await harness.withScenario("mix01_blocked_loop_names", async ({ url, workers }) => {
       const found = await runBlockedLoopEvent(url, workers, "claim-n");
       const culpritEnd = found.culpritFirstAttempt.end;

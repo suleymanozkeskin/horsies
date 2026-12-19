@@ -387,9 +387,7 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
           }
 
           for (const [label, taskRun] of taskRuns) {
-            const separator = label.indexOf(":");
-            const body = label.slice(0, separator);
-            const orderId = label.slice(separator + 1);
+            const [body, orderId] = invariants.decodePairKey(label);
             const state = await app.state(taskRun);
 
             assert.equal(state.kind, "FOUND", JSON.stringify(state));

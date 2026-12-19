@@ -1,10 +1,10 @@
 // Scenario MIX-02: the nightly ledger graph across the two seat kinds the TypeScript client supports.
 // Ported: worker kill, shared async child kill (costs only its node), blocked shared loop (costs only the node that
 // blocks it, names the node).
-// The blocked-loop tests are test.failing because of the TypeScript product finding in
-// test_ts_bug_blocked_loop_culprit.test.ts: the client never calls addon.loopHold/loopRelease around task bodies, so
-// the host-loop watch reports holder Unknown and the isolated occupant of the killed shared child ends
-// ATTEMPT_CRASHED_ITS_CHILD_PROCESS instead of TASK_BLOCKED_EVENT_LOOP.
+// The blocked-loop tests run their worker on Node: Node's Promise hooks mark the run at each continuation, so the
+// host-loop watch names the run whose code blocks the loop after an await (TASK_BLOCKED_EVENT_LOOP) and its neighbours
+// (NEIGHBOUR_BLOCKED_LOOP). Bun has no Promise hooks; there only a block before the first await of a body is named
+// (horsies/src/v9/loop_marks.ts). Regression test: test_ts_bug_blocked_loop_culprit.test.ts.
 // Not ported because their point is a shared_thread seat that cannot be interrupted (the TypeScript client has no
 // thread seat):
 // - mix_02_a_cancel_while_the_thread_node_runs_ends_the_graph_after_the_thread_body_returns
@@ -105,7 +105,7 @@ async function runBlockedBooksEvent(
   period: string,
 ): Promise<BlockedBooksRun> {
   const prog = program();
-  const worker = workers.start(BOOKS_LOCATOR, { name: "w1" });
+  const worker = workers.start(BOOKS_LOCATOR, { name: "w1", runtime: "NODE" });
 
   return await harness.openApp(prog.definitions, url, async (app) => {
     await helpersH.liveWorkerId(app, worker.pid);
@@ -125,10 +125,10 @@ async function runBlockedBooksEvent(
     await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
     await invariants.checkEffectsOnce(url, allBooksEffects(period));
     await invariants.checkBodyStarts(url, {
-      [`extract:${period}`]: 1,
-      [`transform:${period}`]: 2,
-      [`load:${period}`]: 1,
-      [`reconcile:${period}`]: 1,
+      [invariants.pairKey("extract", period)]: 1,
+      [invariants.pairKey("transform", period)]: 2,
+      [invariants.pairKey("load", period)]: 1,
+      [invariants.pairKey("reconcile", period)]: 1,
     });
     await invariants.checkTokensGrow(url, "transform");
     const transformRun = runs["transform"];
@@ -186,10 +186,10 @@ describe("MIX-02 nightly ledger graph across two seat kinds", () => {
         await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
         await invariants.checkEffectsOnce(url, allBooksEffects(period));
         await invariants.checkBodyStarts(url, {
-          [`extract:${period}`]: 2,
-          [`transform:${period}`]: 2,
-          [`load:${period}`]: 2,
-          [`reconcile:${period}`]: 1,
+          [invariants.pairKey("extract", period)]: 2,
+          [invariants.pairKey("transform", period)]: 2,
+          [invariants.pairKey("load", period)]: 2,
+          [invariants.pairKey("reconcile", period)]: 1,
         });
 
         for (const node of BOOKS_NODES) {
@@ -250,10 +250,10 @@ describe("MIX-02 nightly ledger graph across two seat kinds", () => {
         await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
         await invariants.checkEffectsOnce(url, allBooksEffects(period));
         await invariants.checkBodyStarts(url, {
-          [`extract:${period}`]: 1,
-          [`transform:${period}`]: 2,
-          [`load:${period}`]: 1,
-          [`reconcile:${period}`]: 1,
+          [invariants.pairKey("extract", period)]: 1,
+          [invariants.pairKey("transform", period)]: 2,
+          [invariants.pairKey("load", period)]: 1,
+          [invariants.pairKey("reconcile", period)]: 1,
         });
         await invariants.checkTokensGrow(url, "transform");
         const transformRun = runs["transform"];
@@ -296,7 +296,7 @@ describe("MIX-02 nightly ledger graph across two seat kinds", () => {
     });
   }, 180_000);
 
-  test.failing("mix_02_a_blocked_shared_loop_costs_only_the_node_that_blocks_it", async () => {
+  test("mix_02_a_blocked_shared_loop_costs_only_the_node_that_blocks_it", async () => {
     await harness.withScenario("mix02_blocked_loop_costs", async ({ url, workers }) => {
       const found = await runBlockedBooksEvent(url, workers, "2026-08");
       const end = found.culpritFirstAttempt.end;
@@ -309,7 +309,7 @@ describe("MIX-02 nightly ledger graph across two seat kinds", () => {
     });
   }, 240_000);
 
-  test.failing("mix_02_a_blocked_shared_loop_names_the_node_that_blocked_it", async () => {
+  test("mix_02_a_blocked_shared_loop_names_the_node_that_blocked_it", async () => {
     await harness.withScenario("mix02_blocked_loop_names", async ({ url, workers }) => {
       const found = await runBlockedBooksEvent(url, workers, "2026-07");
       const end = found.culpritFirstAttempt.end;

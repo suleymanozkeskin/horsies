@@ -1,10 +1,9 @@
 // Scenario MOD-02: a body that spoils a shared child (a blocked event loop) beside a durable wake-up.
 // The TypeScript client has no shared_thread seat: the scenario runs on shared_async only.
-// test.failing: TypeScript product finding, reproduced by test_ts_bug_blocked_loop_culprit.test.ts. The client never
-// calls addon.loopHold/loopRelease around task bodies, so the host-loop watch reports holder Unknown; the worker kills
-// the shared child without naming the culprit, the culprit ends ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS (not
-// TASK_BLOCKED_EVENT_LOOP) and the neighbour step ends ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS (not
-// NEIGHBOUR_BLOCKED_LOOP), so its retry policy never runs and the second start never comes.
+// The test runs its worker on Node: Node's Promise hooks mark the run at each continuation, so the
+// host-loop watch names the run whose code blocks the loop after an await (TASK_BLOCKED_EVENT_LOOP) and its neighbours
+// (NEIGHBOUR_BLOCKED_LOOP). Bun has no Promise hooks; there only a block before the first await of a body is named
+// (horsies/src/v9/loop_marks.ts). Regression test: test_ts_bug_blocked_loop_culprit.test.ts.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -43,13 +42,13 @@ function endCode(attempt: H.AttemptEnded): H.BuiltInCode {
 }
 
 describe("MOD-02 noisy neighbours", () => {
-  test.failing("mod_02_a_spoiled_shared_child_kills_its_neighbours_and_the_durable_run_still_completes [shared_async]", async () => {
+  test("mod_02_a_spoiled_shared_child_kills_its_neighbours_and_the_durable_run_still_completes [shared_async]", async () => {
     await harness.withScenario("mod02_shared_async", async ({ url, workers }) => {
       const prog = program("shared_async");
       const culpritCode: H.BuiltInCode = "TASK_BLOCKED_EVENT_LOOP";
       const neighbourCode: H.BuiltInCode = "NEIGHBOUR_BLOCKED_LOOP";
       const wakeUpCode: H.WakeUpEndCode = "KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP";
-      const worker = workers.start("noisy:shared_async", { name: "w1" });
+      const worker = workers.start("noisy:shared_async", { name: "w1", runtime: "NODE" });
 
       await harness.openApp(prog.definitions, url, async (app) => {
         const workerId = await helpersH.liveWorkerId(app, worker.pid);
@@ -135,9 +134,9 @@ describe("MOD-02 noisy neighbours", () => {
           culprit: new Set([KEY]),
         });
         await invariants.checkBodyStarts(url, {
-          [`step:${KEY}`]: 2,
-          [`inline:${KEY}`]: 1,
-          [`culprit:${KEY}`]: 2,
+          [invariants.pairKey("step", KEY)]: 2,
+          [invariants.pairKey("inline", KEY)]: 1,
+          [invariants.pairKey("culprit", KEY)]: 2,
         });
         await invariants.checkTokensGrow(url, "step");
         await invariants.checkTokensGrow(url, "culprit");

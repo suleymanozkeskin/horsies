@@ -250,7 +250,7 @@ describe("MOD-01 render jobs", () => {
             url,
             Object.fromEntries(
               keys.map(([body, key]) => [
-                `${body}:${key}`,
+                invariants.pairKey(body, key),
                 lost.has(keyLabel(body, key)) ? 2 : 1,
               ]),
             ),

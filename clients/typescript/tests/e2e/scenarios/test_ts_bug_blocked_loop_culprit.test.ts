@@ -1,14 +1,17 @@
-// Smallest reproduction of the TypeScript product finding that the blocked-loop tests of MIX-01, MIX-02 and MIX-03
-// hit: the TypeScript client never marks the task run that holds the host event loop (`addon.loopHold(taskId)` and
-// `loopRelease()` around the synchronous part of each task body and each continuation; the native bridge has the
-// methods in bridge/src/child/loop_watch.rs, but v9/app.ts calls none of them). The host-loop watch of a shared async
-// child therefore samples holder Unknown, the worker kills the shared child without naming a culprit, and the culprit
-// ends ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS (or ATTEMPT_CRASHED_ITS_CHILD_PROCESS when it was alone in the child)
-// instead of TASK_BLOCKED_EVENT_LOOP. A neighbour also ends ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS instead of
-// NEIGHBOUR_BLOCKED_LOOP.
-
+// Regression test of the TypeScript defect that MOD-02 and MIX-01 to -03 found: the client marks the task run that holds
+// the host event loop, so a shared async task that blocks the loop ends TASK_BLOCKED_EVENT_LOOP. The blocker blocks
+// after an await, so the worker runs on Node, whose Promise hooks mark the run at each continuation (Bun has none:
+// horsies/src/v9/loop_marks.ts). A body that blocks before its first await is named on Bun too: the client holds the
+// run for the synchronous part of each body call.
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, test } from "bun:test";
+
+import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from "../../../horsies/src/index.ts";
+import { BIN_PATH, endedWithin, spawnWorker, untilLive, workerModuleSource } from "../../support/cli_worker.ts";
+import { withTempDatabase } from "../../support/pg.ts";
 
 import * as harness from "./harness.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -19,11 +22,11 @@ import { program } from "./programs/claims.ts";
 
 const LOCATOR = "mix_claims:shared_async";
 
-describe("TypeScript finding: a blocked shared event loop names its culprit", () => {
-  test.failing("smallest reproduction: a shared async task that blocks the event loop ends with TASK_BLOCKED_EVENT_LOOP", async () => {
+describe("a blocked shared event loop names its culprit", () => {
+  test("a shared async task that blocks the event loop after an await ends with TASK_BLOCKED_EVENT_LOOP (Node worker)", async () => {
     await harness.withScenario("ts_bug_blocked_loop", async ({ url, workers }) => {
       const prog = program();
-      const worker = workers.start(LOCATOR, { name: "w1" });
+      const worker = workers.start(LOCATOR, { name: "w1", runtime: "NODE" });
 
       await harness.openApp(prog.definitions, url, async (app) => {
         await helpersH.liveWorkerId(app, worker.pid);
@@ -46,4 +49,86 @@ describe("TypeScript finding: a blocked shared event loop names its culprit", ()
       });
     });
   }, 120_000);
+});
+
+/** A body that blocks the loop in the synchronous part of its call (no await before the block). */
+const SYNC_BLOCKER_SOURCE = `
+const blocker = defineTask({
+  name: "ts_bug_sync_blocker",
+  input: h.int(),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(60),
+  retention: Retention.days(1),
+});
+const implementations = [
+  implement(blocker, async (_attempt, seconds) => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000);
+    return ok(seconds);
+  }),
+];
+`;
+
+const SYNC_BLOCKER = defineTask({
+  name: "ts_bug_sync_blocker",
+  input: h.int(),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(60),
+  retention: Retention.days(1),
+});
+
+describe("a blocked shared event loop names its culprit on the runtime of the tests", () => {
+  test("a body that blocks the loop before its first await ends with TASK_BLOCKED_EVENT_LOOP", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "horsies-sync-blocker-"));
+
+    try {
+      await withTempDatabase("ts_bug_sync_blocker", async (url) => {
+        const modulePath = path.join(directory, "worker_module.ts");
+
+        writeFileSync(modulePath, workerModuleSource(SYNC_BLOCKER_SOURCE), "utf8");
+
+        const worker = spawnWorker([BIN_PATH, "worker", modulePath], url);
+        const created = Horsies.create(Definitions({ tasks: [implement(SYNC_BLOCKER, async () => ok(0))] }), {
+          database: { url },
+        });
+
+        assert.equal(created.kind, "OK", JSON.stringify(created));
+
+        if (created.kind !== "OK") {
+          return;
+        }
+
+        const client = created.value;
+
+        try {
+          await untilLive(client, worker.stderr);
+          const sent = await client.send(SYNC_BLOCKER, 30);
+
+          assert.equal(sent.kind, "SENT", JSON.stringify(sent));
+
+          if (sent.kind !== "SENT") {
+            return;
+          }
+
+          const end = await client.wait(sent.run, { maxWait: mix.LOOP_BLOCK_BOUND });
+
+          assert.equal(end.kind, "NOT_COMPLETED", JSON.stringify(end));
+
+          if (end.kind === "NOT_COMPLETED") {
+            const reason = end.reason as unknown as { readonly kind: string; readonly code: string };
+
+            assert.equal(reason.kind, "SYSTEM_FAILURE", JSON.stringify(end));
+            assert.equal(reason.code, "TASK_BLOCKED_EVENT_LOOP", JSON.stringify(end));
+          }
+        } finally {
+          worker.child.kill("SIGTERM");
+          await endedWithin(worker.ended);
+          await client.close();
+        }
+      });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }, 180_000);
 });

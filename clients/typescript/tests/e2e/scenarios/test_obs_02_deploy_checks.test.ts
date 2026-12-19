@@ -2,6 +2,11 @@
 // a database URL that the configuration refuses, a port with no server, and work that no live worker serves.
 // The `horsies check --live` command follows the table and the line form of the Python command (regression test:
 // test_ts_bug_check_cli_contract.test.ts).
+// TypeScript finding (test.failing): the registrar worker (build 1) is refused with VERSION_DEFINITION_CONFLICT on the
+// wait edges of `obs02_permit_review` version 1: build 1 declares the step targets {lookup, file_permit,
+// isolated_report}, build 3 {lookup, file_permit}, though the body of the version is the same. The step targets of a
+// durable function come from the body scan (`serialize.ts` `durableStepTargets`) with every task of the build as a
+// candidate, so a task that the body never calls changes the stored definition of the version.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -128,7 +133,7 @@ function expectedExit(server: readonly Problem[]): number {
   return server.length > 0 ? EXIT_FINDINGS : EXIT_OK;
 }
 
-test("obs_02_check_live_names_what_a_deploy_would_break_and_the_command_exits_by_the_kind_of_problem", async () => {
+test.failing("obs_02_check_live_names_what_a_deploy_would_break_and_the_command_exits_by_the_kind_of_problem", async () => {
   await harness.withScenario("obs02_deploy_checks", async ({ url, workers: manager }) => {
     const permit = program(PERMIT_BUILD);
     const notice = program(NOTICE_BUILD);

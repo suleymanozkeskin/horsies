@@ -1,10 +1,10 @@
 // Scenario MIX-03: a dispatch across the two seat kinds the TypeScript client supports.
 // Ported: isolated pack child kill (the durable waits on its child graph), blocked shared loop (costs only its own
 // child and the durable goes on, names culprit and neighbour).
-// The blocked-loop tests are test.failing because of the TypeScript product finding in
-// test_ts_bug_blocked_loop_culprit.test.ts: the client never calls addon.loopHold/loopRelease around task bodies, so
-// the host-loop watch reports holder Unknown and the culprit and its neighbour both end
-// ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS instead of TASK_BLOCKED_EVENT_LOOP and NEIGHBOUR_BLOCKED_LOOP.
+// The blocked-loop tests run their worker on Node: Node's Promise hooks mark the run at each continuation, so the
+// host-loop watch names the run whose code blocks the loop after an await (TASK_BLOCKED_EVENT_LOOP) and its neighbours
+// (NEIGHBOUR_BLOCKED_LOOP). Bun has no Promise hooks; there only a block before the first await of a body is named
+// (horsies/src/v9/loop_marks.ts). Regression test: test_ts_bug_blocked_loop_culprit.test.ts.
 // Not ported because their point is a shared_thread wake-up that cannot be interrupted (the TypeScript client has no
 // thread seat):
 // - mix_03_a_cancel_of_the_root_waits_for_the_inline_step_of_the_thread_wake_up
@@ -197,7 +197,7 @@ async function runBlockedDispatchEvent(
   dispatchId: string,
 ): Promise<BlockedDispatchRun> {
   const prog = program();
-  const worker = workers.start(STOPS_LOCATOR, { name: "w1" });
+  const worker = workers.start(STOPS_LOCATOR, { name: "w1", runtime: "NODE" });
 
   return await harness.openApp(prog.definitions, url, async (app) => {
     await helpersH.liveWorkerId(app, worker.pid);
@@ -240,13 +240,13 @@ async function runBlockedDispatchEvent(
       block: new Set([dispatchId]),
     });
     await invariants.checkBodyStarts(url, {
-      [`quote:${dispatchId}`]: 1,
-      [`pack:${dispatchId}:a`]: 1,
-      [`pack:${dispatchId}:b`]: 1,
-      [`seal:${dispatchId}`]: 2,
-      [`ship:${dispatchId}`]: 1,
-      [`summary:${dispatchId}`]: 1,
-      [`block:${dispatchId}`]: 2,
+      [invariants.pairKey("quote", dispatchId)]: 1,
+      [invariants.pairKey("pack", `${dispatchId}:a`)]: 1,
+      [invariants.pairKey("pack", `${dispatchId}:b`)]: 1,
+      [invariants.pairKey("seal", dispatchId)]: 2,
+      [invariants.pairKey("ship", dispatchId)]: 1,
+      [invariants.pairKey("summary", dispatchId)]: 1,
+      [invariants.pairKey("block", dispatchId)]: 2,
     });
 
     for (const item of DISPATCH_ITEMS) {
@@ -326,12 +326,12 @@ describe("MIX-03 dispatch across two seat kinds under stops", () => {
         await checkCompletedDispatch(app, root, order, dispatchId, end);
         await invariants.checkEffectsOnce(url, expectedStopsEffects(dispatchId));
         await invariants.checkBodyStarts(url, {
-          [`quote:${dispatchId}`]: 1,
-          [`pack:${dispatchId}:a`]: 2,
-          [`pack:${dispatchId}:b`]: 1,
-          [`seal:${dispatchId}`]: 1,
-          [`ship:${dispatchId}`]: 1,
-          [`summary:${dispatchId}`]: 1,
+          [invariants.pairKey("quote", dispatchId)]: 1,
+          [invariants.pairKey("pack", `${dispatchId}:a`)]: 2,
+          [invariants.pairKey("pack", `${dispatchId}:b`)]: 1,
+          [invariants.pairKey("seal", dispatchId)]: 1,
+          [invariants.pairKey("ship", dispatchId)]: 1,
+          [invariants.pairKey("summary", dispatchId)]: 1,
         });
 
         const runA = runs["a"];
@@ -369,7 +369,7 @@ describe("MIX-03 dispatch across two seat kinds under stops", () => {
     });
   }, 180_000);
 
-  test.failing("mix_03_a_blocked_shared_loop_costs_only_its_own_child_and_the_thread_durable_goes_on", async () => {
+  test("mix_03_a_blocked_shared_loop_costs_only_its_own_child_and_the_thread_durable_goes_on", async () => {
     await harness.withScenario("mix03_blocked_loop_costs", async ({ url, workers }) => {
       const found = await runBlockedDispatchEvent(url, workers, "d-block");
       const culpritEnd = found.culpritFirstAttempt.end;
@@ -398,7 +398,7 @@ describe("MIX-03 dispatch across two seat kinds under stops", () => {
     });
   }, 240_000);
 
-  test.failing("mix_03_a_blocked_shared_loop_names_the_culprit_and_the_neighbour", async () => {
+  test("mix_03_a_blocked_shared_loop_names_the_culprit_and_the_neighbour", async () => {
     await harness.withScenario("mix03_blocked_loop_names", async ({ url, workers }) => {
       const found = await runBlockedDispatchEvent(url, workers, "d-name");
       const culpritEnd = found.culpritFirstAttempt.end;

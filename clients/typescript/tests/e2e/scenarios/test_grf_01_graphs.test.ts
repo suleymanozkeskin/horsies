@@ -521,13 +521,13 @@ describe("GRF-01 invoice graphs run every shape and every node reads back its sp
           const starts: Record<string, number> = {};
 
           for (const node of [...completed, "bad_tax"]) {
-            starts[`node:${keyOf(DAG, node)}`] = 1;
+            starts[invariants.pairKey("node", keyOf(DAG, node))] = 1;
           }
 
-          starts[`node:${keyOf(DAG, "rate_lookup")}`] = RATE_ATTEMPTS;
-          starts[`node:${keyOf(SOLO, "solo")}`] = 1;
-          starts[`node:${keyOf(CHAIN, "c1")}`] = 1;
-          starts[`node:${keyOf(CHAIN, "c2")}`] = 1;
+          starts[invariants.pairKey("node", keyOf(DAG, "rate_lookup"))] = RATE_ATTEMPTS;
+          starts[invariants.pairKey("node", keyOf(SOLO, "solo"))] = 1;
+          starts[invariants.pairKey("node", keyOf(CHAIN, "c1"))] = 1;
+          starts[invariants.pairKey("node", keyOf(CHAIN, "c2"))] = 1;
           await invariants.checkBodyStarts(url, starts);
 
           const bodyStarts = await ledger.startTimes(url, "node");

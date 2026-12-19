@@ -319,16 +319,16 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
           await invariants.checkEffectsOnce(url, expectedEffects(BATCH));
           const packs = await packTaskRuns(app, prog, orders);
           const starts: Record<string, number> = {
-            [`price:${BATCH.batchId}`]: 2,
-            [`summary:${BATCH.batchId}`]: 1,
+            [invariants.pairKey("price", BATCH.batchId)]: 2,
+            [invariants.pairKey("summary", BATCH.batchId)]: 1,
           };
 
           for (const order of BATCH.orders) {
-            starts[`reserve:${order.orderId}`] = 1;
+            starts[invariants.pairKey("reserve", order.orderId)] = 1;
 
             if (order.damagedItem === undefined) {
-              starts[`seal:${order.orderId}`] = 1;
-              starts[`ship:${order.orderId}`] = 1;
+              starts[invariants.pairKey("seal", order.orderId)] = 1;
+              starts[invariants.pairKey("ship", order.orderId)] = 1;
             }
           }
 
@@ -343,7 +343,7 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
               assert.equal(lost, 1, `pack ${key} stood at the gate at the kill and lost ${String(lost)} attempts`);
             }
 
-            starts[`pack:${key}`] = 1 + (gatedAtKill.has(key) ? 1 : 0);
+            starts[invariants.pairKey("pack", key)] = 1 + (gatedAtKill.has(key) ? 1 : 0);
           }
 
           await invariants.checkBodyStarts(url, starts);

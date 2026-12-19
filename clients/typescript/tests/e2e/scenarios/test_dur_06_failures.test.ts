@@ -147,7 +147,7 @@ async function checkSteps(
       }
     }
 
-    starts[`${name}:step`] = expectedAttempts;
+    starts[invariants.pairKey(name, "step")] = expectedAttempts;
 
     const found = await app.step(run, number, definition);
 

@@ -286,7 +286,7 @@ describe("MOD-06 boot faults", () => {
           await invariants.checkEffectsOnce(url, { boot: everyKey });
           await invariants.checkBodyStarts(
             url,
-            Object.fromEntries([...everyKey].map((key) => [`boot:${key}`, 1])),
+            Object.fromEntries([...everyKey].map((key) => [invariants.pairKey("boot", key), 1])),
           );
           await helpersH.checkAttemptsMatchLedger(
             app,
