@@ -19,6 +19,12 @@ export interface NativeCheckProblem {
   readonly detail: string;
 }
 
+/** The name of a code schedule and the text of its pattern, as the core parses it. */
+export interface NativeSchedulePatternText {
+  readonly name: string;
+  readonly text: string;
+}
+
 export interface NativeTextOutcome {
   readonly ok: boolean;
   readonly value?: string | null;
@@ -532,6 +538,9 @@ export interface BridgeAddon {
     endUs: bigint,
     limit: number,
   ): NativeEnvelope<NativeFireTimesOutcome>;
+  schedulePatternProblems(
+    schedules: ReadonlyArray<NativeSchedulePatternText>,
+  ): NativeEnvelope<ReadonlyArray<NativeCheckProblem>>;
   parseGraphBlueprintData(text: string): NativeEnvelope<NativeTextOutcome>;
   baselineSqlFileTexts(): NativeEnvelope<ReadonlyArray<string>>;
   resetInstallationAsync(

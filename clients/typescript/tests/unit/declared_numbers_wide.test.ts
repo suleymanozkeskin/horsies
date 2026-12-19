@@ -1,10 +1,12 @@
 // A number of a declaration reaches the core's check as the app wrote it, and the check is the one owner of its bound:
 // a fraction, a whole number beyond the signed 64-bit range, a number that is not finite, and a task option outside
-// its bound (a retry wait below one second, a jitter above 100, a timeout below one second) are each one
-// VALUE_OUT_OF_BOUND at `check` and at `Horsies.create`, with the field and the number in the detail. Before, the
-// bridge read such a number into a narrow type (a `ClientDefect` thrown) or turned a refused option into empty stored
-// options (an accepted declaration). A worker serves the queues of the definitions, so a queue priority outside 1 to
-// 100 is one problem with and without a worker.
+// its bound (a retry wait below one second, a jitter above 100, a timeout below one second) are each one problem at
+// `check` and at `Horsies.create`, with the field and the number in the detail and the code of its cause (the spec,
+// `model/catalog.toml`): `VALUE_OUT_OF_BOUND` for a number outside its bound, `DURATION_NOT_ABOVE_ZERO` for a length
+// at or below zero, `DURATION_NOT_WHOLE_DAYS` for a number of days with a fraction. Before, the bridge read such a
+// number into a narrow type (a `ClientDefect` thrown) or turned a refused option into empty stored options (an
+// accepted declaration). A worker serves the queues of the definitions, so a queue priority outside 1 to 100 is one
+// problem with and without a worker.
 // Needs the addon; no database is opened.
 
 import assert from "node:assert/strict";
@@ -64,17 +66,17 @@ function problemsOfCreate(
   return created.error.problems.map((p) => [p.code, p.subject.text, p.detail] as const);
 }
 
-/** Exactly one VALUE_OUT_OF_BOUND of the subject of `declaration`, whose detail names its field and number. */
+/** Exactly one problem of the code and the subject of `declaration`, whose detail names its field and number. */
 function assertOneRefusal(declaration: RefusedDeclaration, problems: readonly (readonly [string, string, string])[]): void {
   assert.deepEqual(
     problems.map(([code, subject]) => [code, subject]),
-    [["VALUE_OUT_OF_BOUND", declaration.subject]],
+    [[declaration.code, declaration.subject]],
     `${declaration.label}: ${JSON.stringify(problems)}`,
   );
   assert.ok(problems[0]?.[2].includes(declaration.detail), `${declaration.label}: ${JSON.stringify(problems)}`);
 }
 
-describe("a number that its field does not hold is one VALUE_OUT_OF_BOUND, never a defect", () => {
+describe("a number that its field does not hold is one problem with the code of its cause, never a defect", () => {
   for (const number of NUMBERS_NO_FIELD_HOLDS) {
     for (const declaration of definitionsCases(number)) {
       it(`${declaration.label}: check and create, with and without a worker`, () => {
@@ -92,7 +94,7 @@ describe("a number that its field does not hold is one VALUE_OUT_OF_BOUND, never
   }
 });
 
-describe("a task option outside its bound is one VALUE_OUT_OF_BOUND, never accepted", () => {
+describe("a task option outside its bound is one problem, never accepted", () => {
   for (const declaration of OPTION_CASES) {
     it(`${declaration.label}: check and create`, () => {
       assertOneRefusal(declaration, problemsOfCheck(declaration));
@@ -103,7 +105,7 @@ describe("a task option outside its bound is one VALUE_OUT_OF_BOUND, never accep
 
 describe("a record window of the cluster is whole days, as given", () => {
   for (const declaration of RECORD_WINDOW_CASES) {
-    it(`${declaration.label} is one VALUE_OUT_OF_BOUND at create`, () => {
+    it(`${declaration.label} is one ${declaration.code} at create`, () => {
       assertOneRefusal(declaration, problemsOfCreate(declaration, true));
     });
   }

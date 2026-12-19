@@ -3,7 +3,7 @@
 //! installation reset CLI bridge.
 
 use chrono::{DateTime, Utc};
-use horsies_core::check::{check_definitions, DefinitionInputs};
+use horsies_core::check::{check_definitions, schedule_pattern_text_problems, DefinitionInputs};
 use horsies_core::client::{ClientFamily, ConnectInputs, PoolProfile};
 use horsies_core::definitions::{fire_times_between, parse_schedule_pattern, WorkflowForm};
 use horsies_core::host::{
@@ -591,6 +591,31 @@ pub fn schedule_fire_times(
                 detail: Some(err.to_string()),
             }),
         }
+    })
+}
+
+/// The name of a code schedule and the text of its pattern.
+#[napi(object)]
+pub struct NativeSchedulePatternText {
+    pub name: String,
+    pub text: String,
+}
+
+/// The check problems of the pattern texts of code schedules, one for each
+/// text that the core cannot parse, with the code of its refusal
+/// (`CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`,
+/// `VALUE_OUT_OF_BOUND`); an empty list when every text parses. Pure.
+#[napi(ts_return_type = "NativeEnvelope<Array<NativeCheckProblem>>")]
+pub fn schedule_pattern_problems(
+    schedules: Vec<NativeSchedulePatternText>,
+) -> Envelope<Vec<NativeCheckProblem>> {
+    sync_call("schedule_pattern_problems", || {
+        let problems = schedule_pattern_text_problems(
+            schedules
+                .into_iter()
+                .map(|schedule| (schedule.name, schedule.text)),
+        );
+        Envelope::Value(native_check_problems(&problems))
     })
 }
 

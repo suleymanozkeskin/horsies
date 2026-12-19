@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use horsies_core::catalog::CodeEnum;
 use horsies_core::client::ClientFamily;
+use horsies_core::host::WorkflowCodeKey;
 use horsies_core::operations::ops::replay_test::{
     ReplayCouldNotTestGroup, ReplayCouldNotTestReason, ReplayQuarantineGroup, ReplayReachedStep,
     ReplayReport,
@@ -23,16 +24,16 @@ use tokio::sync::RwLock;
 
 use crate::app_code::{
     build_app_code_parts, build_workflow_code, make_async_stand_in, make_db_step_stand_in,
-    DurableWorkflowEntryDto, GraphWorkflowEntryDto, NativeDbStepInvocation, NativeDurableAnswer,
-    NativeDurableInvocation, NativeGraphAnswer, NativeGraphInvocation, NativeHostCallbacks,
-    NativeTaskAnswer, NativeTaskInvocation, RegisteredHostCallbacks,
+    workflow_code_key, DurableWorkflowEntryDto, GraphWorkflowEntryDto, NativeDbStepInvocation,
+    NativeDurableAnswer, NativeDurableInvocation, NativeGraphAnswer, NativeGraphInvocation,
+    NativeHostCallbacks, NativeTaskAnswer, NativeTaskInvocation, RegisteredHostCallbacks,
 };
 use crate::call::callback::JsCallback;
 use crate::call::guard::{sync_call, CallKind};
 use crate::call::operation::{resolve, spawn_operation};
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::client::CoreClient;
-use crate::declared_number::{code_key_version, segment_limit};
+use crate::declared_number::segment_limit;
 use crate::parse_definitions::parse_definitions_bundle_json;
 use crate::wire::{
     native_check_problems, refusal_meta_bytes, wire_call_of, NativeCheckProblem, NativeWireReply,
@@ -99,35 +100,45 @@ struct DeployManifestDto {
     graph_workflows: Vec<GraphWorkflowEntryDto>,
 }
 
-/// The refusal of the first deploy entry whose version is outside the code key
-/// or whose segment limit is outside its bound; none when every entry is
-/// inside. A deploy registers code with no check after it, so such an entry is
-/// a defect of the caller, not a number for the check (as it is for the
-/// registration of `create`, `build_workflow_code`). Pure.
-fn deploy_entry_outside_its_bound(dto: &DeployManifestDto) -> Option<String> {
-    let durable = dto.durable_workflows.iter().find_map(|entry| {
-        match (
-            code_key_version(&entry.version.0),
-            segment_limit(&entry.max_steps_per_segment.0),
-        ) {
-            (Some(_), Some(_)) => None,
-            (None, _) | (_, None) => Some(format!(
-                "durable workflow {} version {} with a segment limit of {}: the version or the \
-                 limit is outside its bound",
-                entry.name, entry.version.0, entry.max_steps_per_segment.0
-            )),
-        }
+/// The refusal of the first deploy entry that the code registry cannot hold:
+/// a name or a version outside the code key ([`workflow_code_key`]), a
+/// segment limit outside its bound, or a version that an earlier entry of the
+/// deploy names; none when the registry holds every entry. A deploy registers
+/// code with no check after it, so such an entry is a defect of the caller,
+/// not a declaration for the check (as it is for the registration of
+/// `create`, `build_workflow_code`). Pure.
+fn deploy_entry_refused(dto: &DeployManifestDto) -> Option<String> {
+    let mut keys: Vec<WorkflowCodeKey> = Vec::new();
+    let durable = dto.durable_workflows.iter().map(|entry| {
+        (
+            "durable workflow",
+            &entry.name,
+            &entry.version,
+            segment_limit(&entry.max_steps_per_segment.0).is_some(),
+        )
     });
-    durable.or_else(|| {
-        dto.graph_workflows.iter().find_map(|entry| {
-            code_key_version(&entry.version.0).is_none().then(|| {
-                format!(
-                    "graph workflow {} version {}: the version is outside its bound",
-                    entry.name, entry.version.0
-                )
-            })
-        })
-    })
+    let graphs = dto
+        .graph_workflows
+        .iter()
+        .map(|entry| ("graph workflow", &entry.name, &entry.version, true));
+    for (form, name, version, limit_held) in durable.chain(graphs) {
+        let refused = format!("{form} {name:?} version {}", version.0);
+        let Some(key) = workflow_code_key(name, version) else {
+            return Some(format!(
+                "{refused}: the name or the version is outside the code key"
+            ));
+        };
+        if !limit_held {
+            return Some(format!("{refused}: the segment limit is outside its bound"));
+        }
+        if keys.contains(&key) {
+            return Some(format!(
+                "{refused}: an earlier entry of the deploy names it"
+            ));
+        }
+        keys.push(key);
+    }
+    None
 }
 
 fn runtime_closed_defect() -> ! {
@@ -363,7 +374,7 @@ impl CoreTestRuntime {
                     });
                 }
             };
-            if let Some(rule) = deploy_entry_outside_its_bound(&dto) {
+            if let Some(rule) = deploy_entry_refused(&dto) {
                 return Envelope::Thrown(NativeThrown::ClientDefect {
                     subject: "CoreTestRuntime.deploy".to_owned(),
                     rule,

@@ -17,13 +17,14 @@ use horsies_core::host::step_statements::run_step_statement;
 use horsies_core::host::{
     current_attempt, run_cancel_signal, run_stop_request, run_task_attempt, AppCodeParts, AppCodec,
     AsyncTaskFn, BuiltInTaskCode, ChildHookFailure, ChildStartFacts, ChildStartFuture,
-    ChildStartHook, CustomCode, DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture,
-    DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult, DurableContextHandle,
-    EndRequested, EventHandlerRefused, EventHandlerSet, GraphBuildContext, GraphBuildUserError,
-    GraphTextBuilder, GraphTextFuture, HandlerError, HostBodyEnd, NamedChildStartHook,
-    OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks, RunStopRequest, StoredValueOwner,
-    StoredValueTypeCheck, TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistry,
-    TextGraphBuilder, UnhandledMaybeOutcome, WorkflowCode, WorkflowCodeKey,
+    ChildStartHook, CodeRegistrationRefused, CustomCode, DatabaseStepBody, DatabaseStepBodyError,
+    DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult,
+    DurableContextHandle, EndRequested, EventHandlerRefused, EventHandlerSet, GraphBuildContext,
+    GraphBuildUserError, GraphTextBuilder, GraphTextFuture, HandlerError, HostBodyEnd,
+    NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks,
+    RunStopRequest, StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode,
+    TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry, TextGraphBuilder,
+    UnhandledMaybeOutcome, WorkflowCode, WorkflowCodeKey,
 };
 use horsies_core::refusal::{BoundedText, RegisteredName};
 use horsies_core::testing::{
@@ -339,7 +340,77 @@ impl RegisteredHostCallbacks {
     }
 }
 
+/// The task bodies of a code manifest.
+///
+/// A name that the registry refuses registers no body, and the check refuses
+/// its declaration once: an empty name (`NAME_INVALID`), and each name after
+/// the first of a repeated name (`TASK_NAME_REPEATED`), whose first body is
+/// kept.
+///
+/// Errors: a task with no `taskBody` callback (a defect of the package).
+fn build_task_registry(
+    names: Vec<String>,
+    dispatcher: Option<&Arc<JsCallback<NativeTaskInvocation, NativeTaskAnswer, TASK_BODY_QUEUE>>>,
+) -> Result<TaskRegistry, String> {
+    let mut tasks = TaskRegistry::new();
+    for name in names {
+        let dispatcher = dispatcher
+            .ok_or_else(|| format!("task {name:?} registered without taskBody callback"))?;
+        let task_fn = Arc::new(JsAsyncTask {
+            task_name: name.clone(),
+            dispatcher: Arc::clone(dispatcher),
+        });
+        let registered = RegisteredTask::Async {
+            task: task_fn,
+            metadata: TaskMetadata::default(),
+        };
+        match tasks.register(name, registered) {
+            Ok(())
+            | Err(
+                TaskRegistrationRefused::NameEmpty | TaskRegistrationRefused::NameRegistered { .. },
+            ) => {}
+        }
+    }
+    Ok(tasks)
+}
+
+/// The database step bodies of a code manifest.
+///
+/// A name that the registry refuses (empty, or above the bound of a
+/// registered name) registers no body, and the check refuses its declaration
+/// (`NAME_INVALID`); of a repeated name, the first body is kept and the check
+/// refuses the repeat (`TASK_NAME_REPEATED`).
+///
+/// Errors: a database step with no `dbStepBody` callback (a defect of the
+/// package).
+fn build_database_steps(
+    names: Vec<String>,
+    dispatcher: Option<&Arc<JsCallback<NativeDbStepInvocation, NativeTaskAnswer, DB_STEP_QUEUE>>>,
+) -> Result<BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>>, String> {
+    let mut database_steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>> = BTreeMap::new();
+    for name in names {
+        let dispatcher = dispatcher.ok_or_else(|| {
+            format!("database step {name:?} registered without dbStepBody callback")
+        })?;
+        let Ok(registered) = RegisteredName::new(name.clone()) else {
+            continue;
+        };
+        let _first = database_steps.entry(registered).or_insert_with(|| {
+            Arc::new(JsDatabaseStepBody {
+                task_name: name,
+                dispatcher: Arc::clone(dispatcher),
+            })
+        });
+    }
+    Ok(database_steps)
+}
+
 /// Build `AppCodeParts` from a JSON code manifest and registered JS dispatchers.
+///
+/// A name, a version or a segment limit that the code registry cannot hold
+/// registers no code: the check refuses the declaration that holds it, once
+/// (see [`build_task_registry`], [`build_database_steps`],
+/// [`build_workflow_code`]).
 pub fn build_app_code_parts(
     manifest_json: &str,
     callbacks: &RegisteredHostCallbacks,
@@ -347,41 +418,8 @@ pub fn build_app_code_parts(
     let dto: CodeManifestDto = serde_json::from_str(manifest_json)
         .map_err(|err| format!("invalid code manifest JSON: {err}"))?;
 
-    let mut tasks = TaskRegistry::new();
-    for name in dto.tasks {
-        let dispatcher = callbacks
-            .task_body
-            .as_ref()
-            .ok_or_else(|| format!("task {name:?} registered without taskBody callback"))?;
-        let task_fn = Arc::new(JsAsyncTask {
-            task_name: name.clone(),
-            dispatcher: Arc::clone(dispatcher),
-        });
-        tasks
-            .register(
-                name,
-                RegisteredTask::Async {
-                    task: task_fn,
-                    metadata: TaskMetadata::default(),
-                },
-            )
-            .map_err(|err| err.to_string())?;
-    }
-
-    let mut database_steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>> = BTreeMap::new();
-    for name in dto.database_steps {
-        let dispatcher = callbacks.db_step_body.as_ref().ok_or_else(|| {
-            format!("database step {name:?} registered without dbStepBody callback")
-        })?;
-        let reg_name = RegisteredName::new(name.clone()).map_err(|e| e.to_string())?;
-        let _prev = database_steps.insert(
-            reg_name,
-            Arc::new(JsDatabaseStepBody {
-                task_name: name,
-                dispatcher: Arc::clone(dispatcher),
-            }),
-        );
-    }
+    let tasks = build_task_registry(dto.tasks, callbacks.task_body.as_ref())?;
+    let database_steps = build_database_steps(dto.database_steps, callbacks.db_step_body.as_ref())?;
 
     let workflows = build_workflow_code(
         &dto.durable_workflows,
@@ -398,7 +436,7 @@ pub fn build_app_code_parts(
             .as_ref()
             .ok_or_else(|| "value_types registered without typeCheck callback".to_owned())?;
         for entry in dto.value_types {
-            let Some((owner, owner_key)) = convert_value_type_owner(entry)? else {
+            let Some((owner, owner_key)) = convert_value_type_owner(entry) else {
                 continue;
             };
             let _prev = value_types.insert(
@@ -490,19 +528,31 @@ pub const UNREAD_SEGMENT_LIMIT: SegmentStepLimit = match SegmentStepLimit::new(1
     Err(_) => panic!("1,000 steps is inside the bound of a segment limit"),
 };
 
+/// The key of the code of a workflow version, or none when the code key
+/// cannot hold its name (empty, or above the bound of a registered name) or
+/// its version (outside 1 to 32,767). Pure.
+pub fn workflow_code_key(name: &str, version: &WideNumber) -> Option<WorkflowCodeKey> {
+    Some(WorkflowCodeKey {
+        name: RegisteredName::new(name.to_owned()).ok()?,
+        version: code_key_version(&version.0)?,
+    })
+}
+
 /// The workflow code of the durable bodies and graph builders of a code
 /// manifest.
 ///
-/// A number of an entry is never refused here: the check owns its bound.
-/// - A version outside the code key (1 to 32,767) registers no code: the check
-///   refuses the declaration of that version (`VALUE_OUT_OF_BOUND`), and with no
-///   code under it no second problem names it.
+/// No entry is refused here: the check owns the declaration of each version.
+/// - A name or a version that the code key cannot hold
+///   ([`workflow_code_key`]) registers no code: the check refuses the
+///   declaration of that version (`NAME_INVALID`, `VALUE_OUT_OF_BOUND`), and
+///   with no code under it no second problem names it.
 /// - A durable body with a segment limit outside its bound registers no code:
 ///   the check refuses the limit of that version (`VALUE_OUT_OF_BOUND`), and
 ///   does not report the body that the registry cannot hold.
+/// - A version listed twice keeps the code of its first entry: the check
+///   refuses the repeat (`WORKFLOW_VERSION_LISTED_TWICE`).
 ///
-/// Errors: a body or builder with no callback, a name that the code key cannot
-/// hold, and a version registered twice (defects of the package).
+/// Errors: a body or builder with no callback (a defect of the package).
 pub fn build_workflow_code(
     durable_entries: &[DurableWorkflowEntryDto],
     graph_entries: &[GraphWorkflowEntryDto],
@@ -521,24 +571,20 @@ pub fn build_workflow_code(
                 entry.name, entry.version.0
             )
         })?;
-        let Some(version) = code_key_version(&entry.version.0) else {
+        let Some(key) = workflow_code_key(&entry.name, &entry.version) else {
             continue;
-        };
-        let key = WorkflowCodeKey {
-            name: RegisteredName::new(entry.name.clone()).map_err(|e| e.to_string())?,
-            version,
         };
         let Some(limit) = segment_limit(&entry.max_steps_per_segment.0) else {
             continue;
         };
         let body = Arc::new(JsDurableBody {
             workflow_name: entry.name.clone(),
-            version: version.get(),
+            version: key.version.get(),
             dispatcher: Arc::clone(dispatcher),
         });
-        workflows
-            .register_durable(key, limit, body)
-            .map_err(|e| e.to_string())?;
+        match workflows.register_durable(key, limit, body) {
+            Ok(()) | Err(CodeRegistrationRefused::WorkflowCodeRegistered { .. }) => {}
+        }
     }
     for entry in graph_entries {
         let dispatcher = graph_cb.ok_or_else(|| {
@@ -547,66 +593,58 @@ pub fn build_workflow_code(
                 entry.name, entry.version.0
             )
         })?;
-        let Some(version) = code_key_version(&entry.version.0) else {
+        let Some(key) = workflow_code_key(&entry.name, &entry.version) else {
             continue;
-        };
-        let key = WorkflowCodeKey {
-            name: RegisteredName::new(entry.name.clone()).map_err(|e| e.to_string())?,
-            version,
         };
         let builder = Arc::new(TextGraphBuilder(JsGraphTextBuilder {
             dispatcher: Arc::clone(dispatcher),
         }));
-        workflows
-            .register_graph(&key, builder)
-            .map_err(|e| e.to_string())?;
+        match workflows.register_graph(&key, builder) {
+            Ok(()) | Err(CodeRegistrationRefused::WorkflowCodeRegistered { .. }) => {}
+        }
     }
     Ok(workflows)
 }
 
-/// The owner of a value type check and its key, or none for a workflow
-/// version outside the code key: no body or builder is registered under that
-/// version (see [`build_workflow_code`]).
-///
-/// Errors: a name that the owner cannot hold (a defect of the package).
-fn convert_value_type_owner(
-    dto: ValueTypeOwnerDto,
-) -> Result<Option<(StoredValueOwner, String)>, String> {
-    let registered = |name: String| RegisteredName::new(name).map_err(|e| e.to_string());
-    let owner = match dto {
-        ValueTypeOwnerDto::TaskOutcome { owner_key, name } => {
-            (StoredValueOwner::TaskOutcome(registered(name)?), owner_key)
-        }
-        ValueTypeOwnerDto::TaskInput { owner_key, name } => {
-            (StoredValueOwner::TaskInput(registered(name)?), owner_key)
-        }
+/// The owner of a value type check and its key, or none when the owner
+/// cannot hold its name or its version: no body or builder is registered
+/// under that name or version (see [`build_app_code_parts`]), and the check
+/// refuses its declaration. Pure.
+fn convert_value_type_owner(dto: ValueTypeOwnerDto) -> Option<(StoredValueOwner, String)> {
+    match dto {
+        ValueTypeOwnerDto::TaskOutcome { owner_key, name } => RegisteredName::new(name)
+            .ok()
+            .map(|name| (StoredValueOwner::TaskOutcome(name), owner_key)),
+        ValueTypeOwnerDto::TaskInput { owner_key, name } => RegisteredName::new(name)
+            .ok()
+            .map(|name| (StoredValueOwner::TaskInput(name), owner_key)),
         ValueTypeOwnerDto::WorkflowOutcome {
             owner_key,
             name,
             version,
-        } => {
-            let Some(version) = code_key_version(&version.0) else {
-                return Ok(None);
-            };
-            let name = registered(name)?;
+        } => workflow_code_key(&name, &version).map(|key| {
             (
-                StoredValueOwner::WorkflowOutcome { name, version },
+                StoredValueOwner::WorkflowOutcome {
+                    name: key.name,
+                    version: key.version,
+                },
                 owner_key,
             )
-        }
+        }),
         ValueTypeOwnerDto::WorkflowInput {
             owner_key,
             name,
             version,
-        } => {
-            let Some(version) = code_key_version(&version.0) else {
-                return Ok(None);
-            };
-            let name = registered(name)?;
-            (StoredValueOwner::WorkflowInput { name, version }, owner_key)
-        }
-    };
-    Ok(Some(owner))
+        } => workflow_code_key(&name, &version).map(|key| {
+            (
+                StoredValueOwner::WorkflowInput {
+                    name: key.name,
+                    version: key.version,
+                },
+                owner_key,
+            )
+        }),
+    }
 }
 
 /// Register one JS notice handler on an `EventHandlerSet`.

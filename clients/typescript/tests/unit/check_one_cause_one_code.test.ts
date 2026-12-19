@@ -1,0 +1,430 @@
+// One cause of a refused declaration is one problem with the code of its cause (the spec: `model/catalog.toml`), at
+// `check` and at `Horsies.create`, never a defect and never a code that the client makes up:
+// - a schedule pattern that the core cannot parse has the core's code (`CRON_EXPRESSION_MALFORMED`,
+//   `DURATION_NOT_WHOLE_SECONDS`, `VALUE_OUT_OF_BOUND`), and every time zone that is no IANA name is `TIME_ZONE_UNKNOWN`
+//   (the client answered `VALUE_OUT_OF_BOUND` for both, and the core added `NAME_INVALID` for an empty zone);
+// - a shared thread task sends the cancel grace that it declares (the client dropped it), so the check refuses it;
+// - each distinct queue, run limit and signal declaration is listed once, so the check reports a name declared with two
+//   settings (the client kept the first queue and run limit and the last signal limit);
+// - a name or a version that the code registry cannot hold registers no body (create threw a `ClientDefect`);
+// - a text with a lone surrogate is one problem (create and check threw a `ClientDefect`);
+// - a declared length at or below zero, or with a part below one microsecond, reaches the check as given;
+// - a refused check that lists no problem is a defect, not a made-up `VALUE_OUT_OF_BOUND`.
+// Needs the addon; no database is opened.
+
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import {
+  check,
+  Definitions,
+  defineDatabaseStepTask,
+  defineDurableFunction,
+  defineError,
+  defineGraph,
+  definePublishedValue,
+  defineSignal,
+  defineTask,
+  Duration,
+  EndHook,
+  h,
+  Horsies,
+  implement,
+  ok,
+  Queue,
+  Retention,
+  Retry,
+  RunLimit,
+  Schedule,
+  SchedulePattern,
+  AllOf,
+} from "../../horsies/src/index.ts";
+import type { Cluster, SchedulePattern as SchedulePatternType } from "../../horsies/src/index.ts";
+import { HorsiesDefect } from "../../horsies/src/defect.ts";
+import { problemsOfRefusedCheck } from "../../horsies/src/v9/native_problems.ts";
+import { serializeDefinitions } from "../../horsies/src/v9/serialize.ts";
+
+const UNREACHABLE_URL = "postgresql://postgres@127.0.0.1:1/horsies_never_opened?connect_timeout=1";
+const QUEUE = Queue("occ_queue", { priority: 10 });
+const LONG_NAME = "n".repeat(256);
+
+type Program = ReturnType<typeof Definitions>;
+
+type Problems = readonly (readonly [string, string])[];
+
+function taskNamed(name: string, options: Record<string, unknown> = {}): ReturnType<typeof defineTask> {
+  return defineTask({
+    name,
+    input: h.int(),
+    output: h.int(),
+    execution: "SHARED_ASYNC",
+    queue: QUEUE,
+    timeout: Duration.seconds(30),
+    retention: Retention.days(7),
+    ...options,
+  } as Parameters<typeof defineTask>[0]);
+}
+
+function tasks(...defs: ReturnType<typeof defineTask>[]): Program {
+  return Definitions({ tasks: defs.map((def) => implement(def, async (_attempt, input) => ok(input))) });
+}
+
+function durableNamed(name: string, options: Record<string, unknown> = {}): ReturnType<typeof defineDurableFunction> {
+  return defineDurableFunction({
+    name,
+    version: 1,
+    input: h.int(),
+    output: h.int(),
+    execution: "SHARED_ASYNC",
+    queue: QUEUE,
+    deadline: Duration.minutes(5),
+    retention: Retention.days(7),
+    ...options,
+  } as Parameters<typeof defineDurableFunction>[0]);
+}
+
+function durables(...defs: ReturnType<typeof defineDurableFunction>[]): Program {
+  return Definitions({ workflows: defs.map((def) => implement(def, async (_ctx, input) => ok(input))) });
+}
+
+function scheduled(options: { readonly pattern?: SchedulePatternType; readonly timezone?: string; readonly name?: string; readonly target?: ReturnType<typeof defineTask>; readonly deadlineAfter?: Duration }): Program {
+  const target = options.target ?? taskNamed("occ_scheduled");
+
+  return Definitions({
+    tasks: [implement(target, async (_attempt, input) => ok(input))],
+    schedules: [
+      Schedule({
+        name: options.name ?? "occ_schedule",
+        target,
+        input: 1,
+        pattern: options.pattern ?? SchedulePattern.hourly({ minute: 0 }),
+        timezone: options.timezone ?? "UTC",
+        catchUp: 1,
+        ...(options.deadlineAfter === undefined ? {} : { deadlineAfter: options.deadlineAfter }),
+      }),
+    ],
+  });
+}
+
+/** The code and the subject of each problem of `check`, or `[]` when it passes. */
+function checked(definitions: Program): Problems {
+  const outcome = check(definitions);
+
+  return outcome.kind === "OK" ? [] : outcome.error.problems.map((p) => [p.code, p.subject.text] as const);
+}
+
+/** The code and the subject of each problem of `Horsies.create` with a worker, or `[]` when it creates the app. */
+function created(definitions: Program, cluster?: Cluster): Problems {
+  const outcome = Horsies.create(definitions, {
+    database: { url: UNREACHABLE_URL },
+    worker: {
+      name: "occ",
+      sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) },
+      workflows: { wakeUpCrashLimit: 3 },
+      ...(cluster === undefined ? {} : { cluster }),
+    },
+  });
+
+  if (outcome.kind === "OK") {
+    void outcome.value.close();
+
+    return [];
+  }
+
+  assert.equal(outcome.error.kind, "INVALID_CONFIG");
+
+  return outcome.error.problems.map((p) => [p.code, p.subject.text] as const);
+}
+
+/** `check` and `Horsies.create` give exactly `expected`. */
+function assertBoth(definitions: Program, expected: Problems): void {
+  assert.deepEqual(checked(definitions), expected, "check");
+  assert.deepEqual(created(definitions), expected, "Horsies.create");
+}
+
+describe("a schedule pattern that the core cannot parse has the core's code", () => {
+  for (const [label, pattern, code] of [
+    ["a cron text of three words", SchedulePattern.cron("invalid cron expr"), "CRON_EXPRESSION_MALFORMED"],
+    ["a cron text of four fields", SchedulePattern.cron("0 0 * *"), "CRON_EXPRESSION_MALFORMED"],
+    ["an interval of 1.5 s", SchedulePattern.interval(Duration.milliseconds(1500)), "DURATION_NOT_WHOLE_SECONDS"],
+    ["a cron text of 256 bytes", SchedulePattern.cron(`0 0 * * *${" ".repeat(247)}`), "VALUE_OUT_OF_BOUND"],
+    ["a cron minute of 61", SchedulePattern.cron("61 * * * *"), "VALUE_OUT_OF_BOUND"],
+  ] as const) {
+    it(`${label} is ${code}`, () => {
+      assertBoth(scheduled({ pattern }), [[code, "schedule occ_schedule"]]);
+    });
+  }
+});
+
+describe("a time zone that is no IANA name is TIME_ZONE_UNKNOWN only", () => {
+  for (const timezone of ["", "+05:00", "utc", "Nope/Zone", "x".repeat(65)]) {
+    it(`the time zone ${JSON.stringify(timezone.slice(0, 12))}`, () => {
+      assertBoth(scheduled({ timezone }), [["TIME_ZONE_UNKNOWN", "schedule occ_schedule"]]);
+    });
+  }
+});
+
+describe("a shared thread task sends the cancel grace that it declares", () => {
+  // SAFETY: the public type of a shared thread task takes no grace; a JavaScript caller can still pass one.
+  const withGrace = taskNamed("occ_thread_grace", { execution: "SHARED_THREAD", cancelGrace: Duration.seconds(1) });
+  const withoutGrace = taskNamed("occ_thread", { execution: "SHARED_THREAD" });
+
+  it("the bundle holds the declared grace, and none when the task declares none", () => {
+    const bundle = JSON.parse(serializeDefinitions(tasks(withGrace, withoutGrace)).bundleJson) as {
+      readonly definitions: { readonly tasks: readonly { readonly placement: { readonly cancel_grace_micros: unknown } }[] };
+    };
+
+    assert.deepEqual(
+      bundle.definitions.tasks.map((task) => task.placement.cancel_grace_micros),
+      [1_000_000, null],
+    );
+  });
+
+  it("the check refuses the grace once; a shared thread task without a grace has no grace problem", () => {
+    // A TypeScript task cannot run on a thread seat (`SUPPORTED_EXECUTION_KINDS`), so the core also refuses the mode
+    // of both tasks; this test pins only the grace.
+    const grace = (definitions: Program): Problems => checked(definitions).filter(([code]) => code === "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK");
+
+    assert.deepEqual(grace(tasks(withGrace)), [["CANCEL_GRACE_ON_BLOCKING_SHARED_TASK", "task occ_thread_grace"]]);
+    assert.deepEqual(grace(tasks(withoutGrace)), []);
+  });
+});
+
+describe("each distinct queue, run limit and signal declaration is listed once", () => {
+  it("two queues of one name with different priorities are QUEUE_NAME_REPEATED", () => {
+    const first = taskNamed("occ_q_first", { queue: Queue("occ_shared_queue", { priority: 1 }) });
+    const second = taskNamed("occ_q_second", { queue: Queue("occ_shared_queue", { priority: 2 }) });
+
+    assertBoth(tasks(first, second), [["QUEUE_NAME_REPEATED", "queues"]]);
+  });
+
+  it("two equal queue declarations of one name are one queue", () => {
+    const first = taskNamed("occ_q_same_first", { queue: Queue("occ_same_queue", { priority: 3 }) });
+    const second = taskNamed("occ_q_same_second", { queue: Queue("occ_same_queue", { priority: 3 }) });
+
+    assertBoth(tasks(first, second), []);
+  });
+
+  it("two run limits of one name with different settings are RUN_LIMIT_NAME_REPEATED; equal ones are one", () => {
+    const first = taskNamed("occ_l_first", { runLimit: RunLimit("occ_limit", { initialMaxOpen: 2, whenFull: "REFUSE" }) });
+    const second = taskNamed("occ_l_second", { runLimit: RunLimit("occ_limit", { initialMaxOpen: 3, whenFull: "REFUSE" }) });
+    const third = taskNamed("occ_l_third", { runLimit: RunLimit("occ_limit", { initialMaxOpen: 2, whenFull: "REFUSE" }) });
+
+    assertBoth(tasks(first, second), [["RUN_LIMIT_NAME_REPEATED", "run limits"]]);
+    assertBoth(tasks(first, third), []);
+  });
+
+  it("a signal with two buffer limits on two versions is SIGNAL_BUFFER_LIMIT_CONFLICT; one limit on both is one signal", () => {
+    const two = defineSignal({ name: "go", payload: h.int(), bufferLimit: 2 });
+    const three = defineSignal({ name: "go", payload: h.int(), bufferLimit: 3 });
+    const twoAgain = defineSignal({ name: "go", payload: h.int(), bufferLimit: 2 });
+
+    assertBoth(
+      durables(durableNamed("occ_signals", { signals: [two] }), durableNamed("occ_signals", { version: 2, signals: [three] })),
+      [["SIGNAL_BUFFER_LIMIT_CONFLICT", "workflow occ_signals"]],
+    );
+    assertBoth(
+      durables(durableNamed("occ_signals", { signals: [two] }), durableNamed("occ_signals", { version: 2, signals: [twoAgain] })),
+      [],
+    );
+  });
+
+  it("a published value on two versions is one name; a version that lists it twice is PUBLISHED_VALUE_NAME_REPEATED", () => {
+    const progress = definePublishedValue({ name: "progress", value: h.int() });
+
+    const once = durables(
+      durableNamed("occ_published", { published: [progress] }),
+      durableNamed("occ_published", { version: 2, published: [progress] }),
+    );
+
+    const twice = durables(
+      durableNamed("occ_published", { published: [progress] }),
+      durableNamed("occ_published", { version: 2, published: [progress, progress] }),
+    );
+
+    const workflowsOf = (definitions: Program): unknown =>
+      (JSON.parse(serializeDefinitions(definitions).bundleJson) as { readonly definitions: { readonly workflows: unknown } }).definitions
+        .workflows;
+
+    assert.deepEqual(workflowsOf(once), [{ name: "occ_published", form: "DURABLE_FUNCTION", signals: [], published_value_names: ["progress"] }]);
+    assert.deepEqual(workflowsOf(twice), [
+      { name: "occ_published", form: "DURABLE_FUNCTION", signals: [], published_value_names: ["progress", "progress"] },
+    ]);
+    assertBoth(once, []);
+    assertBoth(twice, [["PUBLISHED_VALUE_NAME_REPEATED", "workflow occ_published"]]);
+  });
+});
+
+describe("the waits of a fixed retry policy", () => {
+  it("a policy of 4 attempts with 2 waits is RETRY_WAIT_COUNT_MISMATCH", () => {
+    // `Retry.fixed` takes one delay, so a TypeScript policy always has one wait; this policy object holds two, as the
+    // bundle form allows, to show that the waits reach the check as given.
+    const oneWait = Retry.fixed({ maxAttempts: 4, delay: Duration.seconds(1), on: ["TASK_TIMEOUT"] });
+    const twoWaits = { ...oneWait, _intervals: [Duration.seconds(1), Duration.seconds(2)] } as typeof oneWait;
+
+    assertBoth(tasks(taskNamed("occ_waits", { retry: oneWait })), []);
+    assertBoth(tasks(taskNamed("occ_waits", { retry: twoWaits })), [["RETRY_WAIT_COUNT_MISMATCH", "task occ_waits"]]);
+  });
+});
+
+describe("a name or a version that the code registry cannot hold registers no body", () => {
+  it("an empty task name is NAME_INVALID", () => {
+    assertBoth(tasks(taskNamed("")), [["NAME_INVALID", "task "]]);
+  });
+
+  it("a task name declared twice is TASK_NAME_REPEATED", () => {
+    assertBoth(tasks(taskNamed("occ_twice"), taskNamed("occ_twice")), [["TASK_NAME_REPEATED", "tasks"]]);
+  });
+
+  it("a database step task name of 256 bytes is NAME_INVALID", () => {
+    const step = defineDatabaseStepTask({ name: LONG_NAME, input: h.int(), output: h.int(), timeout: Duration.seconds(5) });
+    // A queued task gives the worker of `create` a queue to serve.
+    const queued = taskNamed("occ_step_neighbour");
+
+    assertBoth(
+      Definitions({ tasks: [implement(step, async () => ok(1)), implement(queued, async (_attempt, input) => ok(input))] }),
+      [["NAME_INVALID", `task ${LONG_NAME}`]],
+    );
+  });
+
+  it("a durable function and a graph name of 256 bytes are NAME_INVALID", () => {
+    assertBoth(durables(durableNamed(LONG_NAME)), [["NAME_INVALID", `workflow ${LONG_NAME}`]]);
+
+    const step = defineTask({
+      name: "occ_graph_step",
+      input: h.int(),
+      output: h.int(),
+      execution: "SHARED_ASYNC",
+      queue: QUEUE,
+      timeout: Duration.seconds(30),
+      retention: Retention.days(7),
+    });
+
+    const graph = defineGraph({
+      name: LONG_NAME,
+      version: 1,
+      input: h.int(),
+      output: h.int(),
+      execution: "SHARED_ASYNC",
+      queue: QUEUE,
+      deadline: Duration.minutes(5),
+      retention: Retention.days(7),
+    });
+
+    const definitions = Definitions({
+      tasks: [implement(step, async (_attempt, input) => ok(input))],
+      workflows: [
+        implement(graph, {
+          checkInputs: [1],
+          build(g, input) {
+            const node = g.task("n", step, input);
+
+            return g.end({ output: node, completesWhen: AllOf([node]) });
+          },
+        }),
+      ],
+    });
+
+    assertBoth(definitions, [["NAME_INVALID", `workflow ${LONG_NAME}`]]);
+  });
+
+  it("a workflow version listed twice is WORKFLOW_VERSION_LISTED_TWICE", () => {
+    assertBoth(durables(durableNamed("occ_version"), durableNamed("occ_version")), [
+      ["WORKFLOW_VERSION_LISTED_TWICE", "workflow versions"],
+    ]);
+  });
+});
+
+describe("a text with a lone surrogate is one problem with the code of its cause", () => {
+  const lone = "\uD800x";
+
+  it("a task, a queue, a run limit and a published value name are NAME_INVALID", () => {
+    assertBoth(tasks(taskNamed(lone)), [["NAME_INVALID", `task ${lone}`]]);
+    assertBoth(tasks(taskNamed("occ_lone_queue", { queue: Queue(lone, { priority: 1 }) })), [["NAME_INVALID", `queue ${lone}`]]);
+    assertBoth(tasks(taskNamed("occ_lone_limit", { runLimit: RunLimit(lone, { initialMaxOpen: 1, whenFull: "REFUSE" }) })), [
+      ["NAME_INVALID", `run limit ${lone}`],
+    ]);
+    assertBoth(tasks(taskNamed("occ_lone_published", { published: [definePublishedValue({ name: lone, value: h.int() })] })), [
+      ["NAME_INVALID", "task occ_lone_published"],
+    ]);
+  });
+
+  it("the key field of a run limit is NAME_INVALID", () => {
+    const limit = RunLimit("occ_keyed", { initialMaxOpen: 1, whenFull: "REFUSE" }).perKey((input: number) => input, { field: lone });
+
+    assertBoth(tasks(taskNamed("occ_lone_key", { runLimit: limit })), [["NAME_INVALID", "run limit occ_keyed"]]);
+  });
+
+  it("a workflow, a signal, a wait target and an end hook target name are NAME_INVALID", () => {
+    const unlisted = taskNamed(lone);
+
+    assertBoth(durables(durableNamed(lone)), [["NAME_INVALID", `workflow ${lone}`]]);
+    assertBoth(durables(durableNamed("occ_lone_signal", { signals: [defineSignal({ name: lone, payload: h.int(), bufferLimit: 1 })] })), [
+      ["NAME_INVALID", "workflow occ_lone_signal"],
+    ]);
+    assertBoth(durables(durableNamed("occ_lone_wait", { waitsOn: [unlisted] })), [["NAME_INVALID", "workflow occ_lone_wait version 1"]]);
+    assertBoth(durables(durableNamed("occ_lone_hook", { endHooks: [EndHook.task(unlisted)] })), [
+      ["NAME_INVALID", "workflow occ_lone_hook version 1"],
+    ]);
+  });
+
+  it("a schedule name and a schedule target name are NAME_INVALID", () => {
+    assertBoth(scheduled({ name: lone }), [["NAME_INVALID", `schedule ${lone}`]]);
+    assertBoth(scheduled({ target: taskNamed(lone) }), [
+      ["NAME_INVALID", `task ${lone}`],
+      ["NAME_INVALID", "schedule occ_schedule"],
+    ]);
+  });
+
+  it("an error code is ERROR_CODE_TEXT_INVALID, a time zone TIME_ZONE_UNKNOWN, a cron text CRON_EXPRESSION_MALFORMED", () => {
+    const code = `E${lone}`;
+
+    assertBoth(tasks(taskNamed("occ_lone_error", { errors: [defineError(code)] })), [["ERROR_CODE_TEXT_INVALID", `error code ${code}`]]);
+    assertBoth(scheduled({ timezone: lone }), [["TIME_ZONE_UNKNOWN", "schedule occ_schedule"]]);
+    assertBoth(scheduled({ pattern: SchedulePattern.cron(`0 0 * * ${lone}`) }), [["CRON_EXPRESSION_MALFORMED", "schedule occ_schedule"]]);
+  });
+});
+
+describe("a declared length reaches the check as given", () => {
+  const NEGATIVE = Duration.seconds(-1);
+
+  it("a negative run limit reuse delay, run deadline, end hook deadline and schedule deadline are DURATION_NOT_ABOVE_ZERO", () => {
+    const hookTarget = taskNamed("occ_hook_target");
+
+    assertBoth(tasks(taskNamed("occ_reuse", { runLimit: RunLimit("occ_reuse_limit", { initialMaxOpen: 1, whenFull: "REFUSE", placeReuseDelay: NEGATIVE }) })), [
+      ["DURATION_NOT_ABOVE_ZERO", "run limit occ_reuse_limit"],
+    ]);
+    assertBoth(durables(durableNamed("occ_deadline", { deadline: NEGATIVE })), [["DURATION_NOT_ABOVE_ZERO", "workflow occ_deadline version 1"]]);
+    const hooked = durableNamed("occ_hook", { endHooks: [EndHook.task(hookTarget, { deadline: NEGATIVE })] });
+
+    assertBoth(
+      Definitions({
+        tasks: [implement(hookTarget, async (_attempt, input) => ok(input))],
+        workflows: [implement(hooked, async (_ctx, input) => ok(input))],
+      }),
+      [["DURATION_NOT_ABOVE_ZERO", "workflow occ_hook version 1"]],
+    );
+    assertBoth(scheduled({ deadlineAfter: NEGATIVE }), [["DURATION_NOT_ABOVE_ZERO", "schedule occ_schedule"]]);
+  });
+
+  it("a timeout with a part below one microsecond is DURATION_NOT_WHOLE_MICROSECONDS of its task", () => {
+    assertBoth(tasks(taskNamed("occ_fraction", { timeout: Duration.microseconds(30_000_000.5) })), [
+      ["DURATION_NOT_WHOLE_MICROSECONDS", "task occ_fraction"],
+    ]);
+  });
+});
+
+describe("a refused check that lists no problem is a defect", () => {
+  it("an empty or absent problem list and an unknown severity throw HorsiesDefect", () => {
+    assert.throws(() => problemsOfRefusedCheck([], "check"), HorsiesDefect);
+    assert.throws(() => problemsOfRefusedCheck(null, "check"), HorsiesDefect);
+    assert.throws(() => problemsOfRefusedCheck(undefined, "check"), HorsiesDefect);
+    assert.throws(
+      () => problemsOfRefusedCheck([{ code: "NAME_INVALID", severity: "WARNING", subject: "task t", detail: "d" }], "check"),
+      HorsiesDefect,
+    );
+    assert.deepEqual(problemsOfRefusedCheck([{ code: "NAME_INVALID", severity: "PROBLEM", subject: "task t", detail: "d" }], "check"), [
+      { severity: "PROBLEM", code: "NAME_INVALID", subject: { text: "task t" }, detail: "d" },
+    ]);
+  });
+});

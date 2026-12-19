@@ -699,7 +699,10 @@ describe("check(definitions) static verification", () => {
     const resCron = check(Definitions({ tasks: [impl], schedules: [badCron] }));
 
     assert.equal(resCron.kind, "ERR");
-    assert.ok(resCron.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND" && p.subject.text === "schedule bad_cron_sched"));
+    assert.deepEqual(
+      resCron.error.problems.map((p) => [p.code, p.subject.text]),
+      [["CRON_EXPRESSION_MALFORMED", "schedule bad_cron_sched"]],
+    );
 
     const emptyTz = Schedule({
       name: "empty_tz_sched",
@@ -713,7 +716,10 @@ describe("check(definitions) static verification", () => {
     const resTz = check(Definitions({ tasks: [impl], schedules: [emptyTz] }));
 
     assert.equal(resTz.kind, "ERR");
-    assert.ok(resTz.error.problems.some((p) => p.code === "NAME_INVALID"));
+    assert.deepEqual(
+      resTz.error.problems.map((p) => [p.code, p.subject.text]),
+      [["TIME_ZONE_UNKNOWN", "schedule empty_tz_sched"]],
+    );
   });
 
   it("reports GRAPH_BUILDER_RAISED_ON_CHECK_INPUT when graph build throws on checkInputs", () => {

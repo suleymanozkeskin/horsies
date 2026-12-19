@@ -347,7 +347,9 @@ function taskExecutionOf(parts: {
     case "SHARED_ASYNC":
       return Object.freeze({ _mode: "SHARED_ASYNC", _queue: queue, _grace: parts.cancelGrace ?? DEFAULT_CANCEL_GRACE });
     case "SHARED_THREAD":
-      return Object.freeze({ _mode: "SHARED_THREAD", _queue: queue });
+      // No default grace: a thread cannot be cancelled. A declared grace is kept, and the check refuses it
+      // (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
+      return Object.freeze({ _mode: "SHARED_THREAD", _queue: queue, _grace: parts.cancelGrace });
     case "ISOLATED":
       return Object.freeze({
         _mode: "ISOLATED",

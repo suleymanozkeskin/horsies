@@ -1208,13 +1208,6 @@ reason = "Unit factor: microseconds per second; the fraction of a second has 6 d
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/v9/schedule_checks.ts"
-scopes = ["PROBE_WINDOW_MS"]
-values = [86400000]
-reason = "Unit factor: milliseconds per day; the fire times of a pattern are asked for one day, and any one day reads the pattern the same way."
-
-[[structural]]
-language = "typescript"
 file = "clients/typescript/horsies/src/v9/send_option_checks.ts"
 scopes = ["firstSendOptionRefusal"]
 values = [1000]
