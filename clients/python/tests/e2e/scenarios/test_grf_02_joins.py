@@ -186,6 +186,9 @@ async def test_grf_02_join_edge_cases_skip_fail_and_complete_as_the_joins_say(sc
             prog.definitions, scenario.url,
             [(end_any_run, end_any), (end_quorum_run, end_quorum), (fan_run, fan_end)],
         )
+        async with open_app(prog.definitions, scenario.url) as fresh:
+            for run in (late_run, quorum_run, any_run, retry_run):
+                await inv.check_end_reads(fresh, run, horsies.RunEndKind.FAILED, is_end_join_not_met, subject=str(run.id))
 
         # effects_once and bodies_bounded.
         inv.check_effects_once(

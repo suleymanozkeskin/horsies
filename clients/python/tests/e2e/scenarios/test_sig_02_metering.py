@@ -5,6 +5,7 @@ callers, and refuses a key whose run ended inside its keep window."""
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from typing import Any, Final
 
 import pytest
@@ -130,6 +131,27 @@ async def test_sig_02_signal_or_start_keeps_one_run_per_customer_on_both_forms(s
         assert isinstance(graphs, horsies.Found), graphs
         assert {item.run for item in graphs.value.items} == {g1.id}, graphs.value.items
         await check_fresh_app_reads(prog.definitions, url, [(c1, end_c1), (c2, end_c2), (g1, end_g1)])
+
+        # Task-run end surfaces of the bill steps and the graph record node.
+        task_refs: list[tuple[Any, object]] = []
+        for label, run in (('c1', c1), ('c2', c2)):
+            steps = [s for s in await inv.steps(app, run) if isinstance(s, horsies.StepEnded) and s.kind is horsies.StepKind.TASK]
+            assert len(steps) == 1, (label, steps)
+            made = await inv.step_run_id(app, run, steps[0].number, prog.bill)
+            assert made is not None
+            task_refs.append((prog.bill.ref(made), horsies.Completed(Billed(customer=label))))
+        record_id = await inv.step_run_id(app, g1, 'record', prog.record)
+        assert record_id is not None
+        task_refs.append((prog.record.ref(record_id), horsies.Completed(Billed(customer='units-3'))))
+        for task_ref, task_end in task_refs:
+            assert await app.wait(task_ref, max_wait=timedelta(0)) == task_end, (task_ref, task_end)
+            task_state = await app.state(task_ref)
+            assert isinstance(task_state, horsies.Found) and task_state.value.state == horsies.RunEnded(
+                end=horsies.RunEndKind.COMPLETED
+            ), task_state
+            task_attempts = await inv.attempts(app, task_ref)
+            assert len(task_attempts) == 1 and isinstance(task_attempts[0].end, horsies.AttemptCompleted), task_attempts
+        await check_fresh_app_reads(prog.definitions, url, task_refs)
 
         # effects_once, bodies_bounded, no_stuck_run.
         inv.check_effects_once(url, {'bill': {'c1', 'c2'}, 'record': {'g1'}})

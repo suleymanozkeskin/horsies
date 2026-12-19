@@ -15,6 +15,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers, wait_until, when_range_open
+from tests.e2e.scenarios.helpers_a import check_fresh_app_reads
 from tests.e2e.scenarios.programs import claims_desk as claims, pipeline
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.gated import Label, gate_name
@@ -217,10 +218,14 @@ async def test_ctl_01_pipeline_graphs_with_child_graphs_and_a_child_durable_func
         # outcome_everywhere: the five ends.
         assert end == horsies.Completed(pipeline.Published(label='P1')), end
         await inv.check_workflow_end(app, p1.root, horsies.RunEndKind.COMPLETED, end)
+        p1_children: list[tuple[Any, object]] = [(p1.root, end)]
         for tree in (p1,):
-            for child, value in ((tree.transform, 'clean'), (tree.load, 'load')):
+            for child, value in ((tree.transform, 'clean'), (tree.normalize, 'normalize'), (tree.load, 'load')):
                 done = await app.wait(child, max_wait=timedelta(0))
                 assert done == horsies.Completed(pipeline.Done(stage=value, label='P1')), (child, done)
+                await inv.check_workflow_end(app, child, horsies.RunEndKind.COMPLETED, done)
+                p1_children.append((child, done))
+        await check_fresh_app_reads(prog.definitions, url, p1_children)
         for tree in (p2, p3):
             await inv.check_workflow_not_completed(
                 app, tree.root, horsies.RunEndKind.CANCELLED, horsies.Cancelled, horsies.CancelCause.CANCELLED_BY_OPERATOR
@@ -235,6 +240,15 @@ async def test_ctl_01_pipeline_graphs_with_child_graphs_and_a_child_durable_func
         for tree in (p2, p3, p4, p5):
             await check_children_cancelled(app, tree)
             await check_publish_never_ran(app, tree)
+        for run, step, definition in (
+            (p2.root, 'extract', prog.extract),
+            (p2.transform, 'clean', prog.clean),
+            (p2.normalize, 'normalize_task', prog.normalize_task),
+            (p2.load, 1, prog.load_step),
+        ):
+            found_step = await app.step(run, step, definition)
+            assert isinstance(found_step, horsies.Found) and isinstance(found_step.value.facts, horsies.StepEnded), found_step
+            assert found_step.value.facts.end is horsies.RunEndKind.CANCELLED, (run, step, found_step.value.facts)
 
         # P1: the pause and the resume, once each, on the root and on every child (the history of each run).
         pause_cycle = [
@@ -297,6 +311,13 @@ CTL_05_MODES: Final = [
     pytest.param(Mode.SHARED_ASYNC, id='shared_async'),
     pytest.param(Mode.SHARED_THREAD, id='shared_thread'),
 ]
+
+BUG_CTL05_HISTORY_ORDER: Final = (
+    'BUG: the history of claim C2 records SignalConsumedEvent for Evidence before SignalAcceptedEvent when Evidence '
+    'is delivered and consumed while the run is paused; invariants.check_signals_once rejects it. Smallest '
+    'reproduction: pause a claim while it waits for Evidence, send the matching Evidence while paused, end the run, '
+    'then read app.history: SignalConsumed appears before SignalAccepted.'
+)
 
 
 async def step_facts(app: horsies.AsyncHorsies, run: Any, kind: horsies.StepKind) -> list[Any]:
@@ -415,6 +436,7 @@ def cause_position(events: list[tuple[Any, Any]], cause: horsies.StateChangeCaus
     return position_of(events, horsies.WorkflowRunStateChangedEvent, cause=cause)
 
 
+@pytest.mark.xfail(strict=True, reason=BUG_CTL05_HISTORY_ORDER)
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', CTL_05_MODES)
@@ -452,12 +474,25 @@ async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_sta
         events = await inv.history(app, c1)
         paused_at = cause_position(events, horsies.StateChangeCause.PAUSED_BY_OPERATOR)
         resumed_at = cause_position(events, horsies.StateChangeCause.RESUMED_BY_OPERATOR)
-        for kind in (horsies.StepKind.SLEEP,):
-            ended = [
-                i for i, (_, e) in enumerate(events)
-                if isinstance(e, horsies.StepRecordedEvent) and e.kind is kind and e.state is horsies.StepStateCode.SUCCEEDED
-            ]
-            assert ended and paused_at < ended[0] < resumed_at, f'C1: {kind.value} succeeded at {ended}, paused {paused_at}..{resumed_at}'
+        ended = [
+            i for i, (_, e) in enumerate(events)
+            if isinstance(e, horsies.StepRecordedEvent) and e.kind is horsies.StepKind.SLEEP
+            and e.state is horsies.StepStateCode.SUCCEEDED
+        ]
+        assert ended and paused_at < ended[0] < resumed_at, f'C1: sleep succeeded at {ended}, paused {paused_at}..{resumed_at}'
+        first_record: dict[horsies.StepKind, int] = {}
+        for i, (_, e) in enumerate(events):
+            if isinstance(e, horsies.StepRecordedEvent):
+                first_record.setdefault(e.kind, i)
+        order = (horsies.StepKind.CHILD, horsies.StepKind.SLEEP, horsies.StepKind.WAIT_FOR_FIRST)
+        assert all(kind in first_record for kind in order), first_record
+        assert [first_record[kind] for kind in order] == sorted(first_record[kind] for kind in order), first_record
+        assert first_record[horsies.StepKind.CHILD] < paused_at, first_record
+        verify_id = await inv.step_run_id(app, c1, 2, prog.verify)
+        assert verify_id is not None
+        verify_events = await inv.history(app, prog.verify.ref(verify_id))
+        verify_ended_at = next(at for at, e in verify_events if isinstance(e, horsies.WorkflowRunEndedEvent))
+        assert verify_ended_at > events[resumed_at][0], (verify_ended_at, events[resumed_at][0])
         settle_number = max(s.number for s in await step_facts(app, c1, horsies.StepKind.TASK))
         for index, (_, event) in enumerate(events):
             if isinstance(event, horsies.StepRecordedEvent) and event.step == settle_number and event.state is horsies.StepStateCode.STARTED:

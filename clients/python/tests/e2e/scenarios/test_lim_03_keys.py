@@ -17,11 +17,11 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
-from tests.e2e.scenarios.helpers_a import STEP_BOUND, live_worker_id
-from tests.e2e.scenarios.programs.checkout import OrderIn, Program, effect_key, program
+from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_fresh_app_reads, live_worker_id
+from tests.e2e.scenarios.programs.checkout import Charged, OrderIn, Program, effect_key, program
 from tests.e2e.scenarios.programs.common import Mode
 
-KEEP: Final = timedelta(seconds=5)
+KEEP: Final = timedelta(seconds=12)
 """The keep window of the timed keys: above the time that a run of this program needs to end and be read, below the
 bound that the scenario waits for the window to pass."""
 CONCURRENT_CALLERS: Final = 10
@@ -71,7 +71,7 @@ class Form:
     task_runs: Callable[[Any], Awaitable[list[Any]]]
 
 
-async def exercise(app: horsies.AsyncHorsies, form: Form, url: str) -> set[str]:
+async def exercise(app: horsies.AsyncHorsies, form: Form, url: str) -> tuple[set[str], list[tuple[str, Any]]]:
     """Run the key cases of one form; gives the effect keys that its runs must have applied."""
     name = form.name
     timed = lambda suffix: horsies.Once(f'{name}-{suffix}', keep=KEEP)  # noqa: E731
@@ -124,9 +124,13 @@ async def exercise(app: horsies.AsyncHorsies, form: Form, url: str) -> set[str]:
 
     keys: set[str] = set()
     for suffix, run in runs:
+        state = await app.state(run)
+        assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(
+            end=horsies.RunEndKind.COMPLETED
+        ), (name, suffix, state)
         for task_run in await form.task_runs(run):
             keys.add(effect_key(f'{name}-{suffix}', task_run))
-    return keys
+    return keys, runs
 
 
 @pytest.mark.e2e
@@ -167,12 +171,28 @@ async def test_lim_03_once_keys_replay_conflict_expire_and_name_the_newest_run_o
             Form('durable', prog.checkout, 'checkout', call_durable, task_runs_of_durable),
         ]
         expected: dict[str, set[str]] = {}
+        fresh_reads: list[tuple[Any, object]] = []
         for form in forms:
-            expected[form.effect] = await exercise(app, form, scenario.url)
+            keys, made_runs = await exercise(app, form, scenario.url)
+            expected[form.effect] = keys
+            for suffix, run in made_runs:
+                fresh_reads.append((run, horsies.Completed(Charged(ref=f'{form.name}-{suffix}'))))
+            if form.name in ('graph', 'durable'):
+                for _suffix, run in made_runs:
+                    events = await inv.history(app, run)
+                    assert len(inv.events_of(events, horsies.WorkflowRunStartedEvent)) == 1, (form.name, run, events)
+                listed = await app.ops.list_runs(
+                    horsies.RunFilter.workflow_runs(workflow=form.definition), page_size=inv.PAGE_SIZE
+                )
+                assert isinstance(listed, horsies.Found), listed
+                assert {item.run for item in listed.value.items} == {run.id for _suffix, run in made_runs}, (
+                    form.name, listed.value.items
+                )
 
         # Every run that was made applied one effect of its own; a replayed or conflicting call made none.
         for effect, keys in expected.items():
             assert len(keys) == 4, f'{effect}: {sorted(keys)}'
         inv.check_effects_once(scenario.url, expected)
+        await check_fresh_app_reads(prog.definitions, scenario.url, fresh_reads)
         await inv.check_no_stuck_run(app)
 

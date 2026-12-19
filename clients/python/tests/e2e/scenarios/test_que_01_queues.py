@@ -14,7 +14,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
-from tests.e2e.scenarios.helpers_a import STEP_BOUND, describe_run, live_worker_id, wait_for_end
+from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_fresh_app_reads, describe_run, live_worker_id, wait_for_end
 from tests.e2e.scenarios.helpers_g import ended_steps_of_kind, max_overlap, pass_database_time
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.queues import (
@@ -264,6 +264,18 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
             (body, key): 1 for body, keys in expected_effects.items() for key in keys
         }
         inv.check_body_starts(scenario.url, starts_expected)
+        child_end = await app.wait(child, max_wait=STEP_BOUND)
+        assert child_end == completion_of('rush-2'), child_end
+        for run, outcome in (
+            (sweep.run, sweep_end), (rush.run, rush_end), (watch.run, watch_end),
+            (capped.run, capped_end), (fan.run, fan_end), (child, child_end),
+        ):
+            await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, outcome)
+        await check_fresh_app_reads(
+            prog.definitions, scenario.url,
+            [(sweep.run, sweep_end), (rush.run, rush_end), (watch.run, watch_end), (capped.run, capped_end),
+             (fan.run, fan_end), (child, child_end)],
+        )
         await inv.check_no_stuck_run(app)
 
 
@@ -271,6 +283,10 @@ def prog_stepped(key: str) -> Any:
     from tests.e2e.scenarios.programs.queues import Stepped
 
     return Stepped(key=key)
+
+
+def completion_of(key: str) -> Any:
+    return horsies.Completed(prog_stepped(key))
 
 
 async def _graphs(app: horsies.AsyncHorsies, prog: Any) -> str:

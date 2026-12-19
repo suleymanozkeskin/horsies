@@ -171,6 +171,22 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
 
         await wait_until(stamp_done, bound=RECOVERY_BOUND, what='the retried stamp step completed')
 
+        for name, facts in attempts.items():
+            for attempt in facts:
+                assert isinstance(attempt, horsies.AttemptEnded), (name, attempt)
+                assert isinstance(attempt.worker, horsies.WorkerId), (name, attempt)
+                assert attempt.began_at is not None and attempt.claimed_at <= attempt.began_at <= attempt.end.ended_at, (
+                    name, attempt
+                )
+        step_outcomes = {
+            'compute_fee': 'COMPLETED Fee', 'quote_fx': 'COMPLETED FxQuote', 'check_limits': 'FEE_SERVICE_BUSY',
+            'sign': 'ATTEMPT_LOST_WITH_WORKER', 'stamp': 'COMPLETED Stamped',
+        }
+        for number, name in zip(inline_numbers, INLINE_DEFINITIONS, strict=True):
+            found_step = await app.step(run, number, definitions[name])
+            assert isinstance(found_step, horsies.Found), (name, found_step)
+            assert lp.describe(found_step.value.outcome) == step_outcomes[name], (name, found_step.value.outcome)
+
         fee = attempts['compute_fee']
         assert len(fee) == 3, fee
         check_attempt_end(fee[0], 'FEE_SERVICE_BUSY', 'compute_fee 1')
@@ -183,6 +199,13 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
         assert fx[0].claimed_at != fx[1].claimed_at, (
             f'the retry of quote_fx is longer than the linger window: the second attempt is a later wake-up: {fx}'
         )
+        fx_events = await inv.history(app, run)
+        fx_wake_ups = inv.events_of(fx_events, horsies.WakeUpEndedEvent)
+        assert any(
+            event.ended_how is horsies.WakeUpEndCode.SUSPENDED
+            and fx[0].end.ended_at <= event.ended_at <= fx[1].claimed_at
+            for event in fx_wake_ups
+        ), f'quote_fx first wake-up did not end SUSPENDED between its two attempts: {fx_wake_ups}'
         limits = attempts['check_limits']
         assert len(limits) == 2, limits
         check_attempt_end(limits[0], 'FEE_SERVICE_BUSY', 'check_limits 1')
@@ -302,6 +325,21 @@ async def test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transacti
         assert len(bad) == 1 and isinstance(bad[0], horsies.AttemptEnded), bad
         assert isinstance(bad[0].end, horsies.AttemptEndedByHorsies), bad
         assert bad[0].end.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION, bad
+        for name, facts in attempts.items():
+            for attempt in facts:
+                assert isinstance(attempt, horsies.AttemptEnded), (name, attempt)
+                assert isinstance(attempt.worker, horsies.WorkerId), (name, attempt)
+                assert attempt.began_at is not None and attempt.claimed_at <= attempt.began_at <= attempt.end.ended_at, (
+                    name, attempt
+                )
+        db_outcomes = {
+            'post_entry': 'COMPLETED EntryPosted', 'reject_entry': 'ENTRY_REJECTED',
+            'flaky_entry': 'COMPLETED EntryFlaked', 'bad_entry': 'UNHANDLED_EXCEPTION',
+        }
+        for number, name in zip(db_numbers, db_definitions, strict=True):
+            found_step = await app.step(run, number, db_definitions[name])
+            assert isinstance(found_step, horsies.Found), (name, found_step)
+            assert lp.describe(found_step.value.outcome) == db_outcomes[name], (name, found_step.value.outcome)
 
         rows = lp.ledger_rows(scenario.url)
         assert ('p1', 'post', 2) in rows, rows
