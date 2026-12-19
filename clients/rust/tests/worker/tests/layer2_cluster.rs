@@ -138,12 +138,12 @@ async fn test_a_queue_priority_outside_its_bound_refuses_the_worker_with_one_pro
         ),
     };
     assert_eq!(status.code(), Some(1), "{}", refused.report());
-    assert_eq!(
-        refused.log_count("VALUE_OUT_OF_BOUND"),
-        1,
-        "{}",
-        refused.report()
-    );
+    let problems: usize = refused
+        .logs()
+        .iter()
+        .map(|line| line.matches("VALUE_OUT_OF_BOUND").count())
+        .sum();
+    assert_eq!(problems, 1, "{}", refused.report());
     assert!(
         refused.logs_contain(
             "invalid horsies config (1 item(s)); VALUE_OUT_OF_BOUND [queue priority_zero]: \
