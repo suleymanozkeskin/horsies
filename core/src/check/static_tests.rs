@@ -2641,6 +2641,34 @@ fn the_check_builds_the_stored_options_of_the_declared_task() {
     assert_eq!(stored, &expected);
 }
 
+/// A durable function whose segment limit is outside its bound is one
+/// `VALUE_OUT_OF_BOUND`: a client registers no body under a limit that the
+/// code registry cannot hold, and the check does not report the missing body
+/// as a second problem.
+#[test]
+fn a_segment_limit_outside_its_bound_is_one_problem_without_its_body() {
+    for limit in [0_i64, 10_001, i64::MAX] {
+        let mut fixture = Fixture::clean();
+        let mut without_the_durable_body = fixture.defs.clone();
+        without_the_durable_body
+            .workflow_versions
+            .retain(|version| version.workflow_name != "wf.d");
+        fixture.code = Some(code_of(&without_the_durable_body));
+        fixture.declared_edits.push(Box::new(move |d| {
+            d.workflow_versions[1].body = DeclaredVersionBody::DurableFunction {
+                segment_limit: limit.into(),
+                observed_definitions: Vec::new(),
+                sent_definitions: Vec::new(),
+            };
+        }));
+        assert_eq!(
+            fixture.problems(),
+            vec![CheckProblemCode::ValueOutOfBound],
+            "limit {limit}"
+        );
+    }
+}
+
 /// A queue priority outside its bound is one problem, with or without a
 /// worker: the worker serves the queues of the definitions and does not
 /// report their numbers again.

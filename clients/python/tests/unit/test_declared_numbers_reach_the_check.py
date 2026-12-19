@@ -301,14 +301,6 @@ def test_a_segment_step_limit_outside_its_bound_is_a_value_out_of_bound_of_the_v
     assert expected in _problems(horsies.AsyncHorsies.create(refusal.definitions, database=horsies.Database(url=URL)))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        'core: the code registry holds a durable body only with a step limit inside its bound, so the bridge registers '
-        'none for a refused limit and `implementation_problems` adds IMPLEMENTATION_NOT_LISTED for the same cause'
-    ),
-)
 @pytest.mark.parametrize('number', SEGMENT_STEPS_REFUSED)
 def test_a_segment_step_limit_outside_its_bound_is_one_problem_at_check_and_create(number: int) -> None:
     _refused_once_at_check_and_create(_segment_steps(number))

@@ -2015,7 +2015,6 @@ impl DurableFunction for SegmentLimitAboveBoundWf {
 }
 
 #[test]
-#[ignore = "known gap of the core: the code registry holds a segment limit only as a SegmentStepLimit, so the client registers no body for a limit outside 1..10,000 and the check lists the version as IMPLEMENTATION_NOT_LISTED beside its VALUE_OUT_OF_BOUND"]
 fn a_segment_limit_outside_its_bound_is_one_core_problem_at_check_and_create() {
     let (at_check, at_create) = refused_at_check_and_create(|| {
         Definitions::new().durable_function::<SegmentLimitAboveBoundWf>()

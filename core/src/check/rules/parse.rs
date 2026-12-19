@@ -95,6 +95,16 @@ pub(crate) fn version_number(version: &DeclaredNumber) -> Option<i16> {
         .and_then(|value| i16::try_from(value).ok())
 }
 
+/// The segment limit of a declared durable function body when it is inside
+/// its bound, with no problem: the parse of the version reports a limit
+/// outside it. Pure.
+pub(crate) fn segment_limit(segment_limit: &DeclaredNumber) -> Option<SegmentStepLimit> {
+    segment_limit
+        .whole()
+        .and_then(|limit| u32::try_from(limit).ok())
+        .and_then(|limit| SegmentStepLimit::new(limit).ok())
+}
+
 /// The definitions that registration reads, built from `declared`, or none
 /// when a number or a task option of it is refused. Each refusal that this
 /// parse owns is a problem in `found`; the refusals of a task's retry codes

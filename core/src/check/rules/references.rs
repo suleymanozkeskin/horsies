@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::found::Found;
-use super::parse::version_number;
+use super::parse::{segment_limit, version_number};
 use super::scans::body_kind_mismatch;
 use crate::broker::client_family::ClientFamily;
 use crate::broker::registries::{
@@ -23,7 +23,7 @@ use crate::broker::registries::{
 };
 use crate::check::declared::{
     DeclaredDefinitions, DeclaredHookTarget, DeclaredNumber, DeclaredScheduleTarget,
-    DeclaredWorkflowVersion,
+    DeclaredVersionBody, DeclaredWorkflowVersion,
 };
 use crate::check::{BodyKind, CheckProblemCode};
 use crate::core::task::fn_trait::RegisteredTask;
@@ -548,9 +548,18 @@ fn body_kind_problem(found: &mut Found, owner: &str, mode: ExecutionMode, body: 
     }
 }
 
-/// The key of the code of `version`, or none for a name or a version number
-/// outside its bound (other rules report each).
+/// The key of the code of `version`, or none when the code registry cannot
+/// hold its body: a name, a version number or the segment limit of a durable
+/// function outside its bound. A client registers no body under such a key,
+/// and the rule of that bound reports the cause once.
 fn version_key(version: &DeclaredWorkflowVersion) -> Option<WorkflowCodeKey> {
+    if let DeclaredVersionBody::DurableFunction {
+        segment_limit: limit,
+        ..
+    } = &version.body
+    {
+        segment_limit(limit)?;
+    }
     Some(WorkflowCodeKey {
         name: RegisteredName::new(version.workflow_name.clone()).ok()?,
         version: WorkflowVersionNumber::new(version_number(&version.version)?).ok()?,

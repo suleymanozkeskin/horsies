@@ -481,13 +481,10 @@ pub fn build_child_start_hooks(
     Ok(ChildStartHook::Run(hooks))
 }
 
-/// The segment limit under which a durable body is registered when its
-/// declared limit is outside its bound, and under which the code of `check`
-/// alone registers every body (`pure.rs`). No body runs under it: the
-/// definitions bundle declares the same number for the version, the check
-/// refuses it (`VALUE_OUT_OF_BOUND`), and `create` and `TestRuntime.create`
-/// build no client; the code of `check` alone runs no body. Because the value
-/// is never read, any limit inside the bound serves.
+/// The segment limit under which the code of `check` alone registers every
+/// durable body (`pure.rs`): the code registry takes a limit with each body,
+/// and the code of `check` alone runs no body, so the value is never read and
+/// any limit inside the bound serves.
 pub const UNREAD_SEGMENT_LIMIT: SegmentStepLimit = match SegmentStepLimit::new(1_000) {
     Ok(limit) => limit,
     Err(_) => panic!("1,000 steps is inside the bound of a segment limit"),
@@ -500,9 +497,9 @@ pub const UNREAD_SEGMENT_LIMIT: SegmentStepLimit = match SegmentStepLimit::new(1
 /// - A version outside the code key (1 to 32,767) registers no code: the check
 ///   refuses the declaration of that version (`VALUE_OUT_OF_BOUND`), and with no
 ///   code under it no second problem names it.
-/// - A durable body with a segment limit outside its bound is registered under
-///   [`UNREAD_SEGMENT_LIMIT`], so that the check reports the limit once
-///   (`VALUE_OUT_OF_BOUND`) and never a missing body.
+/// - A durable body with a segment limit outside its bound registers no code:
+///   the check refuses the limit of that version (`VALUE_OUT_OF_BOUND`), and
+///   does not report the body that the registry cannot hold.
 ///
 /// Errors: a body or builder with no callback, a name that the code key cannot
 /// hold, and a version registered twice (defects of the package).
@@ -531,7 +528,9 @@ pub fn build_workflow_code(
             name: RegisteredName::new(entry.name.clone()).map_err(|e| e.to_string())?,
             version,
         };
-        let limit = segment_limit(&entry.max_steps_per_segment.0).unwrap_or(UNREAD_SEGMENT_LIMIT);
+        let Some(limit) = segment_limit(&entry.max_steps_per_segment.0) else {
+            continue;
+        };
         let body = Arc::new(JsDurableBody {
             workflow_name: entry.name.clone(),
             version: version.get(),
