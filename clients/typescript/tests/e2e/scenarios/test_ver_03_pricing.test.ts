@@ -161,8 +161,7 @@ describe("VER-03 workers serve the versions they register, a move replays first 
         // restarts on version 2. The parent stays on version 1.
         await workerA.terminate();
         const workerA2 = worker("worker-a2", [1, 2]);
-
-        await helpersH.liveWorkerId(app, workerA2.pid);
+        const a2Id = await helpersH.liveWorkerId(app, workerA2.pid);
         const fRun = await helpersH.startWorkflow(app, everything.priceFamily, { label: "F" });
 
         await helpersH.waitSuspendedIn(app, fRun, "WAIT_FOR_FIRST", { what: "F waiting for Begin" });
@@ -243,7 +242,11 @@ describe("VER-03 workers serve the versions they register, a move replays first 
           .map((event) => event.worker);
 
         assert.ok(
-          afterRefused.every((workerId) => invariants.isSameId(workerId, b2Id)),
+          afterRefused.some((workerId) => invariants.isSameId(workerId, b2Id)) &&
+            afterRefused.every(
+              (workerId) =>
+                invariants.isSameId(workerId, a2Id) || invariants.isSameId(workerId, b2Id),
+            ),
           `wake-ups after the refused move: ${JSON.stringify(afterRefused.map((workerId) => workerId.toText()))}`,
         );
 

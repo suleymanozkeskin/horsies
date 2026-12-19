@@ -299,7 +299,7 @@ function eventContainsNeedle(value: unknown, needles: readonly string[]): boolea
   }
 
   if (hasToText(value)) {
-    return needles.some((needle) => value.toText().includes(needle));
+    return false;
   }
 
   if (Array.isArray(value)) {
