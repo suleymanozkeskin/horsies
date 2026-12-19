@@ -1,0 +1,249 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Scenario MOD-02: noisy neighbours of a shared child process.
+
+The durable function `watch` starts the queued step `held_step` and then runs the inline step `held_inline`: the
+wake-up holds its seat in the shared child while the inline step stands at a gate, and the queued step holds another
+seat of the same child at the same gate. The task `culprit` then spoils the child:
+- `shared_async`: its first attempt blocks the event loop of the shared child with `time.sleep` for
+  `BLOCK_SECONDS` (a `def`-style block inside an `async def` body);
+- `shared_thread`: its first attempt (a `def` body on a thread seat, timeout 1 s) sleeps for `BLOCK_SECONDS` and so
+  ignores its timeout (a thread seat cannot be stopped).
+
+Every body records its start in the ledger and the first apply of its effect under the run's key. The worker of this
+program has `wake_up_crash_limit` 1: one counted wake-up crash quarantines the run, so a wake-up that the worker kills
+as a neighbour must not be counted.
+"""
+
+from __future__ import annotations
+
+import functools
+import time
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Final
+
+import horsies
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.programs.common import (
+    BEAT_INTERVAL,
+    CLAIM_LEASE,
+    GATED_BODY_TIMEOUT,
+    LIVENESS_MARGIN,
+    RETRY_DELAY,
+    SELF_STOP_AFTER,
+    SHUTDOWN_WAIT_LIMIT,
+    Mode,
+    facts_of,
+    worker_app,
+)
+
+HOLD_GATE: Final = 'noisy-hold'
+BLOCK_SECONDS: Final = 30.0
+"""How long the first attempt of the culprit blocks its child: far above the time the worker needs to find the block
+(a few seconds, plus the drain of the neighbours on a thread seat), so the worker kills the child before the body ends
+by itself."""
+THREAD_CULPRIT_TIMEOUT: Final = timedelta(seconds=1)
+"""The timeout that the thread culprit ignores (the catalog's 1 s)."""
+ASYNC_CULPRIT_TIMEOUT: Final = timedelta(seconds=60)
+"""The timeout of the async culprit: above `BLOCK_SECONDS` (a blocked loop cannot run a timeout)."""
+MAX_DRAIN_TIME: Final = timedelta(seconds=3)
+"""The drain bound of the shared children (the catalog's 3 s): the time that a stuck child gives its neighbours."""
+WAKE_UP_CRASH_LIMIT: Final = 1
+"""One counted crash quarantines a run: a neighbour kill must not count."""
+INLINE_STEP_TIMEOUT: Final = timedelta(seconds=30)
+"""The timeout of the inline step: the check requires it below the wake-up time limit of the worker (60 s, the default);
+it is above the time that the step stands at its gate (the harness opens the gate seconds after the child died)."""
+WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
+SEATS_PER_SHARED_PROCESS: Final = 6
+ISOLATED_PROCESSES: Final = 2
+
+
+@dataclass(frozen=True)
+class Hold:
+    key: str
+
+
+@dataclass(frozen=True)
+class Held:
+    key: str
+
+
+@dataclass(frozen=True)
+class Spoil:
+    key: str
+
+
+@dataclass(frozen=True)
+class Spoiled:
+    key: str
+
+
+@dataclass(frozen=True)
+class InlineLost:
+    """The inline step ended with a built-in code (its wake-up was killed with its child): the code's text."""
+
+    code: str
+
+
+@dataclass(frozen=True)
+class Watched:
+    key: str
+    step: Held
+    inline: Held | InlineLost
+
+
+@dataclass(frozen=True)
+class Program:
+    mode: Mode
+    definitions: horsies.Definitions
+    watch: horsies.DurableFunction[Hold, Watched, None]
+    held_step: horsies.Task[Hold, Held, None]
+    held_inline: horsies.Task[Hold, Held, None]
+    culprit: horsies.Task[Spoil, Spoiled, None]
+
+
+def inline_result(outcome: horsies.StepOutcome[Held, None]) -> Held | InlineLost:
+    """The inline step has no retry policy: a kill of its wake-up ends it with the code of the kill, and the body goes on
+    with that fact (a durable body decides what a lost step means to it)."""
+    match outcome:
+        case horsies.Completed(held):
+            return held
+        case horsies.NotCompleted(horsies.SystemFailure() as failure):
+            return InlineLost(code=str(failure.code.value))
+        case other:
+            raise RuntimeError(f'the inline step ended with an unexpected outcome: {other}')
+
+
+@functools.cache
+def program(mode: Mode) -> Program:
+    match mode:
+        case Mode.SHARED_ASYNC | Mode.SHARED_THREAD:
+            pass
+        case Mode.ISOLATED:
+            raise ValueError('MOD-02 runs on shared seats only: an isolated body has no neighbour')
+    execution = mode.execution
+    neighbour_codes = (horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP, horsies.BuiltInCode.NEIGHBOUR_STUCK)
+    neighbour_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=neighbour_codes)
+    culprit_retry = horsies.Retry.fixed(
+        max_attempts=2, delay=RETRY_DELAY,
+        on=(horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, horsies.BuiltInCode.TASK_STUCK, horsies.BuiltInCode.TASK_TIMEOUT),
+    )
+
+    if mode.blocking:
+
+        @horsies.task('mod02_held_step', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=neighbour_retry)
+        def held_step(attempt: horsies.Attempt, value: Hold) -> horsies.TaskResult[Held]:
+            ledger.record_start('step', value.key, facts_of(attempt))
+            closed = ledger.wait_gate(HOLD_GATE)
+            if closed is not None:
+                raise RuntimeError(f'step {value.key}: the gate {closed.gate} was never opened')
+            ledger.apply_effect('step', value.key, facts_of(attempt))
+            return horsies.Ok(Held(key=value.key))
+
+        @horsies.task('mod02_held_inline', execution=execution, timeout=INLINE_STEP_TIMEOUT)
+        def held_inline(attempt: horsies.Attempt, value: Hold) -> horsies.TaskResult[Held]:
+            ledger.record_start('inline', value.key, facts_of(attempt))
+            closed = ledger.wait_gate(HOLD_GATE)
+            if closed is not None:
+                raise RuntimeError(f'inline {value.key}: the gate {closed.gate} was never opened')
+            ledger.apply_effect('inline', value.key, facts_of(attempt))
+            return horsies.Ok(Held(key=value.key))
+
+        @horsies.task('mod02_culprit', execution=execution, timeout=THREAD_CULPRIT_TIMEOUT, retry=culprit_retry)
+        def culprit(attempt: horsies.Attempt, value: Spoil) -> horsies.TaskResult[Spoiled]:
+            ledger.record_start('culprit', value.key, facts_of(attempt))
+            if attempt.number == 1:
+                time.sleep(BLOCK_SECONDS)  # a thread seat cannot be stopped: this ignores the timeout
+            ledger.apply_effect('culprit', value.key, facts_of(attempt))
+            return horsies.Ok(Spoiled(key=value.key))
+
+    else:
+
+        @horsies.task('mod02_held_step', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=neighbour_retry)
+        async def held_step(attempt: horsies.AsyncAttempt, value: Hold) -> horsies.TaskResult[Held]:
+            await ledger.record_start_async('step', value.key, facts_of(attempt))
+            closed = await ledger.wait_gate_async(HOLD_GATE)
+            if closed is not None:
+                raise RuntimeError(f'step {value.key}: the gate {closed.gate} was never opened')
+            await ledger.apply_effect_async('step', value.key, facts_of(attempt))
+            return horsies.Ok(Held(key=value.key))
+
+        @horsies.task('mod02_held_inline', execution=execution, timeout=INLINE_STEP_TIMEOUT)
+        async def held_inline(attempt: horsies.AsyncAttempt, value: Hold) -> horsies.TaskResult[Held]:
+            await ledger.record_start_async('inline', value.key, facts_of(attempt))
+            closed = await ledger.wait_gate_async(HOLD_GATE)
+            if closed is not None:
+                raise RuntimeError(f'inline {value.key}: the gate {closed.gate} was never opened')
+            await ledger.apply_effect_async('inline', value.key, facts_of(attempt))
+            return horsies.Ok(Held(key=value.key))
+
+        @horsies.task('mod02_culprit', execution=execution, timeout=ASYNC_CULPRIT_TIMEOUT, retry=culprit_retry)
+        async def culprit(attempt: horsies.AsyncAttempt, value: Spoil) -> horsies.TaskResult[Spoiled]:
+            await ledger.record_start_async('culprit', value.key, facts_of(attempt))
+            if attempt.number == 1:
+                time.sleep(BLOCK_SECONDS)  # blocks the event loop of the shared child on purpose
+            await ledger.apply_effect_async('culprit', value.key, facts_of(attempt))
+            return horsies.Ok(Spoiled(key=value.key))
+
+    if mode.blocking:
+
+        @horsies.durable_function('mod02_watch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        def watch(ctx: horsies.WorkflowContext, value: Hold) -> horsies.WorkflowResult[Watched]:
+            pending = ctx.start_step(held_step, value)
+            inline = inline_result(ctx.run_inline_step(held_inline, value))
+            (stepped,) = ctx.wait_all_list([pending])
+            match stepped:
+                case horsies.Completed(step):
+                    return horsies.Ok(Watched(key=value.key, step=step, inline=inline))
+                case horsies.NotCompleted() as failure:
+                    return failure
+
+    else:
+
+        @horsies.durable_function('mod02_watch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        async def watch(ctx: horsies.AsyncWorkflowContext, value: Hold) -> horsies.WorkflowResult[Watched]:
+            pending = await ctx.start_step(held_step, value)
+            inline = inline_result(await ctx.run_inline_step(held_inline, value))
+            (stepped,) = await ctx.wait_all_list([pending])
+            match stepped:
+                case horsies.Completed(step):
+                    return horsies.Ok(Watched(key=value.key, step=step, inline=inline))
+                case horsies.NotCompleted() as failure:
+                    return failure
+
+    definitions = horsies.Definitions(tasks=(held_step, held_inline, culprit), workflows=(watch,))
+    return Program(
+        mode=mode, definitions=definitions, watch=watch, held_step=held_step, held_inline=held_inline, culprit=culprit
+    )
+
+
+def _worker(mode: Mode) -> horsies.Worker:
+    """One shared child of the mode under test, and isolated children for the retry of the culprit; the crash limit is
+    `WAKE_UP_CRASH_LIMIT`."""
+    shared_async = horsies.SharedAsyncProcesses(
+        count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME
+    )
+    shared_thread = horsies.SharedThreadProcesses(
+        count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME
+    )
+    return horsies.Worker(
+        f'mod02-{mode.value}',
+        isolated=horsies.IsolatedProcesses(count=ISOLATED_PROCESSES),
+        shared_async=shared_async,
+        shared_thread=shared_thread,
+        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
+        claim_lease=CLAIM_LEASE,
+        beat_interval=BEAT_INTERVAL,
+        self_stop_after=SELF_STOP_AFTER,
+        liveness_margin=LIVENESS_MARGIN,
+        shutdown_wait_limit=SHUTDOWN_WAIT_LIMIT,
+    )
+
+
+def __getattr__(name: str) -> horsies.AsyncHorsies:
+    """`app_<mode>`: the worker app of one shared mode (locator `tests.e2e.scenarios.programs.noisy:app_shared_async`)."""
+    for mode in (Mode.SHARED_ASYNC, Mode.SHARED_THREAD):
+        if name == f'app_{mode.value}':
+            return worker_app(program(mode).definitions, _worker(mode))
+    raise AttributeError(name)
+
