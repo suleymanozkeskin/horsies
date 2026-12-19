@@ -212,13 +212,16 @@ const REFUSAL_DEFINITIONS = Definitions({
   workflows: [refusedParentBody, limitedChildBody, lateGraphBody],
 });
 
-function assertEndedWithoutRun(step: StepFacts | undefined, kind: StepKind): void {
+/** `end`: FAILED for a step that a run limit refused; DEADLINE_PASSED for a node whose start-by deadline passed before
+ * its dispatch (the core reads that end since `4ed81afea`; the Python GRF-02 `BUG_NODE_DEADLINE` expects it). */
+function assertEndedWithoutRun(step: StepFacts | undefined, kind: StepKind, end: "FAILED" | "DEADLINE_PASSED"): void {
   assert.ok(step !== undefined);
   assert.equal(step.kind, kind);
   assert.ok(step.state === "ENDED");
   assert.deepEqual(step.run, { kind: "NO_RUN" });
-  assert.equal(step.end, "FAILED");
-  assert.equal(step.text, "ENDED FAILED FAILED");
+  assert.equal(step.end, end);
+  // The state word of both ends is FAILED (`stateWordOfEnd`).
+  assert.equal(step.text, `ENDED FAILED ${end}`);
 }
 
 function stepOfKind(steps: readonly StepFacts[], kind: StepKind): StepFacts {
@@ -343,10 +346,10 @@ describe("the run of a step read, on real runs", () => {
         assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
         const refused = stepOfKind(assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items, "TASK");
 
-        assertEndedWithoutRun(refused, "TASK");
+        assertEndedWithoutRun(refused, "TASK", "FAILED");
         const one = assertOk(await rt.app.step(started.run, refused.number, limitedTask));
 
-        assertEndedWithoutRun(one.facts, "TASK");
+        assertEndedWithoutRun(one.facts, "TASK", "FAILED");
       } finally {
         await rt.close();
       }
@@ -364,10 +367,10 @@ describe("the run of a step read, on real runs", () => {
         assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
         const refused = stepOfKind(assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items, "CHILD");
 
-        assertEndedWithoutRun(refused, "CHILD");
+        assertEndedWithoutRun(refused, "CHILD", "FAILED");
         const one = assertOk(await rt.app.step(started.run, refused.number, limitedChild));
 
-        assertEndedWithoutRun(one.facts, "CHILD");
+        assertEndedWithoutRun(one.facts, "CHILD", "FAILED");
       } finally {
         await rt.close();
       }
@@ -387,10 +390,10 @@ describe("the run of a step read, on real runs", () => {
         assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
         const steps = assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items;
 
-        assertEndedWithoutRun(steps.find((step) => step.node === "late"), "TASK");
+        assertEndedWithoutRun(steps.find((step) => step.node === "late"), "TASK", "DEADLINE_PASSED");
         const one = assertOk(await rt.app.step(started.run, "late", doubleTask));
 
-        assertEndedWithoutRun(one.facts, "TASK");
+        assertEndedWithoutRun(one.facts, "TASK", "DEADLINE_PASSED");
       } finally {
         await rt.close();
       }
