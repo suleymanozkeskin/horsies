@@ -1,5 +1,9 @@
 // Scenario VER-01: a patch keeps runs that began before the deploy on their old path and puts new runs on the new one;
 // `replayTest` of the new build is clean before the deploy.
+// TypeScript finding: `ReplayReport` has `tested`, `notTested` and `couldNotTest` but no `groups` field, while the
+// Python report has `groups == ()` for a clean replay. The groups assertion is kept faithful at the end of the test;
+// smallest reproduction: test_ts_bug_replay_report_groups.test.ts. The scenario test is `test.failing` until the
+// TypeScript replay report carries `groups`.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -26,7 +30,7 @@ const ALL_LOANS = [...OLD_LOANS, NEW_LOAN] as const;
 
 describe("VER-01 a patch keeps old runs on the old path and new runs on the new one", () => {
   for (const mode of MODES) {
-    test(`ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the_new_one [${mode}]`, async () => {
+    test.failing(`ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the_new_one [${mode}]`, async () => {
       await harness.withScenario("ver01_loans", async ({ url, workers }) => {
         const old = program(mode, UNPATCHED_BUILD);
         const next = program(mode, PATCHED_BUILD);
@@ -209,6 +213,11 @@ describe("VER-01 a patch keeps old runs on the old path and new runs on the new 
             attempts.push({ body: "disburse", key: NEW_LOAN, run: helpersH.must(disburse[0], "missing new disburse run") });
             await helpersH.checkAttemptsMatchLedger(appNew, url, attempts);
             await invariants.checkNoStuckRun(appNew);
+
+            // TypeScript finding: the clean replay report must carry `groups` (empty), as Python's report does.
+            const report = replay.report as H.ReplayReport & { readonly groups?: readonly unknown[] };
+
+            assert.deepEqual(report.groups, [], JSON.stringify(replay.report));
           });
         });
       });

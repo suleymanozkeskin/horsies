@@ -21,7 +21,7 @@ import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
-import { NOTICES_VARIABLE } from "./programs/console.ts";
+import { NOTICES_VARIABLE, eventTypeName } from "./programs/console.ts";
 import {
   Approved,
   PACK_GATE,
@@ -44,7 +44,7 @@ const FEED_WAIT = H.Duration.milliseconds(500);
 const EXTRA_ORDER: Order = { orderId: "o4", items: ["x", "y"], damagedItem: "y" };
 const PAGE = 7;
 const PAGES_BEFORE_STOP = 3;
-const ENDED_EVENTS = new Set(["TASK_RUN_ENDED_EVENT", "WORKFLOW_RUN_ENDED_EVENT"]);
+const ENDED_EVENTS = new Set(["TaskRunEndedEvent", "WorkflowRunEndedEvent"]);
 const BATCH: Batch = {
   batchId: "b1",
   orders: [
@@ -212,42 +212,104 @@ async function readInPages(app: H.Horsies, name: string, start: H.FeedPosition):
   }
 }
 
-function canonicalEvent(value: unknown): unknown {
-  if (value instanceof Date) {
-    return { $date: value.toISOString() };
+function hasToText(value: unknown): value is { toText(): string } {
+  return value !== null && typeof value === "object" && typeof (value as { readonly toText?: unknown }).toText === "function";
+}
+
+function assertFeedValueEqual(left: unknown, right: unknown, where: string): void {
+  if (left instanceof Date || right instanceof Date) {
+    assert.ok(left instanceof Date && right instanceof Date, `${where}: date differs`);
+
+    if (left instanceof Date && right instanceof Date) {
+      assert.equal(left.getTime(), right.getTime(), where);
+    }
+
+    return;
+  }
+
+  if (hasToText(left) || hasToText(right)) {
+    assert.ok(hasToText(left) && hasToText(right), `${where}: id differs from a non-id value`);
+
+    if (!hasToText(left) || !hasToText(right)) {
+      return;
+    }
+
+    assert.equal(Object.getPrototypeOf(left), Object.getPrototypeOf(right), `${where}: id type differs`);
+    assert.equal(left.toText(), right.toText(), where);
+
+    return;
+  }
+
+  if (Array.isArray(left) || Array.isArray(right)) {
+    assert.ok(Array.isArray(left) && Array.isArray(right), `${where}: array differs from a non-array value`);
+
+    if (!Array.isArray(left) || !Array.isArray(right)) {
+      return;
+    }
+
+    assert.equal(left.length, right.length, `${where}: array length differs`);
+
+    for (let index = 0; index < left.length; index += 1) {
+      assertFeedValueEqual(left[index], right[index], `${where}[${String(index)}]`);
+    }
+
+    return;
+  }
+
+  if (left !== null && typeof left === "object" || right !== null && typeof right === "object") {
+    assert.ok(
+      left !== null && typeof left === "object" && right !== null && typeof right === "object",
+      `${where}: object differs from a non-object value`,
+    );
+
+    if (left === null || typeof left !== "object" || right === null || typeof right !== "object") {
+      return;
+    }
+
+    assert.equal(Object.getPrototypeOf(left), Object.getPrototypeOf(right), `${where}: object type differs`);
+    const leftKeys = Object.keys(left).sort();
+    const rightKeys = Object.keys(right).sort();
+
+    assert.deepEqual(leftKeys, rightKeys, `${where}: fields differ`);
+
+    for (const key of leftKeys) {
+      assertFeedValueEqual(
+        (left as Record<string, unknown>)[key],
+        (right as Record<string, unknown>)[key],
+        `${where}.${key}`,
+      );
+    }
+
+    return;
+  }
+
+  assert.ok(Object.is(left, right), `${where}: value ${String(left)} differs from ${String(right)}`);
+}
+
+function eventContainsNeedle(value: unknown, needles: readonly string[]): boolean {
+  if (typeof value === "string") {
+    return needles.some((needle) => value.includes(needle));
   }
 
   if (typeof value === "bigint") {
-    return { $bigint: value.toString() };
+    return needles.some((needle) => value.toString().includes(needle));
+  }
+
+  if (value === null || typeof value !== "object" || value instanceof Date) {
+    return false;
+  }
+
+  if (hasToText(value)) {
+    return needles.some((needle) => value.toText().includes(needle));
   }
 
   if (Array.isArray(value)) {
-    return value.map(canonicalEvent);
+    return value.some((item) => eventContainsNeedle(item, needles));
   }
 
-  if (value !== null && typeof value === "object") {
-    if (typeof (value as { readonly toText?: unknown }).toText === "function") {
-      return (value as { toText(): string }).toText();
-    }
-
-    const output: Record<string, unknown> = {};
-
-    for (const key of Object.keys(value).sort()) {
-      const member = (value as Record<string, unknown>)[key];
-
-      if (member !== undefined) {
-        output[key] = canonicalEvent(member);
-      }
-    }
-
-    return output;
-  }
-
-  return value;
-}
-
-function eventText(event: H.FeedEvent): string {
-  return JSON.stringify(canonicalEvent(event));
+  return Object.keys(value).some((key) =>
+    eventContainsNeedle((value as Record<string, unknown>)[key], needles)
+  );
 }
 
 function positionsDense(events: readonly H.EventAtPosition<H.FeedEvent>[]): void {
@@ -438,11 +500,18 @@ test.failing("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filt
       const whole = await readAll(app, "whole", helpersH.must(starts.get("whole"), "missing whole start"));
       const paged = await readInPages(app, "paged", helpersH.must(starts.get("paged"), "missing paged start"));
 
-      assert.deepEqual(
-        paged.map((item) => [item.position.toText(), eventText(item.event)]),
-        whole.map((item) => [item.position.toText(), eventText(item.event)]),
-        "the paged reader differs from the whole read",
-      );
+      assert.equal(paged.length, whole.length, "the paged reader differs from the whole read in event count");
+
+      for (let index = 0; index < whole.length; index += 1) {
+        const pagedItem = helpersH.must(paged[index], `missing paged event ${String(index)}`);
+        const wholeItem = helpersH.must(whole[index], `missing whole event ${String(index)}`);
+
+        assert.equal(pagedItem.position.toText(), wholeItem.position.toText(), `position ${String(index)}`);
+        assert.ok(pagedItem.at instanceof Date && wholeItem.at instanceof Date, `at ${String(index)}: date differs`);
+        assert.equal(pagedItem.at.getTime(), wholeItem.at.getTime(), `at ${String(index)}`);
+        assertFeedValueEqual(pagedItem.event, wholeItem.event, `event ${String(index)}`);
+      }
+
       positionsDense(whole);
       const runsInFeed = oneStartAndOneEndPerRun(whole);
 
@@ -450,9 +519,10 @@ test.failing("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filt
       let eventsWithoutPayload = 0;
 
       for (const item of whole) {
-        const text = eventText(item.event);
-
-        assert.ok(!text.includes("b1") && !text.includes("ops"), `an event carries a payload: ${text}`);
+        assert.ok(
+          !eventContainsNeedle(item.event, ["b1", "ops"]),
+          `an event carries a payload at ${item.position.toText()}: ${JSON.stringify(item.event)}`,
+        );
         eventsWithoutPayload += 1;
       }
 
@@ -463,10 +533,10 @@ test.failing("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filt
       const feedEvents = new Map<string, number>();
 
       for (const item of whole) {
-        const event = item.event as { readonly kind: string; readonly run?: { toText(): string } };
+        const event = item.event as { readonly kind: H.FeedEvent["kind"]; readonly run?: { toText(): string } };
 
         if (event.run !== undefined) {
-          const key = `${event.kind}\u0000${event.run.toText()}`;
+          const key = `${eventTypeName(event.kind)}\u0000${event.run.toText()}`;
 
           feedEvents.set(key, (feedEvents.get(key) ?? 0) + 1);
         }
