@@ -549,7 +549,8 @@ def fetch_worker_beat_state(db_url: str, *, hostname: str) -> dict[str, Any]:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT beat_count,
+                SELECT worker_id,
+                       beat_count,
                        EXTRACT(EPOCH FROM alive_at)::double precision AS alive_at_epoch,
                        EXTRACT(EPOCH FROM dead_at)::double precision AS dead_at_epoch,
                        EXTRACT(EPOCH FROM stopped_at)::double precision AS stopped_at_epoch
@@ -563,16 +564,18 @@ def fetch_worker_beat_state(db_url: str, *, hostname: str) -> dict[str, Any]:
             row = cur.fetchone()
     if row is None:
         return {
+            'worker_id': None,
             'beat_count': 0,
             'alive_at_epoch': None,
             'dead_at_epoch': None,
             'stopped_at_epoch': None,
         }
     return {
-        'beat_count': int(row[0]),
-        'alive_at_epoch': float(row[1]) if row[1] is not None else None,
-        'dead_at_epoch': float(row[2]) if row[2] is not None else None,
-        'stopped_at_epoch': float(row[3]) if row[3] is not None else None,
+        'worker_id': int(row[0]),
+        'beat_count': int(row[1]),
+        'alive_at_epoch': float(row[2]) if row[2] is not None else None,
+        'dead_at_epoch': float(row[3]) if row[3] is not None else None,
+        'stopped_at_epoch': float(row[4]) if row[4] is not None else None,
     }
 
 

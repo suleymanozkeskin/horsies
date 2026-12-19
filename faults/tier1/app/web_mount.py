@@ -35,7 +35,7 @@ observe_app = _observe_app()
 def build_host_app() -> FastAPI:
     """Build the FastAPI host app with the read-only monitoring UI mounted at ``/monitoring``."""
     host_app = FastAPI(title='Horsies Fault Monitoring Host')
-    host_app.mount(MOUNT_PATH, observe_app.ops.web_ui(allow_commands=False))
+    host_app.mount(MOUNT_PATH, observe_app.ops.web_ui(allow_commands=True))
     return host_app
 
 

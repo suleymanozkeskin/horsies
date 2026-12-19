@@ -25,33 +25,33 @@ Covers cell ``beats-independent-of-task-code/cpu-starve``:
   ``website/src/content/docs/workers/heartbeats-recovery.md#rule-thresholds-hold-the-heartbeats`` if
   ``max_gap_s >= AMBER_GAP_WINDOW_SHARE * W``).
 
-Heartbeat table clock and retention notes:
-- ``horsies_heartbeats.sent_at`` is written by PostgreSQL ``NOW()`` at insert
-  time (``core/src/worker/runner_beats.rs``), the exact same PostgreSQL server
-  clock as ``horsies_task_attempts.started_at`` and ``finished_at``.
-- ``horsies_heartbeats`` uses hourly partitioned leaves with a 1-hour minimum
-  retention horizon (``HORIZON_FLOOR`` in
-  ``core/src/core/history/heartbeats/partitioning.rs``), far above the burn
-  window, so retention cannot prune heartbeat rows during this test.
+Heartbeat sampling notes:
+- The redesigned worker writes one monotonic ``beat_count`` and ``alive_at`` in
+  ``horsies.horsies_workers`` per runner beat. The harness samples that row over
+  the burn window and maps each observed ``alive_at`` (PostgreSQL server clock)
+  to the task attempt windows.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import math
 import time
 from typing import Any, Final
 from uuid import UUID
 
+import horsies
+
 import psycopg
 import pytest
 
-from horsies import is_ok
+from faults.tier1.harness.compat_api import is_ok, send_task
 
 from faults.tier1.app import instance
 from faults.tier1.app.instance import fault_echo, fault_l45_cpu_burn
-from faults.tier1.harness.db import fetch_runner_heartbeat_timestamps
+from faults.tier1.harness.db import fetch_worker_beat_state
 from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import read_task_detail, wait_tasks_detail
 from faults.tier1.harness.report import RowRecord
@@ -109,7 +109,7 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
     nominal_beats = math.floor(burn_s / fault_env.timing.runner_heartbeat_s)
     case_ids = [f'cpu_{i}' for i in range(CONCURRENT_CPU_TASKS)]
     tracked_ids: list[str] = []
-    task_ids: list[UUID] = []
+    task_ids: list[Any] = []
 
     fault_label = (
         f'Worker container CPU quota ({CPU_QUOTA_US}/{CPU_PERIOD_US}us = '
@@ -145,6 +145,28 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
     followup_succeeded = False
     quota_updated = False
     body_raised = False
+    beat_samples: list[tuple[int, float]] = []
+    sampler_task: asyncio.Task[None] | None = None
+    sampler_stop = asyncio.Event()
+
+    async def _sample_worker_beats(hostname: str) -> None:
+        last_count = -1
+        while not sampler_stop.is_set():
+            try:
+                state = await asyncio.to_thread(
+                    fetch_worker_beat_state,
+                    fault_env.direct_db_url,
+                    hostname=hostname,
+                )
+            except (psycopg.Error, OSError):
+                await asyncio.sleep(BURN_WINDOW_POLL_S)
+                continue
+            count = int(state.get('beat_count') or 0)
+            alive_at = state.get('alive_at_epoch')
+            if count != last_count and isinstance(alive_at, (int, float)):
+                last_count = count
+                beat_samples.append((count, float(alive_at)))
+            await asyncio.sleep(0.1)
 
     try:
         # Start only worker before sending the 4 CPU tasks so worker claims all 4
@@ -153,9 +175,10 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
         worker_init = fault_env.docker.inspect('worker')
         worker_started_at = worker_init.started_at
         worker_hostname = worker_init.hostname
+        sampler_task = asyncio.create_task(_sample_worker_beats(worker_hostname))
 
         for cid in case_ids:
-            sent = await fault_l45_cpu_burn.send_async(
+            sent = await send_task(fault_l45_cpu_burn, 
                 run_id=run_id,
                 case_id=cid,
                 burn_s=burn_s,
@@ -253,6 +276,10 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
         setup_error = f'{type(exc).__name__}: {exc}'
         logger.error('L45 operational/setup error: %s', exc)
     finally:
+        sampler_stop.set()
+        if sampler_task is not None:
+            with contextlib.suppress(asyncio.CancelledError):
+                await sampler_task
         if quota_updated:
             try:
                 reset_quota = fault_env.docker.reset_cpu_quota('worker')
@@ -266,7 +293,7 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
     # Follow-up echo confirms healthy worker after quota removal (only when setup succeeded).
     if setup_error is None:
         try:
-            followup_sent = await fault_echo.send_async(label='l45_followup')
+            followup_sent = await send_task(fault_echo, label='l45_followup')
             if is_ok(followup_sent):
                 f_tid = followup_sent.ok_value.task_id
                 tracked_ids.append(str(f_tid))
@@ -311,17 +338,30 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
             children_cpu_ratios.append(round(ct / wt, 4))
 
     completed_tasks = sum(1 for d in details if d.task_row.status == 'COMPLETED')
+    worker_row = await asyncio.to_thread(
+        fetch_worker_beat_state,
+        fault_env.direct_db_url,
+        hostname=worker_hostname,
+    )
+    worker_id_db = worker_row.get('worker_id')
+    expected_worker_text = (
+        horsies.WorkerId._from_int(int(worker_id_db)).to_text()  # pyright: ignore[reportPrivateUsage]
+        if isinstance(worker_id_db, int)
+        else None
+    )
     tasks_on_throttled_worker = sum(
         1
         for d in details
-        if d.attempts and d.attempts[0].worker_hostname == worker_hostname
+        if d.attempts
+        and expected_worker_text is not None
+        and d.attempts[0].worker_id == expected_worker_text
     )
     max_attempts = max((len(d.attempts) for d in details), default=0)
     worker_crashed_attempts = sum(
         1
         for d in details
         for a in d.attempts
-        if a.outcome == 'WORKER_FAILURE' or a.error_code == 'WORKER_CRASHED'
+        if a.outcome == 'WORKER_FAILURE' or a.error_code == 'ATTEMPT_LOST_WITH_WORKER'
     )
 
     attempt_windows: dict[str, tuple[float, float]] = {}
@@ -334,14 +374,12 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
                     att0.finished_at.timestamp(),
                 )
 
-    beat_timestamps = (
-        fetch_runner_heartbeat_timestamps(
-            fault_env.direct_db_url,
-            task_ids=[str(tid) for tid in task_ids],
-        )
-        if task_ids
-        else {}
-    )
+    raw_beat_timestamps = sorted({ts for _, ts in beat_samples})
+    beat_timestamps: dict[str, list[float]] = {}
+    for tid, (window_start, window_end) in attempt_windows.items():
+        beat_timestamps[tid] = [
+            ts for ts in raw_beat_timestamps if window_start <= ts <= window_end
+        ]
     beat_stats = compute_beat_lateness_stats(
         beat_timestamps,
         expected_interval_s=fault_env.timing.runner_heartbeat_s,
@@ -461,6 +499,7 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
         'burn_past_w_margin_s': L45_BURN_PAST_W_MARGIN_S,
         'amber_gap_window_share': AMBER_GAP_WINDOW_SHARE,
         'beat_margin_s': beat_margin_s,
+        'beat_samples_total': len(beat_samples),
         'beat_stats': {
             'total_beats': beat_stats.total_beats,
             'min_beats_per_task': beat_stats.min_beats_per_task,

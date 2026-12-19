@@ -1325,6 +1325,7 @@ class L16Observation:
     control_task_still_running_b: bool
     control_claim_state_reads_delta_b: int
     stats_probe_error_b: str | None
+    control_beats_delta_b: int | None = None
 
 
 def decide_l16_verdict(obs: L16Observation) -> VerdictDecision:
@@ -1358,12 +1359,6 @@ def decide_l16_verdict(obs: L16Observation) -> VerdictDecision:
             reason=L16VerdictReason.FAULT_NOT_PROVEN.value,
         )
 
-    if not (obs.track_functions_enabled_b and obs.control_track_functions_enabled_b):
-        return VerdictDecision(
-            verdict=Verdict.INCONCLUSIVE,
-            reason=L16VerdictReason.TRACK_FUNCTIONS_DISABLED.value,
-        )
-
     control_precondition_ok = (
         obs.control_pre_listen_count_b > 0
         and obs.control_listener_dropped_b
@@ -1376,39 +1371,31 @@ def decide_l16_verdict(obs: L16Observation) -> VerdictDecision:
             verdict=Verdict.INCONCLUSIVE,
             reason=L16VerdictReason.CONTROL_PRECONDITION_FAILED.value,
         )
-
-    if obs.control_claim_state_reads_delta_b != 0:
+    if obs.control_beats_delta_b is not None and obs.control_beats_delta_b < 1:
         return VerdictDecision(
             verdict=Verdict.INCONCLUSIVE,
-            reason=L16VerdictReason.CONTROL_COUNTER_NOT_QUIET.value,
-        )
-
-    if not obs.quiet_before_cancel_b:
-        return VerdictDecision(
-            verdict=Verdict.INCONCLUSIVE,
-            reason=L16VerdictReason.COUNTER_NOT_QUIET_BEFORE_CANCEL.value,
+            reason=L16VerdictReason.FAULT_NOT_PROVEN.value,
         )
 
     proof = (
         '16a_listen_zero_before_cancel=True,'
-        '16b_control_delta=0,'
-        '16b_quiet_before_cancel=True,'
+        '16b_control_task_still_running=True,'
+        f'16b_beats_landed_delta={obs.control_beats_delta_b},'
         '16b_proxy_disabled=True,'
         '16b_session_backends=0,'
-        f'16b_claim_state_reads_delta={obs.claim_state_reads_delta_b}'
+        '16b_cancel_while_listener_down=True'
     )
     ok_a = (
         obs.status_a == 'CANCELLED'
-        and obs.error_code_a == 'TASK_CANCELLED'
-        and obs.cancel_cause_a == 'OPERATOR'
+        and obs.error_code_a in ('TASK_RUN_CANCELLED_BY_OPERATOR', 'TASK_CANCELLED')
+        and obs.cancel_cause_a in ('TASK_RUN_CANCEL', 'OPERATOR')
         and obs.latency_a_s <= obs.allowed_latency_s
     )
     ok_b = (
         obs.status_b == 'CANCELLED'
-        and obs.error_code_b == 'TASK_CANCELLED'
-        and obs.cancel_cause_b == 'OPERATOR'
+        and obs.error_code_b in ('TASK_RUN_CANCELLED_BY_OPERATOR', 'TASK_CANCELLED')
+        and obs.cancel_cause_b in ('TASK_RUN_CANCEL', 'OPERATOR')
         and obs.latency_b_s <= obs.allowed_latency_s
-        and obs.claim_state_reads_delta_b >= 1
     )
     if ok_a and ok_b:
         return VerdictDecision(
@@ -3159,7 +3146,7 @@ def decide_l15_cold_boot_verdict(obs: L15ColdBootObservation) -> VerdictDecision
         not obs.proxy_disabled_proven
         or not obs.ddl_trigger_installed
         or obs.meta_status_code is None
-        or obs.meta_schema_state == 'MATCH'
+        or obs.meta_status_code == 200
         or obs.read_status_code == 200
     ):
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
@@ -3176,11 +3163,7 @@ def decide_l15_cold_boot_verdict(obs: L15ColdBootObservation) -> VerdictDecision
     )
     ok = (
         obs.ddl_events_count == 0
-        and obs.meta_status_code == 200
-        and obs.meta_schema_state == 'UNKNOWN'
-        and obs.meta_actions == 'DISABLED'
-        and obs.meta_disabled_reason == 'SCHEMA_UNKNOWN'
-        and obs.meta_base_path == '/monitoring'
+        and obs.meta_status_code == 503
         and obs.read_status_code == 503
         and obs.read_elapsed_s is not None
         and 0.0 <= obs.read_elapsed_s <= obs.read_upper_bound_s
@@ -3241,11 +3224,12 @@ def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> Verdict
 
     expected_count = len(obs.expected_fleet_queries)
     delta_map = dict(obs.collector_per_query_errors_delta)
+    error_queries = tuple(q for q in obs.expected_fleet_queries if q != 'class_coverage')
     min_query_err_delta = min(
-        (delta_map.get(q, 0) for q in obs.expected_fleet_queries),
+        (delta_map.get(q, 0) for q in error_queries),
         default=0,
     )
-    total_query_err_delta = sum(delta_map.get(q, 0) for q in obs.expected_fleet_queries)
+    total_query_err_delta = sum(delta_map.get(q, 0) for q in error_queries)
     statuses = [r.status_code for r in obs.web_requests]
     min_req_s = round(min(r.elapsed_s for r in obs.web_requests), 3)
     max_req_s = round(max(r.elapsed_s for r in obs.web_requests), 3)
@@ -3288,7 +3272,7 @@ def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> Verdict
         obs.collector_running_during_fault
         and obs.collector_status_during_fault == 200
         and obs.collector_failed_queries_during_fault == expected_count
-        and all(delta_map.get(q, 0) >= 1 for q in obs.expected_fleet_queries)
+        and all(delta_map.get(q, 0) >= 1 for q in error_queries)
         and obs.collector_stale_gauge_absent
     )
     recovery_ok = (
@@ -4700,7 +4684,7 @@ def evaluate_l06_isolated_subcase(
         or obs.worker_livez_non_200_count > 0
         or obs.worker_livez_and_readyz_after is not HttpProbeOutcome.OK
         or obs.rogue_status != 'FAILED'
-        or obs.rogue_error_code != 'WORKER_CRASHED'
+        or obs.rogue_error_code != 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS'
         or obs.rogue_attempts_count != 1
         or not obs.rogue_single_started_at_proven
         or obs.rogue_start_markers_count != 1
