@@ -1,0 +1,505 @@
+"""The case text of a generated program: frozen types and canonical JSON (design 1.1).
+
+A case is data. The seed makes the first text; shrinking edits the text. The text is canonical JSON: sorted keys, no
+floats, ASCII only. Every variant carries its type name under the key `t`.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import types
+import typing
+from dataclasses import dataclass
+from typing import Any, Final, Literal, TypeAlias, Union, get_args, get_origin, get_type_hints
+
+JsonValue: TypeAlias = Union[str, int, bool, None, list['JsonValue'], dict[str, 'JsonValue']]
+
+Mode = Literal['isolated', 'shared_async', 'shared_thread', 'mixed']
+Runtime = Literal['test_runtime', 'live']
+PaletteTaskName = Literal[
+    'gen_task_none',
+    'gen_task_declared',
+    'gen_task_loss',
+    'gen_task_exponential',
+    'gen_task_slow',
+    'gen_task_fanout',
+    'gen_db_step',
+    'gen_db_step_retry',
+]
+StepKindName = Literal['queued', 'inline', 'database']
+SignalNameText = Literal['GenNote', 'GenTight', 'GenAsk']
+ListLimit = Literal['per_creating_run', 'none']
+AtParentEnd = Literal['CANCEL', 'KEEP_RUNNING']
+
+# --- Work and its script ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ScriptOk:
+    """The attempt returns its value."""
+
+
+@dataclass(frozen=True, slots=True)
+class ScriptDeclaredError:
+    """The attempt returns the declared error `code`."""
+
+    code: str
+
+
+@dataclass(frozen=True, slots=True)
+class ScriptRaises:
+    """The attempt raises an exception."""
+
+
+Behaviour: TypeAlias = ScriptOk | ScriptDeclaredError | ScriptRaises
+
+
+@dataclass(frozen=True, slots=True)
+class Work:
+    """One task run. Attempt n runs `script[min(n, len(script)) - 1]`."""
+
+    path: str
+    palette_task: PaletteTaskName
+    script: tuple[Behaviour, ...]
+
+
+# --- Durable statements ----------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class OnFailContinue:
+    """The body goes on after a step or child that did not complete."""
+
+
+@dataclass(frozen=True, slots=True)
+class OnFailReturnErr:
+    """The body returns the declared error `code` after a step or child that did not complete."""
+
+    code: str
+
+
+@dataclass(frozen=True, slots=True)
+class OnFailReturnOutcome:
+    """The body returns the not-completed outcome itself."""
+
+
+OnFail: TypeAlias = OnFailContinue | OnFailReturnErr | OnFailReturnOutcome
+
+
+@dataclass(frozen=True, slots=True)
+class RunStep:
+    """Start a step and wait for its end."""
+
+    kind: StepKindName
+    work: Work
+    on_fail: OnFail
+
+
+@dataclass(frozen=True, slots=True)
+class StartStep:
+    """Start a step; a later statement waits for it or stops it."""
+
+    label: str
+    work: Work
+
+
+@dataclass(frozen=True, slots=True)
+class StartStepList:
+    """Start a list of steps; `WaitAllList` waits for all of them."""
+
+    label: str
+    works: tuple[Work, ...]
+    limit: ListLimit
+
+
+@dataclass(frozen=True, slots=True)
+class RunChild:
+    """Start a child run and wait for its end."""
+
+    child: Run
+    on_fail: OnFail
+
+
+@dataclass(frozen=True, slots=True)
+class StartChild:
+    """Start a child run; a later statement may wait for it. `at_parent_end` says what the parent's end does to it."""
+
+    label: str
+    child: Run
+    at_parent_end: AtParentEnd
+
+
+@dataclass(frozen=True, slots=True)
+class PendingMember:
+    """A wait member: the end of the step or child that `label` names."""
+
+    label: str
+
+
+@dataclass(frozen=True, slots=True)
+class ArrivalMember:
+    """A wait member: the arrival of a signal. `label` names the arrival in the body's summary."""
+
+    label: str
+    signal: SignalNameText
+    match_key: str | None
+
+
+Member: TypeAlias = PendingMember | ArrivalMember
+
+
+@dataclass(frozen=True, slots=True)
+class WaitFirst:
+    """Wait for the first member that is ready, or for `until` time units."""
+
+    members: tuple[Member, ...]
+    until: int
+
+
+@dataclass(frozen=True, slots=True)
+class WaitAll:
+    """Wait for the end of every step or child that the labels name."""
+
+    labels: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class WaitAllList:
+    """Wait for the end of every member of the list that `label` names."""
+
+    label: str
+
+
+@dataclass(frozen=True, slots=True)
+class StopSteps:
+    """Cancel the open steps that the labels name."""
+
+    labels: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Sleep:
+    """Wait `units` time units."""
+
+    units: int
+
+
+Stmt: TypeAlias = (
+    RunStep | StartStep | StartStepList | RunChild | StartChild | WaitFirst | WaitAll | WaitAllList | StopSteps | Sleep
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReturnOk:
+    """The body ends by returning its summary."""
+
+
+@dataclass(frozen=True, slots=True)
+class ReturnErr:
+    """The body ends by returning the declared error `code`."""
+
+    code: str
+
+
+Ending: TypeAlias = ReturnOk | ReturnErr
+
+
+@dataclass(frozen=True, slots=True)
+class Durable:
+    """A durable run."""
+
+    path: str
+    version: Literal[1]
+    body: tuple[Stmt, ...]
+    ending: Ending
+
+
+# --- Graph -----------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Ref:
+    """A join member. `ended=False`: the node must complete. `ended=True`: the node must be in an end state."""
+
+    node: str
+    ended: bool
+
+
+@dataclass(frozen=True, slots=True)
+class AllOf:
+    refs: tuple[Ref, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class AnyOf:
+    refs: tuple[Ref, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class QuorumOf:
+    k: int
+    refs: tuple[Ref, ...]
+
+
+Join: TypeAlias = AllOf | AnyOf | QuorumOf
+
+
+@dataclass(frozen=True, slots=True)
+class ValueOf:
+    """A bound input: the value of a node that the join requires to complete."""
+
+    node: str
+
+
+@dataclass(frozen=True, slots=True)
+class OutcomeOf:
+    """A bound input: the outcome of a node, or that it has not ended."""
+
+    node: str
+
+
+Bound: TypeAlias = ValueOf | OutcomeOf
+
+
+@dataclass(frozen=True, slots=True)
+class TaskNode:
+    id: str
+    work: Work
+    waits_for: Join | None
+    bind: tuple[Bound, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ChildNode:
+    id: str
+    child: Run
+    waits_for: Join | None
+
+
+@dataclass(frozen=True, slots=True)
+class SignalWaitNode:
+    id: str
+    signal: SignalNameText
+    match_key: str | None
+    until: int
+    waits_for: Join | None
+
+
+@dataclass(frozen=True, slots=True)
+class SleepNode:
+    id: str
+    units: int
+    waits_for: Join | None
+
+
+@dataclass(frozen=True, slots=True)
+class JoinNode:
+    id: str
+    join: Join
+
+
+Node: TypeAlias = TaskNode | ChildNode | SignalWaitNode | SleepNode | JoinNode
+
+
+@dataclass(frozen=True, slots=True)
+class GraphEnd:
+    """The graph completes with the value of `output` when `completes_when` holds after every node ended."""
+
+    output: str
+    completes_when: Join
+
+
+@dataclass(frozen=True, slots=True)
+class Graph:
+    path: str
+    nodes: tuple[Node, ...]
+    end: GraphEnd
+
+
+Run: TypeAlias = Durable | Graph
+
+# --- Outside events and faults ---------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class SendSignal:
+    """An outside signal to the run at `path`."""
+
+    path: str
+    signal: SignalNameText
+    payload: str
+    match_key: str | None
+    dedup_key: str | None
+
+
+EventKind: TypeAlias = SendSignal
+
+
+@dataclass(frozen=True, slots=True)
+class Event:
+    """An outside event, sent at the start of `window` before the window settles."""
+
+    window: int
+    kind: EventKind
+
+
+@dataclass(frozen=True, slots=True)
+class Fault:
+    """Arm the crash point `point` before engine step `step_index`."""
+
+    step_index: int
+    point: str
+
+
+@dataclass(frozen=True, slots=True)
+class Case:
+    """One generated case. `seed` is 16 lowercase hex digits."""
+
+    gen_version: int
+    seed: str
+    runtime: Runtime
+    mode: Mode
+    program: Run
+    events: tuple[Event, ...]
+    faults: tuple[Fault, ...]
+
+
+# --- Canonical JSON --------------------------------------------------------------------------------------------
+
+
+class CaseTextError(Exception):
+    """A case text that does not fit the types. Subject and cause are in the message."""
+
+
+def encode_value(value: object) -> JsonValue:
+    """Turns a case value into JSON data. Floats and unknown types are refused."""
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, tuple):
+        items = typing.cast('tuple[object, ...]', value)
+        return [encode_value(item) for item in items]
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        out: dict[str, JsonValue] = {'t': type(value).__name__}
+        for field in dataclasses.fields(value):
+            out[field.name] = encode_value(getattr(value, field.name))
+        return out
+    raise CaseTextError(f'cannot encode a {type(value).__name__}: only int, str, bool, None, tuple and case types')
+
+
+def canonical_json(value: object) -> str:
+    """The canonical text of a case value: sorted keys, no spaces, ASCII."""
+    return json.dumps(encode_value(value), sort_keys=True, separators=(',', ':'), ensure_ascii=True)
+
+
+def case_hash(case: Case) -> str:
+    """First 16 hex digits of the SHA-256 of the canonical text. Pins a generator output."""
+    return hashlib.sha256(canonical_json(case).encode('ascii')).hexdigest()[:16]
+
+
+def _is_union(origin: object) -> bool:
+    return origin is Union or origin is types.UnionType
+
+
+def decode_value(hint: object, data: object, where: str) -> Any:
+    """Turns JSON data into the value of type `hint`. `where` names the place for the message."""
+    origin = get_origin(hint)
+    if hint is type(None):
+        if data is not None:
+            raise CaseTextError(f'{where}: expected null')
+        return None
+    if _is_union(origin):
+        return _decode_union(get_args(hint), data, where)
+    if origin is Literal:
+        if data not in get_args(hint):
+            raise CaseTextError(f'{where}: {data!r} is not one of {get_args(hint)}')
+        return data
+    if origin is tuple:
+        if not isinstance(data, list):
+            raise CaseTextError(f'{where}: expected a list')
+        item_hint = get_args(hint)[0]
+        items = typing.cast('list[object]', data)
+        return tuple(decode_value(item_hint, item, f'{where}[{index}]') for index, item in enumerate(items))
+    if hint is bool:
+        if not isinstance(data, bool):
+            raise CaseTextError(f'{where}: expected a boolean')
+        return data
+    if hint is int:
+        if isinstance(data, bool) or not isinstance(data, int):
+            raise CaseTextError(f'{where}: expected an integer')
+        return data
+    if hint is str:
+        if not isinstance(data, str):
+            raise CaseTextError(f'{where}: expected a string')
+        return data
+    if isinstance(hint, type) and dataclasses.is_dataclass(hint):
+        return _decode_dataclass(hint, data, where)
+    raise CaseTextError(f'{where}: no decoder for {hint!r}')
+
+
+def _decode_union(options: tuple[object, ...], data: object, where: str) -> Any:
+    if data is None and type(None) in options:
+        return None
+    for plain in (str, int):
+        if plain in options and type(data) is plain:
+            return data
+    if not isinstance(data, dict) or 't' not in data:
+        raise CaseTextError(f'{where}: expected a tagged object')
+    record = typing.cast('dict[str, object]', data)
+    for option in options:
+        if isinstance(option, type) and option.__name__ == record['t']:
+            return _decode_dataclass(option, record, where)
+    raise CaseTextError(f'{where}: type {record["t"]!r} is not one of {[getattr(o, "__name__", o) for o in options]}')
+
+
+def _decode_dataclass(cls: type, data: object, where: str) -> Any:
+    if not isinstance(data, dict):
+        raise CaseTextError(f'{where}: expected an object')
+    record = typing.cast('dict[str, object]', data)
+    if record.get('t') != cls.__name__:
+        raise CaseTextError(f'{where}: expected type {cls.__name__}, found {record.get("t")!r}')
+    hints = get_type_hints(cls, globalns=globals())
+    fields = dataclasses.fields(cls)
+    expected = {field.name for field in fields} | {'t'}
+    if set(record) != expected:
+        raise CaseTextError(f'{where}: keys {sorted(record)} differ from {sorted(expected)}')
+    values = {field.name: decode_value(hints[field.name], record[field.name], f'{where}.{field.name}') for field in fields}
+    return cls(**values)
+
+
+def parse_case(text: str) -> Case:
+    """Reads a canonical case text. Refuses floats, unknown types and missing keys."""
+    try:
+        data = json.loads(text, parse_float=_refuse_float)
+    except json.JSONDecodeError as error:
+        raise CaseTextError(f'case text is not JSON: {error}') from error
+    case = decode_value(Case, data, 'case')
+    assert isinstance(case, Case)
+    return case
+
+
+def _refuse_float(text: str) -> float:
+    raise CaseTextError(f'a float ({text}) is not allowed in a case text')
+
+
+SEED_DIGITS: Final[int] = 16
+
+
+def seed_text(seed: int) -> str:
+    """The text of a 64-bit seed: 16 lowercase hex digits."""
+    if not 0 <= seed < 1 << 64:
+        raise CaseTextError(f'seed {seed} is outside 64 bits')
+    return f'{seed:0{SEED_DIGITS}x}'
+
+
+def seed_value(text: str) -> int:
+    """The 64-bit number of a seed text."""
+    if len(text) != SEED_DIGITS or any(c not in '0123456789abcdef' for c in text):
+        raise CaseTextError(f'seed {text!r} is not {SEED_DIGITS} lowercase hex digits')
+    return int(text, 16)
+
+
+def run_path(run: Run) -> str:
+    """The path of a run."""
+    return run.path

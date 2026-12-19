@@ -1,0 +1,72 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 1,
+    "mode": "isolated",
+    "program": {
+      "body": [
+        {
+          "child": {
+            "body": [
+              {
+                "kind": "database",
+                "on_fail": {
+                  "t": "OnFailContinue"
+                },
+                "t": "RunStep",
+                "work": {
+                  "palette_task": "gen_db_step",
+                  "path": "r.s0.s0.s0",
+                  "script": [
+                    {
+                      "t": "ScriptOk"
+                    }
+                  ],
+                  "t": "Work"
+                }
+              }
+            ],
+            "ending": {
+              "t": "ReturnOk"
+            },
+            "path": "r.s0.s0",
+            "t": "Durable",
+            "version": 1
+          },
+          "on_fail": {
+            "t": "OnFailContinue"
+          },
+          "t": "RunChild"
+        }
+      ],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "runtime": "test_runtime",
+    "seed": "000000000000000b",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": null,
+      "engine_code": "ReadTaskStateAnsRunQueueNotQueued",
+      "invariant": "engine_clean",
+      "subject_kind": "app.state PATH"
+    }
+  ],
+  "name": "state_read_database_step_not_queued",
+  "reason": "app.state of a database step's task run raises ReadTaskStateAnsRunQueueNotQueued; open on this build",
+  "saved_on": "2026-12-19",
+  "status": "open",
+  "target": {
+    "difference": null,
+    "engine_code": "ReadTaskStateAnsRunQueueNotQueued",
+    "invariant": "engine_clean",
+    "subject_kind": "app.state PATH"
+  }
+}

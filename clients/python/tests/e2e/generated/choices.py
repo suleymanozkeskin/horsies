@@ -1,0 +1,148 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""The choices that the engine took, read from an observation (design 2.4).
+
+Where the promises allow more than one result, the model takes the engine's pick as an input (`model.Choices`) and checks
+that the pick is allowed. This module reads the picks from the observation, never from the model:
+
+- lost attempts: the attempts of a task run that ended by a loss code, with that code;
+- start ranks: the position of the first start of each task run in the ledger (the start order of siblings is a pick);
+- `wait_first:<path>:<statement>`: the winner that the body recorded in its summary entry;
+- `cancel_race:<path>`: `cancelled` when the step or run ended cancelled, else `natural`;
+- `signal_wait:<run>.<node>`: `signal` when the signal-wait node completed, else `timeout`;
+- `ended_set:<run>:<node>`: the join members that had ended when a node started, when every member is a bound outcome.
+
+A pick that the observation cannot show (the entries of a body that ended by `OnFailReturnOutcome`) is left out; the model
+then takes its first allowed option, and a difference that follows is reported as such.
+"""
+
+from __future__ import annotations
+
+from typing import Final
+
+from tests.e2e.generated.case import (
+    Case,
+    Graph,
+    OutcomeOf,
+    QuorumOf,
+    AnyOf,
+    TaskNode,
+)
+from tests.e2e.generated.model import Choices
+from tests.e2e.generated.validate import iter_runs
+from tests.e2e.generated.views import JsonObject
+from tests.e2e.scenarios.programs.common import LOSS_CODES
+
+LOSS_CODE_TEXTS: Final[frozenset[str]] = frozenset(str(code) for code in LOSS_CODES)
+"""The attempt end codes of a lost attempt (the loss family that a retry on loss lists)."""
+
+SIGNAL_WAIT_STEP_KIND: Final = 'SIGNAL_WAIT'
+"""The kind that `app.steps` gives to a graph node that waits for a signal."""
+
+
+def _object(value: object) -> JsonObject:
+    assert isinstance(value, dict), value
+    return value
+
+
+def lost_attempts_of(works: JsonObject) -> dict[str, dict[int, str]]:
+    """The attempts that ended by a loss code, by task run path: attempt number to end code."""
+    found: dict[str, dict[int, str]] = {}
+    for path, work in works.items():
+        attempts = _object(work)['attempts']
+        if attempts is None:
+            continue  # the attempts of this task run could not be read: `read_defects` has the defect
+        assert isinstance(attempts, list)
+        lost = {
+            int(a['n']): str(a['code']) for a in attempts if a['end'] == 'ended_by_horsies' and a['code'] in LOSS_CODE_TEXTS
+        }
+        if lost:
+            found[path] = lost
+    return found
+
+
+def start_ranks_of(observation: JsonObject) -> dict[str, int]:
+    """The position of the first body start of each path in the ledger (`starts` are in start order)."""
+    starts = _object(observation['ledger'])['starts']
+    assert isinstance(starts, list)
+    ranks: dict[str, int] = {}
+    for position, start in enumerate(starts):
+        ranks.setdefault(str(start['path']), position)
+    return ranks
+
+
+def entries_of(run: JsonObject) -> list[JsonObject]:
+    """The summary entries that the observation shows for a durable run: its value, or the trail of its declared error."""
+    end = _object(run['end'])
+    if end.get('end') == 'COMPLETED':
+        value = end['value']
+        if not isinstance(value, dict):
+            return []  # a graph run can complete with the payload of a signal: it has no summary
+        entries = value.get('entries')
+        return [_object(e) for e in entries] if isinstance(entries, list) else []
+    trail = run.get('trail')
+    return [_object(e) for e in trail] if isinstance(trail, list) else []
+
+
+def _cancel_races(runs: JsonObject, works: JsonObject) -> dict[str, str]:
+    picks: dict[str, str] = {}
+    for path, work in works.items():
+        view = _object(_object(work)['view'])
+        picks[f'cancel_race:{path}'] = 'cancelled' if view.get('class') == 'cancelled' else 'natural'
+    for path, run in runs.items():
+        end = _object(_object(run)['end'])
+        picks[f'cancel_race:{path}'] = 'cancelled' if end.get('end') == 'CANCELLED' else 'natural'
+    return picks
+
+
+def _waits(runs: JsonObject) -> dict[str, str]:
+    picks: dict[str, str] = {}
+    for path, run in runs.items():
+        for entry in entries_of(_object(run)):
+            if entry.get('s') == 'wait_first':
+                picks[f'wait_first:{path}:{entry["i"]}'] = str(entry['winner'])
+    return picks
+
+
+def _signal_nodes(runs: JsonObject) -> dict[str, str]:
+    picks: dict[str, str] = {}
+    for path, run in runs.items():
+        steps = _object(run)['steps']
+        assert isinstance(steps, list)
+        for step in steps:
+            if step.get('kind') == SIGNAL_WAIT_STEP_KIND and step.get('node') is not None:
+                picks[f'signal_wait:{path}.{step["node"]}'] = 'signal' if step.get('end') == 'COMPLETED' else 'timeout'
+    return picks
+
+
+def _ended_sets(case: Case, observation: JsonObject) -> dict[str, frozenset[str]]:
+    starts = _object(observation['ledger'])['starts']
+    assert isinstance(starts, list)
+    digests = {s['path']: s['input_digest'] for s in starts if s['input_digest'] is not None}
+    found: dict[str, frozenset[str]] = {}
+    for run, _ in iter_runs(case.program):
+        if not isinstance(run, Graph):
+            continue
+        for node in run.nodes:
+            if not isinstance(node, TaskNode) or not isinstance(node.waits_for, (AnyOf, QuorumOf)):
+                continue
+            digest = digests.get(node.work.path)
+            bound = {b.node for b in node.bind if isinstance(b, OutcomeOf)}
+            members = {ref.node for ref in node.waits_for.refs}
+            if digest is None or not members <= bound:
+                continue
+            ended = {d['node'] for d in digest if d['bound'] == 'outcome' and d['view']['class'] != 'node_not_ended'}
+            found[f'ended_set:{run.path}:{node.id}'] = frozenset(ended & members)
+    return found
+
+
+def choices_of(case: Case, observation: JsonObject) -> Choices:
+    """The engine's picks of a case, read from its observation."""
+    runs = _object(observation['runs'])
+    works = _object(observation['works'])
+    picks = {**_cancel_races(runs, works), **_waits(runs), **_signal_nodes(runs)}
+    return Choices(
+        lost_attempts=lost_attempts_of(works),
+        picks=picks,
+        ended_sets=_ended_sets(case, observation),
+        start_ranks=start_ranks_of(observation),
+    )

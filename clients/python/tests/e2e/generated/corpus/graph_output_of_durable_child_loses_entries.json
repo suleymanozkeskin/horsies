@@ -1,0 +1,78 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 1,
+    "mode": "isolated",
+    "program": {
+      "body": [
+        {
+          "at_parent_end": "KEEP_RUNNING",
+          "child": {
+            "end": {
+              "completes_when": {
+                "refs": [
+                  {
+                    "ended": false,
+                    "node": "n0",
+                    "t": "Ref"
+                  }
+                ],
+                "t": "AllOf"
+              },
+              "output": "n0",
+              "t": "GraphEnd"
+            },
+            "nodes": [
+              {
+                "child": {
+                  "body": [],
+                  "ending": {
+                    "t": "ReturnOk"
+                  },
+                  "path": "r.s1.n0",
+                  "t": "Durable",
+                  "version": 1
+                },
+                "id": "n0",
+                "t": "ChildNode",
+                "waits_for": null
+              }
+            ],
+            "path": "r.s1",
+            "t": "Graph"
+          },
+          "label": "L1",
+          "t": "StartChild"
+        }
+      ],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "runtime": "test_runtime",
+    "seed": "0000000000000091",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": "/value/entries",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    }
+  ],
+  "name": "graph_output_of_durable_child_loses_entries",
+  "reason": "to triage, model or product: a graph whose output node is a durable child completes with {path} only; the model expects the child's summary {path, entries}. The palette types a graph node value as the union WorkOut | RunSummary | GenNote | GenTight; a decoder that takes the first member that fits would drop the entries",
+  "saved_on": "2026-12-19",
+  "status": "open",
+  "target": {
+    "difference": "/value/entries",
+    "engine_code": null,
+    "invariant": "model_end",
+    "subject_kind": "PATH"
+  }
+}

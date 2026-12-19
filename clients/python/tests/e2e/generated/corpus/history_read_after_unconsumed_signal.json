@@ -1,0 +1,51 @@
+{
+  "case": {
+    "events": [
+      {
+        "kind": {
+          "dedup_key": null,
+          "match_key": null,
+          "path": "r",
+          "payload": "p0",
+          "signal": "GenAsk",
+          "t": "SendSignal"
+        },
+        "t": "Event",
+        "window": 0
+      }
+    ],
+    "faults": [],
+    "gen_version": 1,
+    "mode": "isolated",
+    "program": {
+      "body": [],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "runtime": "test_runtime",
+    "seed": "0000000000000006",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": null,
+      "engine_code": "HistoryReadContract",
+      "invariant": "engine_clean",
+      "subject_kind": "app.history PATH"
+    }
+  ],
+  "name": "history_read_after_unconsumed_signal",
+  "reason": "app.history of a durable run raises HistoryReadContract after an outside signal was left unconsumed (decisions item 4); fixed by landing train 2",
+  "saved_on": "2026-12-19",
+  "status": "open",
+  "target": {
+    "difference": null,
+    "engine_code": "HistoryReadContract",
+    "invariant": "engine_clean",
+    "subject_kind": "app.history PATH"
+  }
+}

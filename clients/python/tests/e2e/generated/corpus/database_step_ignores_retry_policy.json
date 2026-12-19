@@ -1,0 +1,63 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 1,
+    "mode": "isolated",
+    "program": {
+      "body": [
+        {
+          "kind": "database",
+          "on_fail": {
+            "t": "OnFailContinue"
+          },
+          "t": "RunStep",
+          "work": {
+            "palette_task": "gen_db_step_retry",
+            "path": "r.s0",
+            "script": [
+              {
+                "code": "ERR_B",
+                "t": "ScriptDeclaredError"
+              }
+            ],
+            "t": "Work"
+          }
+        }
+      ],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "runtime": "test_runtime",
+    "seed": "0000000000000014",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": null,
+      "engine_code": "ReadTaskStateAnsRunQueueNotQueued",
+      "invariant": "engine_clean",
+      "subject_kind": "app.state PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "bodies_bounded",
+      "subject_kind": "PATH"
+    }
+  ],
+  "name": "database_step_ignores_retry_policy",
+  "reason": "a database step with a retry policy (2 attempts on its declared error) runs once after a declared error (decisions line 589); fixed by landing train 2",
+  "saved_on": "2026-12-19",
+  "status": "open",
+  "target": {
+    "difference": null,
+    "engine_code": null,
+    "invariant": "bodies_bounded",
+    "subject_kind": "PATH"
+  }
+}

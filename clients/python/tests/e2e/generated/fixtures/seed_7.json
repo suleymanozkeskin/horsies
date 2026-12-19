@@ -1,0 +1,432 @@
+{
+ "case": {
+  "events": [],
+  "faults": [
+   {
+    "point": "AFTER_WAKE_UP_CLAIM_COMMIT",
+    "step_index": 6,
+    "t": "Fault"
+   },
+   {
+    "point": "BEFORE_WAKE_UP_SLICE_COMMIT",
+    "step_index": 22,
+    "t": "Fault"
+   }
+  ],
+  "gen_version": 1,
+  "mode": "shared_async",
+  "program": {
+   "body": [
+    {
+     "kind": "queued",
+     "on_fail": {
+      "t": "OnFailContinue"
+     },
+     "t": "RunStep",
+     "work": {
+      "palette_task": "gen_task_declared",
+      "path": "r.s0",
+      "script": [
+       {
+        "t": "ScriptRaises"
+       },
+       {
+        "t": "ScriptOk"
+       }
+      ],
+      "t": "Work"
+     }
+    },
+    {
+     "kind": "queued",
+     "on_fail": {
+      "t": "OnFailContinue"
+     },
+     "t": "RunStep",
+     "work": {
+      "palette_task": "gen_task_loss",
+      "path": "r.s1",
+      "script": [
+       {
+        "t": "ScriptOk"
+       }
+      ],
+      "t": "Work"
+     }
+    },
+    {
+     "kind": "queued",
+     "on_fail": {
+      "t": "OnFailContinue"
+     },
+     "t": "RunStep",
+     "work": {
+      "palette_task": "gen_task_none",
+      "path": "r.s2",
+      "script": [
+       {
+        "t": "ScriptOk"
+       }
+      ],
+      "t": "Work"
+     }
+    },
+    {
+     "kind": "queued",
+     "on_fail": {
+      "t": "OnFailReturnOutcome"
+     },
+     "t": "RunStep",
+     "work": {
+      "palette_task": "gen_task_loss",
+      "path": "r.s3",
+      "script": [
+       {
+        "t": "ScriptOk"
+       },
+       {
+        "t": "ScriptOk"
+       }
+      ],
+      "t": "Work"
+     }
+    }
+   ],
+   "ending": {
+    "t": "ReturnOk"
+   },
+   "path": "r",
+   "t": "Durable",
+   "version": 1
+  },
+  "runtime": "test_runtime",
+  "seed": "0000000000000007",
+  "t": "Case"
+ },
+ "observation": {
+  "drive": {
+   "ended_all": true,
+   "started_how": "started",
+   "steps": 35,
+   "windows": [
+    {
+     "advances": 14,
+     "window": 0,
+     "working_steps": 20
+    }
+   ]
+  },
+  "events": [],
+  "faults": [
+   {
+    "armed_at_step": 6,
+    "fired_at_step": 10,
+    "point": "AFTER_WAKE_UP_CLAIM_COMMIT",
+    "step_index": 6,
+    "superseded": false
+   },
+   {
+    "armed_at_step": 22,
+    "fired_at_step": null,
+    "point": "BEFORE_WAKE_UP_SLICE_COMMIT",
+    "step_index": 22,
+    "superseded": false
+   }
+  ],
+  "gen_version": 1,
+  "ledger": {
+   "db_rows": {},
+   "effects": [
+    {
+     "attempt": 1,
+     "operation": 1,
+     "path": "r.s1",
+     "step_kind": "queued"
+    },
+    {
+     "attempt": 1,
+     "operation": 2,
+     "path": "r.s2",
+     "step_kind": "queued"
+    },
+    {
+     "attempt": 1,
+     "operation": 3,
+     "path": "r.s3",
+     "step_kind": "queued"
+    }
+   ],
+   "repeats": [],
+   "starts": [
+    {
+     "attempt": 1,
+     "has_run_id": true,
+     "input_digest": null,
+     "operation": 0,
+     "path": "r.s0",
+     "step_kind": "queued"
+    },
+    {
+     "attempt": 1,
+     "has_run_id": true,
+     "input_digest": null,
+     "operation": 1,
+     "path": "r.s1",
+     "step_kind": "queued"
+    },
+    {
+     "attempt": 1,
+     "has_run_id": true,
+     "input_digest": null,
+     "operation": 2,
+     "path": "r.s2",
+     "step_kind": "queued"
+    },
+    {
+     "attempt": 1,
+     "has_run_id": true,
+     "input_digest": null,
+     "operation": 3,
+     "path": "r.s3",
+     "step_kind": "queued"
+    }
+   ]
+  },
+  "mode": "shared_async",
+  "open_runs": [],
+  "read_defects": [],
+  "runs": {
+   "r": {
+    "end": {
+     "end": "COMPLETED",
+     "value": {
+      "entries": [
+       {
+        "i": 0,
+        "s": "run_step",
+        "view": {
+         "class": "system_failure",
+         "code": "UNHANDLED_EXCEPTION"
+        }
+       },
+       {
+        "i": 1,
+        "s": "run_step",
+        "view": {
+         "class": "completed"
+        }
+       },
+       {
+        "i": 2,
+        "s": "run_step",
+        "view": {
+         "class": "completed"
+        }
+       },
+       {
+        "i": 3,
+        "s": "run_step",
+        "view": {
+         "class": "completed"
+        }
+       }
+      ],
+      "path": "r"
+     }
+    },
+    "form": "durable",
+    "history": [
+     {
+      "event": "WorkflowRunStarted",
+      "workflow_name": "gen_durable",
+      "workflow_version": 1
+     },
+     {
+      "ended_how": "SUSPENDED",
+      "event": "WakeUpEnded",
+      "exit_kind": null,
+      "exit_value": null,
+      "generation": 1,
+      "steps_recorded": 1
+     },
+     {
+      "ended_how": "SUSPENDED",
+      "event": "WakeUpEnded",
+      "exit_kind": null,
+      "exit_value": null,
+      "generation": 3,
+      "steps_recorded": 2
+     },
+     {
+      "ended_how": "SUSPENDED",
+      "event": "WakeUpEnded",
+      "exit_kind": null,
+      "exit_value": null,
+      "generation": 6,
+      "steps_recorded": 2
+     },
+     {
+      "ended_how": "SUSPENDED",
+      "event": "WakeUpEnded",
+      "exit_kind": null,
+      "exit_value": null,
+      "generation": 8,
+      "steps_recorded": 2
+     },
+     {
+      "cause": null,
+      "end": "COMPLETED",
+      "event": "WorkflowRunEnded"
+     },
+     {
+      "ended_how": "WORKFLOW_RUN_ENDED",
+      "event": "WakeUpEnded",
+      "exit_kind": null,
+      "exit_value": null,
+      "generation": 10,
+      "steps_recorded": 1
+     }
+    ],
+    "maker": null,
+    "name": "gen_durable",
+    "state": {
+     "end": "COMPLETED",
+     "state": "RunEnded"
+    },
+    "steps": [
+     {
+      "end": "FAILED",
+      "event": "StepEnded",
+      "kind": "TASK",
+      "node": null,
+      "number": 1
+     },
+     {
+      "end": "COMPLETED",
+      "event": "StepEnded",
+      "kind": "TASK",
+      "node": null,
+      "number": 2
+     },
+     {
+      "end": "COMPLETED",
+      "event": "StepEnded",
+      "kind": "TASK",
+      "node": null,
+      "number": 3
+     },
+     {
+      "end": "COMPLETED",
+      "event": "StepEnded",
+      "kind": "TASK",
+      "node": null,
+      "number": 4
+     }
+    ],
+    "trail": null,
+    "version": 1
+   }
+  },
+  "runtime": "test_runtime",
+  "schema": 1,
+  "seed": "0000000000000007",
+  "works": {
+   "r.s0": {
+    "attempts": [
+     {
+      "code": "UNHANDLED_EXCEPTION",
+      "end": "ended_by_horsies",
+      "n": 1
+     }
+    ],
+    "end": {
+     "end": "FAILED",
+     "view": {
+      "class": "system_failure",
+      "code": "UNHANDLED_EXCEPTION"
+     }
+    },
+    "maker": "r",
+    "name": "gen_task_declared",
+    "state": {
+     "end": "FAILED",
+     "state": "RunEnded"
+    },
+    "view": {
+     "class": "system_failure",
+     "code": "UNHANDLED_EXCEPTION"
+    }
+   },
+   "r.s1": {
+    "attempts": [
+     {
+      "end": "completed",
+      "n": 1
+     }
+    ],
+    "end": {
+     "end": "COMPLETED",
+     "value": {
+      "path": "r.s1"
+     }
+    },
+    "maker": "r",
+    "name": "gen_task_loss",
+    "state": {
+     "end": "COMPLETED",
+     "state": "RunEnded"
+    },
+    "view": {
+     "class": "completed"
+    }
+   },
+   "r.s2": {
+    "attempts": [
+     {
+      "end": "completed",
+      "n": 1
+     }
+    ],
+    "end": {
+     "end": "COMPLETED",
+     "value": {
+      "path": "r.s2"
+     }
+    },
+    "maker": "r",
+    "name": "gen_task_none",
+    "state": {
+     "end": "COMPLETED",
+     "state": "RunEnded"
+    },
+    "view": {
+     "class": "completed"
+    }
+   },
+   "r.s3": {
+    "attempts": [
+     {
+      "end": "completed",
+      "n": 1
+     }
+    ],
+    "end": {
+     "end": "COMPLETED",
+     "value": {
+      "path": "r.s3"
+     }
+    },
+    "maker": "r",
+    "name": "gen_task_loss",
+    "state": {
+     "end": "COMPLETED",
+     "state": "RunEnded"
+    },
+    "view": {
+     "class": "completed"
+    }
+   }
+  }
+ },
+ "seed": "0000000000000007"
+}

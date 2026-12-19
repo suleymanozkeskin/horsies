@@ -1,0 +1,309 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+# pyright: reportPrivateUsage=false
+"""Tests of the invalid programs (package 9): each mutation gives exactly its refusal at the place the spec says (check, create
+or start), a valid case gives none, and the completeness lists hold."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import re
+from collections.abc import Iterator
+from typing import Final, get_args
+
+import horsies
+import pytest
+from tests.conftest import create_temp_database, drop_temp_database
+from tests.e2e.generated.case import Graph, Mode
+from tests.e2e.generated.check_inputs import CHECK_INPUTS
+from tests.e2e.generated.invalid import (
+    GRAPH_MUTATIONS,
+    CheckObserved,
+    CheckPanicked,
+    CheckPassed,
+    GraphMutation,
+    Panics,
+    Passes,
+    Refuses,
+    StartedNotQuarantined,
+    StartedQuarantined,
+    StartQuarantined,
+    check_mismatch,
+    generated_graphs,
+    observe_check,
+    observe_start,
+    palette_checking,
+    problem_codes_of,
+    start_mismatch,
+)
+from tests.e2e.generated.invalid_catalog import (
+    NOT_MET_CHECK_CODES,
+    NOT_MET_GRAPH_VARIANTS,
+    RUST_ONLY_CODES,
+    LIVE_CHECK,
+    all_check_codes,
+    check_code_origins,
+    check_codes_met,
+    graph_problem_codes,
+    graph_problem_variants,
+    graph_variants_met,
+)
+from tests.e2e.generated.invalid_definitions import (
+    DEFINITION_MUTATIONS,
+    AcceptedAgainstSpec,
+    DefinitionMutation,
+    RefusedByException,
+    with_extra,
+)
+from tests.e2e.generated.palette import palette, palette_with
+from tests.e2e.scenarios import ledger
+
+ALL_MODES: Final[tuple[Mode, ...]] = get_args(Mode)
+CHECK_GRAPHS: Final = 3
+"""Valid generated graphs that each mutation is applied to at check and create: a graph with one, several, a joined and a
+child node are among the first seeds (the test lists the seeds)."""
+START_GRAPHS: Final = 1
+"""Graphs for the start of a run: one run to idle costs a database and a runtime (measured about 1 s; 10,000 nodes more)."""
+
+GRAPHS: Final = generated_graphs(CHECK_GRAPHS)
+MUTATION_IDS: Final = [m.name for m in GRAPH_MUTATIONS]
+DEFINITION_IDS: Final = [m.name for m in DEFINITION_MUTATIONS]
+
+
+@pytest.fixture(scope='module')
+def database_url() -> Iterator[str]:
+    """One database of this test module (named with the prefix of the package). The ledger exists in it."""
+    admin_url, name, url = create_temp_database()
+    try:
+        ledger.install(url)
+        yield url
+    finally:
+        drop_temp_database(admin_url, name)
+
+
+def _assert_check(observed: CheckObserved, expected: Refuses | Panics | Passes) -> None:
+    mismatch = check_mismatch(observed, expected)
+    assert mismatch is None, mismatch
+
+
+# --- A valid case gives no refusal -----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('seed_and_graph', GRAPHS, ids=[f'seed_{seed}' for seed, _ in GRAPHS])
+@pytest.mark.parametrize('mode', ALL_MODES)
+def test_a_valid_generated_graph_gives_no_problem_and_no_finding_on_every_mode(
+    seed_and_graph: tuple[int, Graph], mode: Mode
+) -> None:
+    from tests.e2e.generated.program_text import run_input
+
+    _, graph = seed_and_graph
+    observed = observe_check(palette_with(mode, (run_input(graph),), frozenset()).definitions)
+    assert observed == CheckPassed(frozenset())
+
+
+@pytest.mark.asyncio
+async def test_a_valid_generated_graph_starts_and_is_not_quarantined(database_url: str) -> None:
+    _, graph = GRAPHS[0]
+    assert await observe_start(graph, frozenset(), database_url) == StartedNotQuarantined()
+
+
+def test_the_valid_palette_gives_no_problem_and_the_check_inputs_are_the_ones_of_the_palette() -> None:
+    assert observe_check(palette('isolated').definitions) == CheckPassed(frozenset())
+    assert len(CHECK_INPUTS) == 3
+
+
+# --- Graph mutations: check -------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('mutation', GRAPH_MUTATIONS, ids=MUTATION_IDS)
+@pytest.mark.parametrize('seed_and_graph', GRAPHS, ids=[f'seed_{seed}' for seed, _ in GRAPHS])
+def test_a_mutated_graph_gives_exactly_its_check_refusal(mutation: GraphMutation, seed_and_graph: tuple[int, Graph]) -> None:
+    _, graph = seed_and_graph
+    observed = observe_check(palette_checking(mutation.apply(graph), mutation.waits_on_without).definitions)
+    _assert_check(observed, mutation.check)
+
+
+@pytest.mark.parametrize('mutation', GRAPH_MUTATIONS, ids=MUTATION_IDS)
+@pytest.mark.asyncio
+async def test_create_gives_the_refusal_of_check_for_a_mutated_graph(mutation: GraphMutation, database_url: str) -> None:
+    """`TestRuntime.create` runs the same check: the same codes, or the same open defect, or a runtime."""
+    _, graph = GRAPHS[0]
+    definitions = palette_checking(mutation.apply(graph), mutation.waits_on_without).definitions
+    await _assert_create(definitions, mutation.check, database_url)
+
+
+async def _assert_create(definitions: horsies.Definitions, expected: Refuses | Panics | Passes, url: str) -> None:
+    match expected:
+        case Refuses(codes=codes):
+            created = await horsies.TestRuntime.create(definitions, url=url)
+            assert isinstance(created, horsies.Err), created
+            assert isinstance(created.error, horsies.InvalidConfig), created
+            assert frozenset(problem.code.value for problem in created.error.problems) == codes
+        case Panics():
+            with pytest.raises(horsies.HorsiesDefect, match='core panicked'):
+                await horsies.TestRuntime.create(definitions, url=url)
+        case Passes():
+            created = await horsies.TestRuntime.create(definitions, url=url)
+            assert isinstance(created, horsies.Ok), created
+            await created.value.close()
+
+
+# --- Graph mutations: start -------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('mutation', GRAPH_MUTATIONS, ids=MUTATION_IDS)
+@pytest.mark.asyncio
+async def test_a_run_of_a_mutated_graph_gives_exactly_its_start_refusal(mutation: GraphMutation, database_url: str) -> None:
+    for _, graph in GRAPHS[:START_GRAPHS]:
+        observed = await observe_start(mutation.apply(graph), mutation.waits_on_without, database_url)
+        mismatch = start_mismatch(observed, mutation.start)
+        assert mismatch is None, mismatch
+
+
+def test_the_codes_of_a_refused_build_are_read_from_the_detail_text() -> None:
+    detail = 'the graph build has 3 problem(s); GRAPH_EMPTY_JOIN: EmptyJoin { context: "x" }; SINK_NODE_NOT_IN_END_JOIN: S { a: 1 }; and 1 more'
+    assert problem_codes_of(detail) == frozenset({'GRAPH_EMPTY_JOIN', 'SINK_NODE_NOT_IN_END_JOIN'})
+
+
+# --- Definition mutations -------------------------------------------------------------------------------------------------
+
+
+def _checked(mutation: DefinitionMutation) -> CheckObserved:
+    return observe_check(with_extra(palette('isolated'), mutation.build()))
+
+
+@pytest.mark.parametrize('mutation', DEFINITION_MUTATIONS, ids=DEFINITION_IDS)
+def test_a_defective_definition_gives_exactly_its_check_refusal(mutation: DefinitionMutation) -> None:
+    match mutation.expected:
+        case Refuses() | Panics() | Passes():
+            _assert_check(_checked(mutation), mutation.expected)
+        case RefusedByException(error_type=error_type, message_part=message_part):
+            with pytest.raises(error_type, match=re.escape(message_part)):
+                _checked(mutation)
+        case AcceptedAgainstSpec():
+            assert isinstance(_checked(mutation), CheckPassed), 'the engine accepted the definition (an open defect)'
+
+
+@pytest.mark.parametrize(
+    'mutation',
+    [m for m in DEFINITION_MUTATIONS if isinstance(m.expected, AcceptedAgainstSpec)],
+    ids=lambda m: m.name,
+)
+@pytest.mark.xfail(strict=True, reason='the spec refuses a retry `max_attempts` outside 2..=32,767 and the engine accepts it')
+def test_the_spec_refuses_a_definition_that_the_engine_accepts(mutation: DefinitionMutation) -> None:
+    assert isinstance(mutation.expected, AcceptedAgainstSpec)
+    _assert_check(_checked(mutation), Refuses(mutation.expected.codes))
+
+
+CREATE_NEVER_ANSWERS: Final = frozenset({'workflow_listed_under_two_forms'})
+"""`TestRuntime.create` of a workflow name that is listed under two forms panics in Rust (`PanicException` in a callback) and
+the awaited call never returns, while `horsies.check` answers with two codes. Open defect, tested below."""
+CREATE_ANSWER_BOUND_SECONDS: Final = 20.0
+"""Engine tuning: the longest wait for a `create` that is expected to hang; a create that answers returns in well under one second."""
+
+
+@pytest.mark.parametrize(
+    'mutation',
+    [
+        m
+        for m in DEFINITION_MUTATIONS
+        if isinstance(m.expected, (Refuses, Panics, Passes)) and m.name not in CREATE_NEVER_ANSWERS
+    ],
+    ids=lambda m: m.name,
+)
+@pytest.mark.asyncio
+async def test_create_gives_the_refusal_of_check_for_a_defective_definition(
+    mutation: DefinitionMutation, database_url: str
+) -> None:
+    assert isinstance(mutation.expected, (Refuses, Panics, Passes))
+    definitions = with_extra(palette('isolated'), mutation.build())
+    await _assert_create(definitions, mutation.expected, database_url)
+
+
+@pytest.mark.xfail(strict=True, reason='create of a workflow name under two forms panics in Rust and never answers')
+@pytest.mark.asyncio
+async def test_create_answers_for_a_workflow_name_listed_under_two_forms(database_url: str) -> None:
+    mutation = next(m for m in DEFINITION_MUTATIONS if m.name in CREATE_NEVER_ANSWERS)
+    assert isinstance(mutation.expected, Refuses)
+    definitions = with_extra(palette('isolated'), mutation.build())
+    created = await asyncio.wait_for(horsies.TestRuntime.create(definitions, url=database_url), CREATE_ANSWER_BOUND_SECONDS)
+    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+
+
+# --- The proof: a mutation whose code is changed fails its test --------------------------------------------------------------
+
+
+def test_a_changed_code_fails_the_comparison_of_a_graph_mutation() -> None:
+    _, graph = GRAPHS[0]
+    mutation = next(m for m in GRAPH_MUTATIONS if m.name == 'quorum_of_zero')
+    observed = observe_check(palette_checking(mutation.apply(graph), mutation.waits_on_without).definitions)
+    assert check_mismatch(observed, mutation.check) is None
+    assert isinstance(mutation.check, Refuses)
+    wrong = dataclasses.replace(mutation.check, codes=frozenset({'QUORUM_ABOVE_DEPENDENCY_COUNT'}))
+    assert check_mismatch(observed, wrong) is not None
+    assert check_mismatch(CheckPassed(frozenset()), mutation.check) is not None
+    assert check_mismatch(CheckPanicked('core panicked'), mutation.check) is not None
+
+
+def test_a_changed_start_code_fails_the_comparison() -> None:
+    mutation = next(m for m in GRAPH_MUTATIONS if m.name == 'quorum_of_zero')
+    assert isinstance(mutation.start, StartQuarantined)
+    detail = f'the graph build has 1 problem(s); {next(iter(mutation.start.codes))}: x'
+    observed = StartedQuarantined('GRAPH_BUILD_REFUSED', detail)
+    assert start_mismatch(observed, mutation.start) is None
+    wrong = dataclasses.replace(mutation.start, codes=frozenset({'GRAPH_EMPTY_JOIN'}))
+    assert start_mismatch(observed, wrong) is not None
+
+
+def test_a_changed_code_fails_the_test_of_a_definition_mutation() -> None:
+    mutation = next(m for m in DEFINITION_MUTATIONS if m.name == 'retry_names_no_code')
+    assert isinstance(mutation.expected, Refuses)
+    observed = _checked(mutation)
+    assert check_mismatch(observed, mutation.expected) is None
+    wrong = dataclasses.replace(mutation.expected, codes=frozenset({'RETRY_CODE_NAMED_TWICE'}))
+    assert check_mismatch(observed, wrong) is not None
+
+
+# --- Completeness ----------------------------------------------------------------------------------------------------------
+
+
+def test_every_graph_validation_variant_is_met_by_a_mutation_or_listed_with_a_reason() -> None:
+    variants = frozenset(graph_problem_variants())
+    met = graph_variants_met()
+    listed = frozenset(NOT_MET_GRAPH_VARIANTS)
+    assert len(variants) == 35, 'the core list of variants changed: update the reasons'
+    assert met & listed == frozenset(), f'met and listed: {sorted(met & listed)}'
+    assert variants - met - listed == frozenset(), f'neither met nor listed: {sorted(variants - met - listed)}'
+    assert listed - variants == frozenset(), f'listed but not a variant: {sorted(listed - variants)}'
+    assert all(reason for reason in NOT_MET_GRAPH_VARIANTS.values())
+
+
+def test_every_variant_has_a_start_code_in_the_source() -> None:
+    assert set(graph_problem_codes()) == set(graph_problem_variants())
+
+
+def test_every_check_problem_code_is_met_by_a_mutation_or_listed_with_a_reason() -> None:
+    codes = all_check_codes()
+    origins = check_code_origins()
+    met = check_codes_met()
+    live = frozenset(code for code in codes if origins[code] == 'Live')
+    listed = frozenset(NOT_MET_CHECK_CODES)
+    assert len(codes) == 134, 'the Python list of codes changed: update the reasons'
+    assert set(origins) - codes == set(RUST_ONLY_CODES), 'the codes of the core that the Python enum lacks'
+    assert codes <= set(origins), f'a code with no origin: {sorted(codes - set(origins))}'
+    assert met & listed == frozenset(), f'met and listed: {sorted(met & listed)}'
+    assert met & live == frozenset(), f'a live check code met by a static mutation: {sorted(met & live)}'
+    assert codes - met - live - listed == frozenset(), f'neither met nor listed: {sorted(codes - met - live - listed)}'
+    assert listed - codes == frozenset(), f'listed but no code: {sorted(listed - codes)}'
+    assert all(NOT_MET_CHECK_CODES.values())
+    assert LIVE_CHECK
+
+
+def test_a_met_code_is_one_that_some_mutation_expects_at_a_place_that_can_give_it() -> None:
+    codes = all_check_codes()
+    assert check_codes_met() <= codes, sorted(check_codes_met() - codes)
+
+
+def test_every_mutation_name_is_unique() -> None:
+    names = [m.name for m in GRAPH_MUTATIONS] + [m.name for m in DEFINITION_MUTATIONS]
+    assert len(names) == len(set(names))
