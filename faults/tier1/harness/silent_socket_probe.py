@@ -327,8 +327,8 @@ async def _run_probe(
             'ts_wall': time.time(),
         },
     )
-    app_idle.close()
-    app_write.close()
+    await asyncio.to_thread(app_idle.close)
+    await asyncio.to_thread(app_write.close)
 
 
 def main() -> None:
