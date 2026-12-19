@@ -107,29 +107,12 @@ RETRY_MODE_PARAMS: Final = [
     for mode in Mode
 ]
 """The modes of a test whose inline bodies count their attempts (compute_fee completes on its third attempt)."""
-BUG_LOST_INLINE_ATTEMPT_ENDED_AFTER_RETRY_CLAIM: Final = (
-    'BUG: the inline step stamp, whose attempt 1 was lost with the killed worker w2, reads attempt 2 claimed 14 to 36 ms '
-    'before attempt 1 ended: the end of a lost inline step attempt is written after the wake-up that retries it claimed '
-    'the retry. invariants.check_attempt_sequence (no_overlap, README rule 5) rejects it. Smallest reproduction: this '
-    'test (a worker killed while an inline step that retries on the loss codes stands at its gate).'
-)
 BUG_DB_STEP_START_ORIGIN: Final = (
     'BUG: the durable function reconcile that the database step post_entry starts in its transaction (tx.start) reads '
     'origin SentByCaller(); the API gives SentByRun(run, step) of the step that made it (api/v10 _runs.pyi SentByRun: a '
     'workflow run made as a step, child, or recorded send/start, step 1-based when from a step). Every check before the '
     'origin read holds.'
 )
-INLINE_PART_MODE_PARAMS: Final = [
-    pytest.param(
-        mode,
-        id=mode.value,
-        marks=pytest.mark.xfail(
-            strict=True,
-            reason=BUG_THREAD_ATTEMPT_FACTS if mode is Mode.SHARED_THREAD else BUG_LOST_INLINE_ATTEMPT_ENDED_AFTER_RETRY_CLAIM,
-        ),
-    )
-    for mode in Mode
-]
 DB_PART_MODE_PARAMS: Final = [
     pytest.param(
         mode,
@@ -156,7 +139,7 @@ DB_PART_BODY_STARTS: Final = {**EXPECTED_BODY_STARTS, ('stamp', ENTRY): 1}
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.parametrize('mode', INLINE_PART_MODE_PARAMS)
+@pytest.mark.parametrize('mode', RETRY_MODE_PARAMS)
 async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worker_kills(
     scenario: Scenario, mode: Mode
 ) -> None:
@@ -289,7 +272,8 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
             assert len(starts) == count, f'{body}: {len(starts)} starts, expected {count}: {starts}'
         for body in ('compute_fee', 'quote_fx', 'check_limits', 'stamp'):
             inv.check_tokens_grow(scenario.url, body)
-        await check_attempts_match_ledger(app, scenario.url, task_runs)
+        # compute_fee and quote_fx apply the effects `fee` and `fx` (the program's names).
+        await check_attempts_match_ledger(app, scenario.url, task_runs, {'compute_fee': 'fee', 'quote_fx': 'fx'})
 
         # The two kills each ended one wake-up of the run, with WORKER_LOST on the killed worker and valid times.
         events = await inv.history(app, run)
