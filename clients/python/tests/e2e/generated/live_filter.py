@@ -29,12 +29,14 @@ from tests.e2e.generated.case import (
 )
 from tests.e2e.generated.model import (
     NO_CHOICES,
+    Choices,
     SIGNAL_TIMEOUT_CODE,
     TIME_REACHED,
     ChoiceRefused,
     Expectation,
     end_json,
     expect,
+    loss_code_of_crash_point,
     view_json,
 )
 from tests.e2e.generated.live_hold import HeldGate, HoldStage
@@ -212,19 +214,30 @@ def _target_candidates(case: Case, expectation: Expectation, form: KillForm) -> 
 
 def _fault_plan(case: Case, expectation: Expectation) -> tuple[LiveFault, ...] | NotLive:
     """The live form and the target of each fault. Fault `i` takes the candidate `step_index mod count` that no earlier fault
-    holds; the candidates are sorted by path, so one case always gives one plan."""
+    holds; the candidates are sorted by path, so one case always gives one plan. The candidates of fault `i` come from the model
+    with the first attempt of each earlier target lost: a loss can stop a task run that depends on the target, and such a run
+    never reaches its gate."""
     taken: set[str] = set()
+    lost: dict[str, dict[int, str]] = {}
+    current = expectation
     plan: list[LiveFault] = []
     for index, fault in enumerate(case.faults):
         form = LIVE_FORM_OF_POINT.get(fault.point)
         if form is None:
             return NotLive('fault_without_live_form', fault.point)
-        candidates = [p for p in _target_candidates(case, expectation, form) if p not in taken]
+        candidates = [p for p in _target_candidates(case, current, form) if p not in taken]
         if not candidates:
             return NotLive('fault_without_target', f'{fault.point} at step {fault.step_index}')
         path = candidates[fault.step_index % len(candidates)]
         taken.add(path)
         plan.append(LiveFault(index, fault.point, path, form))
+        code = loss_code_of_crash_point(fault.point, case.mode)
+        assert code is not None, f'{fault.point} has a live form, so it takes an attempt'
+        lost[path] = {1: code}
+        after_loss = expect(case, Choices(lost_attempts=lost))
+        if isinstance(after_loss, ChoiceRefused):
+            return NotLive('fault_without_target', f'{fault.point} at step {fault.step_index}: {after_loss.subject}: {after_loss.cause}')
+        current = after_loss
     return tuple(plan)
 
 
@@ -278,15 +291,27 @@ def live_only_score(plan: LivePlan) -> int:
     return len(forms) + (1 if plan.case.mode == 'mixed' else 0)
 
 
+def _forms_of(candidate: Candidate) -> frozenset[KillForm]:
+    return frozenset(fault.form for fault in candidate.plan.faults)
+
+
 def choose_live_cases(candidates: Sequence[Candidate], per_mode: int) -> tuple[Case, ...]:
-    """Per mode, the `per_mode` passing cases that reach the most live-only values; ties by seed. Modes in the order of
-    `Mode`; inside a mode, the best first. A mode with fewer passing candidates gives all it has."""
+    """Per mode, the `per_mode` passing cases that reach the most live-only values. A case that reaches a kill form that no
+    case chosen so far reaches comes first; then the case with more live-only values (`live_only_score`); then the lowest
+    seed. Modes go in the order of `Mode`. A mode with fewer passing candidates gives all it has."""
     by_mode: dict[str, list[Candidate]] = defaultdict(list)
     for candidate in candidates:
         if candidate.passed_on_test_runtime:
             by_mode[candidate.plan.case.mode].append(candidate)
     chosen: list[Case] = []
+    covered: set[KillForm] = set()
     for mode in LIVE_MODES:
-        ranked = sorted(by_mode[mode], key=lambda c: (-live_only_score(c.plan), c.plan.case.seed))
-        chosen.extend(c.plan.case for c in ranked[:per_mode])
+        pool = list(by_mode[mode])
+        for _ in range(per_mode):
+            if not pool:
+                break
+            best = max(pool, key=lambda c: (len(_forms_of(c) - covered), live_only_score(c.plan), -int(c.plan.case.seed, 16)))
+            pool.remove(best)
+            chosen.append(best.plan.case)
+            covered |= _forms_of(best)
     return tuple(chosen)

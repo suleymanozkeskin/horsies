@@ -24,6 +24,7 @@ from tests.e2e.generated.case import Case, Durable, RunChild, RunStep, SendSigna
 from tests.e2e.generated.choices import choices_of, entries_of
 from tests.e2e.generated.model import (
     CRASHED_ITS_CHILD_PROCESS,
+    LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
     LOST_WITH_SHARED_CHILD_PROCESS,
     LOST_WITH_WORKER,
     ChoiceRefused,
@@ -72,9 +73,12 @@ UNCHECKED_INVARIANTS: Final[dict[str, str]] = {
 """Invariants of design 4 that the observation cannot show yet, with the missing surface."""
 
 PROCESS_LOSS_CODES: Final[frozenset[str]] = frozenset(
-    {LOST_WITH_WORKER, CRASHED_ITS_CHILD_PROCESS, LOST_WITH_SHARED_CHILD_PROCESS}
+    {LOST_WITH_WORKER, CRASHED_ITS_CHILD_PROCESS, LOST_WITH_SHARED_CHILD_PROCESS, LOST_WHEN_REUSED_CHILD_PROCESS_DIED}
 )
 """The end codes of an attempt that a process loss ended (the codes that `model.loss_code_of_crash_point` gives)."""
+
+CHILD_DEATH_CODES: Final[frozenset[str]] = frozenset({CRASHED_ITS_CHILD_PROCESS, LOST_WHEN_REUSED_CHILD_PROCESS_DIED})
+"""The codes of an attempt whose child process died in its body: a fresh child is blamed, a reused one is not (model docstring)."""
 
 LOST_END_TEXT: Final[str] = 'ended_by_horsies'
 """The `end` word of an attempt that the engine ended (a loss, a raise, a cancel): the observation's `_attempt_json`."""
@@ -208,14 +212,14 @@ def _signal_word(name: str) -> str:
 
 def _fired_faults(observation: JsonObject) -> list[JsonObject]:
     """The faults that fired. A fault at `CHILD_PROCESS_DIES_IN_BODY` leaves no mark in the driver: it fired as often as
-    attempts ended `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, up to the number of such faults that were armed."""
+    attempts ended with a child-death code, up to the number of such faults that were armed."""
     faults = [_object(f) for f in _list(observation['faults'])]
     fired = [f for f in faults if f['fired_at_step'] is not None]
     crashed = sum(
         1
         for work in _works(observation).values()
         for a in (_attempts(work) or [])
-        if a['end'] == LOST_END_TEXT and a['code'] == CRASHED_ITS_CHILD_PROCESS
+        if a['end'] == LOST_END_TEXT and a['code'] in CHILD_DEATH_CODES
     )
     armed_child = [f for f in faults if f['point'] == CRASH_AT_BODY_POINT and f['armed_at_step'] is not None]
     fired.extend(armed_child[:crashed])
@@ -670,14 +674,16 @@ def no_stuck_run(expectation: Expectation, observation: JsonObject) -> list[Find
 
 def crash_traceable(case: Case, observation: JsonObject) -> list[Finding]:
     """Each attempt that a process loss ended carries the code of a fault that fired (the code depends on the point and the
-    mode); no fault takes more than one attempt (design 3.5)."""
+    mode); no fault takes more than one attempt (design 3.5). The two codes of a child that died in its body (fresh: blamed;
+    reused: not blamed) are one family: the fired faults at that point allow that many attempts of either code together."""
     fired = _fired_faults(observation)
     allowed = Counter(loss_code_of_crash_point(str(f['point']), case.mode) for f in fired)
     lost: Counter[str] = Counter()
     for work in _works(observation).values():
         for attempt in _attempts(work) or []:
             if attempt['end'] == LOST_END_TEXT and attempt['code'] in PROCESS_LOSS_CODES:
-                lost[str(attempt['code'])] += 1
+                code = str(attempt['code'])
+                lost[CRASHED_ITS_CHILD_PROCESS if code in CHILD_DEATH_CODES else code] += 1
     found: list[Finding] = []
     for code, count in sorted(lost.items()):
         if count > allowed[code]:

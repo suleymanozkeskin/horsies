@@ -245,6 +245,14 @@ def test_a_case_that_reaches_a_live_only_value_comes_before_a_plain_one_of_a_low
     assert [int(c.seed, 16) for c in choose_live_cases([plain, killed], 1)] == [9]
 
 
+def test_a_kill_form_that_no_chosen_case_reaches_yet_comes_before_one_that_is_reached_already() -> None:
+    before = candidate(1, 'isolated', faults=(Fault(0, 'AFTER_BEGIN_COMMIT'),))
+    again = candidate(2, 'isolated', faults=(Fault(0, 'AFTER_BEGIN_COMMIT'),))
+    child = candidate(3, 'isolated', faults=(Fault(0, 'CHILD_PROCESS_DIES_IN_BODY'),))
+    chosen = choose_live_cases([before, again, child], 2)
+    assert [int(c.seed, 16) for c in chosen] == [1, 3]
+
+
 def test_the_mixed_mode_counts_as_a_live_only_value() -> None:
     assert live_only_score(candidate(1, 'mixed').plan) == live_only_score(candidate(1, 'isolated').plan) + 1
 
@@ -284,3 +292,14 @@ def test_a_workflow_start_is_not_live_for_the_same_reason() -> None:
     child = Durable('r.c0', 1, (), ReturnOk())
     verdict = not_live(case_of((StartRun(child, None),)))
     assert (verdict.reason, verdict.detail) == ('sent_or_started_run_log', 'r statement 0')
+
+
+def test_a_second_fault_whose_target_never_runs_after_the_first_loss_is_not_live() -> None:
+    """`n1` waits for `n0`; a task that retries no loss ends failed when its attempt is lost, so `n1` is skipped and never reaches
+    its gate: the plan must not hold it."""
+    n0 = TaskNode('n0', work('r.n0', 'gen_task_none'), None, ())
+    n1 = TaskNode('n1', work('r.n1', 'gen_task_none'), AllOf((Ref('n0', False),)), ())
+    graph = Graph('r', (n0, n1), GraphEnd('n1', AllOf((Ref('n1', False),))))
+    faults = (Fault(0, 'BEFORE_END_COMMIT'), Fault(1, 'AFTER_BEGIN_COMMIT'))
+    verdict = not_live(Case(GEN_VERSION, '00000000000000a4', 'live', 'isolated', graph, (), faults))
+    assert verdict.reason == 'fault_without_target'

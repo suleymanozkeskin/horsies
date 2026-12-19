@@ -8,6 +8,8 @@ Promise ids: D = `R/promises-planned.md` durable, G = graph additions, R = share
 
 from __future__ import annotations
 
+import dataclasses
+
 import ast
 import pathlib
 import typing
@@ -63,6 +65,7 @@ from tests.e2e.generated.generate import generate
 from tests.e2e.generated.model import (
     CASE_MODES,
     CRASHED_ITS_CHILD_PROCESS,
+    LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
     LOST_WITH_SHARED_CHILD_PROCESS,
     LOST_WITH_WORKER,
     NO_CHOICES,
@@ -795,6 +798,18 @@ def test_g49_each_crash_point_gives_one_loss_code_in_each_mode() -> None:
     for mode in CASE_MODES:
         for point in CRASH_POINTS:
             assert loss_code_of_crash_point(point, mode) == TASK_TAKING_POINTS.get(point), (mode, point)
+
+
+def test_g50b_a_child_that_died_after_an_earlier_occupant_ended_its_attempt_with_the_reused_child_code_only_in_a_live_case() -> None:
+    """Executor spec, unexpected death with one occupant: a fresh child is blamed (`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`), a reused
+    child is not (`ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`). The test runtime runs each attempt in a fresh child; a live
+    worker reuses children."""
+    program = durable('r', run_step('r.s0', 'gen_task_none', OK, on_fail=OnFailReturnOutcome()))
+    lost = Choices(lost_attempts={'r.s0': {1: LOST_WHEN_REUSED_CHILD_PROCESS_DIED}})
+    live = result(dataclasses.replace(case_of(program), runtime='live'), lost)
+    assert live.works['r.s0'].view == ViewSystem(LOST_WHEN_REUSED_CHILD_PROCESS_DIED)
+    refused = expect(case_of(program), lost)
+    assert isinstance(refused, ChoiceRefused) and refused.subject == 'r.s0'
 
 
 def test_g50_the_view_of_a_lost_attempt_carries_the_code_that_the_engine_gave() -> None:

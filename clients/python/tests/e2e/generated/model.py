@@ -94,6 +94,11 @@ TIME_REACHED: Final[str] = 'TIME_REACHED'  # the winner text of a wait that ende
 LOST_WITH_WORKER: Final[str] = 'ATTEMPT_LOST_WITH_WORKER'
 CRASHED_ITS_CHILD_PROCESS: Final[str] = 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS'
 LOST_WITH_SHARED_CHILD_PROCESS: Final[str] = 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS'
+LOST_WHEN_REUSED_CHILD_PROCESS_DIED: Final[str] = 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED'
+"""The code of an attempt whose child process died in its body when the child had ended an occupant before (a reused child, one
+occupant): the death is not blamed on the attempt (executor spec, unexpected death with one occupant). A fresh child gives
+`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`. The test runtime runs each attempt in a fresh child; a live worker reuses its children,
+so only a live case may meet this code."""
 
 CASE_MODES: Final[tuple[str, ...]] = ('isolated', 'shared_async', 'shared_thread', 'mixed')
 """The execution modes of a case (design 1.5)."""
@@ -138,9 +143,13 @@ def loss_code_of_crash_point(point: str, mode: str) -> str | None:
             raise AssertionError(f'unknown crash point {point!r}')
 
 
-def loss_codes_of_mode(mode: str, points: tuple[str, ...]) -> frozenset[str]:
-    """Every loss code that some crash point of `points` gives in `mode`."""
-    return frozenset(code for point in points if (code := loss_code_of_crash_point(point, mode)) is not None)
+def loss_codes_of_mode(mode: str, points: tuple[str, ...], runtime: str = 'test_runtime') -> frozenset[str]:
+    """Every loss code that some crash point of `points` gives in `mode`. A live case also meets the code of a reused child
+    when the point is the death of a child in its body."""
+    codes = {code for point in points if (code := loss_code_of_crash_point(point, mode)) is not None}
+    if runtime == 'live' and 'CHILD_PROCESS_DIES_IN_BODY' in points:
+        codes.add(LOST_WHEN_REUSED_CHILD_PROCESS_DIED)
+    return frozenset(codes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -889,7 +898,7 @@ class _World:
         if work.palette_task == 'gen_task_wait':
             self.assumptions.add(Q_WAIT_TASK_RETRY)
         lost = self.choices.lost_attempts.get(work.path, {})
-        allowed = loss_codes_of_mode(self.case.mode, CRASH_POINTS)
+        allowed = loss_codes_of_mode(self.case.mode, CRASH_POINTS, self.case.runtime)
         for number, code in sorted(lost.items()):
             if code not in allowed:
                 raise ModelRefusal(work.path, f'attempt {number} ended {code}: no crash point gives it in mode {self.case.mode}')

@@ -15,7 +15,7 @@ import copy
 import dataclasses
 import json
 import pathlib
-from typing import Final
+from typing import Final, cast
 
 import pytest
 from tests.e2e.generated import model as model_module
@@ -250,6 +250,25 @@ def test_crash_traceable_breaks_on_a_loss_code_that_the_fired_fault_does_not_giv
     work['end'] = {'end': 'FAILED', 'view': work['view']}
     report = judge(case, observation)
     assert 'crash_traceable' in report.broken
+
+
+def test_crash_traceable_accepts_the_reused_child_code_for_a_fired_child_death_fault() -> None:
+    """A child that died in its body gives `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` when fresh and
+    `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` when reused: one family, one attempt per fired fault."""
+    case, observation = load(41)
+    for fault in observation['faults']:
+        fault['point'] = 'CHILD_PROCESS_DIES_IN_BODY'
+        fault['fired_at_step'] = None
+        fault['armed_at_step'] = 0
+    lost: list[dict[str, object]] = []
+    for work in observation['works'].values():
+        attempts = cast('list[dict[str, object]]', work['attempts'] or [])
+        lost.extend(attempt for attempt in attempts if attempt['end'] == 'ended_by_horsies')
+    assert lost and len(lost) <= len(observation['faults']), 'the fixture has no more lost attempts than faults'
+    for attempt in lost:
+        attempt['code'] = 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED'
+    report = judge(case, observation)
+    assert [f for f in report.findings if f.invariant == 'crash_traceable'] == []
 
 
 def test_lineage_breaks_on_another_maker() -> None:

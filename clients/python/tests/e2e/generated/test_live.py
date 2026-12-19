@@ -16,28 +16,39 @@ gate; the model expects the retry, the run ends failed, and `model_end` is the f
 from __future__ import annotations
 
 import dataclasses
-from typing import Final
+from typing import Final, get_args
 
 import pytest
 from tests.e2e.generated.case import Case, Durable, Fault, Mode, ReturnOk, RunStep, OnFailContinue, ScriptOk, Work
+from tests.e2e.generated.bounds import GEN_VERSION
 from tests.e2e.generated.checks import format_report, judge
 from tests.e2e.generated.corpus import load_corpus
 from tests.e2e.generated.generate import generate
 from tests.e2e.generated.listing import listing
 from tests.e2e.generated.live_driver import LiveNotObserved, LiveObserved, LiveResult, run_live_case
-from tests.e2e.generated.live_filter import LIVE_MODES, LivePlan, plan_live
+from tests.e2e.generated.live_filter import LIVE_MODES, KillForm, LivePlan, plan_live
 from tests.e2e.generated.live_hold import PlantedBug
+from tests.e2e.generated.live_night import sample_digest
 from tests.e2e.generated.runner import KnownFindings, classify
 from tests.e2e.generated.signature import signatures_of
 
 LIVE_SEEDS: Final[dict[Mode, tuple[int, ...]]] = {
-    'isolated': (3, 142, 200),
-    'shared_async': (11, 48, 63),
-    'shared_thread': (360, 64, 80),
-    'mixed': (19, 83, 160),
+    'isolated': (212, 787, 873),
+    'shared_async': (17, 26, 31),
+    'shared_thread': (43, 50, 63),
+    'mixed': (3, 23, 37),
 }
-"""The pinned live sample: 3 seeds per mode (from `live_night 1 700`). Seeds 360 and 19 carry a fault (a worker-tree kill and a
-child kill)."""
+"""The pinned live sample: 3 seeds per mode, chosen by `live_night 1 1000` (cases that pass the live filter and the test runtime;
+a kill form that no chosen case reaches yet first, then the live-only value count, then the lowest seed). Seeds 212, 787 and
+873 carry a worker-tree kill before the effect, a worker-tree kill after it and a child kill."""
+
+LIVE_SAMPLE_GENERATOR_VERSION: Final[int] = 6
+"""The generator version (`bounds.GEN_VERSION`) under which `LIVE_SEEDS` were chosen. A seed gives another case when the version
+changes, so the pins must be chosen again (`live_night FIRST LAST --pin` prints the new pins)."""
+
+LIVE_SAMPLE_DIGEST: Final[str] = '4f86d7844af55719'
+"""The digest of the pinned cases (`live_night.sample_digest`): it changes when any pinned seed gives another case, also when
+the version was not bumped."""
 
 PINNED: Final[tuple[tuple[Mode, int], ...]] = tuple((mode, seed) for mode in LIVE_MODES for seed in LIVE_SEEDS[mode])
 
@@ -74,6 +85,22 @@ def judged(case: Case, result: LiveResult) -> None:
                     pytest.fail(f'{format_report(report)}\n{listing(case)}', pytrace=False)
 
 
+def test_the_pinned_sample_was_chosen_under_the_current_generator_version() -> None:
+    assert LIVE_SAMPLE_GENERATOR_VERSION == GEN_VERSION, (
+        f'the generator is at version {GEN_VERSION}, the pins were chosen under {LIVE_SAMPLE_GENERATOR_VERSION}: choose them again '
+        f'with `python -m tests.e2e.generated.live_night 1 1000 --pin` and set LIVE_SEEDS, LIVE_SAMPLE_GENERATOR_VERSION and '
+        f'LIVE_SAMPLE_DIGEST'
+    )
+
+
+def test_every_pinned_seed_gives_the_case_that_it_was_chosen_for() -> None:
+    digest = sample_digest([live_case(seed) for mode in LIVE_MODES for seed in LIVE_SEEDS[mode]])
+    assert digest == LIVE_SAMPLE_DIGEST, (
+        f'the pinned seeds give other cases (digest {digest}, pinned {LIVE_SAMPLE_DIGEST}): choose them again with '
+        f'`python -m tests.e2e.generated.live_night 1 1000 --pin`'
+    )
+
+
 def test_the_pinned_sample_has_three_cases_of_each_mode() -> None:
     assert sorted(LIVE_SEEDS) == sorted(LIVE_MODES)
     assert all(len(seeds) == 3 for seeds in LIVE_SEEDS.values())
@@ -86,9 +113,9 @@ def test_a_pinned_seed_is_a_live_case_of_its_mode(mode: Mode, seed: int) -> None
     assert isinstance(plan_live(case), LivePlan)
 
 
-def test_the_pinned_sample_reaches_a_worker_tree_kill_and_a_child_kill() -> None:
+def test_the_pinned_sample_reaches_every_kill_form() -> None:
     forms = {fault.form for seeds in LIVE_SEEDS.values() for seed in seeds for fault in live_plan(live_case(seed)).faults}
-    assert forms == {'kill_worker_tree_after_effect', 'kill_child_before_effect'}
+    assert forms == set(get_args(KillForm))
 
 
 @pytest.mark.e2e
