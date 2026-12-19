@@ -1,13 +1,7 @@
 // Scenario TSK-01 (tasks): payment capture on two workers: exponential retries that recover, exhaust, end at once and
 // stop at a deadline; output chunks and published values across attempts; fencing tokens; a start-by deadline that passes
-// behind a queue cap; a begun attempt that outlives its deadline; a wait that times out.
-//
-// The shared_thread mode is test.failing for the TypeScript defect `BUG_TS_CLI_THREAD_SEAT_ENTRY`: a SHARED_THREAD
-// task under the CLI worker entry (`horsies worker <module>`) never runs. The seat pool starts a worker thread from
-// `process.argv[1]`, which under the CLI entry is `horsies/src/tools/bin.ts` without the `worker <module>` arguments;
-// the thread prints usage and exits, and the task stays waiting. The smallest reproduction is
-// `test_ts_bug_cli_thread_seat.test.ts`. With the `SERVE_ASYNC` entry the same mode and checks pass on Bun and Node
-// workers. The isolated and shared_async modes pass on the CLI entry.
+// behind a queue cap; a begun attempt that outlives its deadline; a wait that times out. The scenarios run the isolated,
+// shared_async and shared_thread modes.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -471,10 +465,6 @@ describe("TSK-01 capture retries back off and stop at deadlines with output and 
       });
     };
 
-    if (mode === "shared_thread") {
-      test.failing(name, body, 240_000);
-    } else {
-      test(name, body, 240_000);
-    }
+    test(name, body, 240_000);
   }
 });

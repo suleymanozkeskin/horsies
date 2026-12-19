@@ -6,11 +6,6 @@
 // (NEIGHBOUR_BLOCKED_LOOP). Bun has no Promise hooks; there only a block before the first await of a body is named
 // (horsies/src/v9/loop_marks.ts). Regression test: test_ts_bug_blocked_loop_culprit.test.ts.
 
-// Every test here is `test.failing` for the TypeScript defect `BUG_TS_CLI_THREAD_SEAT_ENTRY`: its program has a
-// SHARED_THREAD task (`score_claim` / `load_warehouse`), and under the CLI worker entry (`horsies worker <module>`) the
-// thread seat starts the CLI entry script itself with no `worker <module>` arguments, prints usage and exits, so the
-// thread task never runs. Smallest reproduction: `test_ts_bug_cli_thread_seat.test.ts`. With the `SERVE_ASYNC` entry
-// all checks pass on Bun and Node workers (`HORSIES_SCENARIO_WORKER_ENTRY=SERVE_ASYNC`).
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
@@ -199,7 +194,7 @@ async function checkUnstartedReconcile(
 }
 
 describe("MIX-02 nightly ledger graph across three seat kinds", () => {
-  test.failing("mix_02_the_ledger_graph_with_nodes_on_three_seat_kinds_survives_a_worker_kill", async () => {
+  test("mix_02_the_ledger_graph_with_nodes_on_three_seat_kinds_survives_a_worker_kill", async () => {
     await harness.withScenario("mix02_worker_kill", async ({ url, workers }) => {
       const prog = program();
       const period = "2026-11";
@@ -250,7 +245,7 @@ describe("MIX-02 nightly ledger graph across three seat kinds", () => {
     });
   }, 300_000);
 
-  test.failing("mix_02_the_kill_of_the_shared_async_child_costs_only_its_node", async () => {
+  test("mix_02_the_kill_of_the_shared_async_child_costs_only_its_node", async () => {
     await harness.withScenario("mix02_child_kill", async ({ url, workers }) => {
       const prog = program();
       const period = "2026-10";
@@ -335,7 +330,7 @@ describe("MIX-02 nightly ledger graph across three seat kinds", () => {
     });
   }, 180_000);
 
-  test.failing("mix_02_a_cancel_while_the_thread_node_runs_ends_the_graph_after_the_thread_body_returns", async () => {
+  test("mix_02_a_cancel_while_the_thread_node_runs_ends_the_graph_after_the_thread_body_returns", async () => {
     await harness.withScenario("mix02_cancel_thread", async ({ url, workers }) => {
       const prog = program();
       const period = "2026-09-x";
@@ -385,7 +380,7 @@ describe("MIX-02 nightly ledger graph across three seat kinds", () => {
     });
   }, 180_000);
 
-  test.failing("mix_02_a_deadline_while_the_thread_node_runs_ends_the_graph_after_the_thread_body_returns", async () => {
+  test("mix_02_a_deadline_while_the_thread_node_runs_ends_the_graph_after_the_thread_body_returns", async () => {
     await harness.withScenario("mix02_deadline_thread", async ({ url, workers }) => {
       const prog = program();
       const period = "2026-09-d";
@@ -435,7 +430,7 @@ describe("MIX-02 nightly ledger graph across three seat kinds", () => {
     });
   }, 180_000);
 
-  test.failing("mix_02_a_blocked_shared_loop_costs_only_the_node_that_blocks_it", async () => {
+  test("mix_02_a_blocked_shared_loop_costs_only_the_node_that_blocks_it", async () => {
     await harness.withScenario("mix02_blocked_loop_costs", async ({ url, workers }) => {
       const found = await runBlockedBooksEvent(url, workers, "2026-08");
       const end = found.culpritFirstAttempt.end;
@@ -448,7 +443,7 @@ describe("MIX-02 nightly ledger graph across three seat kinds", () => {
     });
   }, 240_000);
 
-  test.failing("mix_02_a_blocked_shared_loop_names_the_node_that_blocked_it", async () => {
+  test("mix_02_a_blocked_shared_loop_names_the_node_that_blocked_it", async () => {
     await harness.withScenario("mix02_blocked_loop_names", async ({ url, workers }) => {
       const found = await runBlockedBooksEvent(url, workers, "2026-07");
       const end = found.culpritFirstAttempt.end;

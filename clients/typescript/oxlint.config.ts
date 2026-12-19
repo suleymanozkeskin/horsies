@@ -61,6 +61,7 @@ export default defineConfig({
         "horsies/src/v9/seat_marker.ts",
         "horsies/src/v9/seat_protocol.ts",
         "horsies/src/v9/seat_pool.ts",
+        "horsies/src/v9/seat_thread_entry.ts",
         "horsies/src/v9/seat_worker.ts",
         "horsies/src/v9/app.ts",
         "horsies/src/v9/attempt.ts",

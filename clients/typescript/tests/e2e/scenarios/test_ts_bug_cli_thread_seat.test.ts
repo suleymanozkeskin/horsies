@@ -1,11 +1,10 @@
-// Smallest reproduction of the TypeScript defect `BUG_TS_CLI_THREAD_SEAT_ENTRY`: a SHARED_THREAD task under the CLI
-// worker entry (`horsies worker <module>`) never runs.
+// Regression test of the TypeScript defect `BUG_TS_CLI_THREAD_SEAT_ENTRY`: a SHARED_THREAD task under the CLI
+// worker entry (`horsies worker <module>`) must run in a worker-thread seat of its child process.
 //
-// The worker starts a seat worker thread from `process.argv[1]`. With the CLI entry, `process.argv[1]` is
-// `horsies/src/tools/bin.ts`, not the user module: the thread runs the CLI with no command, prints its usage and ends,
-// so the task stays waiting and its body never starts. With the `SERVE_ASYNC` entry (a user program that awaits
-// `app.serve()`), `process.argv[1]` is that program, the seat worker serves the seat protocol, and the task completes
-// (TSK-01 and MIX-01/02 pass on Bun and Node workers with that entry).
+// Before the fix, the seat pool started the seat thread from `process.argv[1]`, which under the CLI entry is
+// `horsies/src/tools/bin.ts` without the `worker <module>` arguments: the thread printed usage and exited, and the task
+// stayed waiting. The seat thread now loads the user module and app from `workerData` (`MODULE_APP`); the serve
+// entries pass their program script (`PROGRAM_SCRIPT`).
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -128,11 +127,11 @@ async function runProbe(runtimePath: string, label: string): Promise<void> {
 }
 
 describe("TypeScript finding: a SHARED_THREAD task under the CLI worker entry", () => {
-  test.failing("BUG_TS_CLI_THREAD_SEAT_ENTRY: the thread seat serves the task on a Bun worker", async () => {
+  test("the thread seat serves the task on a Bun worker", async () => {
     await runProbe(process.execPath, "Bun");
   }, 120_000);
 
-  test.failing("BUG_TS_CLI_THREAD_SEAT_ENTRY: the thread seat serves the task on a Node worker", async () => {
+  test("the thread seat serves the task on a Node worker", async () => {
     await runProbe(nodeRuntime(), "Node");
   }, 120_000);
 });

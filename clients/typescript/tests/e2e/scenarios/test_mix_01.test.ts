@@ -6,11 +6,6 @@
 // (NEIGHBOUR_BLOCKED_LOOP). Bun has no Promise hooks; there only a block before the first await of a body is named
 // (horsies/src/v9/loop_marks.ts). Regression test: test_ts_bug_blocked_loop_culprit.test.ts.
 
-// Every test here is `test.failing` for the TypeScript defect `BUG_TS_CLI_THREAD_SEAT_ENTRY`: its program has a
-// SHARED_THREAD task (`score_claim` / `load_warehouse`), and under the CLI worker entry (`horsies worker <module>`) the
-// thread seat starts the CLI entry script itself with no `worker <module>` arguments, prints usage and exits, so the
-// thread task never runs. Smallest reproduction: `test_ts_bug_cli_thread_seat.test.ts`. With the `SERVE_ASYNC` entry
-// all checks pass on Bun and Node workers (`HORSIES_SCENARIO_WORKER_ENTRY=SERVE_ASYNC`).
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
@@ -156,7 +151,7 @@ async function runBlockedLoopEvent(
 }
 
 describe("MIX-01 claims intake across three seat kinds", () => {
-  test.failing("mix_01_intake_waiting_on_isolated_and_thread_steps_survives_a_worker_kill", async () => {
+  test("mix_01_intake_waiting_on_isolated_and_thread_steps_survives_a_worker_kill", async () => {
     await harness.withScenario("mix01_worker_kill", async ({ url, workers }) => {
       const prog = program();
       const claimId = "claim-k";
@@ -207,7 +202,7 @@ describe("MIX-01 claims intake across three seat kinds", () => {
     });
   }, 300_000);
 
-  test.failing("mix_01_intake_survives_the_kill_of_the_isolated_child_of_its_scan", async () => {
+  test("mix_01_intake_survives_the_kill_of_the_isolated_child_of_its_scan", async () => {
     await harness.withScenario("mix01_scan_child_kill", async ({ url, workers }) => {
       const prog = program();
       const claimId = "claim-c";
@@ -271,7 +266,7 @@ describe("MIX-01 claims intake across three seat kinds", () => {
     });
   }, 180_000);
 
-  test.failing("mix_01_a_cancel_while_the_thread_step_runs_ends_the_run_after_the_thread_body_returns", async () => {
+  test("mix_01_a_cancel_while_the_thread_step_runs_ends_the_run_after_the_thread_body_returns", async () => {
     await harness.withScenario("mix01_cancel_thread", async ({ url, workers }) => {
       const prog = program();
       const claimId = "claim-x";
@@ -315,7 +310,7 @@ describe("MIX-01 claims intake across three seat kinds", () => {
     });
   }, 180_000);
 
-  test.failing("mix_01_a_deadline_while_the_thread_step_runs_ends_the_run_after_the_thread_body_returns", async () => {
+  test("mix_01_a_deadline_while_the_thread_step_runs_ends_the_run_after_the_thread_body_returns", async () => {
     await harness.withScenario("mix01_deadline_thread", async ({ url, workers }) => {
       const prog = program();
       const claimId = "claim-d";
@@ -359,7 +354,7 @@ describe("MIX-01 claims intake across three seat kinds", () => {
     });
   }, 180_000);
 
-  test.failing("mix_01_a_blocked_shared_loop_costs_only_its_own_child_and_intake_completes", async () => {
+  test("mix_01_a_blocked_shared_loop_costs_only_its_own_child_and_intake_completes", async () => {
     await harness.withScenario("mix01_blocked_loop_costs", async ({ url, workers }) => {
       const found = await runBlockedLoopEvent(url, workers, "claim-b");
       const culpritEnd = found.culpritFirstAttempt.end;
@@ -388,7 +383,7 @@ describe("MIX-01 claims intake across three seat kinds", () => {
     });
   }, 240_000);
 
-  test.failing("mix_01_a_blocked_shared_loop_names_the_culprit_and_the_neighbour", async () => {
+  test("mix_01_a_blocked_shared_loop_names_the_culprit_and_the_neighbour", async () => {
     await harness.withScenario("mix01_blocked_loop_names", async ({ url, workers }) => {
       const found = await runBlockedLoopEvent(url, workers, "claim-n");
       const culpritEnd = found.culpritFirstAttempt.end;

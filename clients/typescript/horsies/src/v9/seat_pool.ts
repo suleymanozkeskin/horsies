@@ -3,9 +3,11 @@
 // request into the worker's shared cell, and reuses a worker after its body returns. A worker that ends is replaced
 // by the next run.
 //
-// The entry of the worker is the entry script of this child (`process.argv[1]`): the worker runs the program again
-// and its `app.serve()` sees the seat marker of `workerData` and serves the seat protocol.
+// The entry of each seat worker is the internal `seat_thread_entry`: it loads the same user module and app or the
+// same user program script that the child loaded, given in `workerData` by the child that loaded them. Its
+// `app.serve()` sees the seat marker of `workerData` and serves the seat protocol.
 
+import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
 import type { NativeEnvelope } from "../native/call/envelope.ts";
@@ -16,8 +18,13 @@ import type {
   NativeTaskInvocation,
   NativeWireReply,
 } from "./bridge.ts";
-import { HorsiesDefect } from "./results.ts";
-import { SEAT_MARKER_KEY, SEAT_PROTOCOL_VERSION, type SeatMarker } from "./seat_marker.ts";
+import {
+  SEAT_MARKER_KEY,
+  SEAT_PROTOCOL_VERSION,
+  SEAT_TARGET_KEY,
+  type SeatMarker,
+  type SeatTarget,
+} from "./seat_marker.ts";
 import {
   clearSeatStopCell,
   type MainToSeat,
@@ -55,9 +62,20 @@ interface SeatSlot {
 }
 
 interface SeatWorkerInit {
-  readonly workerData: { readonly [SEAT_MARKER_KEY]: SeatMarker };
+  readonly workerData: {
+    readonly [SEAT_MARKER_KEY]: SeatMarker;
+    readonly [SEAT_TARGET_KEY]: SeatTarget;
+  };
   readonly preload?: readonly string[];
 }
+
+/** The entry script of a seat worker thread in this source tree or in the compiled package. */
+const SEAT_WORKER_ENTRY = fileURLToPath(
+  new URL(
+    `./seat_thread_entry${fileURLToPath(import.meta.url).endsWith(".ts") ? ".ts" : ".js"}`,
+    import.meta.url,
+  ),
+);
 
 /** The `--preload` files of `BUN_OPTIONS`. A Bun worker does not read `BUN_OPTIONS` itself, while Node's worker reads
  * `NODE_OPTIONS`; the worker takes the same preload files as its process. Pure. */
@@ -94,8 +112,13 @@ function bunPreloads(options: string | undefined): readonly string[] {
 /** The pool of seat workers of the child. One run is active on a worker at a time. */
 class SeatPool {
   readonly #idle: SeatSlot[] = [];
+  readonly #target: SeatTarget;
   #nextSeatIndex = 0;
   #nextJobId = 1;
+
+  constructor(target: SeatTarget) {
+    this.#target = target;
+  }
 
   run(inv: NativeTaskInvocation): Promise<NativeTaskAnswer> {
     const idle = this.#idle.pop();
@@ -141,12 +164,6 @@ class SeatPool {
   }
 
   #spawnSlot(): SeatSlot {
-    const entry = process.argv[1];
-
-    if (entry === undefined) {
-      throw new HorsiesDefect("seatPool", "the child runs no entry script for a seat worker");
-    }
-
     const stopCell = newSeatStopCell();
 
     const marker: SeatMarker = {
@@ -160,11 +177,11 @@ class SeatPool {
     const preloads = "bun" in process.versions ? bunPreloads(process.env["BUN_OPTIONS"]) : [];
 
     const init: SeatWorkerInit = {
-      workerData: { [SEAT_MARKER_KEY]: marker },
+      workerData: { [SEAT_MARKER_KEY]: marker, [SEAT_TARGET_KEY]: this.#target },
       ...(preloads.length > 0 ? { preload: preloads } : {}),
     };
 
-    const worker = new Worker(entry, init);
+    const worker = new Worker(SEAT_WORKER_ENTRY, init);
     const slot: SeatSlot = { worker, stopCell, state: "booting", current: undefined };
 
     worker.on("message", (raw: unknown) => {
@@ -428,12 +445,12 @@ class SeatPool {
   }
 }
 
-let processSeatPool: SeatPool | undefined;
+/** The seat runner of one child host: it loads `target` in each seat worker thread of this child. Never rejects: a
+ * worker that cannot start or ends before its result gives the unhandled task answer that names the cause. */
+export function createSeatRunner(
+  target: SeatTarget,
+): (inv: NativeTaskInvocation) => Promise<NativeTaskAnswer> {
+  const pool = new SeatPool(target);
 
-/** Run the blocking task body of `inv` in a worker-thread seat of this child. Never rejects: a worker that cannot
- * start or ends before its result gives the unhandled task answer that names the cause. */
-export function runBlockingTaskInSeat(inv: NativeTaskInvocation): Promise<NativeTaskAnswer> {
-  processSeatPool ??= new SeatPool();
-
-  return processSeatPool.run(inv);
+  return (inv: NativeTaskInvocation): Promise<NativeTaskAnswer> => pool.run(inv);
 }

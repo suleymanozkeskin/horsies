@@ -1,16 +1,19 @@
 // Worker child-process entry point: detects child mode from argv and serves
 // task/workflow/notice host callbacks with a 100 ms event-loop heartbeat.
 
+import path from "node:path";
+
 import { CHILD_MODE_FLAG, childFlagIndex } from "./child_flag.ts";
 import { readChildProcessState } from "./child_process_state.ts";
 import { installDetachedFailureHandlers } from "./detached_failures.ts";
 import { createHostCallbacks } from "./app.ts";
 import { withChildStartHook } from "./child_start_hook.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
-import { runBlockingTaskInSeat } from "./seat_pool.ts";
+import { createSeatRunner } from "./seat_pool.ts";
 import { loopMarksOn, runtimeCulpritMethod } from "./loop_marks.ts";
 import type { NativeNoticeAnswer, NativeNoticeInvocation } from "./bridge.ts";
 import { HorsiesDefect } from "./results.ts";
+import type { SeatTarget } from "./seat_marker.ts";
 import { serializeDefinitions } from "./serialize.ts";
 import { decodeFeedEventJson } from "./subsurfaces.ts";
 import type { Definitions, FeedEvent, ValueCodec } from "./types.ts";
@@ -92,6 +95,17 @@ export function checkChildMode(argv?: readonly string[]): {
   };
 }
 
+/** The load target of a child process that serves a user program entry: the script that this process runs. */
+function programScriptSeatTarget(): SeatTarget {
+  const script = process.argv[1];
+
+  if (script === undefined) {
+    throw new HorsiesDefect("serveChildProcess", "the child process has no script argument to load in a seat worker");
+  }
+
+  return { kind: "PROGRAM_SCRIPT", scriptPath: path.resolve(script) };
+}
+
 /**
  * Serve this process as a worker child host on `socketFd` for `workerPid`,
  * ticking `loopTurned` every 100 ms until `serveChild` resolves with the child exit code.
@@ -104,6 +118,8 @@ export async function serveChildProcess(options: {
   readonly noticeHandlers?: ReadonlyMap<string, (event: FeedEvent) => void> | undefined;
   /** The `worker.childProcessStart.run` of the worker config: the child runs it once, before it serves a task. */
   readonly childProcessStart?: (() => Promise<void>) | undefined;
+  /** What a seat worker thread loads again: the CLI module and app name, or the user program script. */
+  readonly seatTarget?: SeatTarget | undefined;
   readonly flushBoundMs?: number | undefined;
 }): Promise<number> {
   const addon = getAddon();
@@ -127,7 +143,7 @@ export async function serveChildProcess(options: {
     loopMarks,
     options.valueCodec,
     options.childProcessStart,
-    runBlockingTaskInSeat,
+    createSeatRunner(options.seatTarget ?? programScriptSeatTarget()),
   );
 
   const noticeHandlerNames: string[] =

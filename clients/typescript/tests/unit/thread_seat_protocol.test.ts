@@ -4,7 +4,13 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { seatMarkerOfWorkerData, SEAT_MARKER_KEY, SEAT_PROTOCOL_VERSION } from "../../horsies/src/v9/seat_marker.ts";
+import {
+  seatMarkerOfWorkerData,
+  seatTargetOfWorkerData,
+  SEAT_MARKER_KEY,
+  SEAT_PROTOCOL_VERSION,
+  SEAT_TARGET_KEY,
+} from "../../horsies/src/v9/seat_marker.ts";
 import {
   attachSeatStopCell,
   clearSeatStopCell,
@@ -38,6 +44,37 @@ describe("the seat marker of workerData", () => {
       { version: SEAT_PROTOCOL_VERSION, seatIndex: 0, stopCell: new ArrayBuffer(4) },
     ]) {
       assert.throws(() => seatMarkerOfWorkerData({ [SEAT_MARKER_KEY]: marker }), HorsiesDefect);
+    }
+  });
+});
+
+describe("the load target of workerData", () => {
+  test("is undefined without a target and names a module app or a program script", () => {
+    assert.equal(seatTargetOfWorkerData(null), undefined);
+    assert.equal(seatTargetOfWorkerData({ other: 1 }), undefined);
+    assert.deepEqual(
+      seatTargetOfWorkerData({
+        [SEAT_TARGET_KEY]: { kind: "MODULE_APP", modulePath: "/app/worker.ts", appName: "app" },
+      }),
+      { kind: "MODULE_APP", modulePath: "/app/worker.ts", appName: "app" },
+    );
+    assert.deepEqual(
+      seatTargetOfWorkerData({
+        [SEAT_TARGET_KEY]: { kind: "PROGRAM_SCRIPT", scriptPath: "/app/serve.ts" },
+      }),
+      { kind: "PROGRAM_SCRIPT", scriptPath: "/app/serve.ts" },
+    );
+  });
+
+  test("rejects a target of an unknown kind and a missing text", () => {
+    for (const target of [
+      { kind: "OTHER" },
+      { kind: "MODULE_APP", modulePath: "", appName: "app" },
+      { kind: "MODULE_APP", modulePath: "/app/worker.ts", appName: "" },
+      { kind: "PROGRAM_SCRIPT", scriptPath: "" },
+      null,
+    ]) {
+      assert.throws(() => seatTargetOfWorkerData({ [SEAT_TARGET_KEY]: target }), HorsiesDefect);
     }
   });
 });

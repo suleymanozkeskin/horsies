@@ -1,7 +1,7 @@
 // The seat side of a `SHARED_THREAD` child: the worker thread that runs one blocking task body at a time.
 //
-// The worker thread is a `worker_threads` isolate whose entry script is the entry of the child again, with the seat
-// marker in `workerData`. Its `app.serve()` calls this module: it announces `ready`, takes each `run` message, runs the
+// The worker thread is a `worker_threads` isolate whose entry is `seat_thread_entry`; it loads the user module and app
+// or the user program script from the seat target in `workerData`. Its `app.serve()` calls this module: it announces `ready`, takes each `run` message, runs the
 // task body with an attempt proxy over the shared stop cell and the parent's wire relay, and posts the body's answer.
 
 import { parentPort } from "node:worker_threads";
