@@ -81,9 +81,18 @@ from tests.e2e.generated.interpreter_support import JsonEntry, RunState, Workflo
 from tests.e2e.generated.tasks import TaskSet
 from tests.e2e.generated.views import view_of_outcome
 
-def build_workflows(tasks: TaskSet, durable: Placement, graph: Placement, inline_allowed: bool) -> WorkflowSet:
+def build_workflows(
+    tasks: TaskSet,
+    durable: Placement,
+    graph: Placement,
+    inline_allowed: bool,
+    check_inputs: tuple[RunIn, ...] = CHECK_INPUTS,
+    graph_waits_on_without: frozenset[str] = frozenset(),
+) -> WorkflowSet:
     """The durable and graph definitions, calling `tasks`. `inline_allowed`: every task of the inline arms runs in the seat
-    kind of the wake-up (the check refuses an inline step of any other kind); a plan that does not allow it has no inline arms."""
+    kind of the wake-up (the check refuses an inline step of any other kind); a plan that does not allow it has no inline arms.
+    `check_inputs`: the inputs that `horsies check` builds the graph from. `graph_waits_on_without`: palette task names that
+    the graph does not list in `waits_on` (the invalid-program mutations use both; a valid palette uses the defaults)."""
 
     def step_call(ctx: horsies.WorkflowContext, kind: StepKindName, work: Work) -> Any:
         step_in = work_input(work, kind)
@@ -378,14 +387,20 @@ def build_workflows(tasks: TaskSet, durable: Placement, graph: Placement, inline
 
     @horsies.graph(
         'gen_graph', version=1, execution=graph.execution, deadline=None, signals=(GenNote, GenTight),
-        check_inputs=CHECK_INPUTS,
+        check_inputs=check_inputs,
         waits_on=(
-            tasks.gen_task_none,
-            tasks.gen_task_declared,
-            tasks.gen_task_loss,
-            tasks.gen_task_exponential,
-            tasks.gen_task_slow,
-            tasks.gen_task_fanout,
+            *(
+                listed
+                for name, listed in (
+                    ('gen_task_none', tasks.gen_task_none),
+                    ('gen_task_declared', tasks.gen_task_declared),
+                    ('gen_task_loss', tasks.gen_task_loss),
+                    ('gen_task_exponential', tasks.gen_task_exponential),
+                    ('gen_task_slow', tasks.gen_task_slow),
+                    ('gen_task_fanout', tasks.gen_task_fanout),
+                )
+                if name not in graph_waits_on_without
+            ),
             gen_durable_v1,
         ),
     )

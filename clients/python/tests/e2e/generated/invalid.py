@@ -1,0 +1,574 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+# pyright: reportPrivateUsage=false
+"""Invalid programs: mutations of valid generated graphs, each with the exact refusal the spec gives (design 1.7).
+
+A mutation takes a valid generated `Graph` and gives a graph with ONE defect. The same mutated graph meets the engine at two
+places, and each place has its own expectation:
+
+- **check and create:** the mutated graph is the `check_inputs` of the palette graph. `horsies.check` and
+  `TestRuntime.create` refuse it with `CheckProblemCode` values (`CheckExpectation`).
+- **start:** the mutated graph is the input of a run on the VALID palette. The start is accepted; the first wake-up builds
+  the graph, the core refuses the build and quarantines the run (`GRAPH_BUILD_REFUSED` with the `GraphValidationProblem`
+  codes in its detail), or the start itself is refused (`StartExpectation`).
+
+Every mutation adds its own nodes with the id `inv0`, `inv1`, ... (generated ids are `n<k>`), keeps the end join valid for
+everything it does not mutate, and so gives one problem. The expectations come from the source of truth: the check codes from
+`core/src/check/rules/graphs.rs` (`route_of`), the start codes from `GraphValidationProblem::code()`.
+
+Definition mutations (a task, a workflow or a body with one defect) are in `invalid_definitions.py`; the lists that tell which
+variants and codes the mutations meet are in `invalid_catalog.py`.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import re
+from dataclasses import dataclass
+from typing import Callable, Final, Literal
+
+import horsies
+from tests.e2e.generated.bounds import IDLE_STEPS
+from tests.e2e.generated.case import (
+    AllOf,
+    Graph,
+    GraphEnd,
+    JoinNode,
+    Node,
+    OutcomeOf,
+    QuorumOf,
+    Ref,
+    ScriptOk,
+    SignalWaitNode,
+    SleepNode,
+    TaskNode,
+    ValueOf,
+    Work,
+)
+from tests.e2e.generated.check_inputs import CHECK_INPUTS
+from tests.e2e.generated.generate import generate
+from tests.e2e.generated.palette import Palette, palette_with
+from tests.e2e.generated.palette_types import RunIn
+from tests.e2e.generated.program_text import run_input
+from tests.e2e.scenarios import ledger
+
+# --- What a mutation expects -----------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Refuses:
+    """`horsies.check` and `create` refuse with exactly these `CheckProblemCode` values (a set: one code can repeat)."""
+
+    codes: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class Panics:
+    """Open defect: `horsies.check` raises a `HorsiesDefect` that says `the core panicked`, because the core routes this
+    problem as a client defect (`route_of` gives `ClientDefect`) while the Python builder can make it. `reason` names the
+    defect. When the check gives a code, the test fails and the expectation becomes `Refuses`."""
+
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class Passes:
+    """`horsies.check` and `create` accept the program."""
+
+
+CheckExpectation = Refuses | Panics | Passes
+
+
+@dataclass(frozen=True, slots=True)
+class StartQuarantined:
+    """The run starts and its first wake-up quarantines it with `reason`. `codes`: the problem codes in the detail of a
+    `GRAPH_BUILD_REFUSED` quarantine (exact set; empty for another reason). `detail_part`: a text that the detail holds."""
+
+    reason: Literal['GRAPH_BUILD_REFUSED', 'WORKFLOW_CODE_RAISED']
+    codes: frozenset[str]
+    detail_part: str
+
+
+@dataclass(frozen=True, slots=True)
+class StartNotStarted:
+    """The start call itself is refused with `NotStarted` and this deploy code."""
+
+    deploy_code: str
+
+
+StartExpectation = StartQuarantined | StartNotStarted
+
+
+@dataclass(frozen=True, slots=True)
+class GraphMutation:
+    """One defect applied to a valid graph. `waits_on_without`: palette tasks that the graph version does not list in
+    `waits_on` (both places use the same palette)."""
+
+    name: str
+    apply: Callable[[Graph], Graph]
+    check: CheckExpectation
+    start: StartExpectation
+    waits_on_without: frozenset[str]
+
+
+# --- Building blocks ---------------------------------------------------------------------------------------------------
+
+NEW_ID: Final = 'inv0'
+SECOND_NEW_ID: Final = 'inv1'
+NODE_ID_MAX_BYTES: Final = 255
+"""`GRAPH_NODE_ID_MAX_BYTES` of the core (`graph_runtime.rs`): the longest node id."""
+NODE_COUNT_MAXIMUM: Final = 10_000
+"""`GRAPH_NODE_COUNT_MAXIMUM` of the core (`core/src/core/defaults.rs`)."""
+STORED_VALUE_LIMIT_BYTES: Final = 8_388_608
+"""The default cluster stored value limit (`DEFAULT_STORED_VALUE_LIMIT_BYTES`): a static node input above it is refused."""
+
+
+def output_node(graph: Graph) -> Node:
+    """The node that the end of the graph names as its output."""
+    for node in graph.nodes:
+        if node.id == graph.end.output:
+            return node
+    raise AssertionError(f'{graph.path}: the output {graph.end.output} is no node of the graph')
+
+
+def after_output(graph: Graph) -> AllOf:
+    """A `waits_for` that holds when the output node completed."""
+    return AllOf((Ref(output_node(graph).id, False),))
+
+
+def with_nodes(graph: Graph, nodes: tuple[Node, ...], covered: tuple[str, ...]) -> Graph:
+    """`graph` with `nodes` added and the nodes of `covered` added to its end join (an all-of join: the end join of a valid
+    graph requires its output, so it is an all-of or a join with one member)."""
+    refs = (*graph.end.completes_when.refs, *(Ref(node_id, False) for node_id in covered))
+    return dataclasses.replace(
+        graph, nodes=(*graph.nodes, *nodes), end=dataclasses.replace(graph.end, completes_when=AllOf(refs))
+    )
+
+
+def with_sink(graph: Graph, node: Node) -> Graph:
+    """`graph` with one more node that nothing waits for, covered by the end join."""
+    return with_nodes(graph, (node,), (node.id,))
+
+
+def plain_task(node_id: str, waits_for: AllOf | None, bind: tuple[ValueOf | OutcomeOf, ...]) -> TaskNode:
+    return TaskNode(
+        id=node_id,
+        work=Work(path=node_id, palette_task='gen_task_none', script=(ScriptOk(),)),
+        waits_for=waits_for,
+        bind=bind,
+    )
+
+
+def sleep_after_output(graph: Graph, node_id: str, units: int) -> SleepNode:
+    return SleepNode(id=node_id, units=units, waits_for=after_output(graph))
+
+
+# --- The mutations -----------------------------------------------------------------------------------------------------
+
+
+def duplicate_node_id(graph: Graph) -> Graph:
+    """Two sleeps with one id: the second waits for the first (so the first is no sink), the end join names the id."""
+    first = sleep_after_output(graph, NEW_ID, 1)
+    second = SleepNode(id=NEW_ID, units=1, waits_for=AllOf((Ref(NEW_ID, False),)))
+    return with_nodes(graph, (first, second), (NEW_ID,))
+
+
+def empty_node_id(graph: Graph) -> Graph:
+    return with_sink(graph, sleep_after_output(graph, '', 1))
+
+
+def long_node_id(graph: Graph) -> Graph:
+    return with_sink(graph, sleep_after_output(graph, 'x' * (NODE_ID_MAX_BYTES + 1), 1))
+
+
+def quorum_of_zero(graph: Graph) -> Graph:
+    return with_sink(graph, JoinNode(id=NEW_ID, join=QuorumOf(0, (Ref(output_node(graph).id, False),))))
+
+
+def quorum_above_members(graph: Graph) -> Graph:
+    return with_sink(graph, JoinNode(id=NEW_ID, join=QuorumOf(2, (Ref(output_node(graph).id, False),))))
+
+
+def value_of_a_node_that_is_not_a_dependency(graph: Graph) -> Graph:
+    return with_sink(graph, plain_task(NEW_ID, None, (ValueOf(output_node(graph).id),)))
+
+
+def value_of_a_node_not_required_to_succeed(graph: Graph) -> Graph:
+    """The node waits for the output node to END (not to complete) and binds its value."""
+    output = output_node(graph).id
+    return with_sink(graph, plain_task(NEW_ID, AllOf((Ref(output, True),)), (ValueOf(output),)))
+
+
+def outcome_of_a_node_that_is_not_a_dependency(graph: Graph) -> Graph:
+    return with_sink(graph, plain_task(NEW_ID, None, (OutcomeOf(output_node(graph).id),)))
+
+
+def sink_outside_the_end_join(graph: Graph) -> Graph:
+    return dataclasses.replace(graph, nodes=(*graph.nodes, sleep_after_output(graph, NEW_ID, 1)))
+
+
+def output_not_required_by_the_end_join(graph: Graph) -> Graph:
+    """The end join only needs the output node to END."""
+    output = output_node(graph).id
+    others = tuple(ref for ref in graph.end.completes_when.refs if ref.node != output)
+    return dataclasses.replace(
+        graph, end=dataclasses.replace(graph.end, completes_when=AllOf((Ref(output, True), *others)))
+    )
+
+
+def sleep_of_zero(graph: Graph) -> Graph:
+    return with_sink(graph, sleep_after_output(graph, NEW_ID, 0))
+
+
+def signal_wait_of_zero(graph: Graph) -> Graph:
+    return with_sink(graph, SignalWaitNode(NEW_ID, 'GenNote', None, 0, after_output(graph)))
+
+
+def too_many_nodes(graph: Graph) -> Graph:
+    """A chain of sleeps that makes the graph hold one node more than the maximum."""
+    previous = output_node(graph).id
+    chain: list[Node] = []
+    for index in range(NODE_COUNT_MAXIMUM + 1 - len(graph.nodes) + 1):
+        node_id = f'inv{index}'
+        chain.append(SleepNode(id=node_id, units=1, waits_for=AllOf((Ref(previous, False),))))
+        previous = node_id
+    return with_nodes(graph, tuple(chain), (previous,))
+
+
+def node_input_above_the_stored_limit(graph: Graph) -> Graph:
+    """A node whose static input (its path text) is one byte above the cluster stored value limit."""
+    work = Work(path='x' * (STORED_VALUE_LIMIT_BYTES + 1), palette_task='gen_task_none', script=(ScriptOk(),))
+    node = TaskNode(id=NEW_ID, work=work, waits_for=after_output(graph), bind=())
+    return with_sink(graph, node)
+
+
+def dependency_on_a_node_that_is_not_there_yet(graph: Graph) -> Graph:
+    """A `waits_for` that names a node the builder has not made: the builder raises."""
+    return with_sink(graph, plain_task(NEW_ID, AllOf((Ref('missing', False),)), ()))
+
+
+def dependency_named_twice(graph: Graph) -> Graph:
+    output = Ref(output_node(graph).id, False)
+    return with_sink(graph, SleepNode(id=NEW_ID, units=1, waits_for=AllOf((output, output))))
+
+
+def end_join_member_named_twice(graph: Graph) -> Graph:
+    refs = graph.end.completes_when.refs
+    return dataclasses.replace(graph, end=dataclasses.replace(graph.end, completes_when=AllOf((*refs, refs[0]))))
+
+
+def output_that_has_no_value(graph: Graph) -> Graph:
+    """The output of the graph is a sleep."""
+    mutated = with_sink(graph, sleep_after_output(graph, NEW_ID, 1))
+    return dataclasses.replace(mutated, end=GraphEnd(NEW_ID, mutated.end.completes_when))
+
+
+def value_of_a_node_that_has_no_value(graph: Graph) -> Graph:
+    """A task binds the value of a sleep that it waits for."""
+    sleep = sleep_after_output(graph, NEW_ID, 1)
+    binder = plain_task(SECOND_NEW_ID, AllOf((Ref(NEW_ID, False),)), (ValueOf(NEW_ID),))
+    return with_nodes(graph, (sleep, binder), (SECOND_NEW_ID,))
+
+
+def join_node_with_no_member(graph: Graph) -> Graph:
+    return with_sink(graph, JoinNode(id=NEW_ID, join=AllOf(())))
+
+
+def end_join_with_no_member(graph: Graph) -> Graph:
+    return dataclasses.replace(graph, end=dataclasses.replace(graph.end, completes_when=AllOf(())))
+
+
+def node_of_a_task_that_the_version_does_not_list(graph: Graph) -> Graph:
+    work = Work(path=NEW_ID, palette_task='gen_task_fanout', script=(ScriptOk(),))
+    return with_sink(graph, TaskNode(id=NEW_ID, work=work, waits_for=after_output(graph), bind=()))
+
+
+NONE_OMITTED: Final[frozenset[str]] = frozenset()
+EMPTY_JOIN_DEFECT: Final = (
+    'an empty join: the core routes `EmptyJoin` as a client defect, the Python builder makes it, and the v10 catalog has '
+    'no check code for it (`R/reports/core-e2e-bugs.md` open item 3; planned code `GRAPH_JOIN_WITHOUT_MEMBERS`)'
+)
+
+
+def refused_at_build(*codes: str) -> StartQuarantined:
+    return StartQuarantined('GRAPH_BUILD_REFUSED', frozenset(codes), '')
+
+
+def check_refuses(*codes: str) -> Refuses:
+    return Refuses(frozenset(codes))
+
+
+def mutation(
+    name: str,
+    apply: Callable[[Graph], Graph],
+    check: CheckExpectation,
+    start: StartExpectation,
+    waits_on_without: frozenset[str] = NONE_OMITTED,
+) -> GraphMutation:
+    return GraphMutation(name, apply, check, start, waits_on_without)
+
+
+def _structure_mutations() -> tuple[GraphMutation, ...]:
+    return (
+        mutation('duplicate_node_id', duplicate_node_id, check_refuses('NODE_ID_REPEATED'), refused_at_build('GRAPH_DUPLICATE_NODE_ID')),
+        mutation('empty_node_id', empty_node_id, check_refuses('NODE_ID_INVALID'), refused_at_build('GRAPH_INVALID_NODE_ID')),
+        mutation('long_node_id', long_node_id, check_refuses('NODE_ID_INVALID'), refused_at_build('GRAPH_INVALID_NODE_ID')),
+        mutation('quorum_of_zero', quorum_of_zero, check_refuses('QUORUM_NOT_ABOVE_ZERO'), refused_at_build('GRAPH_QUORUM_NOT_ABOVE_ZERO')),
+        mutation(
+            'quorum_above_members',
+            quorum_above_members,
+            check_refuses('QUORUM_ABOVE_DEPENDENCY_COUNT'),
+            refused_at_build('GRAPH_QUORUM_ABOVE_MEMBER_COUNT'),
+        ),
+        mutation(
+            'sink_outside_the_end_join',
+            sink_outside_the_end_join,
+            check_refuses('SINK_NODE_NOT_IN_END_JOIN'),
+            refused_at_build('SINK_NODE_NOT_IN_END_JOIN'),
+        ),
+        mutation(
+            'output_not_required_by_the_end_join',
+            output_not_required_by_the_end_join,
+            check_refuses('OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN'),
+            refused_at_build('OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN'),
+        ),
+        mutation('too_many_nodes', too_many_nodes, check_refuses('GRAPH_TOO_MANY_NODES'), refused_at_build('GRAPH_TOO_MANY_NODES')),
+    )
+
+
+def _binding_mutations() -> tuple[GraphMutation, ...]:
+    return (
+        mutation(
+            'value_of_a_node_that_is_not_a_dependency',
+            value_of_a_node_that_is_not_a_dependency,
+            check_refuses('NODE_INPUT_NOT_A_DEPENDENCY'),
+            refused_at_build('GRAPH_VALUE_BINDING_NOT_DEPENDENCY'),
+        ),
+        mutation(
+            'value_of_a_node_not_required_to_succeed',
+            value_of_a_node_not_required_to_succeed,
+            check_refuses('NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR'),
+            refused_at_build('GRAPH_VALUE_BINDING_NOT_GUARANTEED_SUCCEEDED'),
+        ),
+        mutation(
+            'outcome_of_a_node_that_is_not_a_dependency',
+            outcome_of_a_node_that_is_not_a_dependency,
+            check_refuses('NODE_INPUT_NOT_A_DEPENDENCY'),
+            refused_at_build('GRAPH_OUTCOME_BINDING_NOT_DEPENDENCY'),
+        ),
+        mutation(
+            'value_of_a_node_that_has_no_value',
+            value_of_a_node_that_has_no_value,
+            Panics('the core routes `ValueBindingOfNodeWithoutValue` as a client defect; the Python builder makes it'),
+            refused_at_build('GRAPH_VALUE_BINDING_OF_NODE_WITHOUT_VALUE'),
+        ),
+    )
+
+
+def _timer_and_size_mutations() -> tuple[GraphMutation, ...]:
+    return (
+        mutation('sleep_of_zero', sleep_of_zero, check_refuses('DURATION_NOT_ABOVE_ZERO'), refused_at_build('GRAPH_TIMER_DURATION_NOT_POSITIVE')),
+        mutation(
+            'signal_wait_of_zero',
+            signal_wait_of_zero,
+            check_refuses('DURATION_NOT_ABOVE_ZERO'),
+            refused_at_build('GRAPH_TIMER_DURATION_NOT_POSITIVE'),
+        ),
+        mutation(
+            'node_input_above_the_stored_limit',
+            node_input_above_the_stored_limit,
+            check_refuses('NODE_INPUT_TOO_LARGE'),
+            StartNotStarted('VALUE_OVER_REGISTERED_LIMIT'),
+        ),
+    )
+
+
+def _builder_and_definition_mutations() -> tuple[GraphMutation, ...]:
+    return (
+        mutation(
+            'dependency_on_a_node_that_is_not_there_yet',
+            dependency_on_a_node_that_is_not_there_yet,
+            check_refuses('GRAPH_BUILDER_RAISED_ON_CHECK_INPUT'),
+            StartQuarantined('WORKFLOW_CODE_RAISED', frozenset(), 'KeyError'),
+        ),
+        mutation(
+            'dependency_named_twice',
+            dependency_named_twice,
+            Panics('the core routes `DuplicateDependency` as a client defect; the Python builder makes it'),
+            refused_at_build('GRAPH_DUPLICATE_DEPENDENCY'),
+        ),
+        mutation(
+            'end_join_member_named_twice',
+            end_join_member_named_twice,
+            Panics('the core routes `EndJoinMemberInvalid` as a client defect; the Python builder makes it'),
+            refused_at_build('GRAPH_END_JOIN_MEMBER_INVALID'),
+        ),
+        mutation(
+            'output_that_has_no_value',
+            output_that_has_no_value,
+            Panics('the core routes `OutputNodeInvalid` as a client defect; the Python builder makes it'),
+            refused_at_build('GRAPH_OUTPUT_NODE_INVALID'),
+        ),
+        mutation('join_node_with_no_member', join_node_with_no_member, Panics(EMPTY_JOIN_DEFECT), refused_at_build('GRAPH_EMPTY_JOIN')),
+        mutation('end_join_with_no_member', end_join_with_no_member, Panics(EMPTY_JOIN_DEFECT), refused_at_build('GRAPH_EMPTY_JOIN')),
+        mutation(
+            'node_of_a_task_that_the_version_does_not_list',
+            node_of_a_task_that_the_version_does_not_list,
+            Passes(),
+            refused_at_build('NODE_DEFINITION_NOT_IN_DEFINITIONS'),
+            frozenset({'gen_task_fanout'}),
+        ),
+    )
+
+
+GRAPH_MUTATIONS: Final[tuple[GraphMutation, ...]] = (
+    *_structure_mutations(),
+    *_binding_mutations(),
+    *_timer_and_size_mutations(),
+    *_builder_and_definition_mutations(),
+)
+
+# --- Valid graphs to mutate ----------------------------------------------------------------------------------------------
+
+
+def generated_graphs(count: int) -> tuple[tuple[int, Graph], ...]:
+    """The first `count` seeds (from 1) whose generated case has a graph as its root program, with that graph. Each graph is
+    valid (`validate`); the seeds are the generator's, never invented here."""
+    found: list[tuple[int, Graph]] = []
+    seed = 0
+    while len(found) < count:
+        seed += 1
+        assert seed < 10_000, f'fewer than {count} graph root cases in the first 10,000 seeds'
+        program = generate(seed).program
+        if isinstance(program, Graph):
+            found.append((seed, program))
+    return tuple(found)
+
+
+# --- Meeting the engine -------------------------------------------------------------------------------------------------
+
+MODE: Final = 'isolated'
+"""The case mode of the palettes here: the defects do not depend on the seat kind (the check test runs all four modes)."""
+
+
+def palette_checking(graph: Graph, waits_on_without: frozenset[str]) -> Palette:
+    """The palette whose graph builds `graph` in `horsies check`."""
+    inputs: tuple[RunIn, ...] = (run_input(graph),)
+    return palette_with(MODE, inputs, waits_on_without)
+
+
+def palette_starting(waits_on_without: frozenset[str]) -> Palette:
+    """The palette with the valid check inputs, for the start of a run of a mutated graph."""
+    return palette_with(MODE, CHECK_INPUTS, waits_on_without)
+
+
+@dataclass(frozen=True, slots=True)
+class CheckRefused:
+    """What `horsies.check` or `create` gave: a refusal with these codes."""
+
+    codes: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class CheckPanicked:
+    """`horsies.check` raised a `HorsiesDefect` that says the core panicked."""
+
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class CheckPassed:
+    """`horsies.check` accepted the program."""
+
+
+CheckObserved = CheckRefused | CheckPanicked | CheckPassed
+
+
+def observe_check(definitions: horsies.Definitions) -> CheckObserved:
+    """Runs `horsies.check`. A `HorsiesDefect` that says `the core panicked` is data (an open defect); any other
+    exception is a defect of the test and rises."""
+    try:
+        checked = horsies.check(definitions)
+    except horsies.HorsiesDefect as defect:
+        assert 'core panicked' in str(defect), f'a defect of another kind: {defect}'
+        return CheckPanicked(str(defect))
+    match checked:
+        case horsies.Ok():
+            return CheckPassed()
+        case horsies.Err(error=horsies.InvalidConfig() as invalid):
+            return CheckRefused(frozenset(problem.code.value for problem in invalid.problems))
+    raise AssertionError(f'horsies.check gave {checked!r}')
+
+
+BUILD_PROBLEM: Final = re.compile(r'^(?P<code>[A-Z_]+): ')
+
+
+def problem_codes_of(detail: str) -> frozenset[str]:
+    """The problem codes of the detail of a refused build (`the graph build has N problem(s); CODE: text; CODE: text`)."""
+    parts = detail.split('; ')[1:]
+    found = (BUILD_PROBLEM.match(part) for part in parts)
+    return frozenset(match.group('code') for match in found if match is not None)
+
+
+@dataclass(frozen=True, slots=True)
+class StartedQuarantined:
+    """The run started and the engine quarantined it: the quarantine reason and its detail text."""
+
+    reason: str
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class StartRefused:
+    """The start call gave `NotStarted` with this deploy code."""
+
+    deploy_code: str
+
+
+@dataclass(frozen=True, slots=True)
+class StartedNotQuarantined:
+    """The run started and, when the engine had no more work, was not quarantined (it was open or ended)."""
+
+
+StartObserved = StartedQuarantined | StartRefused | StartedNotQuarantined
+
+
+async def observe_start(graph: Graph, waits_on_without: frozenset[str], url: str) -> StartObserved:
+    """Starts a run of `graph` on the valid palette in the database at `url` and steps the engine until it has no more work.
+    A start that is neither `Started` nor `NotStarted`, and a state that cannot be read, are defects of the test and rise."""
+    pal = palette_starting(waits_on_without)
+    os.environ[ledger.DATABASE_URL_VARIABLE] = url
+    created = await horsies.TestRuntime.create(pal.definitions, url=url)
+    assert isinstance(created, horsies.Ok), f'the valid palette was refused: {created!r}'
+    runtime = created.value
+    try:
+        started = await runtime.app.start(pal.workflows.graph, run_input(graph))
+        match started:
+            case horsies.NotStarted(reason=horsies.DeployError(code=code)):
+                return StartRefused(code.value)
+            case horsies.Started():
+                await _step_until_idle(runtime)
+                return await _state_of(runtime, started.run)
+        raise AssertionError(f'app.start gave {started!r}')
+    finally:
+        await runtime.close()
+
+
+async def _step_until_idle(runtime: horsies.TestRuntime) -> None:
+    for _ in range(IDLE_STEPS):
+        stepped = await runtime.step()
+        assert isinstance(stepped, horsies.Ok), f'test_runtime.step: {stepped!r}'
+        if not stepped.value:
+            return
+    raise AssertionError(f'the engine did not go idle in {IDLE_STEPS} steps')
+
+
+async def _state_of(
+    runtime: horsies.TestRuntime, run: horsies.GraphRunRef[object, object]
+) -> StartedQuarantined | StartedNotQuarantined:
+    read = await runtime.app.state(run)
+    assert isinstance(read, horsies.Found), f'app.state: {read!r}'
+    state = read.value.state
+    if isinstance(state, horsies.WorkflowRunQuarantined):
+        return StartedQuarantined(state.quarantine.reason.value, state.quarantine.detail)
+    return StartedNotQuarantined()
