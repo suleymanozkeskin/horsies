@@ -1,6 +1,7 @@
 // Scenario FLT-08: lost replies of write calls on the test runtime.
 
 import assert from "node:assert/strict";
+import { performance } from "node:perf_hooks";
 import { describe, test } from "bun:test";
 
 import * as H from "../../../horsies/src/index.ts";
@@ -480,19 +481,38 @@ describe("FLT-08 lost replies", () => {
     });
   }, 120_000);
 
-  test("flt_08_repro_a_reply_lost_until_give_up_gives_the_maybe_outcome", async () => {
+  // TypeScript finding: `H.SendOptions` has no `giveUpAfter` field; Python calls
+  // `send(..., give_up_after=timedelta(seconds=2))`, while TypeScript uses the runtime default (5 s). The faithful
+  // call with the 2 s bound cannot be expressed; an extra option is ignored. Smallest reproduction: this test.
+  test.failing("flt_08_repro_a_reply_lost_until_give_up_gives_the_maybe_outcome", async () => {
     const prog = program();
 
     await harness.withScenario("flt08_give_up", async ({ url }) => {
       await withTestRuntime(prog, url, async (rt) => {
         rt.loseReplyUntilGiveUp("SEND");
-        const lost = await rt.app.send(prog.echo, { label: "until-give-up" });
+        const sendWithGiveUpAfter = rt.app.send as unknown as (
+          task: unknown,
+          input: unknown,
+          options: H.SendOptions & { readonly giveUpAfter: H.Duration },
+        ) => Promise<{
+          readonly kind: string;
+          readonly reason?: { readonly kind?: string; readonly code?: string };
+        }>;
+        const began = performance.now();
+        const lost = await sendWithGiveUpAfter.call(
+          rt.app,
+          prog.echo,
+          { label: "until-give-up" },
+          { giveUpAfter: H.Duration.seconds(2) },
+        );
+        const elapsedMs = performance.now() - began;
 
         assert.equal(lost.kind, "MAYBE_SENT", JSON.stringify(lost));
-
-        if (lost.kind === "MAYBE_SENT") {
-          assert.equal(lost.reason.kind, "LOST_REPLY", JSON.stringify(lost));
-        }
+        assert.equal(lost.reason?.kind, "LOST_REPLY", JSON.stringify(lost));
+        assert.ok(
+          elapsedMs < 3_000,
+          `send honored giveUpAfter=2s only after ${String(Math.round(elapsedMs))} ms: H.SendOptions has no giveUpAfter`,
+        );
       });
     });
   }, 120_000);

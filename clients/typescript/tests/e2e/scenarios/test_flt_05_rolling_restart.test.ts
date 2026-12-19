@@ -53,7 +53,15 @@ function stepRunIdOf(step: H.StepFacts, subject: string): H.TaskRunId {
     throw new Error(`${subject}: step has no run: ${JSON.stringify(step)}`);
   }
 
-  return step.run.run as H.TaskRunId;
+  const runId = step.run.run;
+
+  assert.equal(runId.kind, "TASK_RUN_ID", `${subject}: run id is not a TaskRunId: ${JSON.stringify(step)}`);
+
+  if (runId.kind !== "TASK_RUN_ID") {
+    throw new Error(`${subject}: run id is not a TaskRunId: ${JSON.stringify(step)}`);
+  }
+
+  return runId;
 }
 
 async function stepRefs(

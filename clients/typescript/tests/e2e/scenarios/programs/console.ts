@@ -11,6 +11,15 @@ export function raisingHandler(_event: H.FeedEvent): void {
   throw new Error(RAISED_TEXT);
 }
 
+export function eventTypeName(kind: H.FeedEvent["kind"]): string {
+  /** The event type name as the Python notice handler records it (`type(event).__name__`). */
+  return kind
+    .toLowerCase()
+    .split("_")
+    .map((part) => (part.length === 0 ? "" : `${part.charAt(0).toUpperCase()}${part.slice(1)}`))
+    .join("");
+}
+
 export function recordingHandler(event: H.FeedEvent): void {
   const path = process.env[NOTICES_VARIABLE];
 
@@ -19,9 +28,9 @@ export function recordingHandler(event: H.FeedEvent): void {
   }
 
   const run = (event as { readonly run?: { toText(): string } }).run;
-  const kind = (event as { readonly kind: string }).kind;
+  const typeName = eventTypeName(event.kind);
 
-  appendFileSync(path, `${kind} ${run === undefined ? "-" : run.toText()}\n`, "utf8");
+  appendFileSync(path, `${typeName} ${run === undefined ? "-" : run.toText()}\n`, "utf8");
 }
 
 export function installNoticeHandlers(app: H.Horsies): void {
