@@ -61,10 +61,13 @@ pub enum Instance {
     Handlers,
     /// Definitions that `create` refuses: a task on [`PRIORITY_ZERO_QUEUE`].
     QueuePriorityOutOfBound,
+    /// Definitions that `create` refuses with three problems of the core, each once
+    /// ([`crate::tasks::problems`]).
+    DefinitionProblems,
 }
 
 impl Instance {
-    pub const ALL: [Instance; 9] = [
+    pub const ALL: [Instance; 10] = [
         Instance::Default,
         Instance::CustomQueues,
         Instance::ClusterCap,
@@ -74,6 +77,7 @@ impl Instance {
         Instance::Scheduler,
         Instance::Handlers,
         Instance::QueuePriorityOutOfBound,
+        Instance::DefinitionProblems,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -87,6 +91,7 @@ impl Instance {
             Self::Scheduler => "scheduler",
             Self::Handlers => "handlers",
             Self::QueuePriorityOutOfBound => "queue_priority_out_of_bound",
+            Self::DefinitionProblems => "definition_problems",
         }
     }
 
@@ -142,7 +147,8 @@ impl Instance {
             | Self::CustomQueues
             | Self::Scheduler
             | Self::Handlers
-            | Self::QueuePriorityOutOfBound => {}
+            | Self::QueuePriorityOutOfBound
+            | Self::DefinitionProblems => {}
         }
         Config::new(Self::base_database(connection)).worker(worker)
     }
@@ -286,6 +292,7 @@ impl Profile {
                 | Instance::SoftCap
                 | Instance::Scheduler
                 | Instance::Handlers
+                | Instance::DefinitionProblems
         ) {
             worker = worker.workflows(WorkflowPolicy::new(3));
         }

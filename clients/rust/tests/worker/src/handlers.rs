@@ -32,6 +32,7 @@ pub fn register(client: &Client, instance: Instance) {
         | Instance::SoftCap
         | Instance::RecoveryQueues
         | Instance::Scheduler
-        | Instance::QueuePriorityOutOfBound => {}
+        | Instance::QueuePriorityOutOfBound
+        | Instance::DefinitionProblems => {}
     }
 }
