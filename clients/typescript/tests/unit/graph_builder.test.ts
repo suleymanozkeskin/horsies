@@ -23,6 +23,7 @@ import {
 } from "../../horsies/src/index.ts";
 import { getAddon, unwrapSync } from "../../horsies/src/v9/bridge.ts";
 import { buildGraphBlueprintJson } from "../../horsies/src/v9/graph.ts";
+import { GRAPH_BLUEPRINT_DATA_VERSION } from "../../horsies/src/_catalog/defaults.ts";
 import type { Origin, WorkNode } from "../../horsies/src/index.ts";
 
 interface BlueprintJson {
@@ -182,7 +183,7 @@ describe("buildGraphBlueprintJson v2 blueprint encoding", () => {
     // SAFETY: blueprint JSON just passed native `parseGraphBlueprintData`.
     const bp = JSON.parse(json) as BlueprintJson;
 
-    assert.equal(bp.data_version, 2);
+    assert.equal(bp.data_version, GRAPH_BLUEPRINT_DATA_VERSION);
     assert.equal(bp.nodes.length, 7);
 
     const j2 = bp.nodes[4]!;
@@ -431,7 +432,8 @@ describe("buildGraphBlueprintJson v2 blueprint encoding", () => {
     assert.equal(t1Body["max_attempts"], 3);
     assert.equal(t1Body["publish_as"], "progress");
     assert.equal(t1Body["run_limit_key_field"], "tenantId");
-    assert.equal(t1Body["static_limit_key_text"], "tenant-42");
+    // The key value as a send of the node's input carries it: the plain canonical JSON of the key.
+    assert.equal(t1Body["limit_key_json"], JSON.stringify("tenant-42"));
     assert.deepEqual(t1Body["deadline"], {
       AFTER_DUE: { micros: 45_000_000, scope: "BEFORE_EVERY_ATTEMPT" },
     });

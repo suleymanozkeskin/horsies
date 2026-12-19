@@ -54,7 +54,7 @@ export interface CtxRunStepReq {
   readonly queueOverride?: string | null | undefined;
   readonly priorityOverride?: number | null | undefined;
   readonly maxAttempts: number;
-  readonly limitKeyText?: Uint8Array | null | undefined;
+  readonly limitKey?: Uint8Array | null | undefined;
   readonly endHooks: ReadonlyArray<CtxRunStepReqEndHooksItem>;
   readonly deadline?: CtxRunStepReqDeadline | null | undefined;
 }
@@ -143,7 +143,7 @@ export interface CtxStartStepReq {
   readonly queueOverride?: string | null | undefined;
   readonly priorityOverride?: number | null | undefined;
   readonly maxAttempts: number;
-  readonly limitKeyText?: Uint8Array | null | undefined;
+  readonly limitKey?: Uint8Array | null | undefined;
   readonly endHooks: ReadonlyArray<CtxStartStepReqEndHooksItem>;
   readonly deadline?: CtxStartStepReqDeadline | null | undefined;
 }
@@ -625,7 +625,7 @@ export interface CtxRunChildReq {
   readonly plainInput: Uint8Array;
   readonly priorityOverride?: number | null | undefined;
   readonly whenParentEnds: "CANCEL" | "KEEP_RUNNING";
-  readonly limitKeyText?: Uint8Array | null | undefined;
+  readonly limitKey?: Uint8Array | null | undefined;
   readonly endHooks: ReadonlyArray<CtxRunChildReqEndHooksItem>;
   readonly deadline?: CtxRunChildReqDeadline | null | undefined;
 }
@@ -722,7 +722,7 @@ export interface CtxStartChildReq {
   readonly plainInput: Uint8Array;
   readonly priorityOverride?: number | null | undefined;
   readonly whenParentEnds: "CANCEL" | "KEEP_RUNNING";
-  readonly limitKeyText?: Uint8Array | null | undefined;
+  readonly limitKey?: Uint8Array | null | undefined;
   readonly endHooks: ReadonlyArray<CtxStartChildReqEndHooksItem>;
   readonly deadline?: CtxStartChildReqDeadline | null | undefined;
 }
@@ -950,11 +950,27 @@ export interface CtxSendReqOnce {
   readonly keep: CtxSendReqOnceKeep;
 }
 
-export interface CtxSendReqDeclaredRunLimit {
-  readonly limitName: string;
-  readonly scope: "WHOLE_LIMIT" | "INPUT_FIELD" | "CREATING_RUN";
-  readonly limitKeyDigest: string;
+export interface CtxSendReqRunLimitWhole {
+  readonly kind: "whole";
+  readonly limit: string;
 }
+
+export interface CtxSendReqRunLimitInputField {
+  readonly kind: "input_field";
+  readonly limit: string;
+  readonly field: string;
+  readonly value: Uint8Array;
+}
+
+export interface CtxSendReqRunLimitCreatingRun {
+  readonly kind: "creating_run";
+  readonly limit: string;
+}
+
+export type CtxSendReqRunLimit =
+  | CtxSendReqRunLimitWhole
+  | CtxSendReqRunLimitInputField
+  | CtxSendReqRunLimitCreatingRun;
 
 export interface CtxSendReqTrace {
   readonly traceId: string;
@@ -972,7 +988,7 @@ export interface CtxSendReq {
   readonly due: CtxSendReqDue;
   readonly deadline?: CtxSendReqDeadline | null | undefined;
   readonly once?: CtxSendReqOnce | null | undefined;
-  readonly declaredRunLimit?: CtxSendReqDeclaredRunLimit | null | undefined;
+  readonly runLimit?: CtxSendReqRunLimit | null | undefined;
   readonly trace?: CtxSendReqTrace | null | undefined;
   readonly sentAt?: number | null | undefined;
 }
@@ -1179,11 +1195,27 @@ export interface CtxStartReqOnce {
   readonly keep: CtxStartReqOnceKeep;
 }
 
-export interface CtxStartReqDeclaredRunLimit {
-  readonly limitName: string;
-  readonly scope: "WHOLE_LIMIT" | "INPUT_FIELD" | "CREATING_RUN";
-  readonly limitKeyDigest: string;
+export interface CtxStartReqRunLimitWhole {
+  readonly kind: "whole";
+  readonly limit: string;
 }
+
+export interface CtxStartReqRunLimitInputField {
+  readonly kind: "input_field";
+  readonly limit: string;
+  readonly field: string;
+  readonly value: Uint8Array;
+}
+
+export interface CtxStartReqRunLimitCreatingRun {
+  readonly kind: "creating_run";
+  readonly limit: string;
+}
+
+export type CtxStartReqRunLimit =
+  | CtxStartReqRunLimitWhole
+  | CtxStartReqRunLimitInputField
+  | CtxStartReqRunLimitCreatingRun;
 
 export interface CtxStartReqTrace {
   readonly traceId: string;
@@ -1200,7 +1232,7 @@ export interface CtxStartReq {
   readonly due: CtxStartReqDue;
   readonly deadline: CtxStartReqDeadline;
   readonly once?: CtxStartReqOnce | null | undefined;
-  readonly declaredRunLimit?: CtxStartReqDeclaredRunLimit | null | undefined;
+  readonly runLimit?: CtxStartReqRunLimit | null | undefined;
   readonly trace?: CtxStartReqTrace | null | undefined;
   readonly startedAt?: number | null | undefined;
 }
@@ -1581,11 +1613,27 @@ export interface CtxSignalOrStartReqStartOnce {
   readonly keep: CtxSignalOrStartReqStartOnceKeep;
 }
 
-export interface CtxSignalOrStartReqStartDeclaredRunLimit {
-  readonly limitName: string;
-  readonly scope: "WHOLE_LIMIT" | "INPUT_FIELD" | "CREATING_RUN";
-  readonly limitKeyDigest: string;
+export interface CtxSignalOrStartReqStartRunLimitWhole {
+  readonly kind: "whole";
+  readonly limit: string;
 }
+
+export interface CtxSignalOrStartReqStartRunLimitInputField {
+  readonly kind: "input_field";
+  readonly limit: string;
+  readonly field: string;
+  readonly value: Uint8Array;
+}
+
+export interface CtxSignalOrStartReqStartRunLimitCreatingRun {
+  readonly kind: "creating_run";
+  readonly limit: string;
+}
+
+export type CtxSignalOrStartReqStartRunLimit =
+  | CtxSignalOrStartReqStartRunLimitWhole
+  | CtxSignalOrStartReqStartRunLimitInputField
+  | CtxSignalOrStartReqStartRunLimitCreatingRun;
 
 export interface CtxSignalOrStartReqStartTrace {
   readonly traceId: string;
@@ -1602,7 +1650,7 @@ export interface CtxSignalOrStartReqStart {
   readonly due: CtxSignalOrStartReqStartDue;
   readonly deadline: CtxSignalOrStartReqStartDeadline;
   readonly once?: CtxSignalOrStartReqStartOnce | null | undefined;
-  readonly declaredRunLimit?: CtxSignalOrStartReqStartDeclaredRunLimit | null | undefined;
+  readonly runLimit?: CtxSignalOrStartReqStartRunLimit | null | undefined;
   readonly trace?: CtxSignalOrStartReqStartTrace | null | undefined;
   readonly startedAt?: number | null | undefined;
 }
@@ -4921,9 +4969,9 @@ function encCtxRunStepReq(val: CtxRunStepReq, enc: WireEncoder): Record<string, 
 
   obj["max_attempts"] = val.maxAttempts;
 
-  if (val.limitKeyText !== undefined && val.limitKeyText !== null) {
-    const vLimitKeyText = val.limitKeyText;
-    obj["limit_key_text"] = enc.slot(vLimitKeyText);
+  if (val.limitKey !== undefined && val.limitKey !== null) {
+    const vLimitKey = val.limitKey;
+    obj["limit_key"] = enc.slot(vLimitKey);
   }
 
   obj["end_hooks"] = val.endHooks.map((item0) => encCtxRunStepReqEndHooksItem(item0, enc));
@@ -5126,9 +5174,9 @@ function encCtxStartStepReq(val: CtxStartStepReq, enc: WireEncoder): Record<stri
 
   obj["max_attempts"] = val.maxAttempts;
 
-  if (val.limitKeyText !== undefined && val.limitKeyText !== null) {
-    const vLimitKeyText = val.limitKeyText;
-    obj["limit_key_text"] = enc.slot(vLimitKeyText);
+  if (val.limitKey !== undefined && val.limitKey !== null) {
+    const vLimitKey = val.limitKey;
+    obj["limit_key"] = enc.slot(vLimitKey);
   }
 
   obj["end_hooks"] = val.endHooks.map((item0) => encCtxStartStepReqEndHooksItem(item0, enc));
@@ -6272,9 +6320,9 @@ function encCtxRunChildReq(val: CtxRunChildReq, enc: WireEncoder): Record<string
 
   obj["when_parent_ends"] = val.whenParentEnds;
 
-  if (val.limitKeyText !== undefined && val.limitKeyText !== null) {
-    const vLimitKeyText = val.limitKeyText;
-    obj["limit_key_text"] = enc.slot(vLimitKeyText);
+  if (val.limitKey !== undefined && val.limitKey !== null) {
+    const vLimitKey = val.limitKey;
+    obj["limit_key"] = enc.slot(vLimitKey);
   }
 
   obj["end_hooks"] = val.endHooks.map((item0) => encCtxRunChildReqEndHooksItem(item0, enc));
@@ -6488,9 +6536,9 @@ function encCtxStartChildReq(val: CtxStartChildReq, enc: WireEncoder): Record<st
 
   obj["when_parent_ends"] = val.whenParentEnds;
 
-  if (val.limitKeyText !== undefined && val.limitKeyText !== null) {
-    const vLimitKeyText = val.limitKeyText;
-    obj["limit_key_text"] = enc.slot(vLimitKeyText);
+  if (val.limitKey !== undefined && val.limitKey !== null) {
+    const vLimitKey = val.limitKey;
+    obj["limit_key"] = enc.slot(vLimitKey);
   }
 
   obj["end_hooks"] = val.endHooks.map((item0) => encCtxStartChildReqEndHooksItem(item0, enc));
@@ -7018,13 +7066,38 @@ function encCtxSendReqOnce(val: CtxSendReqOnce, enc: WireEncoder): Record<string
   return obj;
 }
 
-function encCtxSendReqDeclaredRunLimit(val: CtxSendReqDeclaredRunLimit, _enc: WireEncoder): Record<string, WireJson> {
+function encCtxSendReqRunLimitWhole(val: CtxSendReqRunLimitWhole, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["limit_name"] = val.limitName;
-  obj["scope"] = val.scope;
-  obj["limit_key_digest"] = val.limitKeyDigest;
+  obj["limit"] = val.limit;
 
   return obj;
+}
+
+function encCtxSendReqRunLimitInputField(val: CtxSendReqRunLimitInputField, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["limit"] = val.limit;
+  obj["field"] = val.field;
+  obj["value"] = enc.slot(val.value);
+
+  return obj;
+}
+
+function encCtxSendReqRunLimitCreatingRun(val: CtxSendReqRunLimitCreatingRun, _enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["limit"] = val.limit;
+
+  return obj;
+}
+
+function encCtxSendReqRunLimit(val: CtxSendReqRunLimit, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "whole":
+      return { kind: "whole", ...encCtxSendReqRunLimitWhole(val, enc) };
+    case "input_field":
+      return { kind: "input_field", ...encCtxSendReqRunLimitInputField(val, enc) };
+    case "creating_run":
+      return { kind: "creating_run", ...encCtxSendReqRunLimitCreatingRun(val, enc) };
+  }
 }
 
 function encCtxSendReqTrace(val: CtxSendReqTrace, _enc: WireEncoder): Record<string, WireJson> {
@@ -7066,9 +7139,9 @@ function encCtxSendReq(val: CtxSendReq, enc: WireEncoder): Record<string, WireJs
     obj["once"] = encCtxSendReqOnce(vOnce, enc);
   }
 
-  if (val.declaredRunLimit !== undefined && val.declaredRunLimit !== null) {
-    const vDeclaredRunLimit = val.declaredRunLimit;
-    obj["declared_run_limit"] = encCtxSendReqDeclaredRunLimit(vDeclaredRunLimit, enc);
+  if (val.runLimit !== undefined && val.runLimit !== null) {
+    const vRunLimit = val.runLimit;
+    obj["run_limit"] = encCtxSendReqRunLimit(vRunLimit, enc);
   }
 
   if (val.trace !== undefined && val.trace !== null) {
@@ -7628,13 +7701,38 @@ function encCtxStartReqOnce(val: CtxStartReqOnce, enc: WireEncoder): Record<stri
   return obj;
 }
 
-function encCtxStartReqDeclaredRunLimit(val: CtxStartReqDeclaredRunLimit, _enc: WireEncoder): Record<string, WireJson> {
+function encCtxStartReqRunLimitWhole(val: CtxStartReqRunLimitWhole, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["limit_name"] = val.limitName;
-  obj["scope"] = val.scope;
-  obj["limit_key_digest"] = val.limitKeyDigest;
+  obj["limit"] = val.limit;
 
   return obj;
+}
+
+function encCtxStartReqRunLimitInputField(val: CtxStartReqRunLimitInputField, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["limit"] = val.limit;
+  obj["field"] = val.field;
+  obj["value"] = enc.slot(val.value);
+
+  return obj;
+}
+
+function encCtxStartReqRunLimitCreatingRun(val: CtxStartReqRunLimitCreatingRun, _enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["limit"] = val.limit;
+
+  return obj;
+}
+
+function encCtxStartReqRunLimit(val: CtxStartReqRunLimit, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "whole":
+      return { kind: "whole", ...encCtxStartReqRunLimitWhole(val, enc) };
+    case "input_field":
+      return { kind: "input_field", ...encCtxStartReqRunLimitInputField(val, enc) };
+    case "creating_run":
+      return { kind: "creating_run", ...encCtxStartReqRunLimitCreatingRun(val, enc) };
+  }
 }
 
 function encCtxStartReqTrace(val: CtxStartReqTrace, _enc: WireEncoder): Record<string, WireJson> {
@@ -7675,9 +7773,9 @@ function encCtxStartReq(val: CtxStartReq, enc: WireEncoder): Record<string, Wire
     obj["once"] = encCtxStartReqOnce(vOnce, enc);
   }
 
-  if (val.declaredRunLimit !== undefined && val.declaredRunLimit !== null) {
-    const vDeclaredRunLimit = val.declaredRunLimit;
-    obj["declared_run_limit"] = encCtxStartReqDeclaredRunLimit(vDeclaredRunLimit, enc);
+  if (val.runLimit !== undefined && val.runLimit !== null) {
+    const vRunLimit = val.runLimit;
+    obj["run_limit"] = encCtxStartReqRunLimit(vRunLimit, enc);
   }
 
   if (val.trace !== undefined && val.trace !== null) {
@@ -8723,13 +8821,38 @@ function encCtxSignalOrStartReqStartOnce(val: CtxSignalOrStartReqStartOnce, enc:
   return obj;
 }
 
-function encCtxSignalOrStartReqStartDeclaredRunLimit(val: CtxSignalOrStartReqStartDeclaredRunLimit, _enc: WireEncoder): Record<string, WireJson> {
+function encCtxSignalOrStartReqStartRunLimitWhole(val: CtxSignalOrStartReqStartRunLimitWhole, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["limit_name"] = val.limitName;
-  obj["scope"] = val.scope;
-  obj["limit_key_digest"] = val.limitKeyDigest;
+  obj["limit"] = val.limit;
 
   return obj;
+}
+
+function encCtxSignalOrStartReqStartRunLimitInputField(val: CtxSignalOrStartReqStartRunLimitInputField, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["limit"] = val.limit;
+  obj["field"] = val.field;
+  obj["value"] = enc.slot(val.value);
+
+  return obj;
+}
+
+function encCtxSignalOrStartReqStartRunLimitCreatingRun(val: CtxSignalOrStartReqStartRunLimitCreatingRun, _enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["limit"] = val.limit;
+
+  return obj;
+}
+
+function encCtxSignalOrStartReqStartRunLimit(val: CtxSignalOrStartReqStartRunLimit, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "whole":
+      return { kind: "whole", ...encCtxSignalOrStartReqStartRunLimitWhole(val, enc) };
+    case "input_field":
+      return { kind: "input_field", ...encCtxSignalOrStartReqStartRunLimitInputField(val, enc) };
+    case "creating_run":
+      return { kind: "creating_run", ...encCtxSignalOrStartReqStartRunLimitCreatingRun(val, enc) };
+  }
 }
 
 function encCtxSignalOrStartReqStartTrace(val: CtxSignalOrStartReqStartTrace, _enc: WireEncoder): Record<string, WireJson> {
@@ -8770,9 +8893,9 @@ function encCtxSignalOrStartReqStart(val: CtxSignalOrStartReqStart, enc: WireEnc
     obj["once"] = encCtxSignalOrStartReqStartOnce(vOnce, enc);
   }
 
-  if (val.declaredRunLimit !== undefined && val.declaredRunLimit !== null) {
-    const vDeclaredRunLimit = val.declaredRunLimit;
-    obj["declared_run_limit"] = encCtxSignalOrStartReqStartDeclaredRunLimit(vDeclaredRunLimit, enc);
+  if (val.runLimit !== undefined && val.runLimit !== null) {
+    const vRunLimit = val.runLimit;
+    obj["run_limit"] = encCtxSignalOrStartReqStartRunLimit(vRunLimit, enc);
   }
 
   if (val.trace !== undefined && val.trace !== null) {
