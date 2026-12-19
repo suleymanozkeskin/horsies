@@ -122,8 +122,10 @@ TaskRuntime: TypeAlias = _LegacyRuntime
 
 
 def _runtime_of(attempt: horsies.Attempt | horsies.AsyncAttempt) -> _LegacyRuntime:
+    from faults.tier1.harness.public_api import db_uuid_of
+
     return _LegacyRuntime(
-        task_id=str(attempt.run),
+        task_id=db_uuid_of(attempt.run),
         attempt=_AttemptNumberView(attempt.number),
         fencing_token=_AttemptNumberView(attempt.fencing_token),
         _stop_request=attempt.stop_request,
@@ -486,7 +488,7 @@ def _run_l1_sync_body(
     return Ok(f'l1_ok:{case_id}')
 
 
-@app.task(name='fault_l1_finalize')
+@app.task(name='fault_l1_finalize', timeout_ms=L1_SHARED_TIMEOUT_MS)
 def fault_l1_finalize(
     runtime: TaskRuntime,
     *,
@@ -722,6 +724,17 @@ def fault_l4_step(*, wf_label: str, step: str, sleep_ms: int = 250) -> Result[st
     return Ok(f'{wf_label}:{step}')
 
 
+def _node_outcome_value(outcome: object, *, label: str) -> object:
+    """Read the value of a succeeded graph node outcome from its typed or plain-JSON form."""
+    match outcome:
+        case horsies.Completed(value=value):
+            return value
+        case dict() if outcome.get('kind') == 'ok':
+            return outcome.get('value')
+        case _:
+            raise RuntimeError(f'{label}: node outcome did not complete: {outcome!r}')
+
+
 @app.task(
     name='fault_l4_join',
     retry_policy=RetryPolicy.fixed(
@@ -736,16 +749,8 @@ def fault_l4_join(
     left: TaskOutcome[str, TaskError],
     right: TaskOutcome[str, TaskError],
 ) -> Result[str, TaskError]:
-    match left:
-        case Succeeded(left_val):
-            pass
-        case Failed(err):
-            return Err(err)
-    match right:
-        case Succeeded(right_val):
-            pass
-        case Failed(err):
-            return Err(err)
+    left_val = _node_outcome_value(left, label=f'{wf_label}:left')
+    right_val = _node_outcome_value(right, label=f'{wf_label}:right')
     return Ok(f'{wf_label}:joined:{left_val}+{right_val}')
 
 
@@ -1572,9 +1577,9 @@ def fault_l36_wf_join(
     left: TaskOutcome[str, TaskError],
     right: TaskOutcome[str, TaskError],
 ) -> Result[str, TaskError]:
-    if not isinstance(left, horsies.Completed) or not isinstance(right, horsies.Completed):
-        raise RuntimeError(f'{wf_label}: join input did not complete: left={left!r}, right={right!r}')
-    return Ok(f'{wf_label}:joined:{left.value}+{right.value}')
+    left_val = _node_outcome_value(left, label=f'{wf_label}:left')
+    right_val = _node_outcome_value(right, label=f'{wf_label}:right')
+    return Ok(f'{wf_label}:joined:{left_val}+{right_val}')
 
 
 @app.task(name='fault_l45_cpu_burn')
@@ -2313,14 +2318,71 @@ def fault_l36_diamond_isolated_step(g: horsies.GraphBuilder, value: L36DiamondIn
     return _l36_diamond_nodes(g, value, fault_l36_wf_step_shared_async, fault_l36_wf_step_shared_async)
 
 
+@dataclass(frozen=True, slots=True)
+class L4DiamondInput:
+    """Input of the L4/L38/L39 four-node diamond workflow."""
+
+    wf_label: str
+    sleep_ms: int = 350
+    step_a_sleep_ms: int | None = None
+
+
+_L4_CHECK_INPUT = L4DiamondInput(wf_label='check', sleep_ms=0)
+
+
+def _l4_diamond_nodes(g: horsies.GraphBuilder, value: L4DiamondInput) -> horsies.GraphEnd[str]:
+    node_a = g.task(
+        'step_a',
+        fault_l4_step,
+        {
+            'wf_label': value.wf_label,
+            'step': 'A',
+            'sleep_ms': value.sleep_ms if value.step_a_sleep_ms is None else value.step_a_sleep_ms,
+        },
+    )
+    node_b = g.task(
+        'step_b',
+        fault_l4_step,
+        {'wf_label': value.wf_label, 'step': 'B', 'sleep_ms': value.sleep_ms},
+        waits_for=horsies.AllOf(node_a),
+    )
+    node_c = g.task(
+        'step_c',
+        fault_l4_step,
+        {'wf_label': value.wf_label, 'step': 'C', 'sleep_ms': value.sleep_ms},
+        waits_for=horsies.AllOf(node_a),
+    )
+    node_d = g.task(
+        'step_d',
+        fault_l4_join,
+        {'wf_label': value.wf_label, 'left': node_b.outcome(), 'right': node_c.outcome()},
+        waits_for=horsies.AllOf(node_b, node_c),
+    )
+    return g.end(output=node_d, completes_when=horsies.AllOf(node_d))
+
+
+@horsies.graph(
+    'fault_l4_diamond',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=timedelta(minutes=15),
+    check_inputs=(_L4_CHECK_INPUT,),
+)
+def fault_l4_diamond(g: horsies.GraphBuilder, value: L4DiamondInput) -> horsies.GraphEnd[str]:
+    return _l4_diamond_nodes(g, value)
+
+
 definitions = horsies.Definitions(
     tasks=tuple(app.tasks),
     workflows=(
         fault_l36_diamond_promote_async,
         fault_l36_diamond_promote_thread,
         fault_l36_diamond_isolated_step,
+        fault_l4_diamond,
     ),
 )
+
+
 
 
 def _create_app(worker: horsies.Worker | None = None) -> horsies.AsyncHorsies:

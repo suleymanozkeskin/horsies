@@ -348,6 +348,10 @@ def truncate_all(db_url: str) -> None:
     """Truncate Horsies runtime/history tables and external fault tables between tests."""
     with psycopg.connect(db_url, autocommit=False) as conn:
         with conn.cursor() as cur:
+            cur.execute("SELECT to_regnamespace('horsies') IS NOT NULL")
+            row = cur.fetchone()
+            if row is None or not bool(row[0]):
+                return
             cur.execute(
                 """
                 TRUNCATE
@@ -394,13 +398,19 @@ def truncate_all(db_url: str) -> None:
         conn.commit()
 
 
-def fetch_live_finalizing_at_set(db_url: str, *, task_id: str) -> bool:
+def _db_uuid_text(value: object) -> str:
+    from faults.tier1.harness.public_api import db_uuid_of
+
+    return db_uuid_of(value)
+
+
+def fetch_live_finalizing_at_set(db_url: str, *, task_id: object) -> bool:
     """Return whether the task run still has a live entry in ``horsies_attempt_queue``."""
     with psycopg.connect(db_url, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 'SELECT EXISTS (SELECT 1 FROM horsies.horsies_attempt_queue WHERE task_run_id = %s::uuid)',
-                (task_id,),
+                (_db_uuid_text(task_id),),
             )
             row = cur.fetchone()
             return bool(row[0]) if row is not None else False
@@ -533,6 +543,39 @@ def chain_version_before(chain_versions: Iterable[int], *, version: int) -> int:
     return max(older)
 
 
+def fetch_worker_beat_state(db_url: str, *, hostname: str) -> dict[str, Any]:
+    """Return the latest worker row for ``hostname``: beat count and beat timestamps."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT beat_count,
+                       EXTRACT(EPOCH FROM alive_at)::double precision AS alive_at_epoch,
+                       EXTRACT(EPOCH FROM dead_at)::double precision AS dead_at_epoch,
+                       EXTRACT(EPOCH FROM stopped_at)::double precision AS stopped_at_epoch
+                FROM horsies.horsies_workers
+                WHERE hostname = %s
+                ORDER BY booted_at DESC, worker_id DESC
+                LIMIT 1
+                """,
+                (hostname,),
+            )
+            row = cur.fetchone()
+    if row is None:
+        return {
+            'beat_count': 0,
+            'alive_at_epoch': None,
+            'dead_at_epoch': None,
+            'stopped_at_epoch': None,
+        }
+    return {
+        'beat_count': int(row[0]),
+        'alive_at_epoch': float(row[1]) if row[1] is not None else None,
+        'dead_at_epoch': float(row[2]) if row[2] is not None else None,
+        'stopped_at_epoch': float(row[3]) if row[3] is not None else None,
+    }
+
+
 def list_live_worker_liveness_rows(db_url: str) -> list[tuple[str, str]]:
     """Return ``(worker_id, application_name)`` for every live worker in ``horsies_workers``."""
     with psycopg.connect(db_url, autocommit=True) as conn:
@@ -589,36 +632,37 @@ def fetch_phase2_pending_count(db_url: str, workflow_ids: Sequence[str]) -> int:
                 FROM horsies.horsies_wake_up_queue
                 WHERE workflow_run_id = ANY(%s::uuid[])
                 """,
-                (list(workflow_ids),),
+                ([_db_uuid_text(item) for item in workflow_ids],),
             )
             row = cur.fetchone()
             return int(row[0]) if row is not None else 0
 
 
-def fetch_external_write_summary(db_url: str, task_id: str) -> dict[str, Any]:
+def fetch_external_write_summary(db_url: str, task_id: object) -> dict[str, Any]:
+    db_task_id = _db_uuid_text(task_id)
     with psycopg.connect(db_url, row_factory=dict_row, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 'SELECT * FROM fault_fenced_state WHERE task_id = %s::uuid',
-                (task_id,),
+                (db_task_id,),
             )
             state = cur.fetchone()
             cur.execute(
                 'SELECT attempt, fencing_token, case_id, worker_host FROM fault_fenced_committed '
                 'WHERE task_id = %s::uuid ORDER BY id',
-                (task_id,),
+                (db_task_id,),
             )
             committed = list(cur.fetchall())
             cur.execute(
                 'SELECT attempt, fencing_token, case_id, worker_host FROM fault_fenced_refusals '
                 'WHERE task_id = %s::uuid ORDER BY id',
-                (task_id,),
+                (db_task_id,),
             )
             refusals = list(cur.fetchall())
             cur.execute(
                 'SELECT attempt, case_id, note, worker_host FROM fault_unfenced_writes '
                 'WHERE task_id = %s::uuid ORDER BY id',
-                (task_id,),
+                (db_task_id,),
             )
             unfenced = list(cur.fetchall())
     return {

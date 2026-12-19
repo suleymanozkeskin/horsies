@@ -631,7 +631,7 @@ async def run_task_end_burst(
         )
 
     handles, ready_names, returning_names = await send_task_burst(spec, run_id=run_id)
-    task_ids = [h.id.to_text() for h in handles]
+    task_ids = [db_uuid_of(h) for h in handles]
 
     try:
         ready_markers = env.wait_all_markers(
@@ -836,7 +836,7 @@ async def run_task_end_burst(
             completed_count += 1
         else:
             failed_count += 1
-            if detail.task_row.error_code == 'WORKER_CRASHED':
+            if detail.task_row.error_code == 'ATTEMPT_LOST_WITH_WORKER':
                 worker_crashed_count += 1
         expected_val = f'l36_ok:{spec.case_id}:{idx}'
         if not (isinstance(read, horsies.Completed) and read.value == expected_val):
@@ -956,8 +956,29 @@ async def _warmup_workflow_statements(
         ),
     )
     warmup_wf_ids = [handle.id.to_text() for handle in warmup_handles]
-    for _, detail in settled:
-        assert detail.run.status == 'COMPLETED', detail.run.status
+    for read, detail in settled:
+        if detail.run.status != 'COMPLETED':
+            node_tasks = []
+            for n in detail.nodes:
+                if n.run_id is not None and n.node_status == 'FAILED':
+                    td = await require_task_detail(instance.app, n.run_id)
+                    node_tasks.append(
+                        (
+                            n.node_id,
+                            n.node_status,
+                            n.run_id,
+                            td.task_row.status,
+                            td.task_row.error_code,
+                            td.task_row.failed_reason,
+                            [
+                                (a.attempt, a.outcome, a.error_code, a.error_message)
+                                for a in td.attempts
+                            ],
+                        ),
+                    )
+            raise AssertionError(
+                (detail.run.status, read, detail.run.quarantine_reason, node_tasks),
+            )
     warmup_task_ids: set[str] = set()
     for task_name in (
         'fault_l36_wf_step_isolated',
@@ -1420,7 +1441,7 @@ async def run_workflow_phase2_burst(
     for td in task_details:
         if td.task_row.status != 'COMPLETED':
             failed_task_count += 1
-            if td.task_row.error_code == 'WORKER_CRASHED':
+            if td.task_row.error_code == 'ATTEMPT_LOST_WITH_WORKER':
                 worker_crashed_count += 1
         max_task_attempts = max(max_task_attempts, len(td.attempts))
 

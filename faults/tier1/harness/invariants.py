@@ -775,7 +775,6 @@ def _read_inv4_facts(cur: psycopg.Cursor[Any]) -> tuple[list[str], list[str], li
          AND t.retention_class_id = a.retention_class_id
          AND t.origin = 4
         WHERE w.state BETWEEN 7 AND 10
-        ORDER BY w.id
         """,
     )
     ended_with_steps = [str(row['workflow_id']) for row in cur.fetchall()]
@@ -1205,7 +1204,6 @@ async def check_all_invariants(
                 SELECT DISTINCT a.task_run_id::text AS task_run_id
                 FROM horsies.horsies_attempt_queue a
                 JOIN horsies.horsies_task_run_ends e ON e.task_run_id = a.task_run_id
-                ORDER BY a.task_run_id
                 """,
             )
             live_after_end = [str(row['task_run_id']) for row in cur.fetchall()]
@@ -1425,7 +1423,6 @@ def check_client_db_invariants(
                 SELECT DISTINCT a.task_run_id::text AS task_run_id
                 FROM horsies.horsies_attempt_queue a
                 JOIN horsies.horsies_task_run_ends e ON e.task_run_id = a.task_run_id
-                ORDER BY a.task_run_id
                 """,
             )
             live_after_end = [str(row['task_run_id']) for row in cur.fetchall()]

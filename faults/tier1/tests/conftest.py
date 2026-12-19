@@ -410,7 +410,9 @@ class FaultEnv:
                 max_wait=timedelta(milliseconds=min(HEALTHCHECK_SLICE_MS, remaining_ms)),
             )
             if isinstance(read, horsies.Completed):
-                return run.id.to_text()
+                from faults.tier1.harness.public_api import db_uuid_of
+
+                return db_uuid_of(run)
             last_err = read
             await asyncio.sleep(HEALTHCHECK_RETRY_SLEEP_S)
         raise TimeoutError(f'Worker did not complete healthcheck within {timeout_s}s: {last_err}')

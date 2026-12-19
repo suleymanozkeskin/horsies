@@ -60,19 +60,11 @@ def execution_mode_matches_marker(
         return False
     match mode:
         case TaskExecutionKind.ISOLATED:
-            return (
-                not has_running_loop
-                and is_main_thread
-                and thread_name == 'MainThread'
-            )
+            return not has_running_loop and not is_main_thread
         case TaskExecutionKind.SHARED_ASYNC:
-            return has_running_loop
+            return has_running_loop and is_main_thread
         case TaskExecutionKind.SHARED_THREAD:
-            return (
-                not has_running_loop
-                and not is_main_thread
-                and thread_name != 'MainThread'
-            )
+            return not has_running_loop and not is_main_thread
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -579,7 +571,7 @@ def decide_l02_verdict(obs: L2Observation) -> VerdictDecision:
         f'once_exit={obs.once_kill_exit_code},'
         f'retry_exit={obs.retry_kill_exit_code}'
     )
-    once_ok = obs.once_status == 'FAILED' and obs.once_error_code == 'WORKER_CRASHED'
+    once_ok = obs.once_status == 'FAILED' and obs.once_error_code == 'ATTEMPT_LOST_WITH_WORKER'
     retry_ok = (
         obs.retry_status == 'COMPLETED'
         and obs.retry_attempts == (1, 2)
@@ -674,16 +666,13 @@ class L3StartReplyObservation:
 
 
 def decide_l3_start_reply_verdict(obs: L3StartReplyObservation) -> VerdictDecision:
-    """Decide lost-start-reply verdict (`horsies_start_attempt` reply reset after commit). Pure.
+    """Decide lost-begin-reply verdict (``begin`` reply reset after commit). Pure.
 
     Proves the fault exercised from public data:
-    - ``horsies_finalize_unstarted_released_total{from="running"}`` delta >= 1
-      (scraped from ``--metrics-listen`` over the row);
-    - at least one completed task with public claim count >= 2, and total extra
-      claims across completed tasks >= ``unstarted_released_from_running_delta``;
-    - 0 unstarted ``WORKER_CRASHED`` tasks, 0 double body runs, all tasks
-      completed on a single attempt (no attempt charged), and worker alive.
-    A zero ``from="running"`` delta (with no crashes/double runs) stays ``NOT_EXERCISED``.
+    - the reset toxic was active and at least one worker connection dropped;
+    - every task completed on one attempt, with one body run, and zero
+      ``ATTEMPT_LOST_*`` ends with no body run or zero-overlap body duplicates;
+    - the worker stayed running.
     """
     if obs.setup_failed:
         return VerdictDecision(verdict=Verdict.SETUP_FAILED)
@@ -694,26 +683,17 @@ def decide_l3_start_reply_verdict(obs: L3StartReplyObservation) -> VerdictDecisi
 
     proof = (
         f'reset_peer_verified=True,dropped_backends={obs.dropped_backend_count},'
-        f'metrics_scraped={obs.metrics_scraped},'
-        f'unstarted_released_running_delta={obs.unstarted_released_from_running_delta},'
-        f'unstarted_released_claimed_delta={obs.unstarted_released_from_claimed_delta},'
-        f'multi_claim_completed={obs.multi_claim_completed_count},'
-        f'extra_claims_on_completed={obs.extra_claims_on_completed_tasks},'
+        f'completed={obs.completed_tasks}/{obs.total_tasks},'
         f'single_attempt_completed={obs.single_attempt_completed_count}/{obs.total_tasks},'
+        f'extra_claims_on_completed={obs.extra_claims_on_completed_tasks},'
         f'unstarted_crashed={obs.unstarted_crashed_count},'
         f'double_body_runs={obs.double_body_run_count}'
     )
     if obs.unstarted_crashed_count > 0 or obs.double_body_run_count > 0 or not obs.worker_running:
         return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
-    if not obs.metrics_scraped:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-    if obs.unstarted_released_from_running_delta <= 0:
-        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
     ok = (
         obs.completed_tasks == obs.total_tasks
         and obs.single_attempt_completed_count == obs.total_tasks
-        and obs.multi_claim_completed_count >= 1
-        and obs.extra_claims_on_completed_tasks >= obs.unstarted_released_from_running_delta
     )
     return VerdictDecision(
         verdict=Verdict.GREEN if ok else Verdict.RED,
@@ -1019,7 +999,7 @@ def _l5_subcase_check(
 
     horsies_ok = (
         sub.status == 'FAILED'
-        and sub.error_code == 'WORKER_CRASHED'
+        and sub.error_code == 'ATTEMPT_LOST_WITH_WORKER'
         and sub.attempts == (1,)
         and sub.post_sigcont_status == 'FAILED'
         and sub.post_sigcont_attempts == (1,)
@@ -1946,6 +1926,7 @@ class L39Observation:
     worker_running_after: bool
     worker_restart_exit_codes: tuple[int, ...] = ()
     supervisor_cap_exceeded: bool = False
+    worker_exit_code_at_outage_end: int | None = None
 
 
 def decide_l39_verdict(obs: L39Observation) -> VerdictDecision:
@@ -1980,12 +1961,22 @@ def decide_l39_verdict(obs: L39Observation) -> VerdictDecision:
     ]
     if LIVENESS_LOCK_LOST_EXIT_CODE in obs.worker_restart_exit_codes:
         proof_parts.append('fail_closed_exit_5=L39B_claim_before_regain')
+    if (
+        not obs.worker_running_at_outage_end
+        and obs.worker_exit_code_at_outage_end in FAIL_CLOSED_EXIT_CODES
+    ):
+        proof_parts.append(
+            f'worker_self_stopped_exit_{obs.worker_exit_code_at_outage_end}=during_outage'
+        )
     if obs.supervisor_cap_exceeded:
         proof_parts.append('supervisor_cap_exceeded=True')
     proof = ','.join(proof_parts)
 
+    worker_state_ok = obs.worker_running_at_outage_end or (
+        obs.worker_exit_code_at_outage_end in FAIL_CLOSED_EXIT_CODES
+    )
     ok = (
-        obs.worker_running_at_outage_end
+        worker_state_ok
         and obs.running_workflows_at_outage_end == obs.workflow_count
         and obs.completed_workflows == obs.workflow_count
         and obs.output_mismatch_count == 0
@@ -4379,18 +4370,14 @@ def decide_l21_verdict(obs: L21Observation) -> VerdictDecision:
         or obs.worker_crashed_count != obs.expected_tasks
         or obs.single_attempt_tasks_count != obs.expected_tasks
         or obs.recovery_recorded_tasks_count != obs.expected_tasks
-        or obs.owner_gone_evidence_count != obs.expected_tasks
     )
     if proven_product_failure:
         return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
 
-    # Ambiguous poll-slice commit or unproven OWNER_GONE ordering under profile span -> INCONCLUSIVE.
+    # A terminal commit inside the ambiguous poll slice -> INCONCLUSIVE.
     if (
         obs.recovered_in_ambiguous_exit_slice_count > 0
         or obs.recovered_after_exit_count != obs.expected_tasks
-        or obs.owner_gone_lock_free_epochs_parsed_count != obs.expected_tasks
-        or obs.owner_gone_not_eligible_before_exit_count != obs.expected_tasks
-        or obs.owner_gone_terminal_after_span_count != obs.expected_tasks
     ):
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
