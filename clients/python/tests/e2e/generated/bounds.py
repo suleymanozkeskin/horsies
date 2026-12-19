@@ -44,6 +44,10 @@ MAX_WINDOWS: Final[int] = 12
 # The last window a timer, a run or an event may use. Derived: windows are numbered from 0.
 LAST_WINDOW: Final[int] = MAX_WINDOWS - 1
 
+# Generator tuning: the text of a `Publish` or a `Record` is the path of its statement (unique, short). Nothing in the
+# engine bounds it below the value limits; a longer text changes only the cost of a case.
+MAX_STATEMENT_TEXT_BYTES: Final[int] = 64
+
 # Generator tuning; 3 events in one window make the concurrent-order cases.
 MAX_EVENTS: Final[int] = 6
 MAX_EVENTS_PER_WINDOW: Final[int] = 3
@@ -53,6 +57,13 @@ MAX_FAULTS: Final[int] = 3
 
 # Generator tuning: factor 3 over the model's count of work units covers recovery and sequencer steps (design 3.4).
 FAULT_STEP_FACTOR: Final[int] = 3
+
+# Source: derived. `Once.keep` of a generated key is `forever` or this many units: one more than the last window, so the key
+# never expires inside a case. Expiry of a key inside a case is not modelled.
+KEY_KEEP_LONG_UNITS: Final[int] = MAX_WINDOWS + 1
+
+# Source: design 1.2 (`RunLimit(initial_max_open=1)` of `gen_task_refuse` and `gen_task_wait`).
+RUN_LIMIT_PLACES: Final[int] = 1
 
 # Source: DEF-24 of the test oracle: a match key has 1 to 255 bytes. R53: a dedup key has at most 255 bytes.
 KEY_BYTES_MAXIMUM: Final[int] = 255
@@ -65,7 +76,7 @@ RUN_BUDGET_SMALL: Final[int] = 6
 RUN_BUDGET_LARGE: Final[int] = MAX_RUNS
 
 # Source of the generator version: bump when a seed gives another text.
-GEN_VERSION: Final[int] = 1
+GEN_VERSION: Final[int] = 10
 
 # --- The time grid and the driver (design 3.2, 3.3) ---
 
@@ -83,6 +94,11 @@ SETTLE_ZONE_SECONDS: Final[int] = 20 * 60
 
 # Source: design 3.2 (the grid assert): the real time of one window. A window that takes longer is off the grid.
 WINDOW_REAL_SECONDS_MAXIMUM: Final[int] = 5 * 60
+
+# Source: design 3.2 (the death span of the test runtime, core/src/test_runtime/engine.rs:74). Real time adds to the engine
+# clock: a run to idle that takes this long in real time lets the engine declare a worker dead without a fault. A run to idle
+# that took longer left the grid (a harness result), and no check judges its case.
+RUN_TO_IDLE_REAL_SECONDS_MAXIMUM: Final[int] = 30
 
 # Source: the step cap of one run to idle in FLT-07 (`scenarios/test_faults.py`, `IDLE_STEPS`): far above the steps of the
 # program (about 150). A run that needs more is a harness failure.

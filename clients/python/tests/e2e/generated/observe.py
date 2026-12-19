@@ -12,6 +12,9 @@ Observation schema (all keys are text, all values JSON; no id, no time and no pr
   `{'end': 'OPEN'}`), `state`, `history` (event kinds with their facts), `steps` (what `app.steps` lists)
 - `works`: by path, a task run: `name`, `maker`, `view` (the form of `model.view_json`), `state`, `attempts`
 - `ledger`: `starts` (in start order), `effects`, `repeats`, `db_rows`
+- `reads`: by (path, statement position, kind): `executions`, `distinct` answers, and the text of a `record`
+- `runs[path].published`: durable runs only: what `app.published` gave (`state` `published` with `text`, `none`, or `UNREADABLE`)
+- `begin_ranks`: by task run path, the position of the first attempt's begin among all first begins (the start order of siblings)
 - `open_runs`: the paths of the runs that have not ended
 - `read_defects`: every read that raised a `HorsiesDefect`: `call`, `subject`, `text` (the read gives `null`)
 """
@@ -29,9 +32,11 @@ import horsies
 import psycopg
 from tests.e2e.generated.bounds import GEN_VERSION
 from tests.e2e.generated.case import Case, Durable, Run, StartStep, StopSteps
+from tests.e2e.generated.validate import durable_bodies
 from tests.e2e.generated.driver import Driven
 from tests.e2e.generated.palette import Palette
-from tests.e2e.generated.palette_types import GenError
+from tests.e2e.generated.interpreter_support import ReadRecord
+from tests.e2e.generated.palette_types import GEN_PUBLISHED, GenError
 from tests.e2e.generated.runs import EngineFailure, RunHandle, index_runs
 from tests.e2e.generated.tasks import DB_ROWS_TABLE
 from tests.e2e.generated.validate import iter_runs
@@ -62,8 +67,8 @@ def end_of_outcome(outcome: object) -> JsonObject:
             return {'end': 'OPEN'}
         case horsies.NotCompleted(reason=horsies.Cancelled()):
             view = view_of_outcome(outcome)
-            if view.get('class') == 'cancelled' and view.get('cause') == 'parent_ended':
-                return {'end': 'CANCELLED', 'cause': 'parent_ended'}
+            if view.get('class') == 'cancelled' and view.get('cause') in ('parent_ended', 'operator'):
+                return {'end': 'CANCELLED', 'cause': view['cause']}
             return {'end': 'CANCELLED', 'cause': unmodelled(outcome)}
         case _:
             return {'end': 'FAILED', 'view': view_of_outcome(outcome)}
@@ -151,6 +156,10 @@ async def _steps(
             return None
         if isinstance(found, horsies.NotRead) and isinstance(found.reason, horsies.GraphNotBuiltYet):
             return items
+        if isinstance(found, horsies.NotRead) and isinstance(found.reason, horsies.DeployError):
+            # the engine cannot decode what it stored: a defect of the product, not of the case (`engine_clean`)
+            defects.append({'call': 'app.steps', 'subject': subject, 'text': f'DeployError {found.reason.code.value}: {found.reason.detail}'})
+            return None
         if not isinstance(found, horsies.Found):
             return EngineFailure('app.steps', repr(found))
         items.extend(event_json(step) for step in found.value.items)
@@ -197,6 +206,7 @@ async def _observe_workflow(app: horsies.AsyncHorsies, handle: RunHandle, defect
     if isinstance(steps, EngineFailure):
         return steps
     state = await _read(defects, 'app.state', handle.path, lambda: app.state(ref))
+    published = None if handle.kind == 'graph' else await _published(app, ref, defects, handle.path)
     return {
         'form': handle.kind,
         'name': handle.name,
@@ -207,10 +217,47 @@ async def _observe_workflow(app: horsies.AsyncHorsies, handle: RunHandle, defect
         'state': None if state is None else _state_json(state),
         'history': history,
         'steps': steps,
+        'published': published,
     }
 
 
-async def _observe_task(app: horsies.AsyncHorsies, handle: RunHandle, defects: ReadDefects) -> JsonObject | EngineFailure:
+async def _published(app: horsies.AsyncHorsies, ref: Any, defects: ReadDefects, subject: str) -> JsonObject:
+    """What `app.published` gives for the palette's published value: `{'state': 'published', 'text': T}`, `{'state': 'none'}`
+    (`NotPublishedYet`), or `{'state': 'UNREADABLE', 'text': R}`."""
+    found = await _read(defects, 'app.published', subject, lambda: app.published(ref, GEN_PUBLISHED))
+    match found:
+        case horsies.Published(value=value):
+            return {'state': 'published', 'text': value.text}
+        case horsies.NotPublishedYet():
+            return {'state': 'none'}
+        case _:
+            return {'state': 'UNREADABLE', 'text': repr(found)}
+
+
+def reads_json(records: tuple[ReadRecord, ...]) -> list[JsonObject]:
+    """The read log by statement: how many times it ran and how many different answers it gave. For a `record` the answer
+    text is kept too (the model knows it). Answers of `now` and `new_id` are not kept: they differ between two runs."""
+    grouped: dict[tuple[str, int, str], list[str]] = {}
+    for record in records:
+        grouped.setdefault((record.path, record.position, record.kind), []).append(record.answer)
+    found: list[JsonObject] = []
+    for (path, position, kind), answers in sorted(grouped.items()):
+        found.append(
+            {
+                'path': path,
+                'position': position,
+                'kind': kind,
+                'executions': len(answers),
+                'distinct': len(set(answers)),
+                'record': answers[0] if kind == 'record' else None,
+            }
+        )
+    return found
+
+
+async def _observe_task(
+    app: horsies.AsyncHorsies, handle: RunHandle, defects: ReadDefects, first_begins: dict[str, datetime]
+) -> JsonObject | EngineFailure:
     ref = handle.task_ref
     assert ref is not None
     ended = await _read(defects, 'app.wait', handle.path, lambda: app.wait(ref, max_wait=NO_WAIT))
@@ -218,6 +265,10 @@ async def _observe_task(app: horsies.AsyncHorsies, handle: RunHandle, defects: R
     state = await _read(defects, 'app.state', handle.path, lambda: app.state(ref))
     if attempts is not None and not isinstance(attempts, horsies.Found):
         return EngineFailure('app.attempts', repr(attempts))
+    if attempts is not None:
+        for attempt in attempts.value:
+            if attempt.number == 1 and attempt.began_at is not None:
+                first_begins[handle.path] = attempt.began_at
     return {
         'name': handle.name,
         'maker': handle.maker,
@@ -228,6 +279,15 @@ async def _observe_task(app: horsies.AsyncHorsies, handle: RunHandle, defects: R
         'state': None if state is None else _state_json(state),
         'attempts': None if attempts is None else [_attempt_json(a) for a in attempts.value],
     }
+
+
+def begin_ranks_of(first_begins: dict[str, datetime]) -> dict[str, int]:
+    """The position of the first attempt's begin of each task run among all first begins, by the time the engine wrote it.
+    Two task runs that began at one instant share a rank. A task run that never began has no rank. A begin that lost its
+    attempt (no body start) has a rank: the order of begins is the engine's pick that the model follows."""
+    instants = sorted(set(first_begins.values()))
+    position = {instant: index for index, instant in enumerate(instants)}
+    return {path: position[instant] for path, instant in sorted(first_begins.items())}
 
 
 def _db_rows(url: str) -> dict[str, int]:
@@ -276,10 +336,12 @@ def _stop_views(case: Case, runs: dict[str, JsonObject], works: dict[str, JsonOb
             continue
         value = end['value']
         assert isinstance(value, dict)
-        label_to_path = {s.label: s.work.path for s in spec.body if isinstance(s, StartStep)}
+        last_body = durable_bodies(spec)[-1]
+        label_to_path = {s.label: s.work.path for s in last_body if isinstance(s, StartStep)}
         for entry in value['entries']:
             assert isinstance(entry, dict)
-            stmt = spec.body[int(entry['i'])]
+            index = int(entry['i'])
+            stmt = last_body[index] if index < len(last_body) else None
             if isinstance(stmt, StopSteps):
                 entry['views'] = [works[label_to_path[label]]['view'] for label in stmt.labels]
 
@@ -292,19 +354,22 @@ def _durable_spec(program: Run, path: str) -> Durable | None:
 
 
 async def observe(
-    case: Case, pal: Palette, runtime: horsies.TestRuntime, url: str, driven: Driven
+    case: Case, pal: Palette, app: horsies.AsyncHorsies, url: str, driven: Driven
 ) -> JsonObject | EngineFailure:
-    """The observation of a driven case. Reads only; changes nothing."""
-    app = runtime.app
+    """The observation of a driven case, read through `app` (the app of the test runtime, or of a live caller). Reads only;
+    changes nothing."""
     indexed = await index_runs(app, pal)
     if isinstance(indexed, EngineFailure):
         return indexed
     runs: dict[str, JsonObject] = {}
     works: dict[str, JsonObject] = {}
     defects: ReadDefects = []
+    first_begins: dict[str, datetime] = {}
     for path, handle in sorted(indexed.items()):
         observed = await (
-            _observe_task(app, handle, defects) if handle.kind == 'task' else _observe_workflow(app, handle, defects)
+            _observe_task(app, handle, defects, first_begins)
+            if handle.kind == 'task'
+            else _observe_workflow(app, handle, defects)
         )
         if isinstance(observed, EngineFailure):
             return observed
@@ -323,6 +388,7 @@ async def observe(
         'runtime': case.runtime,
         'drive': {
             'started_how': driven.started_how,
+            'send_started_how': driven.send_started_how,
             'steps': driven.steps,
             'ended_all': driven.ended_all,
             'windows': [
@@ -335,6 +401,8 @@ async def observe(
         'runs': runs,
         'works': works,
         'ledger': ledger_json(url),
+        'begin_ranks': begin_ranks_of(first_begins),
+        'reads': reads_json(pal.read_log.records()),
         'open_runs': open_runs,
         'read_defects': defects,
     }

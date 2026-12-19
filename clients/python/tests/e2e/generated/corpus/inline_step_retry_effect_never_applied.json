@@ -1,0 +1,89 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 10,
+    "mode": "shared_async",
+    "program": {
+      "body": [
+        {
+          "kind": "inline",
+          "on_fail": {
+            "t": "OnFailContinue"
+          },
+          "t": "RunStep",
+          "work": {
+            "hook": false,
+            "palette_task": "gen_task_declared",
+            "path": "r.s2",
+            "script": [
+              {
+                "code": "ERR_C",
+                "t": "ScriptDeclaredError"
+              },
+              {
+                "t": "ScriptOk"
+              }
+            ],
+            "t": "Work"
+          }
+        }
+      ],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "root_send": null,
+    "root_start": {
+      "t": "PlainStart"
+    },
+    "runtime": "test_runtime",
+    "seed": "000000000000001f",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": null,
+      "engine_code": "ReadTaskStateAnsRunQueueNotQueued",
+      "invariant": "engine_clean",
+      "subject_kind": "app.state PATH"
+    },
+    {
+      "difference": "/value/entries[]/view/class",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": "/class",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "effects_once",
+      "subject_kind": "inline PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "bodies_bounded",
+      "subject_kind": "PATH"
+    }
+  ],
+  "name": "inline_step_retry_effect_never_applied",
+  "reason": "An inline step whose first attempt returns a declared error and whose policy retries it (gen_task_declared, 3 attempts on the declared error) ends with its first error and applies no effect: the retry policy of an inline step is not applied (same cause as inline_step_ignores_retry_policy; this entry knows the effects_once surface).",
+  "saved_on": "2026-12-19",
+  "status": "open",
+  "target": {
+    "difference": null,
+    "engine_code": null,
+    "invariant": "effects_once",
+    "subject_kind": "inline PATH"
+  }
+}

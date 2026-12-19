@@ -4,10 +4,16 @@
 from __future__ import annotations
 
 import dataclasses
+from datetime import timedelta
 
 import pytest
+from tests.e2e.generated import driver
 from tests.e2e.generated.bounds import GEN_VERSION
 from tests.e2e.generated.case import (
+    Graph,
+    StartChild,
+    StartStep,
+    StartStepList,
     Case,
     Durable,
     Event,
@@ -15,17 +21,20 @@ from tests.e2e.generated.case import (
     ReturnOk,
     RunStep,
     ScriptOk,
+    Send,
     SendSignal,
     Sleep,
+    StartRun,
     Work,
     ArrivalMember,
     OnFailContinue,
     WaitFirst,
 )
-from tests.e2e.generated.case_runner import CaseObserved, run_case
+from tests.e2e.generated.case_runner import CaseNotObserved, CaseObserved, run_case
 from tests.e2e.generated.checks import format_report, judge
 from tests.e2e.generated.generate import generate
 from tests.e2e.generated.observe import observation_text
+from tests.e2e.generated.validate import iter_runs
 from tests.e2e.generated.views import JsonObject
 
 
@@ -95,11 +104,20 @@ async def test_a_fault_is_armed_before_its_step_and_reported() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('seed', [2, 3, 7, 9])
+@pytest.mark.parametrize('seed', [2, 20, 21, 24])
 async def test_one_seed_gives_one_observation_when_no_two_siblings_race(seed: int) -> None:
     case = generate(seed)
+    assert not _has_siblings(case), 'a case with siblings races: the order of their begins is the engine pick'
     first, second = await _observed(case), await _observed(case)
     assert observation_text(first.observation) == observation_text(second.observation)
+
+
+def _has_siblings(case: Case) -> bool:
+    """True when a run of the case can have two things start at once: a graph, or a body that starts steps, children or sent runs."""
+    runs = [run for run, _ in iter_runs(case.program)]
+    return any(
+        isinstance(run, Graph) or any(isinstance(stmt, (StartChild, StartStep, StartStepList, Send, StartRun)) for stmt in run.body) for run in runs
+    )
 
 
 def _assert_judged(case: Case, observation: JsonObject) -> None:
@@ -110,3 +128,28 @@ def _assert_judged(case: Case, observation: JsonObject) -> None:
 def test_the_observation_of_a_case_text_does_not_depend_on_the_case_object_identity() -> None:
     case = generate(3)
     assert dataclasses.replace(case) == case
+
+
+def test_a_real_time_inside_its_bound_has_no_overrun_and_one_past_it_gives_the_difference() -> None:
+    bound = timedelta(seconds=30)
+    assert driver.overrun_of(timedelta(seconds=30), bound) is None
+    assert driver.overrun_of(timedelta(seconds=45), bound) == timedelta(seconds=15)
+
+
+@pytest.mark.asyncio
+async def test_a_run_to_idle_past_its_real_time_bound_is_a_grid_violation_and_gives_no_observation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(driver, 'RUN_TO_IDLE_REAL_MAXIMUM', timedelta(0))
+    result = await run_case(_durable_case((RunStep(kind='queued', work=_work('r.s0'), on_fail=OnFailContinue()),)))
+    assert isinstance(result, CaseNotObserved), result
+    assert isinstance(result.failure, driver.GridViolation)
+    assert result.failure.cause == 'run_to_idle_too_slow'
+    assert 'more than' in result.failure.detail
+
+
+@pytest.mark.asyncio
+async def test_a_window_past_its_real_time_bound_is_a_grid_violation_with_the_overrun(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(driver, 'WINDOW_REAL_MAXIMUM', timedelta(0))
+    result = await run_case(_durable_case((RunStep(kind='queued', work=_work('r.s0'), on_fail=OnFailContinue()),)))
+    assert isinstance(result, CaseNotObserved), result
+    assert isinstance(result.failure, driver.GridViolation)
+    assert result.failure.cause == 'window_too_slow'

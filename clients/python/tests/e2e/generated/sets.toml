@@ -15,11 +15,9 @@ corpus_reserved = 16
 first_seed = 1
 fixed_seeds = 200
 repeat_cases = 0
-# A skipped seed is one fixed seed that has no stable verdict on this build. Each entry says why; the shrunk case is in the
-# report of the generated programs.
-skip_seeds = [
-  { seed = 89, reason = "a graph race: in a nested graph, node r.s0.n3 ends completed in some runs of this one case and cancelled by its parent's end in others; the model has no pick for it. Shrunk (4 runs per candidate) to a graph with a child graph, a slow retried node and a join, size 115 of 572" },
-]
+# A skipped seed is one fixed seed that has no stable verdict on this build, or a verdict that is a known gap of the model (not
+# of the product). Each entry says why.
+skip_seeds = []
 
 [nightly]
 fresh_seeds = 2000

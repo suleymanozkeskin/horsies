@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final, Literal, cast
 
 import horsies
+from tests.e2e.generated.bounds import MAX_RUNS
 from tests.e2e.generated.palette import Palette
 from tests.e2e.generated.palette_types import RunIn
 from tests.e2e.generated.program_text import parse_run
@@ -115,8 +116,23 @@ async def _path_of_task(app: horsies.AsyncHorsies, ref: horsies.TaskRunRef[objec
     return path
 
 
+@dataclass(frozen=True, slots=True)
+class _RunMadeDuringIndexing:
+    """A live engine made a run between two lists of one indexing pass; the pass starts again."""
+
+
 async def index_runs(app: horsies.AsyncHorsies, pal: Palette) -> dict[str, RunHandle] | EngineFailure:
-    """Every run of the case that exists now, by path."""
+    """Every run of the case that exists now, by path. On live workers a run may appear while the lists are read: the pass
+    then starts again. Each repeat sees at least one more run, and a case makes at most `MAX_RUNS` of them, so
+    `MAX_RUNS + 1` passes end the loop."""
+    for _ in range(MAX_RUNS + 1):
+        indexed = await _index_pass(app, pal)
+        if not isinstance(indexed, _RunMadeDuringIndexing):
+            return indexed
+    return EngineFailure('index_runs', f'the set of runs changed in each of {MAX_RUNS + 1} passes')
+
+
+async def _index_pass(app: horsies.AsyncHorsies, pal: Palette) -> dict[str, RunHandle] | EngineFailure | _RunMadeDuringIndexing:
     listed = await _pages(app, horsies.RunFilter.workflow_runs())
     if isinstance(listed, EngineFailure):
         return listed
@@ -133,14 +149,116 @@ async def index_runs(app: horsies.AsyncHorsies, pal: Palette) -> dict[str, RunHa
         found[path] = RunHandle(path, kind, summary.name, ref, None, None)
         path_of_run[summary.run] = path
         makers.append((path, ref))
+    for sent in pal.send_log.records():
+        # the same sent run is named by every execution of its send (a replay of the body, an equal keyed send)
+        found.setdefault(
+            sent.work_path, RunHandle(sent.work_path, 'task', sent.task_name, None, sent.run, sent.sender)
+        )
     for maker, ref in makers:
         added = await _add_tasks(app, found, maker, ref)
         if isinstance(added, EngineFailure):
             return added
         marked = await _mark_children(app, found, path_of_run, maker, ref)
-        if isinstance(marked, EngineFailure):
+        if isinstance(marked, (EngineFailure, _RunMadeDuringIndexing)):
             return marked
+    for started in pal.start_log.records():
+        # a started run is a root of its own tree: `children_of` does not list it, the log names its maker
+        handle = found.get(started.child_path)
+        if handle is not None:
+            found[started.child_path] = RunHandle(
+                handle.path, handle.kind, handle.name, handle.workflow_ref, handle.task_ref, started.sender
+            )
+    for hook in pal.hook_log.records():
+        found.setdefault(hook.path, RunHandle(hook.path, 'task', 'gen_hook_task', None, hook.run, hook.subject))
+    for maker, ref in makers:
+        discovered = await _discover_hook_runs(app, pal, maker, ref)
+        if isinstance(discovered, EngineFailure):
+            return discovered
+        for path, handle in discovered.items():
+            found.setdefault(path, handle)
     return found
+
+
+def _first_path(value: object) -> str | None:
+    if isinstance(value, dict):
+        record = cast('dict[str, object]', value)
+        path = record.get('path')
+        if isinstance(path, str):
+            return path
+        for item in record.values():
+            found_item = _first_path(item)
+            if found_item is not None:
+                return found_item
+    elif isinstance(value, list):
+        for item in cast('list[object]', value):
+            found_item = _first_path(item)
+            if found_item is not None:
+                return found_item
+    return None
+
+
+async def _discover_hook_runs(
+    app: horsies.AsyncHorsies,
+    pal: Palette,
+    maker: str,
+    ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
+) -> dict[str, RunHandle] | EngineFailure:
+    """The hook task runs of one workflow run, read through `app.end_hooks` for its steps (test runtime and live)."""
+    found: dict[str, RunHandle] = {}
+    steps = await _steps_of(app, ref)
+    if isinstance(steps, EngineFailure):
+        return steps
+    for number, node in steps:
+        probe: int | str = node if isinstance(node, str) else number
+        try:
+            answer = await app.end_hooks(ref, step=probe)
+        except (horsies.HorsiesDefect, TypeError, ValueError):
+            continue
+        if not isinstance(answer, horsies.Found):
+            continue
+        for hook_id in answer.value.runs:
+            if not isinstance(hook_id, horsies.TaskRunId):
+                continue
+            task_ref = horsies.TaskRunRef.of_id(hook_id)
+            read = await app.input(task_ref)
+            if not isinstance(read, horsies.Found):
+                continue
+            encoded = read.value
+            if not isinstance(encoded, horsies.EncodedValue):
+                continue
+            try:
+                data = json.loads(encoded.text)
+            except json.JSONDecodeError:
+                continue
+            subject = _first_path(data)
+            if subject is None:
+                continue
+            path = f'{subject}.hook'
+            found[path] = RunHandle(path, 'task', 'gen_hook_task', None, task_ref, subject)
+    return found
+
+
+async def _steps_of(
+    app: horsies.AsyncHorsies,
+    ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
+) -> list[tuple[int | None, str | None]] | EngineFailure:
+    listed: list[tuple[int | None, str | None]] = []
+    after: horsies.PageCursor | None = None
+    for _ in range(PAGE_BOUND):
+        answer = await app.steps(ref, page_size=PAGE_SIZE, after=after)
+        if isinstance(answer, horsies.NotRead):
+            return listed
+        if not isinstance(answer, horsies.Found):
+            return EngineFailure('app.steps', repr(answer))
+        for step in answer.value.items:
+            number = getattr(step, 'number', None)
+            node = getattr(step, 'node', None)
+            if isinstance(number, int) or isinstance(node, str):
+                listed.append((number if isinstance(number, int) else None, node if isinstance(node, str) else None))
+        after = answer.value.next_page
+        if after is None:
+            return listed
+    return EngineFailure('app.steps', f'more than {PAGE_BOUND} pages')
 
 
 async def _mark_children(
@@ -149,12 +267,14 @@ async def _mark_children(
     path_of_run: dict[object, str],
     maker: str,
     ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
-) -> EngineFailure | None:
+) -> EngineFailure | _RunMadeDuringIndexing | None:
     children = await _pages(app, horsies.RunFilter.children_of(ref))
     if isinstance(children, EngineFailure):
         return children
     for item in children:
         assert isinstance(item, horsies.WorkflowRunSummary), item
+        if item.run not in path_of_run:
+            return _RunMadeDuringIndexing()
         path = path_of_run[item.run]
         handle = found[path]
         found[path] = RunHandle(handle.path, handle.kind, handle.name, handle.workflow_ref, handle.task_ref, maker)

@@ -7,10 +7,16 @@ form that is saved and parsed.
 from __future__ import annotations
 
 from tests.e2e.generated.case import (
+    KeyedStart,
+    MoveToVersion,
+    NewSegment,
+    PlainStart,
+    RepeatStart,
     AllOf,
     AnyOf,
     ArrivalMember,
     Behaviour,
+    BodyRaises,
     Case,
     ChildNode,
     Durable,
@@ -34,11 +40,20 @@ from tests.e2e.generated.case import (
     ScriptDeclaredError,
     ScriptOk,
     ScriptRaises,
+    CancelRun,
+    PauseRun,
+    ResumeRun,
+    EventKind,
     SendSignal,
     SignalWaitNode,
+    Publish,
+    Read,
+    Record,
+    Send,
     Sleep,
     SleepNode,
     StartChild,
+    StartRun,
     StartStep,
     StartStepList,
     Stmt,
@@ -66,7 +81,8 @@ def behaviour_text(behaviour: Behaviour) -> str:
 
 def work_text(work: Work) -> str:
     script = ', '.join(behaviour_text(b) for b in work.script)
-    return f'{work.palette_task} {work.path} script [{script}]'
+    hook = '; step end hook' if work.hook else ''
+    return f'{work.palette_task} {work.path} script [{script}]{hook}'
 
 
 def on_fail_text(on_fail: OnFail) -> str:
@@ -118,6 +134,18 @@ def stmt_lines(index: int, stmt: Stmt, depth: int) -> list[str]:
             return [f'{pad}{index}: stop [{", ".join(labels)}]']
         case Sleep(units=units):
             return [f'{pad}{index}: sleep {units}']
+        case Publish(text=text):
+            return [f'{pad}{index}: publish {text}']
+        case Read(kind=kind):
+            return [f'{pad}{index}: read {kind}']
+        case Record(text=text):
+            return [f'{pad}{index}: record {text}']
+        case Send(work=work, key=key):
+            keyed = 'no key' if key is None else f'key {key.text} (keep {key.keep})'
+            return [f'{pad}{index}: send (not waited) {work_text(work)}; {keyed}']
+        case StartRun(child=child, key=key):
+            keyed = 'no key' if key is None else f'key {key.text} (keep {key.keep})'
+            return [f'{pad}{index}: start a run of its own (not waited); {keyed}', *child_lines(child, depth + 1)]
 
 
 def ref_text(ref: Ref) -> str:
@@ -165,6 +193,19 @@ def run_lines(run: Run, depth: int) -> list[str]:
                     lines.append(f'{pad}{INDENT}ends: return ok')
                 case ReturnErr(code=code):
                     lines.append(f'{pad}{INDENT}ends: return err {code}')
+                case NewSegment(version=next_version, body=next_body, ending=next_ending):
+                    lines.append(f'{pad}{INDENT}ends: a new segment of version {next_version}:')
+                    for next_index, next_stmt in enumerate(next_body):
+                        lines.extend(stmt_lines(next_index, next_stmt, depth + 2))
+                    match next_ending:
+                        case ReturnOk():
+                            lines.append(f'{pad}{INDENT}{INDENT}next ends: return ok')
+                        case ReturnErr(code=code):
+                            lines.append(f'{pad}{INDENT}{INDENT}next ends: return err {code}')
+                        case _:
+                            lines.append(f'{pad}{INDENT}{INDENT}next ends: the body raises')
+                case BodyRaises():
+                    lines.append(f'{pad}{INDENT}ends: the body raises (the run is blocked until an outside cancel)')
             return lines
         case Graph(path=path, nodes=nodes, end=end):
             lines = [f'{pad}graph {path}:']
@@ -174,15 +215,38 @@ def run_lines(run: Run, depth: int) -> list[str]:
             return lines
 
 
-def event_text(window: int, event: SendSignal) -> str:
-    dedup = 'no dedup key' if event.dedup_key is None else f'dedup key {event.dedup_key}'
-    return f'window {window}: send {event.signal} to {event.path} (payload {event.payload}, {key_text(event.match_key)}, {dedup})'
+def event_text(window: int, event: EventKind) -> str:
+    match event:
+        case SendSignal():
+            dedup = 'no dedup key' if event.dedup_key is None else f'dedup key {event.dedup_key}'
+            return f'window {window}: send {event.signal} to {event.path} (payload {event.payload}, {key_text(event.match_key)}, {dedup})'
+        case CancelRun(path=path, running_steps=running_steps):
+            return f'window {window}: cancel {path} ({running_steps})'
+        case PauseRun(path=path):
+            return f'window {window}: pause {path}'
+        case ResumeRun(path=path):
+            return f'window {window}: resume {path}'
+        case MoveToVersion(path=path, version=version):
+            return f'window {window}: move {path} to version {version}'
+        case RepeatStart(path=path, same_input=same_input):
+            return f'window {window}: start {path} again with its key and ' + ('the same input' if same_input else 'another input')
 
 
 def listing(case: Case) -> str:
     """The case as lines: header, program, events, faults."""
     lines = [f'case seed {case.seed}  generator version {case.gen_version}  mode {case.mode}  runtime {case.runtime}']
     lines.extend(run_lines(case.program, 0))
+    match case.root_start:
+        case PlainStart():
+            pass
+        case KeyedStart(lose_first_reply=lose):
+            lines.append('root start: keyed' + (', the reply of the first call is lost once' if lose else ''))
+    if case.root_send is not None:
+        root_send = case.root_send
+        lines.append(
+            f'root send: keyed {work_text(root_send.work)}; key {root_send.key.text} (keep {root_send.key.keep})'
+            + (', the reply of the first call is lost once' if root_send.lose_first_reply else '')
+        )
     lines.append('events:' + ('' if case.events else ' none'))
     lines.extend(f'{INDENT}{event_text(e.window, e.kind)}' for e in case.events)
     lines.append('faults:' + ('' if case.faults else ' none'))

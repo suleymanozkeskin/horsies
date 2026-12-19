@@ -7,9 +7,10 @@ crashes with the seed.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Final
+from typing import Final, Literal, get_args
 
 from tests.e2e.generated.bounds import (
     DEPTH_CHAIN_ONE_IN,
@@ -35,6 +36,7 @@ from tests.e2e.generated.case import (
     ArrivalMember,
     AtParentEnd,
     Behaviour,
+    BodyRaises,
     Bound,
     Case,
     ChildNode,
@@ -42,6 +44,13 @@ from tests.e2e.generated.case import (
     Ending,
     Event,
     Fault,
+    KeyedSendRoot,
+    KeyedStart,
+    MoveToVersion,
+    NewSegment,
+    PlainStart,
+    RepeatStart,
+    RootStart,
     Graph,
     GraphEnd,
     Join,
@@ -69,6 +78,15 @@ from tests.e2e.generated.case import (
     SendSignal,
     SignalWaitNode,
     SignalNameText,
+    CancelRun,
+    Publish,
+    Read,
+    ReadKindName,
+    Record,
+    Send,
+    SendKey,
+    StartRun,
+    RunningStepsName,
     Sleep,
     SleepNode,
     StartChild,
@@ -94,6 +112,7 @@ from tests.e2e.generated.palette_spec import (
     ERROR_CODES,
     FANOUT_TASK,
     GRAPH_SIGNALS,
+    LIMITED_TASKS,
     QUEUED_TASKS,
     RETRY_SPECS,
 )
@@ -103,6 +122,7 @@ from tests.e2e.generated.validate import (
     consumers_of,
     declared_signals,
     iter_runs,
+    closing_window,
     validate,
     worst_length,
     works_of,
@@ -119,6 +139,15 @@ SWARM_GROUPS: Final[tuple[str, ...]] = (
     'retries',
     'lists',
     'steps_other',
+    'context',
+    'commands',
+    'sends',
+    'keys',
+    'limits',
+    'quarantine',
+    'hooks',
+    'segments',
+    'versions',
 )
 
 # Every decision site and its weights. Generator tuning: a weight changes the share of a shape, never a verdict.
@@ -140,7 +169,24 @@ WEIGHTS: Final[Mapping[str, Mapping[str, int]]] = {
         'wait_all_list': 2,
         'stop_steps': 2,
         'sleep': 3,
+        'publish': 2,
+        'read': 2,
+        'record': 1,
+        'send': 4,
+        'start_run': 3,
     },
+    'send_task': {
+        'gen_task_none': 3,
+        'gen_task_declared': 2,
+        'gen_task_loss': 2,
+        'gen_task_exponential': 1,
+        'gen_task_slow': 1,
+        'gen_task_refuse': 4,
+        'gen_task_wait': 4,
+    },
+    'send_key': {'none': 2, 'fresh': 3, 'replay': 2, 'conflict': 1},
+    'key_keep': {'forever': 1, 'long': 1},
+    'read_kind': {'now': 2, 'new_id': 2, 'origin': 1, 'root_origin': 1, 'segment_steps_left': 2, 'patch_applies': 1},
     'step_kind': {'queued': 6, 'inline': 2, 'database': 2},
     'queued_task': {
         'gen_task_none': 3,
@@ -152,7 +198,7 @@ WEIGHTS: Final[Mapping[str, Mapping[str, int]]] = {
     'database_task': {'gen_db_step': 3, 'gen_db_step_retry': 2},
     'behaviour': {'ok': 6, 'declared_error': 3, 'raises': 1},
     'on_fail': {'continue': 6, 'return_err': 2, 'return_outcome': 2},
-    'ending': {'ok': 5, 'err': 1},
+    'ending': {'ok': 5, 'err': 1, 'raises': 1},
     'at_parent_end': {'CANCEL': 1, 'KEEP_RUNNING': 1},
     'list_limit': {'per_creating_run': 1, 'none': 1},
     'wait_member': {'pending': 3, 'arrival': 2},
@@ -165,7 +211,13 @@ WEIGHTS: Final[Mapping[str, Mapping[str, int]]] = {
     'end_ref': {'plain': 3, 'ended': 1},
     'event_target': {'consumer': 3, 'any': 1},
     'event_key': {'matching': 3, 'other': 1},
-    'dedup': {'fresh': 4, 'none': 2, 'duplicate': 1},
+    'dedup': {'fresh': 4, 'none': 2, 'duplicate': 1, 'conflict': 1},
+    'cancel_count': {'one': 3, 'two': 1},
+    'root_start': {'plain': 6, 'keyed': 2, 'keyed_lost': 2},
+    'hook': {'off': 4, 'on': 1},
+    'repeat_input': {'same': 1, 'other': 1},
+    'cancel_target': {'root': 2, 'any': 3},
+    'running_steps': {'LET_RUNNING_STEPS_FINISH': 1, 'STOP_RUNNING_STEPS': 1},
 }
 
 RUN_BUDGETS: Final[Mapping[str, tuple[int, int]]] = {'small': (1, 6), 'medium': (6, 16), 'large': (16, MAX_RUNS)}
@@ -191,6 +243,11 @@ class _Scope:
     open_children: list[str] = field(default_factory=lambda: [])
     arrivals: set[tuple[str, str | None]] = field(default_factory=lambda: set())
     labels_made: int = 0
+    path: str = 'r'
+    keys_made: int = 0
+    sent_with_key: dict[str, Send | StartRun] = field(default_factory=lambda: {})
+    """The first `Send` or `StartRun` of each key text of this body: a replay repeats it, a conflict makes another work of its
+    palette task or another run of its form."""
 
 
 class _Generator:
@@ -199,6 +256,8 @@ class _Generator:
         self.groups = {g: self.rng.pick_text('swarm_group', WEIGHTS['swarm_group']) == 'on' for g in SWARM_GROUPS}
         self.mode: Mode = self._pick_mode()
         self.runs_left = 0
+        self.limit_run: str | None = None
+        """The path of the one run that sends the limited tasks of this case (validate: one run sends them all)."""
 
     def _pick_mode(self) -> Mode:
         text = self.rng.pick_text('mode', WEIGHTS['mode'])
@@ -221,6 +280,16 @@ class _Generator:
 
     def _key(self) -> str:
         return f'k{self.rng.between("key_number", 1, 2)}'
+
+    def _hook(self) -> bool:
+        if not self.groups['hooks']:
+            return False
+        return self.rng.pick_text('hook', WEIGHTS['hook']) == 'on'
+
+    def _first_version(self) -> Literal[1, 2]:
+        if self.groups['versions'] and self.rng.pick_text('first_version', {'v1': 1, 'v2': 1}) == 'v2':
+            return 2
+        return 1
 
     # --- works -----------------------------------------------------------------------------------------------
 
@@ -283,20 +352,44 @@ class _Generator:
 
     # --- durable ---------------------------------------------------------------------------------------------
 
+    def segment_root(self, path: str, time_left: int) -> Durable:
+        """A durable run that rolls into a new segment (D45, D46): a short first body without open handles, then a new
+        segment with one step in the next version."""
+        first_version = self._first_version()
+        next_version: Literal[1, 2] = 2 if first_version == 1 else 1
+        body: list[Stmt] = []
+        if time_left >= 1:
+            body.append(Sleep(1))
+        next_path = f'{path}.next.s0'
+        self.runs_left -= 1
+        next_work = Work(next_path, 'gen_task_none', (ScriptOk(),))
+        next_body: tuple[Stmt, ...] = (RunStep('queued', next_work, OnFailContinue()),)
+        return Durable(path, first_version, tuple(body), NewSegment(next_version, next_body, ReturnOk()))
+
     def durable(self, path: str, depth: int, time_left: int) -> Durable:
         """A durable run whose worst length is at most `time_left` units."""
-        scope = _Scope()
+        scope = _Scope(path=path)
         body: list[Stmt] = []
+        blocked_endings: set[str] = set() if depth == 1 and self.groups['quarantine'] else {'raises'}
+        ending_word = self.rng.pick_text('ending', self._gated('ending', blocked_endings))
+        if ending_word == 'raises':
+            time_left = min(time_left, LAST_WINDOW - 1)  # the closing cancel needs one window after the body
         count = self.rng.between('body_len', 1, MAX_STATEMENTS)
         for index in range(count):
             stmt = self._statement(path, index, depth, time_left, tuple(body), scope)
             if stmt is None:
                 break
             body.append(stmt)
-        ending: Ending = ReturnOk()
-        if self.rng.pick_text('ending', WEIGHTS['ending']) == 'err':
-            ending = ReturnErr(self._code())
-        return Durable(path, 1, tuple(body), ending)
+        ending: Ending
+        match ending_word:
+            case 'err':
+                ending = ReturnErr(self._code())
+            case 'raises':
+                ending = BodyRaises()
+            case _:
+                ending = ReturnOk()
+        version = self._first_version()
+        return Durable(path, version, tuple(body), ending)
 
     def _statement(
         self, path: str, index: int, depth: int, time_left: int, body: tuple[Stmt, ...], scope: _Scope
@@ -336,6 +429,12 @@ class _Generator:
             blocked.add('wait_all_list')
         if not scope.open_steps:
             blocked.add('stop_steps')
+        if not self.groups['context']:
+            blocked.update({'publish', 'read', 'record'})
+        if not self.groups['sends'] or self.runs_left < 1:
+            blocked.add('send')
+        if not self.groups['sends'] or self.runs_left < 1 or not self.groups['children'] or depth >= MAX_RUN_DEPTH:
+            blocked.add('start_run')
         if room < 1 or not self.groups['timers']:
             blocked.update({'sleep', 'wait_first'})
         return blocked
@@ -349,12 +448,18 @@ class _Generator:
             case 'run_step':
                 step_kind = self._step_kind()
                 self.runs_left -= 1
-                return RunStep(step_kind, self._work(where, step_kind, False, room), self._on_fail())
+                work = self._work(where, step_kind, False, room)
+                if work.palette_task != 'gen_db_step_retry' and self._hook():
+                    work = dataclasses.replace(work, hook=True)
+                return RunStep(step_kind, work, self._on_fail())
             case 'start_step':
                 self.runs_left -= 1
                 label = self._label(scope)
                 scope.open_steps.append(label)
-                return StartStep(label, self._work(where, 'queued', False, room))
+                work = self._work(where, 'queued', False, room)
+                if self._hook():
+                    work = dataclasses.replace(work, hook=True)
+                return StartStep(label, work)
             case 'start_step_list':
                 return self._list(where, room, scope)
             case 'run_child':
@@ -373,8 +478,100 @@ class _Generator:
                 return self._stop_steps(scope)
             case 'sleep':
                 return Sleep(self._units('sleep_units', room))
+            case 'publish':
+                return Publish(where)
+            case 'read':
+                return Read(self._read_kind())
+            case 'record':
+                return Record(where)
+            case 'send':
+                return self._send(where, room, scope)
+            case 'start_run':
+                return self._start_run(where, depth, room, scope)
             case _:
                 raise AssertionError(f'unknown statement kind {kind}')
+
+    def _key_use(self, scope: _Scope, repeatable: list[str]) -> str:
+        """`none`, `fresh`, or (when `repeatable` holds a key of the right kind) `replay` or `conflict`."""
+        blocked: set[str] = set()
+        if not self.groups['keys']:
+            blocked.update({'fresh', 'replay', 'conflict'})
+        if not repeatable:
+            blocked.update({'replay', 'conflict'})
+        return self.rng.pick_text('send_key', self._gated('send_key', blocked))
+
+    def _new_key(self, scope: _Scope) -> SendKey:
+        scope.keys_made += 1
+        keep = 'forever' if self.rng.pick_text('key_keep', WEIGHTS['key_keep']) == 'forever' else 'long'
+        return SendKey(f'{scope.path}#k{scope.keys_made}', keep)
+
+    def _earlier_keyed(self, scope: _Scope, kind: type[Send] | type[StartRun], texts: list[str]) -> Send | StartRun:
+        earlier = scope.sent_with_key[texts[self.rng.choose_index('send_key_pick', len(texts))]]
+        assert isinstance(earlier, kind) and earlier.key is not None
+        return earlier
+
+    def _send(self, where: str, room: int, scope: _Scope) -> Stmt:
+        """A `Send`: a fresh run (keyed or not), the repeat of an earlier keyed send, or a keyed send of another work."""
+        texts = sorted(t for t, s in scope.sent_with_key.items() if isinstance(s, Send))
+        use = self._key_use(scope, texts)
+        if use in ('replay', 'conflict'):
+            first = self._earlier_keyed(scope, Send, texts)
+            assert isinstance(first, Send) and first.key is not None
+            if use == 'replay':
+                return first
+            self.runs_left -= 1
+            return Send(self._send_work(where, first.work.palette_task), first.key)
+        task = self._send_task(scope, room)
+        self.runs_left -= 1
+        key = self._new_key(scope) if use == 'fresh' else None
+        send = Send(self._send_work(where, task), key)
+        if key is not None:
+            scope.sent_with_key[key.text] = send
+        return send
+
+    def _start_run(self, where: str, depth: int, room: int, scope: _Scope) -> Stmt:
+        """A `StartRun`: a fresh run (keyed or not), the repeat of an earlier keyed start, or a keyed start of another run of
+        the same form."""
+        texts = sorted(t for t, s in scope.sent_with_key.items() if isinstance(s, StartRun))
+        use = self._key_use(scope, texts)
+        if use in ('replay', 'conflict'):
+            first = self._earlier_keyed(scope, StartRun, texts)
+            assert isinstance(first, StartRun) and first.key is not None
+            if use == 'replay' or (isinstance(first.child, Graph) and self.runs_left < 2):
+                return first  # a conflicting graph needs its own run and one node
+            self.runs_left -= 1
+            other = self.graph(where, depth + 1, room) if isinstance(first.child, Graph) else self.durable(where, depth + 1, room)
+            return StartRun(other, first.key)
+        key = self._new_key(scope) if use == 'fresh' else None
+        start = StartRun(self._child(where, depth, room), key)
+        if key is not None:
+            scope.sent_with_key[key.text] = start
+        return start
+
+    def _send_task(self, scope: _Scope, room: int) -> PaletteTaskName:
+        blocked: set[str] = set()
+        if not self.groups['retries']:
+            blocked.update(t for t in QUEUED_TASKS if t != 'gen_task_none')
+            blocked.add('gen_task_wait')
+        if room < RETRY_SPECS['gen_task_slow'].delay_units:
+            blocked.update({'gen_task_slow', 'gen_task_wait'})
+        if not self.groups['limits'] or self.limit_run not in (None, scope.path):
+            blocked.update(LIMITED_TASKS)
+        task = self._pick_task('send_task', blocked, (*QUEUED_TASKS, *LIMITED_TASKS))
+        if task in LIMITED_TASKS:
+            self.limit_run = scope.path
+        return task
+
+    def _send_work(self, where: str, task: PaletteTaskName) -> Work:
+        length = self.rng.between('script_len', 1, RETRY_SPECS[task].max_attempts)
+        return Work(where, task, tuple(self._behaviour() for _ in range(length)))
+
+    def _read_kind(self) -> ReadKindName:
+        text = self.rng.pick_text('read_kind', WEIGHTS['read_kind'])
+        for kind in get_args(ReadKindName):
+            if kind == text:
+                return kind
+        raise AssertionError(f'site read_kind gave {text}')
 
     def _at_parent_end(self) -> AtParentEnd:
         return 'CANCEL' if self.rng.pick_text('at_parent_end', WEIGHTS['at_parent_end']) == 'CANCEL' else 'KEEP_RUNNING'
@@ -498,6 +695,8 @@ class _Generator:
             case 'task':
                 self.runs_left -= 1
                 work = self._work(where, 'queued', False, room)
+                if self._hook():
+                    work = dataclasses.replace(work, hook=True)
                 return TaskNode(node_id, work, waits_for, self._bind(waits_for, earlier))
             case 'child':
                 return ChildNode(node_id, self.run(where, depth + 1, room, can_be_graph=self.groups['graphs']), waits_for)
@@ -566,8 +765,8 @@ class _Generator:
 
     def run(self, path: str, depth: int, time_left: int, can_be_graph: bool) -> Run:
         """A run of either form whose worst length is at most `time_left` units."""
+        blocked: set[str] = set() if can_be_graph and self.runs_left >= 2 else {'graph'}  # a graph run needs its own run and one node
         self.runs_left -= 1
-        blocked: set[str] = set() if can_be_graph else {'graph'}
         if self.rng.pick_text('child_form', self._gated('child_form', blocked)) == 'graph':
             return self.graph(path, depth, time_left)
         return self.durable(path, depth, time_left)
@@ -580,8 +779,89 @@ class _Generator:
         return Durable(path, 1, (RunChild(child, OnFailContinue()),), ReturnOk())
 
     def events(self, program: Run) -> tuple[Event, ...]:
-        if not self.groups['signals']:
+        signals = self.signal_events(program) if self.groups['signals'] else ()
+        cancels = self.cancel_events(program, signals) if self.groups['commands'] else ()
+        closing: tuple[Event, ...] = ()
+        if isinstance(program, Durable) and isinstance(program.ending, BodyRaises):
+            # a blocked root has no end: one cancel after the body can have raised closes it, alone in its window, and no
+            # other event names the root (validate: `quarantine`)
+            policy = self.rng.pick_text('running_steps', WEIGHTS['running_steps'])
+            steps: RunningStepsName = 'LET_RUNNING_STEPS_FINISH' if policy == 'LET_RUNNING_STEPS_FINISH' else 'STOP_RUNNING_STEPS'
+            closing = (Event(closing_window(program), CancelRun(program.path, steps)),)
+            signals = tuple(e for e in signals if e.kind.path != program.path)
+            cancels = tuple(e for e in cancels if e.kind.path != program.path)
+        cancels = (*(e for e in cancels if e.window not in {c.window for c in closing}), *closing)
+        taken = {e.window for e in cancels}
+        kept = tuple(e for e in signals if e.window not in taken)[: MAX_EVENTS - len(cancels)]
+        taken_all = {e.window for e in (*kept, *cancels)}
+        moves = self.version_events(program, taken_all)[: MAX_EVENTS - len(kept) - len(cancels)]
+        return tuple(sorted((*kept, *cancels, *moves), key=lambda event: event.window))
+
+    def version_events(self, program: Run, taken: set[int]) -> tuple[Event, ...]:
+        """One outside version move of a durable run (D38, D44)."""
+        if not self.groups['versions']:
             return ()
+        durable = [run for run, _ in iter_runs(program) if isinstance(run, Durable)]
+        if not durable or self.rng.below('move_roll', 3) != 0:
+            return ()
+        target = durable[self.rng.choose_index('move_run', len(durable))]
+        version: Literal[1, 2] = 2 if target.version == 1 else 1
+        horizon = min(LAST_WINDOW, worst_length(program) + 1)
+        window = self.rng.below('move_window', horizon + 1)
+        if window in taken:
+            return ()
+        return (Event(window, MoveToVersion(target.path, version)),)
+
+    def start_plan(self, program: Run, events: tuple[Event, ...]) -> tuple[RootStart, tuple[Event, ...]]:
+        """How the root is started and the repeats of that start. Drawn after every other part of the case, so no earlier draw
+        moves. A repeat takes a window that holds no cancel (the order of a cancel and another event is not modelled) and
+        stays inside the event bounds."""
+        plans: dict[str, RootStart] = {'plain': PlainStart(), 'keyed': KeyedStart(False), 'keyed_lost': KeyedStart(True)}
+        start = plans[self.rng.pick_text('root_start', WEIGHTS['root_start'])]
+        if isinstance(start, PlainStart):
+            return start, events
+        cancel_windows = {e.window for e in events if isinstance(e.kind, CancelRun)}
+        per_window: dict[int, int] = {}
+        for event in events:
+            per_window[event.window] = per_window.get(event.window, 0) + 1
+        horizon = min(LAST_WINDOW, worst_length(program) + 1)
+        repeats: list[Event] = []
+        for _ in range(self.rng.between('repeat_count', 0, 2)):
+            window = self.rng.between('repeat_window', 0, horizon)
+            same_input = self.rng.pick_text('repeat_input', WEIGHTS['repeat_input']) == 'same'
+            if window in cancel_windows or len(events) + len(repeats) >= MAX_EVENTS or per_window.get(window, 0) >= MAX_EVENTS_PER_WINDOW:
+                continue
+            per_window[window] = per_window.get(window, 0) + 1
+            repeats.append(Event(window, RepeatStart(program.path, same_input)))
+        return start, tuple(sorted((*events, *repeats), key=lambda event: event.window))
+
+    def send_plan(self, seed: int, faults: tuple[Fault, ...]) -> KeyedSendRoot | None:
+        """An outside keyed send root (a second root task run) with a kept or lost reply, drawn last so no earlier draw moves."""
+        if not self.groups['sends'] or self.rng.below('root_send_roll', 6) != 0:
+            return None
+        task = QUEUED_TASKS[self.rng.choose_index('root_send_task', len(QUEUED_TASKS))]
+        length = self.rng.between('root_send_script_len', 1, RETRY_SPECS[task].max_attempts)
+        script = tuple(self._behaviour() for _ in range(length))
+        lose = self.rng.pick_text('root_send_reply', {'kept': 1, 'lost': 1}) == 'lost'
+        work = Work('q', task, script)
+        return KeyedSendRoot(work, SendKey(f'gen-send-{seed_text(seed)}', 'long'), lose)
+
+    def cancel_events(self, program: Run, signals: tuple[Event, ...]) -> tuple[Event, ...]:
+        """One or two outside cancels, each alone in its window (a signal in that window is dropped: the order of a cancel and
+        another event is not modelled)."""
+        runs = [run for run, _ in iter_runs(program)]
+        horizon = min(LAST_WINDOW, worst_length(program) + 1)
+        count = 1 if self.rng.pick_text('cancel_count', WEIGHTS['cancel_count']) == 'one' else 2
+        made: dict[int, Event] = {}
+        for _ in range(count):
+            target = runs[0] if self.rng.pick_text('cancel_target', WEIGHTS['cancel_target']) == 'root' else runs[self.rng.choose_index('cancel_run', len(runs))]
+            window = self.rng.between('cancel_window', 0, horizon)
+            policy = self.rng.pick_text('running_steps', WEIGHTS['running_steps'])
+            steps: RunningStepsName = 'LET_RUNNING_STEPS_FINISH' if policy == 'LET_RUNNING_STEPS_FINISH' else 'STOP_RUNNING_STEPS'
+            made.setdefault(window, Event(window, CancelRun(target.path, steps)))
+        return tuple(made.values())
+
+    def signal_events(self, program: Run) -> tuple[Event, ...]:
         runs = [run for run, _ in iter_runs(program)]
         horizon = min(LAST_WINDOW, worst_length(program) + 1)
         made: list[Event] = []
@@ -594,14 +874,17 @@ class _Generator:
             window = self.rng.between('event_window', 0, horizon)
             if per_window.get(window, 0) >= MAX_EVENTS_PER_WINDOW or per_run.get(target.path, 0) >= MAX_SIGNALS_PER_RUN:
                 continue
-            dedup = self._dedup(index, target.path, signal, dedup_of)
+            dedup, conflict = self._dedup(index, target.path, signal, dedup_of)
             per_window[window] = per_window.get(window, 0) + 1
             per_run[target.path] = per_run.get(target.path, 0) + 1
             payload = f'p{index}'
             if dedup is not None:
-                # The same key with other content is a conflict, not a duplicate (the engine refuses it with
-                # `SignalDedupKeyConflict`): a duplicate on purpose repeats the content of the first send.
-                payload, key = first_content.setdefault(dedup, (payload, key))
+                # The same key with other content is a conflict (R14: another payload answers `SignalDedupKeyConflict`);
+                # a duplicate on purpose repeats the payload and the match key of the first send, a conflict on purpose
+                # repeats the match key and sends another payload.
+                first_payload, first_key = first_content.setdefault(dedup, (payload, key))
+                key = first_key
+                payload = payload if conflict else first_payload
             made.append(Event(window, SendSignal(target.path, signal, payload, key, dedup)))
         return tuple(sorted(made, key=lambda event: event.window))
 
@@ -619,17 +902,22 @@ class _Generator:
         declared = declared_signals(run)
         return run, _signal(declared[self.rng.choose_index('event_signal', len(declared))]), None
 
-    def _dedup(self, index: int, path: str, signal: SignalNameText, dedup_of: dict[tuple[str, str], str]) -> str | None:
-        blocked: set[str] = set() if (path, signal) in dedup_of else {'duplicate'}
+    def _dedup(
+        self, index: int, path: str, signal: SignalNameText, dedup_of: dict[tuple[str, str], str]
+    ) -> tuple[str | None, bool]:
+        """The dedup key of an event and whether it is a conflict on purpose (a known key with another payload)."""
+        blocked: set[str] = set() if (path, signal) in dedup_of else {'duplicate', 'conflict'}
         match self.rng.pick_text('dedup', self._gated('dedup', blocked)):
             case 'fresh':
                 key = f'd{index}'
                 dedup_of[(path, signal)] = key
-                return key
+                return key, False
             case 'duplicate':
-                return dedup_of[(path, signal)]
+                return dedup_of[(path, signal)], False
+            case 'conflict':
+                return dedup_of[(path, signal)], True
             case _:
-                return None
+                return None, False
 
     def faults(self, program: Run) -> tuple[Fault, ...]:
         if not self.groups['faults']:
@@ -710,10 +998,19 @@ def generate(seed: int) -> Case:
     else:
         can_be_graph = gen.groups['graphs']
         form = rng.pick_text('root_form', {'durable': 1, 'graph': 1 if can_be_graph else 0})
-        gen.runs_left -= 1
-        program = gen.graph('r', 1, time_left) if form == 'graph' else gen.durable('r', 1, time_left)
+        if form == 'durable' and gen.groups['segments'] and rng.below('segment_case', 6) == 0:
+            gen.runs_left -= 1
+            program = gen.segment_root('r', time_left)
+        else:
+            gen.runs_left -= 1
+            program = gen.graph('r', 1, time_left) if form == 'graph' else gen.durable('r', 1, time_left)
         events = gen.events(program)
-    case = Case(GEN_VERSION, seed_text(seed), 'test_runtime', gen.mode, program, events, gen.faults(program))
+    faults = gen.faults(program)
+    root_start, events = gen.start_plan(program, events)
+    root_send = gen.send_plan(seed, faults)
+    if root_send is not None and count_runs(Case(GEN_VERSION, seed_text(seed), 'test_runtime', gen.mode, program, events, faults, root_start, root_send)) > MAX_RUNS:
+        root_send = None
+    case = Case(GEN_VERSION, seed_text(seed), 'test_runtime', gen.mode, program, events, faults, root_start, root_send)
     problems = validate(case)
     if problems:
         raise GeneratorDefect(case.seed, problems)
@@ -727,4 +1024,4 @@ def generate_from_text(seed: str) -> Case:
 
 def count_runs(case: Case) -> int:
     """Workflow runs plus task runs of the case (the quantity MAX_RUNS bounds)."""
-    return sum(1 + len(works_of(run)) for run, _ in iter_runs(case.program))
+    return sum(1 + len(works_of(run)) for run, _ in iter_runs(case.program)) + (1 if case.root_send is not None else 0)

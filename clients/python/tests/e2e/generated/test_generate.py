@@ -11,6 +11,9 @@ from typing import Final
 
 from tests.e2e.generated import bounds
 from tests.e2e.generated.case import (
+    Send,
+    SendSignal,
+    StartRun,
     Case,
     CaseTextError,
     Durable,
@@ -46,12 +49,13 @@ REFERENCE_SEED_1234567: Final[tuple[int, ...]] = (
 # Pinned hashes of seeds 1 to 5: a change of the generator shows here. Bump `GEN_VERSION` and these together.
 # The values come from the first complete run of this generator (a tripwire, not an oracle).
 EXPECTED_HASHES: Final[tuple[str, ...]] = (
-    '1dff1bc4b283cd78',
-    '744238b4d91194da',
-    '365010677f88d1c2',
-    '3321447a76675d00',
-    '1e5f731ae854c312',
+    '794ab53c009abff6',
+    '7135c0d6577fe922',
+    '7416ffc49f73453e',
+    '2815efa1f0eab123',
+    'd41e3a8507ddceb9',
 )
+"""Generator version 8. Pinned hashes of seeds 1 to 5."""
 
 
 def test_splitmix64_matches_the_reference_vectors() -> None:
@@ -134,7 +138,7 @@ def _walk(value: object, counts: Counter[str]) -> None:
         counts[type(value).__name__] += 1
         for field in dataclasses.fields(value):
             _walk(getattr(value, field.name), counts)
-            if field.name in ('palette_task', 'kind', 'point', 'signal', 'at_parent_end', 'limit', 'mode'):
+            if field.name in ('palette_task', 'kind', 'point', 'signal', 'at_parent_end', 'limit', 'mode', 'keep', 'hook'):
                 counts[f'{field.name}={getattr(value, field.name)}'] += 1
     elif isinstance(value, tuple):
         items: tuple[object, ...] = typing.cast('tuple[object, ...]', value)
@@ -142,33 +146,63 @@ def _walk(value: object, counts: Counter[str]) -> None:
             _walk(item, counts)
 
 
+SEND_SHAPES: Final[tuple[str, ...]] = (
+    'unkeyed', 'keyed', 'replay', 'conflict', 'refuse_task', 'wait_task', 'start_unkeyed', 'start_keyed', 'start_replay', 'start_conflict',
+)
+
+
+def _count_send_shapes(case: Case, shapes: Counter[str]) -> None:
+    for run, _ in iter_runs(case.program):
+        if not isinstance(run, Durable):
+            continue
+        first: dict[str, Send | StartRun] = {}
+        for stmt in run.body:
+            if not isinstance(stmt, (Send, StartRun)):
+                continue
+            prefix = '' if isinstance(stmt, Send) else 'start_'
+            shapes[prefix + ('unkeyed' if stmt.key is None else 'keyed')] += 1
+            if isinstance(stmt, Send):
+                shapes[{'gen_task_refuse': 'refuse_task', 'gen_task_wait': 'wait_task'}.get(stmt.work.palette_task, 'other_task')] += 1
+            if stmt.key is not None:
+                if stmt.key.text in first:
+                    earlier = first[stmt.key.text]
+                    same = earlier == stmt
+                    shapes[prefix + ('replay' if same else 'conflict')] += 1
+                else:
+                    first[stmt.key.text] = stmt
+
+
 def test_every_production_is_reachable_and_counts_are_printed() -> None:
     counts: Counter[str] = Counter()
     chain = 0
     duplicates = 0
+    send_shapes: Counter[str] = Counter()
     for seed in range(SEEDS_FOR_PRODUCTIONS):
         case = generate(seed)
         _walk(case, counts)
+        _count_send_shapes(case, send_shapes)
         if max(depth for _, depth in iter_runs(case.program)) == bounds.ENGINE_RUN_DEPTH_LIMIT:
             chain += 1
-        keys = [(e.kind.path, e.kind.signal, e.kind.dedup_key) for e in case.events if e.kind.dedup_key is not None]
+        keys = [(e.kind.path, e.kind.signal, e.kind.dedup_key) for e in case.events if isinstance(e.kind, SendSignal) and e.kind.dedup_key is not None]
         duplicates += len(keys) - len(set(keys))
     wanted = [
         'Durable', 'Graph', 'RunStep', 'StartStep', 'StartStepList', 'RunChild', 'StartChild', 'WaitFirst', 'WaitAll',
         'WaitAllList', 'StopSteps', 'Sleep', 'TaskNode', 'ChildNode', 'SignalWaitNode', 'SleepNode', 'JoinNode',
         'AllOf', 'AnyOf', 'QuorumOf', 'ValueOf', 'OutcomeOf', 'PendingMember', 'ArrivalMember', 'ScriptOk',
         'ScriptDeclaredError', 'ScriptRaises', 'OnFailContinue', 'OnFailReturnErr', 'OnFailReturnOutcome', 'ReturnOk',
-        'ReturnErr', 'SendSignal', 'Fault',
+        'ReturnErr', 'SendSignal', 'Fault', 'Publish', 'Read', 'Record', 'CancelRun', 'Send', 'SendKey', 'StartRun', 'BodyRaises',
         'kind=queued', 'kind=inline', 'kind=database', 'at_parent_end=CANCEL', 'at_parent_end=KEEP_RUNNING',
-        'limit=per_creating_run', 'limit=none', 'signal=GenNote', 'signal=GenTight', 'signal=GenAsk',
+        'limit=per_creating_run', 'limit=none', 'keep=forever', 'keep=long', 'signal=GenNote', 'signal=GenTight', 'signal=GenAsk',
         'mode=isolated', 'mode=shared_async', 'mode=shared_thread', 'mode=mixed',
-        *(f'palette_task={task}' for task in ALL_PALETTE_TASKS),
+        'MoveToVersion', 'NewSegment', 'KeyedSendRoot', 'hook=True',
+        *(f'palette_task={task}' for task in ALL_PALETTE_TASKS if task != 'gen_hook_task'),
         *(f'point={point}' for point in CRASH_POINTS),
     ]
     missing = [name for name in wanted if counts[name] == 0]
     assert missing == [], f'productions never made in {SEEDS_FOR_PRODUCTIONS} seeds: {missing}'
     assert chain >= 1, 'the depth-limit chain never appeared'
     assert duplicates >= 1, 'no duplicate dedup key was made'
+    assert [shape for shape in SEND_SHAPES if send_shapes[shape] == 0] == [], f'send shapes never made: {send_shapes}'
     print('production counts:', dict(sorted(counts.items())))
     print('depth-limit chains:', chain, 'duplicate dedup keys:', duplicates)
 

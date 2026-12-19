@@ -19,7 +19,9 @@ from typing import Any, Final, Literal
 import horsies
 from tests.e2e.generated.bounds import (
     IDLE_STEPS,
+    KEY_KEEP_LONG_UNITS,
     MAX_WINDOWS,
+    RUN_TO_IDLE_REAL_SECONDS_MAXIMUM,
     SETTLE_STEP_SECONDS,
     SETTLE_ZONE_SECONDS,
     TIME_UNIT_SECONDS,
@@ -30,18 +32,29 @@ from tests.e2e.generated.case import (
     Durable,
     Event,
     Fault,
+    CancelRun,
+    KeyedStart,
+    MoveToVersion,
+    PauseRun,
+    PlainStart,
+    ResumeRun,
+    RepeatStart,
+    RunningStepsName,
+    SendKey,
     SendSignal,
 )
 from tests.e2e.generated.model import DeliveryOutcome
+from tests.e2e.generated.interpreter_support import SendRecord
 from tests.e2e.generated.palette import Palette
-from tests.e2e.generated.palette_types import GenAsk, GenNote, GenTight
-from tests.e2e.generated.program_text import run_input
+from tests.e2e.generated.palette_types import GenAsk, GenNote, GenTight, RunIn
+from tests.e2e.generated.program_text import run_input, work_input
 from tests.e2e.generated.runs import EngineFailure, RunHandle, index_runs, open_run_count
 
 SETTLE_STEP: Final = timedelta(seconds=SETTLE_STEP_SECONDS)
 SETTLE_ZONE: Final = timedelta(seconds=SETTLE_ZONE_SECONDS)
 TIME_UNIT: Final = timedelta(seconds=TIME_UNIT_SECONDS)
 WINDOW_REAL_MAXIMUM: Final = timedelta(seconds=WINDOW_REAL_SECONDS_MAXIMUM)
+RUN_TO_IDLE_REAL_MAXIMUM: Final = timedelta(seconds=RUN_TO_IDLE_REAL_SECONDS_MAXIMUM)
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,7 +94,10 @@ class WindowReport:
     real_seconds: int
 
 
-StartedHow = Literal['started', 'maybe_started']
+StartedHow = Literal['started', 'replayed', 'maybe_started']
+"""How the first call of the root start answered: `started` and `replayed` are `Started` with `already_started` false and true."""
+SendStartedHow = Literal['sent', 'replayed', 'maybe_started']
+"""How the outside keyed send root answered."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +106,7 @@ class Driven:
 
     root: RunHandle
     started_how: StartedHow
+    send_started_how: SendStartedHow | None
     steps: int
     windows: tuple[WindowReport, ...]
     faults: tuple[FaultReport, ...]
@@ -102,7 +119,7 @@ class GridViolation:
     """The case left the time grid: a harness failure, not a product failure."""
 
     window: int
-    cause: Literal['step_cap', 'work_after_zone', 'window_too_slow', 'clock_behind']
+    cause: Literal['step_cap', 'work_after_zone', 'window_too_slow', 'run_to_idle_too_slow', 'clock_behind']
     detail: str
 
 
@@ -180,24 +197,85 @@ def _delivery_of(answer: object) -> DeliveryOutcome:
             return _delivery_word(sent.delivery)
         case horsies.NotSignaled(reason=horsies.SignalBufferFull()):
             return 'buffer_full'
-        case horsies.NotSignaled(reason=horsies.RunAlreadyEnded() | horsies.SignalRefusedWorkflowRunEnding()):
+        case horsies.NotSignaled(reason=horsies.SignalDedupKeyConflict()):
+            return 'conflict'
+        case horsies.NotSignaled(reason=horsies.RunAlreadyEnded()):
             return 'run_ended'
+        case horsies.NotSignaled(reason=horsies.SignalRefusedWorkflowRunEnding()):
+            return 'run_ending'
         case _:
             raise AssertionError(f'a signal answer that the driver has no delivery word for: {answer!r}')
 
 
-async def _send_event(
-    runtime: horsies.TestRuntime, pal: Palette, index: int, event: Event
+def _running_steps(name: RunningStepsName) -> horsies.RunningSteps:
+    match name:
+        case 'LET_RUNNING_STEPS_FINISH':
+            return horsies.RunningSteps.LET_RUNNING_STEPS_FINISH
+        case 'STOP_RUNNING_STEPS':
+            return horsies.RunningSteps.STOP_RUNNING_STEPS
+
+
+def _command_word(answer: object) -> DeliveryOutcome:
+    """The model's word for the engine's answer to an outside command."""
+    match answer:
+        case horsies.Applied():
+            return 'applied'
+        case horsies.AlreadyInTargetState():
+            return 'already_in_target_state'
+        case horsies.NotApplied(reason=horsies.RunAlreadyEnded()):
+            return 'run_already_ended'
+        case horsies.NotApplied(reason=horsies.CommandNotAllowedInState()):
+            return 'not_allowed_in_state'
+        case _:
+            raise AssertionError(f'a command answer that the driver has no word for: {answer!r}')
+
+
+def _move_word(answer: object) -> DeliveryOutcome:
+    match answer:
+        case horsies.VersionMoveRecorded():
+            return 'move_recorded'
+        case horsies.NotApplied(reason=horsies.CommandNotAllowedInState()):
+            return 'not_allowed_in_state'
+        case horsies.NotApplied(reason=horsies.RunAlreadyEnded()):
+            return 'run_already_ended'
+        case _:
+            raise AssertionError(f'a move-to-version answer that the driver has no word for: {answer!r}')
+
+
+async def send_event(
+    app: horsies.AsyncHorsies, pal: Palette, index: int, event: Event
 ) -> EventReport | EngineFailure:
+    """Sends one outside event of a case through `app` (the test runtime's app, or a live caller's) and gives the model's
+    word for the answer."""
     kind = event.kind
-    indexed = await index_runs(runtime.app, pal)
+    indexed = await index_runs(app, pal)
     if isinstance(indexed, EngineFailure):
         return indexed
     target = indexed.get(kind.path)
     if target is None or target.workflow_ref is None:
         return EventReport(index, event.window, 'not_sent', f'no run at {kind.path}')
-    answer = await _signal(runtime.app, target.workflow_ref, kind)
-    return EventReport(index, event.window, _delivery_of(answer), type(answer).__name__)
+    match kind:
+        case SendSignal():
+            answer = await _signal(app, target.workflow_ref, kind)
+            return EventReport(index, event.window, _delivery_of(answer), type(answer).__name__)
+        case RepeatStart():
+            raise AssertionError('a repeat of the root start is sent by `repeat_start`, which has the case')
+        case CancelRun(running_steps=running_steps):
+            answer = await app.cancel(
+                target.workflow_ref, running_steps=_running_steps(running_steps), reason='generated case'
+            )
+            return EventReport(index, event.window, _command_word(answer), type(answer).__name__)
+        case PauseRun():
+            answer = await app.pause(target.workflow_ref, reason='generated case')
+            return EventReport(index, event.window, _command_word(answer), type(answer).__name__)
+        case ResumeRun():
+            answer = await app.resume(target.workflow_ref, reason='generated case')
+            return EventReport(index, event.window, _command_word(answer), type(answer).__name__)
+        case MoveToVersion(version=version):
+            ref = target.workflow_ref
+            assert isinstance(ref, horsies.DurableRunRef), f'a version move of a non-durable run {event.kind.path}'
+            answer = await app.move_to_version(ref, version=version, reason='generated case')
+            return EventReport(index, event.window, _move_word(answer), type(answer).__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,15 +340,27 @@ async def _note_fired(runtime: horsies.TestRuntime, counter: _Counter) -> Engine
     return None
 
 
+def overrun_of(real: timedelta, bound: timedelta) -> timedelta | None:
+    """How far `real` is past `bound`, or `None` when it is inside."""
+    return real - bound if real > bound else None
+
+
 async def _settle(
-    runtime: horsies.TestRuntime, counter: _Counter, window: int
+    runtime: horsies.TestRuntime, counter: _Counter, window: int, window_started: float
 ) -> WindowReport | EngineFailure | GridViolation:
-    started = time.monotonic()
+    """Settles one window. `window_started`: the monotonic time at which the window began (its clock jump and its outside
+    events count toward its real time). Each run to idle and the whole window are measured against their bounds."""
     elapsed = timedelta(0)
     working = 0
     advances = 0
     while True:
+        idle_started = time.monotonic()
         worked = await _run_to_idle(runtime, counter)
+        idle_overrun = overrun_of(timedelta(seconds=time.monotonic() - idle_started), RUN_TO_IDLE_REAL_MAXIMUM)
+        if idle_overrun is not None:
+            return GridViolation(
+                window, 'run_to_idle_too_slow', f'one run to idle took {idle_overrun} more than {RUN_TO_IDLE_REAL_MAXIMUM} of real time'
+            )
         if isinstance(worked, _StepCap):
             return GridViolation(window, 'step_cap', f'{IDLE_STEPS} engine steps in one run to idle')
         if isinstance(worked, EngineFailure):
@@ -285,9 +375,10 @@ async def _settle(
             return EngineFailure('clock.advance', repr(advanced.error))
         elapsed += SETTLE_STEP
         advances += 1
-    real = timedelta(seconds=time.monotonic() - started)
-    if real > WINDOW_REAL_MAXIMUM:
-        return GridViolation(window, 'window_too_slow', f'{real} of real time in one window')
+    real = timedelta(seconds=time.monotonic() - window_started)
+    window_overrun = overrun_of(real, WINDOW_REAL_MAXIMUM)
+    if window_overrun is not None:
+        return GridViolation(window, 'window_too_slow', f'{real} of real time in one window: {window_overrun} more than {WINDOW_REAL_MAXIMUM}')
     return WindowReport(window, working, advances, round(real.total_seconds()))
 
 
@@ -304,6 +395,122 @@ async def _jump_to(runtime: horsies.TestRuntime, target: datetime, window: int) 
     return None
 
 
+def root_key(case: Case) -> horsies.Once:
+    """The key of the keyed start of the root: one per case, kept for the whole clock span of a case (`KEY_KEEP_LONG_UNITS`
+    windows), so a repeat in any window finds it."""
+    return horsies.Once(f'gen-root-{case.seed}', keep=TIME_UNIT * KEY_KEEP_LONG_UNITS)
+
+
+def root_workflow(case: Case, pal: Palette) -> Any:
+    """The workflow definition of the root run."""
+    match case.program:
+        case Durable(version=1):
+            return pal.workflows.durable_v1
+        case Durable(version=2):
+            return pal.workflows.durable_v2
+        case _:
+            return pal.workflows.graph
+
+
+async def call_root_start(app: horsies.AsyncHorsies, pal: Palette, case: Case) -> object:
+    """The call that starts the root: unkeyed, or keyed. It arms nothing: a lost reply is armed by `drive` before the call."""
+    workflow = root_workflow(case, pal)
+    match case.root_start:
+        case PlainStart():
+            return await app.start(workflow, run_input(case.program))
+        case KeyedStart():
+            return await app.start_keyed(workflow, run_input(case.program), key=root_key(case))
+
+
+async def _start_root(case: Case, pal: Palette, runtime: horsies.TestRuntime) -> object:
+    """The first call that starts the root, with the reply of the committed start lost once when the case says so."""
+    match case.root_start:
+        case KeyedStart(lose_first_reply=lose):
+            match lose:
+                case True:
+                    runtime.lose_next_reply(horsies.CallName.START)
+                case False:
+                    pass
+        case PlainStart():
+            pass
+    return await call_root_start(runtime.app, pal, case)
+
+
+def _repeat_word(answer: object) -> DeliveryOutcome:
+    match answer:
+        case horsies.Started(already_started=True):
+            return 'replayed'
+        case horsies.KeyConflict():
+            return 'key_conflict'
+        case horsies.MaybeStarted():
+            return 'maybe_started'
+        case _:
+            return 'not_sent'
+
+
+async def repeat_start(app: horsies.AsyncHorsies, pal: Palette, case: Case, index: int, event: Event) -> EventReport:
+    """The same keyed start of the root again, with the input of the case or with another input (the text of the case and one
+    more space), and the model's word for the answer. `not_sent` for any answer that is neither a replay, a key conflict nor a `MaybeStarted` (the
+    checker then names the difference)."""
+    kind = event.kind
+    assert isinstance(kind, RepeatStart), f'event {index} is not a repeat of the root start'
+    given = run_input(case.program)
+    sent = given if kind.same_input else RunIn(text=given.text + ' ')
+    answer = await app.start_keyed(root_workflow(case, pal), sent, key=root_key(case))
+    return EventReport(index, event.window, _repeat_word(answer), type(answer).__name__)
+
+
+def _task_of(pal: Palette, name: str) -> object:
+    match name:
+        case 'gen_task_none':
+            return pal.tasks.gen_task_none
+        case 'gen_task_declared':
+            return pal.tasks.gen_task_declared
+        case 'gen_task_loss':
+            return pal.tasks.gen_task_loss
+        case 'gen_task_exponential':
+            return pal.tasks.gen_task_exponential
+        case 'gen_task_slow':
+            return pal.tasks.gen_task_slow
+        case 'gen_task_fanout':
+            return pal.tasks.gen_task_fanout
+        case 'gen_task_refuse':
+            return pal.tasks.gen_task_refuse
+        case 'gen_task_wait':
+            return pal.tasks.gen_task_wait
+        case _:
+            raise AssertionError(f'unknown palette task {name}')
+
+
+def _once_of(key: SendKey) -> horsies.Once:
+    match key.keep:
+        case 'forever':
+            return horsies.Once.forever(key.text)
+        case 'long':
+            return horsies.Once(key.text, keep=TIME_UNIT * KEY_KEEP_LONG_UNITS)
+
+
+async def start_root_send(
+    case: Case, pal: Palette, runtime: horsies.TestRuntime
+) -> SendStartedHow | None | EngineFailure:
+    """Starts the outside keyed send root when the case has one; loses its reply once when the case says so."""
+    root = case.root_send
+    if root is None:
+        return None
+    if root.lose_first_reply:
+        runtime.lose_next_reply(horsies.CallName.SEND)
+    task = _task_of(pal, root.work.palette_task)
+    answer = await runtime.app.send_keyed(task, work_input(root.work, 'queued'), key=_once_of(root.key))  # type: ignore[arg-type]
+    match answer:
+        case horsies.Sent(already_sent=already_sent, run=run):
+            pal.send_log.append(SendRecord('caller', root.work.path, root.work.palette_task, run))
+            return 'replayed' if already_sent else 'sent'
+        case horsies.MaybeSent():
+            return 'maybe_started'
+        case _:
+            return EngineFailure('app.send_keyed', repr(answer))
+
+
 async def drive(case: Case, pal: Palette, runtime: horsies.TestRuntime) -> DriveResult:
     """Runs `case` on `runtime` window by window. The ledger tables and the database-step table exist already."""
     counter = _Counter(case.faults)
@@ -313,16 +520,20 @@ async def drive(case: Case, pal: Palette, runtime: horsies.TestRuntime) -> Drive
     failure = await _arm_due(runtime, counter)
     if failure is not None:
         return failure
-    workflow = pal.workflows.durable_v1 if isinstance(case.program, Durable) else pal.workflows.graph
-    started = await runtime.app.start(workflow, run_input(case.program))
+    started = await _start_root(case, pal, runtime)
     match started:
-        case horsies.Started():
+        case horsies.Started(already_started=False):
             started_how: StartedHow = 'started'
+        case horsies.Started(already_started=True):
+            started_how = 'replayed'
         case horsies.MaybeStarted():
             started_how = 'maybe_started'
         case _:
             return EngineFailure('app.start', repr(started))
-    return await _windows(case, pal, runtime, counter, base.value, started.run, started_how)
+    send_how = await start_root_send(case, pal, runtime)
+    if isinstance(send_how, EngineFailure):
+        return send_how
+    return await _windows(case, pal, runtime, counter, base.value, started.run, started_how, send_how)
 
 
 async def _windows(
@@ -333,23 +544,29 @@ async def _windows(
     base: datetime,
     root_ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
     started_how: StartedHow,
+    send_started_how: SendStartedHow | None,
 ) -> DriveResult:
     reports: list[WindowReport] = []
     events: list[EventReport] = []
     last_event_window = max((e.window for e in case.events), default=0)
     ended_all = False
     for window in range(MAX_WINDOWS):
+        window_started = time.monotonic()
         if window > 0:
             failure = await _jump_to(runtime, base + TIME_UNIT * window, window)
             if failure is not None:
                 return failure
         for index, event in enumerate(case.events):
             if event.window == window:
-                sent = await _send_event(runtime, pal, index, event)
+                sent = (
+                    await repeat_start(runtime.app, pal, case, index, event)
+                    if isinstance(event.kind, RepeatStart)
+                    else await send_event(runtime.app, pal, index, event)
+                )
                 if isinstance(sent, EngineFailure):
                     return sent
                 events.append(sent)
-        settled = await _settle(runtime, counter, window)
+        settled = await _settle(runtime, counter, window, window_started)
         if isinstance(settled, (EngineFailure, GridViolation)):
             return settled
         reports.append(settled)
@@ -366,6 +583,7 @@ async def _windows(
     return Driven(
         root=root,
         started_how=started_how,
+        send_started_how=send_started_how,
         steps=counter.steps,
         windows=tuple(reports),
         faults=_fault_reports(case.faults, counter),

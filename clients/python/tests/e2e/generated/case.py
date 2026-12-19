@@ -25,13 +25,21 @@ PaletteTaskName = Literal[
     'gen_task_exponential',
     'gen_task_slow',
     'gen_task_fanout',
+    'gen_task_refuse',
+    'gen_task_wait',
     'gen_db_step',
     'gen_db_step_retry',
+    'gen_hook_task',
 ]
 StepKindName = Literal['queued', 'inline', 'database']
 SignalNameText = Literal['GenNote', 'GenTight', 'GenAsk']
 ListLimit = Literal['per_creating_run', 'none']
 AtParentEnd = Literal['CANCEL', 'KEEP_RUNNING']
+RunningStepsName = Literal['LET_RUNNING_STEPS_FINISH', 'STOP_RUNNING_STEPS']
+KeepName = Literal['forever', 'long']
+ReadKindName = Literal['now', 'new_id', 'origin', 'root_origin', 'segment_steps_left', 'patch_applies']
+"""The context reads that the model cannot give an answer for. Their answer must be the same on every execution of the body
+at the same position (D29, DUR-16, DUR-18, DUR-25)."""
 
 # --- Work and its script ---------------------------------------------------------------------------------------
 
@@ -58,11 +66,13 @@ Behaviour: TypeAlias = ScriptOk | ScriptDeclaredError | ScriptRaises
 
 @dataclass(frozen=True, slots=True)
 class Work:
-    """One task run. Attempt n runs `script[min(n, len(script)) - 1]`."""
+    """One task run. Attempt n runs `script[min(n, len(script)) - 1]`. `hook=True`: one task end hook starts when a step or
+    graph node of this work ends (R18, R56)."""
 
     path: str
     palette_task: PaletteTaskName
     script: tuple[Behaviour, ...]
+    hook: bool = False
 
 
 # --- Durable statements ----------------------------------------------------------------------------------------
@@ -186,8 +196,73 @@ class Sleep:
     units: int
 
 
+@dataclass(frozen=True, slots=True)
+class Publish:
+    """Publish `text` as the value `gen_published` of this run (DUR-15). Readers see the latest published value."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class Read:
+    """Read the context value `kind`. The body records no answer in its summary: the answers of all executions are logged."""
+
+    kind: ReadKindName
+
+
+@dataclass(frozen=True, slots=True)
+class Record:
+    """Record `text` with `ctx.record` (DUR-16). The summary holds the answer, which is `text`."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class SendKey:
+    """The key of a keyed send: `Once(text, keep=...)`. `forever` is `Once.forever`; `long` keeps the key past the last window
+    (`KEY_KEEP_LONG_UNITS`). A key is used only in the body of one run."""
+
+    text: str
+    keep: KeepName
+
+
+@dataclass(frozen=True, slots=True)
+class Send:
+    """Send a task run that this run does not wait for (`ctx.send`, or `ctx.send_keyed` with a key). The summary records the
+    answer: `sent`, `replayed` (the key named the run of an equal earlier send; `work` equals that send's work),
+    `key_conflict` (the key names a run made from another work) or `run_limit_full` (the task's limit refused it)."""
+
+    work: Work
+    key: SendKey | None
+
+
+@dataclass(frozen=True, slots=True)
+class StartRun:
+    """Start a workflow run that this run does not wait for and does not own (`ctx.start`, or `ctx.start_keyed` with a key): a
+    root of its own tree, so the end of this run does not reach it. The summary records the answer: `started`, `replayed` (the
+    key named the run of an earlier, equal start; `child` equals that start's child), `key_conflict` (the key names a run made
+    from another child). A key text names one send or one start."""
+
+    child: Run
+    key: SendKey | None
+
+
 Stmt: TypeAlias = (
-    RunStep | StartStep | StartStepList | RunChild | StartChild | WaitFirst | WaitAll | WaitAllList | StopSteps | Sleep
+    RunStep
+    | StartStep
+    | StartStepList
+    | RunChild
+    | StartChild
+    | WaitFirst
+    | WaitAll
+    | WaitAllList
+    | StopSteps
+    | Sleep
+    | Publish
+    | Read
+    | Record
+    | Send
+    | StartRun
 )
 
 
@@ -203,7 +278,27 @@ class ReturnErr:
     code: str
 
 
-Ending: TypeAlias = ReturnOk | ReturnErr
+@dataclass(frozen=True, slots=True)
+class BodyRaises:
+    """The body raises after its last statement. The engine blocks the run (D34, R39 `UNHANDLED_EXCEPTION`): it stays open, with
+    no end, until an outside cancel closes it (R33). Only the root may end this way; the case holds one cancel of the root in a
+    window after the body can have raised, and no signal to the root."""
+
+
+FinalEnding: TypeAlias = ReturnOk | ReturnErr | BodyRaises
+
+
+@dataclass(frozen=True, slots=True)
+class NewSegment:
+    """Return `ctx.new_segment(workflow, input)`: the segment is sealed and the run goes on at line 1 of the new segment with
+    `body` and `ending`, at `version` (D45, D46)."""
+
+    version: Literal[1, 2]
+    body: tuple[Stmt, ...]
+    ending: FinalEnding
+
+
+Ending: TypeAlias = ReturnOk | ReturnErr | BodyRaises | NewSegment
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,7 +306,7 @@ class Durable:
     """A durable run."""
 
     path: str
-    version: Literal[1]
+    version: Literal[1, 2]
     body: tuple[Stmt, ...]
     ending: Ending
 
@@ -334,7 +429,50 @@ class SendSignal:
     dedup_key: str | None
 
 
-EventKind: TypeAlias = SendSignal
+@dataclass(frozen=True, slots=True)
+class CancelRun:
+    """An outside cancel of the run at `path` with the running-steps policy `running_steps` (R31). The run ends cancelled
+    (`CANCELLED_BY_OPERATOR`); its open steps and `CANCEL` children end cancelled (R32). Its window holds no other event."""
+
+    path: str
+    running_steps: RunningStepsName
+
+
+@dataclass(frozen=True, slots=True)
+class PauseRun:
+    """An outside pause of the durable run at `path` (R34, CMD-3). A run that already ended refuses it with RunAlreadyEnded;
+    one already paused answers AlreadyInTargetState."""
+
+    path: str
+
+
+@dataclass(frozen=True, slots=True)
+class ResumeRun:
+    """An outside resume of the durable run at `path` (R34, CMD-4). A run that already ended refuses it with RunAlreadyEnded;
+    one not paused answers AlreadyInTargetState."""
+
+    path: str
+
+
+@dataclass(frozen=True, slots=True)
+class MoveToVersion:
+    """An outside `move_to_version` of the durable run at `path` to `version` (D38, D44)."""
+
+    path: str
+    version: Literal[1, 2]
+
+
+@dataclass(frozen=True, slots=True)
+class RepeatStart:
+    """An outside repeat of the keyed start of the root run (`Case.root_start` is `KeyedStart`): the same key again. With the
+    same input the engine answers with the run of the first start (`replayed`); with another input it answers `key_conflict`
+    (the key names a run made from another request). A repeat starts no run. `path` is the path of the root."""
+
+    path: str
+    same_input: bool
+
+
+EventKind: TypeAlias = SendSignal | CancelRun | PauseRun | ResumeRun | MoveToVersion | RepeatStart
 
 
 @dataclass(frozen=True, slots=True)
@@ -354,6 +492,32 @@ class Fault:
 
 
 @dataclass(frozen=True, slots=True)
+class PlainStart:
+    """The root run is started with no key."""
+
+
+@dataclass(frozen=True, slots=True)
+class KeyedStart:
+    """The root run is started with a key (`start_keyed`). `lose_first_reply`: the engine commits the start and loses the reply
+    once; the library repeats the call inside the call (same key, same input), so the caller sees the run of the first copy."""
+
+    lose_first_reply: bool
+
+
+RootStart: TypeAlias = PlainStart | KeyedStart
+
+
+@dataclass(frozen=True, slots=True)
+class KeyedSendRoot:
+    """A task run sent from outside the program tree with a key (a second root). `lose_first_reply`: the reply of the
+    committed send is lost once; the library repeats the call inside the call, so the caller sees the run of the first copy."""
+
+    work: Work
+    key: SendKey
+    lose_first_reply: bool
+
+
+@dataclass(frozen=True, slots=True)
 class Case:
     """One generated case. `seed` is 16 lowercase hex digits."""
 
@@ -364,6 +528,8 @@ class Case:
     program: Run
     events: tuple[Event, ...]
     faults: tuple[Fault, ...]
+    root_start: RootStart = PlainStart()
+    root_send: KeyedSendRoot | None = None
 
 
 # --- Canonical JSON --------------------------------------------------------------------------------------------

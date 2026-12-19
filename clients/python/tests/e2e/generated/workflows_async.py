@@ -23,6 +23,7 @@ from tests.e2e.generated.case import (
     AllOf,
     AnyOf,
     ArrivalMember,
+    BodyRaises,
     ChildNode,
     Durable,
     Graph,
@@ -32,17 +33,25 @@ from tests.e2e.generated.case import (
     OnFail,
     OnFailContinue,
     OnFailReturnErr,
+    NewSegment,
     OnFailReturnOutcome,
     PendingMember,
     QuorumOf,
+    ReadKindName,
     ReturnErr,
     ReturnOk,
     RunChild,
     RunStep,
     SignalWaitNode,
+    Publish,
+    Read,
+    Record,
+    Send,
+    SendKey,
     Sleep,
     SleepNode,
     StartChild,
+    StartRun,
     StartStep,
     StartStepList,
     StepKindName,
@@ -54,13 +63,17 @@ from tests.e2e.generated.case import (
     WaitFirst,
     Work,
 )
+from tests.e2e.generated.bounds import KEY_KEEP_LONG_UNITS
 from tests.e2e.generated.check_inputs import CHECK_INPUTS
 from tests.e2e.generated.palette_plan import Placement
 from tests.e2e.generated.palette_types import (
+    GEN_PATCH,
+    GEN_PUBLISHED,
     BoundSpec,
     GenAsk,
     GenError,
     GenNote,
+    GenPublished,
     GenTight,
     NodeValue,
     RunIn,
@@ -76,7 +89,21 @@ from tests.e2e.generated.program_text import (
     units,
     work_input,
 )
-from tests.e2e.generated.interpreter_support import JsonEntry, RunState, WorkflowSet, payload_text, trail_of, wait_answer
+from tests.e2e.generated.interpreter_support import (
+    JsonEntry,
+    ReadLog,
+    BodyRaised,
+    ReadRecord,
+    RunState,
+    SendLog,
+    SendRecord,
+    StartLog,
+    StartRecord,
+    WorkflowSet,
+    payload_text,
+    trail_of,
+    wait_answer,
+)
 from tests.e2e.generated.tasks import TaskSet
 from tests.e2e.generated.views import view_of_outcome
 
@@ -85,13 +112,21 @@ def build_workflows(
     durable: Placement,
     graph: Placement,
     inline_allowed: bool,
+    read_log: ReadLog,
+    send_log: SendLog,
+    start_log: StartLog,
     check_inputs: tuple[RunIn, *tuple[RunIn, ...]] = CHECK_INPUTS,
     graph_waits_on_without: frozenset[str] = frozenset(),
 ) -> WorkflowSet:
-    """The durable and graph definitions, calling `tasks`. `inline_allowed`: every task of the inline arms runs in the seat
-    kind of the wake-up (the check refuses an inline step of any other kind); a plan that does not allow it has no inline arms.
-    `check_inputs`: the inputs that `horsies check` builds the graph from. `graph_waits_on_without`: palette task names that
-    the graph does not list in `waits_on` (the invalid-program mutations use both; a valid palette uses the defaults)."""
+    """The durable and graph definitions, calling `tasks`. Each read of a body adds a record to `read_log`, each send that
+    made or named a task run adds one to `send_log`, each start of a run adds one to `start_log`. `inline_allowed`: every
+    task of the inline arms runs in the seat kind of the wake-up (the check refuses an inline step of any other kind); a
+    plan that does not allow it has no inline arms. `check_inputs`: the inputs that `horsies check` builds the graph from.
+    `graph_waits_on_without`: palette task names that the graph does not list in `waits_on` (the invalid-program
+    mutations use both; a valid palette uses the defaults)."""
+
+    def hooks_of(work: Work) -> tuple[horsies.EndHook, ...]:
+        return (horsies.EndHook.task(tasks.gen_hook_task),) if work.hook else ()
 
     async def step_call(ctx: horsies.AsyncWorkflowContext, kind: StepKindName, work: Work) -> Any:
         step_in = work_input(work, kind)
@@ -106,17 +141,17 @@ def build_workflows(
     async def queued_call(ctx: horsies.AsyncWorkflowContext, work: Work, step_in: WorkIn) -> Any:
         match work.palette_task:
             case 'gen_task_none':
-                return await ctx.run_step(tasks.gen_task_none, step_in)
+                return await ctx.run_step(tasks.gen_task_none, step_in, end_hooks=hooks_of(work))
             case 'gen_task_declared':
-                return await ctx.run_step(tasks.gen_task_declared, step_in)
+                return await ctx.run_step(tasks.gen_task_declared, step_in, end_hooks=hooks_of(work))
             case 'gen_task_loss':
-                return await ctx.run_step(tasks.gen_task_loss, step_in)
+                return await ctx.run_step(tasks.gen_task_loss, step_in, end_hooks=hooks_of(work))
             case 'gen_task_exponential':
-                return await ctx.run_step(tasks.gen_task_exponential, step_in)
+                return await ctx.run_step(tasks.gen_task_exponential, step_in, end_hooks=hooks_of(work))
             case 'gen_task_slow':
-                return await ctx.run_step(tasks.gen_task_slow, step_in)
+                return await ctx.run_step(tasks.gen_task_slow, step_in, end_hooks=hooks_of(work))
             case 'gen_task_fanout':
-                return await ctx.run_step(tasks.gen_task_fanout, step_in)
+                return await ctx.run_step(tasks.gen_task_fanout, step_in, end_hooks=hooks_of(work))
             case _:
                 raise AssertionError(f'{work.path}: {work.palette_task} is no queued task')
 
@@ -125,15 +160,15 @@ def build_workflows(
         async def inline_call(ctx: horsies.AsyncWorkflowContext, work: Work, step_in: WorkIn) -> Any:
             match work.palette_task:
                 case 'gen_task_none':
-                    return await ctx.run_inline_step(tasks.gen_task_none, step_in)
+                    return await ctx.run_inline_step(tasks.gen_task_none, step_in, end_hooks=hooks_of(work))
                 case 'gen_task_declared':
-                    return await ctx.run_inline_step(tasks.gen_task_declared, step_in)
+                    return await ctx.run_inline_step(tasks.gen_task_declared, step_in, end_hooks=hooks_of(work))
                 case 'gen_task_loss':
-                    return await ctx.run_inline_step(tasks.gen_task_loss, step_in)
+                    return await ctx.run_inline_step(tasks.gen_task_loss, step_in, end_hooks=hooks_of(work))
                 case 'gen_task_exponential':
-                    return await ctx.run_inline_step(tasks.gen_task_exponential, step_in)
+                    return await ctx.run_inline_step(tasks.gen_task_exponential, step_in, end_hooks=hooks_of(work))
                 case 'gen_task_slow':
-                    return await ctx.run_inline_step(tasks.gen_task_slow, step_in)
+                    return await ctx.run_inline_step(tasks.gen_task_slow, step_in, end_hooks=hooks_of(work))
                 case _:
                     raise AssertionError(f'{work.path}: {work.palette_task} is no inline task')
 
@@ -145,9 +180,9 @@ def build_workflows(
     async def database_call(ctx: horsies.AsyncWorkflowContext, work: Work, step_in: WorkIn) -> Any:
         match work.palette_task:
             case 'gen_db_step':
-                return await ctx.run_database_step(tasks.gen_db_step, step_in)
+                return await ctx.run_database_step(tasks.gen_db_step, step_in, end_hooks=hooks_of(work))
             case 'gen_db_step_retry':
-                return await ctx.run_database_step(tasks.gen_db_step_retry, step_in)
+                return await ctx.run_database_step(tasks.gen_db_step_retry, step_in, end_hooks=hooks_of(work))
             case _:
                 raise AssertionError(f'{work.path}: {work.palette_task} is no database step')
 
@@ -155,32 +190,120 @@ def build_workflows(
         step_in = work_input(work, 'queued')
         match work.palette_task:
             case 'gen_task_none':
-                return await ctx.start_step(tasks.gen_task_none, step_in)
+                return await ctx.start_step(tasks.gen_task_none, step_in, end_hooks=hooks_of(work))
             case 'gen_task_declared':
-                return await ctx.start_step(tasks.gen_task_declared, step_in)
+                return await ctx.start_step(tasks.gen_task_declared, step_in, end_hooks=hooks_of(work))
             case 'gen_task_loss':
-                return await ctx.start_step(tasks.gen_task_loss, step_in)
+                return await ctx.start_step(tasks.gen_task_loss, step_in, end_hooks=hooks_of(work))
             case 'gen_task_exponential':
-                return await ctx.start_step(tasks.gen_task_exponential, step_in)
+                return await ctx.start_step(tasks.gen_task_exponential, step_in, end_hooks=hooks_of(work))
             case 'gen_task_slow':
-                return await ctx.start_step(tasks.gen_task_slow, step_in)
+                return await ctx.start_step(tasks.gen_task_slow, step_in, end_hooks=hooks_of(work))
             case 'gen_task_fanout':
-                return await ctx.start_step(tasks.gen_task_fanout, step_in)
+                return await ctx.start_step(tasks.gen_task_fanout, step_in, end_hooks=hooks_of(work))
             case _:
                 raise AssertionError(f'{work.path}: {work.palette_task} is no queued task')
 
+    def once_of(key: SendKey) -> horsies.Once:
+        match key.keep:
+            case 'forever':
+                return horsies.Once.forever(key.text)
+            case 'long':
+                return horsies.Once(key.text, keep=units(KEY_KEEP_LONG_UNITS))
+
+    async def send_plain(ctx: horsies.AsyncWorkflowContext, work: Work, step_in: WorkIn) -> Any:
+        match work.palette_task:
+            case 'gen_task_none':
+                return await ctx.send(tasks.gen_task_none, step_in)
+            case 'gen_task_declared':
+                return await ctx.send(tasks.gen_task_declared, step_in)
+            case 'gen_task_loss':
+                return await ctx.send(tasks.gen_task_loss, step_in)
+            case 'gen_task_exponential':
+                return await ctx.send(tasks.gen_task_exponential, step_in)
+            case 'gen_task_slow':
+                return await ctx.send(tasks.gen_task_slow, step_in)
+            case 'gen_task_refuse':
+                return await ctx.send(tasks.gen_task_refuse, step_in)
+            case 'gen_task_wait':
+                return await ctx.send(tasks.gen_task_wait, step_in)
+            case _:
+                raise AssertionError(f'{work.path}: {work.palette_task} cannot be sent')
+
+    async def send_keyed(ctx: horsies.AsyncWorkflowContext, work: Work, step_in: WorkIn, once: horsies.Once) -> Any:
+        match work.palette_task:
+            case 'gen_task_none':
+                return await ctx.send_keyed(tasks.gen_task_none, step_in, key=once)
+            case 'gen_task_declared':
+                return await ctx.send_keyed(tasks.gen_task_declared, step_in, key=once)
+            case 'gen_task_loss':
+                return await ctx.send_keyed(tasks.gen_task_loss, step_in, key=once)
+            case 'gen_task_exponential':
+                return await ctx.send_keyed(tasks.gen_task_exponential, step_in, key=once)
+            case 'gen_task_slow':
+                return await ctx.send_keyed(tasks.gen_task_slow, step_in, key=once)
+            case 'gen_task_refuse':
+                return await ctx.send_keyed(tasks.gen_task_refuse, step_in, key=once)
+            case 'gen_task_wait':
+                return await ctx.send_keyed(tasks.gen_task_wait, step_in, key=once)
+            case _:
+                raise AssertionError(f'{work.path}: {work.palette_task} cannot be sent')
+
+    async def send_call(ctx: horsies.AsyncWorkflowContext, work: Work, key: SendKey | None, sender: str) -> str:
+        """The answer word of one send, in the form of the model: `sent`, `replayed`, `key_conflict`, `run_limit_full`. A send
+        that made or named a task run adds its ref to the send log."""
+        step_in = work_input(work, 'queued')
+        outcome = await (send_plain(ctx, work, step_in) if key is None else send_keyed(ctx, work, step_in, once_of(key)))
+        match outcome:
+            case horsies.Sent(run=run, already_sent=already_sent):
+                send_log.append(SendRecord(sender, work.path, work.palette_task, run))
+                return 'replayed' if already_sent else 'sent'
+            case horsies.KeyConflict():
+                return 'key_conflict'
+            case horsies.NotSent(reason=horsies.RunLimitFull()):
+                return 'run_limit_full'
+            case _:
+                return f'unmodelled {outcome!r}'
+
+    async def start_root_call(ctx: horsies.AsyncWorkflowContext, child: Durable | Graph, key: SendKey | None, sender: str) -> str:
+        """The answer word of one `StartRun`: `started`, `replayed`, `key_conflict`. A start that made or named a run adds its
+        maker to the start log."""
+        step_in = run_input(child)
+        match child:
+            case Durable(version=version):
+                definition = gen_durable_v1 if version == 1 else gen_durable_v2
+                outcome = await (
+                    ctx.start(definition, step_in)
+                    if key is None
+                    else ctx.start_keyed(definition, step_in, key=once_of(key))
+                )
+            case Graph():
+                outcome = await (
+                    ctx.start(gen_graph, step_in) if key is None else ctx.start_keyed(gen_graph, step_in, key=once_of(key))
+                )
+        match outcome:
+            case horsies.Started(already_started=already_started):
+                start_log.append(StartRecord(sender, child.path))
+                return 'replayed' if already_started else 'started'
+            case horsies.KeyConflict(run=_):
+                return 'key_conflict'
+            case _:
+                return f'unmodelled {outcome!r}'
+
     async def run_child_call(ctx: horsies.AsyncWorkflowContext, child: Durable | Graph) -> Any:
         match child:
-            case Durable():
-                return await ctx.run_child(gen_durable_v1, run_input(child))
+            case Durable(version=version):
+                return await ctx.run_child(gen_durable_v1 if version == 1 else gen_durable_v2, run_input(child))
             case Graph():
                 return await ctx.run_child(gen_graph, run_input(child))
 
     async def start_child_call(ctx: horsies.AsyncWorkflowContext, child: Durable | Graph, keep_running: bool) -> Any:
         at_parent_end = horsies.ChildAtParentEnd.KEEP_RUNNING if keep_running else horsies.ChildAtParentEnd.CANCEL
         match child:
-            case Durable():
-                return await ctx.start_child(gen_durable_v1, run_input(child), when_parent_ends=at_parent_end)
+            case Durable(version=version):
+                return await ctx.start_child(
+                    gen_durable_v1 if version == 1 else gen_durable_v2, run_input(child), when_parent_ends=at_parent_end
+                )
             case Graph():
                 return await ctx.start_child(gen_graph, run_input(child), when_parent_ends=at_parent_end)
 
@@ -228,6 +351,22 @@ def build_workflows(
                 entry['signal'] = signal
                 entry['payload'] = payload_text(inner.payload)
 
+    async def read_call(ctx: horsies.AsyncWorkflowContext, kind: ReadKindName) -> str:
+        """The answer of a context read, as text."""
+        match kind:
+            case 'now':
+                return (await ctx.now()).isoformat()
+            case 'new_id':
+                return str(await ctx.new_id())
+            case 'origin':
+                return repr(ctx.origin())
+            case 'root_origin':
+                return repr(ctx.root_origin())
+            case 'segment_steps_left':
+                return str(ctx.segment_steps_left())
+            case 'patch_applies':
+                return str(await ctx.patch_applies(GEN_PATCH))
+
     async def execute(ctx: horsies.AsyncWorkflowContext, state: RunState, index: int, stmt: object, path: str) -> Any:
         """Runs one statement. Gives `None` to go on, or the end of the body."""
         entry: JsonEntry = {'i': index}
@@ -271,6 +410,31 @@ def build_workflows(
                 await ctx.sleep(units(count))
                 entry['s'] = 'sleep'
                 state.entries.append(entry)
+            case Publish(text=text):
+                await ctx.publish(GEN_PUBLISHED, GenPublished(text=text))
+                entry['s'] = 'publish'
+                state.entries.append(entry)
+            case Read(kind=kind):
+                answer = await read_call(ctx, kind)
+                read_log.append(ReadRecord(path, index, kind, answer))
+                entry['s'] = 'read'
+                entry['kind'] = kind
+                state.entries.append(entry)
+            case Send(work=work, key=key):
+                entry['s'] = 'send'
+                entry['answer'] = await send_call(ctx, work, key, path)
+                state.entries.append(entry)
+            case StartRun(child=child, key=key):
+                entry['s'] = 'start_run'
+                entry['answer'] = await start_root_call(ctx, child, key, path)
+                state.entries.append(entry)
+            case Record(text=text):
+                recorded = await ctx.record(lambda: text)
+                assert isinstance(recorded, horsies.Ok), recorded
+                read_log.append(ReadRecord(path, index, 'record', recorded.value))
+                entry['s'] = 'record'
+                entry['value'] = recorded.value
+                state.entries.append(entry)
             case _:
                 raise AssertionError(f'{path}: unknown statement {stmt!r}')
         return None
@@ -287,6 +451,17 @@ def build_workflows(
                 return horsies.Ok(RunSummary(path=spec.path, entries=tuple(entry_text(e) for e in state.entries)))
             case ReturnErr(code=code):
                 return horsies.Err(GenError(error_code=code, path=spec.path, trail=trail_of(state)))
+            case NewSegment(version=version, body=next_body, ending=next_ending):
+                next_spec = Durable(spec.path, version, next_body, next_ending)
+                target = gen_durable_v1 if version == 1 else gen_durable_v2
+                made = ctx.new_segment(target, run_input(next_spec))
+                match made:
+                    case horsies.Ok(segment):
+                        return segment
+                    case horsies.Err() as refused:
+                        raise AssertionError(f'{spec.path}: new_segment refused: {refused}')
+            case BodyRaises():
+                raise BodyRaised(f'{spec.path}: the body raises after its last statement')
 
     def join_of(join: Join, nodes: dict[str, Any]) -> Any:
         members = [nodes[ref.node].ended() if ref.ended else nodes[ref.node] for ref in join.refs]
@@ -320,25 +495,25 @@ def build_workflows(
         waits_for = waits_for_of(node.waits_for, nodes)
         match node.work.palette_task:
             case 'gen_task_none':
-                return g.task(node.id, tasks.gen_task_none, step_in, waits_for=waits_for)
+                return g.task(node.id, tasks.gen_task_none, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_declared':
-                return g.task(node.id, tasks.gen_task_declared, step_in, waits_for=waits_for)
+                return g.task(node.id, tasks.gen_task_declared, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_loss':
-                return g.task(node.id, tasks.gen_task_loss, step_in, waits_for=waits_for)
+                return g.task(node.id, tasks.gen_task_loss, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_exponential':
-                return g.task(node.id, tasks.gen_task_exponential, step_in, waits_for=waits_for)
+                return g.task(node.id, tasks.gen_task_exponential, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_slow':
-                return g.task(node.id, tasks.gen_task_slow, step_in, waits_for=waits_for)
+                return g.task(node.id, tasks.gen_task_slow, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_fanout':
-                return g.task(node.id, tasks.gen_task_fanout, step_in, waits_for=waits_for)
+                return g.task(node.id, tasks.gen_task_fanout, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case _:
                 raise AssertionError(f'{node.id}: {node.work.palette_task} is no queued task')
 
     def add_child_node(g: horsies.GraphBuilder, node: ChildNode, nodes: dict[str, Any]) -> Any:
         waits_for = waits_for_of(node.waits_for, nodes)
         match node.child:
-            case Durable():
-                return g.child(node.id, gen_durable_v1, run_input(node.child), waits_for=waits_for)
+            case Durable(version=version):
+                return g.child(node.id, gen_durable_v1 if version == 1 else gen_durable_v2, run_input(node.child), waits_for=waits_for)
             case Graph():
                 return g.child(node.id, gen_graph, run_input(node.child), waits_for=waits_for)
 
@@ -373,13 +548,15 @@ def build_workflows(
         return g.end(output=nodes[spec.end.output], completes_when=join_of(spec.end.completes_when, nodes))
 
     @horsies.durable_function(
-        'gen_durable', version=1, execution=durable.execution, deadline=None, signals=(GenNote, GenTight, GenAsk)
+        'gen_durable', version=1, execution=durable.execution, deadline=None, signals=(GenNote, GenTight, GenAsk),
+        published=(GEN_PUBLISHED,), patches=(GEN_PATCH,),
     )
     async def gen_durable_v1(ctx: horsies.AsyncWorkflowContext, value: RunIn) -> horsies.WorkflowResult[RunSummary, GenError]:
         return await interpret_durable(ctx, value)
 
     @horsies.durable_function(
-        'gen_durable', version=2, execution=durable.execution, deadline=None, signals=(GenNote, GenTight, GenAsk)
+        'gen_durable', version=2, execution=durable.execution, deadline=None, signals=(GenNote, GenTight, GenAsk),
+        published=(GEN_PUBLISHED,), patches=(GEN_PATCH,),
     )
     async def gen_durable_v2(ctx: horsies.AsyncWorkflowContext, value: RunIn) -> horsies.WorkflowResult[RunSummary, GenError]:
         return await interpret_durable(ctx, value)
@@ -397,13 +574,23 @@ def build_workflows(
                     ('gen_task_exponential', tasks.gen_task_exponential),
                     ('gen_task_slow', tasks.gen_task_slow),
                     ('gen_task_fanout', tasks.gen_task_fanout),
+                    ('gen_hook_task', tasks.gen_hook_task),
                 )
                 if name not in graph_waits_on_without
             ),
             gen_durable_v1,
+            gen_durable_v2,
         ),
     )
     def gen_graph(g: horsies.GraphBuilder, value: RunIn) -> horsies.GraphEnd[NodeValue]:
         return build_graph(g, value)
 
+    targets = (
+        tasks.gen_task_none, tasks.gen_task_declared, tasks.gen_task_loss, tasks.gen_task_exponential,
+        tasks.gen_task_slow, tasks.gen_task_fanout, tasks.gen_task_refuse, tasks.gen_task_wait,
+        tasks.gen_db_step, tasks.gen_db_step_retry, tasks.gen_hook_task,
+        gen_durable_v1, gen_durable_v2, gen_graph,
+    )
+    gen_durable_v1._waits_on = targets
+    gen_durable_v2._waits_on = targets
     return WorkflowSet(durable_v1=gen_durable_v1, durable_v2=gen_durable_v2, graph=gen_graph)

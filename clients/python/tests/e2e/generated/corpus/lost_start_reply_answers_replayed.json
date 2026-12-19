@@ -1,0 +1,62 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 10,
+    "mode": "isolated",
+    "program": {
+      "body": [
+        {
+          "kind": "queued",
+          "on_fail": {
+            "t": "OnFailContinue"
+          },
+          "t": "RunStep",
+          "work": {
+            "hook": false,
+            "palette_task": "gen_task_none",
+            "path": "r.s0",
+            "script": [
+              {
+                "t": "ScriptOk"
+              }
+            ],
+            "t": "Work"
+          }
+        }
+      ],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "root_send": null,
+    "root_start": {
+      "lose_first_reply": true,
+      "t": "KeyedStart"
+    },
+    "runtime": "test_runtime",
+    "seed": "0000000000000262",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "signals_once",
+      "subject_kind": "the answer of the root start"
+    }
+  ],
+  "name": "lost_start_reply_answers_replayed",
+  "reason": "core item 62: a lost-reply repair answers what the first call caused (already_started false for the run this call started); the engine answers replayed today",
+  "saved_on": "2026-12-19",
+  "status": "open",
+  "target": {
+    "difference": null,
+    "engine_code": null,
+    "invariant": "signals_once",
+    "subject_kind": "the answer of the root start"
+  }
+}

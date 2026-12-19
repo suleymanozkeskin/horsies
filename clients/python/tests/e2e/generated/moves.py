@@ -24,12 +24,21 @@ from tests.e2e.generated.case import (
     AllOf,
     AnyOf,
     ArrivalMember,
+    BodyRaises,
     Case,
     ChildNode,
     Durable,
+    Ending,
     Event,
     Fault,
     Graph,
+    KeyedStart,
+    MoveToVersion,
+    NewSegment,
+    PauseRun,
+    ResumeRun,
+    PlainStart,
+    RepeatStart,
     GraphEnd,
     Join,
     JoinNode,
@@ -43,11 +52,17 @@ from tests.e2e.generated.case import (
     RunChild,
     RunStep,
     ScriptOk,
+    CancelRun,
     SendSignal,
     SignalWaitNode,
+    Publish,
+    Read,
+    Record,
+    Send,
     Sleep,
     SleepNode,
     StartChild,
+    StartRun,
     StartStep,
     StartStepList,
     Stmt,
@@ -79,6 +94,7 @@ def work_size(work: Work, kind: str = 'queued') -> int:
         + sum(0 if isinstance(b, ScriptOk) else 1 for b in work.script)
         + (0 if work.palette_task == SIMPLEST_TASK else 1)
         + (0 if kind == 'queued' else 1)
+        + (1 if work.hook else 0)
     )
 
 
@@ -102,6 +118,12 @@ def stmt_size(stmt: Stmt) -> int:
             return ELEMENT_UNITS
         case Sleep(units=units):
             return ELEMENT_UNITS + units
+        case Publish() | Read() | Record():
+            return ELEMENT_UNITS
+        case Send(work=work, key=key):
+            return ELEMENT_UNITS + work_size(work) + (0 if key is None else 1)
+        case StartRun(child=child, key=key):
+            return ELEMENT_UNITS + run_size(child) + (0 if key is None else 1)
 
 
 def node_size(node: Node) -> int:
@@ -122,21 +144,51 @@ def join_size(join: Join | None) -> int:
     return 0 if join is None else len(join.refs)
 
 
+def ending_size(ending: Ending) -> int:
+    match ending:
+        case ReturnOk():
+            return 0
+        case ReturnErr() | BodyRaises():
+            return 1
+        case NewSegment(body=body, ending=next_ending, version=version):
+            return 1 + sum(stmt_size(s) for s in body) + ending_size(next_ending) + (0 if version == 1 else 1)
+
+
 def run_size(run: Run) -> int:
     match run:
         case Durable(body=body, ending=ending):
-            return RUN_UNITS + sum(stmt_size(s) for s in body) + (0 if isinstance(ending, ReturnOk) else 1)
+            return RUN_UNITS + sum(stmt_size(s) for s in body) + ending_size(ending)
         case Graph(nodes=nodes, end=end):
             return RUN_UNITS + sum(node_size(n) for n in nodes) + join_size(end.completes_when)
 
 
 def event_size(event: Event) -> int:
-    kind = event.kind
-    return ELEMENT_UNITS + event.window + (0 if kind.match_key is None else 1) + (0 if kind.dedup_key is None else 1)
+    match event.kind:
+        case SendSignal(match_key=match_key, dedup_key=dedup_key):
+            return ELEMENT_UNITS + event.window + (0 if match_key is None else 1) + (0 if dedup_key is None else 1)
+        case CancelRun():
+            return ELEMENT_UNITS + event.window
+        case PauseRun() | ResumeRun():
+            return ELEMENT_UNITS + event.window
+        case MoveToVersion():
+            return ELEMENT_UNITS + event.window
+        case RepeatStart(same_input=same_input):
+            return ELEMENT_UNITS + event.window + (0 if same_input else 1)
 
 
 def fault_size(fault: Fault) -> int:
     return ELEMENT_UNITS + fault.step_index + CRASH_POINTS.index(fault.point)
+
+
+def start_size(case: Case) -> int:
+    match case.root_start:
+        case PlainStart():
+            base = 0
+        case KeyedStart(lose_first_reply=lose):
+            base = 1 + (1 if lose else 0)
+    if case.root_send is not None:
+        base += ELEMENT_UNITS + work_size(case.root_send.work) + 1 + (1 if case.root_send.lose_first_reply else 0)
+    return base
 
 
 def case_size(case: Case) -> int:
@@ -145,6 +197,7 @@ def case_size(case: Case) -> int:
         run_size(case.program)
         + sum(event_size(e) for e in case.events)
         + sum(fault_size(f) for f in case.faults)
+        + start_size(case)
         + (0 if case.mode == 'isolated' else 1)
     )
 
@@ -158,7 +211,7 @@ def with_children(run: Run, rewrite_child: Callable[[Run], Iterator[Run]]) -> It
         case Durable(body=body):
             for index, stmt in enumerate(body):
                 match stmt:
-                    case RunChild(child=child) | StartChild(child=child):
+                    case RunChild(child=child) | StartChild(child=child) | StartRun(child=child):
                         for variant in rewrite_child(child):
                             yield dataclasses.replace(
                                 run, body=(*body[:index], dataclasses.replace(stmt, child=variant), *body[index + 1 :])
@@ -253,7 +306,7 @@ def labels_made_by(stmt: Stmt) -> tuple[str, ...]:
             return (label,)
         case WaitFirst(members=members):
             return tuple(m.label for m in members if isinstance(m, ArrivalMember))
-        case RunStep() | RunChild() | WaitAll() | WaitAllList() | StopSteps() | Sleep():
+        case RunStep() | RunChild() | WaitAll() | WaitAllList() | StopSteps() | Sleep() | Publish() | Read() | Record() | Send() | StartRun():
             return ()
 
 
@@ -300,7 +353,7 @@ def child_edits(run: Run) -> Iterator[Run]:
         case Durable(body=body):
             for index, stmt in enumerate(body):
                 match stmt:
-                    case RunChild() | StartChild():
+                    case RunChild() | StartChild() | StartRun():
                         yield dataclasses.replace(run, body=body_without(body, frozenset({index})))
                     case _:
                         pass
@@ -313,6 +366,8 @@ def child_edits(run: Run) -> Iterator[Run]:
                         yield dataclasses.replace(
                             run, body=(*body[:index], StartStep(label=label, work=stand_in(child)), *body[index + 1 :])
                         )
+                    case StartRun(child=child, key=key):
+                        yield dataclasses.replace(run, body=(*body[:index], Send(stand_in(child), key), *body[index + 1 :]))
                     case _:
                         pass
         case Graph(nodes=nodes):
@@ -351,7 +406,7 @@ def hoist_edits(run: Run) -> Iterator[Run]:
         case Durable(body=body):
             for index, stmt in enumerate(body):
                 match stmt:
-                    case RunChild(child=child) | StartChild(child=child):
+                    case RunChild(child=child) | StartChild(child=child) | StartRun(child=child):
                         for grandchild in child_runs(child):
                             yield dataclasses.replace(
                                 run, body=(*body[:index], dataclasses.replace(stmt, child=grandchild), *body[index + 1 :])
@@ -368,7 +423,9 @@ def hoist_edits(run: Run) -> Iterator[Run]:
 
 
 def work_edits(work: Work) -> Iterator[Work]:
-    """The smaller versions of one work: the script, then the palette task."""
+    """The smaller versions of one work: the hook, the script, then the palette task."""
+    if work.hook:
+        yield dataclasses.replace(work, hook=False)
     if work.script != (ScriptOk(),):
         yield dataclasses.replace(work, script=(ScriptOk(),))
     if len(work.script) > 1:
@@ -396,6 +453,11 @@ def _stmt_edits(stmt: Stmt) -> Iterator[Stmt]:
         case StartStep(label=label, work=work):
             for smaller in work_edits(work):
                 yield StartStep(label, smaller)
+        case Send(work=work, key=key):
+            for smaller in work_edits(work):
+                yield Send(smaller, key)
+            if key is not None:
+                yield Send(work, None)
         case StartStepList(label=label, works=works, limit=limit):
             if len(works) > 1:
                 yield StartStepList(label, works[:-1], limit)
@@ -414,7 +476,7 @@ def _stmt_edits(stmt: Stmt) -> Iterator[Stmt]:
         case Sleep(units=units):
             for value in smaller_units(units):
                 yield Sleep(value)
-        case StartChild() | WaitAll() | WaitAllList() | StopSteps():
+        case StartChild() | StartRun() | WaitAll() | WaitAllList() | StopSteps() | Publish() | Read() | Record():
             return
 
 
@@ -442,7 +504,7 @@ def simplify_edits(run: Run) -> Iterator[Run]:
             for index, stmt in enumerate(body):
                 for smaller in _stmt_edits(stmt):
                     yield dataclasses.replace(run, body=(*body[:index], smaller, *body[index + 1 :]))
-            if isinstance(ending, ReturnErr):
+            if not isinstance(ending, ReturnOk):
                 yield dataclasses.replace(run, ending=ReturnOk())
         case Graph(nodes=nodes):
             for index, node in enumerate(nodes):
@@ -484,11 +546,33 @@ def event_moves(case: Case) -> Iterator[Case]:
             if 0 <= window < event.window:
                 moved = dataclasses.replace(event, window=window)
                 yield dataclasses.replace(case, events=(*events[:index], moved, *events[index + 1 :]))
-        if kind.dedup_key is not None:
+        if isinstance(kind, RepeatStart) and not kind.same_input:
+            same = dataclasses.replace(event, kind=RepeatStart(kind.path, True))
+            yield dataclasses.replace(case, events=(*events[:index], same, *events[index + 1 :]))
+        if isinstance(kind, SendSignal) and kind.dedup_key is not None:
             moved_kind = SendSignal(kind.path, kind.signal, kind.payload, kind.match_key, None)
             yield dataclasses.replace(
                 case, events=(*events[:index], dataclasses.replace(event, kind=moved_kind), *events[index + 1 :])
             )
+
+
+def start_moves(case: Case) -> Iterator[Case]:
+    """A lost reply becomes a kept one; a keyed start with no repeat becomes a plain start; the root send goes, or its lost
+    reply becomes kept."""
+    if case.root_send is not None:
+        yield dataclasses.replace(case, root_send=None)
+        if case.root_send.lose_first_reply:
+            yield dataclasses.replace(case, root_send=dataclasses.replace(case.root_send, lose_first_reply=False))
+    match case.root_start:
+        case PlainStart():
+            return
+        case KeyedStart(lose_first_reply=lose):
+            match lose:
+                case True:
+                    yield dataclasses.replace(case, root_start=KeyedStart(False))
+                case False:
+                    if not any(isinstance(e.kind, RepeatStart) for e in case.events):
+                        yield dataclasses.replace(case, root_start=PlainStart())
 
 
 def program_moves(case: Case, edit: Callable[[Run], Iterator[Run]]) -> Iterator[Case]:
@@ -505,6 +589,7 @@ def raw_candidates(case: Case) -> Iterator[Case]:
     """Every edit of the case, in the order of the design, not yet checked."""
     yield from fault_moves(case)
     yield from event_moves(case)
+    yield from start_moves(case)
     yield from program_moves(case, child_edits)
     yield from program_moves(case, statement_edits)
     yield from program_moves(case, hoist_edits)

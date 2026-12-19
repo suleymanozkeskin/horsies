@@ -1,318 +1,331 @@
 {
- "case": {
-  "events": [],
-  "faults": [],
-  "gen_version": 1,
-  "mode": "shared_async",
-  "program": {
-   "end": {
-    "completes_when": {
-     "refs": [
-      {
-       "ended": false,
-       "node": "n1",
-       "t": "Ref"
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 10,
+    "mode": "shared_async",
+    "program": {
+      "end": {
+        "completes_when": {
+          "refs": [
+            {
+              "ended": false,
+              "node": "n1",
+              "t": "Ref"
+            },
+            {
+              "ended": true,
+              "node": "n2",
+              "t": "Ref"
+            },
+            {
+              "ended": false,
+              "node": "n3",
+              "t": "Ref"
+            }
+          ],
+          "t": "AllOf"
+        },
+        "output": "n1",
+        "t": "GraphEnd"
       },
-      {
-       "ended": true,
-       "node": "n2",
-       "t": "Ref"
+      "nodes": [
+        {
+          "bind": [],
+          "id": "n0",
+          "t": "TaskNode",
+          "waits_for": null,
+          "work": {
+            "hook": false,
+            "palette_task": "gen_task_none",
+            "path": "r.n0",
+            "script": [
+              {
+                "code": "ERR_A",
+                "t": "ScriptDeclaredError"
+              }
+            ],
+            "t": "Work"
+          }
+        },
+        {
+          "bind": [
+            {
+              "node": "n0",
+              "t": "OutcomeOf"
+            }
+          ],
+          "id": "n1",
+          "t": "TaskNode",
+          "waits_for": {
+            "refs": [
+              {
+                "ended": false,
+                "node": "n0",
+                "t": "Ref"
+              }
+            ],
+            "t": "AllOf"
+          },
+          "work": {
+            "hook": false,
+            "palette_task": "gen_task_declared",
+            "path": "r.n1",
+            "script": [
+              {
+                "t": "ScriptOk"
+              }
+            ],
+            "t": "Work"
+          }
+        },
+        {
+          "bind": [],
+          "id": "n2",
+          "t": "TaskNode",
+          "waits_for": null,
+          "work": {
+            "hook": false,
+            "palette_task": "gen_task_exponential",
+            "path": "r.n2",
+            "script": [
+              {
+                "code": "ERR_C",
+                "t": "ScriptDeclaredError"
+              },
+              {
+                "t": "ScriptOk"
+              },
+              {
+                "t": "ScriptOk"
+              }
+            ],
+            "t": "Work"
+          }
+        },
+        {
+          "bind": [],
+          "id": "n3",
+          "t": "TaskNode",
+          "waits_for": null,
+          "work": {
+            "hook": false,
+            "palette_task": "gen_task_exponential",
+            "path": "r.n3",
+            "script": [
+              {
+                "code": "ERR_C",
+                "t": "ScriptDeclaredError"
+              },
+              {
+                "code": "ERR_A",
+                "t": "ScriptDeclaredError"
+              },
+              {
+                "t": "ScriptOk"
+              }
+            ],
+            "t": "Work"
+          }
+        }
+      ],
+      "path": "r",
+      "t": "Graph"
+    },
+    "root_send": null,
+    "root_start": {
+      "t": "PlainStart"
+    },
+    "runtime": "test_runtime",
+    "seed": "0000000000000025",
+    "t": "Case"
+  },
+  "observation": {
+    "begin_ranks": {
+      "r.n0": 0
+    },
+    "drive": {
+      "ended_all": true,
+      "started_how": "started",
+      "steps": 22,
+      "windows": [
+        {
+          "advances": 14,
+          "window": 0,
+          "working_steps": 7
+        }
+      ]
+    },
+    "events": [],
+    "faults": [],
+    "gen_version": 7,
+    "ledger": {
+      "db_rows": {},
+      "effects": [],
+      "repeats": [],
+      "starts": [
+        {
+          "attempt": 1,
+          "has_run_id": true,
+          "input_digest": null,
+          "operation": 0,
+          "path": "r.n0",
+          "step_kind": "queued"
+        }
+      ]
+    },
+    "mode": "shared_async",
+    "open_runs": [],
+    "read_defects": [],
+    "reads": [],
+    "runs": {
+      "r": {
+        "end": {
+          "end": "FAILED",
+          "view": {
+            "class": "end_join_not_met"
+          }
+        },
+        "form": "graph",
+        "history": [
+          {
+            "event": "WorkflowRunStarted",
+            "workflow_name": "gen_graph",
+            "workflow_version": 1
+          },
+          {
+            "ended_how": "SUSPENDED",
+            "event": "WakeUpEnded",
+            "exit_kind": null,
+            "exit_value": null,
+            "generation": 1,
+            "steps_recorded": 3
+          },
+          {
+            "cause": "ENDING_BY_RETURN",
+            "event": "WorkflowRunStateChanged",
+            "state": "ENDING"
+          },
+          {
+            "cause": "END_JOIN_NOT_MET",
+            "end": "FAILED",
+            "event": "WorkflowRunEnded"
+          },
+          {
+            "ended_how": "WORKFLOW_RUN_ENDED",
+            "event": "WakeUpEnded",
+            "exit_kind": null,
+            "exit_value": null,
+            "generation": 3,
+            "steps_recorded": 4
+          }
+        ],
+        "maker": null,
+        "name": "gen_graph",
+        "published": null,
+        "state": {
+          "end": "FAILED",
+          "state": "RunEnded"
+        },
+        "steps": [
+          {
+            "end": "FAILED",
+            "event": "StepEnded",
+            "kind": "TASK",
+            "node": "n0",
+            "number": 1
+          },
+          {
+            "event": "StepSkipped",
+            "kind": "TASK",
+            "node": "n1",
+            "number": 2,
+            "state": "SKIPPED"
+          },
+          {
+            "end": "CANCELLED",
+            "event": "StepEnded",
+            "kind": "TASK",
+            "node": "n2",
+            "number": 3
+          },
+          {
+            "end": "CANCELLED",
+            "event": "StepEnded",
+            "kind": "TASK",
+            "node": "n3",
+            "number": 4
+          }
+        ],
+        "trail": null,
+        "version": 1
+      }
+    },
+    "runtime": "test_runtime",
+    "schema": 1,
+    "seed": "0000000000000025",
+    "works": {
+      "r.n0": {
+        "attempts": [
+          {
+            "end": "failed",
+            "error_code": "ERR_A",
+            "n": 1
+          }
+        ],
+        "end": {
+          "end": "FAILED",
+          "view": {
+            "class": "declared_error",
+            "code": "ERR_A"
+          }
+        },
+        "maker": "r",
+        "name": "gen_task_none",
+        "state": {
+          "end": "FAILED",
+          "state": "RunEnded"
+        },
+        "view": {
+          "class": "declared_error",
+          "code": "ERR_A"
+        }
       },
-      {
-       "ended": false,
-       "node": "n3",
-       "t": "Ref"
+      "r.n2": {
+        "attempts": [],
+        "end": {
+          "cause": "parent_ended",
+          "end": "CANCELLED"
+        },
+        "maker": "r",
+        "name": "gen_task_exponential",
+        "state": {
+          "end": "CANCELLED",
+          "state": "RunEnded"
+        },
+        "view": {
+          "cause": "parent_ended",
+          "class": "cancelled"
+        }
+      },
+      "r.n3": {
+        "attempts": [],
+        "end": {
+          "cause": "parent_ended",
+          "end": "CANCELLED"
+        },
+        "maker": "r",
+        "name": "gen_task_exponential",
+        "state": {
+          "end": "CANCELLED",
+          "state": "RunEnded"
+        },
+        "view": {
+          "cause": "parent_ended",
+          "class": "cancelled"
+        }
       }
-     ],
-     "t": "AllOf"
-    },
-    "output": "n1",
-    "t": "GraphEnd"
-   },
-   "nodes": [
-    {
-     "bind": [],
-     "id": "n0",
-     "t": "TaskNode",
-     "waits_for": null,
-     "work": {
-      "palette_task": "gen_task_none",
-      "path": "r.n0",
-      "script": [
-       {
-        "code": "ERR_A",
-        "t": "ScriptDeclaredError"
-       }
-      ],
-      "t": "Work"
-     }
-    },
-    {
-     "bind": [
-      {
-       "node": "n0",
-       "t": "OutcomeOf"
-      }
-     ],
-     "id": "n1",
-     "t": "TaskNode",
-     "waits_for": {
-      "refs": [
-       {
-        "ended": false,
-        "node": "n0",
-        "t": "Ref"
-       }
-      ],
-      "t": "AllOf"
-     },
-     "work": {
-      "palette_task": "gen_task_declared",
-      "path": "r.n1",
-      "script": [
-       {
-        "t": "ScriptOk"
-       }
-      ],
-      "t": "Work"
-     }
-    },
-    {
-     "bind": [],
-     "id": "n2",
-     "t": "TaskNode",
-     "waits_for": null,
-     "work": {
-      "palette_task": "gen_task_exponential",
-      "path": "r.n2",
-      "script": [
-       {
-        "code": "ERR_C",
-        "t": "ScriptDeclaredError"
-       },
-       {
-        "t": "ScriptOk"
-       },
-       {
-        "t": "ScriptOk"
-       }
-      ],
-      "t": "Work"
-     }
-    },
-    {
-     "bind": [],
-     "id": "n3",
-     "t": "TaskNode",
-     "waits_for": null,
-     "work": {
-      "palette_task": "gen_task_exponential",
-      "path": "r.n3",
-      "script": [
-       {
-        "code": "ERR_C",
-        "t": "ScriptDeclaredError"
-       },
-       {
-        "code": "ERR_A",
-        "t": "ScriptDeclaredError"
-       },
-       {
-        "t": "ScriptOk"
-       }
-      ],
-      "t": "Work"
-     }
     }
-   ],
-   "path": "r",
-   "t": "Graph"
   },
-  "runtime": "test_runtime",
-  "seed": "0000000000000025",
-  "t": "Case"
- },
- "observation": {
-  "drive": {
-   "ended_all": true,
-   "started_how": "started",
-   "steps": 22,
-   "windows": [
-    {
-     "advances": 14,
-     "window": 0,
-     "working_steps": 7
-    }
-   ]
-  },
-  "events": [],
-  "faults": [],
-  "gen_version": 1,
-  "ledger": {
-   "db_rows": {},
-   "effects": [],
-   "repeats": [],
-   "starts": [
-    {
-     "attempt": 1,
-     "has_run_id": true,
-     "input_digest": null,
-     "operation": 0,
-     "path": "r.n0",
-     "step_kind": "queued"
-    }
-   ]
-  },
-  "mode": "shared_async",
-  "open_runs": [],
-  "read_defects": [],
-  "runs": {
-   "r": {
-    "end": {
-     "end": "FAILED",
-     "view": {
-      "class": "end_join_not_met"
-     }
-    },
-    "form": "graph",
-    "history": [
-     {
-      "event": "WorkflowRunStarted",
-      "workflow_name": "gen_graph",
-      "workflow_version": 1
-     },
-     {
-      "ended_how": "SUSPENDED",
-      "event": "WakeUpEnded",
-      "exit_kind": null,
-      "exit_value": null,
-      "generation": 1,
-      "steps_recorded": 3
-     },
-     {
-      "cause": "ENDING_BY_RETURN",
-      "event": "WorkflowRunStateChanged",
-      "state": "ENDING"
-     },
-     {
-      "cause": "END_JOIN_NOT_MET",
-      "end": "FAILED",
-      "event": "WorkflowRunEnded"
-     },
-     {
-      "ended_how": "WORKFLOW_RUN_ENDED",
-      "event": "WakeUpEnded",
-      "exit_kind": null,
-      "exit_value": null,
-      "generation": 3,
-      "steps_recorded": 4
-     }
-    ],
-    "maker": null,
-    "name": "gen_graph",
-    "state": {
-     "end": "FAILED",
-     "state": "RunEnded"
-    },
-    "steps": [
-     {
-      "end": "FAILED",
-      "event": "StepEnded",
-      "kind": "TASK",
-      "node": "n0",
-      "number": 1
-     },
-     {
-      "event": "StepSkipped",
-      "kind": "TASK",
-      "node": "n1",
-      "number": 2,
-      "state": "SKIPPED"
-     },
-     {
-      "end": "CANCELLED",
-      "event": "StepEnded",
-      "kind": "TASK",
-      "node": "n2",
-      "number": 3
-     },
-     {
-      "end": "CANCELLED",
-      "event": "StepEnded",
-      "kind": "TASK",
-      "node": "n3",
-      "number": 4
-     }
-    ],
-    "trail": null,
-    "version": 1
-   }
-  },
-  "runtime": "test_runtime",
-  "schema": 1,
-  "seed": "0000000000000025",
-  "works": {
-   "r.n0": {
-    "attempts": [
-     {
-      "end": "failed",
-      "error_code": "ERR_A",
-      "n": 1
-     }
-    ],
-    "end": {
-     "end": "FAILED",
-     "view": {
-      "class": "declared_error",
-      "code": "ERR_A"
-     }
-    },
-    "maker": "r",
-    "name": "gen_task_none",
-    "state": {
-     "end": "FAILED",
-     "state": "RunEnded"
-    },
-    "view": {
-     "class": "declared_error",
-     "code": "ERR_A"
-    }
-   },
-   "r.n2": {
-    "attempts": [],
-    "end": {
-     "cause": "parent_ended",
-     "end": "CANCELLED"
-    },
-    "maker": "r",
-    "name": "gen_task_exponential",
-    "state": {
-     "end": "CANCELLED",
-     "state": "RunEnded"
-    },
-    "view": {
-     "cause": "parent_ended",
-     "class": "cancelled"
-    }
-   },
-   "r.n3": {
-    "attempts": [],
-    "end": {
-     "cause": "parent_ended",
-     "end": "CANCELLED"
-    },
-    "maker": "r",
-    "name": "gen_task_exponential",
-    "state": {
-     "end": "CANCELLED",
-     "state": "RunEnded"
-    },
-    "view": {
-     "cause": "parent_ended",
-     "class": "cancelled"
-    }
-   }
-  }
- },
- "seed": "0000000000000025"
+  "seed": "0000000000000025"
 }
