@@ -85,11 +85,11 @@ describe("objects, arrays and members", () => {
     assert.equal(decodeRefusal(h.array(Record), '[{"a":1},{"a":"x"}]'), "$[1].a: expected safe integer");
   });
 
-  it("a member named __proto__ is not a member and sets no prototype", () => {
-    const value = decodeSchemaBytes(Record, bytes('{"a":1,"__proto__":{"polluted":true}}'));
-
-    assert.equal(value.a, 1);
-    assert.equal(Object.getPrototypeOf(value), Object.prototype);
+  it("a member named __proto__ is refused as a member that the schema does not name, and sets no prototype", () => {
+    assert.equal(
+      decodeRefusal(Record, '{"a":1,"__proto__":{"polluted":true}}'),
+      "$.__proto__: expected no member: the schema names a, b",
+    );
     assert.equal(({} as Record<string, unknown>)["polluted"], undefined);
   });
 
