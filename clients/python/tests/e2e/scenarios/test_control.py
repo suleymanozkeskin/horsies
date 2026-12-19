@@ -242,7 +242,7 @@ async def test_ctl_01_pipeline_graphs_with_child_graphs_and_a_child_durable_func
         ]
         causes = await inv.state_causes(app, p1.root)
         assert [c for c in causes if c in pause_cycle] == pause_cycle, f'P1 root state changes: {causes}'
-        for child in (p1.transform, p1.load):
+        for child in (p1.transform, p1.normalize, p1.load):
             child_causes = await inv.state_causes(app, child)
             wanted = [horsies.StateChangeCause.PAUSED_BY_PARENT, horsies.StateChangeCause.RESUMED_BY_PARENT]
             kept = [c for c in child_causes if c in wanted or c in pause_cycle]

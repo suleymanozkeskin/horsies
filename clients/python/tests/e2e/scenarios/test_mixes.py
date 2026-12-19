@@ -148,6 +148,7 @@ async def test_mix_01_intake_survives_the_kill_of_the_isolated_child_of_its_scan
         inv.check_body_starts(
             scenario.url, {('scan', claim_id): 2, ('score', claim_id): 1, ('record', claim_id): 1}
         )
+        inv.check_tokens_grow(scenario.url, 'scan')
         scan_attempts = await inv.attempts(app, scan_run)
         assert len(scan_attempts) == 2, scan_attempts
         lost = scan_attempts[0]
@@ -316,6 +317,8 @@ async def run_blocked_loop_event(scenario: Scenario, claim_id: str) -> BlockedLo
             scenario.url,
             {('scan', claim_id): 1, ('score', claim_id): 1, ('record', claim_id): 2, ('block', claim_id): 2},
         )
+        inv.check_tokens_grow(scenario.url, 'record')
+        inv.check_tokens_grow(scenario.url, 'block')
         for name, run in (('scan', scan_run), ('score', score_run)):
             assert len(await inv.attempts(app, run)) == 1, f'{name} of another mode lost an attempt'
         await inv.check_no_stuck_run(app)
@@ -461,6 +464,7 @@ async def test_mix_02_the_kill_of_the_shared_async_child_costs_only_its_node(sce
             scenario.url,
             {('extract', period): 1, ('transform', period): 2, ('load', period): 1, ('reconcile', period): 1},
         )
+        inv.check_tokens_grow(scenario.url, 'transform')
         attempts = await inv.attempts(app, runs['transform'])
         assert len(attempts) == 2, attempts
         lost = attempts[0]
@@ -568,6 +572,7 @@ async def run_blocked_books_event(scenario: Scenario, period: str) -> BlockedBoo
             scenario.url,
             {('extract', period): 1, ('transform', period): 2, ('load', period): 1, ('reconcile', period): 1},
         )
+        inv.check_tokens_grow(scenario.url, 'transform')
         attempts = await inv.attempts(app, runs['transform'])
         assert len(attempts) == 2, attempts
         assert isinstance(attempts[0], horsies.AttemptEnded) and isinstance(attempts[1], horsies.AttemptEnded)

@@ -152,7 +152,8 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         mark_run = child_run_ref(await inv.step_run_id(app, root, MARK_STEP, prog.mark_sent), prog.mark_sent)
         lost = inv.check_lost_then_retried(await inv.attempts(app, mark_run), worker=killed_worker, subject='mark_sent')
         assert lost == 1, f'mark_sent lost {lost} attempts'
-        await inv.check_lost_wake_ups(app, root, killed_worker)
+        lost_wake_ups = await inv.check_lost_wake_ups(app, root, killed_worker)
+        assert lost_wake_ups >= 1, f'the kill lost {lost_wake_ups} wake-ups of the root, expected at least 1'
         await inv.check_no_stuck_run(app)
 
 

@@ -97,6 +97,15 @@ async def check_steps(
         attempts = await inv.attempts(app, ref)
         assert len(attempts) == EXPECTED_ATTEMPTS[name], f'{name}: {len(attempts)} attempts: {attempts}'
         assert all(isinstance(a, horsies.AttemptEnded) for a in attempts), (name, attempts)
+        end_code = expected_end(name, mode)
+        for attempt in attempts:
+            assert isinstance(attempt, horsies.AttemptEnded), (name, attempt)
+            if name in ('exhausts', 'blocked_by_deadline'):
+                assert isinstance(attempt.end, horsies.AttemptFailed), (name, attempt)
+                assert attempt.end.error.code == f'DUR06_{end_code}', (name, attempt)
+            else:
+                assert isinstance(attempt.end, horsies.AttemptEndedByHorsies), (name, attempt)
+                assert attempt.end.code == end_code, (name, attempt)
         starts[(name, 'step')] = EXPECTED_ATTEMPTS[name]
         found = await app.step(run, number, prog.tasks[name])
         assert isinstance(found, horsies.Found) and isinstance(found.value.facts, horsies.StepEnded), (name, found)

@@ -183,11 +183,12 @@ async def task_runs_of(app: horsies.AsyncHorsies, prog: Program, root: Any) -> d
 
 
 async def count_lost_attempts(
-    app: horsies.AsyncHorsies, runs: dict[str, Any]
+    app: horsies.AsyncHorsies, runs: dict[str, Any], *, expected_code: horsies.BuiltInCode,
+    expected_ended_by: horsies.EndedBy,
 ) -> tuple[int, dict[str, set[int]]]:
-    """history_matches_effects: every attempt before the last of a run ended by a loss code (or is the declared
-    pricing error of attempt 1); the last attempt completed (or is the damaged item's declared error). Gives the
-    number of attempts that a loss ended and the lost attempt numbers by `<body>:<key>`."""
+    """history_matches_effects: every attempt before the last of a run ended by the exact expected loss code and
+    ended_by (or is the declared pricing error of attempt 1); the last attempt completed (or is the damaged item's
+    declared error). Gives the number of attempts that a loss ended and the lost attempt numbers by `<body>:<key>`."""
     lost = 0
     lost_by_label: dict[str, set[int]] = {}
     for label, run in runs.items():
@@ -198,7 +199,9 @@ async def count_lost_attempts(
             if isinstance(end, horsies.AttemptFailed):
                 assert label == 'price:b1' and attempt.number == 1, f'{label}: attempt {attempt.number} failed before the last'
             else:
-                assert isinstance(end, horsies.AttemptEndedByHorsies) and end.code in LOSS_CODES, f'{label}: {attempt}'
+                assert isinstance(end, horsies.AttemptEndedByHorsies), f'{label}: {attempt}'
+                assert end.code is expected_code, f'{label}: {attempt}'
+                assert end.ended_by is expected_ended_by, f'{label}: {attempt}'
                 lost += 1
                 lost_by_label.setdefault(label, set()).add(attempt.number)
         last = facts[-1].end
@@ -278,6 +281,7 @@ async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_th
                 raise AssertionError(f'{point.name}: start answered {started}')
         root = started.run
         end = await drive(rt, prog, root)
+        workers_after = await live_worker_ids(rt.app)
 
         # outcome_everywhere: the batch and each order read their specified end on every surface.
         assert end == horsies.Completed(EXPECTED_REPORT), end
@@ -306,9 +310,28 @@ async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_th
 
         # history_matches_effects: the attempts that a loss ended, and the wake-ups that WORKER_LOST ended.
         runs = await task_runs_of(rt.app, prog, root)
-        lost, lost_by_label = await count_lost_attempts(rt.app, runs)
+        expected_loss_code = (
+            horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
+            if effect.worker_replaced else horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS
+        )
+        expected_ended_by = horsies.EndedBy.RECOVERY if effect.worker_replaced else horsies.EndedBy.WORKER
+        lost, lost_by_label = await count_lost_attempts(
+            rt.app, runs, expected_code=expected_loss_code, expected_ended_by=expected_ended_by
+        )
         assert lost == effect.lost_attempts, f'{point.name}: {lost} lost attempts, expected {effect.lost_attempts}'
         assert extra - db_extra <= lost, f'{extra - db_extra} extra task body starts but {lost} lost attempts'
+        for label, run in runs.items():
+            for attempt in (await inv.attempts(rt.app, run))[:-1]:
+                if isinstance(attempt.end, horsies.AttemptFailed):
+                    continue
+                if effect.worker_replaced:
+                    assert attempt.worker in workers_before and attempt.worker not in workers_after, (
+                        f'{point.name}: {label} lost on worker {attempt.worker}, before {workers_before}, after {workers_after}'
+                    )
+                else:
+                    assert attempt.worker in workers_after, (
+                        f'{point.name}: {label} lost on worker {attempt.worker}, live {workers_after}'
+                    )
 
         # Each extra body start belongs to the exact task run key and attempt whose earlier attempt a loss ended at
         # this crash point; a retry after a lost body start starts that same key; a missing price start is attempt 1.
@@ -354,7 +377,15 @@ async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_th
         lost_wake_ups = 0
         for run in await workflow_runs_of(rt.app, prog, root):
             wake_ups = inv.events_of(await inv.history(rt.app, run), horsies.WakeUpEndedEvent)
-            lost_wake_ups += sum(1 for e in wake_ups if e.ended_how is horsies.WakeUpEndCode.WORKER_LOST)
+            for event in wake_ups:
+                if event.ended_how not in inv.WAKE_UP_LOSS_CODES:
+                    continue
+                assert event.ended_how is horsies.WakeUpEndCode.WORKER_LOST, f'{point.name}: {event}'
+                assert event.worker in workers_before and event.worker not in workers_after, (
+                    f'{point.name}: wake-up lost on {event.worker}, before {workers_before}, after {workers_after}'
+                )
+                assert event.began_at <= event.ended_at, f'{point.name}: {event}'
+                lost_wake_ups += 1
         assert lost_wake_ups == effect.lost_wake_ups, f'{point.name}: {lost_wake_ups} lost wake-ups, expected {effect.lost_wake_ups}'
 
         # The database step committed once for every order.

@@ -129,6 +129,8 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
         id_w2 = await live_worker_id(app, w2.pid)
         ledger.open_gate(scenario.url, lp.GATE_SIGN)
 
+        lost_wake_ups_w1 = await inv.check_lost_wake_ups(app, run, id_w1, require_loss=True)
+        assert lost_wake_ups_w1 == 1, f'kill 1 lost {lost_wake_ups_w1} wake-ups of the run, expected 1'
         stamp_starts = await wait_for_body(app, run, scenario.url, 'stamp', count=1, what='stamp standing at its gate')
         w3, pids_w2 = await kill_and_replace(scenario, app, w2, locator, 'w3')
         assert stamp_starts[0].pid in pids_w2
@@ -217,6 +219,17 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
             inv.check_tokens_grow(scenario.url, body)
         await check_attempts_match_ledger(app, scenario.url, task_runs)
 
+        # The two kills each ended one wake-up of the run, with WORKER_LOST on the killed worker and valid times.
+        events = await inv.history(app, run)
+        loss_events = [
+            e for e in inv.events_of(events, horsies.WakeUpEndedEvent)
+            if e.ended_how in inv.WAKE_UP_LOSS_CODES
+        ]
+        assert all(e.ended_how is horsies.WakeUpEndCode.WORKER_LOST for e in loss_events), loss_events
+        assert sum(e.worker == id_w1 for e in loss_events) == 1, loss_events
+        assert sum(e.worker == id_w2 for e in loss_events) == 1, loss_events
+        assert all(e.began_at <= e.ended_at for e in loss_events), loss_events
+
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
@@ -234,7 +247,7 @@ async def test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transacti
         ledger.open_gate(scenario.url, gate)
     w1 = scenario.workers.start(locator, name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
-        await live_worker_id(app, w1.pid)
+        id_w1 = await live_worker_id(app, w1.pid)
         started = await when_range_open(lambda: app.start(prog.post_ledger, lp.PostingRef(entry_id=ENTRY)))
         assert isinstance(started, horsies.Started), started
         run = started.run
@@ -306,6 +319,8 @@ async def test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transacti
         await inv.check_origin(app, reconcile, horsies.SentByRun(run=run.id, step=db_numbers[0]))
         await inv.check_origin(app, run, horsies.SentByCaller())
         await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end), (reconcile, reconciled)])
+        lost_wake_ups = await inv.check_lost_wake_ups(app, run, id_w1, require_loss=True)
+        assert lost_wake_ups == 1, f'the kill lost {lost_wake_ups} wake-ups of the run, expected 1'
         await inv.check_no_stuck_run(app)
 
 
