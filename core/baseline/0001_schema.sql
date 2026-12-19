@@ -1641,7 +1641,7 @@ CREATE TABLE horsies_workflow_runs (
     hook_of_workflow_run_id uuid NULL,    -- origin 6: the subject run of the end hook (this run is in the subject's
                                           -- tree at depth + 1, with no parent)
     trace_id uuid NULL,                   -- the 16-byte trace id of the caller span that started the run (O16)
-    run_trace_id uuid NOT NULL DEFAULT horsies_mint_trace_id(), -- the trace of this run's span tree
+    run_trace_id uuid NOT NULL, -- the trace of this run's span tree
     started_at timestamptz NOT NULL,
     due_at timestamptz NOT NULL,          -- when the first wake-up may run (the start time with no delay); the
                                           -- workflow run deadline counts from it
@@ -1675,8 +1675,8 @@ CREATE TABLE horsies_workflow_runs (
     segment integer NULL,                 -- durable: the current segment
     segment_first_seq integer NULL,       -- durable: the first step_seq of the current segment
     wake_up_worker_id integer NULL,       -- set exactly while a wake-up runs
-    wake_up_span_id bigint NULL DEFAULT NULL, -- the active wake-up span id, set exactly while a wake-up runs
-    run_span_id bigint NOT NULL DEFAULT horsies_mint_span_id(), -- the span id of this run's own span
+    wake_up_span_id bigint NULL, -- the active wake-up span id, set exactly while a wake-up runs
+    run_span_id bigint NOT NULL, -- the span id of this run's own span
     pending_version_id integer NULL,      -- a durable function run: the version that move_to_version named; the next
                                           -- wake-up replays the current segment with its code; a match moves the run,
                                           -- a mismatch clears it (kept in states 1, 2, 3 and 6; cleared by the move
@@ -1950,8 +1950,8 @@ CREATE TABLE horsies_workflow_run_steps (
     inline_attempt_began_at timestamptz NULL,    -- greatest(horsies_now, the claim time) in the begin of the attempt
     inline_attempt_claim_generation bigint NULL, -- the wake-up generation that began it
     step_seq integer NOT NULL,            -- 1-based step number (graph: node index + 1; durable: call order)
-    span_id bigint NOT NULL DEFAULT horsies_mint_span_id(), -- the span id of this step or wait span
-    wake_up_span_id bigint NOT NULL DEFAULT horsies_mint_span_id(), -- the wake-up span that opened this step
+    span_id bigint NOT NULL, -- the span id of this step or wait span
+    wake_up_span_id bigint NOT NULL, -- the wake-up span that opened this step
     ended_rank integer NULL,              -- the order in which the wake-up recorded the end (every ended step)
     input_rank_bound integer NULL,        -- a started graph task step: its input uses only dependencies with a lower
                                           -- ended rank (the next_ended_rank at the start)
@@ -2290,7 +2290,7 @@ CREATE TABLE horsies_workflow_run_wake_ups (
                                           -- stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not
                                           -- seen (the worker killed it and saw no exit in CHILD_KILL_WAIT)
     retention_class_id smallint NOT NULL,
-    span_id bigint NOT NULL DEFAULT horsies_mint_span_id(), -- the span id of this wake-up
+    span_id bigint NOT NULL, -- the span id of this wake-up
     CONSTRAINT horsies_workflow_run_wake_ups_pkey PRIMARY KEY (workflow_run_id, wake_up_generation, retention_class_id),
     CONSTRAINT horsies_workflow_run_wake_ups_span_id_nonzero CHECK (span_id <> 0),
     CONSTRAINT horsies_workflow_run_wake_ups_how_known CHECK (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25)),

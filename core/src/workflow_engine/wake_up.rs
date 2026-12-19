@@ -67,7 +67,10 @@ static CALL_BEGIN_WAKE_UP: TypedStatement = TypedStatement::new(
          ended_at, \
          deadline, \
          end_window_ends_at, \
-         had_older_running_defect \
+         had_older_running_defect, \
+         run_trace_id, \
+         run_span_id, \
+         wake_up_span_id \
      FROM horsies.horsies_begin_wake_up($1, $2, $3, $4, $5, $6)",
     &[
         ParameterType::Uuid,
@@ -77,13 +80,6 @@ static CALL_BEGIN_WAKE_UP: TypedStatement = TypedStatement::new(
         ParameterType::Int4Array,
         ParameterType::Int2,
     ],
-);
-
-static READ_RUN_SPAN_FACTS: TypedStatement = TypedStatement::new(
-    "wake_up_read_run_span_facts",
-    "SELECT run_trace_id, run_span_id, wake_up_span_id \
-     FROM horsies.horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
-    &[ParameterType::Uuid, ParameterType::Int2],
 );
 
 static CALL_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
@@ -744,24 +740,9 @@ pub async fn begin_wake_up(
         column(&row, &CALL_BEGIN_WAKE_UP, "end_window_ends_at")?;
     let had_older_running_defect: bool =
         column(&row, &CALL_BEGIN_WAKE_UP, "had_older_running_defect")?;
-    let (run_trace_id, run_span_id, wake_up_span_id) =
-        if matches!(status.as_str(), "BEGUN" | "ALREADY_BEGUN") {
-            let stmt = READ_RUN_SPAN_FACTS
-                .bind()
-                .value(&request.workflow_run_id)
-                .value(&request.retention_class_id)
-                .finish();
-            let span_rows = query_on(&mut conn, log, &stmt, deadline).await?;
-            let span_row = one_row(span_rows, &READ_RUN_SPAN_FACTS)?;
-            (
-                column::<Uuid>(&span_row, &READ_RUN_SPAN_FACTS, "run_trace_id")?,
-                column::<i64>(&span_row, &READ_RUN_SPAN_FACTS, "run_span_id")?,
-                column::<Option<i64>>(&span_row, &READ_RUN_SPAN_FACTS, "wake_up_span_id")?
-                    .unwrap_or(0),
-            )
-        } else {
-            (Uuid::nil(), 0, 0)
-        };
+    let run_trace_id: Option<Uuid> = column(&row, &CALL_BEGIN_WAKE_UP, "run_trace_id")?;
+    let run_span_id: Option<i64> = column(&row, &CALL_BEGIN_WAKE_UP, "run_span_id")?;
+    let wake_up_span_id: Option<i64> = column(&row, &CALL_BEGIN_WAKE_UP, "wake_up_span_id")?;
 
     let build_begun = || -> Result<BegunWakeUp, BrokerError> {
         let began_at = began_at.ok_or_else(|| RowDecodeError::Shape {
@@ -792,6 +773,18 @@ pub async fn begin_wake_up(
         let suspect_count = wake_up_suspect_count.ok_or_else(|| RowDecodeError::Shape {
             statement: CALL_BEGIN_WAKE_UP.name(),
             reason: "BEGUN/ALREADY_BEGUN row missing wake_up_suspect_count".to_owned(),
+        })?;
+        let run_trace_id = run_trace_id.ok_or_else(|| RowDecodeError::Shape {
+            statement: CALL_BEGIN_WAKE_UP.name(),
+            reason: "BEGUN/ALREADY_BEGUN row missing run_trace_id".to_owned(),
+        })?;
+        let run_span_id = run_span_id.ok_or_else(|| RowDecodeError::Shape {
+            statement: CALL_BEGIN_WAKE_UP.name(),
+            reason: "BEGUN/ALREADY_BEGUN row missing run_span_id".to_owned(),
+        })?;
+        let wake_up_span_id = wake_up_span_id.ok_or_else(|| RowDecodeError::Shape {
+            statement: CALL_BEGIN_WAKE_UP.name(),
+            reason: "BEGUN/ALREADY_BEGUN row missing wake_up_span_id".to_owned(),
         })?;
         Ok(BegunWakeUp {
             workflow_run_id: request.workflow_run_id,

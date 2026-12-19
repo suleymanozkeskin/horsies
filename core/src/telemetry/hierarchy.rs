@@ -24,9 +24,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
-use opentelemetry::trace::{
-    Event, SpanContext, SpanId, SpanKind, Status, TraceFlags, TraceState,
-};
+use opentelemetry::trace::{Event, SpanContext, SpanId, SpanKind, Status, TraceFlags, TraceState};
 use opentelemetry::{InstrumentationScope, KeyValue, TraceId};
 use opentelemetry_otlp::{Protocol, SpanExporter, WithExportConfig};
 use opentelemetry_sdk::trace::{SpanData, SpanEvents, SpanLinks};
@@ -142,10 +140,10 @@ pub fn parent_span_of_carrier(carrier: Option<&str>, trace_id: Uuid) -> i64 {
         return 0;
     };
     let mut parts = value.split('-');
-    let (_version, trace, span, _flags) = match (parts.next(), parts.next(), parts.next(), parts.next())
-    {
-        (Some(version), Some(trace), Some(span), Some(flags)) => (version, trace, span, flags),
-        _ => return 0,
+    let (Some(_version), Some(trace), Some(span), Some(_flags)) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return 0;
     };
     if trace_id.simple().to_string() != trace.to_ascii_lowercase() {
         return 0;
@@ -304,7 +302,8 @@ pub fn capture_into() -> Arc<Mutex<Vec<SpanRecord>>> {
     captured
 }
 
-const READ_RUN_SPAN: &str = "SELECT r.id, r.root_workflow_run_id, r.trace_carrier, r.run_trace_id, \
+const READ_RUN_SPAN: &str =
+    "SELECT r.id, r.root_workflow_run_id, r.trace_carrier, r.run_trace_id, \
      r.run_span_id, r.started_at, r.ended_at, r.state, r.form, r.depth, r.origin, \
      r.workflow_version_id, w.name AS workflow_name \
      FROM horsies.horsies_workflow_runs r \
@@ -312,7 +311,8 @@ const READ_RUN_SPAN: &str = "SELECT r.id, r.root_workflow_run_id, r.trace_carrie
      JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id \
      WHERE r.id = $1 AND r.retention_class_id = $2";
 
-const READ_RUN_WAKE_UPS: &str = "SELECT span_id, wake_up_generation, began_at, ended_at, worker_id, \
+const READ_RUN_WAKE_UPS: &str =
+    "SELECT span_id, wake_up_generation, began_at, ended_at, worker_id, \
      steps_recorded, ended_how FROM horsies.horsies_workflow_run_wake_ups \
      WHERE workflow_run_id = $1 AND retention_class_id = $2 ORDER BY wake_up_generation";
 
@@ -414,9 +414,7 @@ where
     T: for<'a> crate::db::FromSql<'a>,
 {
     row.try_get(name).map_err(|cause| {
-        BrokerError::HistoryReadContract(format!(
-            "hierarchy span read: column {name}: {cause}"
-        ))
+        BrokerError::HistoryReadContract(format!("hierarchy span read: column {name}: {cause}"))
     })
 }
 
@@ -443,18 +441,18 @@ pub(crate) async fn build_run_spans_in(
     let Some(run_row) = run_rows.first() else {
         return Ok(Vec::new());
     };
-    let root_id: Uuid = get(&run_row, "root_workflow_run_id")?;
-    let trace_carrier: Option<String> = get(&run_row, "trace_carrier")?;
-    let trace_id: Uuid = get(&run_row, "run_trace_id")?;
-    let run_span_id: i64 = get(&run_row, "run_span_id")?;
-    let started_at: DateTime<Utc> = get(&run_row, "started_at")?;
-    let ended_at: DateTime<Utc> = get(&run_row, "ended_at")?;
-    let state: i16 = get(&run_row, "state")?;
-    let form: i16 = get(&run_row, "form")?;
-    let depth: i16 = get(&run_row, "depth")?;
-    let origin: i16 = get(&run_row, "origin")?;
-    let version_id: i32 = get(&run_row, "workflow_version_id")?;
-    let workflow_name: String = get(&run_row, "workflow_name")?;
+    let root_id: Uuid = get(run_row, "root_workflow_run_id")?;
+    let trace_carrier: Option<String> = get(run_row, "trace_carrier")?;
+    let trace_id: Uuid = get(run_row, "run_trace_id")?;
+    let run_span_id: i64 = get(run_row, "run_span_id")?;
+    let started_at: DateTime<Utc> = get(run_row, "started_at")?;
+    let ended_at: DateTime<Utc> = get(run_row, "ended_at")?;
+    let state: i16 = get(run_row, "state")?;
+    let form: i16 = get(run_row, "form")?;
+    let depth: i16 = get(run_row, "depth")?;
+    let origin: i16 = get(run_row, "origin")?;
+    let version_id: i32 = get(run_row, "workflow_version_id")?;
+    let workflow_name: String = get(run_row, "workflow_name")?;
 
     let wake_rows = query_unnamed_in(
         tx,
@@ -482,7 +480,11 @@ pub(crate) async fn build_run_spans_in(
         log,
         "hierarchy_read_signals",
         READ_RUN_SIGNALS,
-        &[ParameterType::Uuid, ParameterType::Int2, ParameterType::Int8],
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int8,
+        ],
         &[&run_id, &class, &event_limit],
         deadline,
     )
@@ -494,8 +496,8 @@ pub(crate) async fn build_run_spans_in(
     let mut step_events: HashMap<i32, Vec<SpanEvent>> = HashMap::new();
     let mut step_end_times: HashMap<i32, DateTime<Utc>> = HashMap::new();
     for row in &step_rows {
-        let step_seq: i32 = get(&row, "step_seq")?;
-        let ended: Option<DateTime<Utc>> = get(&row, "ended_at")?;
+        let step_seq: i32 = get(row, "step_seq")?;
+        let ended: Option<DateTime<Utc>> = get(row, "ended_at")?;
         if let Some(ended) = ended {
             step_end_times.insert(step_seq, ended);
         }
@@ -503,11 +505,11 @@ pub(crate) async fn build_run_spans_in(
     let mut events_dropped = false;
     let signals_truncated = signal_rows.len() > SPAN_EVENT_MAXIMUM;
     for row in &signal_rows {
-        let signal_seq: i64 = get(&row, "signal_seq")?;
-        let signal_name: String = get(&row, "name")?;
-        let accept_answer: i16 = get(&row, "accept_answer")?;
-        let consumed_by: Option<i32> = get(&row, "consumed_by_step_seq")?;
-        let arrived_at: DateTime<Utc> = get(&row, "arrived_at")?;
+        let signal_seq: i64 = get(row, "signal_seq")?;
+        let signal_name: String = get(row, "name")?;
+        let accept_answer: i16 = get(row, "accept_answer")?;
+        let consumed_by: Option<i32> = get(row, "consumed_by_step_seq")?;
+        let arrived_at: DateTime<Utc> = get(row, "arrived_at")?;
         let mut add = |event: SpanEvent| -> bool {
             if run_events.len() >= SPAN_EVENT_MAXIMUM {
                 events_dropped = true;
@@ -560,9 +562,9 @@ pub(crate) async fn build_run_spans_in(
         );
     }
     for row in &signal_rows {
-        let signal_seq: i64 = get(&row, "signal_seq")?;
-        let signal_name: String = get(&row, "name")?;
-        let consumed_by: Option<i32> = get(&row, "consumed_by_step_seq")?;
+        let signal_seq: i64 = get(row, "signal_seq")?;
+        let signal_name: String = get(row, "name")?;
+        let consumed_by: Option<i32> = get(row, "consumed_by_step_seq")?;
         if let Some(step_seq) = consumed_by {
             let time = step_end_times.get(&step_seq).copied().unwrap_or(ended_at);
             step_events.entry(step_seq).or_default().push(SpanEvent {
@@ -612,13 +614,13 @@ pub(crate) async fn build_run_spans_in(
 
     // Wake-up spans.
     for row in &wake_rows {
-        let span_id: i64 = get(&row, "span_id")?;
-        let generation: i64 = get(&row, "wake_up_generation")?;
-        let began: DateTime<Utc> = get(&row, "began_at")?;
-        let ended: DateTime<Utc> = get(&row, "ended_at")?;
-        let worker_id: i32 = get(&row, "worker_id")?;
-        let steps_recorded: i32 = get(&row, "steps_recorded")?;
-        let ended_how: i16 = get(&row, "ended_how")?;
+        let span_id: i64 = get(row, "span_id")?;
+        let generation: i64 = get(row, "wake_up_generation")?;
+        let began: DateTime<Utc> = get(row, "began_at")?;
+        let ended: DateTime<Utc> = get(row, "ended_at")?;
+        let worker_id: i32 = get(row, "worker_id")?;
+        let steps_recorded: i32 = get(row, "steps_recorded")?;
+        let ended_how: i16 = get(row, "ended_how")?;
         let end_text = wake_up_end_text(ended_how);
         let status = if wake_up_is_error(ended_how) {
             Status::error(end_text.to_owned())
@@ -648,13 +650,13 @@ pub(crate) async fn build_run_spans_in(
 
     // Step and wait spans.
     for row in &step_rows {
-        let span_id: i64 = get(&row, "span_id")?;
-        let wake_up_span_id: i64 = get(&row, "wake_up_span_id")?;
-        let step_seq: i32 = get(&row, "step_seq")?;
-        let kind_code: i16 = get(&row, "kind")?;
-        let state: i16 = get(&row, "state")?;
-        let started: Option<DateTime<Utc>> = get(&row, "started_at")?;
-        let ended: Option<DateTime<Utc>> = get(&row, "ended_at")?;
+        let span_id: i64 = get(row, "span_id")?;
+        let wake_up_span_id: i64 = get(row, "wake_up_span_id")?;
+        let step_seq: i32 = get(row, "step_seq")?;
+        let kind_code: i16 = get(row, "kind")?;
+        let state: i16 = get(row, "state")?;
+        let started: Option<DateTime<Utc>> = get(row, "started_at")?;
+        let ended: Option<DateTime<Utc>> = get(row, "ended_at")?;
         let (Some(start), Some(end)) = (started, ended) else {
             continue;
         };
@@ -742,7 +744,7 @@ mod tests {
         SignalSendAnswer, SignalSendRequest, SignalSender,
     };
 
-    fn attribute_of<'a>(span: &'a SpanRecord, key: &str) -> Option<String> {
+    fn attribute_of(span: &SpanRecord, key: &str) -> Option<String> {
         span.attributes
             .iter()
             .find(|kv| kv.key.as_str() == key)
@@ -762,10 +764,16 @@ mod tests {
             for sentinel in sentinels {
                 for kv in &span.attributes {
                     let text = format!("{kv:?}");
-                    assert!(!text.contains(sentinel), "span attribute carries {sentinel}: {text}");
+                    assert!(
+                        !text.contains(sentinel),
+                        "span attribute carries {sentinel}: {text}"
+                    );
                 }
                 for event in &span.events {
-                    assert!(!event.name.contains(sentinel), "event name carries {sentinel}");
+                    assert!(
+                        !event.name.contains(sentinel),
+                        "event name carries {sentinel}"
+                    );
                     for kv in &event.attributes {
                         let text = format!("{kv:?}");
                         assert!(
@@ -794,7 +802,9 @@ mod tests {
                     GraphSignalWaitNodeSpec {
                         signal_name: signal_name.clone(),
                         match_key_digest,
-                        until: GraphTimerTarget::after_duration(std::time::Duration::from_secs(3_600)),
+                        until: GraphTimerTarget::after_duration(std::time::Duration::from_secs(
+                            3_600,
+                        )),
                         publish_as: None,
                     },
                     vec![],
@@ -894,7 +904,10 @@ mod tests {
         assert_ne!(parent_span_of_carrier(carrier.as_deref(), trace), run_span);
 
         let spans = captured.lock().expect("capture").clone();
-        let run_record = spans.iter().find(|span| span.span_id == run_span).expect("run span");
+        let run_record = spans
+            .iter()
+            .find(|span| span.span_id == run_span)
+            .expect("run span");
         assert_eq!(run_record.parent_span_id, 0);
         assert_eq!(run_record.trace_id, trace);
         let wake_ups: Vec<&SpanRecord> = spans
@@ -913,8 +926,14 @@ mod tests {
             .expect("step span");
         assert_eq!(step_record.name, "horsies.step.queued_task");
         assert_eq!(step_record.trace_id, trace);
-        assert_eq!(attribute_of(step_record, "horsies.step.kind").as_deref(), Some("queued_task"));
-        assert_eq!(attribute_of(step_record, "horsies.step.end").as_deref(), Some("succeeded"));
+        assert_eq!(
+            attribute_of(step_record, "horsies.step.kind").as_deref(),
+            Some("queued_task")
+        );
+        assert_eq!(
+            attribute_of(step_record, "horsies.step.end").as_deref(),
+            Some("succeeded")
+        );
         assert!(matches!(step_record.status, Status::Unset));
         let opening = wake_ups
             .iter()
@@ -979,7 +998,10 @@ mod tests {
         assert_eq!(child_row.get::<_, Option<Uuid>>(0), Some(trace));
         assert_eq!(child_row.get::<_, Uuid>(2), trace);
         let carrier: Option<String> = child_row.get(1);
-        assert_eq!(parent_span_of_carrier(carrier.as_deref(), trace), parent_step_span);
+        assert_eq!(
+            parent_span_of_carrier(carrier.as_deref(), trace),
+            parent_step_span
+        );
         let spans = captured.lock().expect("capture").clone();
         let child_span = spans
             .iter()
@@ -1015,17 +1037,19 @@ mod tests {
         assert!(state.run.trace_id.is_none());
     }
 
-
-
     #[tokio::test]
     #[serial]
     async fn step_and_wait_spans_name_their_kind_and_end_code() {
         let captured = capture_into();
-        let cfg = HarnessConfig::default().with_workflow(
-            WorkflowSpecConfig::graph("wf.sig").with_signal("approval", 4),
-        );
+        let cfg = HarnessConfig::default()
+            .with_workflow(WorkflowSpecConfig::graph("wf.sig").with_signal("approval", 4));
         let mut harness = GraphTestHarness::new(cfg).await;
-        signal_wait_graph(&mut harness, "wf.sig", "approval", Some("match-key-sentinel-7f3a"));
+        signal_wait_graph(
+            &mut harness,
+            "wf.sig",
+            "approval",
+            Some("match-key-sentinel-7f3a"),
+        );
         let run = harness.start_graph("wf.sig", 1, b"{}").await;
         let _ = harness.drive_until_quiescent(None, 10).await;
         let seq = send_test_signal(
@@ -1084,11 +1108,23 @@ mod tests {
         assert_eq!(run_span.parent_span_id, 0);
         assert_eq!(run_span.events.len(), 2);
         assert_eq!(run_span.events[0].name, "horsies.signal.accepted");
-        assert_eq!(event_attribute_of(&run_span.events[0], "horsies.signal.name").as_deref(), Some("approval"));
-        assert_eq!(event_attribute_of(&run_span.events[0], "horsies.signal.seq").as_deref(), Some("1"));
-        assert_eq!(event_attribute_of(&run_span.events[0], "horsies.signal.delivery").as_deref(), Some("delivered"));
+        assert_eq!(
+            event_attribute_of(&run_span.events[0], "horsies.signal.name").as_deref(),
+            Some("approval")
+        );
+        assert_eq!(
+            event_attribute_of(&run_span.events[0], "horsies.signal.seq").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            event_attribute_of(&run_span.events[0], "horsies.signal.delivery").as_deref(),
+            Some("delivered")
+        );
         assert_eq!(run_span.events[1].name, "horsies.signal.consumed");
-        assert_eq!(event_attribute_of(&run_span.events[1], "horsies.step.seq").as_deref(), Some("1"));
+        assert_eq!(
+            event_attribute_of(&run_span.events[1], "horsies.step.seq").as_deref(),
+            Some("1")
+        );
 
         let wait_span = spans
             .iter()
@@ -1098,18 +1134,35 @@ mod tests {
         assert_eq!(wait_span.trace_id, trace);
         assert_eq!(wait_span.parent_span_id, first_wake_up_span_id);
         assert_ne!(wait_span.parent_span_id, second_wake_up_span_id);
-        assert_eq!(attribute_of(wait_span, "horsies.wait.kind").as_deref(), Some("signal_wait"));
-        assert_eq!(attribute_of(wait_span, "horsies.wait.outcome").as_deref(), Some("succeeded"));
+        assert_eq!(
+            attribute_of(wait_span, "horsies.wait.kind").as_deref(),
+            Some("signal_wait")
+        );
+        assert_eq!(
+            attribute_of(wait_span, "horsies.wait.outcome").as_deref(),
+            Some("succeeded")
+        );
         assert_eq!(wait_span.events.len(), 1);
         assert_eq!(wait_span.events[0].name, "horsies.signal.consumed");
-        assert_eq!(event_attribute_of(&wait_span.events[0], "horsies.signal.name").as_deref(), Some("approval"));
-        assert_eq!(event_attribute_of(&wait_span.events[0], "horsies.signal.seq").as_deref(), Some("1"));
+        assert_eq!(
+            event_attribute_of(&wait_span.events[0], "horsies.signal.name").as_deref(),
+            Some("approval")
+        );
+        assert_eq!(
+            event_attribute_of(&wait_span.events[0], "horsies.signal.seq").as_deref(),
+            Some("1")
+        );
         assert!(matches!(wait_span.status, Status::Unset));
         assert!(
-            !spans.iter().any(|span| span.name == "horsies.step.signal_wait"),
+            !spans
+                .iter()
+                .any(|span| span.name == "horsies.step.signal_wait"),
             "a wait has one wait span, not a step span plus a wait span"
         );
-        assert_no_sentinel_in_spans(&spans, &["payload-sentinel-7f3a", "match-key-sentinel-7f3a"]);
+        assert_no_sentinel_in_spans(
+            &spans,
+            &["payload-sentinel-7f3a", "match-key-sentinel-7f3a"],
+        );
         harness.teardown().await;
     }
 
@@ -1117,17 +1170,24 @@ mod tests {
     #[serial]
     async fn signal_events_are_bounded_and_carry_no_payload() {
         let captured = capture_into();
-        let cfg = HarnessConfig::default().with_workflow(
-            WorkflowSpecConfig::graph("wf.sig").with_signal("approval", 300),
-        );
+        let cfg = HarnessConfig::default()
+            .with_workflow(WorkflowSpecConfig::graph("wf.sig").with_signal("approval", 300));
         let mut harness = GraphTestHarness::new(cfg).await;
         signal_wait_graph(&mut harness, "wf.sig", "approval", None);
         let run = harness.start_graph("wf.sig", 1, b"{}").await;
         let _ = harness.drive_until_quiescent(None, 10).await;
         for index in 0..70 {
             let payload = format!("\"payload-sentinel-7f3a-{index}\"");
-            let seq = send_test_signal(&harness, run, "wf.sig", "approval", payload.as_bytes(), None).await;
-            assert_eq!(seq, i64::try_from(index).unwrap() + 1);
+            let seq = send_test_signal(
+                &harness,
+                run,
+                "wf.sig",
+                "approval",
+                payload.as_bytes(),
+                None,
+            )
+            .await;
+            assert_eq!(seq, i64::from(index) + 1);
         }
         let buffer = SharedBuffer::default();
         let subscriber = LogSubscriber::new(LogFormat::Text, tracing::Level::INFO, buffer.clone());
@@ -1150,9 +1210,18 @@ mod tests {
             .find(|span| span.span_id == run_span_id)
             .expect("run span");
         assert_eq!(run_span.events.len(), SPAN_EVENT_MAXIMUM);
-        assert!(run_span.events.iter().any(|event| event.name == "horsies.signal.accepted"));
-        assert!(run_span.events.iter().any(|event| event.name == "horsies.signal.consumed"));
-        assert!(run_span.events.iter().any(|event| event.name == "horsies.signal.not_consumed"));
+        assert!(run_span
+            .events
+            .iter()
+            .any(|event| event.name == "horsies.signal.accepted"));
+        assert!(run_span
+            .events
+            .iter()
+            .any(|event| event.name == "horsies.signal.consumed"));
+        assert!(run_span
+            .events
+            .iter()
+            .any(|event| event.name == "horsies.signal.not_consumed"));
         assert_eq!(
             buffer.text().matches("span event limit").count(),
             1,
@@ -1209,19 +1278,28 @@ mod tests {
         assert_eq!(wake_ups[0].get::<_, i16>(2), 10, "the worker-lost end fact");
         let spans = captured.lock().expect("capture").clone();
         assert_eq!(
-            spans.iter().filter(|span| span.span_id == run_span_id).count(),
+            spans
+                .iter()
+                .filter(|span| span.span_id == run_span_id)
+                .count(),
             1,
             "the run span is emitted once"
         );
         for (index, row) in wake_ups.iter().enumerate() {
             let span_id: i64 = row.get(1);
             let ended_how: i16 = row.get(2);
-            let found: Vec<&SpanRecord> = spans.iter().filter(|span| span.span_id == span_id).collect();
+            let found: Vec<&SpanRecord> = spans
+                .iter()
+                .filter(|span| span.span_id == span_id)
+                .collect();
             assert_eq!(found.len(), 1, "wake-up {index} has one span");
             let wake_up = found[0];
             assert_eq!(wake_up.parent_span_id, run_span_id);
             if ended_how == 10 {
-                assert_eq!(attribute_of(wake_up, "horsies.wake_up.end").as_deref(), Some("worker_lost"));
+                assert_eq!(
+                    attribute_of(wake_up, "horsies.wake_up.end").as_deref(),
+                    Some("worker_lost")
+                );
                 assert!(matches!(wake_up.status, Status::Error { .. }));
             }
         }
@@ -1243,7 +1321,10 @@ mod tests {
     fn parent_span_of_carrier_reads_the_w3c_parent_and_rejects_other_traces() {
         let trace = Uuid::from_u128(0x0af7_6519_16cd_43dd_8448_eb21_1c80_319c);
         let carrier = span_carrier(trace, 0x00f0_67aa_0ba9_02b7_i64);
-        assert_eq!(parent_span_of_carrier(Some(&carrier), trace), 0x00f0_67aa_0ba9_02b7_i64);
+        assert_eq!(
+            parent_span_of_carrier(Some(&carrier), trace),
+            0x00f0_67aa_0ba9_02b7_i64
+        );
         let other = Uuid::from_u128(1);
         assert_eq!(parent_span_of_carrier(Some(&carrier), other), 0);
         assert_eq!(parent_span_of_carrier(None, trace), 0);

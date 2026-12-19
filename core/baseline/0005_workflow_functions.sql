@@ -369,7 +369,10 @@ CREATE FUNCTION horsies_begin_wake_up(
     ended_at timestamptz,
     deadline timestamptz,
     end_window_ends_at timestamptz,
-    had_older_running_defect boolean
+    had_older_running_defect boolean,
+    run_trace_id uuid,
+    run_span_id bigint,
+    wake_up_span_id bigint
 )
 LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
@@ -393,6 +396,7 @@ DECLARE
     v_q_state smallint;
     v_q_seq bigint;
     v_began_at timestamptz;
+    v_wake_up_span_id bigint;
 BEGIN
     v_run_leaf := horsies_workflow_fact_leaf_name(
         'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
@@ -402,7 +406,7 @@ BEGIN
             'RUN_ABSENT'::text, NULL::timestamptz, NULL::smallint, NULL::integer,
             NULL::integer, NULL::smallint, NULL::smallint, NULL::smallint,
             NULL::smallint, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz,
-            false;
+            false, NULL::uuid, NULL::bigint, NULL::bigint;
         RETURN;
     END IF;
 
@@ -419,7 +423,7 @@ BEGIN
             'RUN_ABSENT'::text, NULL::timestamptz, NULL::smallint, NULL::integer,
             NULL::integer, NULL::smallint, NULL::smallint, NULL::smallint,
             NULL::smallint, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz,
-            false;
+            false, NULL::uuid, NULL::bigint, NULL::bigint;
         RETURN;
     END IF;
 
@@ -438,7 +442,8 @@ BEGIN
             'LOST_CLAIM'::text, NULL::timestamptz, v_run.state, v_run.workflow_version_id,
             v_run.pending_version_id, v_run.form, v_run.wake_up_placement,
             v_run.wake_up_crash_count, v_run.wake_up_suspect_count, v_run.ended_at,
-            v_run.deadline, v_run.end_window_ends_at, false;
+            v_run.deadline, v_run.end_window_ends_at, false,
+            v_run.run_trace_id, v_run.run_span_id, NULL::bigint;
         RETURN;
     END IF;
 
@@ -456,7 +461,8 @@ BEGIN
             'ENDED_OWED_E2'::text, NULL::timestamptz, v_run.state, v_run.workflow_version_id,
             v_run.pending_version_id, v_run.form, v_run.wake_up_placement,
             v_run.wake_up_crash_count, v_run.wake_up_suspect_count, v_run.ended_at,
-            v_run.deadline, v_run.end_window_ends_at, false;
+            v_run.deadline, v_run.end_window_ends_at, false,
+            v_run.run_trace_id, v_run.run_span_id, NULL::bigint;
         RETURN;
     END IF;
 
@@ -470,7 +476,8 @@ BEGIN
             'ALREADY_BEGUN'::text, v_run.wake_up_began_at, v_run.state, v_run.workflow_version_id,
             v_run.pending_version_id, v_run.form, v_run.wake_up_placement,
             v_run.wake_up_crash_count, v_run.wake_up_suspect_count, v_run.ended_at,
-            v_run.deadline, v_run.end_window_ends_at, false;
+            v_run.deadline, v_run.end_window_ends_at, false,
+            v_run.run_trace_id, v_run.run_span_id, v_run.wake_up_span_id;
         RETURN;
     END IF;
 
@@ -499,7 +506,8 @@ BEGIN
             'DEFECT'::text, NULL::timestamptz, v_run.state, v_run.workflow_version_id,
             v_run.pending_version_id, v_run.form, v_run.wake_up_placement,
             v_run.wake_up_crash_count, v_run.wake_up_suspect_count, v_run.ended_at,
-            v_run.deadline, v_run.end_window_ends_at, false;
+            v_run.deadline, v_run.end_window_ends_at, false,
+            v_run.run_trace_id, v_run.run_span_id, NULL::bigint;
         RETURN;
     END IF;
 
@@ -612,7 +620,8 @@ BEGIN
             'RELEASED_TO_VERSION_ROUTE'::text, NULL::timestamptz, v_run.state,
             v_run.workflow_version_id, v_run.pending_version_id, v_run.form,
             v_run.wake_up_placement, v_run.wake_up_crash_count, v_run.wake_up_suspect_count,
-            v_run.ended_at, v_run.deadline, v_run.end_window_ends_at, v_had_older_defect;
+            v_run.ended_at, v_run.deadline, v_run.end_window_ends_at, v_had_older_defect,
+            v_run.run_trace_id, v_run.run_span_id, NULL::bigint;
         RETURN;
     END IF;
 
@@ -691,6 +700,7 @@ BEGIN
             END IF;
 
             v_began_at := greatest(v_now, v_entry.claimed_at);
+            v_wake_up_span_id := horsies_mint_span_id();
 
             EXECUTE format(
                 'UPDATE %I
@@ -712,7 +722,7 @@ BEGIN
                      wake_up_generation = $5,
                      wake_up_began_at = $6,
                      wake_up_worker_id = $7,
-                     wake_up_span_id = horsies_mint_span_id()
+                     wake_up_span_id = $9
                  WHERE id = $1 AND retention_class_id = $2',
                 v_run_leaf
             )
@@ -724,7 +734,8 @@ BEGIN
                 p_claim_generation,
                 v_began_at,
                 p_worker_id,
-                v_event_code;
+                v_event_code,
+                v_wake_up_span_id;
 
             INSERT INTO horsies_run_change_notices (
                 target_id, noticed_at, value_name_id, target_kind, fact_kind
@@ -742,7 +753,8 @@ BEGIN
                 'BEGUN'::text, v_began_at, 4::smallint, v_run.workflow_version_id,
                 NULL::integer, v_run.form, v_run.wake_up_placement,
                 v_run.wake_up_crash_count, v_run.wake_up_suspect_count, v_run.ended_at,
-                v_run.deadline, v_run.end_window_ends_at, v_had_older_defect;
+                v_run.deadline, v_run.end_window_ends_at, v_had_older_defect,
+                v_run.run_trace_id, v_run.run_span_id, v_wake_up_span_id;
             RETURN;
         END IF;
 
@@ -790,7 +802,8 @@ BEGIN
             'STOPPED_NO_WAKE_UP'::text, NULL::timestamptz, v_run.state, v_run.workflow_version_id,
             v_run.pending_version_id, v_run.form, v_run.wake_up_placement,
             v_run.wake_up_crash_count, v_run.wake_up_suspect_count, v_run.ended_at,
-            v_run.deadline, v_run.end_window_ends_at, v_had_older_defect;
+            v_run.deadline, v_run.end_window_ends_at, v_had_older_defect,
+            v_run.run_trace_id, v_run.run_span_id, NULL::bigint;
         RETURN;
     END IF;
 
@@ -939,7 +952,8 @@ BEGIN
             'QUARANTINED_AT_CRASH_LIMIT'::text, NULL::timestamptz, v_q_state,
             v_run.workflow_version_id, v_run.pending_version_id, v_run.form,
             2::smallint, v_run.wake_up_crash_count, v_run.wake_up_suspect_count,
-            v_run.ended_at, v_run.deadline, v_run.end_window_ends_at, v_had_older_defect;
+            v_run.ended_at, v_run.deadline, v_run.end_window_ends_at, v_had_older_defect,
+            v_run.run_trace_id, v_run.run_span_id, NULL::bigint;
         RETURN;
     END IF;
 
@@ -967,6 +981,7 @@ BEGIN
     END IF;
 
     v_began_at := greatest(v_now, v_entry.claimed_at);
+    v_wake_up_span_id := horsies_mint_span_id();
 
     EXECUTE format(
         'UPDATE %I
@@ -974,7 +989,7 @@ BEGIN
              wake_up_generation = $3,
              wake_up_began_at = $4,
              wake_up_worker_id = $5,
-             wake_up_span_id = horsies_mint_span_id()
+             wake_up_span_id = $6
          WHERE id = $1 AND retention_class_id = $2',
         v_run_leaf
     )
@@ -983,13 +998,15 @@ BEGIN
         p_retention_class_id,
         p_claim_generation,
         v_began_at,
-        p_worker_id;
+        p_worker_id,
+        v_wake_up_span_id;
 
     RETURN QUERY SELECT
         'BEGUN'::text, v_began_at, v_run.state, v_run.workflow_version_id,
         v_run.pending_version_id, v_run.form, v_run.wake_up_placement,
         v_run.wake_up_crash_count, v_run.wake_up_suspect_count, v_run.ended_at,
-        v_run.deadline, v_run.end_window_ends_at, v_had_older_defect;
+        v_run.deadline, v_run.end_window_ends_at, v_had_older_defect,
+        v_run.run_trace_id, v_run.run_span_id, v_wake_up_span_id;
 END;
 $horsies$;
 

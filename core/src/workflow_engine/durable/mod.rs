@@ -953,11 +953,11 @@ pub(crate) async fn persist_durable_publish_in_tx(
             let insert_step_sql = format!(
                 "INSERT INTO horsies.{} ( \
                      workflow_run_id, step_seq, retention_class_id, \
-                     kind, state, segment, input_digest, \
+                     span_id, kind, state, segment, input_digest, \
                      started_at, ended_at, ended_rank, static_input, wake_up_span_id \
                  ) VALUES ( \
                      $1, $2, $3, \
-                     8::smallint, 4::smallint, $4, $5, \
+                     horsies.horsies_step_span_id($1, $2), 8::smallint, 4::smallint, $4, $5, \
                      $6, $6, $7, $8, horsies.horsies_active_wake_up_span_id($1, $3) \
                  )",
                 write.steps_leaf
@@ -1110,11 +1110,11 @@ pub(crate) async fn persist_durable_publish_in_tx(
             let insert_step_sql = format!(
                 "INSERT INTO horsies.{} ( \
                      workflow_run_id, step_seq, retention_class_id, \
-                     kind, state, segment, input_digest, \
+                     span_id, kind, state, segment, input_digest, \
                      started_at, ended_at, ended_rank, static_input, wake_up_span_id \
                  ) VALUES ( \
                      $1, $2, $3, \
-                     8::smallint, 5::smallint, $4, $5, \
+                     horsies.horsies_step_span_id($1, $2), 8::smallint, 5::smallint, $4, $5, \
                      $6, $6, $7, $8, horsies.horsies_active_wake_up_span_id($1, $3) \
                  )",
                 write.steps_leaf

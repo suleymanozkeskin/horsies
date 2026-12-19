@@ -99,7 +99,10 @@ fn a_wake_up_frame_with_a_zero_or_malformed_span_fact_is_refused() {
             meta[*field] = replacement.clone();
             let bytes = framed(&meta.to_string(), b"{}");
             assert!(
-                matches!(decode_parent_bytes(&bytes), Err(ParentFrameRefusal::Malformed(_))),
+                matches!(
+                    decode_parent_bytes(&bytes),
+                    Err(ParentFrameRefusal::Malformed(_))
+                ),
                 "{kind}: {what}"
             );
         }

@@ -1320,7 +1320,7 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
         )
         .await
         .expect("read the functions of the schema");
-    assert_eq!(functions.len(), 46);
+    assert_eq!(functions.len(), 52);
     for function in &functions {
         let name: String = function.get(0);
         let config: Vec<String> = function.get(1);

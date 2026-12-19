@@ -314,8 +314,10 @@ async fn setup_workflow_class_and_seed_origin_task(
              (id, root_workflow_run_id, request_digest, started_at, due_at, workflow_version_id, \
               open_steps, failed_steps, next_ended_rank, state, state_change_seq, \
               form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, \
-              wake_up_placement, build_stage, origin, retention_class_id, input) \
-         VALUES ($1, $1, $1, $2, $2, 1, 0, 0, 1, 1, 1, 1, 0, 1, 0, 0, 1, 2, 1, $3, '\\x00'::bytea)",
+              wake_up_placement, build_stage, origin, retention_class_id, input, \
+              run_trace_id, run_span_id) \
+         VALUES ($1, $1, $1, $2, $2, 1, 0, 0, 1, 1, 1, 1, 0, 1, 0, 0, 1, 2, 1, $3, '\\x00'::bytea, \
+                 horsies.horsies_mint_trace_id(), horsies.horsies_mint_span_id())",
     )
     .bind(wf_run_id)
     .bind(db_now)

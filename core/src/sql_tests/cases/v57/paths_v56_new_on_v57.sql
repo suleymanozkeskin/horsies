@@ -28,11 +28,11 @@ $$;
 -- waiting wake-up entry on the route of its version.
 CREATE FUNCTION y56_run(p_id uuid, p_state smallint DEFAULT 1, p_form smallint DEFAULT 2, p_gen bigint DEFAULT 1)
 RETURNS void LANGUAGE sql AS $$
-WITH feed_w AS (INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, request_digest, started_at, due_at, wake_up_generation, workflow_version_id, shape_id, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, state, pause_reason, pause_event_seq, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin, retention_class_id, input, state_change_seq) VALUES (p_id, p_id, md5(p_id::text)::uuid, horsies_now() - interval '1 minute', horsies_now() - interval '1 minute',
+WITH feed_w AS (INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, request_digest, started_at, due_at, wake_up_generation, workflow_version_id, shape_id, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, state, pause_reason, pause_event_seq, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin, retention_class_id, input, state_change_seq, run_trace_id, run_span_id) VALUES (p_id, p_id, md5(p_id::text)::uuid, horsies_now() - interval '1 minute', horsies_now() - interval '1 minute',
     p_gen, CASE WHEN p_form = 2 THEN 2 ELSE 1 END, CASE WHEN p_form = 1 THEN 1 END, 0, 0, 1,
     CASE WHEN p_form = 2 THEN 1 END, CASE WHEN p_form = 2 THEN 0 END, p_state,
     CASE WHEN p_state = 2 THEN 1 END, CASE WHEN p_state = 2 THEN nextval('horsies_workflow_run_event_seq') END,
-    p_form, 0, 1, 0, 0, 1, CASE WHEN p_form = 1 THEN 1 END, 1, 3, '\x00', 1) RETURNING id AS feed_subject, started_at AS feed_at)
+    p_form, 0, 1, 0, 0, 1, CASE WHEN p_form = 1 THEN 1 END, 1, 3, '\x00', 1, horsies_mint_trace_id(), horsies_mint_span_id()) RETURNING id AS feed_subject, started_at AS feed_at)
 INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) SELECT pg_current_xact_id()::text::bigint, nextval('horsies_feed_pending_seq'), count(*)::smallint, string_agg(horsies_feed_event(4::smallint, feed_subject, NULL, NULL, NULL, NULL, feed_at, NULL, NULL), ''::bytea) FROM feed_w HAVING count(*) > 0;
 INSERT INTO horsies_wake_up_queue (workflow_run_id, due_at, route_id, priority, state, retention_class_id) VALUES (p_id, horsies_now(), CASE WHEN p_form = 2 THEN 4 ELSE 3 END, 50, 1, 3);
 $$;
@@ -183,7 +183,7 @@ BEGIN
     PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_run));
     UPDATE horsies_workflow_runs SET state = p_end, ended_at = horsies_now(),
         ended_xact_id = pg_current_xact_id()::text::bigint, pause_reason = NULL, pause_event_seq = NULL,
-        pending_version_id = NULL, wake_up_state = 1, wake_up_began_at = NULL, wake_up_worker_id = NULL
+        pending_version_id = NULL, wake_up_state = 1, wake_up_span_id = NULL, wake_up_began_at = NULL, wake_up_worker_id = NULL
     WHERE id = p_run AND state BETWEEN 1 AND 6;  -- the open states 1 to 6
     IF NOT FOUND THEN
         RETURN 'already ended';
@@ -266,8 +266,8 @@ END $$;
 CREATE FUNCTION y56_open_wait(p_run uuid, p_step int, p_names int[], p_until timestamptz) RETURNS void
 LANGUAGE sql AS $$
 INSERT INTO horsies_workflow_run_steps (workflow_run_id, step_seq, kind, state, retention_class_id, segment,
-    started_at, due_at, signal_name_ids)
-VALUES (p_run, p_step, 13, 3, 3, 1, horsies_now(), p_until, p_names);
+    started_at, due_at, signal_name_ids, span_id, wake_up_span_id)
+VALUES (p_run, p_step, 13, 3, 3, 1, horsies_now(), p_until, p_names, horsies_mint_span_id(), horsies_mint_span_id());
 INSERT INTO horsies_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind)
 VALUES (p_run, p_until, p_step, 13);
 $$;
@@ -502,7 +502,7 @@ BEGIN
         PERFORM pg_sleep(p_hold);
         RETURN 'released with no wake-up begun, to the route of version ' || r.pending_version_id;
     END IF;
-    UPDATE horsies_workflow_runs SET wake_up_generation = v_gen, wake_up_state = 2, wake_up_began_at = horsies_now(),
+    UPDATE horsies_workflow_runs SET wake_up_generation = v_gen, wake_up_state = 2, wake_up_span_id = horsies_mint_span_id(), wake_up_began_at = horsies_now(),
         wake_up_worker_id = 1 WHERE id = p_run;
     PERFORM pg_sleep(p_hold);
     RETURN 'begun with the code of version ' || coalesce(r.pending_version_id, r.workflow_version_id)
@@ -518,8 +518,8 @@ BEGIN
         RETURN 'fenced: nothing written';
     END IF;
     INSERT INTO horsies_workflow_run_steps (workflow_run_id, step_seq, kind, state, retention_class_id, segment,
-        started_at, ended_at, ended_rank)
-    VALUES (p_run, p_step, 9, 4, 3, 1, horsies_now(), horsies_now(), p_step + 1);
+        started_at, ended_at, ended_rank, span_id, wake_up_span_id)
+    VALUES (p_run, p_step, 9, 4, 3, 1, horsies_now(), horsies_now(), p_step + 1, horsies_mint_span_id(), horsies_mint_span_id());
     PERFORM pg_sleep(p_hold);
     RETURN 'frontier committed step ' || p_step;
 END $$;
@@ -696,9 +696,9 @@ BEGIN
 INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) SELECT pg_current_xact_id()::text::bigint, nextval('horsies_feed_pending_seq'), count(*)::smallint, string_agg(horsies_feed_event(8::smallint, feed_subject, NULL, NULL, NULL, NULL, feed_at, NULL, NULL), ''::bytea) FROM feed_w HAVING count(*) > 0;  -- cause 16
     END IF;
     INSERT INTO horsies_workflow_run_steps (workflow_run_id, step_seq, kind, state, retention_class_id, segment,
-        started_at, ended_at, ended_rank, target_workflow_run_id)
+        started_at, ended_at, ended_rank, target_workflow_run_id, span_id, wake_up_span_id)
     VALUES (p_issuer, p_step, 7, CASE WHEN v_n = 1 THEN 4 ELSE 5 END, 3, 1, horsies_now(), horsies_now(), p_step + 1,
-            p_target);
+            p_target, horsies_mint_span_id(), horsies_mint_span_id());
     PERFORM pg_sleep(p_hold);
     RETURN CASE WHEN v_n = 1 THEN 'cancel applied (cause 16 CANCELLED_BY_RUN)' ELSE 'refused: compare-and-swap found another state' END;
 END $$;

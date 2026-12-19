@@ -238,7 +238,10 @@ async fn a_rerun_takes_the_span_of_its_caller_and_never_the_trace_of_its_source(
     let (caller_run_trace, caller_run_span) = run_span_of(&h, with_caller_run).await;
     assert_eq!(caller_run_trace, caller_trace);
     assert_ne!(caller_run_span, 0);
-    assert_ne!(caller_run_span, 424242, "the source run span id is never copied");
+    assert_ne!(
+        caller_run_span, 424242,
+        "the source run span id is never copied"
+    );
 
     let without_caller = request(&h, source, RerunKey::Unkeyed);
     let answer = rerun(&h, &without_caller, StartMode::Fresh)
@@ -251,10 +254,16 @@ async fn a_rerun_takes_the_span_of_its_caller_and_never_the_trace_of_its_source(
         "the trace of the source is not copied"
     );
     let (minted_run_trace, minted_run_span) = run_span_of(&h, without_caller_run).await;
-    assert_ne!(minted_run_trace, source_trace, "the run trace of the source is not copied");
+    assert_ne!(
+        minted_run_trace, source_trace,
+        "the run trace of the source is not copied"
+    );
     assert_ne!(minted_run_trace, Uuid::nil());
     assert_ne!(minted_run_span, 0);
-    assert_ne!(minted_run_span, 424242, "the run span id of the source is not copied");
+    assert_ne!(
+        minted_run_span, 424242,
+        "the run span id of the source is not copied"
+    );
     h.teardown().await;
 }
 

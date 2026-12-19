@@ -2230,8 +2230,8 @@ fn decode_wake_up(fields: &Fields<'_>, with_dispatch: bool) -> Result<WakeUpFram
         wake_up_crash_limit: fields.positive_i16("wake_up_crash_limit")?,
         trace: decode_trace(&fields.object("trace")?)?,
         run_trace_id: fields.task_id("run_trace_id")?,
-        run_span_id: decode_span_id(&fields, "run_span_id")?,
-        wake_up_span_id: decode_span_id(&fields, "wake_up_span_id")?,
+        run_span_id: decode_span_id(fields, "run_span_id")?,
+        wake_up_span_id: decode_span_id(fields, "wake_up_span_id")?,
     })
 }
 

@@ -2542,10 +2542,10 @@ impl DurableContext {
                 let ins_sql = format!(
                     "INSERT INTO horsies.{} ( \
                          workflow_run_id, input_digest, due_at, started_at, ended_at, \
-                         step_seq, ended_rank, segment, kind, state, retention_class_id, wake_up_span_id \
+                         step_seq, ended_rank, segment, span_id, kind, state, retention_class_id, wake_up_span_id \
                      ) VALUES ( \
                          $1, $2, $3, $4, $4, \
-                         $5, $6, $7, 5::smallint, 4::smallint, $8, horsies.horsies_active_wake_up_span_id($1, $8) \
+                         $5, $6, $7, horsies.horsies_step_span_id($1, $5), 5::smallint, 4::smallint, $8, horsies.horsies_active_wake_up_span_id($1, $8) \
                      )",
                     self.leaves.steps_leaf
                 );
@@ -2627,10 +2627,10 @@ impl DurableContext {
             let ins_sql = format!(
                 "INSERT INTO horsies.{} ( \
                      workflow_run_id, input_digest, due_at, started_at, \
-                     step_seq, segment, kind, state, retention_class_id, wake_up_span_id \
+                     step_seq, segment, span_id, kind, state, retention_class_id, wake_up_span_id \
                  ) VALUES ( \
                      $1, $2, $3, $4, \
-                     $5, $6, 5::smallint, 3::smallint, $7, horsies.horsies_active_wake_up_span_id($1, $7) \
+                     $5, $6, horsies.horsies_step_span_id($1, $5), 5::smallint, 3::smallint, $7, horsies.horsies_active_wake_up_span_id($1, $7) \
                  )",
                 self.leaves.steps_leaf
             );
@@ -3129,10 +3129,10 @@ impl DurableContext {
                 let ins_sql = format!(
                     "INSERT INTO horsies.{} ( \
                          workflow_run_id, started_at, ended_at, step_seq, ended_rank, segment, \
-                         remaining_members, kind, state, retention_class_id, wait_member_step_seqs, wake_up_span_id \
+                         remaining_members, span_id, kind, state, retention_class_id, wait_member_step_seqs, wake_up_span_id \
                      ) VALUES ( \
                          $1, $2, $2, $3, $4, $5, \
-                         0, 15::smallint, 4::smallint, $6, $7, horsies.horsies_active_wake_up_span_id($1, $6) \
+                         0, horsies.horsies_step_span_id($1, $3), 15::smallint, 4::smallint, $6, $7, horsies.horsies_active_wake_up_span_id($1, $6) \
                      )",
                     self.leaves.steps_leaf
                 );
@@ -3227,10 +3227,10 @@ impl DurableContext {
                 let ins_sql = format!(
                     "INSERT INTO horsies.{} ( \
                          workflow_run_id, started_at, step_seq, segment, \
-                         remaining_members, kind, state, retention_class_id, wait_member_step_seqs, wake_up_span_id \
+                         remaining_members, span_id, kind, state, retention_class_id, wait_member_step_seqs, wake_up_span_id \
                      ) VALUES ( \
                          $1, $2, $3, $4, \
-                         $5, 15::smallint, 3::smallint, $6, $7, horsies.horsies_active_wake_up_span_id($1, $6) \
+                         $5, horsies.horsies_step_span_id($1, $3), 15::smallint, 3::smallint, $6, $7, horsies.horsies_active_wake_up_span_id($1, $6) \
                      )",
                     self.leaves.steps_leaf
                 );
@@ -4543,11 +4543,11 @@ impl DurableContext {
             "INSERT INTO horsies.{} ( \
                  workflow_run_id, task_run_id, child_workflow_run_id, input_digest, \
                  started_at, ended_at, step_seq, ended_rank, segment, \
-                 kind, state, retention_class_id, static_input, wake_up_span_id \
+                 span_id, kind, state, retention_class_id, static_input, wake_up_span_id \
              ) VALUES ( \
                  $1, $2, $3, $4, \
                  $5, $5, $6, $7, $8, \
-                 $9, 5::smallint, $10, $11, horsies.horsies_active_wake_up_span_id($1, $10) \
+                 horsies.horsies_step_span_id($1, $6), $9, 5::smallint, $10, $11, horsies.horsies_active_wake_up_span_id($1, $10) \
              )",
             self.leaves.steps_leaf
         );
@@ -4674,10 +4674,10 @@ impl DurableContext {
                     let ins_step_sql = format!(
                         "INSERT INTO horsies.{} ( \
                              workflow_run_id, started_at, ended_at, step_seq, ended_rank, segment, \
-                             kind, state, retention_class_id, static_input, wake_up_span_id \
+                             span_id, kind, state, retention_class_id, static_input, wake_up_span_id \
                          ) VALUES ( \
                              $1, $2, $2, $3, $4, $5, \
-                             9::smallint, 4::smallint, $6, $7, horsies.horsies_active_wake_up_span_id($1, $6) \
+                             horsies.horsies_step_span_id($1, $3), 9::smallint, 4::smallint, $6, $7, horsies.horsies_active_wake_up_span_id($1, $6) \
                          )",
                         self.leaves.steps_leaf
                     );
