@@ -245,16 +245,33 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
             assert_applied(app.schedules().resume("dyn_sched", "resume sched").await);
             let now = app.ops().database_time().await.expect("db time");
             let valid_fire_time = changed_pattern
-                .fire_times(Tz::UTC, now, now + chrono::Duration::hours(2), 1)
+                .fire_times(Tz::UTC, now - chrono::Duration::hours(2), now, 1)
                 .expect("fire_times")[0];
             let fired = app
                 .schedules()
                 .fire("dyn_sched", valid_fire_time, "manual fire")
                 .await;
-            assert!(
-                matches!(fired, horsies::FireOutcome::Fired { .. }),
-                "{fired:?}"
-            );
+            let fired_run = match fired {
+                horsies::FireOutcome::Fired {
+                    run: horsies::AnyRunRef::Task(run),
+                    ..
+                } => {
+                    assert_eq!(run.task_name(), "ops_double");
+                    run
+                }
+                other => panic!("expected a fired task run, got {other:?}"),
+            };
+            let again = app
+                .schedules()
+                .fire("dyn_sched", valid_fire_time, "manual fire")
+                .await;
+            match again {
+                horsies::FireOutcome::AlreadyFired {
+                    run: horsies::AnyRunRef::Task(run),
+                    ..
+                } => assert_eq!(run.id(), fired_run.id()),
+                other => panic!("expected an already fired task run, got {other:?}"),
+            }
             let fires = app
                 .schedules()
                 .fires("dyn_sched", None, None, PageRequest::first(10))
@@ -287,6 +304,7 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
             assert_eq!(wf_batch.answers.len(), 2);
 
             rt.run_until_idle(200).await.expect("run_until_idle");
+            assert_eq!(completed(rt, &fired_run).await.text, "40");
             assert_eq!(completed(rt, &unkeyed_batch.answers[0].run).await, 6);
             assert_eq!(completed(rt, &keyed_batch.answers[0].run).await, 8);
             assert_eq!(completed(rt, &wf_batch.answers[0].run).await, 11);

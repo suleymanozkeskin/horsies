@@ -51,6 +51,7 @@ fn database_settings(database: &Database) -> DatabaseSettings {
     if let Some(url) = &database.pooler_session_url {
         settings.session = SessionConnection::PoolerSessionUrl(core_database_url(url));
     }
+    settings.log_statements = database.log_statements;
     settings
 }
 
@@ -423,6 +424,14 @@ mod tests {
             RelayWake::ListenOnSessionUrl(URL.to_owned()),
         );
         accepted(&base().app_database(session));
+    }
+
+    #[test]
+    fn the_log_statements_of_the_database_reaches_the_data_of_the_core() {
+        let off = accepted(&base());
+        assert!(!off.database.log_statements);
+        let on = accepted(&Config::new(Database::new(URL).log_statements(true)));
+        assert!(on.database.log_statements);
     }
 
     #[test]

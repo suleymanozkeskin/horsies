@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from ._context import EndRunCancelled, NewSegment
     from ._errors import Error
     from ._reasons import ApplyRefused, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, CallerTransactionFailed, CancelRefusedTaskRunning, Cancelled, CommandNotAllowedInState, CommandOnOwnRun, DeadlinePassed, DeployError, EndJoinNotMet, FeedGap, FeedPositionAheadOfReader, FeedReaderNotRegistered, FireTimeTakenByAnotherRun, GraphNotBuiltYet, IdRangeClosed, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding, LostReplyCallAgain, LostReplyOnlyAsRepeat, MaybeReason, NodeSkipped, NotQuarantined, OutcomeUnknowable, QuarantineNotCurrent, Reason, RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunAlreadyEnded, RunDroppedByRetention, RunEndReason, RunLimitFull, RunNotFound, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ScheduleOwnedByCode, ScheduleWasRemoved, SignalBufferFull, SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding, StepNotInGraph, StepNotRecordedYet, SystemFailure, TaskRunIsStepOfWorkflowRun, TokenOfAnotherRun, TransientError, ValueErased, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, WaitTargetRunsInsideWakeUp, WorkerAlreadyDeclaredDead, WorkerNotFound
-    from ._runs import AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, AttemptFacts, DurableRunRef, EncodedError, EncodedTaskRunRef, EncodedValue, EncodedWorkflowRunRef, GraphRunRef, EndHooksStarted, EventAtPosition, FeedEvent, FeedPosition, Fire, HealthReport, KeyedRun, OutputChunk, Page, QueueState, RegisteredWorkflow, RunEndKind, RunLimitState, RunPage, ScheduleState, SignalSent, StepFacts, StopCause, TaskRunId, TaskRunStateCode, WorkflowRunEvent, WorkflowRunId, WorkflowRunState, WorkflowRunStateCode, ChangeToken, ReplyNotComingCause
+    from ._runs import AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, AttemptFacts, DurableRunRef, EncodedError, EncodedTaskRunRef, EncodedValue, EncodedWorkflowRunRef, GraphRunRef, EndHooksStarted, EventAtPosition, FeedEvent, FeedPosition, Fire, HealthReport, KeyedRun, OutputChunk, Page, QueueState, RegisteredWorkflow, RunEndKind, RunLimitState, RunPage, ScheduleState, SignalSent, StepFacts, StopCause, TaskRunStateCode, WorkflowRunEvent, WorkflowRunState, WorkflowRunStateCode, ChangeToken, ReplyNotComingCause
     from horsies.core.held_calls import HeldApply
 
 @final
@@ -659,18 +659,19 @@ class MaybeCreated:
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
 class Fired:
-    """The fire time made a run. `skipped_before` counts missed fire times beyond catch-up."""
+    """The fire time made a run. `run` is the typed ref of the schedule's target; `skipped_before` counts missed fire
+    times beyond catch-up."""
     __match_args__ = ('run', 'fire_time')
-    run: TaskRunId | WorkflowRunId
+    run: AnyRunRef
     fire_time: datetime
     skipped_before: int
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
 class AlreadyFired:
-    """The fire time had fired already; `run` is its run."""
+    """The fire time had fired already; `run` is its typed ref."""
     __match_args__ = ('run', 'fire_time')
-    run: TaskRunId | WorkflowRunId
+    run: AnyRunRef
     fire_time: datetime
 
 @final

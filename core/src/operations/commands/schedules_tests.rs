@@ -299,12 +299,19 @@ async fn a_fire_makes_a_run_once_its_repeat_answers_and_a_time_off_the_pattern_i
     let fired = run_first(&on, op.clone()).await.expect("the fire applies");
     assert_eq!(fired.effect, CommandEffect::Applied);
     assert!(matches!(fired.run, RunId::Task(_)));
+    assert_eq!(
+        fired.target,
+        crate::broker::schedules::FiredRunTarget::Task {
+            task_name: "plain_task".to_owned()
+        }
+    );
     assert!(!fired.already_fired);
     let repeated = run_repeat(&on, op.clone())
         .await
         .expect("the repeat answers");
     assert_eq!(repeated.effect, CommandEffect::AlreadyApplied);
     assert_eq!(repeated.run, fired.run);
+    assert_eq!(repeated.target, fired.target);
     let other = FireSchedule {
         command_id: CommandId::mint().expect("an id"),
         ..op.clone()
@@ -312,6 +319,7 @@ async fn a_fire_makes_a_run_once_its_repeat_answers_and_a_time_off_the_pattern_i
     let matched = run_first(&on, other).await.expect("the slot fired already");
     assert!(matched.already_fired);
     assert_eq!(matched.run, fired.run);
+    assert_eq!(matched.target, fired.target);
     let off = FireSchedule {
         fire_time: crate::broker::schedules::ScheduleFireTime::new(
             created.first_fire_at + chrono::Duration::seconds(1),

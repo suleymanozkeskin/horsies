@@ -463,6 +463,19 @@ fn v9_database() -> DatabaseSettings {
 }
 
 #[test]
+fn log_statements_sets_the_statement_log_of_the_config() {
+    let off =
+        ConnectInputs::parse(&v9_database(), PoolProfile::Producer).expect("the settings parse");
+    assert!(!off.config().echo);
+    let settings = DatabaseSettings {
+        log_statements: true,
+        ..v9_database()
+    };
+    let on = ConnectInputs::parse(&settings, PoolProfile::Producer).expect("the settings parse");
+    assert!(on.config().echo);
+}
+
+#[test]
 fn the_v9_database_settings_give_the_pool_config_of_their_values() {
     let settings = DatabaseSettings {
         session: SessionConnection::PoolerSessionUrl(crate::manifest::core_database_url(

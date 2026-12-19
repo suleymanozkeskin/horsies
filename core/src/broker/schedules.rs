@@ -49,7 +49,7 @@ use crate::broker::enqueue_task::{
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::broker::registries::RetentionFamily;
+use crate::broker::registries::{RetentionFamily, WorkflowForm};
 use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
 use crate::core::config::SchedulePattern;
 use crate::core::defaults::{
@@ -161,10 +161,10 @@ const SCHEDULE_LIST_CURSOR_LIST_TAG: u8 = 2;
 
 /// The layout of a fire_slot answer detail: the version, the kind of the run
 /// (1 a task run, 2 a workflow run), its 16 id bytes and its 2 class bytes.
-const FIRE_SLOT_ANSWER_DETAIL_VERSION: u8 = 2;
-const FIRE_SLOT_ANSWER_DETAIL_LEN: usize = 1 + 1 + 16 + 2;
+const FIRE_SLOT_ANSWER_DETAIL_VERSION: u8 = 3;
 const FIRE_SLOT_ANSWER_RUN_TASK: u8 = 1;
-const FIRE_SLOT_ANSWER_RUN_WORKFLOW: u8 = 2;
+const FIRE_SLOT_ANSWER_RUN_DURABLE_FUNCTION: u8 = 2;
+const FIRE_SLOT_ANSWER_RUN_GRAPH: u8 = 3;
 
 // ---------------------------------------------------------------------------
 // Domain enums
@@ -743,6 +743,23 @@ impl FiredRun {
     }
 }
 
+/// The typed target of a schedule's fire: the kind of run the fire made and
+/// the definition of its run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FiredRunTarget {
+    Task {
+        task_name: String,
+    },
+    DurableFunction {
+        workflow_name: String,
+        workflow_version: i16,
+    },
+    Graph {
+        workflow_name: String,
+        workflow_version: i16,
+    },
+}
+
 /// The kind of a schedule's target: `horsies_schedule_definitions.target_kind`
 /// 1 (a task) or 2 (a workflow).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -839,19 +856,21 @@ pub struct FireScheduleNowRequest {
 }
 
 /// Outcome of [`fire_schedule_now`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FireScheduleNowOutcome {
     /// A new run was created for `fire_time` and operator command kind `16` was recorded.
     Fired {
         schedule_name_id: i32,
         fire_time: DateTime<Utc>,
         run: FiredRun,
+        target: FiredRunTarget,
         route_id: i32,
     },
     /// This `command_id` had already fired the slot earlier.
     AlreadyApplied {
         schedule_name_id: i32,
         run: FiredRun,
+        target: FiredRunTarget,
         applied_at: DateTime<Utc>,
     },
     /// Another fire already created the run with the same `request_digest`; no operator
@@ -860,6 +879,7 @@ pub enum FireScheduleNowOutcome {
         schedule_name_id: i32,
         fire_time: DateTime<Utc>,
         run: FiredRun,
+        target: FiredRunTarget,
     },
 }
 
@@ -1303,6 +1323,7 @@ static READ_SCHEDULE_DEFINITION_BY_ID: TypedStatement = TypedStatement::new(
          d.workflow_id, \
          d.workflow_version, \
          w.name AS workflow_name, \
+         w.form AS workflow_form, \
          d.priority, \
          CASE WHEN d.deadline_after IS NULL THEN NULL \
               ELSE ROUND(EXTRACT(EPOCH FROM d.deadline_after) * 1000000)::bigint \
@@ -1800,20 +1821,118 @@ fn check_cluster_value_limit(
     Ok(())
 }
 
-fn encode_fire_slot_answer_detail(run: FiredRun, retention_class_id: i16) -> Vec<u8> {
-    let kind = match run {
-        FiredRun::Task { .. } => FIRE_SLOT_ANSWER_RUN_TASK,
-        FiredRun::Workflow { .. } => FIRE_SLOT_ANSWER_RUN_WORKFLOW,
-    };
-    let mut out = Vec::with_capacity(FIRE_SLOT_ANSWER_DETAIL_LEN);
+fn append_fire_answer_name(out: &mut Vec<u8>, name: &str) {
+    let bytes = name.as_bytes();
+    let length =
+        u16::try_from(bytes.len()).expect("a schedule target name fits a 16-bit length prefix");
+    assert!(
+        bytes.len() <= DEFINITION_NAME_MAX_BYTES,
+        "schedule target name {name:?} is above {DEFINITION_NAME_MAX_BYTES} bytes"
+    );
+    out.extend_from_slice(&length.to_be_bytes());
+    out.extend_from_slice(bytes);
+}
+
+fn append_fire_answer_head(out: &mut Vec<u8>, kind: u8, run: FiredRun, retention_class_id: i16) {
     out.push(FIRE_SLOT_ANSWER_DETAIL_VERSION);
     out.push(kind);
     out.extend_from_slice(run.id().as_bytes());
     out.extend_from_slice(&retention_class_id.to_be_bytes());
+}
+
+fn encode_fire_slot_answer_detail(
+    run: FiredRun,
+    target: &FiredRunTarget,
+    retention_class_id: i16,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    match (run, target) {
+        (FiredRun::Task { .. }, FiredRunTarget::Task { task_name }) => {
+            append_fire_answer_head(&mut out, FIRE_SLOT_ANSWER_RUN_TASK, run, retention_class_id);
+            append_fire_answer_name(&mut out, task_name);
+        }
+        (
+            FiredRun::Workflow { .. },
+            FiredRunTarget::DurableFunction {
+                workflow_name,
+                workflow_version,
+            },
+        ) => {
+            append_fire_answer_head(
+                &mut out,
+                FIRE_SLOT_ANSWER_RUN_DURABLE_FUNCTION,
+                run,
+                retention_class_id,
+            );
+            out.extend_from_slice(&workflow_version.to_be_bytes());
+            append_fire_answer_name(&mut out, workflow_name);
+        }
+        (
+            FiredRun::Workflow { .. },
+            FiredRunTarget::Graph {
+                workflow_name,
+                workflow_version,
+            },
+        ) => {
+            append_fire_answer_head(
+                &mut out,
+                FIRE_SLOT_ANSWER_RUN_GRAPH,
+                run,
+                retention_class_id,
+            );
+            out.extend_from_slice(&workflow_version.to_be_bytes());
+            append_fire_answer_name(&mut out, workflow_name);
+        }
+        (
+            FiredRun::Task { .. },
+            FiredRunTarget::DurableFunction { .. } | FiredRunTarget::Graph { .. },
+        )
+        | (FiredRun::Workflow { .. }, FiredRunTarget::Task { .. }) => {
+            panic!("a fire answer holds a run id and a target of different kinds")
+        }
+    }
     out
 }
 
-fn decode_fire_slot_answer_detail(bytes: &[u8]) -> Result<(FiredRun, i16), BrokerError> {
+struct FireAnswerBytes<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> FireAnswerBytes<'a> {
+    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+        let end = self.pos.checked_add(len)?;
+        let slice = self.bytes.get(self.pos..end)?;
+        self.pos = end;
+        Some(slice)
+    }
+
+    fn u8(&mut self) -> Option<u8> {
+        self.take(1).map(|byte| byte[0])
+    }
+
+    fn i16(&mut self) -> Option<i16> {
+        let bytes = self.take(2)?;
+        Some(i16::from_be_bytes([bytes[0], bytes[1]]))
+    }
+
+    fn uuid(&mut self) -> Option<Uuid> {
+        let bytes: [u8; 16] = self.take(16)?.try_into().ok()?;
+        Some(Uuid::from_bytes(bytes))
+    }
+
+    fn name(&mut self) -> Option<String> {
+        let length = usize::from(u16::from_be_bytes(self.take(2)?.try_into().ok()?));
+        if length == 0 || length > DEFINITION_NAME_MAX_BYTES {
+            return None;
+        }
+        String::from_utf8(self.take(length)?.to_vec()).ok()
+    }
+}
+
+fn decode_fire_slot_answer_detail(
+    bytes: &[u8],
+) -> Result<(FiredRun, FiredRunTarget, i16), BrokerError> {
     let malformed = || {
         BrokerError::RowDecode(RowDecodeError::Shape {
             statement: PROBE_SCHEDULE_OPERATOR_COMMAND.name(),
@@ -1823,21 +1942,48 @@ fn decode_fire_slot_answer_detail(bytes: &[u8]) -> Result<(FiredRun, i16), Broke
             ),
         })
     };
-    if bytes.len() != FIRE_SLOT_ANSWER_DETAIL_LEN || bytes[0] != FIRE_SLOT_ANSWER_DETAIL_VERSION {
-        return Err(malformed());
+    decode_fire_slot_answer_detail_bytes(bytes).ok_or_else(malformed)
+}
+
+fn decode_fire_slot_answer_detail_bytes(bytes: &[u8]) -> Option<(FiredRun, FiredRunTarget, i16)> {
+    let mut reader = FireAnswerBytes { bytes, pos: 0 };
+    if reader.u8()? != FIRE_SLOT_ANSWER_DETAIL_VERSION {
+        return None;
     }
-    let mut id_bytes = [0_u8; 16];
-    id_bytes.copy_from_slice(&bytes[2..18]);
-    let id = Uuid::from_bytes(id_bytes);
-    let run = match bytes[1] {
-        FIRE_SLOT_ANSWER_RUN_TASK => FiredRun::Task { task_run_id: id },
-        FIRE_SLOT_ANSWER_RUN_WORKFLOW => FiredRun::Workflow {
-            workflow_run_id: id,
-        },
-        _ => return Err(malformed()),
+    let kind = reader.u8()?;
+    let id = reader.uuid()?;
+    let retention_class_id = reader.i16()?;
+    let (run, target) = match kind {
+        FIRE_SLOT_ANSWER_RUN_TASK => (
+            FiredRun::Task { task_run_id: id },
+            FiredRunTarget::Task {
+                task_name: reader.name()?,
+            },
+        ),
+        FIRE_SLOT_ANSWER_RUN_DURABLE_FUNCTION => (
+            FiredRun::Workflow {
+                workflow_run_id: id,
+            },
+            FiredRunTarget::DurableFunction {
+                workflow_version: reader.i16()?,
+                workflow_name: reader.name()?,
+            },
+        ),
+        FIRE_SLOT_ANSWER_RUN_GRAPH => (
+            FiredRun::Workflow {
+                workflow_run_id: id,
+            },
+            FiredRunTarget::Graph {
+                workflow_version: reader.i16()?,
+                workflow_name: reader.name()?,
+            },
+        ),
+        _ => return None,
     };
-    let retention_class_id = i16::from_be_bytes([bytes[18], bytes[19]]);
-    Ok((run, retention_class_id))
+    if reader.pos != bytes.len() {
+        return None;
+    }
+    Some((run, target, retention_class_id))
 }
 
 // ---------------------------------------------------------------------------
@@ -3861,6 +4007,9 @@ struct StoredScheduleDefRow {
     task_name_id: Option<i32>,
     workflow_id: Option<i32>,
     workflow_version: Option<i16>,
+    task_name: Option<String>,
+    workflow_name: Option<String>,
+    workflow_form: Option<WorkflowForm>,
     priority: Option<i16>,
     deadline_after_us: Option<i64>,
     catch_up: i32,
@@ -3869,6 +4018,58 @@ struct StoredScheduleDefRow {
     input: Vec<u8>,
     pattern: SchedulePattern,
     time_zone: String,
+}
+
+impl StoredScheduleDefRow {
+    /// The typed target of a fire of this schedule. Pure.
+    ///
+    /// Errors: a row whose target columns disagree with `target_kind`.
+    fn fired_run_target(&self) -> Result<FiredRunTarget, BrokerError> {
+        let statement = READ_SCHEDULE_DEFINITION_BY_ID.name();
+        let shape =
+            |reason: String| BrokerError::RowDecode(RowDecodeError::Shape { statement, reason });
+        match self.target_kind {
+            SCHEDULE_TARGET_TASK => Ok(FiredRunTarget::Task {
+                task_name: self.task_name.clone().ok_or_else(|| {
+                    shape(format!("task schedule {:?} missing task_name", self.name))
+                })?,
+            }),
+            SCHEDULE_TARGET_WORKFLOW => {
+                let workflow_name = self.workflow_name.clone().ok_or_else(|| {
+                    shape(format!(
+                        "workflow schedule {:?} missing workflow_name",
+                        self.name
+                    ))
+                })?;
+                let workflow_version = self.workflow_version.ok_or_else(|| {
+                    shape(format!(
+                        "workflow schedule {:?} missing workflow_version",
+                        self.name
+                    ))
+                })?;
+                let form = self.workflow_form.ok_or_else(|| {
+                    shape(format!(
+                        "workflow schedule {:?} missing workflow_form",
+                        self.name
+                    ))
+                })?;
+                match form {
+                    WorkflowForm::DurableFunction => Ok(FiredRunTarget::DurableFunction {
+                        workflow_name,
+                        workflow_version,
+                    }),
+                    WorkflowForm::Graph => Ok(FiredRunTarget::Graph {
+                        workflow_name,
+                        workflow_version,
+                    }),
+                }
+            }
+            other => Err(shape(format!(
+                "unknown schedule target_kind {other} for schedule {:?}",
+                self.name
+            ))),
+        }
+    }
 }
 
 async fn read_schedule_definition_row_in_tx(
@@ -3902,6 +4103,23 @@ async fn read_schedule_definition_row_in_tx(
     let workflow_version: Option<i16> =
         column(&row, &READ_SCHEDULE_DEFINITION_BY_ID, "workflow_version")
             .map_err(BrokerError::from)?;
+    let task_name: Option<String> =
+        column(&row, &READ_SCHEDULE_DEFINITION_BY_ID, "task_name").map_err(BrokerError::from)?;
+    let workflow_name: Option<String> =
+        column(&row, &READ_SCHEDULE_DEFINITION_BY_ID, "workflow_name")
+            .map_err(BrokerError::from)?;
+    let workflow_form_code: Option<i16> =
+        column(&row, &READ_SCHEDULE_DEFINITION_BY_ID, "workflow_form")
+            .map_err(BrokerError::from)?;
+    let workflow_form = match workflow_form_code {
+        None => None,
+        Some(code) => Some(WorkflowForm::from_i16(code).map_err(|_| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: READ_SCHEDULE_DEFINITION_BY_ID.name(),
+                reason: format!("unknown workflow form {code} for schedule {name:?}"),
+            })
+        })?),
+    };
     let priority: Option<i16> =
         column(&row, &READ_SCHEDULE_DEFINITION_BY_ID, "priority").map_err(BrokerError::from)?;
     let deadline_after_us: Option<i64> =
@@ -3933,6 +4151,9 @@ async fn read_schedule_definition_row_in_tx(
         task_name_id,
         workflow_id,
         workflow_version,
+        task_name,
+        workflow_name,
+        workflow_form,
         priority,
         deadline_after_us,
         catch_up,
@@ -4415,11 +4636,12 @@ async fn fire_schedule_now_in_tx(
                 reason: "fire_slot operator command missing answer_detail".to_owned(),
             })
         })?;
-        let (run, _) = decode_fire_slot_answer_detail(&detail_bytes)?;
+        let (run, target, _) = decode_fire_slot_answer_detail(&detail_bytes)?;
         return Ok((
             FireScheduleNowOutcome::AlreadyApplied {
                 schedule_name_id,
                 run,
+                target,
                 applied_at,
             },
             false,
@@ -4444,6 +4666,7 @@ async fn fire_schedule_now_in_tx(
             name: request.name.clone(),
         });
     };
+    let target = def.fired_run_target()?;
 
     let valid_slot = is_fire_time_of_pattern(
         &def.pattern,
@@ -4495,6 +4718,7 @@ async fn fire_schedule_now_in_tx(
                         schedule_name_id,
                         fire_time: request.fire_time.get(),
                         run,
+                        target: target.clone(),
                     },
                     false,
                     false,
@@ -4502,7 +4726,11 @@ async fn fire_schedule_now_in_tx(
             }
         };
 
-    let answer_detail = Some(encode_fire_slot_answer_detail(run, def.retention_class_id));
+    let answer_detail = Some(encode_fire_slot_answer_detail(
+        run,
+        &target,
+        def.retention_class_id,
+    ));
     let _ = execute_in(
         tx,
         log,
@@ -4526,6 +4754,7 @@ async fn fire_schedule_now_in_tx(
             schedule_name_id,
             fire_time: request.fire_time.get(),
             run,
+            target,
             route_id,
         },
         true,

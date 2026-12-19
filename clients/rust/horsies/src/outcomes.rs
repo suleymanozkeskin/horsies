@@ -727,6 +727,15 @@ pub enum EncodedWorkflowRunRef {
     Graph(EncodedGraphRunRef),
 }
 
+/// A run ref of any kind, with its values left encoded: a task run, a durable-function run or a graph run. The
+/// variant says which kind the run has.
+#[derive(Debug, Clone)]
+pub enum AnyRunRef {
+    Task(EncodedTaskRunRef),
+    DurableFunction(EncodedDurableRunRef),
+    Graph(EncodedGraphRunRef),
+}
+
 impl EncodedWorkflowRunRef {
     /// The id of the run, whatever its form.
     pub fn id(&self) -> &WorkflowRunId {
@@ -1263,12 +1272,12 @@ pub struct MaybeFired {
 pub enum FireOutcome {
     Fired {
         fire_time: Timestamp,
-        run: RunId,
+        run: AnyRunRef,
         skipped_before: u32,
     },
     AlreadyFired {
         fire_time: Timestamp,
-        run: RunId,
+        run: AnyRunRef,
     },
     NotFired(ScheduleFireReason),
     MaybeFired(MaybeFired),

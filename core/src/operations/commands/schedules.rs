@@ -17,7 +17,7 @@ use crate::broker::schedules::{
     create_data_schedule, fire_schedule_now, get_schedule, list_fires, pause_schedule,
     remove_data_schedule, resume_schedule, update_data_schedule, CreateDataScheduleOutcome,
     CreateDataScheduleRequest, FireScheduleNowOutcome, FireScheduleNowRequest, FiredRun,
-    PauseScheduleOutcome, PauseScheduleRequest, RemoveDataScheduleOutcome,
+    FiredRunTarget, PauseScheduleOutcome, PauseScheduleRequest, RemoveDataScheduleOutcome,
     RemoveDataScheduleRequest, ResumeScheduleOutcome, ResumeScheduleRequest, ScheduleError,
     ScheduleFireTime, ScheduleFiresPage, ScheduleFiresPageRequest, ScheduleFiringState,
     ScheduleOwner, ScheduleTarget, UpdateDataScheduleOutcome, UpdateDataScheduleRequest,
@@ -608,10 +608,12 @@ impl CoreOperation for ResumeSchedule {
 }
 
 /// What a manual fire answers: v9 `FiredRun`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduleFired {
     pub fire_time: DateTime<Utc>,
     pub run: RunId,
+    /// The typed target of the run that fired.
+    pub target: FiredRunTarget,
     /// Missed fire times beyond the catch-up. A manual fire skips none.
     pub skipped_before: u32,
     /// The fire time had fired before: this call made no run.
@@ -667,22 +669,23 @@ impl CoreOperation for FireSchedule {
                 fire_schedule_now(pools.main(), on.statement_log(), Some(&pools), &request)
                     .await
                     .map_err(|error| error.failure(&site))?;
-            let fired = |run, already_fired, effect| ScheduleFired {
+            let fired = |run, target, already_fired, effect| ScheduleFired {
                 fire_time: self.fire_time.get(),
                 run: run_of(run),
+                target,
                 skipped_before: 0,
                 already_fired,
                 effect,
             };
             Ok(match outcome {
-                FireScheduleNowOutcome::Fired { run, .. } => {
-                    fired(run, false, CommandEffect::Applied)
+                FireScheduleNowOutcome::Fired { run, target, .. } => {
+                    fired(run, target, false, CommandEffect::Applied)
                 }
-                FireScheduleNowOutcome::AlreadyApplied { run, .. } => {
-                    fired(run, false, CommandEffect::AlreadyApplied)
+                FireScheduleNowOutcome::AlreadyApplied { run, target, .. } => {
+                    fired(run, target, false, CommandEffect::AlreadyApplied)
                 }
-                FireScheduleNowOutcome::AlreadyFired { run, .. } => {
-                    fired(run, true, CommandEffect::AlreadyInTargetState)
+                FireScheduleNowOutcome::AlreadyFired { run, target, .. } => {
+                    fired(run, target, true, CommandEffect::AlreadyInTargetState)
                 }
             })
         })

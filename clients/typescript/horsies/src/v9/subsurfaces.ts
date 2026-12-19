@@ -106,8 +106,10 @@ import {
   makePageCursor,
   makeQuarantineIdFromParts,
   makeTaskRunIdFromUuid,
+  makeTaskRunRef,
   makeWorkerId,
   makeWorkflowRunIdFromUuid,
+  makeWorkflowRunRef,
   taskRunIdToUuid,
   UTF8_ENCODER,
   workflowRunIdToUuid,
@@ -122,6 +124,7 @@ import { DurationNotWholeMicroseconds, wholeMicrosOrRefusal } from "./units.ts";
 import { dateToMicros, microsToDate, nanosToDate, taskRunStatus, workflowRunStatus } from "./wire_convert.ts";
 import { brand } from "./types.ts";
 import type {
+  AnyRunRef,
   BuiltInCode,
   CancelCause,
   CheckProblemCode,
@@ -217,6 +220,53 @@ export function getLostAnswerDecoder(lost: object): LostAnswerDecoder | undefine
 // =============================================================================
 // Shared runtime type guards and parsers
 // =============================================================================
+
+/** The typed ref of the target of a manual fire, from the run id and target facts of the core. Pure. */
+function firedRunRefOf(ans: ReturnType<typeof decodeFireScheduleAnswer>): AnyRunRef {
+  switch (ans.target.kind) {
+    case "task":
+      if (ans.run.kind !== "task") {
+        throw new HorsiesDefect(
+          "schedules.fire",
+          `the core answered a ${ans.run.kind} run id for the task target ${JSON.stringify(ans.target.name)}`,
+        );
+      }
+      return makeTaskRunRef<unknown, unknown, unknown>(
+        makeTaskRunIdFromUuid(ans.run.id),
+        undefined,
+        true,
+        ans.target.name,
+      );
+    case "durable_function":
+      if (ans.run.kind !== "workflow") {
+        throw new HorsiesDefect(
+          "schedules.fire",
+          `the core answered a ${ans.run.kind} run id for the durable function target ${JSON.stringify(ans.target.name)}`,
+        );
+      }
+      return makeWorkflowRunRef<unknown, unknown, unknown>(
+        makeWorkflowRunIdFromUuid(ans.run.id),
+        undefined,
+        true,
+        "DURABLE_FUNCTION",
+        { workflowName: ans.target.name, workflowVersion: ans.target.version },
+      ) as AnyRunRef;
+    case "graph":
+      if (ans.run.kind !== "workflow") {
+        throw new HorsiesDefect(
+          "schedules.fire",
+          `the core answered a ${ans.run.kind} run id for the graph target ${JSON.stringify(ans.target.name)}`,
+        );
+      }
+      return makeWorkflowRunRef<unknown, unknown, unknown>(
+        makeWorkflowRunIdFromUuid(ans.run.id),
+        undefined,
+        true,
+        "GRAPH",
+        { workflowName: ans.target.name, workflowVersion: ans.target.version },
+      ) as AnyRunRef;
+  }
+}
 
 export function isTaskRunIdValue(value: unknown): value is TaskRunId {
   if (value === null || typeof value !== "object") {
@@ -1401,10 +1451,7 @@ export function createSchedules(
 
       const ans = decodeFireScheduleAnswer(reply.meta, reply.values);
 
-      const run: TaskRunId | WorkflowRunId =
-        ans.run.kind === "task"
-          ? makeTaskRunIdFromUuid(ans.run.id)
-          : makeWorkflowRunIdFromUuid(ans.run.id);
+      const run = firedRunRefOf(ans);
 
       const fireTime = microsToDate(ans.fireTime);
 

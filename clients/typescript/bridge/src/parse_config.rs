@@ -44,6 +44,8 @@ pub struct DatabaseDto {
     pub acquire_timeout_us: u64,
     pub recycle_after_us: u64,
     pub tcp_user_timeout_us: u64,
+    #[serde(default)]
+    pub log_statements: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -213,6 +215,7 @@ fn convert_database_settings(dto: DatabaseDto) -> DatabaseSettings {
         acquire_timeout: Duration::from_micros(dto.acquire_timeout_us),
         recycle_after: Duration::from_micros(dto.recycle_after_us),
         tcp_user_timeout: Duration::from_micros(dto.tcp_user_timeout_us),
+        log_statements: dto.log_statements,
     }
 }
 

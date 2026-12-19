@@ -213,7 +213,7 @@ limit: second run refused by one_at_a_time, max_open 1
 | `app.send_batch(task, items)` | 1 to 1,000 runs in one transaction | Items are `SendItem`. No key. |
 | `app.send_batch_keyed(task, items)` | 1 to 1,000 runs in one transaction | Items are `KeyedSendItem`. |
 
-Each call takes these arguments, and each item of a batch takes them except `give_up_after`:
+Each call takes these arguments, and each item of a batch takes them too:
 
 | Argument | Meaning |
 |----------|---------|
@@ -222,7 +222,8 @@ Each call takes these arguments, and each item of a batch takes them except `giv
 | `priority` | 1 to 100. 1 is the highest. The default is the priority of the queue. |
 | `retention` | A `Retention` that replaces the task's retention for this run. A registered task must declare the same retention class. |
 | `queue` | A `Queue` that replaces the queue of the task for this run. The queue must be registered by a definition. |
-| `give_up_after` | How long the call repeats a lost or failed database call, always with the same run id, before it gives `NotSent` or `MaybeSent`. `None` uses the value of the app: 5 seconds. |
+
+The app's `give_up_after` setting (5 seconds by default) is the bound: a call repeats a lost or failed database call, always with the same run id, before it gives `NotSent` or `MaybeSent`.
 
 ## Keys
 

@@ -110,6 +110,8 @@ def test_compile_database_config_exact_fields() -> None:
     assert out['acquire_timeout_us'] == 2_500_000
     assert out['recycle_after_us'] == 300_000_000
     assert out['tcp_user_timeout_us'] == 15_000_000
+    assert out['log_statements'] is False
+    assert compile_mod.compile_database_config(Database(url=_VALID_URL, log_statements=True))['log_statements'] is True
 
 
 def test_database_repr_does_not_leak_password() -> None:

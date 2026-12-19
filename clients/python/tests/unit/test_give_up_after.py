@@ -3,6 +3,7 @@ value and one above the 64 bits of the core are refused with `VALUE_OUT_OF_BOUND
 
 from __future__ import annotations
 
+import inspect
 from datetime import timedelta
 
 import pytest
@@ -68,3 +69,17 @@ def test_a_give_up_after_that_the_core_cannot_store_is_refused_at_create(give_up
 def test_a_give_up_after_of_zero_is_not_refused_at_create() -> None:
     created = horsies.AsyncHorsies.create(horsies.Definitions(), database=_DATABASE, give_up_after=timedelta(0))
     assert isinstance(created, horsies.Ok), created
+
+
+def test_the_lost_write_bound_is_a_client_setting_only() -> None:
+    """`create` takes `give_up_after`; no call of the app, its no-wait form or the blocking forms takes its own."""
+    for create in (horsies.AsyncHorsies.create, horsies.Horsies.create):
+        assert 'give_up_after' in inspect.signature(create).parameters
+    for cls in (horsies.AsyncHorsies, horsies.AsyncNoWaitApp, horsies.Horsies, horsies.NoWaitApp):
+        for name in dir(cls):
+            if name.startswith('_') or name == 'create':
+                continue
+            member = getattr(cls, name)
+            if not callable(member):
+                continue
+            assert 'give_up_after' not in inspect.signature(member).parameters, f'{cls.__name__}.{name}'

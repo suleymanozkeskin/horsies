@@ -10045,9 +10045,32 @@ export interface FireScheduleAnsRun {
   readonly id: string;
 }
 
+export interface FireScheduleAnsTargetTask {
+  readonly kind: "task";
+  readonly name: string;
+}
+
+export interface FireScheduleAnsTargetDurableFunction {
+  readonly kind: "durable_function";
+  readonly name: string;
+  readonly version: number;
+}
+
+export interface FireScheduleAnsTargetGraph {
+  readonly kind: "graph";
+  readonly name: string;
+  readonly version: number;
+}
+
+export type FireScheduleAnsTarget =
+  | FireScheduleAnsTargetTask
+  | FireScheduleAnsTargetDurableFunction
+  | FireScheduleAnsTargetGraph;
+
 export interface FireScheduleAns {
   readonly fireTime: number;
   readonly run: FireScheduleAnsRun;
+  readonly target: FireScheduleAnsTarget;
   readonly skippedBefore: number;
   readonly alreadyFired: boolean;
   readonly effect: "APPLIED" | "ALREADY_APPLIED" | "ALREADY_IN_TARGET_STATE";
@@ -11892,9 +11915,32 @@ export interface RepeatAnsRepairedFireScheduleAnswerRun {
   readonly id: string;
 }
 
+export interface RepeatAnsRepairedFireScheduleAnswerTargetTask {
+  readonly kind: "task";
+  readonly name: string;
+}
+
+export interface RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction {
+  readonly kind: "durable_function";
+  readonly name: string;
+  readonly version: number;
+}
+
+export interface RepeatAnsRepairedFireScheduleAnswerTargetGraph {
+  readonly kind: "graph";
+  readonly name: string;
+  readonly version: number;
+}
+
+export type RepeatAnsRepairedFireScheduleAnswerTarget =
+  | RepeatAnsRepairedFireScheduleAnswerTargetTask
+  | RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction
+  | RepeatAnsRepairedFireScheduleAnswerTargetGraph;
+
 export interface RepeatAnsRepairedFireScheduleAnswer {
   readonly fireTime: number;
   readonly run: RepeatAnsRepairedFireScheduleAnswerRun;
+  readonly target: RepeatAnsRepairedFireScheduleAnswerTarget;
   readonly skippedBefore: number;
   readonly alreadyFired: boolean;
   readonly effect: "APPLIED" | "ALREADY_APPLIED" | "ALREADY_IN_TARGET_STATE";
@@ -39126,6 +39172,86 @@ function decFireScheduleAnsRun(raw: WireJson | undefined, dec: WireDecoder): Fir
   };
 }
 
+function decFireScheduleAnsTargetTask(raw: WireJson | undefined, dec: WireDecoder): FireScheduleAnsTargetTask {
+  const obj = dec.expectObject(raw, "FireScheduleAnsTargetTask");
+
+  if (!Object.hasOwn(obj, "name")) {
+    throw new WireDecodeError("missing member FireScheduleAnsTargetTask.name");
+  }
+
+  const rawName = obj["name"];
+  const fName = dec.expectStr(rawName, "FireScheduleAnsTargetTask.name");
+
+  return {
+    kind: "task",
+    name: fName,
+  };
+}
+
+function decFireScheduleAnsTargetDurableFunction(raw: WireJson | undefined, dec: WireDecoder): FireScheduleAnsTargetDurableFunction {
+  const obj = dec.expectObject(raw, "FireScheduleAnsTargetDurableFunction");
+
+  if (!Object.hasOwn(obj, "name")) {
+    throw new WireDecodeError("missing member FireScheduleAnsTargetDurableFunction.name");
+  }
+
+  const rawName = obj["name"];
+  const fName = dec.expectStr(rawName, "FireScheduleAnsTargetDurableFunction.name");
+
+  if (!Object.hasOwn(obj, "version")) {
+    throw new WireDecodeError("missing member FireScheduleAnsTargetDurableFunction.version");
+  }
+
+  const rawVersion = obj["version"];
+  const fVersion = dec.expectInt(rawVersion, "FireScheduleAnsTargetDurableFunction.version");
+
+  return {
+    kind: "durable_function",
+    name: fName,
+    version: fVersion,
+  };
+}
+
+function decFireScheduleAnsTargetGraph(raw: WireJson | undefined, dec: WireDecoder): FireScheduleAnsTargetGraph {
+  const obj = dec.expectObject(raw, "FireScheduleAnsTargetGraph");
+
+  if (!Object.hasOwn(obj, "name")) {
+    throw new WireDecodeError("missing member FireScheduleAnsTargetGraph.name");
+  }
+
+  const rawName = obj["name"];
+  const fName = dec.expectStr(rawName, "FireScheduleAnsTargetGraph.name");
+
+  if (!Object.hasOwn(obj, "version")) {
+    throw new WireDecodeError("missing member FireScheduleAnsTargetGraph.version");
+  }
+
+  const rawVersion = obj["version"];
+  const fVersion = dec.expectInt(rawVersion, "FireScheduleAnsTargetGraph.version");
+
+  return {
+    kind: "graph",
+    name: fName,
+    version: fVersion,
+  };
+}
+
+function decFireScheduleAnsTarget(raw: WireJson | undefined, dec: WireDecoder): FireScheduleAnsTarget {
+  const obj = dec.expectObject(raw, "FireScheduleAnsTarget");
+  const tagVal = dec.expectStr(obj["kind"], "FireScheduleAnsTarget.kind");
+
+  switch (tagVal) {
+    case "task":
+      return decFireScheduleAnsTargetTask(obj, dec);
+    case "durable_function":
+      return decFireScheduleAnsTargetDurableFunction(obj, dec);
+    case "graph":
+      return decFireScheduleAnsTargetGraph(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for FireScheduleAnsTarget`);
+  }
+}
+
 function decFireScheduleAns(raw: WireJson | undefined, dec: WireDecoder): FireScheduleAns {
   const obj = dec.expectObject(raw, "FireScheduleAns");
 
@@ -39142,6 +39268,13 @@ function decFireScheduleAns(raw: WireJson | undefined, dec: WireDecoder): FireSc
 
   const rawRun = obj["run"];
   const fRun = decFireScheduleAnsRun(rawRun, dec);
+
+  if (!Object.hasOwn(obj, "target")) {
+    throw new WireDecodeError("missing member FireScheduleAns.target");
+  }
+
+  const rawTarget = obj["target"];
+  const fTarget = decFireScheduleAnsTarget(rawTarget, dec);
 
   if (!Object.hasOwn(obj, "skipped_before")) {
     throw new WireDecodeError("missing member FireScheduleAns.skipped_before");
@@ -39167,6 +39300,7 @@ function decFireScheduleAns(raw: WireJson | undefined, dec: WireDecoder): FireSc
   return {
     fireTime: fFireTime,
     run: fRun,
+    target: fTarget,
     skippedBefore: fSkippedBefore,
     alreadyFired: fAlreadyFired,
     effect: fEffect,
@@ -45402,6 +45536,86 @@ function decRepeatAnsRepairedFireScheduleAnswerRun(raw: WireJson | undefined, de
   };
 }
 
+function decRepeatAnsRepairedFireScheduleAnswerTargetTask(raw: WireJson | undefined, dec: WireDecoder): RepeatAnsRepairedFireScheduleAnswerTargetTask {
+  const obj = dec.expectObject(raw, "RepeatAnsRepairedFireScheduleAnswerTargetTask");
+
+  if (!Object.hasOwn(obj, "name")) {
+    throw new WireDecodeError("missing member RepeatAnsRepairedFireScheduleAnswerTargetTask.name");
+  }
+
+  const rawName = obj["name"];
+  const fName = dec.expectStr(rawName, "RepeatAnsRepairedFireScheduleAnswerTargetTask.name");
+
+  return {
+    kind: "task",
+    name: fName,
+  };
+}
+
+function decRepeatAnsRepairedFireScheduleAnswerTargetDurableFunction(raw: WireJson | undefined, dec: WireDecoder): RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction {
+  const obj = dec.expectObject(raw, "RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction");
+
+  if (!Object.hasOwn(obj, "name")) {
+    throw new WireDecodeError("missing member RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction.name");
+  }
+
+  const rawName = obj["name"];
+  const fName = dec.expectStr(rawName, "RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction.name");
+
+  if (!Object.hasOwn(obj, "version")) {
+    throw new WireDecodeError("missing member RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction.version");
+  }
+
+  const rawVersion = obj["version"];
+  const fVersion = dec.expectInt(rawVersion, "RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction.version");
+
+  return {
+    kind: "durable_function",
+    name: fName,
+    version: fVersion,
+  };
+}
+
+function decRepeatAnsRepairedFireScheduleAnswerTargetGraph(raw: WireJson | undefined, dec: WireDecoder): RepeatAnsRepairedFireScheduleAnswerTargetGraph {
+  const obj = dec.expectObject(raw, "RepeatAnsRepairedFireScheduleAnswerTargetGraph");
+
+  if (!Object.hasOwn(obj, "name")) {
+    throw new WireDecodeError("missing member RepeatAnsRepairedFireScheduleAnswerTargetGraph.name");
+  }
+
+  const rawName = obj["name"];
+  const fName = dec.expectStr(rawName, "RepeatAnsRepairedFireScheduleAnswerTargetGraph.name");
+
+  if (!Object.hasOwn(obj, "version")) {
+    throw new WireDecodeError("missing member RepeatAnsRepairedFireScheduleAnswerTargetGraph.version");
+  }
+
+  const rawVersion = obj["version"];
+  const fVersion = dec.expectInt(rawVersion, "RepeatAnsRepairedFireScheduleAnswerTargetGraph.version");
+
+  return {
+    kind: "graph",
+    name: fName,
+    version: fVersion,
+  };
+}
+
+function decRepeatAnsRepairedFireScheduleAnswerTarget(raw: WireJson | undefined, dec: WireDecoder): RepeatAnsRepairedFireScheduleAnswerTarget {
+  const obj = dec.expectObject(raw, "RepeatAnsRepairedFireScheduleAnswerTarget");
+  const tagVal = dec.expectStr(obj["kind"], "RepeatAnsRepairedFireScheduleAnswerTarget.kind");
+
+  switch (tagVal) {
+    case "task":
+      return decRepeatAnsRepairedFireScheduleAnswerTargetTask(obj, dec);
+    case "durable_function":
+      return decRepeatAnsRepairedFireScheduleAnswerTargetDurableFunction(obj, dec);
+    case "graph":
+      return decRepeatAnsRepairedFireScheduleAnswerTargetGraph(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RepeatAnsRepairedFireScheduleAnswerTarget`);
+  }
+}
+
 function decRepeatAnsRepairedFireScheduleAnswer(raw: WireJson | undefined, dec: WireDecoder): RepeatAnsRepairedFireScheduleAnswer {
   const obj = dec.expectObject(raw, "RepeatAnsRepairedFireScheduleAnswer");
 
@@ -45418,6 +45632,13 @@ function decRepeatAnsRepairedFireScheduleAnswer(raw: WireJson | undefined, dec: 
 
   const rawRun = obj["run"];
   const fRun = decRepeatAnsRepairedFireScheduleAnswerRun(rawRun, dec);
+
+  if (!Object.hasOwn(obj, "target")) {
+    throw new WireDecodeError("missing member RepeatAnsRepairedFireScheduleAnswer.target");
+  }
+
+  const rawTarget = obj["target"];
+  const fTarget = decRepeatAnsRepairedFireScheduleAnswerTarget(rawTarget, dec);
 
   if (!Object.hasOwn(obj, "skipped_before")) {
     throw new WireDecodeError("missing member RepeatAnsRepairedFireScheduleAnswer.skipped_before");
@@ -45443,6 +45664,7 @@ function decRepeatAnsRepairedFireScheduleAnswer(raw: WireJson | undefined, dec: 
   return {
     fireTime: fFireTime,
     run: fRun,
+    target: fTarget,
     skippedBefore: fSkippedBefore,
     alreadyFired: fAlreadyFired,
     effect: fEffect,

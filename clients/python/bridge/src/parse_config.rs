@@ -70,6 +70,11 @@ pub fn parse_database_settings(dict: &Bound<'_, PyDict>) -> PyResult<DatabaseSet
         Some(session_url) => SessionConnection::PoolerSessionUrl(core_database_url(&session_url)),
         None => SessionConnection::SameAsDatabaseUrl,
     };
+    let log_statements = match dict.get_item("log_statements")? {
+        None => false,
+        Some(value) if value.is_none() => false,
+        Some(value) => value.extract()?,
+    };
     Ok(DatabaseSettings {
         url,
         session,
@@ -77,6 +82,7 @@ pub fn parse_database_settings(dict: &Bound<'_, PyDict>) -> PyResult<DatabaseSet
         acquire_timeout: micros_duration(req_u64(dict, "acquire_timeout_us")?),
         recycle_after: micros_duration(req_u64(dict, "recycle_after_us")?),
         tcp_user_timeout: micros_duration(req_u64(dict, "tcp_user_timeout_us")?),
+        log_statements,
     })
 }
 

@@ -8,8 +8,9 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use horsies_core::operations::commands::types::VersionNumber;
 use horsies_core::operations::commands::{
-    ChangeSchedule, CreateSchedule, FireSchedule, ListScheduleFires, PauseSchedule,
-    ReadScheduleState, RemoveSchedule, ResumeSchedule, ScheduleFireEntryKind, ScheduleRefusalCause,
+    ChangeSchedule, CreateSchedule, FireSchedule, FiredRunTarget, ListScheduleFires, PauseSchedule,
+    ReadScheduleState, RemoveSchedule, ResumeSchedule, ScheduleFireEntryKind, ScheduleFired,
+    ScheduleRefusalCause,
 };
 use horsies_core::operations::ops::public_runs::PublicRunSummary;
 use horsies_core::operations::ops::{
@@ -275,7 +276,7 @@ pub(crate) async fn schedule_fire(
     };
     match shared.link.run::<FireSchedule>(request).await {
         Ok(fired) => {
-            let run = crate::refusal_map::run_id_of(fired.run);
+            let run = fired_run_ref(&fired);
             match fired.already_fired {
                 true => FireOutcome::AlreadyFired {
                     fire_time: fired.fire_time,
@@ -289,6 +290,58 @@ pub(crate) async fn schedule_fire(
             }
         }
         Err(refusal) => fire_failure(refusal),
+    }
+}
+
+/// The typed ref of the target of a manual fire, from the run id and target facts of the core. Pure.
+fn fired_run_ref(fired: &ScheduleFired) -> AnyRunRef {
+    let id = crate::refusal_map::run_id_of(fired.run);
+    match (&fired.target, id) {
+        (FiredRunTarget::Task { task_name }, RunId::Task(id)) => {
+            AnyRunRef::Task(TaskRunRef::of_parts(id, task_name.clone()))
+        }
+        (
+            FiredRunTarget::DurableFunction {
+                workflow_name,
+                workflow_version,
+            },
+            RunId::Workflow(id),
+        ) => AnyRunRef::DurableFunction(DurableRunRef::of_parts(
+            id,
+            workflow_name.clone(),
+            workflow_version_of(*workflow_version),
+        )),
+        (
+            FiredRunTarget::Graph {
+                workflow_name,
+                workflow_version,
+            },
+            RunId::Workflow(id),
+        ) => AnyRunRef::Graph(GraphRunRef::of_parts(
+            id,
+            workflow_name.clone(),
+            workflow_version_of(*workflow_version),
+        )),
+        (
+            FiredRunTarget::Task { .. }
+            | FiredRunTarget::DurableFunction { .. }
+            | FiredRunTarget::Graph { .. },
+            RunId::Task(_) | RunId::Workflow(_),
+        ) => crate::link::defect(
+            "schedules.fire".to_owned(),
+            "the core answered a run id and a target of different kinds".to_owned(),
+        ),
+    }
+}
+
+/// `version` as the version of a workflow ref. Pure.
+fn workflow_version_of(version: i16) -> u16 {
+    match u16::try_from(version) {
+        Ok(version) => version,
+        Err(_) => crate::link::defect(
+            "schedules.fire".to_owned(),
+            format!("the workflow version {version} is outside 1 to 32,767"),
+        ),
     }
 }
 

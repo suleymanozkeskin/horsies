@@ -111,6 +111,7 @@ from horsies._reasons import (
     WorkflowFailureCause,
 )
 from horsies._runs import (
+    AnyRunRef,
     AnyWorkflowRunRef,
     DatabaseStepRun,
     InlineStepRun,
@@ -1299,16 +1300,40 @@ def decode_create_schedule_reply(answered: bool, meta: bytes, values: bytes, nam
     return Created(ScheduleCreated(name=name, first_fire_at=ans.first_fire_at))
 
 
+def _fired_run_ref(ans: wo.FireScheduleAns) -> AnyRunRef:
+    match ans.target:
+        case wo.FireScheduleAnsTargetTask() as target:
+            if ans.run.kind != 'task':
+                raise HorsiesDefect(
+                    'schedules.fire',
+                    f'the core answered a {ans.run.kind} run id for the task target {target.name!r}',
+                )
+            return TaskRunRef(TaskRunId._from_uuid(ans.run.id), target.name, None)
+        case wo.FireScheduleAnsTargetDurableFunction() as target:
+            if ans.run.kind != 'workflow':
+                raise HorsiesDefect(
+                    'schedules.fire',
+                    f'the core answered a {ans.run.kind} run id for the durable function target {target.name!r}',
+                )
+            return DurableRunRef(WorkflowRunId._from_uuid(ans.run.id), target.name, target.version, None)
+        case wo.FireScheduleAnsTargetGraph() as target:
+            if ans.run.kind != 'workflow':
+                raise HorsiesDefect(
+                    'schedules.fire',
+                    f'the core answered a {ans.run.kind} run id for the graph target {target.name!r}',
+                )
+            return GraphRunRef(WorkflowRunId._from_uuid(ans.run.id), target.name, target.version, None)
+    raise HorsiesDefect('schedules.fire', f'the core answered an unknown fire target {type(ans.target).__name__}')
+
+
 def decode_fire_schedule_reply(answered: bool, meta: bytes, values: bytes) -> ScheduleFireOutcome:
     if not answered:
         return failed_write(decode_refusal(meta), WriteVerb.FIRE_SCHEDULE)
     ans = wo.decode_fire_schedule_answer(meta, values)
-    run_id: TaskRunId | WorkflowRunId = (
-        TaskRunId._from_uuid(ans.run.id) if ans.run.kind == 'task' else WorkflowRunId._from_uuid(ans.run.id)
-    )
+    run = _fired_run_ref(ans)
     if ans.already_fired:
-        return AlreadyFired(run=run_id, fire_time=ans.fire_time)
-    return Fired(run=run_id, fire_time=ans.fire_time, skipped_before=ans.skipped_before)
+        return AlreadyFired(run=run, fire_time=ans.fire_time)
+    return Fired(run=run, fire_time=ans.fire_time, skipped_before=ans.skipped_before)
 
 
 def decode_schedule_state_reply(answered: bool, meta: bytes, values: bytes) -> ScheduleStateOutcome:

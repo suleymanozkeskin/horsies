@@ -2157,16 +2157,17 @@ export interface NotCreated<Why extends Reason = ScheduleCreateReason> extends O
 export interface MaybeCreated extends Outcome<"MAYBE_CREATED"> {
   readonly reason: LostReply<"SAME_CALL_AGAIN">;
 }
-/** The fire time made a run. `skippedBefore`: fire times skipped before it (beyond the catch-up). */
+/** The fire time made a run. `run` is the typed ref of the schedule's target; `skippedBefore`: fire times skipped
+ * before it (beyond the catch-up). */
 export interface Fired extends Outcome<"FIRED"> {
   readonly fireTime: Date;
-  readonly run: TaskRunId | WorkflowRunId;
+  readonly run: AnyRunRef;
   readonly skippedBefore: number;
 }
-/** The fire time had fired already (by the scheduler or by an earlier fire by hand); `run` is its run. */
+/** The fire time had fired already (by the scheduler or by an earlier fire by hand); `run` is its typed ref. */
 export interface AlreadyFired extends Outcome<"ALREADY_FIRED"> {
   readonly fireTime: Date;
-  readonly run: TaskRunId | WorkflowRunId;
+  readonly run: AnyRunRef;
 }
 /** The fire time made no run. */
 export interface NotFired<Why extends Reason = ScheduleFireReason> extends Outcome<"NOT_FIRED"> {
@@ -4415,7 +4416,9 @@ export interface StepEndHookInput<I, O, E, N extends RunEndReason = StepEndReaso
  * - `recycleAfter`: max age before a pooled connection is recycled (default 30 minutes).
  * - `tcpUserTimeout`: TCP retransmit timeout on database sockets (default 30 s).
  * - `poolerSessionUrl`: direct session-mode URL used for advisory locks and notices when a transaction pooler sits in
- *   front of PostgreSQL (absent: direct connection via `url`). */
+ *   front of PostgreSQL (absent: direct connection via `url`).
+ * - `logStatements`: log each SQL statement of the client as one INFO record on the `horsies.sql` logger (default
+ *   false). */
 export interface Database {
   readonly url: string;
   readonly poolSize?: number | undefined;
@@ -4423,6 +4426,7 @@ export interface Database {
   readonly recycleAfter?: Duration | undefined;
   readonly tcpUserTimeout?: Duration | undefined;
   readonly poolerSessionUrl?: string | undefined;
+  readonly logStatements?: boolean | undefined;
 }
 /** A separate application database: a caller transaction on it (`app.inTransaction(conn, { database: name }, body)`)
  * holds every call in its outbox table. horsies uses `url` to relay outbox rows and run live checks and never logs `url`.
