@@ -84,7 +84,10 @@ const basketTotalsBody = implement(basketTotals, {
   checkInputs: [{ skus: ["a", "bb"] }, { skus: [] }],
   build(g, input) {
     const stockNodes = input.skus.map((sku, index) => g.task(`stock_${index}`, checkStock, { sku }));
-    const allEnded = stockNodes.length > 0 ? AllOf(stockNodes.map((node) => node.ended())) : undefined;
+    // A join takes at least one member (`JoinMembers` is a non-empty tuple): with no SKU there is no join.
+    const [firstStock, ...otherStocks] = stockNodes;
+    const allEnded =
+      firstStock === undefined ? undefined : AllOf([firstStock.ended(), ...otherStocks.map((node) => node.ended())]);
     const total = g.task("total", sumSizes, { sizes: outcomesOf(stockNodes) }, { waitsFor: allEnded });
 
     return g.end({ output: total, completesWhen: AllOf([total]) });
