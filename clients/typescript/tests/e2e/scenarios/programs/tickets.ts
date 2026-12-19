@@ -1,0 +1,213 @@
+// Scenario SIG-01: support tickets.
+//
+// Durable function ticket opens a ticket (a task that waits at the gate `open_<ticket>`), then takes four customer
+// replies in order: each time it waits for the signal CustomerReply of its own match key (the ticket id) and logs the
+// reply in a task. The log of the fourth reply waits at the gate `last_<ticket>`, so a ticket stays open while the
+// harness sends more replies. The run returns the transcript: the four reply texts in the order that it took them.
+
+import {
+  Definitions,
+  Duration,
+  Retry,
+  defineDurableFunction,
+  defineError,
+  defineSignal,
+  defineTask,
+  err,
+  h,
+  implement,
+  ok,
+  type Attempt,
+  type Definitions as DefinitionsType,
+  type DurableFunctionDefinition,
+  type TaskDefinition,
+} from "../../../../horsies/src/index.ts";
+
+import * as ledger from "../ledger.ts";
+import {
+  GATED_BODY_TIMEOUT,
+  RETENTION,
+  executionOf,
+  factsOf,
+  type Mode,
+  type WorkerProfileOptions,
+} from "./common.ts";
+
+export const REPLIES_PER_TICKET = 4;
+export const REPLY_WINDOW = Duration.minutes(10);
+/** The until bound of each wait for a reply: above the recovery of a killed worker, so that only a reply ends a wait
+ * during the scenario. */
+export const WORKFLOW_DEADLINE = Duration.minutes(30);
+export const SEATS_PER_SHARED_PROCESS = 8;
+export const ISOLATED_PROCESSES = 2;
+
+export function openGate(ticketId: string): string {
+  return `open_${ticketId}`;
+}
+
+export function lastGate(ticketId: string): string {
+  return `last_${ticketId}`;
+}
+
+export const NoReply = defineError("NO_REPLY", h.object({ ticketId: h.string() }));
+
+export const CustomerReply = defineSignal({
+  name: "sig01_customer_reply",
+  payload: h.object({ text: h.string() }),
+  bufferLimit: 8,
+});
+
+export interface TicketIn {
+  readonly ticketId: string;
+}
+
+export interface LogIn {
+  readonly ticketId: string;
+  readonly number: number;
+  readonly text: string;
+}
+
+export interface Transcript {
+  readonly ticketId: string;
+  readonly texts: readonly string[];
+}
+
+export interface Program {
+  readonly mode: Mode;
+  readonly definitions: DefinitionsType;
+  readonly ticket: DurableFunctionDefinition<TicketIn, Transcript, ReturnType<typeof NoReply>>;
+  readonly openTicket: TaskDefinition<TicketIn, { readonly ticketId: string }, never>;
+  readonly logReply: TaskDefinition<LogIn, { readonly ticketId: string; readonly number: number }, never>;
+}
+
+const programs = new Map<Mode, Program>();
+
+export function program(mode: Mode): Program {
+  const existing = programs.get(mode);
+
+  if (existing !== undefined) {
+    return existing;
+  }
+
+  const execution = executionOf(mode);
+
+  const openTicket = defineTask({
+    name: "sig01_open_ticket",
+    input: h.object({ ticketId: h.string() }),
+    output: h.object({ ticketId: h.string() }),
+    execution,
+    timeout: GATED_BODY_TIMEOUT,
+    retry: Retry.none(),
+    retention: RETENTION,
+  });
+
+  const logReply = defineTask({
+    name: "sig01_log_reply",
+    input: h.object({ ticketId: h.string(), number: h.int(), text: h.string() }),
+    output: h.object({ ticketId: h.string(), number: h.int() }),
+    execution,
+    timeout: GATED_BODY_TIMEOUT,
+    retry: Retry.none(),
+    retention: RETENTION,
+  });
+
+  const ticket = defineDurableFunction({
+    name: "sig01_ticket",
+    version: 1,
+    input: h.object({ ticketId: h.string() }),
+    output: h.object({ ticketId: h.string(), texts: h.array(h.string()) }),
+    errors: [NoReply],
+    execution,
+    deadline: WORKFLOW_DEADLINE,
+    retention: RETENTION,
+    signals: [CustomerReply],
+  });
+
+  const openBody = implement(openTicket, async (attempt: Attempt, value) => {
+    const facts = factsOf(attempt);
+
+    await ledger.recordStart("open", value.ticketId, facts);
+    const closed = await ledger.waitGate(openGate(value.ticketId));
+
+    if (closed !== undefined) {
+      throw new Error(`open ${value.ticketId}: the gate ${closed.gate} was never opened`);
+    }
+
+    return ok({ ticketId: value.ticketId });
+  });
+
+  const logBody = implement(logReply, async (attempt: Attempt, value) => {
+    const facts = factsOf(attempt);
+    const key = `${value.ticketId}:${String(value.number)}`;
+
+    await ledger.recordStart("log", key, facts);
+
+    if (value.number === REPLIES_PER_TICKET) {
+      const closed = await ledger.waitGate(lastGate(value.ticketId));
+
+      if (closed !== undefined) {
+        throw new Error(`log ${key}: the gate ${closed.gate} was never opened`);
+      }
+    }
+
+    await ledger.applyEffect("log_reply", key, facts);
+
+    return ok({ ticketId: value.ticketId, number: value.number });
+  });
+
+  const ticketBody = implement(ticket, async (ctx, value) => {
+    const opened = await ctx.runStep(openTicket, value);
+
+    if (opened.kind !== "COMPLETED") {
+      return opened;
+    }
+
+    const texts: string[] = [];
+
+    for (let number = 1; number <= REPLIES_PER_TICKET; number += 1) {
+      const first = await ctx.waitFirst([CustomerReply.arrival({ matchKey: value.ticketId })], {
+        until: REPLY_WINDOW,
+      });
+
+      if (first.kind !== "FIRST") {
+        return err(NoReply({ ticketId: value.ticketId }));
+      }
+
+      const text = first.value.payload.text;
+      const logged = await ctx.runStep(logReply, { ticketId: value.ticketId, number, text });
+
+      if (logged.kind === "COMPLETED") {
+        texts.push(text);
+      } else {
+        return logged;
+      }
+    }
+
+    return ok({ ticketId: value.ticketId, texts });
+  });
+
+  const definitions = Definitions({
+    tasks: [openBody, logBody],
+    workflows: [ticketBody],
+  });
+
+  const result: Program = {
+    mode,
+    definitions,
+    ticket,
+    openTicket,
+    logReply,
+  };
+
+  programs.set(mode, result);
+
+  return result;
+}
+
+export function workerProfile(_mode: Mode): WorkerProfileOptions {
+  return { isolated: ISOLATED_PROCESSES, sharedSeats: SEATS_PER_SHARED_PROCESS };
+}
+
+export function workerName(mode: Mode): string {
+  return `sig01-${mode}`;
+}

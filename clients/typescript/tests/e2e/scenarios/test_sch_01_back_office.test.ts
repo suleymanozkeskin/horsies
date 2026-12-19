@@ -1,0 +1,301 @@
+// Scenario SCH-01 (schedules): one scheduler fires a graph, a durable function and a limited durable flow; catch-up
+// after downtime; a refused fire; an end hook that starts a durable function.
+//
+// TypeScript finding: the faithful test is `test.failing` because `limits.listRuns` of the held `quota_check` run
+// throws `HorsiesDefect: ops.listRuns` (the `createLimits` definitions defect; see `test_lim_02_dock.test.ts` and the
+// smallest reproduction `test_ts_bug_limits_list_runs_workflow_summary.test.ts`).
+
+import assert from "node:assert/strict";
+import { describe, test } from "bun:test";
+
+import * as H from "../../../horsies/src/index.ts";
+
+import * as harness from "./harness.ts";
+import * as helpers_g from "./helpers_g.ts";
+import * as invariants from "./invariants.ts";
+import * as ledger from "./ledger.ts";
+import {
+  EVERY,
+  QUOTA_LIMIT_NAME,
+  SYNC_CATCH_UP,
+  program,
+} from "./programs/back_office.ts";
+
+const FIRES_BEFORE_DOWNTIME = 3;
+const DOWNTIME = H.Duration.milliseconds(4 * harness.durationMs(EVERY) + 1000);
+/** The scheduler is down for more than `SYNC_CATCH_UP` fire times, so some are skipped. */
+const SCHEDULES = ["rollup", "sync", "quota"] as const;
+const ALLOWED_REFUSALS: Readonly<Record<(typeof SCHEDULES)[number], ReadonlySet<string>>> = {
+  rollup: new Set(["ID_RANGE_CLOSED"]),
+  sync: new Set(["ID_RANGE_CLOSED"]),
+  quota: new Set(["ID_RANGE_CLOSED", "RUN_LIMIT_FULL"]),
+};
+/** The refusals that a schedule may have: the fire times met before the worker opened the id range of the new database,
+ * and for the limited `quota` the fire times that met the one open run. */
+const STEP_BOUND = harness.STEP_BOUND;
+
+async function waitRunsEnded(app: H.Horsies): Promise<void> {
+  await harness.waitUntil(
+    async () => {
+      for (const state of ["ACTIVE", "ENDING"] as const) {
+        const found = await app.ops.listRuns(H.RunFilter.workflowRuns({ state }), {
+          pageSize: invariants.PAGE_SIZE,
+        });
+
+        assert.equal(found.kind, "FOUND", JSON.stringify(found));
+
+        if (found.kind === "FOUND" && found.value.items.length > 0) {
+          return undefined;
+        }
+      }
+
+      const live = await app.ops.listRuns(H.RunFilter.liveTaskRuns(), { pageSize: invariants.PAGE_SIZE });
+
+      assert.equal(live.kind, "FOUND", JSON.stringify(live));
+      const waiting = await app.ops.listRuns(H.RunFilter.taskRuns({ state: "WAITING" }), {
+        pageSize: invariants.PAGE_SIZE,
+      });
+
+      assert.equal(waiting.kind, "FOUND", JSON.stringify(waiting));
+
+      if (live.kind !== "FOUND" || waiting.kind !== "FOUND") {
+        return undefined;
+      }
+
+      return live.value.items.length === 0 && waiting.value.items.length === 0 ? true : undefined;
+    },
+    { bound: STEP_BOUND, what: "the fired runs and the hook runs ended" },
+  );
+}
+
+describe("SCH-01 a scheduler fires a graph a durable and a limited flow with catch-up a refusal and an end hook", () => {
+  test.failing("sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catch_up_a_refusal_and_an_end_hook", async () => {
+    await harness.withScenario("sch01_back_office", async ({ url, workers }) => {
+      const prog = program("shared_async");
+      const locator = "back_office:shared_async";
+      const first = workers.start(locator, { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.liveWorkerId(app, first.pid);
+
+        // The scheduler fires a graph, a durable function and a limited durable flow every 2 s.
+        for (const name of SCHEDULES) {
+          await helpers_g.waitFires(app, name, FIRES_BEFORE_DOWNTIME, { allowed: ALLOWED_REFUSALS[name] });
+        }
+
+        // The scheduler is down: the newest SYNC_CATCH_UP missed fire times of `sync` fire once each, oldest first;
+        // the older ones are skipped and counted.
+        const syncBefore = await helpers_g.firesOf(app, "sync");
+        const syncFirst = syncBefore[0];
+
+        assert.ok(syncFirst !== undefined, JSON.stringify(syncBefore));
+        void (await first.terminate());
+        const downSince = await helpers_g.databaseTime(app);
+        const lastBefore = new Date(Math.max(...syncBefore.map((fire) => fire.fireTime.getTime())));
+
+        await helpers_g.passDatabaseTime(app, DOWNTIME, "the scheduler stayed down");
+        const second = workers.start(locator, { name: "w2" });
+
+        await harness.liveWorkerId(app, second.pid);
+
+        const after = await harness.waitUntil(
+          async () => {
+            const fired = (await helpers_g.firesOf(app, "sync")).filter(
+              (fire) => fire.fireTime.getTime() > lastBefore.getTime(),
+            );
+
+            return fired.length >= SYNC_CATCH_UP ? fired : undefined;
+          },
+          { bound: STEP_BOUND, what: "the catch-up fires of sync after the restart" },
+        );
+
+        await helpers_g.checkCatchUp(
+          app,
+          prog.syncAccounts,
+          after,
+          lastBefore,
+          EVERY,
+          SYNC_CATCH_UP,
+          { subject: "sync" },
+        );
+        assert.ok(downSince.getTime() >= syncFirst.fireTime.getTime(), JSON.stringify({ downSince, syncFirst }));
+
+        // A long quota_check holds the only place: the next fire of `quota` is refused and stays refused.
+        const holderStart = await helpers_g.databaseTime(app);
+        const held = await harness.waitUntil(
+          async () => {
+            const started = await harness.whenRangeOpen(() =>
+              app.start(prog.quotaCheck, { label: "holder", hold: true })
+            );
+
+            if (started.kind === "STARTED") {
+              return started;
+            }
+
+            if (started.kind === "NOT_STARTED" && (started.reason as { readonly kind?: string }).kind === "RUN_LIMIT_FULL") {
+              return undefined;
+            }
+
+            assert.fail(`the holder start gave ${JSON.stringify(started)}`);
+          },
+          { bound: STEP_BOUND, what: "the holder taking the only quota place" },
+        );
+        const refusal = await harness.waitUntil(
+          async () => {
+            for (const entry of await helpers_g.historyOf(app, "quota")) {
+              if (
+                entry.kind === "FIRE_REFUSED"
+                && entry.code === "RUN_LIMIT_FULL"
+                && entry.fireTime.getTime() > holderStart.getTime()
+              ) {
+                return entry;
+              }
+            }
+
+            return undefined;
+          },
+          { bound: STEP_BOUND, what: "a refused fire of quota" },
+        );
+        const places = await app.limits.listRuns(QUOTA_LIMIT_NAME, {
+          role: "HOLDS_PLACE",
+          pageSize: invariants.PAGE_SIZE,
+        });
+
+        assert.equal(places.kind, "FOUND", JSON.stringify(places));
+
+        if (places.kind === "FOUND") {
+          invariants.assertSameIds(
+            places.value.items.map((item) => item.run),
+            [held.run.id],
+            "quota places held",
+          );
+        }
+
+        await ledger.openGate(url, "quota_hold");
+        const holderEnd = await app.wait(held.run, { maxWait: STEP_BOUND });
+
+        assert.deepEqual(holderEnd, { kind: "COMPLETED", value: { label: "holder" } }, JSON.stringify(holderEnd));
+        const quotaFired = (await helpers_g.historyOf(app, "quota")).filter(
+          (entry) => entry.kind === "FIRED_RUN",
+        ).length;
+
+        await helpers_g.waitFires(app, "quota", quotaFired + 2, { allowed: ALLOWED_REFUSALS["quota"] ?? new Set() });
+        const sameTime = (await helpers_g.historyOf(app, "quota")).filter(
+          (entry) => entry.fireTime.getTime() === refusal.fireTime.getTime(),
+        );
+
+        assert.equal(sameTime.length, 1, JSON.stringify(sameTime));
+        assert.equal(sameTime[0]?.kind, "FIRE_REFUSED", JSON.stringify(sameTime));
+
+        // Stop the schedules, let the runs end, and compare fires, effects, origins and hooks.
+        for (const name of SCHEDULES) {
+          const stopped = await app.schedules.pause(name, { reason: "scenario end" });
+
+          assert.equal(stopped.kind, "APPLIED", JSON.stringify(stopped));
+        }
+
+        await helpers_g.passDatabaseTime(app, H.Duration.seconds(2), "the schedules stopped");
+        await waitRunsEnded(app);
+        const fired: Record<string, H.FiredRun[]> = {};
+
+        for (const name of SCHEDULES) {
+          fired[name] = await helpers_g.firesOf(app, name, { allowed: ALLOWED_REFUSALS[name] ?? new Set() });
+        }
+
+        const applied = new Map<string, Set<string>>();
+
+        for (const effect of await ledger.effects(url)) {
+          const key = effect.effect === "report"
+            ? effect.key
+            : effect.key === "hand"
+              ? effect.key
+              : helpers_g.datetimeKey(new Date(effect.key));
+          const keys = applied.get(effect.effect) ?? new Set<string>();
+
+          keys.add(key);
+          applied.set(effect.effect, keys);
+        }
+
+        for (const name of SCHEDULES) {
+          const expected = new Set((fired[name] ?? []).map((fire) => helpers_g.datetimeKey(fire.fireTime)));
+
+          if (name === "quota") {
+            expected.add("hand");
+          }
+
+          const actual = applied.get(name) ?? new Set<string>();
+
+          assert.deepEqual(
+            [...actual].sort(),
+            [...expected].sort(),
+            JSON.stringify({ name, applied: [...actual], expected: [...expected] }),
+          );
+        }
+
+        assert.deepEqual(await ledger.repeats(url), [], "a fire time made two runs");
+
+        // lineage: each fired run names its schedule and its fire time; each hook run names the run that ended.
+        for (const [name, target] of [
+          ["rollup", prog.dailyRollup],
+          ["sync", prog.syncAccounts],
+          ["quota", prog.quotaCheck],
+        ] as const) {
+          for (const fire of fired[name] ?? []) {
+            const ref = target.ref(fire.run as H.WorkflowRunId);
+
+            await invariants.checkOrigin(app, ref, {
+              kind: "SCHEDULED_FIRE",
+              schedule: name,
+              fireTime: fire.fireTime,
+            });
+            const waited = await invariants.waitWorkflow(app, ref, STEP_BOUND);
+
+            assert.equal(waited.kind, "COMPLETED", JSON.stringify({ name, fire, waited }));
+          }
+        }
+
+        const endedQuotaRuns = new Set([
+          ...(fired["quota"] ?? []).map((fire) => fire.run.toText()),
+          held.run.id.toText(),
+        ]);
+        const reportKeys = [...(applied.get("report") ?? new Set<string>())].sort();
+
+        assert.deepEqual(reportKeys, [...endedQuotaRuns].sort(), JSON.stringify({ reportKeys, endedQuotaRuns }));
+        const hooks = await app.ops.listRuns(H.RunFilter.workflowRuns({ workflow: prog.quotaReport }), {
+          pageSize: invariants.PAGE_SIZE,
+        });
+
+        assert.equal(hooks.kind, "FOUND", JSON.stringify(hooks));
+
+        if (hooks.kind === "FOUND") {
+          assert.equal(
+            hooks.value.items.length,
+            endedQuotaRuns.size,
+            JSON.stringify({ hooks: hooks.value.items.length, endedQuotaRuns: endedQuotaRuns.size }),
+          );
+          const origins = new Set<string>();
+
+          for (const item of hooks.value.items) {
+            const state = await app.state(prog.quotaReport.ref(item.run as H.WorkflowRunId));
+
+            assert.equal(state.kind, "FOUND", JSON.stringify(state));
+
+            if (state.kind === "FOUND") {
+              const origin = state.value.origin;
+
+              assert.equal(origin.kind, "END_HOOK_OF", JSON.stringify(state.value.origin));
+
+              if (origin.kind === "END_HOOK_OF") {
+                origins.add(origin.run.toText());
+              }
+            }
+          }
+
+          assert.deepEqual([...origins].sort(), [...endedQuotaRuns].sort(), JSON.stringify({ origins, endedQuotaRuns }));
+        }
+
+        await invariants.checkNoStuckRun(app);
+      });
+    });
+  }, 240_000);
+});

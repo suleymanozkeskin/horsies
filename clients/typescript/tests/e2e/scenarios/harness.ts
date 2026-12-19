@@ -1,0 +1,582 @@
+// Live workers and bounded waits for the end-to-end scenarios.
+//
+// A worker is a real `horsies worker` process in a process group of its own. Its output goes to a log file, never to a
+// pipe: nothing reads a worker's pipe while a scenario runs, so a worker that logs enough would block on a full pipe
+// and wedge the scenario. Faults are signals to the worker's process tree.
+
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import { constants as osConstants, tmpdir } from "node:os";
+import path from "node:path";
+import { performance } from "node:perf_hooks";
+
+import {
+  Duration,
+  Horsies,
+  type Definitions,
+  type Found,
+  type HealthReport,
+  type PageCursor,
+  type WorkerFacts,
+  type WorkerId,
+} from "../../../horsies/src/index.ts";
+
+import { BIN_PATH, TS_ROOT } from "../../support/cli_worker.ts";
+import { withTempDatabase } from "../../support/pg.ts";
+import * as ledger from "./ledger.ts";
+import { DEATH_SPAN_MS } from "./programs/common.ts";
+
+export const WORKER_BOOT_BOUND = Duration.seconds(60);
+/** How long a fresh worker may take to appear in `ops.health()`: the boot of its child processes on a loaded machine
+ * (other agents build here). A worker that is not visible by then failed to start. */
+
+export const WORKER_BOOT_BOUND_MS = WORKER_BOOT_BOUND.microseconds / 1000;
+
+export const WORKER_STOP_BOUND = Duration.seconds(30);
+export const WORKER_STOP_BOUND_MS = WORKER_STOP_BOUND.microseconds / 1000;
+/** How long a SIGTERM drain may take before the harness kills the worker. */
+
+export const CHILD_EXIT_BOUND = Duration.seconds(10);
+export const CHILD_EXIT_BOUND_MS = CHILD_EXIT_BOUND.microseconds / 1000;
+/** How long the child processes of a killed or stopped worker may take to exit. */
+
+export const ID_RANGE_OPEN_BOUND = Duration.seconds(60);
+export const ID_RANGE_OPEN_BOUND_MS = ID_RANGE_OPEN_BOUND.microseconds / 1000;
+/** How long a send may meet the transient ID_RANGE_NOT_OPEN on a fresh database. */
+
+export const POLL = Duration.milliseconds(200);
+export const POLL_MS = POLL.microseconds / 1000;
+/** Time between two reads of a waited state. Short against the step times of the scenarios (seconds). */
+
+export const STEP_BOUND = Duration.seconds(60);
+/** How long a gated step, a node or a state change may take to show on a loaded machine. */
+
+export const REAPER_PASS_INTERVAL = Duration.seconds(30);
+export const REAPER_PASS_INTERVAL_MS = REAPER_PASS_INTERVAL.microseconds / 1000;
+/** The default recovery pass interval (30 s): three passes cover the reaper cadence of the Python `helpers_a.py`
+ * `RECOVERY_BOUND` (the new worker's first pass can fall before the death span ends, and recovery runs at a later pass). */
+
+export const RECOVERY_REAPER_PASSES = 3;
+export const RECOVERY_BOOT_ALLOWANCE_MS = 30_000;
+/** The boot allowance of the Python `helpers_a.py` `RECOVERY_BOUND` (+30 s for the new worker to start). */
+
+export const RECOVERY_BOUND_MS =
+  DEATH_SPAN_MS + RECOVERY_REAPER_PASSES * REAPER_PASS_INTERVAL_MS + RECOVERY_BOOT_ALLOWANCE_MS;
+export const RECOVERY_BOUND = Duration.milliseconds(RECOVERY_BOUND_MS);
+/** From a worker kill to the next state of a recovered run. The death span is derived from the named scenario profile
+ * constants in `programs/common.ts`: self_stop_after (3 s) + beat_interval (1 s) + child_kill_wait (5 s, the core's
+ * `core/src/worker/liveness.rs` `CHILD_KILL_WAIT`) + liveness_margin (1 s) = 10 s; FLT-09 measured 9.7 to 11.0 s from
+ * kill to attempt end. The bound adds three reaper passes (3 x 30 s) and 30 s of boot allowance. */
+
+export const LOG_TAIL_BYTES = 16_384;
+/** Bytes of a worker log printed when a scenario fails or a worker exits early. */
+
+const SERVE_ENTRY = path.resolve(import.meta.dirname, "serve_entry.ts");
+
+export function durationMs(value: Duration): number {
+  return value.microseconds / 1000;
+}
+
+export function sleepMs(ms: number): Promise<void> {
+  return new Promise<void>((resolve) => setTimeout(resolve, ms));
+}
+
+export interface ProcessRow {
+  readonly ppid: number;
+  readonly stat: string;
+}
+
+export interface ProcessTableListing {
+  readonly status: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly error?: Error | undefined;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+/** Parse the process table of a finished `ps` run. A failed `ps` is an error: an empty table would hide child
+ * processes and leaks. */
+export function parseProcessTable(listing: ProcessTableListing): Map<number, ProcessRow> {
+  if (listing.error !== undefined) {
+    throw new Error(`ps failed: ${listing.error.message}`, { cause: listing.error });
+  }
+
+  if (listing.status !== 0 || listing.signal !== null) {
+    throw new Error(
+      `ps failed: status ${String(listing.status)}, signal ${String(listing.signal)}, stderr ${JSON.stringify(listing.stderr)}`,
+    );
+  }
+
+  const rows = new Map<number, ProcessRow>();
+
+  for (const line of listing.stdout.split("\n")) {
+    const trimmed = line.trim();
+
+    if (trimmed.length === 0) {
+      continue;
+    }
+
+    const parts = trimmed.split(/\s+/u);
+
+    if (parts.length < 3) {
+      throw new Error(`ps gave a malformed row: ${JSON.stringify(line)}`);
+    }
+
+    const pid = Number.parseInt(parts[0] ?? "", 10);
+    const ppid = Number.parseInt(parts[1] ?? "", 10);
+    const stat = parts[2] ?? "";
+
+    if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(ppid)) {
+      throw new Error(`ps gave an invalid pid row: ${JSON.stringify(line)}`);
+    }
+
+    rows.set(pid, { ppid, stat });
+  }
+
+  return rows;
+}
+
+export function monotonicMs(): number {
+  return performance.now();
+}
+
+function processTable(): Map<number, ProcessRow> {
+  const listing = spawnSync("ps", ["-ax", "-o", "pid=,ppid=,stat="], { encoding: "utf8" });
+
+  return parseProcessTable(listing);
+}
+
+/** The Python `Popen.returncode` form of a child exit: the code, or the negative signal number when a signal ended it. */
+export function exitStatus(code: number | null, signal: NodeJS.Signals | null): number {
+  if (code !== null) {
+    return code;
+  }
+
+  assert.notEqual(signal, null, "child exit has neither a code nor a signal");
+  const number = osConstants.signals[signal as NodeJS.Signals];
+
+  assert.notEqual(number, undefined, `child exit has an unknown signal ${String(signal)}`);
+
+  return -(number as number);
+}
+
+export class WorkerProcess {
+  readonly name: string;
+  readonly databaseUrl: string;
+  readonly logPath: string;
+  readonly childrenSeen = new Set<number>();
+  readonly child: ChildProcess;
+  private exited = false;
+  private exitCode: number | null = null;
+  private readonly ended: Promise<number>;
+
+  constructor(
+    name: string,
+    databaseUrl: string,
+    logPath: string,
+    locator: string,
+    extraEnv: Readonly<Record<string, string>> = {},
+  ) {
+    this.name = name;
+    this.databaseUrl = databaseUrl;
+    this.logPath = logPath;
+    const fd = openSync(logPath, "a");
+
+    try {
+      this.child = spawn(process.execPath, [BIN_PATH, "worker", SERVE_ENTRY], {
+        cwd: TS_ROOT,
+        env: {
+          ...process.env,
+          ...extraEnv,
+          DATABASE_URL: databaseUrl,
+          HORSIES_CLI_DB_URL: databaseUrl,
+          HORSIES_SCENARIO_APP: locator,
+        },
+        stdio: ["ignore", fd, fd],
+        detached: true,
+      });
+    } finally {
+      closeSync(fd);
+    }
+
+    this.ended = new Promise<number>((resolve) => {
+      this.child.once("exit", (code, signal) => {
+        const status = exitStatus(code, signal);
+
+        this.exited = true;
+        this.exitCode = status;
+        resolve(status);
+      });
+    });
+  }
+
+  get pid(): number {
+    return this.child.pid ?? -1;
+  }
+
+  alive(): boolean {
+    return !this.exited;
+  }
+
+  waitForExit(timeoutMs = WORKER_STOP_BOUND_MS): Promise<number> {
+    if (this.exited) {
+      assert.notEqual(this.exitCode, null, `worker ${this.name} has no exit status`);
+      return Promise.resolve(this.exitCode as number);
+    }
+
+    return new Promise<number>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`worker ${this.name} did not exit within ${timeoutMs} ms; log=${this.logTail()}`));
+      }, timeoutMs);
+
+      void this.ended.then((code) => {
+        clearTimeout(timer);
+        resolve(code);
+      });
+    });
+  }
+
+  descendants(): number[] {
+    const table = processTable();
+    const childrenOf = new Map<number, number[]>();
+
+    for (const [pid, row] of table) {
+      const list = childrenOf.get(row.ppid) ?? [];
+
+      list.push(pid);
+      childrenOf.set(row.ppid, list);
+    }
+
+    const found: number[] = [];
+    const queue = [this.pid];
+
+    while (queue.length > 0) {
+      const current = queue.shift();
+
+      if (current === undefined) {
+        continue;
+      }
+
+      for (const childPid of childrenOf.get(current) ?? []) {
+        if (!found.includes(childPid)) {
+          found.push(childPid);
+          this.childrenSeen.add(childPid);
+          queue.push(childPid);
+        }
+      }
+    }
+
+    return found;
+  }
+
+  logTail(): string {
+    try {
+      const data = readFileSync(this.logPath);
+      const tail = data.subarray(Math.max(0, data.length - LOG_TAIL_BYTES));
+
+      return tail.toString("utf8");
+    } catch {
+      return "";
+    }
+  }
+
+  /** SIGKILL the worker and every process of its tree at once: no drain, no release of any claim. */
+  async killTree(): Promise<void> {
+    const members = this.descendants();
+
+    for (const pid of [this.pid, ...members]) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // The process has ended already.
+      }
+    }
+
+    try {
+      process.kill(-this.pid, "SIGKILL");
+    } catch {
+      // The process group has ended already.
+    }
+
+    await this.waitForExit(WORKER_STOP_BOUND_MS);
+  }
+
+  /** Send `signal` to every process of the tree (SIGSTOP, SIGCONT). */
+  stopSignal(signal: NodeJS.Signals): void {
+    const members = this.descendants();
+
+    try {
+      process.kill(-this.pid, signal);
+    } catch {
+      // The process group has ended already.
+    }
+
+    for (const pid of members) {
+      try {
+        process.kill(pid, signal);
+      } catch {
+        // The process has ended already.
+      }
+    }
+  }
+
+  /** SIGTERM the worker (a drain) and wait for its exit; SIGKILL after WORKER_STOP_BOUND. Gives the exit code. */
+  async terminate(): Promise<number> {
+    if (this.alive()) {
+      try {
+        this.child.kill("SIGTERM");
+      } catch {
+        // The process has ended already.
+      }
+
+      try {
+        return await this.waitForExit(WORKER_STOP_BOUND_MS);
+      } catch {
+        await this.killTree();
+      }
+    }
+
+    assert.notEqual(this.exitCode, null, `worker ${this.name} has no exit status`);
+
+    return this.exitCode as number;
+  }
+
+  /** Pids of child processes seen in this tree that still run after the worker ended. */
+  async leakedChildren(): Promise<number[]> {
+    const deadline = monotonicMs() + CHILD_EXIT_BOUND_MS;
+    let alive: number[] = [];
+
+    while (monotonicMs() < deadline) {
+      const table = processTable();
+
+      alive = [];
+
+      for (const pid of [...this.childrenSeen].sort((left, right) => left - right)) {
+        const row = table.get(pid);
+
+        if (row !== undefined && !row.stat.startsWith("Z")) {
+          alive.push(pid);
+        }
+      }
+
+      if (alive.length === 0) {
+        return [];
+      }
+
+      await sleepMs(POLL_MS);
+    }
+
+    return alive;
+  }
+}
+
+export class Workers {
+  readonly databaseUrl: string;
+  readonly logFolder: string;
+  readonly started: WorkerProcess[] = [];
+
+  constructor(databaseUrl: string, logFolder: string) {
+    this.databaseUrl = databaseUrl;
+    this.logFolder = logFolder;
+  }
+
+  start(locator: string, options: { readonly name: string; readonly env?: Readonly<Record<string, string>> }): WorkerProcess {
+    const logPath = path.join(this.logFolder, `${options.name}-${Math.trunc(monotonicMs())}-${this.started.length}.log`);
+    const worker = new WorkerProcess(options.name, this.databaseUrl, logPath, locator, options.env ?? {});
+
+    this.started.push(worker);
+
+    return worker;
+  }
+
+  /** Stop every live worker; give the problems found (leaked child processes, by worker). */
+  async close(): Promise<string[]> {
+    const problems: string[] = [];
+
+    for (const worker of this.started) {
+      worker.descendants();
+
+      if (worker.alive()) {
+        await worker.terminate();
+      }
+
+      const leaked = await worker.leakedChildren();
+
+      if (leaked.length > 0) {
+        for (const pid of leaked) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            // The process has ended already.
+          }
+        }
+
+        problems.push(`worker ${worker.name} left child processes ${JSON.stringify(leaked)}`);
+      }
+    }
+
+    return problems;
+  }
+
+  tails(): string {
+    return this.started.map((worker) => `--- ${worker.name} (pid ${String(worker.pid)}) ---\n${worker.logTail()}`).join("\n");
+  }
+}
+
+export interface Scenario {
+  readonly url: string;
+  readonly workers: Workers;
+}
+
+/** A fresh database for one scenario, with the ledger tables and a fresh log folder for its workers. */
+export async function withScenario<T>(label: string, body: (scenario: Scenario) => Promise<T>): Promise<T> {
+  return await withTempDatabase(label, async (url) => {
+    await ledger.install(url);
+
+    const logFolder = mkdtempSync(path.join(tmpdir(), `horsies-e2e-${label}-`));
+    const workers = new Workers(url, logFolder);
+    let failed = false;
+
+    try {
+      return await body({ url, workers });
+    } catch (error) {
+      failed = true;
+      console.error(workers.tails());
+      throw error;
+    } finally {
+      let problems: string[] = [];
+
+      try {
+        problems = await workers.close();
+      } finally {
+        rmSync(logFolder, { recursive: true, force: true });
+      }
+
+      if (problems.length > 0) {
+        console.error(problems.join("\n"));
+
+        if (!failed) {
+          throw new Error(problems.join("; "));
+        }
+      }
+    }
+  });
+}
+
+export async function waitUntil<T>(
+  read: () => Promise<T | null | undefined>,
+  options: { readonly bound: Duration; readonly what: string },
+): Promise<T> {
+  const boundMs = durationMs(options.bound);
+  const deadline = monotonicMs() + boundMs;
+
+  for (;;) {
+    const value = await read();
+
+    if (value !== null && value !== undefined) {
+      return value;
+    }
+
+    if (monotonicMs() >= deadline) {
+      assert.fail(`${options.what}: not reached within ${String(boundMs / 1000)} s`);
+    }
+
+    await sleepMs(POLL_MS);
+  }
+}
+
+export function liveWorkerFacts(report: HealthReport): WorkerFacts[] {
+  return report.workers.filter((worker): worker is WorkerFacts => worker.kind === "WORKER_FACTS");
+}
+
+export async function waitForWorkers(app: Horsies, count: number): Promise<void> {
+  await waitUntil(
+    async () => {
+      const health = await app.ops.health();
+
+      if (health.kind !== "FOUND") {
+        return undefined;
+      }
+
+      const live = liveWorkerFacts(health.value).filter((worker) => worker.state === "LIVE");
+
+      return live.length >= count ? true : undefined;
+    },
+    { bound: WORKER_BOOT_BOUND, what: `${String(count)} live workers in ops.health()` },
+  );
+}
+
+export function producer(definitions: Definitions, databaseUrl: string): Horsies {
+  const created = Horsies.create(definitions, { database: { url: databaseUrl } });
+
+  assert.equal(created.kind, "OK", `Horsies.create refused: ${JSON.stringify(created)}`);
+
+  if (created.kind !== "OK") {
+    throw new Error(`Horsies.create refused: ${JSON.stringify(created)}`);
+  }
+
+  return created.value;
+}
+
+function idRangeNotOpen(outcome: { readonly kind: string }): boolean {
+  if (outcome.kind !== "NOT_SENT" && outcome.kind !== "NOT_STARTED") {
+    return false;
+  }
+
+  const reason = (outcome as { readonly reason?: { readonly kind?: string; readonly code?: string } }).reason;
+
+  return reason?.kind === "TRANSIENT_ERROR" && reason.code === "ID_RANGE_NOT_OPEN";
+}
+
+export async function whenRangeOpen<T extends { readonly kind: string }>(call: () => Promise<T>): Promise<T> {
+  const deadline = monotonicMs() + ID_RANGE_OPEN_BOUND_MS;
+
+  for (;;) {
+    const outcome = await call();
+
+    if (!idRangeNotOpen(outcome) || monotonicMs() >= deadline) {
+      return outcome;
+    }
+
+    await sleepMs(POLL_MS);
+  }
+}
+
+export async function openApp<T>(
+  definitions: Definitions,
+  databaseUrl: string,
+  body: (app: Horsies) => Promise<T>,
+): Promise<T> {
+  const app = producer(definitions, databaseUrl);
+
+  try {
+    return await body(app);
+  } finally {
+    await app.close();
+  }
+}
+
+export async function liveWorkerId(app: Horsies, pid: number): Promise<WorkerId> {
+  return await waitUntil(
+    async () => {
+      const health = await app.ops.health();
+
+      if (health.kind !== "FOUND") {
+        return undefined;
+      }
+
+      for (const facts of liveWorkerFacts(health.value)) {
+        if (facts.pid === pid && facts.state === "LIVE") {
+          return facts.id;
+        }
+      }
+
+      return undefined;
+    },
+    { bound: WORKER_BOOT_BOUND, what: `the worker of pid ${String(pid)} live in ops.health()` },
+  );
+}
+
+export type { Found, PageCursor };
