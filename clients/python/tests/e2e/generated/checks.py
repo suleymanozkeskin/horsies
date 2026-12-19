@@ -518,7 +518,7 @@ def history_matches_effects(expectation: Expectation, observation: JsonObject) -
     """Each effect has an attempt of its step that ran the body to its end: a completed one, or, for a step that the model says
     was cancelled with the effect possible, one that the stop reached after the body applied its effect (the stop is
     cooperative: the engine cannot undo a body's effect). A step whose only evidence is a lost attempt needs a fired fault
-    that loses an attempt after its body: `BEFORE_END_COMMIT` for a queued step, a wake-up loss for an inline step (D09), at
+    that loses an attempt after its body: `BEFORE_END_COMMIT` for a queued step, a wake-up loss for an inline step, at
     most one step for each fired fault (design 3.5). Each attempt that the engine ended carries its code."""
     works = _works(observation)
     ledger = _object(observation['ledger'])

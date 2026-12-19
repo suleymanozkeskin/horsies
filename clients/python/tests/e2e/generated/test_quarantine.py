@@ -58,7 +58,7 @@ def test_g90_a_blocked_root_has_no_end_until_the_cancel_and_ends_cancelled_by_th
 
 
 def test_g91_a_blocked_root_keeps_its_cancel_child_until_the_cancel_closes_it() -> None:
-    """D34 and the lead decision on question 17: a quarantined run keeps its open steps and children; only a later cancel
+    """A quarantined run keeps its open steps and children; only a later cancel
     ends them by its policy."""
     child = durable('r.s0', Sleep(3))
     case = blocked_root(StartChild('L1', child, 'CANCEL'))

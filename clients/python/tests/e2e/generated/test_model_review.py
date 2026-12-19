@@ -41,7 +41,7 @@ from tests.e2e.generated.validate import validate
 
 
 def test_m2_an_attempt_due_in_a_later_window_cannot_have_begun_when_a_graph_ends() -> None:
-    """G4 and the lead decision on the ending: no retry starts after the ending. `b` fails its first attempt (before the
+    """No retry starts after the ending. `b` fails its first attempt (before the
     ending), its retry is due one unit later; `a` fails after it and ends the graph. A live case may not pick that the retry
     began."""
     nodes = (

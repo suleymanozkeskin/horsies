@@ -37,8 +37,8 @@ from tests.e2e.generated.views import JsonObject
 
 
 def test_k1_a_task_run_that_the_model_made_and_that_a_fault_hit_is_not_allowed_to_be_missing() -> None:
-    """Seed 41: the step `r.s3.m1` lost its attempt (the fault `AFTER_BEGIN_COMMIT` took it); the task run exists with at least one attempt
-    (D05). The expectation is the one of the whole observation; the task run is then missing from the read."""
+    """Seed 41: the step `r.s3.m1` lost its attempt (the fault `AFTER_BEGIN_COMMIT` took it); the task run exists with at least one attempt.
+    The expectation is the one of the whole observation; the task run is then missing from the read."""
     case, observation = load(41)
     expectation = expect(case, choices_of(case, observation))
     assert isinstance(expectation, Expectation)

@@ -353,7 +353,7 @@ class _Generator:
     # --- durable ---------------------------------------------------------------------------------------------
 
     def segment_root(self, path: str, time_left: int) -> Durable:
-        """A durable run that rolls into a new segment (D45, D46): a short first body without open handles, then a new
+        """A durable run that rolls into a new segment: a short first body without open handles, then a new
         segment with one step in the next version."""
         first_version = self._first_version()
         next_version: Literal[1, 2] = 2 if first_version == 1 else 1
@@ -798,7 +798,7 @@ class _Generator:
         return tuple(sorted((*kept, *cancels, *moves), key=lambda event: event.window))
 
     def version_events(self, program: Run, taken: set[int]) -> tuple[Event, ...]:
-        """One outside version move of a durable run (D38, D44)."""
+        """One outside version move of a durable run."""
         if not self.groups['versions']:
             return ()
         durable = [run for run, _ in iter_runs(program) if isinstance(run, Durable)]

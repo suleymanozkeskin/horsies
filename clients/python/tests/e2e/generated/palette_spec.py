@@ -80,7 +80,7 @@ generated), and every run of them in a case is made by one run's body, so the or
 SEND_TASKS: Final[tuple[PaletteTask, ...]] = (*QUEUED_TASKS, *LIMITED_TASKS)
 """Palette tasks that a `Send` may call."""
 
-# `gen_task_refuse`: one place, a full limit refuses the send (D20). `gen_task_wait`: one place, a full limit makes the run wait
+# `gen_task_refuse`: one place, a full limit refuses the send. `gen_task_wait`: one place, a full limit makes the run wait
 # for its place in arrival order. `gen_task_wait` retries on the declared error after one unit, so that its place stays held
 # across a window ("a retry keeps the place": durable-reach-design.md, run limits).
 RunLimitWhenFull = Literal['REFUSE', 'WAIT']

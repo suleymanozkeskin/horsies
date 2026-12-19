@@ -14,7 +14,7 @@ JsonEntry = dict[str, object]
 
 
 class BodyRaised(Exception):
-    """The scripted raise of a body that ends with `BodyRaises`: the run blocks (D34)."""
+    """The scripted raise of a body that ends with `BodyRaises`: the run blocks."""
 
 WAIT_ANSWERS = (
     horsies.First,

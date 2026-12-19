@@ -420,7 +420,7 @@ def test_g26_a_signal_with_another_match_key_stays_buffered() -> None:
 
 
 def test_g27_a_signal_and_a_timeout_in_one_window_give_the_timer_and_buffer_the_signal() -> None:
-    """G04 and the lead decision on question 11: a timer wins a tie with a signal; the signal stays buffered."""
+    """A timer wins a tie with a signal; the signal stays buffered."""
     case = case_of(durable('r', WaitFirst((ArrivalMember('L1', 'GenNote', None),), 2)), signal(2, 'r', 'GenNote', 'p0'))
     by_timer = result(case, Choices(picks={'wait_first:r:0': TIME_REACHED}))
     assert entries(by_timer)[0] == {'i': 0, 's': 'wait_first', 'winner': TIME_REACHED}

@@ -112,8 +112,8 @@ so only a live case may meet this code."""
 WAKE_UP_LOSS_POINTS: Final[frozenset[str]] = frozenset(
     {'AFTER_WAKE_UP_BEGIN_COMMIT', 'BEFORE_WAKE_UP_SLICE_COMMIT', 'AFTER_FRONTIER_COMMIT'}
 )
-"""Design 3.5: a fired fault at one of these points loses the wake-up, and with it the attempt of an inline step that ran in it
-(D07); that step's effect may stay without a completed attempt (D09)."""
+"""A fired fault at one of these points loses the wake-up, and with it the attempt of an inline step that ran in it; that
+step's effect may stay without a completed attempt."""
 
 CASE_MODES: Final[tuple[str, ...]] = ('isolated', 'shared_async', 'shared_thread', 'mixed')
 """The execution modes of a case (design 1.5)."""
@@ -665,7 +665,7 @@ class _HandlesBlock:
 
 @dataclass(slots=True)
 class _QuarantineBlock:
-    """The body raised after its last statement: the run is blocked (D34) and has no end until an outside cancel (R33)."""
+    """The body raised after its last statement: the run is blocked and has no end until an outside cancel."""
 
     window: int
 
@@ -1063,9 +1063,9 @@ class _World:
         self.facts[index] = _Fact(index, word)
 
     def simulate_root_send(self, root: KeyedSendRoot) -> SendAnswer:
-        """A keyed send from outside the program tree: a second root task run. The lead decision on question 5 makes a repaired
-        lost reply answer what the first call caused: `sent` (already_sent false); the engine answers `replayed` today (core
-        item 62). The task starts in window 0."""
+        """A keyed send from outside the program tree: a second root task run. A repaired lost reply answers what
+        the first call caused: `sent` (already_sent false); the engine answers `replayed` today. The task starts in window
+        0."""
         self.window = 0
         step = self.simulate_work(None, root.work, 'queued', 0, 0)
         step.maker_override = 'caller'
@@ -1396,8 +1396,8 @@ class _World:
                 run.pending_version = None
                 run.wakes += 1
             case BodyRaises():
-                # D34: the run blocks and has no end. Its open steps and children keep their state and go on; only a
-                # later cancel ends them by its policy (the lead decision on question 17). A task step that the same
+                # The run blocks and has no end. Its open steps and children keep their state and go on; only a
+                # later cancel ends them by its policy. A task step that the same
                 # body execution started and that the engine had not claimed before the body raised stays waiting.
                 run.block = _QuarantineBlock(self.window)
                 run.quarantined = True
@@ -2276,7 +2276,7 @@ class _World:
     def loss_may_follow_body(self, step: _Step) -> bool:
         """Whether a lost attempt of `step` may have run its body before the loss (design 3.5). `AFTER_BEGIN_COMMIT` and
         `CHILD_PROCESS_DIES_IN_BODY` lose the attempt before its body ran; `BEFORE_END_COMMIT` loses a queued attempt after its
-        body; a wake-up loss takes an inline step whose body ran in that wake-up (D07, D09). The case's faults decide: a lost
+        body; a wake-up loss takes an inline step whose body ran in that wake-up. The case's faults decide: a lost
         attempt that no fault of the case can explain after a body gives no effect."""
         points = {fault.point for fault in self.case.faults}
         match step.kind:

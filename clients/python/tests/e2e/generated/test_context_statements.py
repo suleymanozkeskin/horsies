@@ -56,7 +56,7 @@ def test_g69_a_run_that_ended_cancelled_may_have_published_none_or_any_of_its_va
 
 
 def test_g70_a_record_gives_its_text_and_every_read_leaves_an_entry_and_a_read_position() -> None:
-    """DUR-16: `ctx.record` gives the computed value back; a read statement is a position in the log (D29)."""
+    """DUR-16: `ctx.record` gives the computed value back; a read statement is a position in the log."""
     found = result(case_of(durable('r', Record('t'), Read('now'), Read('segment_steps_left'))))
     assert entries(found) == [
         {'i': 0, 's': 'record', 'value': 't'},

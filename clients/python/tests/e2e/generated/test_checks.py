@@ -282,7 +282,7 @@ def load_live(seed: int) -> tuple[Case, JsonObject]:
 
 def test_a_live_attempt_that_a_stop_reached_after_it_applied_its_effect_matches_the_effect() -> None:
     """The run returned with a step list not waited for: the engine stopped the members that had not ended; a stopped attempt
-    that applied its effect before it saw the stop (the stop is cooperative) is the history of a possible effect (D16)."""
+    that applied its effect before it saw the stop (the stop is cooperative) is the history of a possible effect."""
     case, observation = load_live(86)
     report = judge(case, observation)
     assert report.passed, format_report(report)

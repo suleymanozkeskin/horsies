@@ -291,7 +291,7 @@ FinalEnding: TypeAlias = ReturnOk | ReturnErr | BodyRaises
 @dataclass(frozen=True, slots=True)
 class NewSegment:
     """Return `ctx.new_segment(workflow, input)`: the segment is sealed and the run goes on at line 1 of the new segment with
-    `body` and `ending`, at `version` (D45, D46)."""
+    `body` and `ending`, at `version`."""
 
     version: Literal[1, 2]
     body: tuple[Stmt, ...]
@@ -456,7 +456,7 @@ class ResumeRun:
 
 @dataclass(frozen=True, slots=True)
 class MoveToVersion:
-    """An outside `move_to_version` of the durable run at `path` to `version` (D38, D44)."""
+    """An outside `move_to_version` of the durable run at `path` to `version`."""
 
     path: str
     version: Literal[1, 2]

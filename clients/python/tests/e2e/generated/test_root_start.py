@@ -73,7 +73,7 @@ def test_a_repeat_after_the_run_ended_is_still_answered_by_the_key() -> None:
 
 
 def test_a_lost_reply_answers_started_with_already_started_false() -> None:
-    """Question 5, decided by the lead: a repaired lost-reply start returns Started with already_started false; the engine
+    """A repaired lost-reply start returns Started with already_started false; the engine
     answers true today (core item 62). The model has no pick here."""
     case = keyed(KeyedStart(True))
     found = result(case, Choices(picks={'start_answer:r': 'replayed'}))

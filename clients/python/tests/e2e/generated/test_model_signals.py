@@ -112,7 +112,7 @@ def test_g61_a_sibling_child_that_began_after_the_failing_one_never_runs() -> No
     """G4, G9: `c0`'s child fails, so the end join cannot hold and the graph enters its ending. The engine began the step of
     `r.c0` (rank 0) and never began the step of `r.c1`: nothing in `r.c1` had begun when the ending cancelled it, so its step
     ends cancelled. The child `r.c1` was made in the window of the cancel, so its step may have run: its effect is only
-    possible (D18)."""
+    possible."""
     found = result(case_of(_two_child_nodes()), Choices(start_ranks={'r.c0.s0': 0}))
     assert found.runs['r'].end == EndFailed(ViewEndJoinNotMet())
     assert found.works['r.c1.s0'].view == ViewCancelled('parent_ended')
@@ -172,7 +172,7 @@ def test_g65_a_signal_to_a_run_that_was_made_in_a_cancel_window_and_exists_finds
 
 def test_g66_a_signal_to_a_run_that_never_existed_is_not_sent() -> None:
     """R14: a send to an id with no run answers `RunNotFound` (the driver word `not_sent`). The start of the child was refused
-    in the cancel window (D18): the run never existed, so nothing ended and no `run_ended` answer is possible."""
+    in the cancel window: the run never existed, so nothing ended and no `run_ended` answer is possible."""
     found = result(_signal_to_a_cancelled_child(), Choices(picks={'run_exists:r.s0': 'never_existed'}))
     assert [f.outcome for f in found.signals['r.s0']] == ['not_sent']
     options = next(c for c in found.choice_points if isinstance(c, PickChoice) and c.key == 'run_exists:r.s0')
@@ -240,7 +240,7 @@ def test_g75_a_cancel_of_a_slow_retry_that_is_due_stops_the_attempt_that_never_r
 
 
 def test_g76_a_cancel_of_an_ended_run_is_refused_as_ended_cancelled_runs_included() -> None:
-    """R38 and the lead decision on question 14: every cancel of an ended run answers `run_already_ended` with the end
+    """Every cancel of an ended run answers `run_already_ended` with the end
     kind and time; never `already_in_target_state`."""
     late = result(case_of(Durable('r', 1, (), ReturnOk()), _cancel(1, 'r')))
     assert [f.outcome for f in late.signals['r']] == ['run_already_ended']
