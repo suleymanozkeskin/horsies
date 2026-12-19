@@ -27,9 +27,11 @@
 
 use std::io::Write;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use horsies_core::frame_protocol::CORE_STOPPED_EXIT_CODE;
+use horsies_core::host::default_child_runtime_shape;
 use horsies_core::process_runtime::{
     process_runtime, shape_process_runtime, ProcessRuntime, RuntimeShape, ShapeOutcome, ThreadStart,
 };
@@ -38,7 +40,8 @@ use tokio::sync::watch;
 
 use horsies_core::host::{HostCoreState, HostCoreStop};
 
-use crate::call::thrown::{NativeThrown, StateAfter};
+use crate::call::guard::sync_call;
+use crate::call::thrown::{Envelope, NativeThrown, StateAfter};
 use crate::child::exit::child_process_exit;
 use crate::logging::bridge::{make_thread_default, started_log, LogBridge};
 use crate::process_core::panic_rule::{
@@ -144,6 +147,24 @@ pub struct Core {
 
 static CORE: OnceLock<Core> = OnceLock::new();
 static START_LOCK: Mutex<()> = Mutex::new(());
+/// Whether the preloaded launcher of a child process took the child marker. A child starts the core with the shape
+/// of a child of the core host, never with the shape of a producer process.
+static CHILD_PROCESS: AtomicBool = AtomicBool::new(false);
+
+/// Tell the addon that this process is a worker child (the preloaded launcher took the child marker): the first core
+/// call uses a child runtime shape. Starts nothing.
+#[napi(ts_return_type = "NativeEnvelope<undefined>")]
+pub fn mark_child_process() -> Envelope<()> {
+    sync_call("mark_child_process", || {
+        CHILD_PROCESS.store(true, Ordering::Release);
+        Envelope::Value(())
+    })
+}
+
+/// Whether this process is a worker child. Pure read.
+fn is_child_process() -> bool {
+    CHILD_PROCESS.load(Ordering::Acquire)
+}
 
 /// The first panic of a core background task before the core started (the
 /// log forwarder starts first). The core then starts stopped with it.
@@ -340,15 +361,19 @@ fn start_core() -> Result<&'static Core, CallRefusal> {
 
 /// Shape the core's runtime of the process and start it. A runtime that runs
 /// already (the child host shaped it, or an earlier start failed after it)
-/// keeps its shape.
+/// keeps its shape. A child process that knows it is a child before its first
+/// core call starts with the shape of a child of the core host.
 fn start_runtime(dispatch: tracing::Dispatch) -> Result<&'static ProcessRuntime, StartFailure> {
-    let shape = RuntimeShape {
-        worker_threads: RUNTIME_WORKER_THREADS,
-        max_blocking_threads: RUNTIME_MAX_BLOCKING_THREADS,
-        thread_name: RUNTIME_THREAD_NAME,
-        on_thread_start: ThreadStart::Run(Arc::new(move || {
-            make_thread_default(&dispatch);
-        })),
+    let shape = match is_child_process() {
+        true => default_child_runtime_shape(),
+        false => RuntimeShape {
+            worker_threads: RUNTIME_WORKER_THREADS,
+            max_blocking_threads: RUNTIME_MAX_BLOCKING_THREADS,
+            thread_name: RUNTIME_THREAD_NAME,
+            on_thread_start: ThreadStart::Run(Arc::new(move || {
+                make_thread_default(&dispatch);
+            })),
+        },
     };
     match shape_process_runtime(shape) {
         ShapeOutcome::Shaped | ShapeOutcome::AlreadyRunning => {}

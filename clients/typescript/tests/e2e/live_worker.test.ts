@@ -29,6 +29,8 @@ import type { WorkerId } from "horsies";
 import { assertOk, assertDone } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
+const TEST_TIMEOUT_MS = 120_000;
+
 const HORSIES_INDEX_URL = pathToFileURL(
   path.resolve(import.meta.dirname, "../../horsies/src/index.ts"),
 ).href;
@@ -185,7 +187,7 @@ async function waitForLiveWorker(
 }
 
 describe("live worker e2e (app.serve, child hosts, execution profiles, drainWorker)", () => {
-  test("SHARED_ASYNC live worker executes task, durable workflow, and graph workflow, emits onNotice events, and drains cleanly via drainWorker", async () => {
+  test("SHARED_ASYNC live worker executes task, durable workflow, and graph workflow, emits onNotice events, and drains cleanly via drainWorker", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withTempDatabase("e2e_shared_async", async (dbUrl) => {
       const workQueue = Queue("e2e_async_work", { priority: 50 });
       const wfQueue = Queue("e2e_async_wf", { priority: 20 });
@@ -552,10 +554,11 @@ process.exit(0);
     });
   });
 
-  test("ISOLATED live worker executes isolated task & workflow and drains cleanly; SHARED_THREAD profile checks", async () => {
+  test("ISOLATED live worker executes isolated task & workflow and drains cleanly; SHARED_THREAD profile checks", { timeout: TEST_TIMEOUT_MS }, async () => {
     // --- 1. Static check & Horsies.create validation for SHARED_THREAD ---
     assert.ok(SUPPORTED_EXECUTION_KINDS.includes("SHARED_ASYNC"));
     assert.ok(SUPPORTED_EXECUTION_KINDS.includes("ISOLATED"));
+    assert.ok(SUPPORTED_EXECUTION_KINDS.includes("SHARED_THREAD"));
 
     const threadQ = Queue("e2e_thread_q", { priority: 50 });
     const sharedAsyncQ = Queue("e2e_async_check_q", { priority: 50 });
@@ -582,14 +585,7 @@ process.exit(0);
       Definitions({ tasks: [implement(threadTask, async (_a, i) => ok({ n: i.n }))] }),
     );
 
-    assert.equal(threadTaskCheck.kind, "ERR");
-
-    if (threadTaskCheck.kind === "ERR") {
-      assert.ok(
-        threadTaskCheck.error.problems.some((p) => p.code === "EXECUTION_MODE_BODY_KIND_MISMATCH"),
-        `expected EXECUTION_MODE_BODY_KIND_MISMATCH, got ${JSON.stringify(threadTaskCheck.error.problems)}`,
-      );
-    }
+    assert.equal(threadTaskCheck.kind, "OK", JSON.stringify(threadTaskCheck));
 
     const threadWfCheck = check(
       Definitions({ workflows: [implement(threadWf, async (_c, i) => ok({ n: i.n }))] }),
@@ -687,6 +683,7 @@ import {
   ok,
 } from ${JSON.stringify(HORSIES_INDEX_URL)};
 import { serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};
+
 
 const isoWorkQ = Queue("e2e_iso_work", { priority: 50 });
 const isoWfQ = Queue("e2e_iso_wf", { priority: 20 });

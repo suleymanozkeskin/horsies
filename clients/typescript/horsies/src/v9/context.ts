@@ -130,7 +130,6 @@ import { DEFAULT_RETENTION_DAYS } from "./definitions.ts";
 import {
   makeChangeToken,
   makeEncodedError,
-  makeEncodedValue,
   makeQuarantineIdFromParts,
   makeTaskRunIdFromUuid,
   makeWorkflowRunIdFromUuid,
@@ -146,6 +145,7 @@ import type { TaskRunRefInternal, WorkflowRunRefInternal } from "./ids.ts";
 import { deadlineFact, onceFact, retentionFact } from "./definitions.ts";
 import { HorsiesDefect, makeInvalidCall, makeRunAlreadyEnded, makeValueUnreadable } from "./results.ts";
 import {
+  decodeEncodedValue,
   decodeSchemaBytes,
   encodeSchemaBytes,
   reviveCancelledStep,
@@ -156,7 +156,6 @@ import {
   unwrapStoredValueBytes,
 } from "./schema.ts";
 import { parseStoredJson } from "./json_text.ts";
-import { schemaOk } from "./schema.ts";
 import { storedStepOptionsText } from "./serialize.ts";
 import type { EndedFacts, SchemaResult } from "./schema.ts";
 import { brand } from "./types.ts";
@@ -1041,7 +1040,7 @@ function decodeChangeAnswer(
         return unwrapped.outcome;
       }
 
-      const reply = cm._schema === undefined ? schemaOk<unknown>(makeEncodedValue(unwrapped.bytes)) : decodeSchemaBytes(cm._schema, unwrapped.bytes);
+      const reply = cm._schema === undefined ? decodeEncodedValue(unwrapped.bytes) : decodeSchemaBytes(cm._schema, unwrapped.bytes);
 
       if (!reply.ok) {
         return notReadOf(makeValueUnreadable("WAIT_REPLY", reply.error), ledger, "ChangeOf.reply");
@@ -1083,7 +1082,7 @@ function decodeObservedFact(
         return unwrapped.outcome;
       }
 
-      const seenValue = cm._schema !== undefined ? decodeSchemaBytes(cm._schema, unwrapped.bytes) : schemaOk<unknown>(makeEncodedValue(unwrapped.bytes));
+      const seenValue = cm._schema !== undefined ? decodeSchemaBytes(cm._schema, unwrapped.bytes) : decodeEncodedValue(unwrapped.bytes);
 
       if (!seenValue.ok) {
         return notReadOf(makeValueUnreadable("WAIT", seenValue.error), ledger, "ChangeOf");
@@ -1221,7 +1220,7 @@ function completedValue(
     const nullBytes = UTF8_ENCODER.encode("null");
 
     return completedOrUnreadable(
-      cm._isUntyped || cm._schema === undefined ? schemaOk<unknown>(makeEncodedValue(nullBytes)) : decodeSchemaBytes(cm._schema, nullBytes),
+      cm._isUntyped || cm._schema === undefined ? decodeEncodedValue(nullBytes) : decodeSchemaBytes(cm._schema, nullBytes),
       ledger,
     );
   }
@@ -1233,7 +1232,7 @@ function completedValue(
   }
 
   return completedOrUnreadable(
-    cm._isUntyped || cm._schema === undefined ? schemaOk<unknown>(makeEncodedValue(unwrapped.bytes)) : decodeSchemaBytes(cm._schema, unwrapped.bytes),
+    cm._isUntyped || cm._schema === undefined ? decodeEncodedValue(unwrapped.bytes) : decodeSchemaBytes(cm._schema, unwrapped.bytes),
     ledger,
   );
 }

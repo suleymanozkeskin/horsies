@@ -3,8 +3,10 @@
 //!
 //! Rules of the addon:
 //! - Loading it starts nothing: no runtime, no thread, no connection.
-//! - Only the main thread of a process loads it. A `worker_threads` isolate
-//!   never loads it.
+//! - The addon is context-aware: the main thread and each `worker_threads`
+//!   isolate load it in its own Node-API environment. A worker-thread isolate
+//!   loads it for the pure functions of a task body; the core lives in the
+//!   process of the main thread.
 //! - Every operation runs on the core's process runtime.
 //! - Every `unsafe` block states why it is sound in a `// SAFETY:` note; the
 //!   lint `clippy::undocumented_unsafe_blocks` refuses one without it.

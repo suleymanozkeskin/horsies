@@ -325,6 +325,7 @@ export const DEFAULT_RETENTION_DAYS = 7;
 export const SUPPORTED_EXECUTION_KINDS: readonly ExecutionKind[] = Object.freeze([
   "ISOLATED",
   "SHARED_ASYNC",
+  "SHARED_THREAD",
 ]);
 
 /** The default cancel grace of a task that names none: 5 seconds. */

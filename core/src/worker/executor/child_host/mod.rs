@@ -134,9 +134,9 @@ pub use handlers::{
 };
 pub(crate) use host::CHILD_POOL_CHECKOUT_WAIT_SECONDS;
 pub use host::{
-    child_command, run_child_host, ChildApp, ChildHookFailure, ChildHostExit, ChildHostFacts,
-    ChildLogSetup, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
-    CHILD_START_HOOK_BOUND,
+    child_command, child_runtime_shape, default_child_runtime_shape, run_child_host, ChildApp,
+    ChildHookFailure, ChildHostExit, ChildHostFacts, ChildLogSetup, ChildStartFacts,
+    ChildStartFuture, ChildStartHook, NamedChildStartHook, CHILD_START_HOOK_BOUND,
 };
 pub use host_core::{
     HostCoreRead, HostCoreState, HostCoreStop, HostCoreWatch, CORE_STOPPED_FLUSH_BOUND,

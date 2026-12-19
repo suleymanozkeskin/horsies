@@ -276,9 +276,9 @@ describe("generated catalog, defaults, and package metadata", () => {
     }
   });
 
-  it("exports SUPPORTED_EXECUTION_KINDS as frozen ['ISOLATED', 'SHARED_ASYNC']", () => {
+  it("exports SUPPORTED_EXECUTION_KINDS as frozen ['ISOLATED', 'SHARED_ASYNC', 'SHARED_THREAD']", () => {
     assert.ok(Object.isFrozen(horsies.SUPPORTED_EXECUTION_KINDS));
-    assert.deepEqual(horsies.SUPPORTED_EXECUTION_KINDS, ["ISOLATED", "SHARED_ASYNC"]);
+    assert.deepEqual(horsies.SUPPORTED_EXECUTION_KINDS, ["ISOLATED", "SHARED_ASYNC", "SHARED_THREAD"]);
   });
 
   it("matches CLIENT_DEFAULTS against individual generated default constants", () => {

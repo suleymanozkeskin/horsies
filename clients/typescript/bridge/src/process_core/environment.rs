@@ -1,20 +1,22 @@
 //! The Node-API environments of the process.
 //!
-//! - Only the main thread of a process loads the addon: the package's loader
-//!   checks `isMainThread` first, and loads the file once. This module also
-//!   counts the environments that register the addon, so a load that
-//!   bypasses the loader fails at once: its registration throws, and its
-//!   `require` or `process.dlopen` gets no export object. The refusal names
-//!   its cause: another thread (a `worker_threads` isolate), or a second load
-//!   on the thread of the first one.
-//! - The first environment registers one cleanup hook. When the environment
-//!   ends, the hook marks the environment closing (a later core call into
-//!   JavaScript is not run), ends every pending call into JavaScript with
-//!   `NotRun { envClosing }`, switches the log forwarder to stderr, and waits
-//!   for the forwarder to write the records in the channel, up to
-//!   [`ENVIRONMENT_LOG_DRAIN_BOUND`]. At the bound it writes one stderr line
-//!   with the count of records left. It does not stop the core runtime: the
-//!   runtime lives in a static, and a drop would wait for its threads.
+//! - The addon is context-aware: the main thread and each `worker_threads`
+//!   isolate load the file once in their own environment and each gets its
+//!   own export object. A second load on the same thread (a direct
+//!   `process.dlopen` of the file that bypasses the package loader) throws at
+//!   once, and its load gets no export object; the refusal names its cause.
+//! - Only the first environment (the main thread's) registers the process
+//!   cleanup hook. A seat worker thread loads the addon for the pure
+//!   functions of its task body and never runs the core; its environment
+//!   ending does not end the main environment's calls or log forwarder.
+//! - When the first environment ends, the hook marks the environment closing
+//!   (a later core call into JavaScript is not run), ends every pending call
+//!   into JavaScript with `NotRun { envClosing }`, switches the log forwarder
+//!   to stderr, and waits for the forwarder to write the records in the
+//!   channel, up to [`ENVIRONMENT_LOG_DRAIN_BOUND`]. At the bound it writes
+//!   one stderr line with the count of records left. It does not stop the
+//!   core runtime: the runtime lives in a static, and a drop would wait for
+//!   its threads.
 //! - This is the one `#[napi(module_exports)]` function of the addon: napi-rs
 //!   keeps one such hook, the last one registered.
 
@@ -47,56 +49,34 @@ static ENVIRONMENT_CLOSING: AtomicBool = AtomicBool::new(false);
 /// forwarder empties it well inside this bound.
 pub const ENVIRONMENT_LOG_DRAIN_BOUND: Duration = Duration::from_secs(2);
 
-/// Where a later registration comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LaterRegistration {
-    /// Another thread: a `worker_threads` isolate.
-    OtherThread,
-    /// The thread of the first registration: a second load of the file.
-    SameThread,
-}
-
-/// Count the environment and, for the first one, register the cleanup hook.
-/// A later environment's registration throws with its cause.
+/// Count the environment. The first environment (the main thread's) registers the process cleanup hook; a
+/// worker-thread environment is allowed once per thread, and a second load of the file on the thread of the first
+/// registration throws with its cause.
 #[napi(module_exports)]
 pub fn register_environment(_exports: Object, env: Env) -> napi::Result<()> {
     let count = ENVIRONMENTS.fetch_add(1, Ordering::AcqRel) + 1;
     let this_thread = std::thread::current().id();
-    match count {
-        1 => {
-            let _first = FIRST_THREAD.set(this_thread);
-            let _hook = env.add_env_cleanup_hook((), |()| environment_closed())?;
-            Ok(())
-        }
-        _ => Err(napi::Error::new(
+    if count == 1 {
+        let _first = FIRST_THREAD.set(this_thread);
+        let _hook = env.add_env_cleanup_hook((), |()| environment_closed())?;
+        return Ok(());
+    }
+    match FIRST_THREAD.get() {
+        Some(first) if *first == this_thread => Err(napi::Error::new(
             Status::GenericFailure,
-            refusal_text(later_registration(FIRST_THREAD.get(), this_thread), count),
+            twice_loaded_text(count),
         )),
+        Some(_) | None => Ok(()),
     }
 }
 
-/// Where a later registration on `this_thread` comes from. Pure.
-fn later_registration(first: Option<&ThreadId>, this_thread: ThreadId) -> LaterRegistration {
-    match first {
-        Some(first) if *first == this_thread => LaterRegistration::SameThread,
-        Some(_) | None => LaterRegistration::OtherThread,
-    }
-}
-
-/// The text of the refusal of the registration number `count`. Pure.
-fn refusal_text(registration: LaterRegistration, count: u32) -> String {
+/// The text of the refusal of a second load of the file on the main thread, registration number `count`. Pure.
+fn twice_loaded_text(count: u32) -> String {
     let pid = std::process::id();
-    match registration {
-        LaterRegistration::OtherThread => format!(
-            "ADDON_OUTSIDE_MAIN_THREAD: the native addon of horsies runs on the main thread of \
-             a process only; this is Node-API environment {count} of process {pid}, on another \
-             thread"
-        ),
-        LaterRegistration::SameThread => format!(
-            "the native addon of horsies was loaded twice in process {pid} (Node-API \
-             environment {count}); load it once, through the package loader"
-        ),
-    }
+    format!(
+        "the native addon of horsies was loaded twice in process {pid} (Node-API \
+         environment {count}); load it once, through the package loader"
+    )
 }
 
 /// The cleanup hook of the main environment: no later call into JavaScript
@@ -229,26 +209,7 @@ mod tests {
     }
 
     #[test]
-    fn a_later_registration_on_the_first_thread_is_a_second_load() {
-        let this_thread = std::thread::current().id();
-        assert_eq!(
-            later_registration(Some(&this_thread), this_thread),
-            LaterRegistration::SameThread
-        );
-        assert!(refusal_text(LaterRegistration::SameThread, 2).contains("loaded twice"));
-    }
-
-    #[test]
-    fn a_later_registration_on_another_thread_is_outside_the_main_thread() {
-        let first = std::thread::current().id();
-        let other = std::thread::spawn(|| std::thread::current().id())
-            .join()
-            .expect("the thread ends");
-        assert_eq!(
-            later_registration(Some(&first), other),
-            LaterRegistration::OtherThread
-        );
-        assert!(refusal_text(LaterRegistration::OtherThread, 2)
-            .starts_with("ADDON_OUTSIDE_MAIN_THREAD"));
+    fn a_second_load_on_the_first_thread_names_the_double_load() {
+        assert!(twice_loaded_text(2).contains("loaded twice"));
     }
 }

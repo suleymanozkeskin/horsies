@@ -14,6 +14,8 @@ import { Definitions, Duration, Horsies, Queue, Retention, Retry, check, defineT
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
+const TEST_TIMEOUT_MS = 120_000;
+
 const HORSIES_INDEX_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/index.ts")).href;
 const CHILD_HOST_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/v9/child_host.ts")).href;
 
@@ -49,7 +51,7 @@ function startCollector(): Promise<{ readonly server: Server; readonly endpoint:
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe("ended spans (live worker with an OTLP trace endpoint)", () => {
-  test("a worker with an endpoint sends a span for an isolated attempt that it killed at its timeout", async () => {
+  test("a worker with an endpoint sends a span for an isolated attempt that it killed at its timeout", { timeout: TEST_TIMEOUT_MS }, async () => {
     const collector = await startCollector();
 
     try {
@@ -90,6 +92,7 @@ describe("ended spans (live worker with an OTLP trace endpoint)", () => {
           `
 import { Definitions, Duration, Horsies, Queue, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};
 import { serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};
+
 
 const holdQueue = Queue("e2e_span_q", { priority: 50 });
 const holdTask = defineTask({

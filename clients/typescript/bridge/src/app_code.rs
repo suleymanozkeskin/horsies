@@ -3,7 +3,7 @@
 //! checks, child start hooks, notice handlers, and `TestRuntime` stand-ins to
 //! `horsies-core` through `JsCallback`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use horsies_core::events::{encode_event, AnyEvent, FeedNotice};
 use horsies_core::host::step_statements::run_step_statement;
 use horsies_core::host::{
     current_attempt, run_cancel_signal, run_stop_request, run_task_attempt, AppCodeParts, AppCodec,
-    AsyncTaskFn, BuiltInTaskCode, ChildHookFailure, ChildStartFacts, ChildStartFuture,
+    AsyncTaskFn, BlockingTaskFn, BuiltInTaskCode, ChildHookFailure, ChildStartFacts, ChildStartFuture,
     ChildStartHook, CustomCode, DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture,
     DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult, DurableContextHandle,
     EndRequested, EventHandlerRefused, EventHandlerSet, GraphBuildContext, GraphBuildUserError,
@@ -59,6 +59,10 @@ const NOTICE_QUEUE: usize = 256;
 pub struct CodeManifestDto {
     #[serde(default)]
     pub tasks: Vec<String>,
+    /// The task names whose execution kind is `SHARED_THREAD`: the core runs their bodies on blocking threads (the
+    /// thread seats of a shared child), and the package runs each body in a worker-thread seat.
+    #[serde(default)]
+    pub blocking_tasks: Vec<String>,
     #[serde(default)]
     pub database_steps: Vec<String>,
     #[serde(default)]
@@ -357,23 +361,31 @@ pub fn build_app_code_parts(
         .map_err(|err| format!("invalid code manifest JSON: {err}"))?;
 
     let mut tasks = TaskRegistry::new();
+    let blocking_tasks: BTreeSet<&str> = dto.blocking_tasks.iter().map(String::as_str).collect();
     for name in dto.tasks {
         let dispatcher = callbacks
             .task_body
             .as_ref()
             .ok_or_else(|| format!("task {name:?} registered without taskBody callback"))?;
-        let task_fn = Arc::new(JsAsyncTask {
-            task_name: name.clone(),
-            dispatcher: Arc::clone(dispatcher),
-        });
+        let registered = if blocking_tasks.contains(name.as_str()) {
+            RegisteredTask::Blocking {
+                task: Arc::new(JsBlockingTask {
+                    task_name: name.clone(),
+                    dispatcher: Arc::clone(dispatcher),
+                }),
+                metadata: TaskMetadata::default(),
+            }
+        } else {
+            RegisteredTask::Async {
+                task: Arc::new(JsAsyncTask {
+                    task_name: name.clone(),
+                    dispatcher: Arc::clone(dispatcher),
+                }),
+                metadata: TaskMetadata::default(),
+            }
+        };
         tasks
-            .register(
-                name,
-                RegisteredTask::Async {
-                    task: task_fn,
-                    metadata: TaskMetadata::default(),
-                },
-            )
+            .register(name, registered)
             .map_err(|err| err.to_string())?;
     }
 
@@ -728,6 +740,41 @@ impl AsyncTaskFn for JsAsyncTask {
                 Err(failure) => task_unhandled(&format!("task callback failed: {failure:?}")),
             }
         })
+    }
+}
+
+/// The body of a task of the execution kind `SHARED_THREAD`: the core calls it synchronously on a blocking thread (a
+/// thread seat of a shared child, or a blocking thread of the test runtime), and the JavaScript thread runs the
+/// user's body in a worker-thread seat and settles the callback when the body returns.
+struct JsBlockingTask {
+    task_name: String,
+    dispatcher: Arc<JsCallback<NativeTaskInvocation, NativeTaskAnswer, TASK_BODY_QUEUE>>,
+}
+
+impl BlockingTaskFn for JsBlockingTask {
+    fn execute(&self, args: &[u8]) -> RawTaskResult {
+        let Ok(attempt_handle) = current_attempt() else {
+            panic!("client defect: no AttemptHandle in blocking task scope");
+        };
+        let scope = run_task_attempt().ok();
+        let cancel_signal = run_cancel_signal().ok();
+        let stop_slot = StopSlot::default();
+        let attempt = CoreAttempt::from_scope(
+            attempt_handle,
+            self.task_name.clone(),
+            scope,
+            cancel_signal,
+            stop_slot,
+        );
+        let inv = NativeTaskInvocation {
+            task_name: self.task_name.clone(),
+            attempt,
+            input: Uint8Array::new(args.to_vec()),
+        };
+        match self.dispatcher.call_sync(inv) {
+            Ok(ans) => decode_raw_task_answer(ans),
+            Err(failure) => task_unhandled(&format!("task callback failed: {failure:?}")),
+        }
     }
 }
 

@@ -37,8 +37,10 @@ deployment.
 - **Three execution modes.** `Execution.SHARED` with an `async` body is an
   async seat of a shared child process. `Execution.SHARED` with a blocking
   body is a thread seat. `Execution.ISOLATED` is a child process of its own.
-  The TypeScript client runs `"SHARED_ASYNC"` and `"ISOLATED"`. Python and
-  Rust run all three. A shared child that dies without a known culprit has
+  All three clients run all three modes. In TypeScript a worker-thread seat
+  runs a `"SHARED_THREAD"` task body in a `worker_threads` worker on Node or
+  a `Worker` on Bun; a TypeScript workflow wake-up on `"SHARED_THREAD"` is
+  refused (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`). A shared child that dies without a known culprit has
   each attempt that ran in it run again alone in an isolated child.
 - **Outcomes are facts.** A write gives one of three facts: it happened
   (`Sent`, `Started`, `Signaled`, `Rerun`), it did not happen and nothing
@@ -109,11 +111,13 @@ deployment.
   type that the task declares. Add a field to a stored type with a default
   (Python, Rust) or with `h.optional` (TypeScript). Never rename a stored
   field, a task name, a signal name or a declared error code.
-- **TypeScript: no thread seat.** `"SHARED_THREAD"` is not available: a
-  TypeScript body is always `async`. `check` refuses it
-  (`EXECUTION_MODE_BODY_KIND_MISMATCH`). Migration: use `"SHARED_ASYNC"` for
-  a body that does not block the event loop, or `"ISOLATED"` for one that
-  does.
+- **TypeScript: `"SHARED_THREAD"` runs on a worker thread.** A `"SHARED_THREAD"`
+  task body runs in a worker thread of a shared child process (`worker_threads`
+  on Node, `Worker` on Bun). It takes no `cancelGrace` or `onStopRequest`: a
+  thread cannot be cancelled. A workflow with `"SHARED_THREAD"` is refused
+  (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`). Migration: a body that blocks
+  the event loop can use `"SHARED_THREAD"` for a shared seat, or `"ISOLATED"`
+  for a child process of its own.
 - **Exit codes of `horsies worker`.** The exit code names the cause. The
   list of causes is `WorkerExitCode`: 0 stopped
   after a signal or a drain request, 1 configuration or definition check

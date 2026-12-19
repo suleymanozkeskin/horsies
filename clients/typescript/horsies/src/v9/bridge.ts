@@ -498,6 +498,7 @@ export interface BridgeAddon {
   checkDefinitionsStatic(
     definitionsBundleJson: string,
     registeredTaskNames: ReadonlyArray<string>,
+    registeredBlockingTaskNames: ReadonlyArray<string>,
     registeredDbStepNames: ReadonlyArray<string>,
     registeredDurableKeys: ReadonlyArray<string>,
     registeredGraphKeys: ReadonlyArray<string>,
@@ -554,6 +555,7 @@ export interface BridgeAddon {
     currentId: string,
   ): Promise<NativeEnvelope<NativeResetOutcome>>;
   childMode(argv: ReadonlyArray<string>): NativeEnvelope<NativeChildMode>;
+  markChildProcess(): NativeEnvelope<undefined>;
   serveChild(
     socketFd: number,
     workerPid: number,

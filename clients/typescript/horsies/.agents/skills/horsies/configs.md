@@ -79,7 +79,7 @@ A worker profile has up to three groups of child processes. A task needs the gro
 |---|---|---|
 | `sharedAsync` | `execution: "SHARED_ASYNC"` | `count` 1 to 1,024, `seatsPerProcess` 1 to 1,000, `maxDrainTime` |
 | `isolated` | `execution: "ISOLATED"` | `count` 1 to 1,024 |
-| `sharedThread` | Nothing. The client runs no thread seat, so a profile with only this group serves no mode (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`). | |
+| `sharedThread` | `execution: "SHARED_THREAD"` | `count` 1 to 1,024, `seatsPerProcess` 1 to 256, `maxDrainTime` |
 
 ```ts
 import type { Worker } from "horsies";

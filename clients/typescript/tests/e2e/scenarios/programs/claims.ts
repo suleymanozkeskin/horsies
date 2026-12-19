@@ -1,7 +1,7 @@
-// Scenario MIX-01: claims intake across the two seat kinds the TypeScript client supports.
+// Scenario MIX-01: claims intake across the two seat kinds the TypeScript scenario port supports.
 //
-// Python runs `score_claim` on a shared thread seat, in its own shared thread child group. The TypeScript client has
-// no thread seat and only one shared async child group. `score_claim` runs on an isolated seat here, so it stays out
+// Python runs `score_claim` on a shared thread seat, in its own shared thread child group. The TypeScript scenario port
+// runs no thread seat and only one shared async child group. `score_claim` runs on an isolated seat here, so it stays out
 // of the shared async child that `record` and `blocker` occupy: the blocked-loop event kills that child and must
 // spare the step of the other seat kind. The run tree still uses both seat kinds (isolated tasks and shared async
 // wake-ups, record and blocker).

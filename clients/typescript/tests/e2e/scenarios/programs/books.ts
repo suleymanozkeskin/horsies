@@ -1,7 +1,7 @@
-// Scenario MIX-02: the nightly ledger graph across the two seat kinds the TypeScript client supports.
+// Scenario MIX-02: the nightly ledger graph across the two seat kinds the TypeScript scenario port supports.
 //
-// Python runs `load_warehouse` on a shared thread seat, in its own shared thread child group. The TypeScript client has
-// no thread seat and only one shared async child group, so `load_warehouse` runs on an isolated seat here: it stays
+// Python runs `load_warehouse` on a shared thread seat, in its own shared thread child group. The TypeScript scenario
+// port runs no thread seat and only one shared async child group, so `load_warehouse` runs on an isolated seat here: it stays
 // out of the shared async child of `transform_entries`, so a blocked loop or a child kill of `transform_entries`
 // costs only that node. The checks are unchanged.
 

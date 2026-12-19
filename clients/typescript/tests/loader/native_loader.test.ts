@@ -180,36 +180,23 @@ describe("the kept load", () => {
     assert.deepEqual(result.first, { kind: "platformUnsupported", host: "first" });
   });
 
-  it("the package loader answers outsideMainThread in a worker thread and loads nothing", async () => {
-    const source = `import { parentPort } from "node:worker_threads"; import { loadAddon } from ${JSON.stringify(LOAD_MODULE_URL)};
-      parentPort.postMessage(loadAddon());`;
-
-    const worker = new Worker(source, { eval: true });
-
-    const load = await new Promise<AddonLoad>((resolve, reject) => {
-      worker.once("message", resolve);
-      worker.once("error", reject);
-    });
-
-    await worker.terminate();
-    assert.equal(load.kind, "outsideMainThread");
-  });
-
-  it("answers outsideMainThread in a worker thread with the thread id, and runs no load there", async () => {
+  it("the kept load runs its first load in a worker thread too, and keeps its outcome there", async () => {
     const source = `import { parentPort } from "node:worker_threads"; import { keptLoad } from ${JSON.stringify(LOAD_MODULE_URL)};
-      let ran = false; const load = keptLoad(() => { ran = true; return { kind: "platformUnsupported", host: "ran" }; });
-      parentPort.postMessage({ load, ran });`;
+      let runs = 0;
+      const first = keptLoad(() => { runs += 1; return { kind: "platformUnsupported", host: "worker-first" }; });
+      const second = keptLoad(() => { runs += 1; return { kind: "platformUnsupported", host: "worker-second" }; });
+      parentPort.postMessage({ first, second, runs });`;
 
     const worker = new Worker(source, { eval: true });
 
-    const message = await new Promise<{ load: AddonLoad; ran: boolean }>((resolve, reject) => {
+    const message = await new Promise<{ first: AddonLoad; second: AddonLoad; runs: number }>((resolve, reject) => {
       worker.once("message", resolve);
       worker.once("error", reject);
     });
 
     await worker.terminate();
-    assert.equal(message.ran, false);
-    assert.equal(message.load.kind, "outsideMainThread");
-    assert.equal(message.load.kind === "outsideMainThread" && message.load.threadId > 0, true);
+    assert.equal(message.runs, 1);
+    assert.deepEqual(message.second, message.first);
+    assert.deepEqual(message.first, { kind: "platformUnsupported", host: "worker-first" });
   });
 });
