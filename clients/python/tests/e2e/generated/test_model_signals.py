@@ -248,3 +248,30 @@ def test_g76_a_cancel_of_an_ended_run_is_refused_as_ended_and_a_cancelled_run_ha
     assert [f.outcome for f in twice.signals['r']] == ['applied', 'already_in_target_state']
     other = result(case_of(_sleeper(), _cancel(1, 'r'), _cancel(2, 'r')), Choices(picks={'cancel_answer:1': 'run_already_ended'}))
     assert [f.outcome for f in other.signals['r']] == ['applied', 'run_already_ended']
+
+
+def test_g77_a_cancel_of_a_run_that_never_existed_is_not_sent() -> None:
+    """R14 and R38 (a command to an id with no run: `RunNotFound`, the driver word `not_sent`): the child was made in the cancel
+    window of its parent and its start was refused (a pick, as for a signal, g66). The cancel in window 1 finds no run."""
+    child = Durable('r.s0', 1, (Sleep(3),), ReturnOk())
+    program = Durable('r', 1, (StartChild('L1', child, 'CANCEL'),), ReturnOk())
+    case = case_of(program, _cancel(1, 'r.s0'))
+    assert [f.outcome for f in result(case, Choices(picks={'run_exists:r.s0': 'never_existed'})).signals['r.s0']] == ['not_sent']
+    exists = result(case, Choices(picks={'run_exists:r.s0': 'exists', 'cancel_answer:0': 'run_already_ended'}))
+    assert [f.outcome for f in exists.signals['r.s0']] == ['run_already_ended']
+
+
+def test_g78_a_cancel_child_whose_timer_is_due_in_the_cancel_window_may_have_run_its_next_step_first() -> None:
+    """R32 (the cascade to a `CANCEL` child), R18: the cancel of the root is atomic with the root's own steps, not with the
+    child's wake-up. The child sleeps 1 unit and then runs a step; the cancel comes in window 1, when the sleep ends: the
+    child may have started its step before the cascade reached it (the pick `cancel_race`). A step that began is cancelled,
+    so its effect is only possible."""
+    child = Durable('r.s0', 1, (Sleep(1), RunStep('queued', Work('r.s0.s1', 'gen_task_none', (ScriptOk(),)), OnFailContinue())), ReturnOk())
+    program = Durable('r', 1, (RunChild(child, OnFailContinue()),), ReturnOk())
+    case = case_of(program, _cancel(1, 'r'))
+    taken = result(case, Choices(picks={'cancel_race:r.s0': 'natural'}))
+    assert taken.runs['r.s0'].end == EndCompleted({'path': 'r.s0', 'entries': taken.runs['r.s0'].end.value['entries']})  # type: ignore[union-attr, index]
+    cancelled = result(case, Choices(picks={'cancel_race:r.s0': 'cancelled'}))
+    assert cancelled.runs['r.s0'].end == EndCancelled('parent_ended')
+    race = next(c for c in cancelled.choice_points if isinstance(c, PickChoice) and c.key == 'cancel_race:r.s0')
+    assert race.allowed == frozenset({'natural', 'cancelled'})

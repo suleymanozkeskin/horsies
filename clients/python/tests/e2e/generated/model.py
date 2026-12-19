@@ -906,7 +906,7 @@ class _World:
         run = self.by_path.get(kind.path)
         fact = _Fact(index, 'not_sent')
         self.facts[index] = fact
-        if run is None:
+        if run is None or self.never_existed(run):
             return
         self.assumptions.add(Q_OPERATOR_CANCEL_POLICY)
         if run.end is not None:
@@ -921,8 +921,9 @@ class _World:
 
     def cancel_run_now(self, run: _Run, cause: Literal['parent_ended', 'operator']) -> None:
         """Ends `run` cancelled at the start of this window, before any of its work of this window runs. Its steps that have not
-        ended stop with the attempts of this window and later never made. `CANCEL` children end the same way; `KEEP_RUNNING`
-        children go on (R32)."""
+        ended stop with the attempts of this window and later never made (R18: the ending cancels them in the one write). A
+        `CANCEL` child gets the cancel as every cascade does (R32): at the end of the window, so work that is due in the
+        window may have run first (the pick `cancel_race`). `KEEP_RUNNING` children go on."""
         self.assumptions.add(Q_CANCEL_CODE)
         run.end = EndCancelled(cause)
         run.end_window = self.window
@@ -935,7 +936,12 @@ class _World:
                 step.end_window = self.window
         for child in run.children_started:
             if child.end is None and not child.keep_running:
-                self.cancel_run_now(child, 'parent_ended')
+                self.cancel_queue.append(_CancelRun(child))  # a cascade is not atomic with the cancel: the window-end race
+
+    def never_existed(self, run: _Run) -> bool:
+        """True when the engine never made `run`: its start was refused in the window of a cancel (`possible`). The engine's
+        fact is a pick (`run_exists:<path>`); a run that is not `possible` always exists."""
+        return run.possible and self.pick(f'run_exists:{run.path}', frozenset({'exists', 'never_existed'})) == 'never_existed'
 
     def apply_signal(self, index: int, kind: SendSignal) -> None:
         run = self.by_path.get(kind.path)
@@ -943,7 +949,7 @@ class _World:
         self.facts[index] = fact
         if run is None:
             return
-        if run.possible and self.pick(f'run_exists:{run.path}', frozenset({'exists', 'never_existed'})) == 'never_existed':
+        if self.never_existed(run):
             return  # the start was refused in a cancel window: no run existed, so nothing ended and nothing can be signalled
         scope = kind.dedup_key
         if scope is not None and scope in run.dedup_seen:
