@@ -8,8 +8,8 @@ use horsies::{
     BlockingDurableFunctionSpec, BlockingTask, BlockingTaskSpec, BuiltInCode, CallerTransaction,
     DatabaseStepCall, DatabaseStepSpec, DatabaseStepTask, DefinitionRef, Definitions,
     DurableFunction, DurableFunctionCall, DurableFunctionSpec, Execution, Graph, GraphBuilder,
-    GraphCall, GraphEnd, GraphSpec, InlineStepCall, NewSegment, NewSegmentWithOpenSteps, Patch,
-    Retry, RunDeadline, RunLimit, RunStop, StepEndHookInput, Task, TaskCall, TaskRunRef, TaskSpec,
+    GraphCall, GraphEnd, GraphSpec, InlineStepCall, NewSegment, NewSegmentWithOpenSteps, Retry,
+    RunDeadline, RunLimit, RunStop, StepEndHookInput, Task, TaskCall, TaskRunRef, TaskSpec,
     WhenFull, WorkflowContext,
 };
 
@@ -450,16 +450,23 @@ macro_rules! palette_hook_task {
     };
 }
 
+pub type TaskCallMaker = fn(&str, WorkIn) -> Option<TaskCall<WorkIn, TaskOutput, GenError>>;
+pub type InlineCallMaker =
+    fn(&str, WorkIn) -> Option<InlineStepCall<WorkIn, TaskOutput, GenError>>;
+pub type DatabaseCallMaker =
+    fn(&str, WorkIn) -> Option<DatabaseStepCall<WorkIn, TaskOutput, GenError>>;
+pub type HookDefinitionMaker = fn() -> DefinitionRef<
+    TaskRunRef<StepEndHookInput<WorkIn, TaskOutput, GenError>, TaskOutput, GenError>,
+>;
+
 #[derive(Clone, Copy)]
 pub struct PaletteOps {
     pub mode: Mode,
     pub inline_allowed: bool,
-    pub task_call: fn(&str, WorkIn) -> Option<TaskCall<WorkIn, TaskOutput, GenError>>,
-    pub inline_call: fn(&str, WorkIn) -> Option<InlineStepCall<WorkIn, TaskOutput, GenError>>,
-    pub database_call: fn(&str, WorkIn) -> Option<DatabaseStepCall<WorkIn, TaskOutput, GenError>>,
-    pub hook_definition: fn() -> DefinitionRef<
-        TaskRunRef<StepEndHookInput<WorkIn, TaskOutput, GenError>, TaskOutput, GenError>,
-    >,
+    pub task_call: TaskCallMaker,
+    pub inline_call: InlineCallMaker,
+    pub database_call: DatabaseCallMaker,
+    pub hook_definition: HookDefinitionMaker,
     pub durable_call: fn(u8, RunIn) -> DurableFunctionCall<RunIn, PaletteNodeValue, GenError>,
     pub graph_call: fn(RunIn) -> GraphCall<RunIn, PaletteNodeValue>,
     pub async_new_segment:

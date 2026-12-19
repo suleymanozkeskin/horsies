@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use horsies::{
     Client, CommandOutcome, CrashPoint, KeyedStartOutcome, KeyedSendOutcome, Once, Reason, RunRef,
     RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, TestRuntime, TestStep,
-    VersionMoveOutcome, WorkerEntry, WorkerStateCode, WorkflowRunStateCode,
+    VersionMoveOutcome, WorkerEntry, WorkerStateCode,
 };
 use serde_json::Value;
 
@@ -204,11 +204,11 @@ async fn live_worker_ids(app: &Client) -> Result<BTreeSet<String>, DriveFailure>
             WorkerEntry::Reported(facts) if facts.state == WorkerStateCode::Live => {
                 Some(facts.id.to_string())
             }
-            WorkerEntry::WithoutSnapshot { id, state, .. }
-                if state == WorkerStateCode::Live =>
-            {
-                Some(id.to_string())
-            }
+            WorkerEntry::WithoutSnapshot {
+                id,
+                state: WorkerStateCode::Live,
+                ..
+            } => Some(id.to_string()),
             _ => None,
         })
         .collect())

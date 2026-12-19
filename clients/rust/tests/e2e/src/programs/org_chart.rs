@@ -1206,8 +1206,7 @@ pub mod shared_async {
         type Error = NoError;
 
         fn spec() -> DurableFunctionSpec<Self> {
-            let spec = DurableFunctionSpec::new(EXECUTION, WORKFLOW_DEADLINE);
-            spec
+            DurableFunctionSpec::new(EXECUTION, WORKFLOW_DEADLINE)
         }
 
         async fn run(

@@ -396,7 +396,7 @@ pub fn durable_bodies(run: &Run) -> Vec<&Vec<Stmt>> {
 }
 
 /// Every run in the tree, depth first, pre-order, with its depth (root depth 1).
-pub fn iter_runs<'a>(root: &'a Run) -> Vec<(&'a Run, i64)> {
+pub fn iter_runs(root: &Run) -> Vec<(&Run, i64)> {
     let mut out = Vec::new();
     fn walk<'a>(run: &'a Run, depth: i64, out: &mut Vec<(&'a Run, i64)>) {
         out.push((run, depth));
@@ -418,10 +418,10 @@ pub fn child_runs(run: &Run) -> Vec<&Run> {
                         Stmt::RunChild { child, .. } | Stmt::StartChild { child, .. } => {
                             found.push(child.as_ref())
                         }
-                        Stmt::StartRun { child, .. } => {
-                            if !found.iter().any(|existing: &&Run| *existing == child.as_ref()) {
-                                found.push(child.as_ref());
-                            }
+                        Stmt::StartRun { child, .. }
+                            if !found.iter().any(|existing: &&Run| *existing == child.as_ref()) =>
+                        {
+                            found.push(child.as_ref());
                         }
                         _ => {}
                     }

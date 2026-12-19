@@ -630,13 +630,12 @@ async fn scenario(mode: Mode) {
             state: StepStateCode::Started,
             ..
         } = &row.event
+            && *step == number
         {
-            if *step == number {
-                assert!(
-                    index > resumed_at,
-                    "P1: publish started at event {index}, before the resume at {resumed_at}"
-                );
-            }
+            assert!(
+                index > resumed_at,
+                "P1: publish started at event {index}, before the resume at {resumed_at}"
+            );
         }
     }
 

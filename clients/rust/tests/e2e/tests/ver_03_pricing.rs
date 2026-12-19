@@ -460,7 +460,7 @@ async fn scenario() {
         })
         .collect();
     assert!(
-        refused_workers.iter().any(|worker| *worker == b2_id),
+        refused_workers.contains(&b2_id),
         "at least one continuation wake-up of Q must run on B2: {q_rows:?}"
     );
     assert!(

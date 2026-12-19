@@ -1,7 +1,5 @@
 //! Scenario SIG-03: signal-wait nodes take buffered signals by match key and time out.
 
-use std::time::Duration;
-
 use horsies::{
     CommandOutcome, RunEndKind, RunningSteps, SignalDelivery, SignalOutcome, SignalReason,
     StepFacts, StepStateCode, WaitError, WorkflowRunEvent,

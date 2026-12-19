@@ -4,9 +4,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::blocking;
-use horsies::{
-    FirstOf1, FirstOf2, FirstOf3, FirstOf4, SignalReceived, WaitMember, WorkflowContext,
-};
+use horsies::{SignalReceived, WaitMember, WorkflowContext};
 
 use crate::generated::interpreter::{
     first_of_1, first_of_2, first_of_3, first_of_4, MemberAnswer, Slot, WaitResult,

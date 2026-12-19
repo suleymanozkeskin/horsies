@@ -592,14 +592,13 @@ async fn scenario(mode: Mode) {
         };
         let node_task = program::ledger_task_ref(task_id(found, name));
         for attempt in invariants::attempts(&app, &node_task).await {
-            if let AttemptFacts::Ended(ended) = &attempt {
-                if let AttemptEnd::EndedByHorsies {
+            if let AttemptFacts::Ended(ended) = &attempt
+                && let AttemptEnd::EndedByHorsies {
                     code: BuiltInCode::AttemptLostWithWorker,
                     ..
                 } = &ended.end
-                {
-                    assert_eq!(ended.worker, killed_worker, "{name}: loss on wrong worker");
-                }
+            {
+                assert_eq!(ended.worker, killed_worker, "{name}: loss on wrong worker");
             }
         }
     }

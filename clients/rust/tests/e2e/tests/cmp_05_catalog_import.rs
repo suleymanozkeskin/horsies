@@ -303,9 +303,7 @@ async fn scenario(mode: Mode) {
     let all_quarantined = async || {
         for name in &names {
             let child = &children[name];
-            if child.quarantine(&app).await.is_none() {
-                return None;
-            }
+            let _ = child.quarantine(&app).await.as_ref()?;
         }
         Some(())
     };

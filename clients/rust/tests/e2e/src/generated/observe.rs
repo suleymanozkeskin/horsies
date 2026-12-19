@@ -9,27 +9,21 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use horsies::{
-    AttemptEnd, AttemptFacts as AttemptRead, AttemptFacts, Client, DurableRunEndReason,
-    DurableRunRef, EncodedError, EncodedValue, EndHooksAnswer, GraphRunEndReason, GraphRunRef,
-    HistoryRow, PageRequest, PublishedAnswer, PublishedWaitReason, Reason, RunEndKind, RunFilter,
-    RunId, RunPage, RunRef, RunSummary, SignalDelivery, StepFacts, StepKind, StepStateCode,
-    TaskRunEndReason, TaskRunId, TaskRunRef, TaskRunState, TaskRunStateCode, TaskRunStatus,
-    WaitAnswer, WaitError, WorkerEntry, WorkerStateCode, WorkflowForm, WorkflowRef as WorkflowRefTrait,
+    AttemptEnd, AttemptFacts, Client, DurableRunRef, EncodedError, EncodedValue, EndHooksAnswer,
+    GraphRunRef, HistoryRow, PageRequest, PublishedAnswer, Reason, RunFilter, RunId, RunSummary,
+    StepFacts, TaskRunEndReason, TaskRunId, TaskRunRef, TaskRunState, TaskRunStateCode,
+    TaskRunStatus, WaitAnswer, WaitError, WorkflowForm, WorkflowRef as WorkflowRefTrait,
     WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunId, WorkflowRunState, WorkflowRunStatus,
     WorkflowRunSummary,
 };
 use serde_json::{json, Map, Value};
 
-use crate::generated::case_model::{
-    canonical_json, iter_runs, parse_run, Case, Node as CaseNode, Run, Stmt,
-};
+use crate::generated::case_model::{iter_runs, parse_run, Case, Run, Stmt};
 use crate::generated::driver::Driven;
 use crate::generated::ledger_gen;
 use crate::generated::logs;
 use crate::generated::palette::PaletteOps;
-use crate::generated::palette_types::{
-    GenError, GenPublished, PaletteNodeValue, RunIn, GEN_PUBLISHED,
-};
+use crate::generated::palette_types::{GenError, PaletteNodeValue, RunIn, GEN_PUBLISHED};
 use crate::generated::views::{unmodelled, view_of_gen_error, ReasonView};
 
 const PAGE_SIZE: u32 = 1000;
@@ -842,23 +836,21 @@ fn attempt_json(attempt: &AttemptFacts) -> Value {
 }
 
 fn error_code_of_encoded(error: &EncodedError) -> String {
-    if error.code == "GEN_ERROR" {
-        if let Ok(data) = serde_json::from_str::<Value>(&error.data.text) {
-            if let Some(code) = data.get("error_code").and_then(Value::as_str) {
-                return code.to_owned();
-            }
-        }
+    if error.code == "GEN_ERROR"
+        && let Ok(data) = serde_json::from_str::<Value>(&error.data.text)
+        && let Some(code) = data.get("error_code").and_then(Value::as_str)
+    {
+        return code.to_owned();
     }
     error.code.clone()
 }
 
 fn view_of_encoded_error(error: &EncodedError) -> Value {
-    if error.code == "GEN_ERROR" {
-        if let Ok(data) = serde_json::from_str::<Value>(&error.data.text) {
-            if let Some(code) = data.get("error_code").and_then(Value::as_str) {
-                return json!({"class": "declared_error", "code": code});
-            }
-        }
+    if error.code == "GEN_ERROR"
+        && let Ok(data) = serde_json::from_str::<Value>(&error.data.text)
+        && let Some(code) = data.get("error_code").and_then(Value::as_str)
+    {
+        return json!({"class": "declared_error", "code": code});
     }
     unmodelled("EncodedError", &format!("{:?}", error))
 }
@@ -902,11 +894,13 @@ fn end_cancelled_or_failed(view: Value) -> Value {
     json!({"end": "FAILED", "view": view})
 }
 
+type EncodedWaitResult = Result<
+    Result<WaitAnswer<EncodedValue, TaskRunStateCode>, WaitError<EncodedError, TaskRunEndReason>>,
+    String,
+>;
+
 fn task_view_of_encoded_wait(
-    result: Result<
-        Result<WaitAnswer<EncodedValue, TaskRunStateCode>, WaitError<EncodedError, TaskRunEndReason>>,
-        String,
-    >,
+    result: EncodedWaitResult,
     path: &str,
     defects: &mut Vec<Value>,
 ) -> (Value, Value) {
@@ -958,10 +952,10 @@ async fn observe_task(
         }
         Ok(Ok(list)) => {
             for attempt in &list {
-                if attempt.number() == 1 {
-                    if let Some(began_at) = attempt.began_at() {
-                        first_begins.insert(handle.path.clone(), began_at);
-                    }
+                if attempt.number() == 1
+                    && let Some(began_at) = attempt.began_at()
+                {
+                    first_begins.insert(handle.path.clone(), began_at);
                 }
             }
             Value::Array(list.iter().map(attempt_json).collect())

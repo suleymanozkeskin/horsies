@@ -417,8 +417,12 @@ async fn scenario(mode: Mode) {
             attempts,
         });
     }
-    for region in 0..PROBES_NEEDED as usize {
-        let attempts = invariants::attempts(&app, &probe_refs[region]).await;
+    for (region, probe_ref) in probe_refs
+        .iter()
+        .take(PROBES_NEEDED as usize)
+        .enumerate()
+    {
+        let attempts = invariants::attempts(&app, probe_ref).await;
         attempts_runs.push(AttemptsOfBody {
             label: body_key("probe", &region.to_string()),
             attempts,

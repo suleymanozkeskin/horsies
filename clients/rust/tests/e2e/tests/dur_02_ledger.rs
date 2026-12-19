@@ -390,13 +390,12 @@ async fn scenario(mode: Mode) {
             worker,
             ..
         } = row.event
+            && ended_how == horsies::WakeUpEndCode::WorkerLost
         {
-            if ended_how == horsies::WakeUpEndCode::WorkerLost {
-                assert!(
-                    worker == id_w1 || worker == id_w2 || worker == id_w3,
-                    "wake-up lost on {worker}, the killed workers are {id_w1}, {id_w2}, {id_w3}"
-                );
-            }
+            assert!(
+                worker == id_w1 || worker == id_w2 || worker == id_w3,
+                "wake-up lost on {worker}, the killed workers are {id_w1}, {id_w2}, {id_w3}"
+            );
         }
     }
 

@@ -1,20 +1,19 @@
 //! Scenario SIG-04: quote negotiation, replies to signals across a worker kill, no reply, a signal nobody waits for,
 //! a full buffer and a payload over the stored value limit.
 
-use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
     Attempt, AttemptStop, ChangeOf, Cluster, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, NoError, ReplyAnswer, RunStop, Signal,
-    StepError, StopRequestAnswer, Task, TaskSpec, Worker, WorkflowContext,
+    StopRequestAnswer, Task, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::ledger::{self, StoppableGateAnswer};
 use crate::programs::common::{
-    BODY_TIMEOUT, GATED_BODY_TIMEOUT, LOSS_CODES, RETRY_DELAY, WORKFLOW_DEADLINE, apply,
-    mixed_worker, start_only,
+    GATED_BODY_TIMEOUT, LOSS_CODES, RETRY_DELAY, WORKFLOW_DEADLINE, apply, mixed_worker,
+    start_only,
 };
 use crate::selection::Mode;
 

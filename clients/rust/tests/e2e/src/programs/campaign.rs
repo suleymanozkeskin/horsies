@@ -4,6 +4,7 @@
 //! the gate `wave:<label>`:
 //! - `send_wave` (durable) and `wave_report` (graph) start with `KEEP_RUNNING` and a step end hook `record_child_end`;
 //! - `audit_wave` (durable) and `audit_report` (graph) start with `CANCEL`.
+//!
 //! The step `announce` of the parent waits at the gate `announce:<campaign>`, so the harness sees every child stand at
 //! its gate before the parent returns. The gated bodies end at the first stop request.
 

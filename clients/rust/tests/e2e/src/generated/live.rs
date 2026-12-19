@@ -23,7 +23,7 @@ use crate::generated::ledger_gen;
 use crate::generated::logs;
 use crate::generated::observe::{index_runs, open_run_count, HandleKind, PaletteRef, RunHandle};
 use crate::generated::palette::PaletteOps;
-use crate::generated::palette_types::{PaletteNodeValue, RunIn};
+use crate::generated::palette_types::RunIn;
 
 const QUIET_BOUND: Duration = Duration::from_secs(60);
 const RECOVERY_BOUND: Duration = Duration::from_secs(130);
@@ -127,10 +127,10 @@ impl LiveFailure {
 }
 
 fn worker_binary() -> PathBuf {
-    if let Some(path) = std::env::var_os("HORSIES_GEN_WORKER") {
-        if !path.is_empty() {
-            return PathBuf::from(path);
-        }
+    if let Some(path) = std::env::var_os("HORSIES_GEN_WORKER")
+        && !path.is_empty()
+    {
+        return PathBuf::from(path);
     }
     let exe = std::env::current_exe().expect("the driver path");
     exe.parent()
@@ -311,7 +311,7 @@ async fn send_window(
         let report = if matches!(event.kind, EventKind::RepeatStart { .. }) {
             crate::generated::driver::repeat_start_live(app, ops, case, index, event)
                 .await
-                .map_err(|failure| live_failure(failure))?
+                .map_err(live_failure)?
         } else {
             send_event(app, ops, index, event)
                 .await
@@ -352,10 +352,10 @@ async fn open_task_runs(app: &Client) -> Result<Vec<String>, LiveFailure> {
             let RunSummary::Task(row) = item else {
                 continue;
             };
-            if let TaskRunStatus::Open(open) = &row.state {
-                if open.code != horsies::TaskRunOpenCode::WaitsForWorkflowRun {
-                    found.push(format!("{} {:?}", row.name, open.code));
-                }
+            if let TaskRunStatus::Open(open) = &row.state
+                && open.code != horsies::TaskRunOpenCode::WaitsForWorkflowRun
+            {
+                found.push(format!("{} {:?}", row.name, open.code));
             }
         }
         match read.next_page {
@@ -383,15 +383,15 @@ async fn in_flight_task_runs(app: &Client) -> Result<usize, LiveFailure> {
         let RunSummary::Task(row) = item else {
             continue;
         };
-        if let TaskRunStatus::Open(open) = &row.state {
-            if matches!(
+        if let TaskRunStatus::Open(open) = &row.state
+            && matches!(
                 open.code,
                 horsies::TaskRunOpenCode::Claimed
                     | horsies::TaskRunOpenCode::Running
                     | horsies::TaskRunOpenCode::Cancelling
-            ) {
-                count += 1;
-            }
+            )
+        {
+            count += 1;
         }
     }
     Ok(count)
@@ -404,8 +404,14 @@ struct Sweep {
     makers: BTreeMap<String, Option<String>>,
 }
 
+type SweepFingerprint = (
+    Vec<String>,
+    Vec<(String, usize)>,
+    Vec<(String, Option<DateTime<Utc>>)>,
+);
+
 impl Sweep {
-    fn fingerprint(&self) -> (Vec<String>, Vec<(String, usize)>, Vec<(String, Option<DateTime<Utc>>)>) {
+    fn fingerprint(&self) -> SweepFingerprint {
         let histories: Vec<(String, usize)> = self
             .histories
             .iter()
@@ -421,7 +427,7 @@ impl Sweep {
 }
 
 enum Quiet {
-    Quiet(BTreeSet<String>),
+    Idle(BTreeSet<String>),
     Busy { subject: String, cause: String },
     Defect { call: String, subject: String, text: String },
 }
@@ -612,19 +618,18 @@ fn judge_sweep(sweep: &Sweep) -> Quiet {
             waiting.insert(path.clone());
             continue;
         }
-        if let Some(list) = causes.get(path) {
-            if let Some(max_cause) = list.iter().max() {
-                if *began_at <= *max_cause {
-                    return Quiet::Busy {
-                        subject: path.clone(),
-                        cause: "a cause came after the last wake-up began".to_owned(),
-                    };
-                }
-            }
+        if let Some(list) = causes.get(path)
+            && let Some(max_cause) = list.iter().max()
+            && *began_at <= *max_cause
+        {
+            return Quiet::Busy {
+                subject: path.clone(),
+                cause: "a cause came after the last wake-up began".to_owned(),
+            };
         }
         waiting.insert(path.clone());
     }
-    Quiet::Quiet(waiting)
+    Quiet::Idle(waiting)
 }
 
 async fn read_quiet(app: &Client, ops: &PaletteOps) -> Result<Quiet, LiveFailure> {
@@ -819,7 +824,7 @@ async fn wait_quiet(
     window: i64,
 ) -> Result<Quiet, LiveFailure> {
     let mut deadline = Instant::now() + QUIET_BOUND;
-    let mut last = "no read yet".to_owned();
+    let mut last: String;
     loop {
         if let Some(failure) = fire_due(
             faults, workers, handles, app, url, mode_text, hold_text, window,
@@ -835,7 +840,7 @@ async fn wait_quiet(
             }
         }
         match read_quiet(app, ops).await? {
-            Quiet::Quiet(waiting) => return Ok(Quiet::Quiet(waiting)),
+            Quiet::Idle(waiting) => return Ok(Quiet::Idle(waiting)),
             Quiet::Busy { subject, cause } => {
                 last = format!("{subject}: {cause}");
             }

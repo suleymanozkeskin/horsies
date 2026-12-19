@@ -1163,7 +1163,7 @@ pub fn worker(mode: Mode) -> Worker {
         seats_per_process: SEATS_PER_SHARED_PROCESS,
         max_drain_time: MAX_DRAIN_TIME,
     };
-    Worker::new(&format!("dur02-{}", mode.name()))
+    Worker::new(format!("dur02-{}", mode.name()))
         .isolated(IsolatedProcesses::new(ISOLATED_PROCESSES))
         .shared_async(
             SharedAsyncProcesses::new(spec()).database_step_connections(DATABASE_STEP_CONNECTIONS),

@@ -1,8 +1,6 @@
 //! The JSON forms of a step, child, node or run end that the model and the checker read.
 
-use horsies::{
-    CancelCause, CodeSet, DeadlineCause, NoError, NotCompleted, ReasonCode, StepError, WaitError,
-};
+use horsies::{CodeSet, NoError, ReasonCode, StepError, WaitError};
 use serde_json::{json, Map, Value};
 
 use crate::generated::case_model::canonical_json;
@@ -367,10 +365,10 @@ pub fn view_of_raw_outcome(raw: &Value) -> Value {
                     "cause": view_of_returned_code(message)
                 });
             }
-            if code == "STEP_CANCELLED" {
-                if let Some(cause) = object.get("cancel_cause").and_then(Value::as_str) {
-                    return cancel_cause_view(cause);
-                }
+            if code == "STEP_CANCELLED"
+                && let Some(cause) = object.get("cancel_cause").and_then(Value::as_str)
+            {
+                return cancel_cause_view(cause);
             }
             if code == "NODE_SKIPPED" {
                 return json!({"class": "skipped"});

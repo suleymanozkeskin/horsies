@@ -6,8 +6,7 @@ use std::time::Duration;
 
 use horsies::{
     AllOf, Attempt, AttemptStop, Definitions, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphSpec, NoError, NodeValue, RunStop, Signal, StepError, StopRequestAnswer, Task, TaskSpec,
-    Worker, WorkflowContext,
+    GraphSpec, NoError, NodeValue, Signal, StopRequestAnswer, Task, TaskSpec, Worker,
 };
 use serde::{Deserialize, Serialize};
 

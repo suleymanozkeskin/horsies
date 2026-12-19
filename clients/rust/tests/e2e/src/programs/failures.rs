@@ -20,7 +20,7 @@ use crate::liveness::{
     SHUTDOWN_WAIT_LIMIT, WAKE_UP_CRASH_LIMIT,
 };
 use crate::programs::common::{
-    BODY_TIMEOUT, RETRY_DELAY, WORKFLOW_DEADLINE, mixed_worker, start_only, start_only_blocking,
+    BODY_TIMEOUT, RETRY_DELAY, WORKFLOW_DEADLINE, start_only, start_only_blocking,
 };
 use crate::selection::Mode;
 
@@ -868,7 +868,7 @@ pub fn worker(mode: Mode) -> Worker {
         seats_per_process: SEATS_PER_SHARED_PROCESS,
         max_drain_time: MAX_DRAIN_TIME,
     };
-    Worker::new(&format!("dur06-{}", mode.name()))
+    Worker::new(format!("dur06-{}", mode.name()))
         .isolated(IsolatedProcesses::new(ISOLATED_PROCESSES))
         .shared_async(SharedAsyncProcesses::new(spec()))
         .shared_thread(SharedThreadProcesses::new(spec()))

@@ -761,7 +761,7 @@ pub async fn check_root_cancelled_by_operator(app: &Client, batch: &Batch) {
                             if cancelled.code == WorkflowRunEndCancel::CancelledByOperator)
             )
         },
-        &batch.label,
+        batch.label,
     )
     .await;
 }
@@ -780,7 +780,7 @@ pub async fn check_root_failed_by_operator(app: &Client, batch: &Batch) {
                             if failure.code == WorkflowRunEndFailure::FailedByOperator)
             )
         },
-        &batch.label,
+        batch.label,
     )
     .await;
 }
@@ -799,7 +799,7 @@ pub async fn check_root_deadline_passed(app: &Client, batch: &Batch) {
                             if passed.code == WorkflowRunEndDeadline::WorkflowRunDeadlinePassed)
             )
         },
-        &batch.label,
+        batch.label,
     )
     .await;
 }

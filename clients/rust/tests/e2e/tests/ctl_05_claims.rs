@@ -534,13 +534,12 @@ async fn scenario(mode: Mode, cooperative: bool) {
             state: StepStateCode::Started,
             ..
         } = &row.event
+            && *step == settle_number
         {
-            if *step == settle_number {
-                assert!(
-                    index > resumed_at,
-                    "C1: settle started at event {index}, before the resume at {resumed_at}"
-                );
-            }
+            assert!(
+                index > resumed_at,
+                "C1: settle started at event {index}, before the resume at {resumed_at}"
+            );
         }
     }
 

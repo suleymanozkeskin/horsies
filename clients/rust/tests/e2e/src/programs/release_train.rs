@@ -11,6 +11,7 @@
 //!   waits for `docs` and is skipped; the child durable `announce_docs` waits for `publish_docs` and is skipped;
 //!   the node `audit` waits for the end of `lint` and of `docs` and reports them;
 //! - a nested child graph `deep` whose own child graph fails (EndJoinNotMet at depth 2).
+//!
 //! The end is the output of `quorum`; the run completes when `quorum`, `audit` and `first_build` complete.
 
 use std::convert::Infallible;

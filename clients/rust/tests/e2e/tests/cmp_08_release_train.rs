@@ -287,7 +287,7 @@ async fn announce_child_step_text(
 }
 
 async fn node_step_number(app: &Client, root: &program::ReleaseTrainRef, node: &str) -> u32 {
-    let number = match node {
+    match node {
         "build_a" => match app
             .step(root, node.to_owned(), program::build_ok_definition())
             .await
@@ -338,8 +338,7 @@ async fn node_step_number(app: &Client, root: &program::ReleaseTrainRef, node: &
             Err(reason) => panic!("{node}: {reason}"),
         },
         other => panic!("the scenario has no node {other}"),
-    };
-    number
+    }
 }
 
 async fn node_outcome_text(

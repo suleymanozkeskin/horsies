@@ -6,11 +6,9 @@ use std::time::Duration;
 
 use horsies::blocking;
 use horsies::{
-    AllOf, AnyOf, ChildAtParentEnd, ChildOutcome, DurableFunctionCall, DurableRunRef, EndHook,
-    FirstOf1, FirstOf2, FirstOf3, FirstOf4, GraphBuilder, GraphCall, GraphRunRef, Join, JoinNode,
-    NewSegment, Node, NodeOutcomeValue, Pending, QuorumOf, RunStop, SignalReceived, SleepNode,
-    StartCall, StepEndHookInput, StepError, StepNotCompleted, WaitError, WaitMember,
-    WorkflowContext,
+    AllOf, AnyOf, EndHook, FirstOf1, FirstOf2, FirstOf3, FirstOf4, GraphBuilder, Join, JoinNode,
+    Pending, QuorumOf, RunStop, SignalReceived, SleepNode, StepEndHookInput, StepError,
+    StepNotCompleted, WorkflowContext,
 };
 use serde_json::{json, Value};
 
@@ -18,19 +16,15 @@ use crate::generated::case_model::{
     canonical_run, Behaviour, Bound, Join as CaseJoin, Node as CaseNode, OnFail, Run, Work,
 };
 use crate::generated::case_model::canonical_json;
-use crate::generated::logs::{with_logs, ReadRecord, SendRecord, StartRecord};
+use crate::generated::logs::{with_logs, ReadRecord};
 use crate::generated::palette::{PaletteOps, KEY_KEEP_LONG_UNITS};
 use crate::generated::palette_types::{
-    BoundSpec, GenError, GenPublished, PaletteNodeValue, RunIn, RunSummary, ScriptStep, TaskOutput,
-    WorkIn, WorkOut, GEN_PATCH, GEN_PUBLISHED,
+    BoundSpec, GenError, PaletteNodeValue, RunIn, ScriptStep, TaskOutput, WorkIn,
 };
 use crate::generated::views::{
-    digest_of_bound, unmodelled, value_json_raw, view_of_durable_child_outcome,
-    view_of_graph_child_outcome, view_of_step_outcome, view_of_wait_error,
+    view_of_durable_child_outcome, view_of_graph_child_outcome, view_of_step_outcome,
 };
-use crate::generated::wait_dispatch::{
-    arrival_member, wait_all_async, wait_all_blocking, wait_first_async, wait_first_blocking,
-};
+use crate::generated::wait_dispatch::arrival_member;
 
 pub type StepResult = Result<TaskOutput, StepError<GenError>>;
 pub type DurableChildResult = Result<PaletteNodeValue, StepError<GenError, horsies::DurableChildEndReason>>;
@@ -333,30 +327,28 @@ fn slot_of_handle(handle: &Handle, label: &str) -> Slot {
     }
 }
 
-fn stop_step_tuple_async(ctx: &WorkflowContext, mut items: Vec<StepPending>) -> impl std::future::Future<Output = ()> + '_ {
-    async move {
-        match items.len() {
-            1 => ctx.stop_steps((items.remove(0),)).await,
-            2 => {
-                let b = items.remove(1);
-                let a = items.remove(0);
-                ctx.stop_steps((a, b)).await
-            }
-            3 => {
-                let c = items.remove(2);
-                let b = items.remove(1);
-                let a = items.remove(0);
-                ctx.stop_steps((a, b, c)).await
-            }
-            4 => {
-                let d = items.remove(3);
-                let c = items.remove(2);
-                let b = items.remove(1);
-                let a = items.remove(0);
-                ctx.stop_steps((a, b, c, d)).await
-            }
-            other => panic!("stop_steps with {other} labels"),
+async fn stop_step_tuple_async(ctx: &WorkflowContext, mut items: Vec<StepPending>) {
+    match items.len() {
+        1 => ctx.stop_steps((items.remove(0),)).await,
+        2 => {
+            let b = items.remove(1);
+            let a = items.remove(0);
+            ctx.stop_steps((a, b)).await
         }
+        3 => {
+            let c = items.remove(2);
+            let b = items.remove(1);
+            let a = items.remove(0);
+            ctx.stop_steps((a, b, c)).await
+        }
+        4 => {
+            let d = items.remove(3);
+            let c = items.remove(2);
+            let b = items.remove(1);
+            let a = items.remove(0);
+            ctx.stop_steps((a, b, c, d)).await
+        }
+        other => panic!("stop_steps with {other} labels"),
     }
 }
 
