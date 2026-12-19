@@ -445,7 +445,7 @@ async def test_a_graph_node_whose_deadline_passed_before_its_dispatch_is_ended_w
         assert late[0].kind is horsies.StepKind.TASK
         assert isinstance(late[0], horsies.StepEnded), late[0]
         assert late[0].run == horsies.StepHasNoRun(), late[0]
-        assert late[0].end is horsies.RunEndKind.FAILED
+        assert late[0].end is horsies.RunEndKind.DEADLINE_PASSED, late[0]
         one = await rt.app.step(started.run, 'late', _sr_double)
         assert isinstance(one, horsies.Found), one
         assert isinstance(one.value.facts, horsies.StepEnded) and one.value.facts.run == horsies.StepHasNoRun()
