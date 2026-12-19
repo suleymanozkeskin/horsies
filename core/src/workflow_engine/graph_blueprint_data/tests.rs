@@ -46,7 +46,7 @@ fn task_body() -> Value {
             {"WORKFLOW_VERSION": {"workflow_name": "audit", "version": 2}},
         ],
         "run_limit_key_field": "tenant",
-        "static_limit_key_text": null,
+        "limit_key_json": "\"acme\"",
         "deadline": {"AFTER_DUE": {"micros": 12000000, "scope": "BEFORE_EVERY_ATTEMPT"}},
     }})
 }
@@ -65,7 +65,7 @@ fn child_body() -> Value {
         "end_hooks": [],
         "when_parent_ends": "KEEP_RUNNING",
         "run_limit_key_field": null,
-        "static_limit_key_text": null,
+        "limit_key_json": null,
         "deadline": {"AFTER_DUE": {"micros": 60000000}},
     }})
 }
@@ -81,7 +81,7 @@ fn signal_wait_body() -> Value {
 
 fn every_kind() -> Value {
     json!({
-        "data_version": 2,
+        "data_version": GRAPH_BLUEPRINT_DATA_VERSION,
         "nodes": [
             node(1, "fetch", json!(null), task_body()),
             node(
@@ -148,7 +148,7 @@ fn assert_task_node(task: &GraphTaskNodeSpec) {
     );
     assert_eq!(task.publish_as.as_deref(), Some("fetched"));
     assert_eq!(task.run_limit_key_field.as_deref(), Some("tenant"));
-    assert_eq!(task.static_limit_key_text, None);
+    assert_eq!(task.limit_key_json.as_deref(), Some(&b"\"acme\""[..]));
     assert_eq!(
         task.end_hooks,
         vec![
@@ -388,6 +388,20 @@ fn a_value_out_of_its_field_is_refused_without_the_value() {
     assert!(!cause.contains("secret-text"), "{cause}");
 }
 
+/// A run limit key that is not strict JSON of a user value is refused at its
+/// field, and the cause never holds the key: the key digest reads only the
+/// bytes that a send of the same key carries.
+#[test]
+fn a_limit_key_that_is_not_strict_json_is_refused_without_the_key() {
+    for key in ["acme-secret", "{\"a\":1,\"a\":2}", "\"acme-secret"] {
+        let mut text = every_kind();
+        text["nodes"][0]["body"]["TASK"]["limit_key_json"] = json!(key);
+        let (path, cause) = refused_at(&text);
+        assert_eq!(path, "nodes[0].body.TASK.limit_key_json");
+        assert!(!cause.contains("acme-secret"), "{cause}");
+    }
+}
+
 /// A kind that the form does not name, and a version that is not the one
 /// version, are refused.
 #[test]
@@ -401,16 +415,25 @@ fn an_unnamed_kind_and_another_version_are_refused() {
             "the kind is not part of the form".to_owned()
         )
     );
-    let mut text = every_kind();
-    text["data_version"] = json!(1);
-    assert_eq!(refused_at(&text).0, "data_version");
+    for other in [
+        1,
+        GRAPH_BLUEPRINT_DATA_VERSION - 1,
+        GRAPH_BLUEPRINT_DATA_VERSION + 1,
+    ] {
+        let mut text = every_kind();
+        text["data_version"] = json!(other);
+        assert_eq!(refused_at(&text).0, "data_version");
+    }
 }
 
 /// A text that is not JSON, and a text with more after the document, are
 /// refused at the document.
 #[test]
 fn a_text_that_is_not_one_document_is_refused() {
-    let broken = parse_graph_blueprint_data("{\"data_version\": 2,").expect_err("refused");
+    let broken = parse_graph_blueprint_data(&format!(
+        "{{\"data_version\": {GRAPH_BLUEPRINT_DATA_VERSION},"
+    ))
+    .expect_err("refused");
     assert_eq!(broken.field_path(), ".");
     let more = format!("{} {{}}", every_kind());
     let trailing = parse_graph_blueprint_data(&more).expect_err("refused");

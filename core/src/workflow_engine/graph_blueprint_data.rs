@@ -18,6 +18,10 @@
 //!   The path of a refused field is exact in this form.
 //! - A static input is the plain JSON text of the node. The core frames it
 //!   with the plain codec header.
+//! - The key value of a node whose target's run limit is keyed by an input
+//!   field (`limit_key_json`) is the plain canonical JSON text of the value
+//!   that the limit's key function gives for the node's input: the bytes that
+//!   a send of that input carries. The core makes the key digest from it.
 //! - The parse checks the form and the bounds that a field type holds.
 //!   The rules of the graph itself (dense step numbers, dependencies, joins,
 //!   bindings, the end rule) are the rules of [`validate_graph_blueprint`].
@@ -48,6 +52,7 @@ use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
 use crate::core::config::bounded::BoundedU32;
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::task::DeadlineScope;
+use crate::operations::wire::scalars::UserJson;
 use crate::workflow_engine::args_merge::{encode_plain_json_bytes, NodeInputBinding};
 use crate::workflow_engine::graph_runtime::{
     ChildAtParentEnd, GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuildFuture,
@@ -59,7 +64,7 @@ use crate::workflow_engine::signals::signal_match_key_digest;
 use crate::workflow_engine::start::WorkflowStartDeadline;
 
 /// The one graph blueprint data version this core reads.
-pub const GRAPH_BLUEPRINT_DATA_VERSION: u32 = 2;
+pub const GRAPH_BLUEPRINT_DATA_VERSION: u32 = 3;
 
 /// The longest text of graph blueprint data that the parse reads: 64 MiB.
 /// Reason: the parse buffers the text, and a host answer is the one input of
@@ -108,6 +113,24 @@ where
     T: Deserialize<'de>,
 {
     Option::<T>::deserialize(deserializer)
+}
+
+/// The key value of a node's run limit keyed by an input field: the plain
+/// canonical JSON text of the key, or `null`; present as [`present`] is. The
+/// text is checked as the `value` of a send's run limit is (strict JSON of a
+/// user value, at most `STORED_VALUE_MAXIMUM` bytes); the refusal names the
+/// field, never the text.
+fn present_key_json<'de, D>(deserializer: D) -> Result<Option<Vec<u8>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)?
+        .map(|text| {
+            UserJson::new(text)
+                .map(UserJson::into_bytes)
+                .map_err(serde::de::Error::custom)
+        })
+        .transpose()
 }
 
 /// A built graph: its nodes and its end rule.
@@ -200,8 +223,8 @@ struct TaskData {
     end_hooks: Vec<HookData>,
     #[serde(deserialize_with = "present")]
     run_limit_key_field: Option<String>,
-    #[serde(deserialize_with = "present")]
-    static_limit_key_text: Option<String>,
+    #[serde(deserialize_with = "present_key_json")]
+    limit_key_json: Option<Vec<u8>>,
     #[serde(deserialize_with = "present")]
     deadline: Option<TaskDeadlineData>,
 }
@@ -224,8 +247,8 @@ struct ChildData {
     when_parent_ends: ParentEndData,
     #[serde(deserialize_with = "present")]
     run_limit_key_field: Option<String>,
-    #[serde(deserialize_with = "present")]
-    static_limit_key_text: Option<String>,
+    #[serde(deserialize_with = "present_key_json")]
+    limit_key_json: Option<Vec<u8>>,
     deadline: ChildDeadlineData,
 }
 
@@ -558,7 +581,7 @@ impl TaskData {
             publish_as: self.publish_as,
             end_hooks: hooks_of(self.end_hooks),
             run_limit_key_field: self.run_limit_key_field,
-            static_limit_key_text: self.static_limit_key_text,
+            limit_key_json: self.limit_key_json,
             deadline: self.deadline.map(TaskDeadlineData::into_deadline),
         }
     }
@@ -582,7 +605,7 @@ impl ChildData {
                 ParentEndData::KeepRunning => ChildAtParentEnd::KeepRunning,
             },
             run_limit_key_field: self.run_limit_key_field,
-            static_limit_key_text: self.static_limit_key_text,
+            limit_key_json: self.limit_key_json,
             deadline: self.deadline.into_deadline(),
         }
     }

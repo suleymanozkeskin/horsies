@@ -1,7 +1,7 @@
-//! The graph engine takes no fact that its rows do not hold: a run limit key
-//! is never the digest of empty text, a child step's policy at its parent's
-//! end comes from its shape node, and an unbuilt child that a parent's cancel
-//! ends takes the parent's task policy.
+//! The graph engine takes no fact that its rows do not hold: a child step's
+//! policy at its parent's end comes from its shape node, and an unbuilt child
+//! that a parent's cancel ends takes the parent's task policy. (The run limit
+//! keys of graph steps: `limit_keys_tests.rs`.)
 
 use std::collections::BTreeMap;
 
@@ -13,19 +13,8 @@ use crate::workflow_engine::graph_runtime::{
     GraphChildNodeSpec, GraphEndRule, GraphNodeKind, GraphTaskNodeSpec, ShapeNodeMeta,
 };
 
-const LIMIT_ID: i32 = 7;
-const LIMIT_NAME: &str = "per_tenant";
-
 fn owner() -> Uuid {
     Uuid::from_u128(0x0193_0000_0000_7000_8000_0000_0000_0099)
-}
-
-fn limit(scope: Option<RunLimitScope>, name: Option<&str>) -> StepRunLimit<'_> {
-    StepRunLimit {
-        run_limit_id: LIMIT_ID,
-        scope: scope.map(RunLimitScope::as_i16),
-        name,
-    }
 }
 
 fn contract_text(error: BrokerError) -> String {
@@ -33,98 +22,6 @@ fn contract_text(error: BrokerError) -> String {
         BrokerError::HistoryReadContract(text) => text,
         other => panic!("expected a read contract error, got {other}"),
     }
-}
-
-#[test]
-fn an_input_field_limit_with_its_key_digests_the_limit_the_field_and_the_key() {
-    let key = step_limit_key(
-        limit(Some(RunLimitScope::InputField), Some(LIMIT_NAME)),
-        Some("tenant"),
-        Some("acme"),
-        owner(),
-    )
-    .expect("a key");
-    assert_eq!(
-        key,
-        StepLimitKey::Known(input_field_limit_key_digest(LIMIT_NAME, "tenant", b"acme"))
-    );
-}
-
-/// The engine once hashed empty text for a missing key field or key value,
-/// so every key of the limit shared one place set.
-#[test]
-fn an_input_field_limit_without_its_key_makes_no_key_not_the_digest_of_empty_text() {
-    for (field, text) in [(None, Some("acme")), (Some("tenant"), None), (None, None)] {
-        let key = step_limit_key(
-            limit(Some(RunLimitScope::InputField), Some(LIMIT_NAME)),
-            field,
-            text,
-            owner(),
-        )
-        .expect("an answer");
-        assert_eq!(key, StepLimitKey::InputFieldKeyNotGiven);
-        assert_ne!(
-            key,
-            StepLimitKey::Known(input_field_limit_key_digest(
-                LIMIT_NAME,
-                field.unwrap_or_default(),
-                text.unwrap_or_default().as_bytes(),
-            ))
-        );
-    }
-}
-
-#[test]
-fn a_whole_limit_and_a_creating_run_limit_take_their_own_keys() {
-    assert_eq!(
-        step_limit_key(
-            limit(Some(RunLimitScope::WholeLimit), Some(LIMIT_NAME)),
-            None,
-            None,
-            owner()
-        )
-        .expect("a key"),
-        StepLimitKey::Known(whole_limit_key_digest(LIMIT_NAME))
-    );
-    assert_eq!(
-        step_limit_key(
-            limit(Some(RunLimitScope::CreatingRun), Some(LIMIT_NAME)),
-            None,
-            None,
-            owner()
-        )
-        .expect("a key"),
-        StepLimitKey::Known(creating_run_limit_key_digest(owner()))
-    );
-}
-
-/// The engine once hashed empty text for a missing limit name, and took the
-/// whole limit for a missing or unknown scope.
-#[test]
-fn a_limit_without_its_name_or_scope_is_a_defect_not_a_key() {
-    let no_name = contract_text(
-        step_limit_key(
-            limit(Some(RunLimitScope::WholeLimit), None),
-            None,
-            None,
-            owner(),
-        )
-        .expect_err("no name"),
-    );
-    assert!(no_name.contains("run limit 7"), "{no_name}");
-    assert!(no_name.contains("has no name"), "{no_name}");
-    let no_scope = contract_text(
-        step_limit_key(limit(None, Some(LIMIT_NAME)), None, None, owner()).expect_err("no scope"),
-    );
-    assert!(no_scope.contains("has no scope"), "{no_scope}");
-    let unknown = StepRunLimit {
-        run_limit_id: LIMIT_ID,
-        scope: Some(9),
-        name: Some(LIMIT_NAME),
-    };
-    let unknown_scope =
-        contract_text(step_limit_key(unknown, None, None, owner()).expect_err("unknown scope"));
-    assert!(unknown_scope.contains("unknown scope 9"), "{unknown_scope}");
 }
 
 fn shape_with(kind: GraphNodeKind) -> DecodedGraphShape {

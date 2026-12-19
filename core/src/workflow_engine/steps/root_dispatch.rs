@@ -33,11 +33,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use super::limit_keys::{step_limit_key, StepLimitKey};
 use super::{
     build_upstream_outcome_map, child_entry_deadline, load_signal_payload_in,
-    record_immediate_step_failure_in, step_limit_key, ChildVersionDispatchMeta, DispatchStepResult,
-    RegistryLookup, StepLimitKey, StepOutcomeRow, StepRow, StepRunLimit, TaskDispatchMeta,
-    WorkflowRunLeafRow, CALL_RUN_LIMIT_ARRIVE_LOCKED,
+    record_immediate_step_failure_in, ChildVersionDispatchMeta, DispatchStepResult, RegistryLookup,
+    StepOutcomeRow, StepRow, TaskDispatchMeta, WorkflowRunLeafRow, CALL_RUN_LIMIT_ARRIVE_LOCKED,
 };
 use crate::broker::core_rows::{column, execute_in, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
@@ -53,6 +53,7 @@ use crate::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, mint_step_task_run_id, DecodedGraphShape, GraphChildNodeSpec,
     GraphTaskNodeSpec,
 };
+use crate::workflow_engine::limit_keying::TargetRunLimit;
 use crate::workflow_engine::quarantine::{
     DetailProblem, QuarantineDetail, StepCallKind, UnreadableRecord,
 };
@@ -378,10 +379,11 @@ impl LimitSubject {
     }
 }
 
-/// The run limit of a root, and its key.
+/// The run limit of a root, with the key that the build stored on its step
+/// row (a limit keyed by an input field).
 struct LimitedRoot<'a> {
-    limit: StepRunLimit<'a>,
-    key_field: Option<&'a str>,
+    limit: TargetRunLimit<'a>,
+    stored_key: Option<Uuid>,
     subject_id: Uuid,
     subject: LimitSubject,
 }
@@ -401,9 +403,9 @@ enum Arrival {
     Placed(Placement),
     /// A limit that refuses when full has no place left.
     Refused,
-    /// The limit is keyed by an input field and the graph gives no key for
-    /// the root: it does not arrive, and the run quarantines.
-    KeyNotGiven(QuarantineDetail),
+    /// The limit is keyed by an input field and the step row holds no key
+    /// for the root: it does not arrive, and the run quarantines.
+    KeyNotStored(QuarantineDetail),
 }
 
 /// A task root that starts: the row values of its task run and its entry.
@@ -502,7 +504,6 @@ pub(super) struct RootStartContext<'a> {
     pub(super) begun: &'a BegunWakeUp,
     pub(super) shape: &'a DecodedGraphShape,
     pub(super) reg: &'a RegistryLookup,
-    pub(super) static_limit_keys_by_seq: &'a HashMap<i32, String>,
     pub(super) db_now: DateTime<Utc>,
     pub(super) stored_value_limit: usize,
     pub(super) deadline: WorkDeadline,
@@ -693,21 +694,20 @@ async fn arrive_in(
             due_at: ctx.db_now,
         }));
     };
-    let static_key_text = ctx
-        .static_limit_keys_by_seq
-        .get(&step_seq)
-        .map(String::as_str);
-    let key_digest =
-        match step_limit_key(limited.limit, limited.key_field, static_key_text, run.id)? {
-            StepLimitKey::Known(digest) => digest,
-            StepLimitKey::InputFieldKeyNotGiven => {
-                return Ok(Arrival::KeyNotGiven(key_not_given(
-                    step_seq,
-                    limited.limit,
-                    limited.key_field,
-                )))
-            }
-        };
+    let key_digest = match step_limit_key(limited.limit, limited.stored_key, run.id) {
+        StepLimitKey::Known(digest) => digest,
+        StepLimitKey::InputFieldKeyNotStored {
+            limit_name,
+            key_field,
+        } => {
+            return Ok(Arrival::KeyNotStored(key_not_stored(
+                step_seq,
+                limited.limit.run_limit_id,
+                limit_name,
+                key_field,
+            )))
+        }
+    };
     let rows = query_in(
         tx,
         ctx.log,
@@ -750,21 +750,23 @@ async fn arrive_in(
     }
 }
 
-/// The quarantine of a root `step_seq` whose run limit `limit` is keyed by an
-/// input field (`key_field` as the node names it) and whose graph gives no key
-/// value: the graph build gives the key text of a node, and the engine keeps it
-/// only for the roots that start at the build. Pure.
-fn key_not_given(
+/// The quarantine of a root `step_seq` whose run limit `run_limit_id` is keyed
+/// by an input field and whose step row holds no key: the build stores the key of
+/// every node whose target it resolved to such a limit, so the target that
+/// this slice resolves is not the build's (a child node that names no version,
+/// whose newest version changed after the build). Pure.
+fn key_not_stored(
     step_seq: i32,
-    limit: StepRunLimit<'_>,
-    key_field: Option<&str>,
+    run_limit_id: i32,
+    limit_name: &str,
+    key_field: &str,
 ) -> QuarantineDetail {
     QuarantineDetail::graph_build_refused(std::iter::once(DetailProblem::new(
         InvalidCallCode::RunLimitKeyMissing.as_str(),
         &format!(
-            "step {step_seq} names run limit {} ({:?}), keyed by the input field {key_field:?}, \
-             and the graph gives no key value for the step",
-            limit.run_limit_id, limit.name
+            "step {step_seq} names run limit {run_limit_id} ({limit_name:?}, keyed by the input \
+             field {key_field:?}), and the build stored no key value for the step: the target \
+             of the step is not the one that the build resolved"
         ),
     )))
 }
@@ -830,40 +832,42 @@ async fn fail_deadline_passed_in(
     Ok(DispatchStepResult::FailedImmediately)
 }
 
-/// The limit of a task root, when its task declares one.
+/// The limit of a task root, when its task declares one, with the key that
+/// the build stored on the step row `step`. Pure.
+///
+/// Errors: the registry contract errors of the task's limit.
 fn limited_task<'a>(
     meta: &'a TaskDispatchMeta,
-    spec: &'a GraphTaskNodeSpec,
+    spec: &GraphTaskNodeSpec,
+    step: Option<&StepRow>,
     task_run_id: Uuid,
-) -> Option<LimitedRoot<'a>> {
-    meta.run_limit_id.map(|run_limit_id| LimitedRoot {
-        limit: StepRunLimit {
-            run_limit_id,
-            scope: meta.run_limit_scope,
-            name: meta.run_limit_name.as_deref(),
-        },
-        key_field: spec.run_limit_key_field.as_deref(),
+) -> Result<Option<LimitedRoot<'a>>, BrokerError> {
+    Ok(meta.run_limit(&spec.task_name)?.map(|limit| LimitedRoot {
+        limit,
+        stored_key: step.and_then(|step| step.limit_key_digest),
         subject_id: task_run_id,
         subject: LimitSubject::TaskRun,
-    })
+    }))
 }
 
-/// The limit of a child root, when its workflow version declares one.
+/// The limit of a child root, when its workflow version declares one, with
+/// the key that the build stored on the step row `step`. Pure.
+///
+/// Errors: the registry contract errors of the version's limit.
 fn limited_child<'a>(
     meta: &'a ChildVersionDispatchMeta,
-    spec: &'a GraphChildNodeSpec,
+    spec: &GraphChildNodeSpec,
+    step: Option<&StepRow>,
     child_run_id: Uuid,
-) -> Option<LimitedRoot<'a>> {
-    meta.run_limit_id.map(|run_limit_id| LimitedRoot {
-        limit: StepRunLimit {
-            run_limit_id,
-            scope: meta.run_limit_scope,
-            name: meta.run_limit_name.as_deref(),
-        },
-        key_field: spec.run_limit_key_field.as_deref(),
-        subject_id: child_run_id,
-        subject: LimitSubject::WorkflowRun,
-    })
+) -> Result<Option<LimitedRoot<'a>>, BrokerError> {
+    Ok(meta
+        .run_limit(&spec.workflow_name)?
+        .map(|limit| LimitedRoot {
+            limit,
+            stored_key: step.and_then(|step| step.limit_key_digest),
+            subject_id: child_run_id,
+            subject: LimitSubject::WorkflowRun,
+        }))
 }
 
 /// Prepares the start of task step `step_seq`: its input, its place under its
@@ -906,14 +910,14 @@ pub(super) async fn prepare_task_root_in(
         let message = "task step deadline passed before dispatch";
         return fail_deadline_passed_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
     };
-    let limited = limited_task(meta, spec, task_run_id);
+    let limited = limited_task(meta, spec, steps.get(&step_seq), task_run_id)?;
     let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
         Arrival::Placed(placement) => placement,
         Arrival::Refused => {
             let message = "run limit is full (REFUSE)";
             return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
         }
-        Arrival::KeyNotGiven(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
+        Arrival::KeyNotStored(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
     };
     let (run_due_at, (deadline, deadline_scope)) =
         match resolve_step_deadline(spec.deadline, placement.due_at) {
@@ -1074,14 +1078,14 @@ pub(super) async fn prepare_child_root_in(
         let message = "child workflow step deadline passed before dispatch";
         return fail_deadline_passed_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
     };
-    let limited = limited_child(meta, spec, child_run_id);
+    let limited = limited_child(meta, spec, steps.get(&step_seq), child_run_id)?;
     let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
         Arrival::Placed(placement) => placement,
         Arrival::Refused => {
             let message = "child workflow run limit is full (REFUSE)";
             return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
         }
-        Arrival::KeyNotGiven(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
+        Arrival::KeyNotStored(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
     };
     let timing = match resolve_child_deadline(spec.deadline, meta.run_deadline, placement.due_at) {
         Ok(resolved) => (placement.due_at, resolved),

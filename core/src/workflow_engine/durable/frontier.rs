@@ -37,7 +37,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::HookTargetSpec;
-use crate::broker::registries::{RunLimitScope, WorkflowRunDeadline};
+use crate::broker::registries::WorkflowRunDeadline;
 use crate::broker::terminalization::{end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{
@@ -50,9 +50,7 @@ use crate::core::defaults::{
 };
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::history::identity::fingerprint::workflow_request_digest;
-use crate::core::history::identity::keys::{
-    creating_run_limit_key_digest, input_field_limit_key_digest, whole_limit_key_digest,
-};
+use crate::core::history::identity::keys::input_field_limit_key_digest;
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::value_codec::{
     decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
@@ -130,6 +128,7 @@ use crate::workflow_engine::hooks::run_end::{
 };
 use crate::workflow_engine::hooks::steps::{lock_limit_key_pairs_in, StepHookPlan};
 use crate::workflow_engine::hooks::target_ids::HookTargetCache;
+use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, ScopeKey, TargetRunLimit};
 use crate::workflow_engine::quarantine::{
     self, quarantine_run_in, CodePlace, DetailTarget, QuarantineDetail, QuarantineRequest,
     QuarantineWrite, StepCallKind, StepDefinitionMiss, UnreadableRecord, WakeUpFence,
@@ -300,6 +299,7 @@ static LOOKUP_TASK_DISPATCH_META: TypedStatement = TypedStatement::new(
          tn.run_limit_id, \
          tn.run_limit_scope, \
          rl.name AS run_limit_name, \
+         rl.key_field AS run_limit_key_field, \
          q.priority AS queue_priority \
      FROM horsies.horsies_task_names tn \
      LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
@@ -335,6 +335,7 @@ static LOOKUP_CHILD_WORKFLOW_VERSION: TypedStatement = TypedStatement::new(
          wv.run_limit_id, \
          wv.run_limit_scope, \
          rl.name AS run_limit_name, \
+         rl.key_field AS run_limit_key_field, \
          r.route_id, \
          wv.run_deadline_kind, \
          (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000)::int8 AS run_deadline_micros \
@@ -770,8 +771,11 @@ pub struct DurableTaskRequest {
     pub queue_override: Option<String>,
     pub priority_override: Option<i16>,
     pub max_attempts: i16,
-    /// Optional resolved run-limit key text for `InputField`-scoped limits.
-    pub limit_key_text: Option<String>,
+    /// The plain canonical JSON of the key value of the target's run limit
+    /// when the limit is keyed by an input field: the bytes that a send of
+    /// the same input carries (`RunLimitWire::InputField.value`). `None` for
+    /// a target whose limit has another scope or that names no limit.
+    pub limit_key_json: Option<Vec<u8>>,
     /// The step's end hooks (0 to `HOOKS_PER_SUBJECT_MAXIMUM` targets), written
     /// as target ids with the step row; not part of the call's identity (a
     /// changed list is no journal mismatch).
@@ -790,7 +794,7 @@ impl DurableTaskRequest {
             queue_override: None,
             priority_override: None,
             max_attempts: 1,
-            limit_key_text: None,
+            limit_key_json: None,
             end_hooks: Vec::new(),
             deadline: None,
         }
@@ -805,8 +809,11 @@ pub struct DurableChildRequest {
     pub plain_input: Vec<u8>,
     pub priority_override: Option<i16>,
     pub when_parent_ends: ChildAtParentEnd,
-    /// Optional resolved run-limit key text for `InputField`-scoped limits.
-    pub limit_key_text: Option<String>,
+    /// The plain canonical JSON of the key value of the target's run limit
+    /// when the limit is keyed by an input field: the bytes that a send of
+    /// the same input carries (`RunLimitWire::InputField.value`). `None` for
+    /// a target whose limit has another scope or that names no limit.
+    pub limit_key_json: Option<Vec<u8>>,
     /// The step's end hooks (0 to `HOOKS_PER_SUBJECT_MAXIMUM` targets), written
     /// as target ids with the step row.
     pub end_hooks: Vec<HookTargetSpec>,
@@ -824,7 +831,7 @@ impl DurableChildRequest {
             plain_input,
             priority_override: None,
             when_parent_ends: ChildAtParentEnd::Cancel,
-            limit_key_text: None,
+            limit_key_json: None,
             end_hooks: Vec::new(),
             deadline: WorkflowStartDeadline::OfVersion,
         }
@@ -1369,6 +1376,8 @@ impl DurableContext {
                 column(tn_row, &LOOKUP_TASK_DISPATCH_META, "run_limit_scope")?;
             let run_limit_name: Option<String> =
                 column(tn_row, &LOOKUP_TASK_DISPATCH_META, "run_limit_name")?;
+            let run_limit_key_field: Option<String> =
+                column(tn_row, &LOOKUP_TASK_DISPATCH_META, "run_limit_key_field")?;
             let queue_priority: Option<i16> =
                 column(tn_row, &LOOKUP_TASK_DISPATCH_META, "queue_priority")?;
 
@@ -1435,14 +1444,22 @@ impl DurableContext {
             let mut due_at = db_now;
             let mut parked_at: Option<DateTime<Utc>> = None;
 
-            if let (Some(lim_id), Some(scope_code), Some(lim_name)) =
-                (run_limit_id, run_limit_scope, run_limit_name.as_deref())
-            {
-                let digest = compute_limit_key_digest(
-                    scope_code,
-                    lim_name,
+            let target_limit = TargetRunLimit::of_columns(
+                &format!("task {:?}", req.task_name),
+                RegisteredLimitColumns {
+                    run_limit_id,
+                    scope: run_limit_scope,
+                    name: run_limit_name.as_deref(),
+                    key_field: run_limit_key_field.as_deref(),
+                },
+            )?;
+            if let Some(target_limit) = target_limit {
+                let lim_id = target_limit.run_limit_id;
+                let lim_name = target_limit.limit_name;
+                let digest = step_limit_key_digest(
+                    target_limit,
                     self.begun.workflow_run_id,
-                    req.limit_key_text.as_deref(),
+                    req.limit_key_json.as_deref(),
                 )?;
                 limit_key_digest = Some(digest);
                 let _ = query_in(
@@ -2057,6 +2074,8 @@ impl DurableContext {
                 column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "run_limit_scope")?;
             let run_limit_name: Option<String> =
                 column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "run_limit_name")?;
+            let run_limit_key_field: Option<String> =
+                column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "run_limit_key_field")?;
             let route_id: i32 = column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "route_id")?;
             let run_deadline = WorkflowRunDeadline::from_stored(
                 column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "run_deadline_kind")?,
@@ -2078,14 +2097,25 @@ impl DurableContext {
             let mut due_at = db_now;
             let mut parked_at: Option<DateTime<Utc>> = None;
 
-            if let (Some(lim_id), Some(scope_code), Some(lim_name)) =
-                (run_limit_id, run_limit_scope, run_limit_name.as_deref())
-            {
-                let digest = compute_limit_key_digest(
-                    scope_code,
-                    lim_name,
+            let target_limit = TargetRunLimit::of_columns(
+                &format!(
+                    "version {child_version_num} of workflow {:?}",
+                    req.workflow_name
+                ),
+                RegisteredLimitColumns {
+                    run_limit_id,
+                    scope: run_limit_scope,
+                    name: run_limit_name.as_deref(),
+                    key_field: run_limit_key_field.as_deref(),
+                },
+            )?;
+            if let Some(target_limit) = target_limit {
+                let lim_id = target_limit.run_limit_id;
+                let lim_name = target_limit.limit_name;
+                let digest = step_limit_key_digest(
+                    target_limit,
                     self.begun.workflow_run_id,
-                    req.limit_key_text.as_deref(),
+                    req.limit_key_json.as_deref(),
                 )?;
                 limit_key_digest = Some(digest);
                 let _ = query_in(
@@ -7074,32 +7104,34 @@ fn step_start_deployment_problem(step_seq: i32, deploy_code: DeployCode) -> Dura
     })
 }
 
-fn compute_limit_key_digest(
-    scope_code: i16,
-    limit_name: &str,
-    creating_run_id: Uuid,
-    input_field_value: Option<&str>,
+/// The key of a run that the durable run `creating_run` starts as a step under
+/// the limit `limit`: the key that a send of the same input takes. For a
+/// limit keyed by an input field, `key_json` is the plain canonical JSON of
+/// the key value that the client's key function gave. Pure.
+///
+/// Errors: [`InvalidDurableCall::RunLimitKeyMissingAtRun`] when the limit is
+/// keyed by an input field and the call carries no key value.
+fn step_limit_key_digest(
+    limit: TargetRunLimit<'_>,
+    creating_run: Uuid,
+    key_json: Option<&[u8]>,
 ) -> Result<Uuid, DurableBodyError> {
-    let scope = RunLimitScope::from_i16(scope_code).map_err(|err| {
-        DurableBodyError::Broker(BrokerError::HistoryReadContract(err.to_string()))
-    })?;
-    match scope {
-        RunLimitScope::WholeLimit => Ok(whole_limit_key_digest(limit_name)),
-        RunLimitScope::CreatingRun => Ok(creating_run_limit_key_digest(creating_run_id)),
-        RunLimitScope::InputField => {
-            let Some(val) = input_field_value else {
-                return Err(DurableBodyError::InvalidCall(
-                    InvalidDurableCall::RunLimitKeyMissingAtRun {
-                        limit: limit_name.to_owned(),
-                    },
-                ));
-            };
-            Ok(input_field_limit_key_digest(
+    match (limit.scope_key(creating_run), key_json) {
+        (ScopeKey::Known(digest), _) => Ok(digest),
+        (
+            ScopeKey::FromKeyValue {
                 limit_name,
-                "key",
-                val.as_bytes(),
-            ))
-        }
+                key_field,
+            },
+            Some(key_json),
+        ) => Ok(input_field_limit_key_digest(
+            limit_name, key_field, key_json,
+        )),
+        (ScopeKey::FromKeyValue { limit_name, .. }, None) => Err(DurableBodyError::InvalidCall(
+            InvalidDurableCall::RunLimitKeyMissingAtRun {
+                limit: limit_name.to_owned(),
+            },
+        )),
     }
 }
 

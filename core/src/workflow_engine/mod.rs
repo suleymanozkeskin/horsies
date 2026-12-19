@@ -11,6 +11,7 @@ pub(crate) mod graph_step_definitions;
 pub mod hooks;
 pub(crate) mod join_tree;
 pub mod lifecycle;
+pub(crate) mod limit_keying;
 #[cfg(test)]
 pub(crate) mod port_tests;
 pub mod quarantine;

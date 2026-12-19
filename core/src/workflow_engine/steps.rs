@@ -48,9 +48,6 @@ use crate::catalog::{
 use crate::core::defaults::{
     DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN,
 };
-use crate::core::history::identity::keys::{
-    creating_run_limit_key_digest, input_field_limit_key_digest, whole_limit_key_digest,
-};
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRoot, ValueCodec, CODEC_HEADER_PLAIN,
 };
@@ -85,6 +82,7 @@ use crate::workflow_engine::hooks::target_ids::{
 use crate::workflow_engine::join_tree::{
     collect_unsatisfied_leaf_steps, evaluate_join_tree, JoinEval,
 };
+use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, TargetRunLimit};
 use crate::workflow_engine::quarantine::{
     self, quarantine_run_in, CodePlace, DetailProblem, DetailText, QuarantineDetail,
     QuarantineRequest, QuarantineWrite, StepCallKind, UnreadableRecord, WakeUpFence,
@@ -281,6 +279,7 @@ static LOAD_TASK_DISPATCH_META: TypedStatement = TypedStatement::new(
          tn.run_limit_id, \
          tn.run_limit_scope, \
          rl.name AS run_limit_name, \
+         rl.key_field AS run_limit_key_field, \
          q.priority AS queue_priority \
      FROM horsies.horsies_task_names tn \
      LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
@@ -319,6 +318,7 @@ static LOAD_CHILD_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
          wv.run_limit_id, \
          wv.run_limit_scope, \
          rl.name AS run_limit_name, \
+         rl.key_field AS run_limit_key_field, \
          r.route_id, \
          wv.run_deadline_kind, \
          (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000)::int8 AS run_deadline_micros \
@@ -671,6 +671,11 @@ struct StepRow {
     succeeded_dependencies: i16,
     failed_dependencies: i16,
     static_input: Option<Vec<u8>>,
+    /// The key of the step's run under a run limit keyed by an input field,
+    /// made at the build from the key value that the graph gives for the
+    /// node; `None` for a step whose target names another limit or none.
+    /// The build writes it with the row; no slice changes it.
+    limit_key_digest: Option<Uuid>,
     signal_wait: Option<StepSignalWait>,
     dirty: bool,
 }
@@ -691,6 +696,25 @@ struct TaskDispatchMeta {
     run_limit_id: Option<i32>,
     run_limit_scope: Option<i16>,
     run_limit_name: Option<String>,
+    run_limit_key_field: Option<String>,
+}
+
+impl TaskDispatchMeta {
+    /// The run limit that the task names, read once from its registry
+    /// columns. Pure.
+    ///
+    /// Errors: the [`TargetRunLimit::of_columns`] contract errors.
+    fn run_limit(&self, task_name: &str) -> Result<Option<TargetRunLimit<'_>>, BrokerError> {
+        TargetRunLimit::of_columns(
+            &format!("task {task_name:?}"),
+            RegisteredLimitColumns {
+                run_limit_id: self.run_limit_id,
+                scope: self.run_limit_scope,
+                name: self.run_limit_name.as_deref(),
+                key_field: self.run_limit_key_field.as_deref(),
+            },
+        )
+    }
 }
 
 /// The queue that a task is registered on, with the priority of that queue.
@@ -725,8 +749,27 @@ struct ChildVersionDispatchMeta {
     run_limit_id: Option<i32>,
     run_limit_scope: Option<i16>,
     run_limit_name: Option<String>,
+    run_limit_key_field: Option<String>,
     route_id: i32,
     run_deadline: WorkflowRunDeadline,
+}
+
+impl ChildVersionDispatchMeta {
+    /// The run limit that the version names, read once from its registry
+    /// columns. Pure.
+    ///
+    /// Errors: the [`TargetRunLimit::of_columns`] contract errors.
+    fn run_limit(&self, workflow_name: &str) -> Result<Option<TargetRunLimit<'_>>, BrokerError> {
+        TargetRunLimit::of_columns(
+            &format!("version {} of workflow {workflow_name:?}", self.version),
+            RegisteredLimitColumns {
+                run_limit_id: self.run_limit_id,
+                scope: self.run_limit_scope,
+                name: self.run_limit_name.as_deref(),
+                key_field: self.run_limit_key_field.as_deref(),
+            },
+        )
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1544,55 +1587,59 @@ async fn commit_stage2_build_and_dispatch_in(
         ));
     }
 
-    // 4. Pre-acquire limit key locks (1213354828) in ascending order for any limited root steps
-    //    BEFORE touching any in-flight row!
-    let mut static_inputs_by_seq: HashMap<i32, Vec<u8>> = HashMap::new();
-    let mut static_limit_keys_by_seq: HashMap<i32, String> = HashMap::new();
-    for node in &blueprint.nodes {
-        if let Some(s) = node.kind.static_input() {
-            static_inputs_by_seq.insert(node.step_seq, s.to_vec());
+    // 4. The key of every node under a run limit keyed by an input field, from the key value
+    //    that the graph gives: the step rows store it for every slice that starts the step.
+    let input_field_keys = match limit_keys::input_field_keys_of(blueprint, &reg)? {
+        Ok(keys) => keys,
+        Err(detail) => {
+            return Ok((
+                PostSliceAction::Quarantine {
+                    detail,
+                    steps_recorded: 0,
+                },
+                Vec::new(),
+                false,
+            ));
         }
-        match &node.kind {
-            GraphNodeKind::Task(spec) => {
-                if let Some(k) = &spec.static_limit_key_text {
-                    static_limit_keys_by_seq.insert(node.step_seq, k.clone());
-                }
-            }
-            GraphNodeKind::ChildWorkflow(spec) => {
-                if let Some(k) = &spec.static_limit_key_text {
-                    static_limit_keys_by_seq.insert(node.step_seq, k.clone());
-                }
-            }
-            GraphNodeKind::Sleep(_) | GraphNodeKind::SignalWait(_) | GraphNodeKind::Join => {}
-        }
-    }
+    };
+    let static_inputs_by_seq: HashMap<i32, Vec<u8>> = blueprint
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            node.kind
+                .static_input()
+                .map(|input| (node.step_seq, input.to_vec()))
+        })
+        .collect();
 
+    // 5. The step of every node, pending, in memory (state = 1, remaining_dependencies =
+    //    deps.len()). The flush at the end of the build inserts every row in one statement, in
+    //    its state at that point, so no step row is written twice.
+    let mut steps = initial_steps(&shape, &reg, &static_inputs_by_seq, &input_field_keys)?;
+    let mut initial_ready: BTreeSet<i32> = steps
+        .values()
+        .filter(|step| step.remaining_dependencies == 0)
+        .map(|step| step.step_seq)
+        .collect();
+
+    // 6. Pre-acquire limit key locks (1213354828) in ascending order for any limited root steps
+    //    BEFORE touching any in-flight row!
     prelock_dispatch_limit_keys_in(
         tx,
         log,
         begun.workflow_run_id,
         &shape,
         &reg,
-        &static_limit_keys_by_seq,
+        &steps,
         &[],
         deadline,
     )
     .await?;
 
-    // 5. Freeze `build_stage = 1, shape_id = $shape_id`: in memory now; the flush at the end
-    //    of the build writes it with the step counters, in the build's one run row update.
+    // Freeze `build_stage = 1, shape_id = $shape_id`: in memory now; the flush at the end of
+    // the build writes it with the step counters, in the build's one run row update.
     run.build_stage = Some(1);
     run.shape_id = Some(shape_id);
-
-    // 6. The step of every node, pending, in memory (state = 1, remaining_dependencies =
-    //    deps.len()). The flush at the end of the build inserts every row in one statement, in
-    //    its state at that point, so no step row is written twice.
-    let mut steps = initial_steps(&shape, &reg, &static_inputs_by_seq)?;
-    let mut initial_ready: BTreeSet<i32> = steps
-        .values()
-        .filter(|step| step.remaining_dependencies == 0)
-        .map(|step| step.step_seq)
-        .collect();
 
     // 7. Run root dispatch + propagation + end evaluation inside the build transaction!
     let mut outcomes: HashMap<i32, StepOutcomeRow> = HashMap::new();
@@ -1630,7 +1677,6 @@ async fn commit_stage2_build_and_dispatch_in(
         &mut run,
         &shape,
         &reg,
-        &static_limit_keys_by_seq,
         &mut steps,
         &mut outcomes,
         &mut open_waits,
@@ -1788,14 +1834,13 @@ async fn execute_stage1_slice_in(
     extra_limit_keys.extend(step_hooks.limit_keys());
 
     // 3. Acquire ALL 1213354828 limit key locks in ascending order BEFORE writing any in-flight row.
-    let empty_static_limit_keys: HashMap<i32, String> = HashMap::new();
     prelock_dispatch_limit_keys_in(
         tx,
         log,
         begun.workflow_run_id,
         &shape,
         &reg,
-        &empty_static_limit_keys,
+        &steps,
         &extra_limit_keys,
         deadline,
     )
@@ -2493,7 +2538,6 @@ async fn execute_stage1_slice_in(
         &mut run,
         &shape,
         &reg,
-        &empty_static_limit_keys,
         &mut steps,
         &mut outcomes,
         &mut open_waits,
@@ -2725,7 +2769,6 @@ async fn advance_graph_state_in(
     run: &mut WorkflowRunLeafRow,
     shape: &DecodedGraphShape,
     reg: &RegistryLookup,
-    static_limit_keys_by_seq: &HashMap<i32, String>,
     steps: &mut BTreeMap<i32, StepRow>,
     outcomes: &mut HashMap<i32, StepOutcomeRow>,
     open_waits: &mut BTreeMap<i32, (i16, Option<DateTime<Utc>>)>,
@@ -2748,7 +2791,6 @@ async fn advance_graph_state_in(
         begun,
         shape,
         reg,
-        static_limit_keys_by_seq,
         db_now,
         stored_value_limit,
         deadline,
@@ -4578,7 +4620,7 @@ async fn load_all_steps_in(
              step_seq, kind, state, task_run_id, child_workflow_run_id, due_at, \
              started_at, ended_at, ended_rank, input_rank_bound, \
              remaining_dependencies, succeeded_dependencies, failed_dependencies, \
-             static_input, signal_name_ids, signal_match_key_digests \
+             static_input, limit_key_digest, signal_name_ids, signal_match_key_digests \
          FROM horsies.{steps_leaf} \
          WHERE workflow_run_id = $1 AND retention_class_id = $2 \
          ORDER BY step_seq ASC"
@@ -4657,6 +4699,9 @@ async fn load_all_steps_in(
                 succeeded_dependencies,
                 failed_dependencies,
                 static_input: row.try_get("static_input").map_err(col("static_input"))?,
+                limit_key_digest: row
+                    .try_get("limit_key_digest")
+                    .map_err(col("limit_key_digest"))?,
                 signal_wait: StepSignalWait::from_columns(
                     step_seq,
                     signal_name_ids.as_deref(),
@@ -4757,8 +4802,9 @@ impl StepSignalWait {
 }
 
 /// The steps of every node of `shape` as the build begins them, in memory:
-/// pending, with the node's kind, its dependency count, its static input and
-/// the signal it waits for. The flush of the build writes their rows. Pure.
+/// pending, with the node's kind, its dependency count, its static input, its
+/// run limit key from `input_field_keys` and the signal it waits for. The
+/// flush of the build writes their rows. Pure.
 ///
 /// Errors: a signal wait node whose signal `reg` does not hold (the registry
 /// check of the build refuses such a graph first).
@@ -4766,6 +4812,7 @@ fn initial_steps(
     shape: &DecodedGraphShape,
     reg: &RegistryLookup,
     static_inputs_by_seq: &HashMap<i32, Vec<u8>>,
+    input_field_keys: &HashMap<i32, Uuid>,
 ) -> Result<BTreeMap<i32, StepRow>, BrokerError> {
     shape
         .nodes
@@ -4808,6 +4855,7 @@ fn initial_steps(
                 succeeded_dependencies: 0,
                 failed_dependencies: 0,
                 static_input: static_inputs_by_seq.get(&node.step_seq).cloned(),
+                limit_key_digest: input_field_keys.get(&node.step_seq).copied(),
                 signal_wait,
                 dirty: false,
             };
@@ -5041,6 +5089,11 @@ async fn load_registry_lookup_in(
                     run_limit_id: column(row, &LOAD_TASK_DISPATCH_META, "run_limit_id")?,
                     run_limit_scope: column(row, &LOAD_TASK_DISPATCH_META, "run_limit_scope")?,
                     run_limit_name: column(row, &LOAD_TASK_DISPATCH_META, "run_limit_name")?,
+                    run_limit_key_field: column(
+                        row,
+                        &LOAD_TASK_DISPATCH_META,
+                        "run_limit_key_field",
+                    )?,
                 },
             );
         }
@@ -5127,6 +5180,11 @@ async fn load_registry_lookup_in(
                     run_limit_id: column(row, &LOAD_CHILD_WORKFLOW_VERSIONS, "run_limit_id")?,
                     run_limit_scope: column(row, &LOAD_CHILD_WORKFLOW_VERSIONS, "run_limit_scope")?,
                     run_limit_name: column(row, &LOAD_CHILD_WORKFLOW_VERSIONS, "run_limit_name")?,
+                    run_limit_key_field: column(
+                        row,
+                        &LOAD_CHILD_WORKFLOW_VERSIONS,
+                        "run_limit_key_field",
+                    )?,
                     route_id: column(row, &LOAD_CHILD_WORKFLOW_VERSIONS, "route_id")?,
                     run_deadline: child_run_deadline(row)?,
                 });
@@ -5260,6 +5318,15 @@ fn validate_registry_targets(
     None
 }
 
+/// Takes the limit key lock of every limited node of `shape` that this slice
+/// may start, and of `extra_limit_keys`, in ascending order, before the slice
+/// writes any in-flight row. The key of a node is the one that its start
+/// takes ([`limit_keys::step_limit_key`]): from the limit, the run, or the key
+/// that the build stored on its step row in `steps`. A node with no key takes
+/// no lock: its start refuses before it arrives.
+///
+/// Errors: the registry contract errors of a target's limit; the lock
+/// statement failed.
 #[allow(clippy::too_many_arguments)]
 async fn prelock_dispatch_limit_keys_in(
     tx: &mut Transaction<'_>,
@@ -5267,51 +5334,37 @@ async fn prelock_dispatch_limit_keys_in(
     owner_workflow_run_id: Uuid,
     shape: &DecodedGraphShape,
     reg: &RegistryLookup,
-    static_limit_keys_by_seq: &HashMap<i32, String>,
+    steps: &BTreeMap<i32, StepRow>,
     extra_limit_keys: &[(i32, Uuid)],
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let mut keys: BTreeSet<(i32, Uuid)> = extra_limit_keys.iter().copied().collect();
 
     for node in &shape.nodes {
-        let limited = match &node.kind {
-            GraphNodeKind::Task(spec) => reg.tasks.get(&spec.task_name).and_then(|meta| {
-                meta.run_limit_id.map(|run_limit_id| {
-                    let limit = StepRunLimit {
-                        run_limit_id,
-                        scope: meta.run_limit_scope,
-                        name: meta.run_limit_name.as_deref(),
-                    };
-                    (limit, spec.run_limit_key_field.as_deref())
-                })
-            }),
-            GraphNodeKind::ChildWorkflow(spec) => reg
-                .resolve_child_version(&spec.workflow_name, spec.version)
-                .and_then(|cmeta| {
-                    cmeta.run_limit_id.map(|run_limit_id| {
-                        let limit = StepRunLimit {
-                            run_limit_id,
-                            scope: cmeta.run_limit_scope,
-                            name: cmeta.run_limit_name.as_deref(),
-                        };
-                        (limit, spec.run_limit_key_field.as_deref())
-                    })
-                }),
+        let limit = match &node.kind {
+            GraphNodeKind::Task(spec) => match reg.tasks.get(&spec.task_name) {
+                Some(meta) => meta.run_limit(&spec.task_name)?,
+                None => None,
+            },
+            GraphNodeKind::ChildWorkflow(spec) => {
+                match reg.resolve_child_version(&spec.workflow_name, spec.version) {
+                    Some(meta) => meta.run_limit(&spec.workflow_name)?,
+                    None => None,
+                }
+            }
             GraphNodeKind::Sleep(_) | GraphNodeKind::SignalWait(_) | GraphNodeKind::Join => None,
         };
-        let Some((limit, key_field)) = limited else {
+        let Some(limit) = limit else {
             continue;
         };
-        let static_key_text = static_limit_keys_by_seq
+        let stored_key = steps
             .get(&node.step_seq)
-            .map(String::as_str);
-        match step_limit_key(limit, key_field, static_key_text, owner_workflow_run_id)? {
-            StepLimitKey::Known(digest) => {
+            .and_then(|step| step.limit_key_digest);
+        match limit_keys::step_limit_key(limit, stored_key, owner_workflow_run_id) {
+            limit_keys::StepLimitKey::Known(digest) => {
                 let _ = keys.insert((limit.run_limit_id, digest));
             }
-            // No key is made for the step: its start refuses before it arrives,
-            // so it takes no lock.
-            StepLimitKey::InputFieldKeyNotGiven => {}
+            limit_keys::StepLimitKey::InputFieldKeyNotStored { .. } => {}
         }
     }
 
@@ -5332,69 +5385,6 @@ async fn prelock_dispatch_limit_keys_in(
         .await?;
     }
     Ok(())
-}
-
-/// The run limit that a graph step's target (a task or a workflow version)
-/// names, as the registry read gave it: the limit id with its scope and name
-/// (a pair whose CHECK and foreign key make both present with the id).
-#[derive(Debug, Clone, Copy)]
-pub(super) struct StepRunLimit<'a> {
-    pub(super) run_limit_id: i32,
-    pub(super) scope: Option<i16>,
-    pub(super) name: Option<&'a str>,
-}
-
-/// The key of the run limit of a graph step, as the engine can make it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StepLimitKey {
-    /// The key digest of the step's run limit.
-    Known(Uuid),
-    /// The limit is keyed by an input field and the graph gives no key
-    /// field or no key value for the step: the engine makes no key.
-    InputFieldKeyNotGiven,
-}
-
-/// The key of `limit` for a step of run `owner_workflow_run_id` whose node
-/// names the key field `key_field` and the key text `static_key_text`. Pure.
-///
-/// Errors: [`BrokerError::HistoryReadContract`] naming the limit when its
-/// scope is missing or unknown, or its name is missing: the registry rows
-/// hold both with the limit id (CHECK `horsies_task_names_run_limit_shape`,
-/// the foreign key to `horsies_run_limits`, whose `name` is NOT NULL).
-pub(super) fn step_limit_key(
-    limit: StepRunLimit<'_>,
-    key_field: Option<&str>,
-    static_key_text: Option<&str>,
-    owner_workflow_run_id: Uuid,
-) -> Result<StepLimitKey, BrokerError> {
-    let contract = |what: &str| {
-        BrokerError::HistoryReadContract(format!(
-            "run limit {} of a graph step target {what}",
-            limit.run_limit_id
-        ))
-    };
-    let Some(scope_code) = limit.scope else {
-        return Err(contract("has no scope"));
-    };
-    let scope = RunLimitScope::from_i16(scope_code)
-        .map_err(|_| contract(&format!("has the unknown scope {scope_code}")))?;
-    let Some(limit_name) = limit.name else {
-        return Err(contract("has no name"));
-    };
-    Ok(match scope {
-        RunLimitScope::WholeLimit => StepLimitKey::Known(whole_limit_key_digest(limit_name)),
-        RunLimitScope::CreatingRun => {
-            StepLimitKey::Known(creating_run_limit_key_digest(owner_workflow_run_id))
-        }
-        RunLimitScope::InputField => match (key_field, static_key_text) {
-            (Some(field), Some(key_text)) => StepLimitKey::Known(input_field_limit_key_digest(
-                limit_name,
-                field,
-                key_text.as_bytes(),
-            )),
-            (None, _) | (_, None) => StepLimitKey::InputFieldKeyNotGiven,
-        },
-    })
 }
 
 async fn resolve_wake_up_route_in(
@@ -5998,6 +5988,7 @@ async fn load_signal_payload_in(
     Ok(Some(payload))
 }
 
+mod limit_keys;
 mod root_dispatch;
 mod step_flush;
 
@@ -6057,6 +6048,7 @@ mod upstream_outcome_tests {
             succeeded_dependencies: 0,
             failed_dependencies: 0,
             static_input: None,
+            limit_key_digest: None,
             signal_wait: None,
             dirty: false,
         };

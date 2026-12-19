@@ -1865,6 +1865,11 @@ CREATE TABLE horsies_workflow_run_steps (
     input_digest uuid NULL,               -- durable: the 128-bit digest of the call input
     target_workflow_run_id uuid NULL,     -- kinds 19, 16, 12: the run that the call started or signalled; kind 7: the
                                           -- workflow run that the command names
+    limit_key_digest uuid NULL,           -- graph kinds 1 and 4 whose target names a run limit keyed by an input field:
+                                          -- the limit key of the step's run (the digest of the limit name, the key field
+                                          -- of the limit and the plain canonical JSON of the key value that the graph
+                                          -- gives for the node, as a send makes it); written by the build, never changed;
+                                          -- the step's start copies it to its task run or child run
     due_at timestamptz NULL,              -- kinds 5, 6, 13, 14: the sleep end, the wait deadline or the wait's until
     started_at timestamptz NULL,
     ended_at timestamptz NULL,
@@ -1926,6 +1931,10 @@ CREATE TABLE horsies_workflow_run_steps (
         target_workflow_run_id IS NULL OR kind IN (7, 12, 16, 19)
     ),
     CONSTRAINT horsies_workflow_run_steps_child_by_kind CHECK (child_workflow_run_id IS NULL OR kind = 4),
+    -- a stored limit key belongs to a graph task step or a graph child step (a durable step's run holds its own key)
+    CONSTRAINT horsies_workflow_run_steps_limit_key_by_kind CHECK (
+        limit_key_digest IS NULL OR (kind IN (1, 4) AND segment IS NULL)
+    ),
     CONSTRAINT horsies_workflow_run_steps_due_by_kind CHECK (due_at IS NULL OR kind IN (5, 6, 13, 14)),
     CONSTRAINT horsies_workflow_run_steps_signals_by_kind CHECK (signal_name_ids IS NULL OR kind IN (6, 13, 14)),
     -- the waits and the stop are durable calls; so are the calls to other runs (12, 16, 18, 19); so are a recorded
