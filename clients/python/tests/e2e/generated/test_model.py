@@ -19,6 +19,7 @@ from tests.e2e.generated.case import (
     AnyOf,
     ArrivalMember,
     Case,
+    Runtime,
     ChildNode,
     Durable,
     Event,
@@ -689,6 +690,91 @@ def test_g48_a_graph_whose_end_join_holds_still_runs_every_node() -> None:
     found = result(case_of(graph('r', nodes, 'a', Ref('a', False), Ref('s', True))))
     assert found.runs['r'].end == EndCompleted({'path': 'r.a'})
     assert found.runs['r'].end_window == 3
+
+
+# --- the order of a graph's events inside one window (design 3.1: a wake-up comes before an attempt) ----------------
+
+
+def _child_node(node_id: str, child: Graph | Durable, waits_for: AllOf | AnyOf | None = None) -> ChildNode:
+    return ChildNode(node_id, child, waits_for)
+
+
+def test_g51_a_child_that_ends_with_no_attempt_ends_before_the_task_nodes_that_its_maker_queued() -> None:
+    """The child's body runs inside its first wake-up, which comes right after the wake-up that began it and before every
+    attempt already queued. It fails there; its maker's wake-up comes next, still before those attempts: the end join cannot
+    hold, and the task node of the same wake-up is cancelled before its first attempt. An inline step of the child runs in
+    that wake-up too: it is no queued attempt."""
+    inline_step = RunStep('inline', work('r.n0.s0', 'gen_task_loss', OK), OnFailReturnOutcome())
+    child = durable('r.n0', inline_step, ending=ReturnErr('ERR_C'))
+    nodes = (_child_node('n0', child), task_node('n1', 'r.n1'))
+    program = graph('r', nodes, 'n0', Ref('n0', False), Ref('n1', False))
+    case = Case(GEN_VERSION, ZERO_SEED, 'test_runtime', 'shared_async', program, (), ())
+    assert validate(case) == (), validate(case)
+    found = result(case)
+    assert found.works['r.n1'].view == ViewCancelled('parent_ended')
+    assert found.works['r.n1'].attempts_max == 0
+    assert found.works['r.n1'].effect == 'absent'
+
+
+def test_g52_a_child_with_a_queued_attempt_ends_after_the_task_nodes_that_were_queued_before_its_attempt() -> None:
+    """The child's step is queued by the child's first wake-up, after the attempt of the task node that its maker queued in
+    the wake-up before. The task node runs first; the end of the child comes after the child's own attempt."""
+    child = durable('r.n0', run_step('r.n0.s0', 'gen_task_declared', declared('ERR_B'), on_fail=OnFailReturnOutcome()), ending=ReturnErr('ERR_C'))
+    nodes = (_child_node('n0', child), task_node('n1', 'r.n1'))
+    found = result(case_of(graph('r', nodes, 'n0', Ref('n0', False), Ref('n1', False))))
+    assert found.works['r.n1'].view == ViewCompleted()
+    assert found.works['r.n1'].attempts_min == 1
+
+
+def test_g53_the_events_of_a_child_graph_and_of_its_parent_are_taken_in_one_order_over_both() -> None:
+    """The parent queues `a` and begins the child graph `c`; `c` queues `x`. `a` ends first and its wake-up queues `b`; then
+    `x` fails, so `c` ends failed and the parent's end join cannot hold: `b`, queued before `x` ended, has not run, so it is
+    cancelled with no attempt. If each graph took all its events before the other, `b` would run before `x`."""
+    c_nodes = (task_node('x', 'r.c.x', None, declared('ERR_B')),)
+    c = graph('r.c', c_nodes, 'x', Ref('x', False))
+    nodes = (
+        task_node('a', 'r.a'),
+        _child_node('c', c),
+        task_node('b', 'r.b', AllOf((Ref('a', False),))),
+    )
+    found = result(case_of(graph('r', nodes, 'b', Ref('c', False), Ref('b', False))))
+    assert found.works['r.a'].view == ViewCompleted()
+    assert found.works['r.b'].view == ViewCancelled('parent_ended')
+    assert found.works['r.b'].attempts_max == 0
+
+
+def _ending_case(runtime: Runtime) -> Case:
+    """`a` fails at once; `b`, queued behind it in the same wake-up, has not begun when the ending starts."""
+    nodes = (task_node('a', 'r.a', None, declared('ERR_A')), task_node('b', 'r.b', None, OK))
+    program = graph('r', nodes, 'b', Ref('a', False), Ref('b', False))
+    case = Case(GEN_VERSION, ZERO_SEED, runtime, 'isolated', program, (), ())
+    assert validate(case) == (), validate(case)
+    return case
+
+
+def test_g54_a_task_node_that_the_ending_reaches_is_cancelled_before_its_attempt_by_default() -> None:
+    found = result(_ending_case('test_runtime'))
+    assert found.works['r.b'].view == ViewCancelled('parent_ended')
+    assert (found.works['r.b'].attempts_min, found.works['r.b'].attempts_max, found.works['r.b'].effect) == (0, 0, 'absent')
+
+
+def test_g55_a_live_attempt_that_the_ending_reached_may_have_finished_by_itself() -> None:
+    found = result(_ending_case('live'), Choices(picks={'ending_attempts:r.b': '1', 'ending_end:r.b': 'ran_to_end'}))
+    assert found.works['r.b'].view == ViewCompleted()
+    assert (found.works['r.b'].attempts_min, found.works['r.b'].attempts_max, found.works['r.b'].effect) == (1, 1, 'required')
+
+
+def test_g56_a_live_attempt_that_the_ending_stopped_may_have_applied_its_effect() -> None:
+    found = result(_ending_case('live'), Choices(picks={'ending_attempts:r.b': '1', 'ending_end:r.b': 'stopped'}))
+    work = found.works['r.b']
+    assert work.view == ViewCancelled('parent_ended')
+    assert (work.attempts_min, work.attempts_max, work.effect, work.stopped_attempts) == (1, 1, 'possible', 1)
+
+
+def test_g57_the_test_runtime_has_a_stepping_order_so_it_allows_no_other_end_of_such_an_attempt() -> None:
+    refused = expect(_ending_case('test_runtime'), Choices(picks={'ending_attempts:r.b': '1', 'ending_end:r.b': 'ran_to_end'}))
+    assert isinstance(refused, ChoiceRefused)
+    assert refused.subject == 'ending_attempts:r.b'
 
 
 # --- loss codes by crash point (R10, D05) -----------------------------------------------------------------------

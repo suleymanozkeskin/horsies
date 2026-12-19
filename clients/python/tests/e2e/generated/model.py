@@ -429,6 +429,9 @@ class WorkExpectation:
     effect: EffectExpectation
     maker: str
     start_window: int
+    stopped_attempts: int = 0
+    """How many attempts of the task run a stop request reached while they ran (0 or 1): such an attempt may not have started
+    its body."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -544,6 +547,8 @@ class _Step:
     view: View = field(default_factory=ViewCompleted)
     uncertain_from: int | None = None
     possible: bool = False
+    stopped_attempt: bool = False
+    stop_may_apply: bool = False
 
 
 @dataclass(slots=True)
@@ -667,6 +672,7 @@ class _Run:
     begun: bool = False
     ending: bool = False
     start_key: Key = (0, 0, 0)
+    dispatch_key: Key | None = None
     # signals
     buffer: dict[str, list[_Buffered]] = field(default_factory=lambda: {})
     dedup_seen: dict[str, tuple[str, str | None, str]] = field(default_factory=lambda: {})
@@ -972,16 +978,25 @@ class _World:
                 break
 
     def settle(self) -> None:
+        """Runs the window to its end: every run moves as far as it can with no event of a graph; then the one graph event
+        with the lowest key is taken (`take_graph_event`); then the runs move again; and so on. A wait that only a pick
+        decides is resolved when nothing else can move."""
         while True:
-            progressed = False
-            for run in self.in_start_order([r for r in self.runs if r.end is None]):
-                if run.end is None:
-                    progressed = self.advance(run) or progressed
-            if progressed:
+            if self.advance_all():
+                continue
+            if self.take_graph_event():
                 continue
             if self.resolve_waits():
                 continue
             return
+
+    def advance_all(self) -> bool:
+        """Moves each open run once, in the engine's start order. Gives whether any run moved."""
+        progressed = False
+        for run in self.in_start_order([r for r in self.runs if r.end is None]):
+            if run.end is None:
+                progressed = self.advance(run) or progressed
+        return progressed
 
     def in_start_order(self, runs: list[_Run]) -> list[_Run]:
         """The runs in the order in which the engine began them: sibling child runs begin in the order of the lowest begin
@@ -1471,22 +1486,36 @@ class _World:
         return 'pending'
 
     def advance_graph(self, run: _Run, spec: Graph) -> bool:
-        """Takes the events of `run` that are due in this window, in key order. Gives whether anything happened."""
-        progressed = False
-        if not run.begun:
-            run.begun = True
-            self.wake_up(run, spec, (self.window, 0, self.next_rank()))
-            progressed = True
-        while run.end is None:
-            self.schedule_child_ends(run, spec)
-            due = [event for event in run.events if event[0][0] <= self.window]
-            if not due:
-                break
-            event = min(due)
-            run.events.remove(event)
-            self.end_node(run, spec, event[1], event[0])
-            progressed = True
-        return progressed
+        """The first wake-up of a graph run. The events of its nodes are taken by `take_graph_event`, one at a time over all
+        graph runs. Gives whether anything happened."""
+        if run.begun:
+            return False
+        run.begun = True
+        self.wake_up(run, spec, (self.window, 0, self.next_rank()))
+        return True
+
+    def take_graph_event(self) -> bool:
+        """Takes the one event with the lowest `Key` over all open graph runs of this window and gives whether there was one.
+
+        The engine does one wake-up or one attempt at a time and a wake-up comes before an attempt (design 3.1), so a wake-up
+        that an attempt causes comes before the next attempt of any run. Keys compare across runs because ranks are one
+        counter. Taking one event at a time lets a run that the event began take its first wake-up before the next event, as the
+        engine does. Equal keys (timers at the start of a window) go in the start order of the runs."""
+        graphs = [r for r in self.in_start_order([r for r in self.runs if r.end is None]) if isinstance(r.spec, Graph)]
+        best: tuple[Key, int, str, _Run] | None = None
+        for position, run in enumerate(graphs):
+            assert isinstance(run.spec, Graph)
+            self.schedule_child_ends(run, run.spec)
+            for key, node_id in run.events:
+                if key[0] <= self.window and (best is None or (key, position, node_id) < best[:3]):
+                    best = (key, position, node_id, run)
+        if best is None:
+            return False
+        key, _, node_id, run = best
+        assert isinstance(run.spec, Graph)
+        run.events.remove((key, node_id))
+        self.end_node(run, run.spec, node_id, key)
+        return True
 
     def schedule_child_ends(self, run: _Run, spec: Graph) -> None:
         """A child node ends when its child run has ended; the event gets the moment of the child's last attempt."""
@@ -1499,15 +1528,19 @@ class _World:
                     run.events.append((self.child_end_key(state.child), node.id))
 
     def child_end_key(self, child: _Run) -> Key:
-        """The moment at which a child run ended, as its maker sees it: after the last attempt of the child (and of its
-        descendants) in the end window; else at the start of the end window (a timer), or at the child's own start."""
+        """The moment at which a child run ended, as its maker sees it. A wake-up comes before any attempt in the engine's
+        order of work (design 3.1), so an inline or database step, which runs inside a wake-up, is not an attempt of this
+        order. The end is after the last queued attempt of the child (and of its descendants) in the end window; else, when
+        the child ended in the window of its start, right after the wake-up of its maker that began it (before every attempt
+        already queued); else at the start of the end window (a timer or a signal)."""
         assert child.end_window is not None
         window = child.end_window
-        keys = [a.key for step in self.steps_of_tree(child) for a in step.attempts if a.key[0] == window]
+        keys = [a.key for step in self.steps_of_tree(child) if step.kind == 'queued' for a in step.attempts if a.key[0] == window]
         if keys:
             return max(keys)
         if child.start_key[0] == window:
-            return child.start_key
+            assert child.dispatch_key is not None, f'{child.path}: a child node is dispatched by a wake-up of its graph'
+            return child.dispatch_key
         return (window, CHILD_END_NO_ATTEMPT_PASS, TIMER_RANK)
 
     def steps_of_tree(self, run: _Run) -> list[_Step]:
@@ -1595,6 +1628,7 @@ class _World:
                     pass
                 case ChildNode(child=child):
                     state.child = self.start_run(child, run, False, at[1])
+                    state.child.dispatch_key = at
                     state.state = 'running'
                 case SleepNode(units=units):
                     state.state = 'running'
@@ -1683,9 +1717,7 @@ class _World:
             case TaskNode():
                 step = state.step
                 assert step is not None
-                step.attempts = [a for a in step.attempts if a.key <= at]
-                step.natural_view = step.view = ViewCancelled('parent_ended')
-                step.end_window = step.attempts[-1].window if step.attempts else at[0]
+                self.cut_task_node(run, step, at)
             case ChildNode():
                 assert state.child is not None
                 self.cancel_queue.append(_CancelRun(state.child))
@@ -1693,6 +1725,37 @@ class _World:
                 pass
             case JoinNode():
                 raise AssertionError('a join node is never running')
+
+    def cut_task_node(self, run: _Run, step: _Step, at: Key) -> None:
+        """The ending of a graph reaches a task node that has not ended. The attempts before `at` stay. The first later
+        attempt (if there is one) did one of three things. On the test runtime its stepping order decides: the cancel comes
+        first and the attempt never begins. A live engine has no order between a wake-up and an attempt, so the attempt may
+        also have begun and ended by itself before the cancel reached it, or the cancel may have reached it while it ran (the
+        stop is cooperative: its body may have applied its effect). The engine's pick is the number of attempts that began
+        (`ending_attempts:<path>`) and, when one began after `at`, how it ended (`ending_end:<path>`). No retry starts after an
+        ending (G4): a retry that the attempt would have made is cancelled."""
+        final = step.attempts[-1]
+        later = [a for a in step.attempts if a.key > at]
+        kept = [a for a in step.attempts if a.key <= at]
+        began = False
+        if later:
+            counts = {str(len(kept)), str(len(kept) + 1)} if self.case.runtime == 'live' else {str(len(kept))}
+            began = self.pick(f'ending_attempts:{step.work.path}', frozenset(counts)) != str(len(kept))
+        if not began:
+            step.attempts = kept
+            step.natural_view = step.view = ViewCancelled('parent_ended')
+        else:
+            first = later[0]
+            step.attempts = [*kept, first]
+            ended = self.pick(f'ending_end:{step.work.path}', frozenset({'ran_to_end', 'stopped'}))
+            match ended:
+                case 'ran_to_end':
+                    step.natural_view = step.view = _view_of(first) if first is final else ViewCancelled('parent_ended')
+                case _:
+                    step.natural_view = step.view = ViewCancelled('parent_ended')
+                    step.stopped_attempt = True
+                    step.stop_may_apply = first.result == 'ok'
+        step.end_window = step.attempts[-1].window if step.attempts else at[0]
 
     def resolve_graph_signal_nodes(self) -> None:
         """At the start of a window, after the outside events: a signal wait node that was open before the window ends by
@@ -1958,8 +2021,18 @@ class _World:
         if step.possible:
             low = 0
             effect = 'possible' if effect == 'required' else effect
+        if step.stop_may_apply:
+            effect = 'possible'
         return WorkExpectation(
-            step.work.path, (step.kind, step.work.path), step.view, low, high, effect, step.owner.path, step.start
+            step.work.path,
+            (step.kind, step.work.path),
+            step.view,
+            low,
+            high,
+            effect,
+            step.owner.path,
+            step.start,
+            1 if step.stopped_attempt else 0,
         )
 
     def signal_facts(self) -> dict[str, tuple[SignalFact, ...]]:
