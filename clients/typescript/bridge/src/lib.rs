@@ -30,6 +30,7 @@ mod call;
 mod caller_tx;
 mod child;
 mod client;
+mod declared_number;
 mod durable_context;
 mod logging;
 mod parse_config;

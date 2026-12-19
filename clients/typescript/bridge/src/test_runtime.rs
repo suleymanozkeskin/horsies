@@ -32,6 +32,7 @@ use crate::call::guard::{sync_call, CallKind};
 use crate::call::operation::{resolve, spawn_operation};
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::client::CoreClient;
+use crate::declared_number::{code_key_version, segment_limit};
 use crate::parse_definitions::parse_definitions_bundle_json;
 use crate::wire::{
     native_check_problems, refusal_meta_bytes, wire_call_of, NativeCheckProblem, NativeWireReply,
@@ -96,6 +97,37 @@ struct DeployManifestDto {
     durable_workflows: Vec<DurableWorkflowEntryDto>,
     #[serde(default)]
     graph_workflows: Vec<GraphWorkflowEntryDto>,
+}
+
+/// The refusal of the first deploy entry whose version is outside the code key
+/// or whose segment limit is outside its bound; none when every entry is
+/// inside. A deploy registers code with no check after it, so such an entry is
+/// a defect of the caller, not a number for the check (as it is for the
+/// registration of `create`, `build_workflow_code`). Pure.
+fn deploy_entry_outside_its_bound(dto: &DeployManifestDto) -> Option<String> {
+    let durable = dto.durable_workflows.iter().find_map(|entry| {
+        match (
+            code_key_version(&entry.version.0),
+            segment_limit(&entry.max_steps_per_segment.0),
+        ) {
+            (Some(_), Some(_)) => None,
+            (None, _) | (_, None) => Some(format!(
+                "durable workflow {} version {} with a segment limit of {}: the version or the \
+                 limit is outside its bound",
+                entry.name, entry.version.0, entry.max_steps_per_segment.0
+            )),
+        }
+    });
+    durable.or_else(|| {
+        dto.graph_workflows.iter().find_map(|entry| {
+            code_key_version(&entry.version.0).is_none().then(|| {
+                format!(
+                    "graph workflow {} version {}: the version is outside its bound",
+                    entry.name, entry.version.0
+                )
+            })
+        })
+    })
 }
 
 fn runtime_closed_defect() -> ! {
@@ -331,6 +363,12 @@ impl CoreTestRuntime {
                     });
                 }
             };
+            if let Some(rule) = deploy_entry_outside_its_bound(&dto) {
+                return Envelope::Thrown(NativeThrown::ClientDefect {
+                    subject: "CoreTestRuntime.deploy".to_owned(),
+                    rule,
+                });
+            }
             let durable_cb = match durable_body
                 .as_ref()
                 .map(JsCallback::<NativeDurableInvocation, NativeDurableAnswer, 256>::register)
@@ -428,7 +466,6 @@ pub fn create_test_runtime<'env>(
             code: code_parts,
             host_problems: bundle.host_problems,
             blueprints: bundle.blueprints,
-            task_checks: bundle.task_checks,
             body_scans: bundle.body_scans,
         })
     })();

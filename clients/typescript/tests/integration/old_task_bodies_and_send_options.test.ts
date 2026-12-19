@@ -263,7 +263,7 @@ describe("the bounds of a retry policy", () => {
     }
 
     for (const attempts of [0, 1, 32_768]) {
-      test.failing(`${kind}: ${attempts} attempts are refused (the stub says 2 to 32,767; they are accepted)`, async () => {
+      test(`${kind}: ${attempts} attempts are refused (the bound is 2 to 32,767)`, async () => {
         await withTempDatabase(`oldretrybad${kind}${attempts}`, async (url) => {
           const task = defineTask({ name: `old_bound_bad_${kind}_${attempts}`, ...TASK_OPTIONS, retry: policy(attempts) });
           const created = await TestRuntime.create(Definitions({ tasks: [implement(task, async () => ok(1))] }), { url });

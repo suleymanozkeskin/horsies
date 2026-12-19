@@ -1,5 +1,6 @@
 // The program of the live tests of the target of a refusal and of the declared queues: two tasks on the queues at the
-// two ends of the priority bound, a worker that serves them, and the same tasks with one more queue of any priority.
+// two ends of the priority bound, a task whose retry policy sits on the bounds of its numbers, a worker that serves
+// them, and the same tasks with one more queue of any priority.
 
 import {
   Definitions,
@@ -8,7 +9,9 @@ import {
   Queue,
   Retention,
   Retry,
+  defineError,
   defineTask,
+  err,
   h,
   implement,
   ok,
@@ -41,10 +44,30 @@ export const quickHighest = defineTask({
   retention: Retention.days(7),
 });
 
+const RetryAgain = defineError("CCK_RETRY_AGAIN");
+
+/** A task whose retry policy sits on the bounds of its numbers: 32,767 attempts, a wait of one second (the shortest)
+ * and a jitter of 100 percent (the largest). Its first attempt fails and its second completes with its number. */
+export const retryOnBounds = defineTask({
+  name: "cck_retry_on_bounds",
+  input: h.object({ n: h.int() }),
+  output: h.object({ n: h.int(), attempt: h.int() }),
+  errors: [RetryAgain],
+  execution: "SHARED_ASYNC",
+  cancelGrace: Duration.seconds(5),
+  queue: LOWEST_QUEUE,
+  timeout: Duration.seconds(30),
+  retry: Retry.fixed({ maxAttempts: 32_767, delay: Duration.seconds(1), jitterPct: 100, on: [RetryAgain] }),
+  retention: Retention.days(7),
+});
+
 export const DEFINITIONS = Definitions({
   tasks: [
     implement(quickLowest, async (_attempt, input) => ok({ n: input.n + 1 })),
     implement(quickHighest, async (_attempt, input) => ok({ n: input.n + 2 })),
+    implement(retryOnBounds, async (attempt, input) =>
+      attempt.number === 1 ? err(RetryAgain()) : ok({ n: input.n, attempt: attempt.number }),
+    ),
   ],
 });
 

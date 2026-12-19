@@ -23,7 +23,7 @@ use horsies_core::host::{
     GraphTextBuilder, GraphTextFuture, HandlerError, HostBodyEnd, NamedChildStartHook,
     OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks, RunStopRequest, StoredValueOwner,
     StoredValueTypeCheck, TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistry,
-    TextGraphBuilder, UnhandledMaybeOutcome, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
+    TextGraphBuilder, UnhandledMaybeOutcome, WorkflowCode, WorkflowCodeKey,
 };
 use horsies_core::refusal::{BoundedText, RegisteredName};
 use horsies_core::testing::{
@@ -39,6 +39,7 @@ use uuid::Uuid;
 
 use crate::attempt::{CoreAttempt, StopSlot};
 use crate::call::callback::{CallbackWait, JsCallback};
+use crate::declared_number::{code_key_version, segment_limit, WideNumber};
 use crate::durable_context::{workflow_origin_json, CoreDurableContext, CoreStepTx, StepTxMsg};
 use crate::value_codec::{
     JsStoredValueTypeCheck, JsStoredValueTypeChecker, JsValueCodec, NativeCodecArg,
@@ -71,17 +72,21 @@ pub struct CodeManifestDto {
     pub has_value_codec: bool,
 }
 
+/// A durable body of the app. The version and the segment limit are read wide,
+/// as the definitions bundle reads them: the check refuses a number outside
+/// its bound, never the code registration (see [`build_workflow_code`]).
 #[derive(Debug, Deserialize)]
 pub struct DurableWorkflowEntryDto {
     pub name: String,
-    pub version: i16,
-    pub max_steps_per_segment: u32,
+    pub version: WideNumber,
+    pub max_steps_per_segment: WideNumber,
 }
 
+/// A graph builder of the app; its version is read wide.
 #[derive(Debug, Deserialize)]
 pub struct GraphWorkflowEntryDto {
     pub name: String,
-    pub version: i16,
+    pub version: WideNumber,
 }
 
 #[derive(Debug, Deserialize)]
@@ -93,7 +98,7 @@ pub enum ValueTypeOwnerDto {
     WorkflowOutcome {
         owner_key: String,
         name: String,
-        version: i16,
+        version: WideNumber,
     },
     #[serde(rename = "TASK_INPUT")]
     TaskInput { owner_key: String, name: String },
@@ -101,7 +106,7 @@ pub enum ValueTypeOwnerDto {
     WorkflowInput {
         owner_key: String,
         name: String,
-        version: i16,
+        version: WideNumber,
     },
 }
 
@@ -393,7 +398,9 @@ pub fn build_app_code_parts(
             .as_ref()
             .ok_or_else(|| "value_types registered without typeCheck callback".to_owned())?;
         for entry in dto.value_types {
-            let (owner, owner_key) = convert_value_type_owner(entry)?;
+            let Some((owner, owner_key)) = convert_value_type_owner(entry)? else {
+                continue;
+            };
             let _prev = value_types.insert(
                 owner,
                 JsStoredValueTypeCheck::new(owner_key, Arc::clone(checker)),
@@ -474,6 +481,31 @@ pub fn build_child_start_hooks(
     Ok(ChildStartHook::Run(hooks))
 }
 
+/// The segment limit under which a durable body is registered when its
+/// declared limit is outside its bound, and under which the code of `check`
+/// alone registers every body (`pure.rs`). No body runs under it: the
+/// definitions bundle declares the same number for the version, the check
+/// refuses it (`VALUE_OUT_OF_BOUND`), and `create` and `TestRuntime.create`
+/// build no client; the code of `check` alone runs no body. Because the value
+/// is never read, any limit inside the bound serves.
+pub const UNREAD_SEGMENT_LIMIT: SegmentStepLimit = match SegmentStepLimit::new(1_000) {
+    Ok(limit) => limit,
+    Err(_) => panic!("1,000 steps is inside the bound of a segment limit"),
+};
+
+/// The workflow code of the durable bodies and graph builders of a code
+/// manifest.
+///
+/// A number of an entry is never refused here: the check owns its bound.
+/// - A version outside the code key (1 to 32,767) registers no code: the check
+///   refuses the declaration of that version (`VALUE_OUT_OF_BOUND`), and with no
+///   code under it no second problem names it.
+/// - A durable body with a segment limit outside its bound is registered under
+///   [`UNREAD_SEGMENT_LIMIT`], so that the check reports the limit once
+///   (`VALUE_OUT_OF_BOUND`) and never a missing body.
+///
+/// Errors: a body or builder with no callback, a name that the code key cannot
+/// hold, and a version registered twice (defects of the package).
 pub fn build_workflow_code(
     durable_entries: &[DurableWorkflowEntryDto],
     graph_entries: &[GraphWorkflowEntryDto],
@@ -489,37 +521,39 @@ pub fn build_workflow_code(
         let dispatcher = durable_cb.ok_or_else(|| {
             format!(
                 "durable workflow {} v{} registered without durableBody callback",
-                entry.name, entry.version
+                entry.name, entry.version.0
             )
         })?;
+        let Some(version) = code_key_version(&entry.version.0) else {
+            continue;
+        };
         let key = WorkflowCodeKey {
             name: RegisteredName::new(entry.name.clone()).map_err(|e| e.to_string())?,
-            version: WorkflowVersionNumber::new(entry.version).map_err(|e| e.to_string())?,
+            version,
         };
-        let limit =
-            SegmentStepLimit::new(entry.max_steps_per_segment).map_err(|e| e.to_string())?;
+        let limit = segment_limit(&entry.max_steps_per_segment.0).unwrap_or(UNREAD_SEGMENT_LIMIT);
+        let body = Arc::new(JsDurableBody {
+            workflow_name: entry.name.clone(),
+            version: version.get(),
+            dispatcher: Arc::clone(dispatcher),
+        });
         workflows
-            .register_durable(
-                key,
-                limit,
-                Arc::new(JsDurableBody {
-                    workflow_name: entry.name.clone(),
-                    version: entry.version,
-                    dispatcher: Arc::clone(dispatcher),
-                }),
-            )
+            .register_durable(key, limit, body)
             .map_err(|e| e.to_string())?;
     }
     for entry in graph_entries {
         let dispatcher = graph_cb.ok_or_else(|| {
             format!(
                 "graph workflow {} v{} registered without graphBuilder callback",
-                entry.name, entry.version
+                entry.name, entry.version.0
             )
         })?;
+        let Some(version) = code_key_version(&entry.version.0) else {
+            continue;
+        };
         let key = WorkflowCodeKey {
             name: RegisteredName::new(entry.name.clone()).map_err(|e| e.to_string())?,
-            version: WorkflowVersionNumber::new(entry.version).map_err(|e| e.to_string())?,
+            version,
         };
         let builder = Arc::new(TextGraphBuilder(JsGraphTextBuilder {
             dispatcher: Arc::clone(dispatcher),
@@ -531,39 +565,49 @@ pub fn build_workflow_code(
     Ok(workflows)
 }
 
-fn convert_value_type_owner(dto: ValueTypeOwnerDto) -> Result<(StoredValueOwner, String), String> {
-    match dto {
-        ValueTypeOwnerDto::TaskOutcome { owner_key, name } => Ok((
-            StoredValueOwner::TaskOutcome(RegisteredName::new(name).map_err(|e| e.to_string())?),
-            owner_key,
-        )),
+/// The owner of a value type check and its key, or none for a workflow
+/// version outside the code key: no body or builder is registered under that
+/// version (see [`build_workflow_code`]).
+///
+/// Errors: a name that the owner cannot hold (a defect of the package).
+fn convert_value_type_owner(
+    dto: ValueTypeOwnerDto,
+) -> Result<Option<(StoredValueOwner, String)>, String> {
+    let registered = |name: String| RegisteredName::new(name).map_err(|e| e.to_string());
+    let owner = match dto {
+        ValueTypeOwnerDto::TaskOutcome { owner_key, name } => {
+            (StoredValueOwner::TaskOutcome(registered(name)?), owner_key)
+        }
+        ValueTypeOwnerDto::TaskInput { owner_key, name } => {
+            (StoredValueOwner::TaskInput(registered(name)?), owner_key)
+        }
         ValueTypeOwnerDto::WorkflowOutcome {
             owner_key,
             name,
             version,
-        } => Ok((
-            StoredValueOwner::WorkflowOutcome {
-                name: RegisteredName::new(name).map_err(|e| e.to_string())?,
-                version: WorkflowVersionNumber::new(version).map_err(|e| e.to_string())?,
-            },
-            owner_key,
-        )),
-        ValueTypeOwnerDto::TaskInput { owner_key, name } => Ok((
-            StoredValueOwner::TaskInput(RegisteredName::new(name).map_err(|e| e.to_string())?),
-            owner_key,
-        )),
+        } => {
+            let Some(version) = code_key_version(&version.0) else {
+                return Ok(None);
+            };
+            let name = registered(name)?;
+            (
+                StoredValueOwner::WorkflowOutcome { name, version },
+                owner_key,
+            )
+        }
         ValueTypeOwnerDto::WorkflowInput {
             owner_key,
             name,
             version,
-        } => Ok((
-            StoredValueOwner::WorkflowInput {
-                name: RegisteredName::new(name).map_err(|e| e.to_string())?,
-                version: WorkflowVersionNumber::new(version).map_err(|e| e.to_string())?,
-            },
-            owner_key,
-        )),
-    }
+        } => {
+            let Some(version) = code_key_version(&version.0) else {
+                return Ok(None);
+            };
+            let name = registered(name)?;
+            (StoredValueOwner::WorkflowInput { name, version }, owner_key)
+        }
+    };
+    Ok(Some(owner))
 }
 
 /// Register one JS notice handler on an `EventHandlerSet`.
