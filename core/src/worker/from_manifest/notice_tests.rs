@@ -9,7 +9,10 @@
 //! - a held send of a caller's transaction is relayed at its relay notice,
 //!   well before the recovery turn: the notice that the test drains, the
 //!   notice that the commit watch of a client's dispatch sends, and, with no
-//!   watch, the notice that the next claim turn drains;
+//!   watch, the notice that the next claim turn drains; a held send whose
+//!   notice went out while no worker listened is relayed by the pass at the
+//!   start of the next worker's relay loop, before its first full recovery
+//!   turn;
 //! - the stop of a running task reaches its child by its notice; with the
 //!   notice lost by a cut of the listener's connection, by the stop poll at
 //!   the reconnect; with the notice never sent, by the stop poll after the
@@ -500,6 +503,79 @@ async fn a_held_call_whose_commit_no_watch_saw_is_relayed_after_the_next_claim_t
     let stopped = worker.stop().await;
     assert_stopped_clean(&stopped);
     assert_nothing_left(Path::new(&pid_file), &[&database]).await;
+    database.drop().await;
+}
+
+/// Waits until every owed notice is sent: the drain that the commit watch of
+/// a client pokes took them out of the outbox.
+async fn until_owed_notices_sent(database: &TestDatabase) {
+    until("the owed notices are sent", END_WAIT, || async {
+        let owed: i64 = database
+            .client()
+            .query_one("SELECT count(*) FROM horsies.horsies_notice_outbox", &[])
+            .await
+            .expect("read the owed notices")
+            .get(0);
+        owed == 0
+    })
+    .await;
+}
+
+/// Whether the held command `command_id` is still queued.
+async fn is_queued(database: &TestDatabase, command_id: Uuid) -> bool {
+    database
+        .client()
+        .query_one(
+            "SELECT applied_at IS NULL FROM horsies.horsies_caller_commands WHERE command_id = $1",
+            &[&command_id],
+        )
+        .await
+        .expect("read the held command")
+        .get(0)
+}
+
+/// A caller commits a held call while no worker runs: the commit watch of
+/// its client sends the relay notice, and no listener hears it. The next
+/// worker LISTENs the relay channel at its boot, after that notice, so no
+/// notice wakes its relay loop for this call. The loop passes once when it
+/// starts: the worker relays the call when it serves, before its first full
+/// recovery turn (one check interval after it serves).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_call_whose_notice_went_out_before_the_worker_listened_is_relayed_when_its_relay_loop_starts(
+) {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let (first, first_pid_file, class, pool) = idle_worker(&database, &dir).await;
+    let first_stopped = first.stop().await;
+    assert_stopped_clean(&first_stopped);
+
+    let (task_run_id, client) = commit_held_send_of_a_client(database.url(), class).await;
+    until_owed_notices_sent(&database).await;
+    let _closed = client.close_own_pools().await;
+    assert!(
+        is_queued(&database, task_run_id).await,
+        "no worker runs, so the held send stays queued"
+    );
+
+    let second_pid_file = dir.file("second.pid");
+    let command = child_answering_every_run(Path::new(&second_pid_file), ANSWER);
+    let manifest = parsed(&worker_document_on(database.url(), &command));
+    let check_interval = Duration::from_micros(manifest.recovery.check_interval_micros.0.get());
+    let started_from = database_now(&database).await;
+    let second = RunningWorker::start(manifest, definitions());
+    let relayed_after = relay_delay(&database, &pool, task_run_id, started_from).await;
+    pool.close();
+    assert!(
+        relayed_after < check_interval,
+        "relayed {relayed_after:?} after the start of the worker; its first full recovery turn \
+         comes one check interval ({check_interval:?}) after it serves, and the pass at the start \
+         of its relay loop comes when it serves"
+    );
+
+    let second_stopped = second.stop().await;
+    assert_stopped_clean(&second_stopped);
+    assert_nothing_left(Path::new(&first_pid_file), &[]).await;
+    assert_nothing_left(Path::new(&second_pid_file), &[&database]).await;
     database.drop().await;
 }
 
