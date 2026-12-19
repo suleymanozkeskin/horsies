@@ -226,7 +226,8 @@ async def test_flt_08_repro_a_reply_lost_until_give_up_gives_the_maybe_outcome(
     assert isinstance(created, horsies.Ok), created
     async with created.value as rt:
         rt.lose_reply_until_give_up(horsies.CallName.SEND)
-        lost = await rt.app.send(prog.echo, Label(label='until-give-up'), give_up_after=timedelta(seconds=2))
+        # The bound is the client's `give_up_after` (5 s by default); a call takes no bound of its own.
+        lost = await rt.app.send(prog.echo, Label(label='until-give-up'))
         assert isinstance(lost, horsies.MaybeSent) and isinstance(lost.reason, horsies.LostReply), lost
 
 
