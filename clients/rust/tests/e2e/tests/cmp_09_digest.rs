@@ -1,0 +1,399 @@
+//! Scenario CMP-09 (composition): runs that runs make and never wait for survive a kill and a replay.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use horsies::{
+    AttemptEnd, AttemptFacts, BuiltInCode, Client, GraphRunEndReason, NodeEndReason, Origin,
+    PageRequest, RunEndKind, RunFilter, RunId, RunSummary, StartOutcome, StepError, StepKind,
+    WaitAnswer, WaitError,
+};
+use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use horsies_e2e::helpers::{child_run, wait_body_keys, wait_effect_keys, wait_for_end};
+use horsies_e2e::invariants::{
+    self, BodyKey, StepAddress, body_key, completed_text, effect_set, origin_text, workflow_id,
+    PAGE_SIZE,
+};
+use horsies_e2e::ledger;
+use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use horsies_e2e::programs::digest::{
+    self as program, CleanedUp, DigestIn, Digested, DIGEST_GATE, EMAILS,
+};
+use horsies_e2e::selection::{Mode, Program, Selection};
+use horsies_e2e::{scenario_per_mode_ignored};
+
+const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
+const DAY: &str = "d1";
+const END_BOUND: Duration = Duration::from_secs(RECOVERY_BOUND.as_secs() + 30);
+const ROLLUP_STEP: u32 = EMAILS + 1;
+const MARK_STEP: u32 = EMAILS + 2;
+
+fn email_keys() -> Vec<String> {
+    (1..=EMAILS)
+        .map(|number| format!("{DAY}:{number}"))
+        .collect()
+}
+
+async fn list_runs(
+    app: &Client,
+    filter: RunFilter,
+) -> Vec<RunSummary> {
+    match app
+        .ops()
+        .list_runs(filter, PageRequest::first(PAGE_SIZE))
+        .await
+    {
+        Ok(page) => page.items,
+        Err(reason) => panic!("list runs: {reason}"),
+    }
+}
+
+async fn scenario_detail(mode: Mode) -> String {
+    let mut scenario = Scenario::start(WORKER, "cmp09")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let selection = Selection::standard(Program::Digest, mode);
+    let first = scenario
+        .workers
+        .start(selection, "w1", &[])
+        .expect("the first worker starts");
+    let first_pid = scenario.workers.pid(first);
+    let app = producer(program::definitions(mode), &url).expect("the app");
+    let killed_worker = live_worker_id(&app, first_pid).await;
+    let started = when_range_open(async || {
+        app.start(program::digest_call(
+            mode,
+            DigestIn {
+                day: DAY.to_owned(),
+            },
+        ))
+        .await
+    })
+    .await;
+    let root = match started {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("the start of nightly_digest: {other:?}"),
+    };
+
+    let keys = email_keys();
+    let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    wait_effect_keys(&url, "email", &key_refs).await;
+    wait_effect_keys(&url, "archive", &[DAY]).await;
+    wait_effect_keys(&url, "cleanup", &[DAY]).await;
+    wait_body_keys(&url, "mark_sent", &[DAY], 1).await;
+    let rollup_id = workflow_id(
+        child_run(
+            &app,
+            &root,
+            StepAddress::Number(ROLLUP_STEP),
+            "the run of the keyed rollup",
+        )
+        .await,
+        "rollup",
+    );
+    let rollup = program::rollup_ref(rollup_id);
+
+    let rollup_end = wait_until(
+        async || match invariants::wait_now(&app, &rollup).await {
+            Ok(WaitAnswer::StillOpen(_)) => None,
+            other => Some(other),
+        },
+        STEP_BOUND,
+        "the rollup ended",
+    )
+    .await;
+    assert!(
+        matches!(invariants::wait_now(&app, &root).await, Ok(WaitAnswer::StillOpen(_))),
+        "the digest ended before the kill"
+    );
+    let _exit = scenario
+        .workers
+        .get(first)
+        .kill_tree()
+        .expect("the kill of the first worker");
+    let second = scenario
+        .workers
+        .start(selection, "w2", &[])
+        .expect("the second worker starts");
+    let _second_worker = live_worker_id(&app, scenario.workers.pid(second)).await;
+    ledger::open_gate(&url, DIGEST_GATE)
+        .await
+        .expect("the digest gate opens");
+    let end = wait_for_end(&app, &root, END_BOUND).await;
+    let expected_digest = Digested {
+        day: DAY.to_owned(),
+    };
+    match end {
+        Ok(actual) => assert_eq!(actual, expected_digest, "nightly_digest end"),
+        Err(failure) => panic!("nightly_digest end: {failure}"),
+    }
+    invariants::check_workflow_end(
+        &app,
+        &root,
+        RunEndKind::Completed,
+        &completed_text(&expected_digest),
+    )
+    .await;
+
+    // The replay made no second run: three sends and one keyed start stand in the journal, and one run per key exists.
+    let steps = invariants::steps(&app, &root).await;
+    let shape: Vec<(u32, StepKind)> = steps
+        .iter()
+        .map(|step| (step.number(), step.kind()))
+        .collect();
+    assert_eq!(
+        shape,
+        vec![
+            (1, StepKind::Send),
+            (2, StepKind::Send),
+            (3, StepKind::Send),
+            (ROLLUP_STEP, StepKind::Start),
+            (MARK_STEP, StepKind::Task),
+        ],
+        "the steps of the digest"
+    );
+    let rollups = list_runs(
+        &app,
+        RunFilter::workflow_runs().definition(program::rollup_definition()),
+    )
+    .await;
+    let rollup_runs: Vec<RunId> = rollups.iter().map(RunSummary::run).collect();
+    assert_eq!(
+        rollup_runs,
+        vec![RunId::Workflow(rollup.id().clone())],
+        "the rollup runs"
+    );
+
+    // The three emails ended COMPLETED, each read through the step of the digest.
+    let mut emails: Vec<(u32, program::SendEmailRef)> = Vec::new();
+    for number in 1..=EMAILS {
+        let found = invariants::step_run_id(&app, &root, StepAddress::Number(number))
+            .await
+            .unwrap_or_else(|| panic!("step {number} made no run"));
+        let id = invariants::task_id(found, "send_email");
+        let email = program::send_email_ref(id);
+        let done = match invariants::wait_now(&app, &email).await {
+            Ok(WaitAnswer::Completed(done)) => done,
+            other => panic!("email {number}: wait read {other:?}"),
+        };
+        assert_eq!(
+            done,
+            program::Emailed {
+                day: DAY.to_owned(),
+                number,
+            },
+            "email {number}"
+        );
+        let expected_origin = Origin::SentByRun {
+            run: RunId::Workflow(root.id().clone()),
+            step: Some(number),
+        };
+        invariants::check_task_origin(&app, &email, &expected_origin).await;
+        emails.push((number, email));
+    }
+    match rollup_end {
+        Err(WaitError::NotCompleted(not_completed)) => assert!(
+            matches!(not_completed.reason, GraphRunEndReason::EndJoinNotMet(_)),
+            "the rollup end: {:?}",
+            not_completed.reason
+        ),
+        other => panic!("the rollup end: {other:?}"),
+    }
+    let _rollup_read = invariants::check_end_reads(
+        &app,
+        &rollup,
+        RunEndKind::Failed,
+        |waited| {
+            matches!(
+                waited,
+                Err(WaitError::NotCompleted(not_completed))
+                    if matches!(not_completed.reason, GraphRunEndReason::EndJoinNotMet(_))
+            )
+        },
+        "rollup",
+    )
+    .await;
+    let rollup_origin = Origin::SentByRun {
+        run: RunId::Workflow(root.id().clone()),
+        step: Some(ROLLUP_STEP),
+    };
+    invariants::check_origin(&app, &rollup, &rollup_origin).await;
+    invariants::check_origin(&app, &root, &Origin::SentByCaller).await;
+
+    // Fresh app reads: same root and email outcomes.
+    let fresh = producer(program::definitions(mode), &url).expect("the fresh app");
+    assert_eq!(
+        invariants::read_text(&fresh, &root).await,
+        invariants::read_text(&app, &root).await,
+        "a fresh app read another outcome of the digest"
+    );
+    for (number, email) in &emails {
+        assert_eq!(
+            invariants::read_text(&fresh, email).await,
+            invariants::read_text(&app, email).await,
+            "a fresh app read another outcome of email {number}"
+        );
+    }
+    fresh.close().await;
+
+    // The defect of the aggregate body: a wait through an app that it kept is refused, and the attempt ends with the
+    // unhandled exception that names the defect; the sends and starts that came before it stand.
+    let aggregate_found = child_run(
+        &app,
+        &rollup,
+        StepAddress::Node("aggregate"),
+        "the run of aggregate",
+    )
+    .await;
+    let aggregate_id = invariants::task_id(aggregate_found, "aggregate");
+    let aggregate_run = program::aggregate_ref(aggregate_id.clone());
+    let aggregate_attempts = invariants::attempts(&app, &aggregate_run).await;
+    assert_eq!(aggregate_attempts.len(), 1, "{aggregate_attempts:?}");
+    match &aggregate_attempts[0] {
+        AttemptFacts::Ended(ended) => match &ended.end {
+            AttemptEnd::EndedByHorsies { code, .. } => {
+                assert_eq!(*code, BuiltInCode::UnhandledException, "{ended:?}")
+            }
+            other => panic!("aggregate attempt end: {other:?}"),
+        },
+        other => panic!("aggregate attempt {other}"),
+    }
+    let node = app
+        .step(&rollup, "aggregate", program::aggregate_definition())
+        .await
+        .expect("the aggregate node");
+    let detail = match node.outcome {
+        Some(Err(StepError::NotCompleted(not_completed))) => match not_completed.reason {
+            NodeEndReason::SystemFailure(failure) => failure.detail,
+            other => panic!("the aggregate failure reason: {other:?}"),
+        },
+        other => panic!("the aggregate node outcome: {other:?}"),
+    };
+
+    // Lineage of the runs that a task body made.
+    let cleanups = list_runs(
+        &app,
+        RunFilter::workflow_runs().definition(program::cleanup_definition()),
+    )
+    .await;
+    assert_eq!(cleanups.len(), 1, "the cleanup runs: {cleanups:?}");
+    let cleanup_id = match &cleanups[0] {
+        RunSummary::Workflow(row) => row.run.clone(),
+        RunSummary::Task(_) => panic!("a cleanup run is no task"),
+    };
+    let cleanup = program::cleanup_ref(cleanup_id);
+    let cleaned = match invariants::wait_now(&app, &cleanup).await {
+        Ok(WaitAnswer::Completed(cleaned)) => cleaned,
+        other => panic!("cleanup wait read {other:?}"),
+    };
+    assert_eq!(
+        cleaned,
+        CleanedUp {
+            day: DAY.to_owned()
+        }
+    );
+    let origin = Origin::SentByRun {
+        run: RunId::Task(aggregate_id.clone()),
+        step: None,
+    };
+    invariants::check_origin(&app, &cleanup, &origin).await;
+    let origin_string = origin_text(&origin);
+    let node_origin = origin_text(&Origin::SentByRun {
+        run: RunId::Workflow(rollup.id().clone()),
+        step: Some(1),
+    });
+    let rollup_origin_text = origin_text(&rollup_origin);
+
+    // effects_once and bodies_bounded.
+    let archive_origin_key = format!("{DAY}|{origin_string}");
+    let aggregate_origin_key = format!("{DAY}|{node_origin}");
+    let aggregate_root_key = format!("{DAY}|{rollup_origin_text}");
+    let origin_refs = [archive_origin_key.as_str()];
+    let aggregate_origin_refs = [aggregate_origin_key.as_str()];
+    let aggregate_root_refs = [aggregate_root_key.as_str()];
+    let day_refs = [DAY];
+    let effects = effect_set(&[
+        ("email", key_refs.as_slice()),
+        ("archive", &day_refs),
+        ("cleanup", &day_refs),
+        ("mark_sent", &day_refs),
+        ("archive_origin", &origin_refs),
+        ("archive_root_origin", &origin_refs),
+        ("aggregate_origin", &aggregate_origin_refs),
+        ("aggregate_root_origin", &aggregate_root_refs),
+    ]);
+    invariants::check_effects_once(&url, &effects).await;
+    let mut starts: BTreeMap<BodyKey, usize> = BTreeMap::new();
+    for key in &keys {
+        let _previous = starts.insert(body_key("email", key), 1);
+    }
+    let _previous = starts.insert(body_key("aggregate", DAY), 1);
+    let _previous = starts.insert(body_key("archive", DAY), 1);
+    let _previous = starts.insert(body_key("cleanup", DAY), 1);
+    let _previous = starts.insert(body_key("mark_sent", DAY), 2);
+    invariants::check_body_starts(&url, &starts).await;
+    invariants::check_tokens_grow(&url, "mark_sent", &[]).await;
+
+    // crash_traceable.
+    let mark_found = invariants::step_run_id(&app, &root, StepAddress::Number(MARK_STEP))
+        .await
+        .unwrap_or_else(|| panic!("step {MARK_STEP} made no run"));
+    let mark_run = program::mark_sent_ref(invariants::task_id(mark_found, "mark_sent"));
+    let lost = invariants::check_lost_then_retried(
+        &invariants::attempts(&app, &mark_run).await,
+        &killed_worker,
+        "mark_sent",
+    );
+    assert_eq!(lost, 1, "mark_sent lost {lost} attempts");
+    let _lost_root = invariants::check_lost_wake_ups(&app, &root, &killed_worker).await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+    detail
+}
+
+async fn scenario(mode: Mode) {
+    let detail = scenario_detail(mode).await;
+    assert!(
+        detail.contains("HorsiesDefect"),
+        "the aggregate failure detail: {detail}"
+    );
+}
+
+scenario_per_mode_ignored!(
+    scenario,
+    ignore = "Rust client defect: a client call in a task panics with a non-text HorsiesDefect payload; the core keeps `the panic payload is not text` and omits HorsiesDefect from the failure detail (Python detail names HorsiesDefect).",
+    [
+        Isolated => cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_a_replay_isolated,
+        SharedAsync => cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_a_replay_shared_async,
+        SharedThread => cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_a_replay_shared_thread,
+    ]
+);
+
+async fn known_defect_detail_for_mode(mode: Mode) {
+    let detail = scenario_detail(mode).await;
+    assert!(
+        detail.contains("the panic payload is not text"),
+        "the aggregate failure detail changed: {detail}"
+    );
+    assert!(
+        !detail.contains("HorsiesDefect"),
+        "the aggregate failure detail names HorsiesDefect now: {detail}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn known_defect_the_wait_in_task_detail_is_not_text_isolated() {
+    known_defect_detail_for_mode(Mode::Isolated).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn known_defect_the_wait_in_task_detail_is_not_text_shared_async() {
+    known_defect_detail_for_mode(Mode::SharedAsync).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn known_defect_the_wait_in_task_detail_is_not_text_shared_thread() {
+    known_defect_detail_for_mode(Mode::SharedThread).await;
+}

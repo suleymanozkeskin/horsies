@@ -1287,7 +1287,8 @@ pub async fn check_lost_wake_ups_with<W: WorkflowRef>(
 
 // --- Lineage
 
-fn origin_text(origin: &Origin) -> String {
+/// A stable text of an origin, for ledger keys and messages: the Debug form with its fields and ids.
+pub fn origin_text(origin: &Origin) -> String {
     format!("{origin:?}")
 }
 

@@ -34,6 +34,56 @@ pub enum Program {
     Repricing,
     /// DUR-04: recorded values, published values and change waits.
     PriceWatch,
+    /// CMP-01: batch fulfilment on uniform isolated seats.
+    FulfilmentIsolated,
+    /// CMP-01: batch fulfilment on uniform shared async seats.
+    FulfilmentSharedAsync,
+    /// CMP-01: batch fulfilment on uniform shared thread seats.
+    FulfilmentSharedThread,
+    /// CMP-01: batch fulfilment with mixed seats.
+    FulfilmentMixed,
+    /// CMP-04: account settlement, children end every way through a worker kill.
+    Settlement,
+    /// CMP-07: org-chart recursion and an end-hook chain at the tree depth limit.
+    OrgChart,
+    /// CMP-09: nightly digest, runs that runs make and never wait for.
+    Digest,
+    /// DUR-05: a meter rolls into a new segment on version 2.
+    Meter,
+    /// DUR-02: ledger posting through inline and database steps.
+    LedgerPosting,
+    /// SIG-03: expense approval graph with signal-wait nodes.
+    Approvals,
+    /// SIG-04: quote negotiation with signal replies.
+    Quotes,
+    /// DUR-06: failure catalogue of step body ends.
+    Failures,
+    /// SIG-05: graceful shutdown of import jobs.
+    Imports,
+    /// GRF-01: invoice graphs.
+    Invoices,
+    /// GRF-02: graph join edge cases.
+    Joins,
+    /// GRF-02: graph join edge cases on a worker with one seat.
+    JoinsOneSeat,
+    /// CTL-01: the data pipeline.
+    Pipeline,
+    /// CTL-02 and CTL-03: batch payouts.
+    Payouts,
+    /// CTL-04: fraud review task cancel scopes.
+    Reviews,
+    /// CTL-05: claims desk pause, signals and timers.
+    Claims,
+    /// CTL-05: claims desk on bodies that ignore their stop request.
+    ClaimsStubborn,
+    /// CTL-06: fleet supervisor, queued checkpoint, caller signals the listener.
+    FleetCallerQueued,
+    /// CTL-06: fleet supervisor, queued checkpoint, the supervisor signals the listener.
+    FleetSupervisorQueued,
+    /// CTL-06: fleet supervisor, inline checkpoint, caller signals the listener.
+    FleetCallerInline,
+    /// CTL-07: refund desk reruns.
+    Refunds,
 }
 
 impl Program {
@@ -49,6 +99,31 @@ impl Program {
             Program::ReleaseTrain => "release_train",
             Program::Repricing => "repricing",
             Program::PriceWatch => "price_watch",
+            Program::FulfilmentIsolated => "fulfilment_isolated",
+            Program::FulfilmentSharedAsync => "fulfilment_shared_async",
+            Program::FulfilmentSharedThread => "fulfilment_shared_thread",
+            Program::FulfilmentMixed => "fulfilment_mixed",
+            Program::Settlement => "settlement",
+            Program::OrgChart => "org_chart",
+            Program::Digest => "digest",
+            Program::Meter => "dur05_meter",
+            Program::LedgerPosting => "ledger_posting",
+            Program::Approvals => "approvals",
+            Program::Quotes => "quotes",
+            Program::Failures => "failures",
+            Program::Imports => "imports",
+            Program::Invoices => "invoices",
+            Program::Joins => "joins",
+            Program::JoinsOneSeat => "joins_one_seat",
+            Program::Pipeline => "pipeline",
+            Program::Payouts => "payouts",
+            Program::Reviews => "reviews",
+            Program::Claims => "claims",
+            Program::ClaimsStubborn => "claims_stubborn",
+            Program::FleetCallerQueued => "fleet_caller_queued",
+            Program::FleetSupervisorQueued => "fleet_supervisor_queued",
+            Program::FleetCallerInline => "fleet_caller_inline",
+            Program::Refunds => "refunds",
         }
     }
 
@@ -64,6 +139,31 @@ impl Program {
             "release_train" => Ok(Program::ReleaseTrain),
             "repricing" => Ok(Program::Repricing),
             "price_watch" => Ok(Program::PriceWatch),
+            "fulfilment_isolated" => Ok(Program::FulfilmentIsolated),
+            "fulfilment_shared_async" => Ok(Program::FulfilmentSharedAsync),
+            "fulfilment_shared_thread" => Ok(Program::FulfilmentSharedThread),
+            "fulfilment_mixed" => Ok(Program::FulfilmentMixed),
+            "settlement" => Ok(Program::Settlement),
+            "org_chart" => Ok(Program::OrgChart),
+            "digest" => Ok(Program::Digest),
+            "dur05_meter" => Ok(Program::Meter),
+            "ledger_posting" => Ok(Program::LedgerPosting),
+            "approvals" => Ok(Program::Approvals),
+            "quotes" => Ok(Program::Quotes),
+            "failures" => Ok(Program::Failures),
+            "imports" => Ok(Program::Imports),
+            "invoices" => Ok(Program::Invoices),
+            "joins" => Ok(Program::Joins),
+            "joins_one_seat" => Ok(Program::JoinsOneSeat),
+            "pipeline" => Ok(Program::Pipeline),
+            "payouts" => Ok(Program::Payouts),
+            "reviews" => Ok(Program::Reviews),
+            "claims" => Ok(Program::Claims),
+            "claims_stubborn" => Ok(Program::ClaimsStubborn),
+            "fleet_caller_queued" => Ok(Program::FleetCallerQueued),
+            "fleet_supervisor_queued" => Ok(Program::FleetSupervisorQueued),
+            "fleet_caller_inline" => Ok(Program::FleetCallerInline),
+            "refunds" => Ok(Program::Refunds),
             other => Err(SelectionError::Unknown {
                 variable: PROGRAM_VARIABLE,
                 text: other.to_owned(),
