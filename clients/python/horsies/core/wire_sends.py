@@ -74,6 +74,7 @@ from horsies.core.outcome_map import (
     not_read,
 )
 from horsies.core.refusals import RepairedWrite, WireRefusal, decode_refusal
+from horsies.core.run_limit_key import limit_key_field, limit_key_json
 from horsies.core.telemetry import trace_of
 
 if TYPE_CHECKING:
@@ -140,8 +141,8 @@ def _encode_once[K, W, F](
     return key_cls(key=key._key, keep=keep)
 
 
-# SAFETY: `input_val` is the caller's input of any type; it goes unchanged to the key function that the run limit declared for that input, and `_encoded` checks the key that the function gives.
-def _encode_run_limit[W, I, C](
+# SAFETY: `input_val` is the caller's input of any type; it goes unchanged to `limit_key_json`, which hands it to the key function that the run limit declared for that input.
+def encode_run_limit[W, I, C](
     run_limit: RunLimit | KeyedRunLimit | None,
     input_val: object,
     whole_cls: Callable[..., W],
@@ -150,22 +151,28 @@ def _encode_run_limit[W, I, C](
     call: CallName,
     field: str,
 ) -> W | I | C | None | InvalidCall:
-    """The wire form of a run limit, or the `InvalidCall` when the limit key of the input cannot be encoded."""
+    """The wire form of a run limit, or the `InvalidCall` when the limit key of the input cannot be encoded. A send, a
+    recorded send and a recorded start each name their limit in this form; the core makes the key."""
     from horsies._definitions import RunLimit
 
     if run_limit is None:
         return None
     if isinstance(run_limit, RunLimit):
         return whole_cls(limit=run_limit._name)
-    if run_limit._scope == 'CREATING_RUN':
-        return creating_cls(limit=run_limit._limit._name)
-    if run_limit._field is not None and run_limit._key_fn is not None:
-        key_val = run_limit._key_fn(input_val)
-        encoded_key = _encoded(key_val, call, field)
-        if isinstance(encoded_key, InvalidCall):
-            return encoded_key
-        return field_cls(limit=run_limit._limit._name, field=run_limit._field, value=encoded_key)
-    return None
+    match run_limit._scope:
+        case 'CREATING_RUN':
+            return creating_cls(limit=run_limit._limit._name)
+        case 'INPUT_FIELD':
+            encoded_key = limit_key_json(run_limit, input_val, call.value)
+            if isinstance(encoded_key, Err):
+                return _input_invalid(call, field, encoded_key.error.message)
+            return field_cls(
+                limit=run_limit._limit._name,
+                field=limit_key_field(run_limit, call.value),
+                value=encoded_key.value,
+            )
+        case other:
+            raise HorsiesDefect(call.value, f'a keyed run limit has the scope {other!r}, which the wire does not name')
 
 
 def _input_invalid(
@@ -340,7 +347,7 @@ def build_send_task_call(
     refused_key = key_refusal(CallName.SEND, 'key', key)
     if refused_key is not None:
         return refused_key
-    rl = _encode_run_limit(
+    rl = encode_run_limit(
         task._run_limit,
         input_val,
         wo.SendTaskReqItemRunLimitWhole,
@@ -398,7 +405,7 @@ def build_send_batch_call(task: Task[Any, Any, Any], items: Sequence[SendItem[An
         refused_key = key_refusal(CallName.SEND_BATCH, 'items', getattr(it, '_key', None))
         if refused_key is not None:
             return refused_key
-        rl = _encode_run_limit(
+        rl = encode_run_limit(
             task._run_limit,
             it._input,
             wo.SendTaskBatchReqItemsItemRunLimitWhole,
@@ -463,7 +470,7 @@ def build_start_workflow_call(
     refused_key = key_refusal(CallName.START, 'key', key)
     if refused_key is not None:
         return refused_key
-    rl = _encode_run_limit(
+    rl = encode_run_limit(
         workflow._run_limit,
         input_val,
         wo.StartWorkflowReqItemRunLimitWhole,
@@ -519,7 +526,7 @@ def build_start_batch_call(workflow: WorkflowDefinition, items: Sequence[StartIt
         refused_key = key_refusal(CallName.START_BATCH, 'items', getattr(it, '_key', None))
         if refused_key is not None:
             return refused_key
-        rl = _encode_run_limit(
+        rl = encode_run_limit(
             workflow._run_limit,
             it._input,
             wo.StartWorkflowBatchReqItemsItemRunLimitWhole,
@@ -716,7 +723,7 @@ def build_signal_or_start_call(
     raw_payload = _encoded(payload, CallName.SIGNAL_OR_START, 'payload', InvalidCallCode.PAYLOAD_REFUSED)
     if isinstance(raw_payload, InvalidCall):
         return raw_payload
-    rl = _encode_run_limit(
+    rl = encode_run_limit(
         workflow._run_limit,
         input_val,
         wo.SignalOrStartWorkflowReqItemRunLimitWhole,
@@ -945,7 +952,7 @@ def build_send_in_caller_call(
     refused_key = key_refusal(CallName.SEND, 'key', key)
     if refused_key is not None:
         return refused_key
-    rl = _encode_run_limit(
+    rl = encode_run_limit(
         task._run_limit,
         input_val,
         wo.SendTaskInCallerReqCallItemRunLimitWhole,
@@ -991,7 +998,7 @@ def build_send_batch_in_caller_call(
         refused_key = key_refusal(CallName.SEND_BATCH, 'items', getattr(it, '_key', None))
         if refused_key is not None:
             return refused_key
-        rl = _encode_run_limit(
+        rl = encode_run_limit(
             task._run_limit,
             it._input,
             wo.SendTaskBatchInCallerReqCallItemsItemRunLimitWhole,
@@ -1047,7 +1054,7 @@ def build_start_in_caller_call(
     refused_key = key_refusal(CallName.START, 'key', key)
     if refused_key is not None:
         return refused_key
-    rl = _encode_run_limit(
+    rl = encode_run_limit(
         workflow._run_limit,
         input_val,
         wo.StartWorkflowInCallerReqCallItemRunLimitWhole,
@@ -1092,7 +1099,7 @@ def build_start_batch_in_caller_call(
         refused_key = key_refusal(CallName.START_BATCH, 'items', getattr(it, '_key', None))
         if refused_key is not None:
             return refused_key
-        rl = _encode_run_limit(
+        rl = encode_run_limit(
             workflow._run_limit,
             it._input,
             wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitWhole,
@@ -1188,7 +1195,7 @@ def build_signal_or_start_in_caller_call(
     raw_payload = _encoded(payload, CallName.SIGNAL_OR_START, 'payload', InvalidCallCode.PAYLOAD_REFUSED)
     if isinstance(raw_payload, InvalidCall):
         return raw_payload
-    rl = _encode_run_limit(
+    rl = encode_run_limit(
         workflow._run_limit,
         input_val,
         wo.SignalOrStartWorkflowInCallerReqCallItemRunLimitWhole,

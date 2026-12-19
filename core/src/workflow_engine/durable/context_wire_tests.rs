@@ -956,7 +956,7 @@ fn send_echo_wire_call(days: u16) -> WireCall {
         "due": {"kind": "immediate"},
         "deadline": null,
         "once": null,
-        "declared_run_limit": null,
+        "run_limit": null,
         "trace": null,
         "sent_at": null,
     }))

@@ -76,7 +76,7 @@ const CHANGED_STEPS_UPDATE_TYPES: [ParameterType; 14] = [
 
 /// The parameter types of the insert of every step row of a build: those of
 /// the update, then one array per column of [`StepDefinitionColumns`].
-const BUILT_STEPS_INSERT_TYPES: [ParameterType; 18] = [
+const BUILT_STEPS_INSERT_TYPES: [ParameterType; 19] = [
     ParameterType::Uuid,
     ParameterType::Int2,
     ParameterType::Int4Array,
@@ -94,6 +94,7 @@ const BUILT_STEPS_INSERT_TYPES: [ParameterType; 18] = [
     ParameterType::Int2Array,
     ParameterType::ByteaArray,
     ParameterType::Int4Array,
+    ParameterType::UuidArray,
     ParameterType::UuidArray,
 ];
 
@@ -207,14 +208,16 @@ impl StepStateColumns {
 }
 
 /// The columns that the build fixes for each step from its node, which no
-/// wake-up changes: the kind, the static input and the signal it waits for;
-/// one array per column, an element per step, in step order.
+/// wake-up changes: the kind, the static input, the run limit key and the
+/// signal it waits for; one array per column, an element per step, in step
+/// order.
 #[derive(Debug, Default)]
 struct StepDefinitionColumns<'s> {
     kinds: Vec<i16>,
     static_inputs: Vec<Option<&'s [u8]>>,
     signal_name_ids: Vec<Option<i32>>,
     match_key_digests: Vec<Option<Uuid>>,
+    limit_key_digests: Vec<Option<Uuid>>,
 }
 
 impl<'s> StepDefinitionColumns<'s> {
@@ -230,19 +233,20 @@ impl<'s> StepDefinitionColumns<'s> {
             columns
                 .match_key_digests
                 .push(step.signal_wait.and_then(|wait| wait.match_key_digest));
+            columns.limit_key_digests.push(step.limit_key_digest);
         }
         columns
     }
 }
 
 /// The insert of the rows of every step of one run into `steps_leaf`: one
-/// row per element of the arrays `$3` to `$18`, in step order. A graph step
+/// row per element of the arrays `$3` to `$19`, in step order. A graph step
 /// has no durable column: those are NULL.
 fn built_steps_insert_sql(steps_leaf: &str) -> String {
     format!(
         "INSERT INTO horsies.{steps_leaf} ( \
              workflow_run_id, task_run_id, child_workflow_run_id, input_digest, \
-             target_workflow_run_id, due_at, started_at, ended_at, \
+             target_workflow_run_id, limit_key_digest, due_at, started_at, ended_at, \
              inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, \
              step_seq, ended_rank, input_rank_bound, segment, remaining_members, \
              remaining_dependencies, succeeded_dependencies, failed_dependencies, \
@@ -252,7 +256,7 @@ fn built_steps_insert_sql(steps_leaf: &str) -> String {
          ) \
          SELECT \
              $1, u.task_run_id, u.child_workflow_run_id, NULL, \
-             NULL, u.due_at, u.started_at, u.ended_at, \
+             NULL, u.limit_key_digest, u.due_at, u.started_at, u.ended_at, \
              NULL, NULL, NULL, \
              u.step_seq, u.ended_rank, u.input_rank_bound, NULL, NULL, \
              u.remaining_dependencies, u.succeeded_dependencies, u.failed_dependencies, \
@@ -263,11 +267,11 @@ fn built_steps_insert_sql(steps_leaf: &str) -> String {
          FROM unnest($3::int4[], $4::int2[], $5::uuid[], $6::uuid[], $7::timestamptz[], \
                      $8::timestamptz[], $9::timestamptz[], $10::int4[], $11::int4[], \
                      $12::int2[], $13::int2[], $14::int2[], $15::int2[], $16::bytea[], \
-                     $17::int4[], $18::uuid[]) \
+                     $17::int4[], $18::uuid[], $19::uuid[]) \
               AS u(step_seq, state, task_run_id, child_workflow_run_id, due_at, \
                    started_at, ended_at, ended_rank, input_rank_bound, \
                    remaining_dependencies, succeeded_dependencies, failed_dependencies, \
-                   kind, static_input, signal_name_id, match_key_digest) \
+                   kind, static_input, signal_name_id, match_key_digest, limit_key_digest) \
          ORDER BY u.step_seq"
     )
 }
@@ -312,6 +316,7 @@ async fn insert_every_step_row_in(
             &definition.static_inputs,
             &definition.signal_name_ids,
             &definition.match_key_digests,
+            &definition.limit_key_digests,
         ],
         deadline,
     )

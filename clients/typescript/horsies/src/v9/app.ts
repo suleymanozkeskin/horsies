@@ -8,6 +8,7 @@ import { CHILD_MODE_FLAG } from "./child_flag.ts";
 import { readChildProcessState } from "./child_process_state.ts";
 import { workerEntryOf, type ProcessCommand } from "./worker_entry.ts";
 import { firstSendOptionRefusal } from "./send_option_checks.ts";
+import { runLimitWireOf } from "./run_limit_key.ts";
 import { whileRunning } from "./detached_failures.ts";
 import { scheduleProblems } from "./schedule_checks.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
@@ -1285,26 +1286,7 @@ function encodeRunLimitOption(
   limit: RunLimitInternal | undefined,
   input: unknown,
 ): SendTaskReqItemRunLimit | null {
-  if (limit === undefined) {
-    return null;
-  }
-
-  if (limit._scope === "WHOLE_LIMIT") {
-    return { kind: "whole", limit: limit.name };
-  }
-
-  if (limit._scope === "CREATING_RUN") {
-    return { kind: "creating_run", limit: limit.name };
-  }
-
-  const keyValue = limit._keyFn !== undefined ? limit._keyFn(input) : "";
-
-  return {
-    kind: "input_field",
-    limit: limit.name,
-    field: limit._keyField ?? "key",
-    value: UTF8_ENCODER.encode(JSON.stringify(keyValue)),
-  };
+  return limit === undefined ? null : runLimitWireOf(limit, input, "send");
 }
 
 type WireOriginLike =

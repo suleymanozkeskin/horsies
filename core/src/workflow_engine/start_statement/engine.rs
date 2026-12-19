@@ -722,12 +722,24 @@ impl EngineRun {
         let wait_seq: Option<i64> = column(&row, statement, "wait_seq").map_err(broker)?;
         match status.as_str() {
             "REFUSED" => {
+                // The version row names the limit of every limited workflow
+                // (foreign key to `horsies_run_limits`, whose name is NOT NULL).
+                let Some(limit_name) = meta.run_limit_name.clone() else {
+                    return Err(broker(BrokerError::RowDecode(RowDecodeError::Shape {
+                        statement: statement.name(),
+                        reason: format!(
+                            "workflow run {} arrives at run limit {limit_id}, whose name the \
+                             version row does not hold",
+                            item.workflow_run_id
+                        ),
+                    })));
+                };
                 let max_open =
                     read_run_limit_max_open(tx, self.log, limit_id, self.deadline).await?;
                 Err(StartWorkflowError::RunLimitFull {
                     item_index: meta.index,
                     run_limit_id: limit_id,
-                    limit_name: meta.run_limit_name.clone().unwrap_or_default(),
+                    limit_name,
                     limit_key_digest: key,
                     max_open,
                 })

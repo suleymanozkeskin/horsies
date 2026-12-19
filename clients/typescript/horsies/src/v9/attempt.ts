@@ -156,7 +156,7 @@ function mapStopCause(raw: string): StopCause {
     case "CLAIM_LOST":
       return raw;
     default:
-      return "TASK_RUN_CANCEL";
+      throw new HorsiesDefect("attempt.stopRequest", `core fact unknown: the stop cause ${raw} is not in the catalog`);
   }
 }
 

@@ -489,37 +489,42 @@ pub(crate) fn run_limit_wire_of(
     Ok(Some(match &limit.scope {
         ScopeData::WholeLimit => RunLimitWire::Whole { limit: name },
         ScopeData::CreatingRun => RunLimitWire::CreatingRun { limit: name },
-        ScopeData::InputField { field, key } => {
-            let value = match key {
-                KeyFn::Text(key) => key(input).map(|text| serde_json::to_vec(&text)),
-                KeyFn::Int(key) => key(input).map(|number| serde_json::to_vec(&number)),
-            };
-            let bytes = match value {
-                Some(Ok(bytes)) => bytes,
-                Some(Err(cause)) => {
-                    return Err(invalid_call(
-                        call,
-                        InvalidCallCode::InputRefused,
-                        "input",
-                        cause.to_string(),
-                    ));
-                }
-                None => {
-                    return Err(invalid_call(
-                        call,
-                        InvalidCallCode::InputRefused,
-                        "input",
-                        "the run limit key reads another input type",
-                    ));
-                }
-            };
-            RunLimitWire::InputField {
-                limit: name,
-                field: text(call, "input", field)?,
-                value: user_json(call, "input", bytes)?,
-            }
-        }
+        ScopeData::InputField { field, key } => RunLimitWire::InputField {
+            limit: name,
+            field: text(call, "input", field)?,
+            value: user_json(call, "input", limit_key_json_of(call, key, input)?)?,
+        },
     }))
+}
+
+/// The plain canonical JSON of the key value that the key function `key` of a run limit gives for `input`: the bytes
+/// of every path that keys a run by an input field (a send, a recorded call, a durable step, a graph node).
+///
+/// Errors: `INPUT_REFUSED` when the key function reads another input type, or its text has no JSON form.
+pub(crate) fn limit_key_json_of(
+    call: CallName,
+    key: &KeyFn,
+    input: &dyn Any,
+) -> Result<Vec<u8>, InvalidCall> {
+    let value = match key {
+        KeyFn::Text(key) => key(input).map(|text| serde_json::to_vec(&text)),
+        KeyFn::Int(key) => key(input).map(|number| serde_json::to_vec(&number)),
+    };
+    match value {
+        Some(Ok(bytes)) => Ok(bytes),
+        Some(Err(cause)) => Err(invalid_call(
+            call,
+            InvalidCallCode::InputRefused,
+            "input",
+            cause.to_string(),
+        )),
+        None => Err(invalid_call(
+            call,
+            InvalidCallCode::InputRefused,
+            "input",
+            "the run limit key reads another input type",
+        )),
+    }
 }
 
 /// The encoded input of a call as a stored-value request member, or why it does not encode.

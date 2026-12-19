@@ -6585,13 +6585,18 @@ export interface ReadTaskStateAnsRunQueueNamed {
   readonly name: string;
 }
 
-export interface ReadTaskStateAnsRunQueueNotQueued {
-  readonly kind: "not_queued";
+export interface ReadTaskStateAnsRunQueueInlineStep {
+  readonly kind: "inline_step";
+}
+
+export interface ReadTaskStateAnsRunQueueDatabaseStep {
+  readonly kind: "database_step";
 }
 
 export type ReadTaskStateAnsRunQueue =
   | ReadTaskStateAnsRunQueueNamed
-  | ReadTaskStateAnsRunQueueNotQueued;
+  | ReadTaskStateAnsRunQueueInlineStep
+  | ReadTaskStateAnsRunQueueDatabaseStep;
 
 export interface ReadTaskStateAnsRunIdempotencyKeyDecoded {
   readonly kind: "decoded";
@@ -27402,10 +27407,16 @@ function decReadTaskStateAnsRunQueueNamed(raw: WireJson | undefined, dec: WireDe
   };
 }
 
-function decReadTaskStateAnsRunQueueNotQueued(raw: WireJson | undefined, dec: WireDecoder): ReadTaskStateAnsRunQueueNotQueued {
-  dec.expectObject(raw, "ReadTaskStateAnsRunQueueNotQueued");
+function decReadTaskStateAnsRunQueueInlineStep(raw: WireJson | undefined, dec: WireDecoder): ReadTaskStateAnsRunQueueInlineStep {
+  dec.expectObject(raw, "ReadTaskStateAnsRunQueueInlineStep");
 
-  return { kind: "not_queued" };
+  return { kind: "inline_step" };
+}
+
+function decReadTaskStateAnsRunQueueDatabaseStep(raw: WireJson | undefined, dec: WireDecoder): ReadTaskStateAnsRunQueueDatabaseStep {
+  dec.expectObject(raw, "ReadTaskStateAnsRunQueueDatabaseStep");
+
+  return { kind: "database_step" };
 }
 
 function decReadTaskStateAnsRunQueue(raw: WireJson | undefined, dec: WireDecoder): ReadTaskStateAnsRunQueue {
@@ -27415,8 +27426,10 @@ function decReadTaskStateAnsRunQueue(raw: WireJson | undefined, dec: WireDecoder
   switch (tagVal) {
     case "named":
       return decReadTaskStateAnsRunQueueNamed(obj, dec);
-    case "not_queued":
-      return decReadTaskStateAnsRunQueueNotQueued(obj, dec);
+    case "inline_step":
+      return decReadTaskStateAnsRunQueueInlineStep(obj, dec);
+    case "database_step":
+      return decReadTaskStateAnsRunQueueDatabaseStep(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for ReadTaskStateAnsRunQueue`);
   }

@@ -51,7 +51,7 @@ impl AttemptStopPoller for StoppedKeys {
                 true => (
                     key,
                     AttemptStopState::StopRequested(StopRequestFacts {
-                        stop_cause: 3,
+                        stop_cause: AttemptStopCause::TaskRunCancel,
                         stop_requested_at: Utc::now(),
                     }),
                 ),

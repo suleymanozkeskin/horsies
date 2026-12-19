@@ -10,6 +10,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Final, Literal, assert_never, cast
 from zoneinfo import ZoneInfo
 
+from horsies._catalog import wire_context as wc
 from horsies._catalog import wire_ops as wo
 from horsies._catalog.catalog import (
     ChildProcessExitKind,
@@ -418,18 +419,15 @@ def task_status_of(state_code: TaskRunStateCode, end_kind: str | None, subject: 
             return TaskRunOpen(code=state_code)
 
 
-# SAFETY: `queue` is the queue record of a task run, one generated class in each answer (`wire_ops`); the function reads the class name and the `name` attribute only.
-def task_queue_of(queue: Any) -> TaskRunQueue:
+def task_queue_of(queue: wo.ReadTaskStateAnsRunQueue | wc.CtxReadOtherRunAnsTaskStateStateRunQueue) -> TaskRunQueue:
     """Where the task run waits: a queue by name, or the wake-up of its workflow run (an inline or a database step)."""
-    name = getattr(queue, 'name', None)
-    if isinstance(name, str):
-        return OnQueue(name=name)
-    kind = type(queue).__name__
-    if kind.endswith('Inline'):
-        return InlineStepRun()
-    if kind.endswith('Database'):
-        return DatabaseStepRun()
-    raise HorsiesDefect('wire.task_queue', f'core fact missing: the place of a task run that has no queue ({kind})')
+    match queue:
+        case wo.ReadTaskStateAnsRunQueueNamed(name=name) | wc.CtxReadOtherRunAnsTaskStateStateRunQueueNamed(name=name):
+            return OnQueue(name=name)
+        case wo.ReadTaskStateAnsRunQueueInlineStep() | wc.CtxReadOtherRunAnsTaskStateStateRunQueueInlineStep():
+            return InlineStepRun()
+        case wo.ReadTaskStateAnsRunQueueDatabaseStep() | wc.CtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep():
+            return DatabaseStepRun()
 
 
 # SAFETY: `ans` is the task state record of a plain read or a context read; the core gives each answer its own generated class (`wire_ops`), and the classes of the answers that this function serves have the same attributes; the function reads only attributes that the generated classes declare.

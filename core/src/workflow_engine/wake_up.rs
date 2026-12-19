@@ -357,6 +357,61 @@ pub enum WakeUpReleaseOutcome {
     Defect,
 }
 
+/// The answer of a clean release of a begun wake-up ([`suspend_wake_up`],
+/// [`rearm_wake_up`], [`yield_wake_up`]: a clean end code and no crash
+/// limit), as an engine acts on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleanReleaseOutcome {
+    /// `SUSPENDED` or `RELEASED`: the release applied the clean end.
+    Applied,
+    /// `LOST_CLAIM`: the entry waits again or another claim holds it; this
+    /// wake-up wrote nothing at its release.
+    LostClaim,
+    /// `WAKE_UP_ABSENT`: the entry of the run is gone.
+    WakeUpAbsent,
+    /// `RUN_ABSENT`: the run row or its leaf is gone.
+    RunAbsent,
+    /// `ALREADY_ENDED`: the run had ended; the release deleted the claimed
+    /// entry and returned its permits, and wrote no wake-up fact.
+    RunEnded,
+}
+
+impl CleanReleaseOutcome {
+    /// The clean release answer of `released`, the answer of the release of
+    /// generation `claim_generation` of run `workflow_run_id`. Pure.
+    ///
+    /// Errors: [`BrokerError::ClaimContract`] naming the run and the
+    /// generation for `QUARANTINED`, which `horsies_release_wake_up` answers
+    /// only for a crash end under a crash limit, and for `DEFECT`: a newer
+    /// generation of the run began or another worker holds this generation
+    /// while this wake-up held its claim, so two wake-ups ran the run. The
+    /// release moved the entry back to waiting and returned the permits; no
+    /// end of this wake-up is written.
+    pub fn of_release(
+        workflow_run_id: Uuid,
+        claim_generation: i64,
+        released: WakeUpReleaseOutcome,
+    ) -> Result<Self, BrokerError> {
+        match released {
+            WakeUpReleaseOutcome::Suspended | WakeUpReleaseOutcome::Released => Ok(Self::Applied),
+            WakeUpReleaseOutcome::LostClaim => Ok(Self::LostClaim),
+            WakeUpReleaseOutcome::WakeUpAbsent => Ok(Self::WakeUpAbsent),
+            WakeUpReleaseOutcome::RunAbsent => Ok(Self::RunAbsent),
+            WakeUpReleaseOutcome::AlreadyEnded => Ok(Self::RunEnded),
+            WakeUpReleaseOutcome::Quarantined => Err(BrokerError::ClaimContract(format!(
+                "the clean release of the wake-up of workflow run {workflow_run_id} generation \
+                 {claim_generation} answered QUARANTINED, which only a crash end under a crash \
+                 limit answers"
+            ))),
+            WakeUpReleaseOutcome::Defect => Err(BrokerError::ClaimContract(format!(
+                "the clean release of the wake-up of workflow run {workflow_run_id} generation \
+                 {claim_generation} answered DEFECT: a newer generation began or another worker \
+                 holds this generation while this wake-up held its claim"
+            ))),
+        }
+    }
+}
+
 /// Parameters for [`suspend_wake_up`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SuspendWakeUpRequest {
@@ -539,7 +594,14 @@ fn decode_workflow_form(statement: &'static str, code: i16) -> Result<WorkflowFo
     })
 }
 
-fn decode_release_outcome(raw: &str) -> Result<WakeUpReleaseOutcome, BrokerError> {
+/// The answer `raw` of `horsies_release_wake_up`, as `statement` read it. Pure.
+///
+/// Errors: [`RowDecodeError::Shape`] naming `statement` for a status that the
+/// function does not answer.
+pub(crate) fn decode_release_outcome(
+    statement: &'static str,
+    raw: &str,
+) -> Result<WakeUpReleaseOutcome, BrokerError> {
     match raw {
         "SUSPENDED" => Ok(WakeUpReleaseOutcome::Suspended),
         "RELEASED" => Ok(WakeUpReleaseOutcome::Released),
@@ -550,7 +612,7 @@ fn decode_release_outcome(raw: &str) -> Result<WakeUpReleaseOutcome, BrokerError
         "RUN_ABSENT" => Ok(WakeUpReleaseOutcome::RunAbsent),
         "DEFECT" => Ok(WakeUpReleaseOutcome::Defect),
         other => Err(RowDecodeError::Shape {
-            statement: CALL_RELEASE_WAKE_UP.name(),
+            statement,
             reason: format!("unknown horsies_release_wake_up status {other:?}"),
         }
         .into()),
@@ -622,7 +684,7 @@ async fn invoke_release_wake_up(
     crash_site(CrashPoint::BeforeWakeUpSliceCommit);
     tx.commit(deadline).await?;
     crash_site(CrashPoint::AfterWakeUpSliceCommit);
-    decode_release_outcome(&status)
+    decode_release_outcome(CALL_RELEASE_WAKE_UP.name(), &status)
 }
 
 // ---------------------------------------------------------------------------
@@ -687,6 +749,19 @@ pub async fn begin_wake_up(
             statement: CALL_BEGIN_WAKE_UP.name(),
             reason: "BEGUN/ALREADY_BEGUN row missing form".to_owned(),
         })?;
+        // NOT NULL columns of the run row (`horsies_workflow_runs`).
+        let placement = wake_up_placement.ok_or_else(|| RowDecodeError::Shape {
+            statement: CALL_BEGIN_WAKE_UP.name(),
+            reason: "BEGUN/ALREADY_BEGUN row missing wake_up_placement".to_owned(),
+        })?;
+        let crash_count = wake_up_crash_count.ok_or_else(|| RowDecodeError::Shape {
+            statement: CALL_BEGIN_WAKE_UP.name(),
+            reason: "BEGUN/ALREADY_BEGUN row missing wake_up_crash_count".to_owned(),
+        })?;
+        let suspect_count = wake_up_suspect_count.ok_or_else(|| RowDecodeError::Shape {
+            statement: CALL_BEGIN_WAKE_UP.name(),
+            reason: "BEGUN/ALREADY_BEGUN row missing wake_up_suspect_count".to_owned(),
+        })?;
         Ok(BegunWakeUp {
             workflow_run_id: request.workflow_run_id,
             retention_class_id: request.retention_class_id,
@@ -697,9 +772,9 @@ pub async fn begin_wake_up(
             workflow_version_id: version_id,
             pending_version_id,
             form: decode_workflow_form(CALL_BEGIN_WAKE_UP.name(), form_val)?,
-            wake_up_placement: wake_up_placement.unwrap_or(1),
-            wake_up_crash_count: wake_up_crash_count.unwrap_or(0),
-            wake_up_suspect_count: wake_up_suspect_count.unwrap_or(0),
+            wake_up_placement: placement,
+            wake_up_crash_count: crash_count,
+            wake_up_suspect_count: suspect_count,
             deadline: run_deadline,
             end_window_ends_at,
             had_older_running_defect,
@@ -3120,5 +3195,65 @@ mod tests {
         let _ = fx.route_limited_shared;
         fx.pool.close();
         fx.db.drop().await;
+    }
+}
+
+#[cfg(test)]
+mod clean_release_tests {
+    use super::*;
+
+    fn run() -> Uuid {
+        Uuid::from_u128(0x0193_0000_0000_7000_8000_0000_0000_0077)
+    }
+
+    fn of(released: WakeUpReleaseOutcome) -> Result<CleanReleaseOutcome, BrokerError> {
+        CleanReleaseOutcome::of_release(run(), 41, released)
+    }
+
+    #[test]
+    fn each_answer_of_a_clean_release_keeps_its_own_outcome() {
+        for (released, expected) in [
+            (
+                WakeUpReleaseOutcome::Suspended,
+                CleanReleaseOutcome::Applied,
+            ),
+            (WakeUpReleaseOutcome::Released, CleanReleaseOutcome::Applied),
+            (
+                WakeUpReleaseOutcome::LostClaim,
+                CleanReleaseOutcome::LostClaim,
+            ),
+            (
+                WakeUpReleaseOutcome::WakeUpAbsent,
+                CleanReleaseOutcome::WakeUpAbsent,
+            ),
+            (
+                WakeUpReleaseOutcome::RunAbsent,
+                CleanReleaseOutcome::RunAbsent,
+            ),
+            (
+                WakeUpReleaseOutcome::AlreadyEnded,
+                CleanReleaseOutcome::RunEnded,
+            ),
+        ] {
+            assert_eq!(of(released).expect("an outcome"), expected, "{released:?}");
+        }
+    }
+
+    /// The graph engine once took both answers as the clean end it asked for.
+    #[test]
+    fn a_defect_or_a_quarantine_answer_is_a_contract_error_not_a_clean_end() {
+        for (released, word) in [
+            (WakeUpReleaseOutcome::Defect, "DEFECT"),
+            (WakeUpReleaseOutcome::Quarantined, "QUARANTINED"),
+        ] {
+            match of(released).expect_err("refused") {
+                BrokerError::ClaimContract(text) => {
+                    assert!(text.contains(word), "{text}");
+                    assert!(text.contains(&run().to_string()), "{text}");
+                    assert!(text.contains("generation 41"), "{text}");
+                }
+                other => panic!("expected a claim contract error, got {other}"),
+            }
+        }
     }
 }

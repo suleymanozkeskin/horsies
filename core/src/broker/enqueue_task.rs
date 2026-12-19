@@ -1777,12 +1777,26 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
 
                 match status.as_str() {
                     "REFUSED" => {
+                        // The registration names the limit of every limited task
+                        // (CHECK `horsies_task_names_run_limit_shape`, foreign key
+                        // to `horsies_run_limits`, whose name is NOT NULL).
+                        let Some(limit_name) = r.run_limit_name.clone() else {
+                            return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+                                statement: LOAD_TASK_REGISTRATIONS.name(),
+                                reason: format!(
+                                    "task send item {} arrives at run limit {run_limit_id}, whose \
+                                     name the task registration does not hold",
+                                    r.index
+                                ),
+                            })
+                            .into());
+                        };
                         let max_open =
                             read_run_limit_max_open(tx, log, run_limit_id, deadline).await?;
                         return Err(SendTaskError::RunLimitFull {
                             item_index: r.index,
                             run_limit_id,
-                            limit_name: r.run_limit_name.clone().unwrap_or_default(),
+                            limit_name,
                             limit_key_digest,
                             max_open,
                         });

@@ -564,9 +564,15 @@ fn make_verdict(
     blamed: bool,
 ) -> ProbationVerdict {
     let routing = decide_solo_probation(occ.current_suspect_count, seat_end);
-    let built_in_code = seat_end
-        .attempt_built_in_code()
-        .unwrap_or(BuiltInCode::AttemptLostSeatDefect);
+    // Every caller passes a seat end that ends its attempt with an error code.
+    let built_in_code = seat_end.attempt_built_in_code().unwrap_or_else(|| {
+        panic!(
+            "the probation verdict of task run {} names the seat end {}, which writes no \
+             attempt error",
+            occ.task_run_id,
+            seat_end.as_str()
+        )
+    });
     ProbationVerdict {
         task_run_id: occ.task_run_id,
         seat_end,
@@ -821,8 +827,30 @@ pub const fn decide_wake_up_probation(
             }
         }
         // Clean ends (`1, 2, 3, 6`) preserve `wake_up_suspect_count` unchanged;
-        // other unblamed ends keep current placement and suspect count.
-        _ => {
+        // other unblamed ends keep current placement and suspect count (a
+        // blamed end returned above). A new seat end names its routing here.
+        SeatEndCode::Suspended
+        | SeatEndCode::ReArmed
+        | SeatEndCode::Yielded
+        | SeatEndCode::WorkflowRunEnded
+        | SeatEndCode::QuarantinedWorkflowRun
+        | SeatEndCode::NewSegment
+        | SeatEndCode::WorkerShutdownDrainBound
+        | SeatEndCode::CrashedAloneInFreshChildProcess
+        | SeatEndCode::TimeLimitAloneInOwnCode
+        | SeatEndCode::WorkerLost
+        | SeatEndCode::KilledAsNeighbourOfBlockedLoop
+        | SeatEndCode::BlockedSharedEventLoop
+        | SeatEndCode::StuckChildKilled
+        | SeatEndCode::EndNotRecorded
+        | SeatEndCode::TimeLimitInDatabaseCall
+        | SeatEndCode::BodyEnded
+        | SeatEndCode::StoppedAtStopRequest
+        | SeatEndCode::KilledAsNeighbourOfStuckOccupant
+        | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
+        | SeatEndCode::StoredInputUnreadable
+        | SeatEndCode::SeatOccupantLeaseExpired
+        | SeatEndCode::SeatDefect => {
             if already_isolated {
                 WakeUpProbationRouting::IsolatedForLife {
                     next_suspect_count: clamped,
@@ -1144,6 +1172,20 @@ mod tests {
             is_stop_requested: false,
             own_timeout_passed: false,
         }
+    }
+
+    /// A seat end that writes no attempt error ends no attempt in a verdict;
+    /// the probation once wrote `ATTEMPT_LOST_SEAT_DEFECT` for it.
+    #[test]
+    #[should_panic(expected = "writes no attempt error")]
+    fn a_verdict_for_a_seat_end_without_an_attempt_error_is_a_defect() {
+        let sigkill = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).unwrap();
+        let _verdict = make_verdict(
+            &sample_occ(1, 10, "app.tasks.a", 0),
+            SeatEndCode::Suspended,
+            sigkill,
+            false,
+        );
     }
 
     fn sample_wake_up(id: u128) -> WakeUpOccupantFacts {

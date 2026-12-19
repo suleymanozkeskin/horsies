@@ -24,6 +24,7 @@ use uuid::Uuid;
 use crate::broker::claims::{poll_attempt_stop_states, AttemptStopState};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
+use crate::core::task::AttemptStopCause;
 use crate::db::{CorePool, PayloadEvent, PayloadSubscription};
 use crate::worker::executor::protocol::{
     BoundedText, CancelRunCause, ProcessId, RunLease, RunLeaseMicros,
@@ -81,6 +82,16 @@ pub enum StopCause {
 }
 
 impl StopCause {
+    /// The stop cause of a stored attempt stop cause. Pure.
+    pub const fn of_attempt_stop(cause: AttemptStopCause) -> Self {
+        match cause {
+            AttemptStopCause::TaskRunCancel => Self::OperatorCancel,
+            AttemptStopCause::WorkflowRunEnding => Self::WorkflowEnding,
+            AttemptStopCause::StoppedByWorkflowCode => Self::WorkflowStopSteps,
+            AttemptStopCause::TaskRunCancelByRun => Self::RunCancel,
+        }
+    }
+
     /// Decodes `horsies_attempt_queue.stop_cause` (`3, 4, 6, 7`).
     pub const fn from_db_stop_cause(code: i16) -> Option<Self> {
         match code {
@@ -546,9 +557,7 @@ pub fn action_of(state: AttemptStopState) -> StopPollAction {
     match state {
         AttemptStopState::Running | AttemptStopState::ClaimedNotBegun => StopPollAction::Nothing,
         AttemptStopState::StopRequested(facts) => {
-            let cause = StopCause::from_db_stop_cause(facts.stop_cause)
-                .unwrap_or(StopCause::OperatorCancel);
-            StopPollAction::Stop(cause)
+            StopPollAction::Stop(StopCause::of_attempt_stop(facts.stop_cause))
         }
         AttemptStopState::ClaimLost => StopPollAction::Stop(StopCause::ClaimLost),
     }

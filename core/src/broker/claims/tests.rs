@@ -1138,7 +1138,7 @@ async fn begin_attempt_batch_group_a_all_classifications() {
             stop_requested: Some(stop),
             ..
         } => {
-            assert_eq!(stop.stop_cause, 3);
+            assert_eq!(stop.stop_cause, AttemptStopCause::TaskRunCancel);
         }
         other => panic!("expected AlreadyBegun with stop_requested for t_keep, got {other:?}"),
     }
@@ -1637,7 +1637,10 @@ async fn renew_attempt_leases_and_poll_attempt_stop_states() {
     );
     assert!(matches!(
         polled[&(t2, by_id[&t2].claim_generation)],
-        AttemptStopState::StopRequested(StopRequestFacts { stop_cause: 3, .. })
+        AttemptStopState::StopRequested(StopRequestFacts {
+            stop_cause: AttemptStopCause::TaskRunCancel,
+            ..
+        })
     ));
     assert_eq!(
         polled[&(t3, by_id[&t3].claim_generation)],

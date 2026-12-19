@@ -15,13 +15,11 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::registries::{EndHookDeadline, HookTargetSpec, RunLimitScope};
+use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
 use crate::core::defaults::{
     DEDUP_KEY_PLAIN_MAXIMUM, KEY_TEXT_PLAIN_MAXIMUM, TRACE_CARRIER_MAXIMUM,
 };
-use crate::core::history::enqueue::{
-    DeclaredRunLimit, TaskSendDeadline, TaskSendDue, TaskSendTrace,
-};
+use crate::core::history::enqueue::{TaskSendDeadline, TaskSendDue, TaskSendTrace};
 use crate::core::task::{DeadlineScope, SendOnce};
 use crate::host::step_statements::{StepParam, StepValue};
 use crate::operations::wire::context::members::{
@@ -52,15 +50,6 @@ context_choice! {
     pub enum DeadlineScopeWire mirrors DeadlineScope {
         BeforeFirstAttempt = "BEFORE_FIRST_ATTEMPT",
         BeforeEveryAttempt = "BEFORE_EVERY_ATTEMPT",
-    }
-}
-
-context_choice! {
-    /// The scope of a run limit that a definition declares.
-    pub enum RunLimitScopeWire mirrors RunLimitScope {
-        WholeLimit = "WHOLE_LIMIT",
-        InputField = "INPUT_FIELD",
-        CreatingRun = "CREATING_RUN",
     }
 }
 
@@ -306,25 +295,6 @@ impl From<OnceWire> for SendOnce {
                 KeepWire::Forever {} => None,
                 KeepWire::AfterEnd { micros } => Some(micros.0.unsigned_abs()),
             },
-        }
-    }
-}
-
-context_record! {
-    /// The run limit that the definition of a sent or started run declares.
-    pub struct DeclaredLimitWire {
-        limit_name: NameText,
-        scope: RunLimitScopeWire,
-        limit_key_digest: Uuid,
-    }
-}
-
-impl From<DeclaredLimitWire> for DeclaredRunLimit {
-    fn from(wire: DeclaredLimitWire) -> Self {
-        Self {
-            limit_name: wire.limit_name.0,
-            scope: wire.scope.into(),
-            limit_key_digest: wire.limit_key_digest,
         }
     }
 }

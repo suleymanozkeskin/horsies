@@ -116,6 +116,7 @@ import type {
   WorkflowRunRef,
 } from "./types.ts";
 import { firstSendOptionRefusal } from "./send_option_checks.ts";
+import { runLimitWireOf } from "./run_limit_key.ts";
 import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
 import { DurationNotWholeMicroseconds, durationToMicros } from "./units.ts";
 import { dateToMicros, workflowFormOnWire } from "./wire_convert.ts";
@@ -308,34 +309,7 @@ function encodeRunLimit(
   limit: RunLimitInternal | undefined,
   input: unknown,
 ): SendTaskInCallerReqCallItemRunLimit | null {
-  if (limit === undefined) {
-    return null;
-  }
-
-  const limitName = limit.name;
-
-  if (limit._scope === "WHOLE_LIMIT") {
-    return { kind: "whole", limit: limitName };
-  }
-
-  if (limit._scope === "CREATING_RUN") {
-    return { kind: "creating_run", limit: limitName };
-  }
-
-  // `perKey` always sets the key field and the key function of an INPUT_FIELD limit.
-  if (limit._keyField === undefined || limit._keyFn === undefined) {
-    throw new HorsiesDefect("caller_tx", `the run limit ${limit.name} has scope INPUT_FIELD and no key field or key function`);
-  }
-
-  const field = limit._keyField;
-  const keyVal = limit._keyFn(input);
-
-  return {
-    kind: "input_field",
-    limit: limitName,
-    field,
-    value: UTF8_ENCODER.encode(JSON.stringify(keyVal)),
-  };
+  return limit === undefined ? null : runLimitWireOf(limit, input, "caller_tx");
 }
 
 // ---- NativeCallerStatement <-> JS PG driver adapter ----

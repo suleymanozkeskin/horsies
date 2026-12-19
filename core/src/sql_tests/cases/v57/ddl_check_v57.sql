@@ -232,6 +232,11 @@ SELECT ddl_case('A', 'step: started graph task step without its input bound', 'R
     ddl_step_sql(1, 3, 'NULL', 'NULL', 'now()', true, 'NULL', true));
 SELECT ddl_case('A', 'step: started graph task step with its input bound', 'ACCEPT',
     ddl_step_sql(1, 3, 'NULL', 'NULL', 'now()', true, '5', true));
+-- A run limit key on a step: the build stores it on a graph task or child step only (a durable step's run holds
+-- its own key; its case follows ddl_step53_sql).
+SELECT ddl_case('A', 'step: a pending graph task step with its run limit key', 'ACCEPT',
+    replace(replace(ddl_step_sql(1, 1, 'NULL', 'NULL', 'NULL', true, 'NULL', false),
+        'hook_target_ids)', 'hook_target_ids, limit_key_digest)'), 'NULL, NULL, NULL, NULL)', 'NULL, NULL, NULL, NULL, uuidv7())'));
 SELECT ddl_case('A', 'step: kind 10 (before-end hook) is retired', 'REFUSE horsies_workflow_run_steps_kind_known',
     ddl_step_sql(23, 3, 'NULL', 'NULL', 'now()', false, 'NULL', true));
 
@@ -1466,6 +1471,9 @@ SELECT ddl_case('H', 'step: a hook list with a NULL element', 'REFUSE horsies_wo
     ddl_step53_sql(1, 3, p_task => true, p_hooks => $x$'{11,NULL}'$x$));
 SELECT ddl_case('H', 'step: a graph task step with a hook list (a node''s hooks are in the shape)', 'REFUSE horsies_workflow_run_steps_hooks_shape',
     ddl_step53_sql(1, 3, p_segment => 'NULL', p_task => true, p_hooks => $x$'{11}'$x$));
+SELECT ddl_case('H', 'step: a durable queued task step with a run limit key', 'REFUSE horsies_workflow_run_steps_limit_key_by_kind',
+    regexp_replace(replace(ddl_step53_sql(1, 3, p_task => true, p_hooks => $x$'{11}'$x$),
+        'hook_target_ids)', 'hook_target_ids, limit_key_digest)'), '\)$', ', uuidv7())'));
 SELECT ddl_case('H', 'step: a sleep with hooks', 'REFUSE horsies_workflow_run_steps_hooks_shape',
     ddl_step53_sql(5, 3, p_due => 'now()', p_hooks => $x$'{11}'$x$));
 SELECT ddl_case('H', 'step: an ended step (a sleep) without its rank', 'REFUSE horsies_workflow_run_steps_ended_by_state',

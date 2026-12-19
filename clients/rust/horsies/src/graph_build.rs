@@ -33,7 +33,7 @@ use crate::error_codec::{OUTCOME_PLACEHOLDER_KEY, OutcomePlaceholderMarker, Plac
 use crate::graph::{GraphBuilder, GraphEnd, Join, JoinNode, SignalWaitNode, SleepNode, WorkNode};
 use crate::reasons::CallName;
 use crate::refusal_map::run_id_of;
-use crate::registry::{Bound, CallSpecs, EndHookTargetData, KeyFn, RunLimitData, ScopeData};
+use crate::registry::{Bound, CallSpecs, EndHookTargetData, RunLimitData, ScopeData};
 use crate::runs::{Origin, RunRef, WorkflowRunId};
 
 static NEXT_BUILDER_ID: AtomicU64 = AtomicU64::new(1);
@@ -339,12 +339,16 @@ impl GraphBuilderInner {
             .collect()
     }
 
+    /// The key field of the node's run limit when the limit is keyed by an input field, and the plain canonical JSON
+    /// of the key value that its key function gives for the node's input. A key field that a node binds has no key at
+    /// the build: the core refuses such a graph (`RUN_LIMIT_FIELD_IS_NODE_REFERENCE`). A key function that does not
+    /// read the input is a build mistake.
     fn limit_fields_of(
         &mut self,
         limit: Option<&RunLimitData>,
         input: &dyn Any,
         bindings: &[NodeInputBinding],
-    ) -> (Option<String>, Option<String>) {
+    ) -> (Option<String>, Option<Vec<u8>>) {
         let Some(limit) = limit else {
             return (None, None);
         };
@@ -355,11 +359,16 @@ impl GraphBuilderInner {
         if bindings.iter().any(|b| b.field() == *field) {
             return (Some(field_name), None);
         }
-        let key_text = match key {
-            KeyFn::Text(extract) => extract(input),
-            KeyFn::Int(extract) => extract(input).map(|v| v.to_string()),
-        };
-        (Some(field_name), key_text)
+        match crate::wire::limit_key_json_of(CallName::Check, key, input) {
+            Ok(key_json) => (Some(field_name), Some(key_json)),
+            Err(refused) => {
+                self.record_error(format!(
+                    "the run limit key of a graph node: {}",
+                    refused.detail
+                ));
+                (Some(field_name), None)
+            }
+        }
     }
 
     pub(crate) fn add_task<In: Value, T: Value, E: HorsiesError, I>(
@@ -380,7 +389,7 @@ impl GraphBuilderInner {
             .map(|spec| crate::link::narrowed::<_, i16>("graph_build.rs", spec.max_attempts))
             .unwrap_or(1);
         let run_limit = task_spec.and_then(|spec| spec.run_limit.clone());
-        let (run_limit_key_field, static_limit_key_text) =
+        let (run_limit_key_field, limit_key_json) =
             self.limit_fields_of(run_limit.as_ref(), call.input(), &input_bindings);
 
         let opts = call.options();
@@ -411,7 +420,7 @@ impl GraphBuilderInner {
             publish_as: None,
             end_hooks,
             run_limit_key_field,
-            static_limit_key_text,
+            limit_key_json,
             deadline,
         };
         self.nodes.push(GraphNodeSpec {
@@ -452,7 +461,7 @@ impl GraphBuilderInner {
         };
         let wf_spec = self.specs.workflow(parts.name, parts.version);
         let run_limit = wf_spec.and_then(|spec| spec.run_limit.clone());
-        let (run_limit_key_field, static_limit_key_text) =
+        let (run_limit_key_field, limit_key_json) =
             self.limit_fields_of(run_limit.as_ref(), parts.input, &input_bindings);
 
         let opts = parts.options;
@@ -481,7 +490,7 @@ impl GraphBuilderInner {
             end_hooks,
             when_parent_ends: ChildAtParentEnd::Cancel,
             run_limit_key_field,
-            static_limit_key_text,
+            limit_key_json,
             deadline,
         };
         self.nodes.push(GraphNodeSpec {

@@ -122,15 +122,12 @@ pub(crate) fn task_run_state_of(state: &PublicTaskRunState) -> TaskRunState {
             end: mirror::run_end_kind_of_core(ended.outcome),
         }),
     };
-    let queue = match (&facts.queue, facts.invocation) {
-        (horsies_core::operations::reads::RunQueue::Named(name), _) => {
+    let queue = match &facts.queue {
+        horsies_core::operations::reads::RunQueue::Named(name) => {
             TaskRunQueue::OnQueue(OnQueue { name: name.clone() })
         }
-        (
-            horsies_core::operations::reads::RunQueue::NotQueued,
-            horsies_core::operations::reads::InvocationKind::DatabaseStep,
-        ) => TaskRunQueue::DatabaseStepRun,
-        (horsies_core::operations::reads::RunQueue::NotQueued, _) => TaskRunQueue::InlineStepRun,
+        horsies_core::operations::reads::RunQueue::InlineStep => TaskRunQueue::InlineStepRun,
+        horsies_core::operations::reads::RunQueue::DatabaseStep => TaskRunQueue::DatabaseStepRun,
     };
     TaskRunState {
         state: status,

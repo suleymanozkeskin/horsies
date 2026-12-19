@@ -321,9 +321,12 @@ pub struct GraphTaskNodeSpec {
     pub end_hooks: Vec<HookTargetSpec>,
     /// Optional run-limit input field name (forbidden to reference another node).
     pub run_limit_key_field: Option<String>,
-    /// Optional resolved run-limit key text (for `InputField` scope limits).
+    /// The plain canonical JSON of the key value of the task's run limit when
+    /// the limit is keyed by an input field: the bytes that a send of the
+    /// node's input carries. Per run, like the static input: not in the shape;
+    /// the build stores the key digest on the step row.
     #[serde(default, skip_serializing)]
-    pub static_limit_key_text: Option<String>,
+    pub limit_key_json: Option<Vec<u8>>,
     /// Optional deadline before which an attempt of the task step may begin.
     #[serde(default)]
     pub deadline: Option<TaskSendDeadline>,
@@ -342,7 +345,7 @@ impl GraphTaskNodeSpec {
             publish_as: None,
             end_hooks: Vec::new(),
             run_limit_key_field: None,
-            static_limit_key_text: None,
+            limit_key_json: None,
             deadline: None,
         }
     }
@@ -370,8 +373,10 @@ pub struct GraphChildNodeSpec {
     pub when_parent_ends: ChildAtParentEnd,
     /// Optional run-limit input field name (forbidden to reference another node).
     pub run_limit_key_field: Option<String>,
+    /// The plain canonical JSON of the key value of the child version's run
+    /// limit when the limit is keyed by an input field, as for a task node.
     #[serde(default, skip_serializing)]
-    pub static_limit_key_text: Option<String>,
+    pub limit_key_json: Option<Vec<u8>>,
     /// Run deadline override of the child workflow (`OfVersion` uses the
     /// child version's run deadline).
     #[serde(default)]
@@ -391,7 +396,7 @@ impl GraphChildNodeSpec {
             end_hooks: Vec::new(),
             when_parent_ends: ChildAtParentEnd::Cancel,
             run_limit_key_field: None,
-            static_limit_key_text: None,
+            limit_key_json: None,
             deadline: WorkflowStartDeadline::OfVersion,
         }
     }
@@ -1525,13 +1530,13 @@ pub fn encode_graph_shape(
             GraphNodeKind::Task(spec) => {
                 let mut cloned = spec.clone();
                 cloned.static_input = None;
-                cloned.static_limit_key_text = None;
+                cloned.limit_key_json = None;
                 GraphNodeKind::Task(cloned)
             }
             GraphNodeKind::ChildWorkflow(spec) => {
                 let mut cloned = spec.clone();
                 cloned.static_input = None;
-                cloned.static_limit_key_text = None;
+                cloned.limit_key_json = None;
                 GraphNodeKind::ChildWorkflow(cloned)
             }
             GraphNodeKind::Sleep(spec) => GraphNodeKind::Sleep(*spec),

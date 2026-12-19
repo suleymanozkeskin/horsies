@@ -320,14 +320,14 @@ describe("generated catalog, defaults, and package metadata", () => {
     assert.equal(CLIENT_DEFAULTS.workflow.maxStepsPerSegment, WORKFLOW_MAX_STEPS_PER_SEGMENT);
   });
 
-  it("matches PACKAGE_VERSION to horsies/package.json and pins GRAPH_BLUEPRINT_DATA_VERSION === 2", () => {
+  it("matches PACKAGE_VERSION to horsies/package.json and pins GRAPH_BLUEPRINT_DATA_VERSION === 3", () => {
     // SAFETY: horsies/package.json is a valid JSON object containing a string `version` field.
     const pkgJson = JSON.parse(
       readFileSync(path.join(HORSIES_ROOT, "package.json"), "utf8"),
     ) as { readonly version: string };
 
     assert.equal(PACKAGE_VERSION, pkgJson.version);
-    assert.equal(GRAPH_BLUEPRINT_DATA_VERSION, 2);
+    assert.equal(GRAPH_BLUEPRINT_DATA_VERSION, 3);
   });
 });
 

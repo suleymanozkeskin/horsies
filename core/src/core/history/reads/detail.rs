@@ -116,42 +116,61 @@ pub enum RunKeyText {
     Erased(ValueErased),
 }
 
-/// The queue of a task run. An inline step task and a database step task run
-/// inside a wake-up of their workflow run and have no queue.
+/// Where a task run waits: the queue of a queued task run, or the wake-up of
+/// its workflow run for the task run of an inline step or a database step,
+/// which has no queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunQueue {
     /// A queued task run: the queue that serves its route.
     Named(String),
-    /// A task run with no queue (invocation inline or database step).
-    NotQueued,
+    /// The task run of an inline step (invocation 2): it runs inside a
+    /// wake-up of its workflow run.
+    InlineStep,
+    /// The task run of a database step (invocation 3): it runs inside a
+    /// wake-up of its workflow run.
+    DatabaseStep,
 }
 
-/// A queued task run whose route names no queue: the stored rows do not hold.
+/// A task run whose invocation and queue disagree: the stored rows do not
+/// hold (CHECK `horsies_task_runs_route_by_invocation`: a queued run, and
+/// only a queued run, has a route, and every route serves a queue).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("a queued task run has no queue name")]
-pub struct QueuedRunWithoutQueue;
+pub enum RunQueueShapeError {
+    /// A queued task run whose route names no queue.
+    #[error("a queued task run has no queue name")]
+    QueuedRunWithoutQueue,
+    /// The task run of an inline or a database step with a queue name.
+    #[error("the task run of a step that runs inside a wake-up ({invocation:?}) has a queue name")]
+    StepRunWithQueue { invocation: InvocationKind },
+}
 
 impl RunQueue {
     /// The queue of a run from its invocation and the queue name of its
     /// route. An inline or database step task run has no route and no queue.
     ///
-    /// Errors: [`QueuedRunWithoutQueue`] for a queued run with no queue name.
+    /// Errors: [`RunQueueShapeError`] for an invocation and a queue name that
+    /// disagree.
     pub fn of(
         invocation: InvocationKind,
         queue_name: Option<String>,
-    ) -> Result<Self, QueuedRunWithoutQueue> {
+    ) -> Result<Self, RunQueueShapeError> {
         match (invocation, queue_name) {
-            (_, Some(name)) => Ok(Self::Named(name)),
-            (InvocationKind::Inline | InvocationKind::DatabaseStep, None) => Ok(Self::NotQueued),
-            (InvocationKind::Queued, None) => Err(QueuedRunWithoutQueue),
+            (InvocationKind::Queued, Some(name)) => Ok(Self::Named(name)),
+            (InvocationKind::Queued, None) => Err(RunQueueShapeError::QueuedRunWithoutQueue),
+            (InvocationKind::Inline, None) => Ok(Self::InlineStep),
+            (InvocationKind::DatabaseStep, None) => Ok(Self::DatabaseStep),
+            (invocation @ (InvocationKind::Inline | InvocationKind::DatabaseStep), Some(_)) => {
+                Err(RunQueueShapeError::StepRunWithQueue { invocation })
+            }
         }
     }
 
-    /// The queue name, or `None` for a task run with no queue.
+    /// The queue name, or `None` for the task run of a step, which has no
+    /// queue.
     pub fn name(&self) -> Option<&str> {
         match self {
             Self::Named(name) => Some(name),
-            Self::NotQueued => None,
+            Self::InlineStep | Self::DatabaseStep => None,
         }
     }
 }

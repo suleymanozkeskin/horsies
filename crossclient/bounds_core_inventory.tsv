@@ -817,8 +817,8 @@ core/src/workflow_engine/durable/recorded_calls.rs	73	DOMAIN_RECORDED_COMMAND_ID
 core/src/workflow_engine/durable/replay.rs	46	DURABLE_INPUT_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_input:v1"	no
 core/src/workflow_engine/durable/replay.rs	47	DURABLE_SLEEP_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_sleep:v1"	no
 core/src/workflow_engine/durable/step_definitions.rs	32	EDGE_KIND_STEP	i16	1	no
-core/src/workflow_engine/graph_blueprint_data.rs	62	GRAPH_BLUEPRINT_DATA_VERSION	u32	2	no
-core/src/workflow_engine/graph_blueprint_data.rs	68	GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM	usize	64 * 1024 * 1024	no
+core/src/workflow_engine/graph_blueprint_data.rs	67	GRAPH_BLUEPRINT_DATA_VERSION	u32	3	no
+core/src/workflow_engine/graph_blueprint_data.rs	73	GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM	usize	64 * 1024 * 1024	no
 core/src/workflow_engine/graph_runtime.rs	57	GRAPH_NODE_ID_MAX_BYTES	usize	255	no
 core/src/workflow_engine/graph_runtime.rs	60	DEFAULT_SHAPE_TRIES	usize	8	no
 core/src/workflow_engine/graph_runtime.rs	63	STEP_TASK_ID_DOMAIN	&[u8]	b"horsies:0.9:step_task"	no
@@ -865,7 +865,7 @@ core/src/workflow_engine/start.rs	39	MAX_SUBWORKFLOW_DEPTH	i32	32	no
 core/src/workflow_engine/start_statement/resolve.rs	333	WORKFLOW_FAMILY	i16	2	no
 core/src/workflow_engine/start_statement/resolve.rs	335	PERIOD_KIND	i16	1	no
 core/src/workflow_engine/start_statement/resolve.rs	337	FOREVER_KIND	i16	2	no
-core/src/workflow_engine/steps/step_flush.rs	542	TASK_STEP_KIND	i16	1	no
+core/src/workflow_engine/steps/step_flush.rs	547	TASK_STEP_KIND	i16	1	no
 core/src/workflow_engine/stored_input.rs	35	FIRST_SEGMENT	i32	1	no
 clients/rust/horsies/src/caller_adapter.rs	180	HEX	&[u8; 16]	b"0123456789abcdef"	no
 clients/rust/horsies/src/child.rs	21	CHILD_REFUSED_EXIT_CODE	i32	2	no

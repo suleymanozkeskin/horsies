@@ -37,6 +37,7 @@ use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
 };
+use crate::workflow_engine::run_ending::EnterEndingAnswer;
 
 /// The name of the statement that locks the run row of its leaf.
 const LOCK_RUN_LEAF_STATEMENT: &str = "paused_queue_timers_lock_run_leaf";
@@ -298,25 +299,24 @@ async fn settle_candidate(
         .value(&cause)
         .finish();
     let status_rows = query_in(&mut tx, log, &enter, deadline).await?;
-    let status_row = first_row(status_rows).ok_or(RowDecodeError::NoRow {
-        statement: ENTER_ENDING.name(),
-    })?;
-    let status: String = column(&status_row, &ENTER_ENDING, "status")?;
-    match status.as_str() {
-        "ENDING" => {
+    let answer = match EnterEndingAnswer::of_rows(status_rows, &ENTER_ENDING, run) {
+        Ok(answer) => answer,
+        Err(error) => {
+            roll_back(tx, deadline).await?;
+            return Err(error);
+        }
+    };
+    match answer {
+        EnterEndingAnswer::Entered => {
             tx.commit(deadline).await?;
             Ok(CandidateOutcome::Entered(passed))
         }
-        "RUN_ABSENT" | "ALREADY_ENDED" | "ALREADY_ENDING" | "POLICY_WIDENED" => {
+        EnterEndingAnswer::RunAbsent
+        | EnterEndingAnswer::AlreadyEnded
+        | EnterEndingAnswer::AlreadyEnding
+        | EnterEndingAnswer::PolicyWidened => {
             roll_back(tx, deadline).await?;
             Ok(CandidateOutcome::Skipped)
-        }
-        other => {
-            roll_back(tx, deadline).await?;
-            Err(BrokerError::TerminalizationContract(format!(
-                "horsies_enter_workflow_ending for run {run} answered {other:?}, which is no \
-                 answer of its contract"
-            )))
         }
     }
 }

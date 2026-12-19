@@ -3807,10 +3807,17 @@ async fn load_task_fire_metadata_in_tx(
         column(&row, &LOAD_TASK_FIRE_METADATA, "queue_priority").map_err(BrokerError::from)?;
     let task_options_bytes: Vec<u8> =
         column(&row, &LOAD_TASK_FIRE_METADATA, "task_options").map_err(BrokerError::from)?;
+    // The registration checked the stored options; options that do not read
+    // are a corrupt record, never a task without retries.
     let max_retries = std::str::from_utf8(&task_options_bytes)
-        .ok()
-        .and_then(|s| stored_max_retries(Some(s)).ok())
-        .unwrap_or(0);
+        .map_err(|cause| cause.to_string())
+        .and_then(|text| stored_max_retries(Some(text)).map_err(|cause| cause.to_string()))
+        .map_err(|cause| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: LOAD_TASK_FIRE_METADATA.name(),
+                reason: format!("the stored options of task {task_name:?} do not read: {cause}"),
+            })
+        })?;
     let max_attempts = (1_i32.saturating_add(max_retries)).clamp(1, i32::from(i16::MAX)) as i16;
 
     let run_limit_id: Option<i32> =

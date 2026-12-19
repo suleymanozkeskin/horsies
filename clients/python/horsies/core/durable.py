@@ -3,11 +3,10 @@
 
 from __future__ import annotations
 
-import hashlib
 import uuid
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, assert_never, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, assert_never, cast
 
 import horsies._core as _core
 from horsies.core.bridge_dict import BridgeDict
@@ -123,6 +122,8 @@ from horsies.core.codec import (
 from horsies.core.events_conv import decode_origin_dict
 from horsies.core.telemetry import context_trace_of
 from horsies.core.wire_reads import decode_task_state_record, decode_wf_state_record, required_dedup_digest
+from horsies.core.run_limit_key import limit_key_json
+from horsies.core.wire_sends import encode_run_limit
 
 if TYPE_CHECKING:
     from horsies._app import CodecRole, CodecRoot, ValueCodec
@@ -201,17 +202,25 @@ def _run_limit_full(run_limit: RunLimit | KeyedRunLimit | None, max_open: int, s
     return RunLimitFull(limit=limit_name, max_open=max_open, subject=subject, detail='run limit full')
 
 
-# SAFETY: `input_val` is the caller's input of any type; it goes unchanged to the key function that the run limit declared for that input.
-def _limit_key_bytes(run_limit: RunLimit | KeyedRunLimit | None, input_val: object) -> bytes | None:
+# SAFETY: `input_val` is the caller's input of any type; it goes unchanged to `limit_key_json`, which hands it to the key function that the run limit declared for that input.
+def _step_limit_key(run_limit: RunLimit | KeyedRunLimit | None, input_val: object, subject: str) -> bytes | None:
+    """The plain canonical JSON of the key value of a step's target limit keyed by an input field, as a send of the same
+    input carries it; `None` for a target whose limit has another scope or that names no limit. A key value that does
+    not encode is a defect, as a step input that does not encode is."""
     from horsies._definitions import KeyedRunLimit
 
-    if isinstance(run_limit, KeyedRunLimit) and run_limit._scope == 'INPUT_FIELD' and run_limit._key_fn is not None:
-        return str(run_limit._key_fn(input_val)).encode('utf-8')
-    return None
-
-
-# OPEN: the wire field `limit_key_digest` is required and has no variant for a limit without a key; the nil UUID stands for it.
-NO_LIMIT_KEY_DIGEST: Final = uuid.UUID(int=0)
+    if not isinstance(run_limit, KeyedRunLimit):
+        return None
+    match run_limit._scope:
+        case 'CREATING_RUN':
+            return None
+        case 'INPUT_FIELD':
+            encoded = limit_key_json(run_limit, input_val, subject)
+            if isinstance(encoded, Err):
+                raise HorsiesDefect(subject, f'the run limit key cannot be encoded: {encoded.error.message}')
+            return encoded.value
+        case other:
+            raise HorsiesDefect(subject, f'a keyed run limit has the scope {other!r}, which the wire does not name')
 
 
 # SAFETY: `value` is a user value of any type; `encode_value` returns an `Err` for a value that cannot cross the wire, and the function turns it into an `InvalidCall`.
@@ -239,11 +248,6 @@ def _decoded_or_defect(decoded: Ok[object] | Err[DecodeFailure], subject: str, w
     if isinstance(decoded, Err):
         raise HorsiesDefect(subject, f'{what} does not decode into its declared type: {decoded.error.message}')
     return decoded.value
-
-
-def _limit_key_digest(text: bytes) -> uuid.UUID:
-    digest = hashlib.sha256(text).digest()[:16]
-    return uuid.UUID(bytes=digest)
 
 
 def _declared_signal_name(signal_cls: type[object] | None, subject: str) -> str:
@@ -274,17 +278,6 @@ def workflow_hook_version(hook: EndHook) -> int:
     if not isinstance(target, AnyWorkflow):
         raise HorsiesDefect('end_hook', f'a workflow end hook names {type(target).__name__}, which is no workflow')
     return target.version
-
-
-def _limit_key_digest_of(run_limit: KeyedRunLimit, input_val: object) -> uuid.UUID:
-    """The key digest of a keyed run limit. `INPUT_FIELD` scope digests the key text of the input; `CREATING_RUN` has no
-    key and sends `NO_LIMIT_KEY_DIGEST`. An `INPUT_FIELD` limit with no key function is a defect."""
-    if run_limit._scope != 'INPUT_FIELD':
-        return NO_LIMIT_KEY_DIGEST
-    key_bytes = _limit_key_bytes(run_limit, input_val)
-    if key_bytes is None:
-        raise HorsiesDefect('ctx.run_limit', f'the run limit {run_limit._limit._name!r} has scope INPUT_FIELD and no key function')
-    return _limit_key_digest(key_bytes)
 
 
 def _subject(call: CallName, target: TaskRunId | WorkflowRunId | NamedTarget | None = None) -> ReasonSubject:
@@ -1097,7 +1090,7 @@ class DurableContextEngine:
             queue_override=None,
             priority_override=priority,
             max_attempts=1 if task._retry._kind == 'NONE' else task._retry._max_attempts,
-            limit_key_text=_limit_key_bytes(task._run_limit, input_val),
+            limit_key=_step_limit_key(task._run_limit, input_val, 'ctx.run_step'),
             end_hooks=_encode_hooks_for(
                 end_hooks,
                 wc.CtxRunStepReqEndHooksItemTask,
@@ -1124,7 +1117,7 @@ class DurableContextEngine:
             queue_override=None,
             priority_override=priority,
             max_attempts=1 if task._retry._kind == 'NONE' else task._retry._max_attempts,
-            limit_key_text=_limit_key_bytes(task._run_limit, input_val),
+            limit_key=_step_limit_key(task._run_limit, input_val, 'ctx.start_step'),
             end_hooks=_encode_hooks_for(
                 end_hooks,
                 wc.CtxStartStepReqEndHooksItemTask,
@@ -1205,7 +1198,7 @@ class DurableContextEngine:
             plain_input=_encoded_or_defect(input_val, 'ctx.run_child', 'the step input'),
             priority_override=None,
             when_parent_ends='CANCEL',
-            limit_key_text=_limit_key_bytes(workflow._run_limit, input_val),
+            limit_key=_step_limit_key(workflow._run_limit, input_val, 'ctx.run_child'),
             end_hooks=_encode_hooks_for(
                 end_hooks,
                 wc.CtxRunChildReqEndHooksItemTask,
@@ -1237,7 +1230,7 @@ class DurableContextEngine:
             plain_input=_encoded_or_defect(input_val, 'ctx.start_child', 'the step input'),
             priority_override=None,
             when_parent_ends=when_parent_ends.value,
-            limit_key_text=_limit_key_bytes(workflow._run_limit, input_val),
+            limit_key=_step_limit_key(workflow._run_limit, input_val, 'ctx.start_child'),
             end_hooks=_encode_hooks_for(
                 end_hooks,
                 wc.CtxStartChildReqEndHooksItemTask,
@@ -1295,7 +1288,17 @@ class DurableContextEngine:
                 )
             )
             once_wire = wc.CtxSendReqOnce(key=key._key, keep=keep)
-        declared_rl = _encode_ctx_declared_limit_send(task._run_limit, input_val)
+        run_limit = encode_run_limit(
+            task._run_limit,
+            input_val,
+            wc.CtxSendReqRunLimitWhole,
+            wc.CtxSendReqRunLimitInputField,
+            wc.CtxSendReqRunLimitCreatingRun,
+            CallName.SEND,
+            'input',
+        )
+        if isinstance(run_limit, InvalidCall):
+            return run_limit
         req = wc.CtxSendReq(
             task_run_id=None,
             task_name=task.name,
@@ -1307,7 +1310,7 @@ class DurableContextEngine:
             due=due,
             deadline=dl,
             once=once_wire,
-            declared_run_limit=declared_rl,
+            run_limit=run_limit,
             trace=context_trace_of(wc.CtxSendReqTrace),
             sent_at=None,
         )
@@ -1379,7 +1382,17 @@ class DurableContextEngine:
                 )
             )
             once_wire = wc.CtxStartReqOnce(key=key._key, keep=keep)
-        declared_rl = _encode_ctx_declared_limit_start(workflow._run_limit, input_val)
+        run_limit = encode_run_limit(
+            workflow._run_limit,
+            input_val,
+            wc.CtxStartReqRunLimitWhole,
+            wc.CtxStartReqRunLimitInputField,
+            wc.CtxStartReqRunLimitCreatingRun,
+            CallName.START,
+            'input',
+        )
+        if isinstance(run_limit, InvalidCall):
+            return run_limit
         req = wc.CtxStartReq(
             workflow_run_id=None,
             workflow_name=workflow.name,
@@ -1390,7 +1403,7 @@ class DurableContextEngine:
             due=due,
             deadline=dl,
             once=once_wire,
-            declared_run_limit=declared_rl,
+            run_limit=run_limit,
             trace=context_trace_of(wc.CtxStartReqTrace),
             started_at=None,
         )
@@ -1525,7 +1538,17 @@ class DurableContextEngine:
                 micros=(key._keep.days * 86_400 + key._keep.seconds) * 1_000_000 + key._keep.microseconds
             )
         )
-        declared_rl = _encode_ctx_declared_limit_sos(workflow._run_limit, input_val)
+        run_limit = encode_run_limit(
+            workflow._run_limit,
+            input_val,
+            wc.CtxSignalOrStartReqStartRunLimitWhole,
+            wc.CtxSignalOrStartReqStartRunLimitInputField,
+            wc.CtxSignalOrStartReqStartRunLimitCreatingRun,
+            CallName.SIGNAL_OR_START,
+            'input',
+        )
+        if isinstance(run_limit, InvalidCall):
+            return run_limit
         mk: wc.CtxSignalOrStartReqMatchKey = (
             wc.CtxSignalOrStartReqMatchKeyNoKey()
             if match_key is None
@@ -1551,7 +1574,7 @@ class DurableContextEngine:
                 due=wc.CtxSignalOrStartReqStartDueImmediate(),
                 deadline=wc.CtxSignalOrStartReqStartDeadlineOfVersion(),
                 once=wc.CtxSignalOrStartReqStartOnce(key=key._key, keep=keep),
-                declared_run_limit=declared_rl,
+                run_limit=run_limit,
                 trace=context_trace_of(wc.CtxSignalOrStartReqStartTrace),
                 started_at=None,
             ),
@@ -1836,72 +1859,6 @@ class DurableContextEngine:
             tv = ans.target_version if ans.target_version is not None else workflow.version
             return Ok(NewSegment(_carry=ans.carry, _target_version=tv))
         return Ok(NewSegment(_carry=carry, _target_version=workflow.version))
-
-def _declared_scope(run_limit: KeyedRunLimit) -> Literal['WHOLE_LIMIT', 'INPUT_FIELD', 'CREATING_RUN']:
-    """The wire scope of a keyed run limit. The run limit builders make `INPUT_FIELD` or `CREATING_RUN` only."""
-    match run_limit._scope:
-        case 'WHOLE_LIMIT' | 'INPUT_FIELD' | 'CREATING_RUN' as scope:
-            return scope
-        case other:
-            raise HorsiesDefect('ctx.run_limit', f'a keyed run limit has the scope {other!r}, which the wire does not name')
-
-
-# SAFETY: `input_val` is the caller's input of any type; it goes unchanged to `_limit_key_bytes`, which hands it to the key function that the run limit declared for that input.
-def _encode_ctx_declared_limit_send(
-    run_limit: RunLimit | KeyedRunLimit | None, input_val: object
-) -> wc.CtxSendReqDeclaredRunLimit | None:
-    from horsies._definitions import RunLimit
-
-    if run_limit is None:
-        return None
-    if isinstance(run_limit, RunLimit):
-        return wc.CtxSendReqDeclaredRunLimit(
-            limit_name=run_limit._name, scope='WHOLE_LIMIT', limit_key_digest=NO_LIMIT_KEY_DIGEST
-        )
-    return wc.CtxSendReqDeclaredRunLimit(
-        limit_name=run_limit._limit._name,
-        scope=_declared_scope(run_limit),
-        limit_key_digest=_limit_key_digest_of(run_limit, input_val),
-    )
-
-
-# SAFETY: `input_val` is the caller's input of any type; it goes unchanged to `_limit_key_bytes`, which hands it to the key function that the run limit declared for that input.
-def _encode_ctx_declared_limit_start(
-    run_limit: RunLimit | KeyedRunLimit | None, input_val: object
-) -> wc.CtxStartReqDeclaredRunLimit | None:
-    from horsies._definitions import RunLimit
-
-    if run_limit is None:
-        return None
-    if isinstance(run_limit, RunLimit):
-        return wc.CtxStartReqDeclaredRunLimit(
-            limit_name=run_limit._name, scope='WHOLE_LIMIT', limit_key_digest=NO_LIMIT_KEY_DIGEST
-        )
-    return wc.CtxStartReqDeclaredRunLimit(
-        limit_name=run_limit._limit._name,
-        scope=_declared_scope(run_limit),
-        limit_key_digest=_limit_key_digest_of(run_limit, input_val),
-    )
-
-
-# SAFETY: `input_val` is the caller's input of any type; it goes unchanged to `_limit_key_bytes`, which hands it to the key function that the run limit declared for that input.
-def _encode_ctx_declared_limit_sos(
-    run_limit: RunLimit | KeyedRunLimit | None, input_val: object
-) -> wc.CtxSignalOrStartReqStartDeclaredRunLimit | None:
-    from horsies._definitions import RunLimit
-
-    if run_limit is None:
-        return None
-    if isinstance(run_limit, RunLimit):
-        return wc.CtxSignalOrStartReqStartDeclaredRunLimit(
-            limit_name=run_limit._name, scope='WHOLE_LIMIT', limit_key_digest=NO_LIMIT_KEY_DIGEST
-        )
-    return wc.CtxSignalOrStartReqStartDeclaredRunLimit(
-        limit_name=run_limit._limit._name,
-        scope=_declared_scope(run_limit),
-        limit_key_digest=_limit_key_digest_of(run_limit, input_val),
-    )
-
 
 class _SentReceiverMeta(Protocol):
     """The receiver record of the `sent` metadata that each signal answer of the core carries."""

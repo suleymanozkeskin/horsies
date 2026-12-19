@@ -41,7 +41,7 @@ use crate::definitions::{
 use crate::error_codec::{EndReasonWire, EndWire};
 use crate::outcomes::{NotCompleted, StepError};
 use crate::reasons::*;
-use crate::registry::{Bound, CallSpecs, EndHookTargetData, KeyFn, RunLimitData, ScopeData};
+use crate::registry::{Bound, CallSpecs, EndHookTargetData, RunLimitData, ScopeData};
 use crate::runs::{ChildOutcome, Origin, RunRef};
 
 /// How a durable body yields control when the core seals or suspends its context.
@@ -439,38 +439,17 @@ fn end_hooks_of<I>(
     Ok(specs)
 }
 
-/// The key text of a run limit that keys by an input field.
-fn limit_key_text_of(
+/// The plain canonical JSON of the key value of a run limit that keys by an input field; `None` for another limit.
+fn limit_key_json_of(
     call: CallName,
     limit: Option<&RunLimitData>,
     input: &dyn std::any::Any,
-) -> Result<Option<String>, InvalidCall> {
-    let Some(limit) = limit else {
-        return Ok(None);
-    };
-    let refused = || {
-        crate::wire::invalid_call(
-            call,
-            InvalidCallCode::InputRefused,
-            "input",
-            format!(
-                "the key function of the run limit `{}` did not match the input",
-                limit.name
-            ),
-        )
-    };
-    match &limit.scope {
-        ScopeData::WholeLimit | ScopeData::CreatingRun => Ok(None),
-        ScopeData::InputField {
-            key: KeyFn::Text(extract),
-            ..
-        } => extract(input).map(Some).ok_or_else(refused),
-        ScopeData::InputField {
-            key: KeyFn::Int(extract),
-            ..
-        } => extract(input)
-            .map(|number| Some(number.to_string()))
-            .ok_or_else(refused),
+) -> Result<Option<Vec<u8>>, InvalidCall> {
+    match limit.map(|limit| &limit.scope) {
+        None | Some(ScopeData::WholeLimit | ScopeData::CreatingRun) => Ok(None),
+        Some(ScopeData::InputField { key, .. }) => {
+            crate::wire::limit_key_json_of(call, key, input).map(Some)
+        }
     }
 }
 
@@ -505,7 +484,7 @@ fn build_task_step_request<In: Value, T, E>(
     let max_attempts = spec
         .map(|spec| crate::link::narrowed::<u32, i16>("max_attempts", spec.max_attempts))
         .unwrap_or(1);
-    let limit_key_text = limit_key_text_of(
+    let limit_key_json = limit_key_json_of(
         name,
         spec.and_then(|spec| spec.run_limit.as_ref()),
         call.input(),
@@ -516,7 +495,7 @@ fn build_task_step_request<In: Value, T, E>(
         queue_override: None,
         priority_override: options.priority.map(i16::from),
         max_attempts,
-        limit_key_text,
+        limit_key_json,
         end_hooks: end_hooks_of(name, hooks)?,
         deadline: options
             .deadline
@@ -649,7 +628,7 @@ fn build_child_request<S: crate::definitions::StartCall>(
     })?;
     let entry = inner.specs.workflow(parts.name, parts.version);
     let limit = entry.and_then(|entry| entry.run_limit.as_ref());
-    let limit_key_text = limit_key_text_of(name, limit, parts.input)?;
+    let limit_key_json = limit_key_json_of(name, limit, parts.input)?;
     Ok(DurableChildRequest {
         workflow_name: parts.name.to_owned(),
         version: Some(version),
@@ -659,7 +638,7 @@ fn build_child_request<S: crate::definitions::StartCall>(
             ChildAtParentEnd::Cancel => CoreChildAtParentEnd::Cancel,
             ChildAtParentEnd::KeepRunning => CoreChildAtParentEnd::KeepRunning,
         },
-        limit_key_text,
+        limit_key_json,
         end_hooks: end_hooks_of(name, hooks)?,
         deadline: crate::wire::workflow_start_deadline_of(name, parts.options.deadline)?,
     })

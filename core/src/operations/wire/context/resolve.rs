@@ -309,11 +309,15 @@ pub(crate) async fn resolve_wire_call(
         WireContextCall::Direct(call) => Ok(call),
         WireContextCall::Send(c) => {
             let id = resolve_retention_id(context, task, c.retention, StepCallKind::Send).await?;
-            Ok(ContextCall::Send(c.into_item(id)))
+            Ok(ContextCall::Send(
+                c.into_item(id, context.workflow_run_id()),
+            ))
         }
         WireContextCall::Start(c) => {
             let id = resolve_retention_id(context, wf, c.retention, StepCallKind::Start).await?;
-            Ok(ContextCall::Start(c.into_item(id)))
+            Ok(ContextCall::Start(
+                c.into_item(id, context.workflow_run_id()),
+            ))
         }
         WireContextCall::Signal(c) => {
             let target =
@@ -324,7 +328,9 @@ pub(crate) async fn resolve_wire_call(
             let id =
                 resolve_retention_id(context, wf, c.start.retention, StepCallKind::SignalOrStart)
                     .await?;
-            Ok(ContextCall::SignalOrStart(c.into_request(id)))
+            Ok(ContextCall::SignalOrStart(
+                c.into_request(id, context.workflow_run_id()),
+            ))
         }
         WireContextCall::RequestEnd(c) => Ok(ContextCall::RequestEnd {
             target: resolve_run_location(context, c.target, StepCallKind::RequestEnd).await?,

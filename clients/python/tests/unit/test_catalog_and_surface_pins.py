@@ -214,7 +214,7 @@ def test_config_defaults_pinned_to_catalog(
 def test_core_public_constants_and_process_loss_codes() -> None:
     """Core catalog constants, `PROCESS_LOSS_CODES`, `CallName`, and `SUPPORTED_EXECUTION_KINDS` match."""
     assert cat_defaults.WORKFLOW_MAX_STEPS_PER_SEGMENT == 1000
-    assert cat_defaults.GRAPH_BLUEPRINT_DATA_VERSION == 2
+    assert cat_defaults.GRAPH_BLUEPRINT_DATA_VERSION == 3
     assert isinstance(horsies.PROCESS_LOSS_CODES, tuple)
     assert len(horsies.PROCESS_LOSS_CODES) == 8
     assert all(isinstance(code, horsies.BuiltInCode) for code in horsies.PROCESS_LOSS_CODES)

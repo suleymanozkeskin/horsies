@@ -30,7 +30,7 @@ use crate::catalog::{
 use crate::client::Connected;
 use crate::core::config::{IntervalSchedule, SchedulePattern};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::history::reads::{RunKeyText, RunQueue};
+use crate::core::history::reads::{RunKeyText, RunQueue, RunQueueShapeError};
 use crate::core::task::{AttemptStopCause, InvocationKind, SendOnce};
 use crate::core::value_codec::ValueCodec;
 use crate::feed::event::TaskRunEndCause;
@@ -122,20 +122,29 @@ async fn a_task_run_reads_back_its_operation_key_and_its_queue() {
 }
 
 #[test]
-fn an_inline_or_database_step_run_has_no_queue_and_a_queued_run_needs_one() {
+fn an_inline_and_a_database_step_run_have_no_queue_each_by_its_name_and_a_queued_run_needs_one() {
     assert_eq!(
         RunQueue::of(InvocationKind::Inline, None),
-        Ok(RunQueue::NotQueued)
+        Ok(RunQueue::InlineStep)
     );
     assert_eq!(
         RunQueue::of(InvocationKind::DatabaseStep, None),
-        Ok(RunQueue::NotQueued)
+        Ok(RunQueue::DatabaseStep)
     );
     assert_eq!(
         RunQueue::of(InvocationKind::Queued, Some("default".to_owned())),
         Ok(RunQueue::Named("default".to_owned()))
     );
-    assert!(RunQueue::of(InvocationKind::Queued, None).is_err());
+    assert_eq!(
+        RunQueue::of(InvocationKind::Queued, None),
+        Err(RunQueueShapeError::QueuedRunWithoutQueue)
+    );
+    for invocation in [InvocationKind::Inline, InvocationKind::DatabaseStep] {
+        assert_eq!(
+            RunQueue::of(invocation, Some("default".to_owned())),
+            Err(RunQueueShapeError::StepRunWithQueue { invocation })
+        );
+    }
 }
 
 fn assert_scheduled_fire(
