@@ -1575,8 +1575,9 @@ def decode_error_outcome(
         )
     if code in _CANCEL_CAUSE_VALUES:
         return Ok(cancelled_end(CancelCause(code), require_ended_at(ended_at, subject, code)))
-    if code in _DEADLINE_CAUSE_VALUES:
-        return Ok(deadline_passed_end(DeadlineCause(code), require_ended_at(ended_at, subject, code)))
+    deadline = deadline_cause_from_code(code)
+    if deadline is not None:
+        return Ok(deadline_passed_end(deadline, require_ended_at(ended_at, subject, code)))
     if code in _WORKFLOW_FAILURE_VALUES:
         return Ok(
             system_failure_end(WorkflowFailureCause(code), message, require_ended_at(ended_at, subject, code))
@@ -1617,6 +1618,11 @@ def _parse_cancel_cause(raw: str) -> CancelCause:
     if raw not in _CANCEL_CAUSE_VALUES:
         raise HorsiesDefect('hook input', f'core fact unknown: the cancel cause {raw!r} is not in the catalog')
     return CancelCause(raw)
+
+
+def deadline_cause_from_code(code: str) -> DeadlineCause | None:
+    """The deadline cause that `code` names, or `None` when `code` names no deadline cause."""
+    return DeadlineCause(code) if code in _DEADLINE_CAUSE_VALUES else None
 
 
 def _parse_deadline_cause(raw: str) -> DeadlineCause:

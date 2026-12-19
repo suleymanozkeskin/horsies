@@ -70,15 +70,6 @@ async def check_node_skipped(app: horsies.AsyncHorsies, run: Any, node_id: str, 
     assert is_skipped(read.outcome) and isinstance(read.facts, horsies.StepSkipped), (node_id, read)
 
 
-BUG_NODE_DEADLINE: Final = (
-    'BUG: a graph node whose start-by deadline passed before a claim reads NotCompleted(SystemFailure(code '
-    'BuiltInCode.DEADLINE_PASSED_BEFORE_ATTEMPT)); the API (_codes.pyi NodeEndDeadline, _reasons.pyi DeadlinePassed) '
-    'gives NotCompleted(DeadlinePassed(code DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT)); the step facts read end '
-    'FAILED, not DEADLINE_PASSED. Suspected place: the decode of a node outcome and of a step end in '
-    'clients/python/horsies (reason and end of a deadline end).'
-)
-
-
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODE_PARAMS)
@@ -99,16 +90,10 @@ async def test_grf_02_join_edge_cases_skip_fail_and_complete_as_the_joins_say(sc
         assert blocker.outcome == horsies.Completed(NodeOut(node='blocker')), blocker
         late = await node(app, late_run, 'late', prog.late_node)
         assert isinstance(late.outcome, horsies.NotCompleted), late
-        if isinstance(late.outcome.reason, horsies.DeadlinePassed):
-            assert late.outcome.reason.code is horsies.DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, late.outcome
-            assert isinstance(late.facts, horsies.StepEnded) and late.facts.end is horsies.RunEndKind.DEADLINE_PASSED, late.facts
-        else:
-            # The known defect named by BUG_NODE_DEADLINE: only this exact wrong shape is accepted while the strict
-            # xfail reproduction below shows the defect; any other reason shape fails the scenario.
-            assert isinstance(late.outcome.reason, horsies.SystemFailure) and (
-                late.outcome.reason.code.value == horsies.DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT.value
-            ), late.outcome
-        assert isinstance(late.facts, horsies.StepEnded) and isinstance(late.facts.run, horsies.StepHasRun), late.facts
+        assert isinstance(late.outcome.reason, horsies.DeadlinePassed), late.outcome
+        assert late.outcome.reason.code is horsies.DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, late.outcome
+        assert isinstance(late.facts, horsies.StepEnded) and late.facts.end is horsies.RunEndKind.DEADLINE_PASSED, late.facts
+        assert isinstance(late.facts.run, horsies.StepHasRun), late.facts
         one_seat.terminate()
 
         many = scenario.workers.start(locator, name='w-many')
@@ -205,7 +190,6 @@ async def test_grf_02_join_edge_cases_skip_fail_and_complete_as_the_joins_say(sc
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODE_PARAMS)
-@pytest.mark.xfail(strict=True, reason=BUG_NODE_DEADLINE)
 async def test_grf_02_repro_a_node_that_misses_its_start_by_time_reads_deadline_passed(
     scenario: Scenario, mode: Mode
 ) -> None:
