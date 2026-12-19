@@ -53,6 +53,11 @@ const NOTICE_APPLY_BOUND_MS = CLAIM_POLL_MS / 2;
 /** The answer poll of the apply-time test: short against its bound. */
 const APPLY_POLL_PAUSE_MS = 20;
 
+/** The check interval of the recovery turn of a worker (the core's default `check_interval_micros`,
+ * `core/src/core/config/recovery.rs`): its first full recovery turn, which relays every queued held command, comes one
+ * interval after it serves. */
+const RECOVERY_CHECK_INTERVAL_MS = 30_000;
+
 const WORKER_SCRIPT = path.resolve(import.meta.dirname, "caller_tx_worker.ts");
 
 interface LiveEnv {
@@ -180,19 +185,9 @@ const OUTBOX_DDL: readonly string[] = [
   "CREATE INDEX IF NOT EXISTS horsies_app_outbox_queued ON public.horsies_app_outbox (queued_at, command_id)",
 ];
 
-let stopWorker: (() => Promise<void>) | undefined;
-let dropDatabases: (() => Promise<void>) | undefined;
-
-before(async () => {
-  const main = await createDatabase("ctx_main");
-  const appDatabase = await createDatabase("ctx_app");
-
-  dropDatabases = async (): Promise<void> => {
-    await main.drop();
-    await appDatabase.drop();
-  };
-
-  const installer = new Client({ connectionString: appDatabase.url });
+/** Installs the outbox table of an app database on `url`. */
+async function installOutbox(url: string): Promise<void> {
+  const installer = new Client({ connectionString: url });
 
   await installer.connect();
 
@@ -203,12 +198,22 @@ before(async () => {
   } finally {
     await installer.end();
   }
+}
 
-  const markerDir = mkdtempSync(path.join(tmpdir(), "horsies-caller-tx-"));
-  const logFd = openSync(path.join(markerDir, "worker.log"), "w");
+/** A worker process of the caller-transaction app. */
+interface WorkerProcess {
+  /** Whether the process exited. */
+  readonly exited: () => boolean;
+  /** Stops the process: SIGTERM, then SIGKILL after the stop wait. */
+  readonly stop: () => Promise<void>;
+}
+
+/** Starts the worker process of `live`; its output goes to `logPath` (a pipe that nobody reads wedges the worker). */
+function spawnWorker(live: LiveEnv, logPath: string): WorkerProcess {
+  const logFd = openSync(logPath, "w");
 
   const child = spawn(process.execPath, [WORKER_SCRIPT], {
-    env: { ...process.env, HORSIES_E2E_DB_URL: main.url, HORSIES_E2E_APP_DB_URL: appDatabase.url },
+    env: { ...process.env, HORSIES_E2E_DB_URL: live.dbUrl, HORSIES_E2E_APP_DB_URL: live.appDbUrl },
     stdio: ["ignore", logFd, logFd],
   });
 
@@ -221,26 +226,51 @@ before(async () => {
     });
   });
 
+  return {
+    exited: () => exited,
+    stop: async (): Promise<void> => {
+      if (!exited) {
+        child.kill("SIGTERM");
+        await Promise.race([gone, sleep(WORKER_STOP_WAIT_MS)]);
+      }
+
+      if (!exited) {
+        child.kill("SIGKILL");
+        await gone;
+      }
+
+      closeSync(logFd);
+    },
+  };
+}
+
+let stopWorker: (() => Promise<void>) | undefined;
+let dropDatabases: (() => Promise<void>) | undefined;
+
+before(async () => {
+  const main = await createDatabase("ctx_main");
+  const appDatabase = await createDatabase("ctx_app");
+
+  dropDatabases = async (): Promise<void> => {
+    await main.drop();
+    await appDatabase.drop();
+  };
+
+  await installOutbox(appDatabase.url);
+
+  const markerDir = mkdtempSync(path.join(tmpdir(), "horsies-caller-tx-"));
+  const live = { dbUrl: main.url, appDbUrl: appDatabase.url, markerDir };
+  const worker = spawnWorker(live, path.join(markerDir, "worker.log"));
+
   stopWorker = async (): Promise<void> => {
-    if (!exited) {
-      child.kill("SIGTERM");
-      await Promise.race([gone, sleep(WORKER_STOP_WAIT_MS)]);
-    }
-
-    if (!exited) {
-      child.kill("SIGKILL");
-      await gone;
-    }
-
-    closeSync(logFd);
+    await worker.stop();
     rmSync(markerDir, { recursive: true, force: true });
   };
 
-  const live = { dbUrl: main.url, appDbUrl: appDatabase.url, markerDir };
   const probe = newApp(live);
 
   try {
-    await waitForLiveWorker(probe, () => exited, markerDir);
+    await waitForLiveWorker(probe, worker.exited, markerDir);
   } finally {
     await probe.close();
   }
@@ -255,8 +285,8 @@ after(async () => {
 
 // --- Reading the world: markers, runs, outbox rows
 
-function markers(label: string): string[] {
-  return readdirSync(liveEnv().markerDir)
+function markers(label: string, live: LiveEnv = liveEnv()): string[] {
+  return readdirSync(live.markerDir)
     .filter((name) => name.startsWith(`${label}.`))
     .sort();
 }
@@ -334,14 +364,15 @@ type Form = "horsies" | "outbox";
 
 const FORMS: readonly Form[] = ["horsies", "outbox"];
 
-/** Runs `call` in a caller transaction of `form`, then commits (the body returns) or rolls back (the body throws). */
+/** Runs `call` in a caller transaction of `form` on the databases of `live`, then commits (the body returns) or rolls
+ * back (the body throws). */
 async function inTransaction<T>(
   app: Horsies,
   form: Form,
   commit: boolean,
   call: (tx: CallerTransaction<Client>) => Promise<T>,
+  live: LiveEnv = liveEnv(),
 ): Promise<T> {
-  const live = liveEnv();
   const client = new Client({ connectionString: form === "horsies" ? live.dbUrl : live.appDbUrl });
   const results: T[] = [];
 
@@ -977,5 +1008,99 @@ describe("caller transactions on a live worker", () => {
     const parsed = DeferredCall.parse("not-a-held-call");
 
     assert.equal(parsed.kind, "ERR");
+  });
+});
+
+/** Waits until the outbox of owed notices of `url` is empty: the drain that the commit watch of the client pokes sent
+ * them. */
+async function untilOwedNoticesSent(url: string): Promise<void> {
+  const deadline = Date.now() + ANSWER_WAIT_MS;
+
+  const owedNotices = (): Promise<number> =>
+    countRows(url, "SELECT count(*)::int AS n FROM horsies.horsies_notice_outbox", []);
+
+  let owed = await owedNotices();
+
+  while (owed !== 0) {
+    assert.ok(Date.now() < deadline, `${String(owed)} owed notice(s) still not sent after ${String(ANSWER_WAIT_MS)} ms`);
+    await sleep(POLL_PAUSE_MS);
+    owed = await owedNotices();
+  }
+}
+
+describe("a held call committed while no worker runs", () => {
+  test("is applied when the next worker starts, before its first full recovery turn, and its run completes once", async () => {
+    // The commit sends the relay notice of the held start, and no worker hears it. The next worker LISTENs after that
+    // notice, so no notice wakes its relay loop for this call; the loop passes once when it starts.
+    const main = await createDatabase("ctx_nowork");
+    const appDatabase = await createDatabase("ctx_nowork_app");
+    const markerDir = mkdtempSync(path.join(tmpdir(), "horsies-caller-tx-nowork-"));
+    const live = { dbUrl: main.url, appDbUrl: appDatabase.url, markerDir };
+
+    try {
+      await installOutbox(appDatabase.url);
+
+      const first = spawnWorker(live, path.join(markerDir, "first-worker.log"));
+      const probe = newApp(live);
+
+      try {
+        await waitForLiveWorker(probe, first.exited, markerDir);
+      } finally {
+        await probe.close();
+        await first.stop();
+      }
+
+      const app = newApp(live);
+
+      try {
+        const label = "start-held-while-no-worker-runs";
+
+        const held = asOutcome(
+          await inTransaction(app, "horsies", true, (tx) => tx.start(TX_FLOW, { label, markerDir }), live),
+        );
+
+        assert.equal(held.kind, "START_HELD");
+        await untilOwedNoticesSent(live.dbUrl);
+        assert.equal(asOutcome(await app.callAnswer(held["call"])).kind, "CALL_NOT_YET_APPLIED");
+
+        const workerStartedAt = Date.now();
+        const second = spawnWorker(live, path.join(markerDir, "second-worker.log"));
+
+        try {
+          let answer = asOutcome(await app.callAnswer(held["call"]));
+
+          while (isPending(answer)) {
+            const waitedMs = Date.now() - workerStartedAt;
+
+            assert.ok(
+              waitedMs < RECOVERY_CHECK_INTERVAL_MS,
+              `still ${answer.kind} ${String(waitedMs)} ms after the start of the next worker; its relay loop passes ` +
+                `when it serves, and its first full recovery turn comes ${String(RECOVERY_CHECK_INTERVAL_MS)} ms after that`,
+            );
+            await sleep(APPLY_POLL_PAUSE_MS);
+            answer = asOutcome(await app.callAnswer(held["call"]));
+          }
+
+          assert.equal(answer.kind, "STARTED");
+          assert.equal(answer["alreadyStarted"], false);
+          assert.equal(answer["run"].id.toText(), held["run"].id.toText());
+
+          const done = asOutcome(await app.wait(answer["run"], { maxWait: RUN_WAIT }));
+
+          assert.equal(done.kind, "COMPLETED");
+          assert.deepEqual(done["value"], { out: label });
+        } finally {
+          await second.stop();
+        }
+
+        assert.equal(markers(label, live).length, 1);
+      } finally {
+        await app.close();
+      }
+    } finally {
+      rmSync(markerDir, { recursive: true, force: true });
+      await main.drop();
+      await appDatabase.drop();
+    }
   });
 });

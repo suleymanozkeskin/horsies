@@ -154,6 +154,8 @@ fn workflow_origin_to_py<'py>(
             d.set_item("run_kind", run_kind)?;
             d.set_item("step", *step)?;
         }
+        // The source of a workflow run's rerun (origin 4) is a workflow run:
+        // its column is `rerun_of_workflow_run_id`.
         WorkflowRunOrigin::RerunOf { source } => {
             d.set_item("kind", "RERUN_OF")?;
             d.set_item("source_id", source.to_string())?;

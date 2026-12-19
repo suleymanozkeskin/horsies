@@ -73,11 +73,17 @@ const RANGE_COLUMNS: &[CallerColumn] = &[
     column("item_index", CallerType::Int4),
     column("range_id", CallerType::Int4),
 ];
+/// Every column of [`LOAD_WORKFLOW_VERSION`] (the select list of
+/// `workflow_version_select!`), in the order of its row: a caller's driver
+/// reads a row by position.
 const VERSION_COLUMNS: &[CallerColumn] = &[
     column("workflow_name", CallerType::Text),
+    column("workflow_id", CallerType::Int4),
     column("form", CallerType::Int2),
     column("workflow_version_id", CallerType::Int4),
     column("version", CallerType::Int2),
+    column("execution_mode", CallerType::Int2),
+    column("wake_up_queue_id", CallerType::Int2),
     column("wake_up_priority", CallerType::Int2),
     column("run_limit_id", CallerType::Int4),
     column("run_limit_scope", CallerType::Int2),

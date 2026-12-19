@@ -11,9 +11,12 @@
 //!   after each beat;
 //! - the relay notice of the horsies database (`horsies_relay`, payload
 //!   `command`): each held call of a caller's transaction owes it, and the
-//!   relay loop of the held commands passes at each notice and at each
-//!   reconnect of the listener. The recovery turn relays the same commands
-//!   at its interval, which catches a notice lost otherwise;
+//!   relay loop of the held commands passes once when it starts, at each
+//!   notice and at each reconnect of the listener. The pass at the start
+//!   relays the commands whose notice went out before the LISTEN of this
+//!   worker (a caller that committed while no worker listened, or while this
+//!   worker booted). The recovery turn relays the same commands at its
+//!   interval, which catches a notice lost otherwise;
 //! - the linger wakes ([`LingerWakeNotices`]): the payloads of each served
 //!   wake-up route, whose run ids the linger wake router routes to the
 //!   seats that hold the wake-ups.
@@ -156,18 +159,23 @@ pub enum HeldCommandRelayEnd {
     Panicked,
 }
 
-/// Relays the held commands of the horsies database at each relay notice
-/// of `notices` and at each reconnect of the listener, until `stop`. A pass
-/// that ended at its bound of [`RELAY_BATCH`] answers runs the next pass at
-/// once; any other pass waits for the next notice, so commands that fail at
-/// every pass never keep the loop busy. A failed pass is logged. Each pass
-/// runs on a task of its own ([`on_own_task`]), as the relay of each
-/// separate app database does.
+/// Relays the held commands of the horsies database once at the start, then
+/// at each relay notice of `notices` and at each reconnect of the listener,
+/// until `stop`. `notices` is LISTENed before the loop starts, so the pass at
+/// the start relays every command committed before that LISTEN (whose
+/// notice no listener of this worker heard), and each command committed
+/// after it rings `notices`. A pass that ended at its bound of
+/// [`RELAY_BATCH`] answers runs the next pass at once; any other pass waits
+/// for the next notice, so commands that fail at every pass never keep the
+/// loop busy. A failed pass is logged. Each pass runs on a task of its own
+/// ([`on_own_task`]), as the relay of each separate app database does, and
+/// each separate app database relay starts with one pass too.
 pub(super) async fn relay_held_commands_at_notices(
     coordinator: &Arc<WorkerCoordinator>,
     notices: &WakeSubscription,
     stop: &CancellationToken,
 ) -> HeldCommandRelayEnd {
+    relay_until_answered(coordinator, stop).await;
     loop {
         let event = tokio::select! {
             biased;
