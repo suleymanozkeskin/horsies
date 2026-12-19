@@ -105,7 +105,7 @@ describe("a caller transaction that is not open", () => {
 });
 
 describe("a statement of the driver that fails inside the transaction", () => {
-  test.failing("a write that the server fails with an unclassified SQLSTATE ends the transaction as an outcome, not as a core panic", async () => {
+  test("a write that the server fails with an unclassified SQLSTATE ends the transaction as an outcome, not as a core panic", async () => {
     await withRuntime("oldtx3", async (rt, pg) => {
       const failing: CallerConnection = {
         async query(text: string, params?: readonly unknown[]): Promise<unknown> {
