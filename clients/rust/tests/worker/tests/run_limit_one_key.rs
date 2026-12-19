@@ -39,7 +39,10 @@ async fn runs_at(suite: &Suite, role: LimitRole) -> Vec<String> {
         )
         .await
         .must("list the runs of the key");
-    page.items.iter().map(|item| item.run().to_string()).collect()
+    page.items
+        .iter()
+        .map(|item| item.run().to_string())
+        .collect()
 }
 
 /// The limit keys that the task runs of [`KeyedWork`] store, one row per run.
@@ -72,7 +75,10 @@ async fn a_sent_run_and_a_durable_step_of_one_key_share_its_place_and_the_list_b
         .must("send the holder");
     wait_running(&suite.app, &sent.run, RESULT_WAIT).await;
     let sent_id = RunId::Task(sent.run.id().clone()).to_string();
-    assert_eq!(runs_at(&suite, LimitRole::HoldsPlace).await, vec![sent_id.clone()]);
+    assert_eq!(
+        runs_at(&suite, LimitRole::HoldsPlace).await,
+        vec![sent_id.clone()]
+    );
 
     let flow = suite
         .app
@@ -90,7 +96,10 @@ async fn a_sent_run_and_a_durable_step_of_one_key_share_its_place_and_the_list_b
     .await;
     let step_id = waiting[0].clone();
     assert_ne!(step_id, sent_id);
-    assert_eq!(runs_at(&suite, LimitRole::HoldsPlace).await, vec![sent_id.clone()]);
+    assert_eq!(
+        runs_at(&suite, LimitRole::HoldsPlace).await,
+        vec![sent_id.clone()]
+    );
     let keys = stored_keys(&suite).await;
     assert_eq!(keys.len(), 2, "the sent run and the step");
     assert_eq!(keys[0], keys[1], "one key value, one stored key");
@@ -101,8 +110,15 @@ async fn a_sent_run_and_a_durable_step_of_one_key_share_its_place_and_the_list_b
         .await
         .must("cancel the holder");
     assert_eq!(succeeded(&suite.app, &flow.run, RESULT_WAIT).await, "step");
-    poll::poll_until(RESULT_WAIT, "the key is free after its last run ended", async || {
-        runs_at(&suite, LimitRole::HoldsPlace).await.is_empty().then_some(())
-    })
+    poll::poll_until(
+        RESULT_WAIT,
+        "the key is free after its last run ended",
+        async || {
+            runs_at(&suite, LimitRole::HoldsPlace)
+                .await
+                .is_empty()
+                .then_some(())
+        },
+    )
     .await;
 }

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use horsies::{NameKind, Reason, ReasonTarget, RunId, Task};
 use horsies_test_worker::build_sender_client;
-use horsies_test_worker::harness::{succeeded, Must, Suite};
+use horsies_test_worker::harness::{Must, Suite, succeeded};
 use horsies_test_worker::instance::{Connection, Instance, Profile};
 use horsies_test_worker::tasks::basic::{Simple, SimpleInput};
 use serial_test::serial;
@@ -16,7 +16,8 @@ const UNREACHABLE_DATABASE_URL: &str = "postgresql://postgres:unused@127.0.0.1:1
 
 #[tokio::test]
 #[serial]
-async fn test_the_calls_of_a_client_whose_database_does_not_answer_name_their_run_and_their_queue() {
+async fn test_the_calls_of_a_client_whose_database_does_not_answer_name_their_run_and_their_queue()
+{
     let suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
     let sent = suite
@@ -52,8 +53,15 @@ async fn test_the_calls_of_a_client_whose_database_does_not_answer_name_their_ru
     let Some(ReasonTarget::Named(named)) = &queue.subject().target else {
         panic!("the queue read names its queue: {queue}");
     };
-    assert_eq!((named.kind, named.name.as_str()), (NameKind::Queue, "default"));
+    assert_eq!(
+        (named.kind, named.name.as_str()),
+        (NameKind::Queue, "default")
+    );
 
-    let after = suite.app.state(&sent.run).await.expect("the live client still reads the run");
+    let after = suite
+        .app
+        .state(&sent.run)
+        .await
+        .expect("the live client still reads the run");
     drop(after);
 }
