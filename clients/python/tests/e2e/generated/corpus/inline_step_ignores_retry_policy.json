@@ -1,0 +1,79 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 1,
+    "mode": "shared_async",
+    "program": {
+      "body": [
+        {
+          "kind": "inline",
+          "on_fail": {
+            "t": "OnFailContinue"
+          },
+          "t": "RunStep",
+          "work": {
+            "palette_task": "gen_task_declared",
+            "path": "r.s2",
+            "script": [
+              {
+                "code": "ERR_A",
+                "t": "ScriptDeclaredError"
+              },
+              {
+                "code": "ERR_B",
+                "t": "ScriptDeclaredError"
+              }
+            ],
+            "t": "Work"
+          }
+        }
+      ],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "runtime": "test_runtime",
+    "seed": "0000000000000059",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": null,
+      "engine_code": "ReadTaskStateAnsRunQueueNotQueued",
+      "invariant": "engine_clean",
+      "subject_kind": "app.state PATH"
+    },
+    {
+      "difference": "/value/entries[]/view/code",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": "/code",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "bodies_bounded",
+      "subject_kind": "PATH"
+    }
+  ],
+  "name": "inline_step_ignores_retry_policy",
+  "reason": "an inline step with a retry policy (gen_task_declared, 2 attempts on its declared error) ends with its first error: the retry policy is ignored (decisions line 589, inline and database steps); fixed by landing train 2",
+  "saved_on": "2026-12-19",
+  "status": "open",
+  "target": {
+    "difference": "/code",
+    "engine_code": null,
+    "invariant": "model_end",
+    "subject_kind": "PATH"
+  }
+}

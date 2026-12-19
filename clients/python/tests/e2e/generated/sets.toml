@@ -1,0 +1,30 @@
+# The sets of generated cases (design 6.1). `sets.py` reads this file; the `[generated]` block of the catalog
+# (roadmap/durable-execution/redesign/e2e/catalog.toml) holds the same seed counts, the measured time per case and the
+# budgets, and `check_catalog.py` fails when the two differ or a set does not fit its budget.
+#
+# Every set runs the corpus (`corpus/`) besides its seeds. `corpus_reserved` is the number of corpus entries that the
+# budget keeps room for (a test fails when the corpus has more).
+#
+# landing: fixed seeds only (a new seed can find a new bug; that must not block an unrelated landing).
+# nightly and gate: fresh seeds; the seed block is the date (`sets.py`, FRESH_SEED_BLOCK).
+# repeat_cases: how many of the first seeds run twice, to check that one seed gives one verdict.
+
+corpus_reserved = 16
+
+[landing]
+first_seed = 1
+fixed_seeds = 200
+repeat_cases = 0
+# A skipped seed is one fixed seed that has no stable verdict on this build. Each entry says why; the shrunk case is in the
+# report of the generated programs.
+skip_seeds = [
+  { seed = 89, reason = "a graph race: in a nested graph, node r.s0.n3 ends completed in some runs of this one case and cancelled by its parent's end in others; the model has no pick for it. Shrunk (4 runs per candidate) to a graph with a child graph, a slow retried node and a join, size 115 of 572" },
+]
+
+[nightly]
+fresh_seeds = 2000
+repeat_cases = 50
+
+[gate]
+fresh_seeds = 10000
+repeat_cases = 200

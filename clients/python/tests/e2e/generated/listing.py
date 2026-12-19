@@ -1,0 +1,190 @@
+"""A case as readable text for a report (design 5, output). It shows every fact of the case text, in a fixed order.
+
+`listing(case)` is pure: the same case gives the same text. The text is for people; the case text (canonical JSON) stays the
+form that is saved and parsed.
+"""
+
+from __future__ import annotations
+
+from tests.e2e.generated.case import (
+    AllOf,
+    AnyOf,
+    ArrivalMember,
+    Behaviour,
+    Case,
+    ChildNode,
+    Durable,
+    Graph,
+    Join,
+    JoinNode,
+    Member,
+    Node,
+    OnFail,
+    OnFailContinue,
+    OnFailReturnErr,
+    OnFailReturnOutcome,
+    PendingMember,
+    QuorumOf,
+    Ref,
+    ReturnErr,
+    ReturnOk,
+    Run,
+    RunChild,
+    RunStep,
+    ScriptDeclaredError,
+    ScriptOk,
+    ScriptRaises,
+    SendSignal,
+    SignalWaitNode,
+    Sleep,
+    SleepNode,
+    StartChild,
+    StartStep,
+    StartStepList,
+    Stmt,
+    StopSteps,
+    TaskNode,
+    ValueOf,
+    WaitAll,
+    WaitAllList,
+    WaitFirst,
+    Work,
+)
+
+INDENT = '  '
+
+
+def behaviour_text(behaviour: Behaviour) -> str:
+    match behaviour:
+        case ScriptOk():
+            return 'ok'
+        case ScriptDeclaredError(code=code):
+            return f'err {code}'
+        case ScriptRaises():
+            return 'raises'
+
+
+def work_text(work: Work) -> str:
+    script = ', '.join(behaviour_text(b) for b in work.script)
+    return f'{work.palette_task} {work.path} script [{script}]'
+
+
+def on_fail_text(on_fail: OnFail) -> str:
+    match on_fail:
+        case OnFailContinue():
+            return 'continue'
+        case OnFailReturnErr(code=code):
+            return f'return err {code}'
+        case OnFailReturnOutcome():
+            return 'return the outcome'
+
+
+def key_text(key: str | None) -> str:
+    return 'no key' if key is None else f'key {key}'
+
+
+def member_text(member: Member) -> str:
+    match member:
+        case PendingMember(label=label):
+            return f'end of {label}'
+        case ArrivalMember(label=label, signal=signal, match_key=key):
+            return f'{label} = arrival of {signal} ({key_text(key)})'
+
+
+def child_lines(child: Run, depth: int) -> list[str]:
+    return run_lines(child, depth)
+
+
+def stmt_lines(index: int, stmt: Stmt, depth: int) -> list[str]:
+    pad = INDENT * depth
+    match stmt:
+        case RunStep(kind=kind, work=work, on_fail=on_fail):
+            return [f'{pad}{index}: run step ({kind}) {work_text(work)}; on failure {on_fail_text(on_fail)}']
+        case StartStep(label=label, work=work):
+            return [f'{pad}{index}: start step {label} = {work_text(work)}']
+        case StartStepList(label=label, works=works, limit=limit):
+            return [f'{pad}{index}: start list {label} (limit {limit}):', *(f'{pad}{INDENT}{work_text(w)}' for w in works)]
+        case RunChild(child=child, on_fail=on_fail):
+            return [f'{pad}{index}: run child; on failure {on_fail_text(on_fail)}', *child_lines(child, depth + 1)]
+        case StartChild(label=label, child=child, at_parent_end=at_end):
+            return [f'{pad}{index}: start child {label} (at parent end {at_end})', *child_lines(child, depth + 1)]
+        case WaitFirst(members=members, until=until):
+            return [f'{pad}{index}: wait for the first of [{"; ".join(member_text(m) for m in members)}] until {until}']
+        case WaitAll(labels=labels):
+            return [f'{pad}{index}: wait for all of [{", ".join(labels)}]']
+        case WaitAllList(label=label):
+            return [f'{pad}{index}: wait for all of list {label}']
+        case StopSteps(labels=labels):
+            return [f'{pad}{index}: stop [{", ".join(labels)}]']
+        case Sleep(units=units):
+            return [f'{pad}{index}: sleep {units}']
+
+
+def ref_text(ref: Ref) -> str:
+    return f'{ref.node} {"ended" if ref.ended else "completed"}'
+
+
+def join_text(join: Join | None) -> str:
+    match join:
+        case None:
+            return 'nothing'
+        case AllOf(refs=refs):
+            return 'all of [' + ', '.join(map(ref_text, refs)) + ']'
+        case AnyOf(refs=refs):
+            return 'any of [' + ', '.join(map(ref_text, refs)) + ']'
+        case QuorumOf(k=k, refs=refs):
+            return f'{k} of [' + ', '.join(map(ref_text, refs)) + ']'
+
+
+def node_lines(node: Node, depth: int) -> list[str]:
+    pad = INDENT * depth
+    match node:
+        case TaskNode(id=node_id, work=work, waits_for=join, bind=bind):
+            bound = ', '.join(f'value of {b.node}' if isinstance(b, ValueOf) else f'outcome of {b.node}' for b in bind)
+            suffix = f'; binds [{bound}]' if bind else ''
+            return [f'{pad}node {node_id}: task {work_text(work)}; waits for {join_text(join)}{suffix}']
+        case ChildNode(id=node_id, child=child, waits_for=join):
+            return [f'{pad}node {node_id}: child; waits for {join_text(join)}', *child_lines(child, depth + 1)]
+        case SignalWaitNode(id=node_id, signal=signal, match_key=key, until=until, waits_for=join):
+            return [f'{pad}node {node_id}: wait for {signal} ({key_text(key)}) until {until}; waits for {join_text(join)}']
+        case SleepNode(id=node_id, units=units, waits_for=join):
+            return [f'{pad}node {node_id}: sleep {units}; waits for {join_text(join)}']
+        case JoinNode(id=node_id, join=join):
+            return [f'{pad}node {node_id}: join {join_text(join)}']
+
+
+def run_lines(run: Run, depth: int) -> list[str]:
+    pad = INDENT * depth
+    match run:
+        case Durable(path=path, version=version, body=body, ending=ending):
+            lines = [f'{pad}durable {path} version {version}:']
+            for index, stmt in enumerate(body):
+                lines.extend(stmt_lines(index, stmt, depth + 1))
+            match ending:
+                case ReturnOk():
+                    lines.append(f'{pad}{INDENT}ends: return ok')
+                case ReturnErr(code=code):
+                    lines.append(f'{pad}{INDENT}ends: return err {code}')
+            return lines
+        case Graph(path=path, nodes=nodes, end=end):
+            lines = [f'{pad}graph {path}:']
+            for node in nodes:
+                lines.extend(node_lines(node, depth + 1))
+            lines.append(f'{pad}{INDENT}ends: output of {end.output} when {join_text(end.completes_when)}')
+            return lines
+
+
+def event_text(window: int, event: SendSignal) -> str:
+    dedup = 'no dedup key' if event.dedup_key is None else f'dedup key {event.dedup_key}'
+    return f'window {window}: send {event.signal} to {event.path} (payload {event.payload}, {key_text(event.match_key)}, {dedup})'
+
+
+def listing(case: Case) -> str:
+    """The case as lines: header, program, events, faults."""
+    lines = [f'case seed {case.seed}  generator version {case.gen_version}  mode {case.mode}  runtime {case.runtime}']
+    lines.extend(run_lines(case.program, 0))
+    lines.append('events:' + ('' if case.events else ' none'))
+    lines.extend(f'{INDENT}{event_text(e.window, e.kind)}' for e in case.events)
+    lines.append('faults:' + ('' if case.faults else ' none'))
+    lines.extend(f'{INDENT}before engine step {f.step_index}: arm {f.point}' for f in case.faults)
+    return '\n'.join(lines)
