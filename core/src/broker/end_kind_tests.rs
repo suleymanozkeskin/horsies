@@ -293,7 +293,7 @@ async fn ended_by_workflow_run_ending_ends_a_step_task_run_and_refuses_a_plain_o
 async fn ended_by_deadline_expiry_expires_a_waiting_task_run_and_refuses_a_begun_one() {
     let h = harness().await;
     let waiting = send_plain(&h, "t.a", TaskSendDue::Immediate).await;
-    let code = BuiltInCode::DeadlinePassedBeforeAttempt;
+    let code = crate::catalog::DeadlineCause::DeadlinePassedBeforeAttempt;
     let item = EndTaskRunItem::deadline_passed(waiting, h.task_class_id, None, code);
     assert!(is_applied(&end_one(&h, &item).await));
     assert_eq!(

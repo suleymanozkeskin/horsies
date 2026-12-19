@@ -71,9 +71,6 @@ pub enum BuiltInCode {
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
-    DeadlinePassedBeforeAttempt,
-    DeadlinePassedWaitingForLimitPlace,
-    DeadlinePassedWhileQueuePaused,
     StepInputRefused,
     RunLimitFull,
     ChildDepthLimitReached,
@@ -105,7 +102,7 @@ pub const PROCESS_LOSS_CODES: [BuiltInCode; 8] = [
 ];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 25] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
@@ -124,9 +121,6 @@ impl BuiltInCode {
         Self::NeighbourBlockedLoop,
         Self::NeighbourStuck,
         Self::TaskBlockedEventLoop,
-        Self::DeadlinePassedBeforeAttempt,
-        Self::DeadlinePassedWaitingForLimitPlace,
-        Self::DeadlinePassedWhileQueuePaused,
         Self::StepInputRefused,
         Self::RunLimitFull,
         Self::ChildDepthLimitReached,
@@ -158,9 +152,6 @@ impl BuiltInCode {
             Self::NeighbourBlockedLoop => "NEIGHBOUR_BLOCKED_LOOP",
             Self::NeighbourStuck => "NEIGHBOUR_STUCK",
             Self::TaskBlockedEventLoop => "TASK_BLOCKED_EVENT_LOOP",
-            Self::DeadlinePassedBeforeAttempt => "DEADLINE_PASSED_BEFORE_ATTEMPT",
-            Self::DeadlinePassedWaitingForLimitPlace => "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE",
-            Self::DeadlinePassedWhileQueuePaused => "DEADLINE_PASSED_WHILE_QUEUE_PAUSED",
             Self::StepInputRefused => "STEP_INPUT_REFUSED",
             Self::RunLimitFull => "RUN_LIMIT_FULL",
             Self::ChildDepthLimitReached => "CHILD_DEPTH_LIMIT_REACHED",
@@ -197,11 +188,6 @@ impl BuiltInCode {
             "NEIGHBOUR_BLOCKED_LOOP" => Some(Self::NeighbourBlockedLoop),
             "NEIGHBOUR_STUCK" => Some(Self::NeighbourStuck),
             "TASK_BLOCKED_EVENT_LOOP" => Some(Self::TaskBlockedEventLoop),
-            "DEADLINE_PASSED_BEFORE_ATTEMPT" => Some(Self::DeadlinePassedBeforeAttempt),
-            "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" => {
-                Some(Self::DeadlinePassedWaitingForLimitPlace)
-            }
-            "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" => Some(Self::DeadlinePassedWhileQueuePaused),
             "STEP_INPUT_REFUSED" => Some(Self::StepInputRefused),
             "RUN_LIMIT_FULL" => Some(Self::RunLimitFull),
             "CHILD_DEPTH_LIMIT_REACHED" => Some(Self::ChildDepthLimitReached),
@@ -231,15 +217,13 @@ impl BuiltInCode {
 
     /// Whether a task retry policy may list and retry this code.
     ///
-    /// Pre-attempt deadlines, unreadable stored inputs, and workflow-step
-    /// pre-execution refusals are never retried by a task retry policy.
+    /// Unreadable stored inputs and workflow-step pre-execution refusals are
+    /// never retried by a task retry policy. A passed deadline is no
+    /// failure: its codes are [`DeadlineCause`]s, which no policy names.
     pub const fn is_retryable_by_policy(self) -> bool {
         !matches!(
             self,
             Self::StoredInputUnreadable
-                | Self::DeadlinePassedBeforeAttempt
-                | Self::DeadlinePassedWaitingForLimitPlace
-                | Self::DeadlinePassedWhileQueuePaused
                 | Self::StepInputRefused
                 | Self::RunLimitFull
                 | Self::ChildDepthLimitReached
@@ -3106,9 +3090,62 @@ mod tests {
         );
     }
 
+    /// One list owns each end code: no text is a member of two of the lists
+    /// that name the end of a run, a step or an attempt (a reader that tries
+    /// them in turn can never read a code as the wrong cause).
+    #[test]
+    fn no_end_code_is_a_member_of_two_lists() {
+        let lists: [(&str, Vec<&str>); 5] = [
+            (
+                "BuiltInCode",
+                BuiltInCode::ALL.iter().map(|code| code.as_str()).collect(),
+            ),
+            (
+                "WorkflowFailureCause",
+                WorkflowFailureCause::ALL
+                    .iter()
+                    .map(|cause| cause.as_str())
+                    .collect(),
+            ),
+            (
+                "CancelCause",
+                CancelCause::ALL
+                    .iter()
+                    .map(|cause| cause.as_str())
+                    .collect(),
+            ),
+            (
+                "DeadlineCause",
+                DeadlineCause::ALL
+                    .iter()
+                    .map(|cause| cause.as_str())
+                    .collect(),
+            ),
+            (
+                "QuarantineReason",
+                QuarantineReason::ALL
+                    .iter()
+                    .map(|reason| reason.as_str())
+                    .collect(),
+            ),
+        ];
+        let mut owners: std::collections::BTreeMap<&str, Vec<&str>> =
+            std::collections::BTreeMap::new();
+        for (list, codes) in &lists {
+            for code in codes {
+                owners.entry(code).or_default().push(list);
+            }
+        }
+        let shared: Vec<(&str, Vec<&str>)> = owners
+            .into_iter()
+            .filter(|(_, lists)| lists.len() > 1)
+            .collect();
+        assert!(shared.is_empty(), "codes in two lists: {shared:?}");
+    }
+
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 28);
+        assert_eq!(BuiltInCode::ALL.len(), 25);
         assert_eq!(PROCESS_LOSS_CODES.len(), 8);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
@@ -3273,9 +3310,6 @@ mod tests {
             assert!(code.is_retryable_by_policy());
         }
         assert!(!BuiltInCode::StoredInputUnreadable.is_retryable_by_policy());
-        assert!(!BuiltInCode::DeadlinePassedBeforeAttempt.is_retryable_by_policy());
-        assert!(!BuiltInCode::DeadlinePassedWaitingForLimitPlace.is_retryable_by_policy());
-        assert!(!BuiltInCode::DeadlinePassedWhileQueuePaused.is_retryable_by_policy());
         assert!(!BuiltInCode::StepInputRefused.is_retryable_by_policy());
         assert!(!BuiltInCode::RunLimitFull.is_retryable_by_policy());
         assert!(!BuiltInCode::ChildDepthLimitReached.is_retryable_by_policy());

@@ -3126,10 +3126,8 @@ fn classify_failed_step(
     data: Option<DecodedValue>,
     error_code_id: i32,
 ) -> Result<WorkflowStepOutcomeRead, WorkflowReadError> {
-    // The cancel and deadline causes come first: the three
-    // `DEADLINE_PASSED_*` codes of a task deadline are also members of
-    // `BuiltInCode`, and `DeadlineCause` owns them (a passed deadline is no
-    // system failure; `BuiltInCode::is_retryable` refuses them too).
+    // Each end code is a member of one list (`no_end_code_is_a_member_of_two_lists`
+    // in the catalog), so the order of the lists does not decide the cause.
     if let Some(cause) = CancelCause::from_str_code(&code) {
         return Ok(WorkflowStepOutcomeRead::Cancelled { cause });
     }
@@ -3881,9 +3879,9 @@ mod classify_tests {
             .unwrap_or_else(|_| panic!("the code {code} classifies"))
     }
 
-    /// A task deadline code is in `BuiltInCode` and in `DeadlineCause`;
-    /// `DeadlineCause` owns it: the step reads `DeadlinePassed` and its end
-    /// is `DEADLINE_PASSED`, never a system failure.
+    /// A deadline code is a `DeadlineCause` (no other list holds it): the
+    /// step reads `DeadlinePassed` and its end is `DEADLINE_PASSED`, never a
+    /// system failure.
     #[test]
     fn every_deadline_cause_classifies_as_a_passed_deadline_and_not_as_a_system_failure() {
         for cause in DeadlineCause::ALL {

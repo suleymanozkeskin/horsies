@@ -823,7 +823,7 @@ async fn fail_deadline_passed_in(
         steps,
         outcomes,
         step_seq,
-        BuiltInCode::DeadlinePassedBeforeAttempt.as_str(),
+        crate::catalog::DeadlineCause::DeadlinePassedBeforeAttempt.as_str(),
         message,
         ctx.db_now,
         ctx.deadline,

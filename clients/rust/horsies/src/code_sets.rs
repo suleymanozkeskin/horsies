@@ -207,9 +207,6 @@ pub enum ReasonCode {
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
-    DeadlinePassedBeforeAttempt,
-    DeadlinePassedWaitingForLimitPlace,
-    DeadlinePassedWhileQueuePaused,
     StepInputRefused,
     ChildDepthLimitReached,
     SignalWaitTimedOut,
@@ -229,6 +226,9 @@ pub enum ReasonCode {
     EndWindowPassedWaitingForLimitPlace,
     EndWindowPassedWhileQueuePaused,
     RefusedByRunLimit,
+    DeadlinePassedBeforeAttempt,
+    DeadlinePassedWaitingForLimitPlace,
+    DeadlinePassedWhileQueuePaused,
     WorkflowRunDeadlinePassed,
     WorkflowRunDeadlinePassedWaitingForLimitPlace,
     WorkflowRunDeadlinePassedWhileQueuePaused,
@@ -423,9 +423,6 @@ impl ReasonCode {
         ReasonCode::NeighbourBlockedLoop,
         ReasonCode::NeighbourStuck,
         ReasonCode::TaskBlockedEventLoop,
-        ReasonCode::DeadlinePassedBeforeAttempt,
-        ReasonCode::DeadlinePassedWaitingForLimitPlace,
-        ReasonCode::DeadlinePassedWhileQueuePaused,
         ReasonCode::StepInputRefused,
         ReasonCode::ChildDepthLimitReached,
         ReasonCode::SignalWaitTimedOut,
@@ -445,6 +442,9 @@ impl ReasonCode {
         ReasonCode::EndWindowPassedWaitingForLimitPlace,
         ReasonCode::EndWindowPassedWhileQueuePaused,
         ReasonCode::RefusedByRunLimit,
+        ReasonCode::DeadlinePassedBeforeAttempt,
+        ReasonCode::DeadlinePassedWaitingForLimitPlace,
+        ReasonCode::DeadlinePassedWhileQueuePaused,
         ReasonCode::WorkflowRunDeadlinePassed,
         ReasonCode::WorkflowRunDeadlinePassedWaitingForLimitPlace,
         ReasonCode::WorkflowRunDeadlinePassedWhileQueuePaused,
@@ -657,11 +657,6 @@ impl ReasonCode {
             ReasonCode::NeighbourBlockedLoop => "NEIGHBOUR_BLOCKED_LOOP",
             ReasonCode::NeighbourStuck => "NEIGHBOUR_STUCK",
             ReasonCode::TaskBlockedEventLoop => "TASK_BLOCKED_EVENT_LOOP",
-            ReasonCode::DeadlinePassedBeforeAttempt => "DEADLINE_PASSED_BEFORE_ATTEMPT",
-            ReasonCode::DeadlinePassedWaitingForLimitPlace => {
-                "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
-            }
-            ReasonCode::DeadlinePassedWhileQueuePaused => "DEADLINE_PASSED_WHILE_QUEUE_PAUSED",
             ReasonCode::StepInputRefused => "STEP_INPUT_REFUSED",
             ReasonCode::ChildDepthLimitReached => "CHILD_DEPTH_LIMIT_REACHED",
             ReasonCode::SignalWaitTimedOut => "SIGNAL_WAIT_TIMED_OUT",
@@ -683,6 +678,11 @@ impl ReasonCode {
             }
             ReasonCode::EndWindowPassedWhileQueuePaused => "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED",
             ReasonCode::RefusedByRunLimit => "REFUSED_BY_RUN_LIMIT",
+            ReasonCode::DeadlinePassedBeforeAttempt => "DEADLINE_PASSED_BEFORE_ATTEMPT",
+            ReasonCode::DeadlinePassedWaitingForLimitPlace => {
+                "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
+            }
+            ReasonCode::DeadlinePassedWhileQueuePaused => "DEADLINE_PASSED_WHILE_QUEUE_PAUSED",
             ReasonCode::WorkflowRunDeadlinePassed => "WORKFLOW_RUN_DEADLINE_PASSED",
             ReasonCode::WorkflowRunDeadlinePassedWaitingForLimitPlace => {
                 "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
@@ -722,9 +722,6 @@ pub enum FailureCause {
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
-    DeadlinePassedBeforeAttempt,
-    DeadlinePassedWaitingForLimitPlace,
-    DeadlinePassedWhileQueuePaused,
     StepInputRefused,
     RunLimitFull,
     ChildDepthLimitReached,
@@ -968,9 +965,6 @@ into_reason_code!(BuiltInCode {
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
-    DeadlinePassedBeforeAttempt,
-    DeadlinePassedWaitingForLimitPlace,
-    DeadlinePassedWhileQueuePaused,
     StepInputRefused,
     RunLimitFull,
     ChildDepthLimitReached,
@@ -1003,9 +997,6 @@ into_reason_code!(FailureCause {
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
-    DeadlinePassedBeforeAttempt,
-    DeadlinePassedWaitingForLimitPlace,
-    DeadlinePassedWhileQueuePaused,
     StepInputRefused,
     RunLimitFull,
     ChildDepthLimitReached,
@@ -1168,9 +1159,8 @@ code_parts!(BuiltInCode => FailureCause {
     TaskStuck, InlineStepStoppedByWakeUpTimeLimit, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    DeadlinePassedBeforeAttempt, DeadlinePassedWaitingForLimitPlace, DeadlinePassedWhileQueuePaused, StepInputRefused,
-    RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome, FailedOutcomeReturned,
-    UnhandledMaybeOutcome,
+    StepInputRefused, RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome,
+    FailedOutcomeReturned, UnhandledMaybeOutcome,
 });
 code_parts!(WorkflowFailureCause => FailureCause {
     FailedByOperator, FailedByRun, EndJoinNotMet,

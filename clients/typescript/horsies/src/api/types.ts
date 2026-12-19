@@ -212,7 +212,7 @@ export type InvalidCallCode =
   | "TEXT_NOT_UTF8";
 
 /** Built-in failure codes that horsies writes for a task run, a step or a workflow run. `Retry.on` can name the
- * retryable attempt codes; the `DEADLINE_PASSED_*` codes are attempt history and never retried.
+ * retryable attempt codes. A passed deadline is no failure: its codes are a `DeadlineCause`.
  * `UNHANDLED_FAILED_OUTCOME`: the body never looked at a failed outcome of one of its calls.
  * `FAILED_OUTCOME_RETURNED`: the body returned the failed outcome of one of its calls.
  * `UNHANDLED_MAYBE_OUTCOME`: the body never looked at a Maybe outcome of one of its calls (the write may have
@@ -236,9 +236,6 @@ export type BuiltInCode =
   | "NEIGHBOUR_BLOCKED_LOOP"
   | "NEIGHBOUR_STUCK"
   | "TASK_BLOCKED_EVENT_LOOP"
-  | "DEADLINE_PASSED_BEFORE_ATTEMPT"
-  | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
-  | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED"
   | "STEP_INPUT_REFUSED"
   | "RUN_LIMIT_FULL"
   | "CHILD_DEPTH_LIMIT_REACHED"
