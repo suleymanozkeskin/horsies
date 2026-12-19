@@ -2387,7 +2387,7 @@ fn definition_number_fields() -> Vec<(&'static str, NumberEdit)> {
             };
         }),
         ("wake-up priority", |d, n| {
-            d.workflow_versions[1].wake_up_priority = n
+            d.workflow_versions[1].wake_up_priority = n;
         }),
         ("segment limit", |d, n| {
             d.workflow_versions[1].body = DeclaredVersionBody::DurableFunction {
@@ -2397,7 +2397,7 @@ fn definition_number_fields() -> Vec<(&'static str, NumberEdit)> {
             };
         }),
         ("signal buffer limit", |d, n| {
-            d.workflows[0].signals[0].buffer_limit = n
+            d.workflows[0].signals[0].buffer_limit = n;
         }),
         ("retention days", |d, n| {
             d.retention_classes.push(DeclaredRetentionClass {
@@ -2406,16 +2406,16 @@ fn definition_number_fields() -> Vec<(&'static str, NumberEdit)> {
             });
         }),
         ("stored value limit", |d, n| {
-            d.cluster_settings.stored_value_limit = n
+            d.cluster_settings.stored_value_limit = n;
         }),
         ("worker snapshot days", |d, n| {
-            d.cluster_settings.worker_snapshot_days = n
+            d.cluster_settings.worker_snapshot_days = n;
         }),
         ("batches at once", |d, n| {
-            d.cluster_settings.batches_at_once = n
+            d.cluster_settings.batches_at_once = n;
         }),
         ("free lock entries", |d, n| {
-            d.cluster_settings.lock_entries_for_other_apps = n
+            d.cluster_settings.lock_entries_for_other_apps = n;
         }),
         ("cluster cap", |d, n| {
             d.cluster_settings.cluster_cap = DeclaredClusterCap::AtMost {
