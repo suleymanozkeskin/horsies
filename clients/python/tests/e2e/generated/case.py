@@ -32,6 +32,7 @@ StepKindName = Literal['queued', 'inline', 'database']
 SignalNameText = Literal['GenNote', 'GenTight', 'GenAsk']
 ListLimit = Literal['per_creating_run', 'none']
 AtParentEnd = Literal['CANCEL', 'KEEP_RUNNING']
+RunningStepsName = Literal['LET_RUNNING_STEPS_FINISH', 'STOP_RUNNING_STEPS']
 ReadKindName = Literal['now', 'new_id', 'origin', 'root_origin', 'segment_steps_left']
 """The context reads that the model cannot give an answer for. Their answer must be the same on every execution of the body
 at the same position (D29, DUR-16, DUR-18, DUR-25)."""
@@ -370,7 +371,16 @@ class SendSignal:
     dedup_key: str | None
 
 
-EventKind: TypeAlias = SendSignal
+@dataclass(frozen=True, slots=True)
+class CancelRun:
+    """An outside cancel of the run at `path` with the running-steps policy `running_steps` (R31). The run ends cancelled
+    (`CANCELLED_BY_OPERATOR`); its open steps and `CANCEL` children end cancelled (R32). Its window holds no other event."""
+
+    path: str
+    running_steps: RunningStepsName
+
+
+EventKind: TypeAlias = SendSignal | CancelRun
 
 
 @dataclass(frozen=True, slots=True)

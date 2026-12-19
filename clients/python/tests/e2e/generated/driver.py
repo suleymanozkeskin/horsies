@@ -30,6 +30,8 @@ from tests.e2e.generated.case import (
     Durable,
     Event,
     Fault,
+    CancelRun,
+    RunningStepsName,
     SendSignal,
 )
 from tests.e2e.generated.model import DeliveryOutcome
@@ -188,6 +190,29 @@ def _delivery_of(answer: object) -> DeliveryOutcome:
             raise AssertionError(f'a signal answer that the driver has no delivery word for: {answer!r}')
 
 
+def _running_steps(name: RunningStepsName) -> horsies.RunningSteps:
+    match name:
+        case 'LET_RUNNING_STEPS_FINISH':
+            return horsies.RunningSteps.LET_RUNNING_STEPS_FINISH
+        case 'STOP_RUNNING_STEPS':
+            return horsies.RunningSteps.STOP_RUNNING_STEPS
+
+
+def _command_word(answer: object) -> DeliveryOutcome:
+    """The model's word for the engine's answer to an outside command."""
+    match answer:
+        case horsies.Applied():
+            return 'applied'
+        case horsies.AlreadyInTargetState():
+            return 'already_in_target_state'
+        case horsies.NotApplied(reason=horsies.RunAlreadyEnded()):
+            return 'run_already_ended'
+        case horsies.NotApplied(reason=horsies.CommandNotAllowedInState()):
+            return 'not_allowed_in_state'
+        case _:
+            raise AssertionError(f'a command answer that the driver has no word for: {answer!r}')
+
+
 async def _send_event(
     runtime: horsies.TestRuntime, pal: Palette, index: int, event: Event
 ) -> EventReport | EngineFailure:
@@ -198,8 +223,15 @@ async def _send_event(
     target = indexed.get(kind.path)
     if target is None or target.workflow_ref is None:
         return EventReport(index, event.window, 'not_sent', f'no run at {kind.path}')
-    answer = await _signal(runtime.app, target.workflow_ref, kind)
-    return EventReport(index, event.window, _delivery_of(answer), type(answer).__name__)
+    match kind:
+        case SendSignal():
+            answer = await _signal(runtime.app, target.workflow_ref, kind)
+            return EventReport(index, event.window, _delivery_of(answer), type(answer).__name__)
+        case CancelRun(running_steps=running_steps):
+            answer = await runtime.app.cancel(
+                target.workflow_ref, running_steps=_running_steps(running_steps), reason='generated case'
+            )
+            return EventReport(index, event.window, _command_word(answer), type(answer).__name__)
 
 
 @dataclass(frozen=True, slots=True)

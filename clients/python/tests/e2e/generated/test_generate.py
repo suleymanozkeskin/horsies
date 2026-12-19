@@ -11,6 +11,7 @@ from typing import Final
 
 from tests.e2e.generated import bounds
 from tests.e2e.generated.case import (
+    SendSignal,
     Case,
     CaseTextError,
     Durable,
@@ -46,11 +47,11 @@ REFERENCE_SEED_1234567: Final[tuple[int, ...]] = (
 # Pinned hashes of seeds 1 to 5: a change of the generator shows here. Bump `GEN_VERSION` and these together.
 # The values come from the first complete run of this generator (a tripwire, not an oracle).
 EXPECTED_HASHES: Final[tuple[str, ...]] = (
-    '49a6dcc3595d4979',
-    '49442039f7f68141',
-    '6d75df6542d4006a',
-    '315c1f63d2024e4f',
-    '92e91a2158ccbcd1',
+    '127b88423e20d588',
+    '3887e2e04ae85a47',
+    '5f9f873dcefcb242',
+    'fbaefb71d59224d8',
+    'ef30843ea8c83610',
 )
 
 
@@ -151,14 +152,14 @@ def test_every_production_is_reachable_and_counts_are_printed() -> None:
         _walk(case, counts)
         if max(depth for _, depth in iter_runs(case.program)) == bounds.ENGINE_RUN_DEPTH_LIMIT:
             chain += 1
-        keys = [(e.kind.path, e.kind.signal, e.kind.dedup_key) for e in case.events if e.kind.dedup_key is not None]
+        keys = [(e.kind.path, e.kind.signal, e.kind.dedup_key) for e in case.events if isinstance(e.kind, SendSignal) and e.kind.dedup_key is not None]
         duplicates += len(keys) - len(set(keys))
     wanted = [
         'Durable', 'Graph', 'RunStep', 'StartStep', 'StartStepList', 'RunChild', 'StartChild', 'WaitFirst', 'WaitAll',
         'WaitAllList', 'StopSteps', 'Sleep', 'TaskNode', 'ChildNode', 'SignalWaitNode', 'SleepNode', 'JoinNode',
         'AllOf', 'AnyOf', 'QuorumOf', 'ValueOf', 'OutcomeOf', 'PendingMember', 'ArrivalMember', 'ScriptOk',
         'ScriptDeclaredError', 'ScriptRaises', 'OnFailContinue', 'OnFailReturnErr', 'OnFailReturnOutcome', 'ReturnOk',
-        'ReturnErr', 'SendSignal', 'Fault',
+        'ReturnErr', 'SendSignal', 'Fault', 'Publish', 'Read', 'Record', 'CancelRun',
         'kind=queued', 'kind=inline', 'kind=database', 'at_parent_end=CANCEL', 'at_parent_end=KEEP_RUNNING',
         'limit=per_creating_run', 'limit=none', 'signal=GenNote', 'signal=GenTight', 'signal=GenAsk',
         'mode=isolated', 'mode=shared_async', 'mode=shared_thread', 'mode=mixed',

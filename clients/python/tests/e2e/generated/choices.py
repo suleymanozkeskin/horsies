@@ -8,6 +8,7 @@ that the pick is allowed. This module reads the picks from the observation, neve
 - start ranks: the position of the first begin of each task run (the start order of siblings, task nodes and child runs, is a pick);
 - `wait_first:<path>:<statement>`: the winner that the body recorded in its summary entry;
 - `run_exists:<path>`: `never_existed` when the run of the case is not in the observation (its start was refused in a cancel window);
+- `cancel_answer:<event>`: the word that an outside cancel got (a cancel of a run that ended cancelled has two allowed words);
 - `cancel_race:<path>`: `cancelled` when the step or run ended cancelled, else `natural`;
 - `signal_wait:<run>.<node>`: `signal` when the signal-wait node completed, else `timeout`;
 - `ended_set:<run>:<node>`: the join members that had ended when a node started, when every member is a bound outcome.
@@ -21,6 +22,7 @@ from __future__ import annotations
 from typing import Final
 
 from tests.e2e.generated.case import (
+    CancelRun,
     Case,
     Graph,
     OutcomeOf,
@@ -99,6 +101,12 @@ def _existence(case: Case, runs: JsonObject) -> dict[str, str]:
     }
 
 
+def _cancel_answers(case: Case, observation: JsonObject) -> dict[str, str]:
+    """`cancel_answer:<event>`: the word that the engine gave to an outside cancel (the model picks it for a cancelled run)."""
+    events = {int(e['index']): str(e['outcome']) for e in map(_object, observation['events'])}
+    return {f'cancel_answer:{i}': events[i] for i, e in enumerate(case.events) if isinstance(e.kind, CancelRun) and i in events}
+
+
 def _waits(runs: JsonObject) -> dict[str, str]:
     picks: dict[str, str] = {}
     for path, run in runs.items():
@@ -144,7 +152,7 @@ def choices_of(case: Case, observation: JsonObject) -> Choices:
     """The engine's picks of a case, read from its observation."""
     runs = _object(observation['runs'])
     works = _object(observation['works'])
-    picks = {**_cancel_races(runs, works), **_waits(runs), **_signal_nodes(runs), **_existence(case, runs)}
+    picks = {**_cancel_races(runs, works), **_waits(runs), **_signal_nodes(runs), **_existence(case, runs), **_cancel_answers(case, observation)}
     return Choices(
         lost_attempts=lost_attempts_of(works),
         picks=picks,

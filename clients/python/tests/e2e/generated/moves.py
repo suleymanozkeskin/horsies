@@ -43,6 +43,7 @@ from tests.e2e.generated.case import (
     RunChild,
     RunStep,
     ScriptOk,
+    CancelRun,
     SendSignal,
     SignalWaitNode,
     Publish,
@@ -136,8 +137,11 @@ def run_size(run: Run) -> int:
 
 
 def event_size(event: Event) -> int:
-    kind = event.kind
-    return ELEMENT_UNITS + event.window + (0 if kind.match_key is None else 1) + (0 if kind.dedup_key is None else 1)
+    match event.kind:
+        case SendSignal(match_key=match_key, dedup_key=dedup_key):
+            return ELEMENT_UNITS + event.window + (0 if match_key is None else 1) + (0 if dedup_key is None else 1)
+        case CancelRun():
+            return ELEMENT_UNITS + event.window
 
 
 def fault_size(fault: Fault) -> int:
@@ -489,7 +493,7 @@ def event_moves(case: Case) -> Iterator[Case]:
             if 0 <= window < event.window:
                 moved = dataclasses.replace(event, window=window)
                 yield dataclasses.replace(case, events=(*events[:index], moved, *events[index + 1 :]))
-        if kind.dedup_key is not None:
+        if isinstance(kind, SendSignal) and kind.dedup_key is not None:
             moved_kind = SendSignal(kind.path, kind.signal, kind.payload, kind.match_key, None)
             yield dataclasses.replace(
                 case, events=(*events[:index], dataclasses.replace(event, kind=moved_kind), *events[index + 1 :])

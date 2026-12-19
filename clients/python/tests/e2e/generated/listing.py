@@ -34,6 +34,8 @@ from tests.e2e.generated.case import (
     ScriptDeclaredError,
     ScriptOk,
     ScriptRaises,
+    CancelRun,
+    EventKind,
     SendSignal,
     SignalWaitNode,
     Publish,
@@ -183,9 +185,13 @@ def run_lines(run: Run, depth: int) -> list[str]:
             return lines
 
 
-def event_text(window: int, event: SendSignal) -> str:
-    dedup = 'no dedup key' if event.dedup_key is None else f'dedup key {event.dedup_key}'
-    return f'window {window}: send {event.signal} to {event.path} (payload {event.payload}, {key_text(event.match_key)}, {dedup})'
+def event_text(window: int, event: EventKind) -> str:
+    match event:
+        case SendSignal():
+            dedup = 'no dedup key' if event.dedup_key is None else f'dedup key {event.dedup_key}'
+            return f'window {window}: send {event.signal} to {event.path} (payload {event.payload}, {key_text(event.match_key)}, {dedup})'
+        case CancelRun(path=path, running_steps=running_steps):
+            return f'window {window}: cancel {path} ({running_steps})'
 
 
 def listing(case: Case) -> str:

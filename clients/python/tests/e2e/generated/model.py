@@ -32,8 +32,10 @@ from tests.e2e.generated.case import (
     AllOf,
     AnyOf,
     ArrivalMember,
+    CancelRun,
     Case,
     ChildNode,
+    EventKind,
     Durable,
     Graph,
     Join,
@@ -170,9 +172,10 @@ class ViewOutcomeReturned:
 
 @dataclass(frozen=True, slots=True)
 class ViewCancelled:
-    """It was cancelled: `parent_ended` (the run that made it ended) or `stopped` (a `StopSteps`)."""
+    """It was cancelled: `parent_ended` (the run that made it ended), `stopped` (a `StopSteps`) or `operator` (an outside
+    cancel: `CANCELLED_BY_OPERATOR`)."""
 
-    cause: Literal['parent_ended', 'stopped']
+    cause: Literal['parent_ended', 'stopped', 'operator']
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,7 +240,9 @@ class EndFailed:
 
 @dataclass(frozen=True, slots=True)
 class EndCancelled:
-    """The run was cancelled because the run that made it ended."""
+    """The run was cancelled: `parent_ended` (the run that made it ended) or `operator` (an outside cancel)."""
+
+    cause: Literal['parent_ended', 'operator'] = 'parent_ended'
 
 
 RunEnd: TypeAlias = EndCompleted | EndFailed | EndCancelled
@@ -250,8 +255,8 @@ def end_view(end: RunEnd) -> View:
             return ViewCompleted()
         case EndFailed(view=view):
             return view
-        case EndCancelled():
-            return ViewCancelled('parent_ended')
+        case EndCancelled(cause=cause):
+            return ViewCancelled(cause)
 
 
 def end_json(end: RunEnd) -> JsonObject:
@@ -261,8 +266,8 @@ def end_json(end: RunEnd) -> JsonObject:
             return {'end': 'COMPLETED', 'value': value}
         case EndFailed(view=view):
             return {'end': 'FAILED', 'view': view_json(view)}
-        case EndCancelled():
-            return {'end': 'CANCELLED', 'cause': 'parent_ended'}
+        case EndCancelled(cause=cause):
+            return {'end': 'CANCELLED', 'cause': cause}
 
 
 # --- Choices and what the model reports -------------------------------------------------------------------------
@@ -350,7 +355,22 @@ class ChoiceRefused:
 
 
 EffectExpectation = Literal['required', 'possible', 'absent']
-DeliveryOutcome = Literal['delivered', 'buffered', 'duplicate', 'conflict', 'buffer_full', 'run_ended', 'not_sent']
+DeliveryOutcome = Literal[
+    'delivered',
+    'buffered',
+    'duplicate',
+    'conflict',
+    'buffer_full',
+    'run_ended',
+    'not_sent',
+    'applied',
+    'already_in_target_state',
+    'run_already_ended',
+    'not_allowed_in_state',
+]
+"""What an outside event got. The first seven words are for a signal, the last four for a command (`CancelRun`). The model never
+gives `not_allowed_in_state` (a cancel is allowed in every state of a run that is open); it is the word for an engine answer
+that the model does not expect."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -452,6 +472,13 @@ Q_LIST_LIMIT: Final[str] = 'Q-LIST-LIMIT-CHANGES-NO-OUTCOME'
 Q_TIE_BUFFER: Final[str] = 'Q-SIGNAL-LOSES-TIE-TO-TIMER-IS-BUFFERED'
 Q_SLOW_RETRY_ON: Final[str] = 'Q-SLOW-TASK-RETRY-ON-DECLARED'
 Q_GEN_ASK_LIMIT: Final[str] = 'Q-GENASK-BUFFER-LIMIT'
+Q_CANCEL_ENDED_RUN: Final[str] = 'Q-CANCEL-OF-AN-ENDED-RUN-ANSWER'
+"""A cancel of a run that has ended. R38 gives `RunAlreadyEnded` for pause and resume of an ended run; no promise names the
+answer of a cancel. A run that completed or failed: `run_already_ended` (the R38 word). A run that ended cancelled: a pick
+between `run_already_ended` and `already_in_target_state` (the answer type `WorkflowCommandOutcome` has both words)."""
+Q_OPERATOR_CANCEL_POLICY: Final[str] = 'Q-OPERATOR-CANCEL-RUNNING-STEPS-POLICY-NO-OPEN-ATTEMPT'
+"""R31 gives two policies for the steps that are running at a cancel. A cancel is sent at the start of a window, when no
+attempt of the test runtime is running (every attempt ends inside the window that starts it): both policies give one result."""
 
 
 class ModelRefusal(Exception):
@@ -867,7 +894,50 @@ class _World:
             if event.window == window:
                 self.apply_event(index, event.kind)
 
-    def apply_event(self, index: int, kind: SendSignal) -> None:
+    def apply_event(self, index: int, kind: EventKind) -> None:
+        match kind:
+            case SendSignal():
+                self.apply_signal(index, kind)
+            case CancelRun():
+                self.apply_cancel(index, kind)
+
+    def apply_cancel(self, index: int, kind: CancelRun) -> None:
+        """R31, R32: an outside cancel ends the run `Cancelled`. A run that has ended refuses it (Q-CANCEL-OF-AN-ENDED-RUN)."""
+        run = self.by_path.get(kind.path)
+        fact = _Fact(index, 'not_sent')
+        self.facts[index] = fact
+        if run is None:
+            return
+        self.assumptions.add(Q_OPERATOR_CANCEL_POLICY)
+        if run.end is not None:
+            self.assumptions.add(Q_CANCEL_ENDED_RUN)
+            fact.outcome = 'run_already_ended'
+            if isinstance(run.end, EndCancelled):
+                taken = self.pick(f'cancel_answer:{index}', frozenset({'run_already_ended', 'already_in_target_state'}))
+                fact.outcome = 'already_in_target_state' if taken == 'already_in_target_state' else 'run_already_ended'
+            return
+        fact.outcome = 'applied'
+        self.cancel_run_now(run, 'operator')
+
+    def cancel_run_now(self, run: _Run, cause: Literal['parent_ended', 'operator']) -> None:
+        """Ends `run` cancelled at the start of this window, before any of its work of this window runs. Its steps that have not
+        ended stop with the attempts of this window and later never made. `CANCEL` children end the same way; `KEEP_RUNNING`
+        children go on (R32)."""
+        self.assumptions.add(Q_CANCEL_CODE)
+        run.end = EndCancelled(cause)
+        run.end_window = self.window
+        run.block = None
+        run.consumers = []
+        for step in run.steps:
+            if step.end_window >= self.window and not isinstance(step.view, ViewCancelled):
+                step.attempts = [a for a in step.attempts if a.window < self.window]
+                step.view = step.natural_view = ViewCancelled('parent_ended')
+                step.end_window = self.window
+        for child in run.children_started:
+            if child.end is None and not child.keep_running:
+                self.cancel_run_now(child, 'parent_ended')
+
+    def apply_signal(self, index: int, kind: SendSignal) -> None:
         run = self.by_path.get(kind.path)
         fact = _Fact(index, 'not_sent')
         self.facts[index] = fact
@@ -935,8 +1005,14 @@ class _World:
                 return item
         return None
 
+    def signal_event(self, index: int) -> SendSignal:
+        """The signal that event `index` sends. A defect when the event is not a signal."""
+        kind = self.case.events[index].kind
+        assert isinstance(kind, SendSignal), f'event {index} is not a signal'
+        return kind
+
     def event_payload(self, index: int) -> str:
-        return self.case.events[index].kind.payload
+        return self.signal_event(index).payload
 
     # --- durable runs ----------------------------------------------------------------------------------------
 
@@ -1206,7 +1282,7 @@ class _World:
         self.assumptions.add(Q_TIE_BUFFER)
         index = consumer.delivered_event
         fact = self.facts[index]
-        kind = self.case.events[index].kind
+        kind = self.signal_event(index)
         fact.consumed_by = None
         queue = run.buffer.setdefault(kind.signal, [])
         if len(queue) >= SIGNAL_BUFFER_LIMITS[kind.signal]:
@@ -1689,7 +1765,12 @@ class _World:
             for fact in self.facts.values()
             if fact.outcome in ('delivered', 'buffered', 'duplicate') and self.case.events[fact.event_index].kind.path == run.path
         )
-        own = len(run.steps) + len(run.children_started) + signals
+        cancels = sum(
+            1
+            for fact in self.facts.values()
+            if fact.outcome == 'applied' and self.case.events[fact.event_index].kind.path == run.path
+        )
+        own = len(run.steps) + len(run.children_started) + signals + cancels
         match run.spec:
             case Durable():
                 return run.wakes + own

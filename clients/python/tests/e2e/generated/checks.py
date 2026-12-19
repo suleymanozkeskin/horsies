@@ -20,7 +20,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Final, Literal, TypeAlias, get_args
 
-from tests.e2e.generated.case import Case, Durable, RunChild, RunStep, canonical_json
+from tests.e2e.generated.case import Case, Durable, RunChild, RunStep, SendSignal, canonical_json
 from tests.e2e.generated.choices import choices_of, entries_of
 from tests.e2e.generated.model import (
     CRASHED_ITS_CHILD_PROCESS,
@@ -320,7 +320,7 @@ def _view_of_end(end: JsonObject) -> JsonObject:
         case 'COMPLETED':
             return {'class': 'completed'}
         case 'CANCELLED':
-            return {'class': 'cancelled', 'cause': 'parent_ended'}
+            return {'class': 'cancelled', 'cause': end['cause']}
         case _:
             return _object(end['view'])
 
@@ -590,6 +590,13 @@ def signals_once(case: Case, expectation: Expectation, observation: JsonObject) 
     return found
 
 
+def _signal_of(case: Case, event_index: int) -> str:
+    """The signal name of event `event_index`. A defect when the event is not a signal."""
+    kind = case.events[event_index].kind
+    assert isinstance(kind, SendSignal), f'event {event_index} is not a signal'
+    return kind.signal
+
+
 def _signal_counts(case: Case, expectation: Expectation, observation: JsonObject) -> list[Finding]:
     """Per run and signal: the consumed and left counts of the history equal the model's."""
     found: list[Finding] = []
@@ -603,8 +610,8 @@ def _signal_counts(case: Case, expectation: Expectation, observation: JsonObject
         want_consumed: Counter[str] = Counter()
         for fact in expectation.signals.get(path, ()):
             if fact.consumed_by is not None:
-                want_consumed[_signal_word(case.events[fact.event_index].kind.signal)] += 1
-        want_left = Counter(_signal_word(case.events[i].kind.signal) for i in left_by_run.get(path, ()))
+                want_consumed[_signal_word(_signal_of(case, fact.event_index))] += 1
+        want_left = Counter(_signal_word(_signal_of(case, i)) for i in left_by_run.get(path, ()))
         for label, want, got in (('consumed', want_consumed, consumed), ('left at the end', want_left, left)):
             if want != got:
                 found.append(Finding('signals_once', f'{path}: signals {label}', dict(want), dict(got), expectation.runs[path].end_window))

@@ -59,9 +59,11 @@ from tests.e2e.generated.case import (
     StartStepList,
     StopSteps,
     Sleep,
+    CancelRun,
     Publish,
     Read,
     Record,
+    SendSignal,
     TaskNode,
     ValueOf,
     WaitAll,
@@ -564,31 +566,43 @@ def _check_events(case: Case, found: list[Violation]) -> None:
     per_window: Counter[int] = Counter()
     per_run: Counter[str] = Counter()
     key_scope: dict[str, tuple[str, str]] = {}
+    cancel_windows = {e.window for e in case.events if isinstance(e.kind, CancelRun)}
     for index, event in enumerate(case.events):
         subject = f'event{index}'
         per_window[event.window] += 1
-        per_run[event.kind.path] += 1
         if not 0 <= event.window <= LAST_WINDOW:
             found.append(Violation('event', subject, f'window {event.window} outside 0..{LAST_WINDOW}'))
         run = runs.get(event.kind.path)
         if run is None:
             found.append(Violation('event', subject, f'target {event.kind.path} is not a run'))
             continue
-        if event.kind.signal not in declared_signals(run):
-            found.append(Violation('event', subject, f'{event.kind.signal} is not declared by {event.kind.path}'))
-        _check_key(event.kind.match_key, subject, found)
-        _check_key(event.kind.dedup_key, subject, found)
-        dedup = event.kind.dedup_key
-        if dedup is not None:
-            scope = (event.kind.path, event.kind.signal)
-            if key_scope.setdefault(dedup, scope) != scope:
-                found.append(Violation('event', subject, f'dedup key {dedup} is reused for another run or signal'))
+        match event.kind:
+            case SendSignal() as sent:
+                per_run[sent.path] += 1
+                _check_signal_event(sent, run, subject, key_scope, found)
+            case CancelRun():
+                pass
+        if event.window in cancel_windows and sum(1 for e in case.events if e.window == event.window) > 1:
+            found.append(Violation('event', subject, f'window {event.window} holds a cancel and another event: the order of an outside cancel and another event is not modelled'))
     for window, count in per_window.items():
         if count > MAX_EVENTS_PER_WINDOW:
             found.append(Violation('bound', f'window{window}', f'{count} events exceed {MAX_EVENTS_PER_WINDOW}'))
     for path, count in per_run.items():
         if count > MAX_SIGNALS_PER_RUN:
             found.append(Violation('bound', path, f'{count} signals exceed MAX_SIGNALS_PER_RUN {MAX_SIGNALS_PER_RUN}'))
+
+
+def _check_signal_event(
+    sent: SendSignal, run: Run, subject: str, key_scope: dict[str, tuple[str, str]], found: list[Violation]
+) -> None:
+    if sent.signal not in declared_signals(run):
+        found.append(Violation('event', subject, f'{sent.signal} is not declared by {sent.path}'))
+    _check_key(sent.match_key, subject, found)
+    _check_key(sent.dedup_key, subject, found)
+    if sent.dedup_key is not None:
+        scope = (sent.path, sent.signal)
+        if key_scope.setdefault(sent.dedup_key, scope) != scope:
+            found.append(Violation('event', subject, f'dedup key {sent.dedup_key} is reused for another run or signal'))
 
 
 def _check_faults(case: Case, found: list[Violation]) -> None:

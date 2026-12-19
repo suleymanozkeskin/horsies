@@ -66,8 +66,8 @@ def end_of_outcome(outcome: object) -> JsonObject:
             return {'end': 'OPEN'}
         case horsies.NotCompleted(reason=horsies.Cancelled()):
             view = view_of_outcome(outcome)
-            if view.get('class') == 'cancelled' and view.get('cause') == 'parent_ended':
-                return {'end': 'CANCELLED', 'cause': 'parent_ended'}
+            if view.get('class') == 'cancelled' and view.get('cause') in ('parent_ended', 'operator'):
+                return {'end': 'CANCELLED', 'cause': view['cause']}
             return {'end': 'CANCELLED', 'cause': unmodelled(outcome)}
         case _:
             return {'end': 'FAILED', 'view': view_of_outcome(outcome)}

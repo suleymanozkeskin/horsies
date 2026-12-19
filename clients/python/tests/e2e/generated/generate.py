@@ -69,10 +69,12 @@ from tests.e2e.generated.case import (
     SendSignal,
     SignalWaitNode,
     SignalNameText,
+    CancelRun,
     Publish,
     Read,
     ReadKindName,
     Record,
+    RunningStepsName,
     Sleep,
     SleepNode,
     StartChild,
@@ -124,6 +126,7 @@ SWARM_GROUPS: Final[tuple[str, ...]] = (
     'lists',
     'steps_other',
     'context',
+    'commands',
 )
 
 # Every decision site and its weights. Generator tuning: a weight changes the share of a shape, never a verdict.
@@ -175,6 +178,9 @@ WEIGHTS: Final[Mapping[str, Mapping[str, int]]] = {
     'event_target': {'consumer': 3, 'any': 1},
     'event_key': {'matching': 3, 'other': 1},
     'dedup': {'fresh': 4, 'none': 2, 'duplicate': 1, 'conflict': 1},
+    'cancel_count': {'one': 3, 'two': 1},
+    'cancel_target': {'root': 2, 'any': 3},
+    'running_steps': {'LET_RUNNING_STEPS_FINISH': 1, 'STOP_RUNNING_STEPS': 1},
 }
 
 RUN_BUDGETS: Final[Mapping[str, tuple[int, int]]] = {'small': (1, 6), 'medium': (6, 16), 'large': (16, MAX_RUNS)}
@@ -590,8 +596,8 @@ class _Generator:
 
     def run(self, path: str, depth: int, time_left: int, can_be_graph: bool) -> Run:
         """A run of either form whose worst length is at most `time_left` units."""
+        blocked: set[str] = set() if can_be_graph and self.runs_left >= 2 else {'graph'}  # a graph run needs its own run and one node
         self.runs_left -= 1
-        blocked: set[str] = set() if can_be_graph else {'graph'}
         if self.rng.pick_text('child_form', self._gated('child_form', blocked)) == 'graph':
             return self.graph(path, depth, time_left)
         return self.durable(path, depth, time_left)
@@ -604,8 +610,28 @@ class _Generator:
         return Durable(path, 1, (RunChild(child, OnFailContinue()),), ReturnOk())
 
     def events(self, program: Run) -> tuple[Event, ...]:
-        if not self.groups['signals']:
-            return ()
+        signals = self.signal_events(program) if self.groups['signals'] else ()
+        cancels = self.cancel_events(program, signals) if self.groups['commands'] else ()
+        taken = {e.window for e in cancels}
+        kept = tuple(e for e in signals if e.window not in taken)[: MAX_EVENTS - len(cancels)]
+        return tuple(sorted((*kept, *cancels), key=lambda event: event.window))
+
+    def cancel_events(self, program: Run, signals: tuple[Event, ...]) -> tuple[Event, ...]:
+        """One or two outside cancels, each alone in its window (a signal in that window is dropped: the order of a cancel and
+        another event is not modelled)."""
+        runs = [run for run, _ in iter_runs(program)]
+        horizon = min(LAST_WINDOW, worst_length(program) + 1)
+        count = 1 if self.rng.pick_text('cancel_count', WEIGHTS['cancel_count']) == 'one' else 2
+        made: dict[int, Event] = {}
+        for _ in range(count):
+            target = runs[0] if self.rng.pick_text('cancel_target', WEIGHTS['cancel_target']) == 'root' else runs[self.rng.choose_index('cancel_run', len(runs))]
+            window = self.rng.between('cancel_window', 0, horizon)
+            policy = self.rng.pick_text('running_steps', WEIGHTS['running_steps'])
+            steps: RunningStepsName = 'LET_RUNNING_STEPS_FINISH' if policy == 'LET_RUNNING_STEPS_FINISH' else 'STOP_RUNNING_STEPS'
+            made.setdefault(window, Event(window, CancelRun(target.path, steps)))
+        return tuple(made.values())
+
+    def signal_events(self, program: Run) -> tuple[Event, ...]:
         runs = [run for run, _ in iter_runs(program)]
         horizon = min(LAST_WINDOW, worst_length(program) + 1)
         made: list[Event] = []

@@ -154,7 +154,7 @@ def test_each_move_class_gives_a_candidate_on_a_case_that_has_its_target() -> No
     assert any(c.faults and c.faults[0].point != 'AFTER_END_COMMIT' for c in found), 'an earlier crash point'
     assert any(not c.events for c in found), 'remove an event'
     assert any(c.events and c.events[0].window < 3 for c in found), 'an earlier window'
-    assert any(c.events and c.events[0].kind.dedup_key is None for c in found), 'drop the dedup key'
+    assert any(c.events and isinstance(c.events[0].kind, SendSignal) and c.events[0].kind.dedup_key is None for c in found), 'drop the dedup key'
     assert any(len(list(iter_runs(c.program))) < 3 for c in found), 'remove or hoist a child'
     assert any(c.mode == 'isolated' for c in found), 'the mode'
     assert any(isinstance(c.program, Durable) and len(c.program.body) == 2 for c in found), 'remove a statement'

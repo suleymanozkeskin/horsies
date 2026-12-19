@@ -7,9 +7,13 @@ from __future__ import annotations
 
 from tests.e2e.generated.case import (
     AllOf,
+    CancelRun,
     Case,
     ChildNode,
     Durable,
+    Event,
+    ScriptDeclaredError,
+    RunChild,
     Graph,
     GraphEnd,
     OnFailContinue,
@@ -24,7 +28,7 @@ from tests.e2e.generated.case import (
     TaskNode,
     Work,
 )
-from tests.e2e.generated.model import Choices, EndFailed, PickChoice, ViewCancelled, ViewCompleted, ViewEndJoinNotMet, ViewSystem
+from tests.e2e.generated.model import Choices, EndCancelled, EndCompleted, EndFailed, PickChoice, ViewCancelled, ViewCompleted, ViewEndJoinNotMet, ViewSystem
 from tests.e2e.generated.test_model import case_of, result, signal
 
 
@@ -171,3 +175,76 @@ def test_g66_a_signal_to_a_run_that_never_existed_is_not_sent() -> None:
     assert [f.outcome for f in found.signals['r.s0']] == ['not_sent']
     options = next(c for c in found.choice_points if isinstance(c, PickChoice) and c.key == 'run_exists:r.s0')
     assert options.allowed == frozenset({'exists', 'never_existed'})
+
+
+# --- outside cancel (R31, R32, CancelCause.CANCELLED_BY_OPERATOR) ----------------------------------------------------
+
+
+def _cancel(window: int, path: str, steps: str = 'STOP_RUNNING_STEPS') -> Event:
+    return Event(window, CancelRun(path, steps))  # type: ignore[arg-type]
+
+
+def test_g71_an_outside_cancel_ends_the_run_cancelled_by_the_operator() -> None:
+    """R31: a cancel with a running-steps policy ends the run `Cancelled`; the cause is the operator
+    (`CancelCause.CANCELLED_BY_OPERATOR`). The sleeper has not ended in window 1; the cancel ends it there."""
+    found = result(case_of(_sleeper(), _cancel(1, 'r')))
+    assert found.runs['r'].end == EndCancelled('operator')
+    assert found.runs['r'].end_window == 1
+    assert [f.outcome for f in found.signals['r']] == ['applied']
+
+
+def test_g72_the_cancel_policy_does_not_change_the_result_when_no_attempt_is_running() -> None:
+    """R31: the policy names what happens to steps that are running. The cancel is sent at a window start, when no attempt
+    is running (the model lists `Q-OPERATOR-CANCEL-RUNNING-STEPS-POLICY-NO-OPEN-ATTEMPT`): both policies give one result."""
+    one = result(case_of(_sleeper(), _cancel(1, 'r', 'LET_RUNNING_STEPS_FINISH')))
+    other = result(case_of(_sleeper(), _cancel(1, 'r', 'STOP_RUNNING_STEPS')))
+    assert one.runs == other.runs
+    assert 'Q-OPERATOR-CANCEL-RUNNING-STEPS-POLICY-NO-OPEN-ATTEMPT' in one.assumptions
+
+
+def test_g73_a_cancel_of_the_parent_cancels_a_cancel_child_and_not_a_keep_running_child() -> None:
+    """R32: a cancel cascades to `CANCEL` children; `KEEP_RUNNING` children continue. Both children sleep 3 units; the cancel
+    comes in window 1: the first ends cancelled in window 1 (cause: its parent ended), the second ends in window 3."""
+    first = Durable('r.s0', 1, (Sleep(3),), ReturnOk())
+    second = Durable('r.s1', 1, (Sleep(3),), ReturnOk())
+    program = Durable('r', 1, (StartChild('L0', first, 'CANCEL'), StartChild('L1', second, 'KEEP_RUNNING'), Sleep(4)), ReturnOk())
+    found = result(case_of(program, _cancel(1, 'r')))
+    assert found.runs['r'].end == EndCancelled('operator')
+    assert found.runs['r.s0'].end == EndCancelled('parent_ended')
+    assert found.runs['r.s0'].end_window == 1
+    assert found.runs['r.s1'].end == EndCompleted(found.runs['r.s1'].end.value)  # type: ignore[union-attr]
+    assert found.runs['r.s1'].end_window == 3
+
+
+def test_g74_a_parent_reads_a_child_that_the_operator_cancelled_as_cancelled_by_the_operator() -> None:
+    """R48: the child's end reaches the parent typed. The operator cancels the child in window 1; the parent's `RunChild`
+    reads `cancelled (operator)` and goes on (`Continue`)."""
+    child = Durable('r.s0', 1, (Sleep(3),), ReturnOk())
+    program = Durable('r', 1, (RunChild(child, OnFailContinue()),), ReturnOk())
+    found = result(case_of(program, _cancel(1, 'r.s0')))
+    assert found.runs['r.s0'].end == EndCancelled('operator')
+    assert found.runs['r'].end_window == 1
+    assert found.runs['r'].end == EndCompleted({'path': 'r', 'entries': [{'i': 0, 's': 'run_child', 'view': {'class': 'cancelled', 'cause': 'operator'}}]})
+
+
+def test_g75_a_cancel_of_a_slow_retry_that_is_due_stops_the_attempt_that_never_ran() -> None:
+    """R31, R18: the step fails in window 0 and its retry is due in window 1 (`gen_task_slow`, one unit). The cancel comes at the
+    start of window 1, before the retry runs: the step has 1 attempt and ends cancelled; the effect is absent."""
+    step = RunStep('queued', Work('r.s0', 'gen_task_slow', (ScriptDeclaredError('ERR_A'), ScriptOk())), OnFailContinue())
+    found = result(case_of(Durable('r', 1, (step,), ReturnOk()), _cancel(1, 'r')))
+    assert (found.works['r.s0'].attempts_min, found.works['r.s0'].attempts_max) == (1, 1)
+    assert found.works['r.s0'].view == ViewCancelled('parent_ended')
+    assert found.works['r.s0'].effect == 'absent'
+
+
+def test_g76_a_cancel_of_an_ended_run_is_refused_as_ended_and_a_cancelled_run_has_a_pick() -> None:
+    """R38 (typed refusal `RunAlreadyEnded` of a command on an ended run), Q-CANCEL-OF-AN-ENDED-RUN-ANSWER: a cancel after the run
+    completed is `run_already_ended`. A cancel of a run that ended cancelled has two allowed words; the pick decides."""
+    late = result(case_of(Durable('r', 1, (), ReturnOk()), _cancel(1, 'r')))
+    assert [f.outcome for f in late.signals['r']] == ['run_already_ended']
+    assert 'Q-CANCEL-OF-AN-ENDED-RUN-ANSWER' in late.assumptions
+    picks = {'cancel_answer:1': 'already_in_target_state'}
+    twice = result(case_of(_sleeper(), _cancel(1, 'r'), _cancel(2, 'r')), Choices(picks=picks))
+    assert [f.outcome for f in twice.signals['r']] == ['applied', 'already_in_target_state']
+    other = result(case_of(_sleeper(), _cancel(1, 'r'), _cancel(2, 'r')), Choices(picks={'cancel_answer:1': 'run_already_ended'}))
+    assert [f.outcome for f in other.signals['r']] == ['applied', 'run_already_ended']

@@ -27,6 +27,7 @@ JsonObject = dict[str, Any]
 
 _PARENT_ENDED_CAUSES: Final[frozenset[str]] = frozenset({'CANCELLED_BY_WORKFLOW_ENDING', 'CANCELLED_BY_PARENT'})
 _STOPPED_CAUSES: Final[frozenset[str]] = frozenset({'STOPPED_BY_WORKFLOW_CODE'})
+_OPERATOR_CAUSES: Final[frozenset[str]] = frozenset({'CANCELLED_BY_OPERATOR'})
 GEN_ERROR_CODE: Final = 'GEN_ERROR'
 """The code of `GenError` (`palette_types`), as an encoded declared error carries it."""
 
@@ -72,6 +73,8 @@ def view_of_reason(reason: object) -> JsonObject:
                 return {'class': 'cancelled', 'cause': 'parent_ended'}
             if str(code) in _STOPPED_CAUSES:
                 return {'class': 'cancelled', 'cause': 'stopped'}
+            if str(code) in _OPERATOR_CAUSES:
+                return {'class': 'cancelled', 'cause': 'operator'}
             return unmodelled(reason)
         case horsies.NodeSkipped():
             return {'class': 'skipped'}
@@ -98,7 +101,7 @@ def view_of_returned_code(detail: str) -> JsonObject:
     if code == GEN_ERROR_CODE:
         return {'class': 'declared_error', 'code': GEN_ERROR_CODE}
     if code in _CANCEL_CODES:
-        return {'class': 'cancelled', 'cause': 'parent_ended' if code in _PARENT_ENDED_CAUSES else 'stopped' if code in _STOPPED_CAUSES else code}
+        return {'class': 'cancelled', 'cause': 'parent_ended' if code in _PARENT_ENDED_CAUSES else 'stopped' if code in _STOPPED_CAUSES else 'operator' if code in _OPERATOR_CAUSES else code}
     if code == 'END_JOIN_NOT_MET':
         return {'class': 'end_join_not_met'}
     if code == 'FAILED_OUTCOME_RETURNED':
