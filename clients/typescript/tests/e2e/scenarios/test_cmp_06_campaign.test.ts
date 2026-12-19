@@ -212,13 +212,13 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
           const expectedStarts: Record<string, number> = {};
 
           for (const label of WAVE_LABELS) {
-            expectedStarts[`wave:${label}`] = 1;
+            expectedStarts[invariants.pairKey("wave", label)] = 1;
           }
 
-          expectedStarts[`announce:${CAMPAIGN_ID}`] = 1;
+          expectedStarts[invariants.pairKey("announce", CAMPAIGN_ID)] = 1;
 
           for (const key of hookKeys) {
-            expectedStarts[`hook_record:${key}`] = 1;
+            expectedStarts[invariants.pairKey("hook_record", key)] = 1;
           }
 
           await invariants.checkBodyStarts(url, expectedStarts);

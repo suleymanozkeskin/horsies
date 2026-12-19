@@ -245,13 +245,13 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
           const expectedStarts: Record<string, number> = {};
 
           for (const key of EMAIL_KEYS) {
-            expectedStarts[`email:${key}`] = 1;
+            expectedStarts[invariants.pairKey("email", key)] = 1;
           }
 
-          expectedStarts[`aggregate:${DAY}`] = 1;
-          expectedStarts[`archive:${DAY}`] = 1;
-          expectedStarts[`cleanup:${DAY}`] = 1;
-          expectedStarts[`mark_sent:${DAY}`] = 2;
+          expectedStarts[invariants.pairKey("aggregate", DAY)] = 1;
+          expectedStarts[invariants.pairKey("archive", DAY)] = 1;
+          expectedStarts[invariants.pairKey("cleanup", DAY)] = 1;
+          expectedStarts[invariants.pairKey("mark_sent", DAY)] = 2;
           await invariants.checkBodyStarts(url, expectedStarts);
           await invariants.checkTokensGrow(url, "mark_sent");
 

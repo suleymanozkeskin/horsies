@@ -302,17 +302,19 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
             lint_attempts: new Set([TRAIN_ID]),
             audit: new Set([TRAIN_ID]),
           });
+          const K = invariants.pairKey;
+
           await invariants.checkBodyStarts(url, {
-            "build:a": 1,
-            "build:b": 1,
-            "break:c": 2,
-            "inner_break:deep-inner": 1,
-            [`note:${TRAIN_ID}`]: 1,
-            "test:x": 2,
-            "test:y": 1,
-            [`quorum:${TRAIN_ID}`]: 1,
-            [`lint_attempts:${TRAIN_ID}`]: 1,
-            [`audit:${TRAIN_ID}`]: 1,
+            [K("build", "a")]: 1,
+            [K("build", "b")]: 1,
+            [K("break", "c")]: 2,
+            [K("inner_break", "deep-inner")]: 1,
+            [K("note", TRAIN_ID)]: 1,
+            [K("test", "x")]: 2,
+            [K("test", "y")]: 1,
+            [K("quorum", TRAIN_ID)]: 1,
+            [K("lint_attempts", TRAIN_ID)]: 1,
+            [K("audit", TRAIN_ID)]: 1,
           });
           await invariants.checkTokensGrow(url, "break");
           await invariants.checkTokensGrow(url, "test");

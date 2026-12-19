@@ -53,18 +53,19 @@ function expectedEffects(): Record<string, ReadonlySet<string>> {
 }
 
 function expectedBodyStarts(): Record<string, number> {
+  const K = invariants.pairKey;
   const starts: Record<string, number> = {
-    "validate:t1": 1,
-    "dns:t1": 1,
-    "smoke:t1": 1,
-    "notify:t1": 1,
+    [K("validate", "t1")]: 1,
+    [K("dns", "t1")]: 1,
+    [K("smoke", "t1")]: 1,
+    [K("notify", "t1")]: 1,
   };
 
   for (const key of ["t1:db", "t1:cache"]) {
-    starts[`schema:${key}`] = 2; // the attempt that the kill ended, and its retry
-    starts[`seed:${key}`] = 2;
-    starts[`migrate_up:${key}`] = 1;
-    starts[`verify:${key}`] = 1;
+    starts[K("schema", key)] = 2; // the attempt that the kill ended, and its retry
+    starts[K("seed", key)] = 2;
+    starts[K("migrate_up", key)] = 1;
+    starts[K("verify", key)] = 1;
   }
 
   return starts;
@@ -133,10 +134,15 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
           const atKill = new Set(
             (await ledger.bodyStarts(url))
               .filter((start) => killedPids.has(start.pid))
-              .map((start) => `${start.body}:${start.key}`),
+              .map((start) => invariants.pairKey(start.body, start.key)),
           );
 
-          for (const required of ["schema:t1:db", "schema:t1:cache", "seed:t1:db", "seed:t1:cache"]) {
+          for (const required of [
+            invariants.pairKey("schema", "t1:db"),
+            invariants.pairKey("schema", "t1:cache"),
+            invariants.pairKey("seed", "t1:db"),
+            invariants.pairKey("seed", "t1:cache"),
+          ]) {
             assert.ok(atKill.has(required), `the killed worker did not run ${required}: ${JSON.stringify([...atKill])}`);
           }
 
@@ -251,13 +257,14 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
 
             assert.equal(node.kind, "FOUND", JSON.stringify(node));
 
-            if (node.kind === "FOUND" && node.value.facts.state === "ENDED") {
-              await invariants.checkOrigin(app, run, {
-                kind: "SENT_BY_RUN",
-                run: provision.id,
-                step: node.value.facts.number,
-              });
-            }
+            const serviceFacts = (node as { readonly value?: { readonly facts: { readonly number: number } } }).value?.facts;
+
+            assert.notEqual(serviceFacts, undefined, `${name}: a FOUND node read has no facts`);
+            await invariants.checkOrigin(app, run, {
+              kind: "SENT_BY_RUN",
+              run: provision.id,
+              step: (serviceFacts as { readonly number: number }).number,
+            });
 
             const migrate = migrates.get(name);
 

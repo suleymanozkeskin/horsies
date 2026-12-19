@@ -13,7 +13,6 @@ import {
   AllOf,
   Definitions,
   Duration,
-  PROCESS_LOSS_CODES,
   Retry,
   defineDatabaseStepTask,
   defineDurableFunction,
@@ -34,6 +33,7 @@ import {
 import * as ledger from "../ledger.ts";
 import {
   GATED_BODY_TIMEOUT,
+  LOSS_CODES,
   RETENTION,
   RETRY_DELAY,
   WORKFLOW_DEADLINE,
@@ -157,7 +157,7 @@ export function program(mode: Mode): Program {
   const lossRetry = Retry.fixed({
     maxAttempts: 3,
     delay: RETRY_DELAY,
-    on: [...PROCESS_LOSS_CODES],
+    on: [...LOSS_CODES],
   });
 
   const validateTenant = defineTask({

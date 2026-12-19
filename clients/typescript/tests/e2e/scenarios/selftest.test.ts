@@ -23,6 +23,56 @@ describe("scenario harness checks fail on planted bad values", () => {
     );
   });
 
+  test("harness: a wall-clock jump does not end waitUntil before its monotonic bound", async () => {
+    const realNow = Date.now;
+    let calls = 0;
+    let reads = 0;
+
+    Date.now = () => {
+      calls += 1;
+      return calls === 1 ? 0 : 10_000_000;
+    };
+
+    try {
+      await harness.waitUntil(
+        async () => {
+          reads += 1;
+          return reads >= 2 ? "ready" : undefined;
+        },
+        { bound: Duration.seconds(3), what: "planted wall-clock jump" },
+      );
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test("harness: a failed ps is an error, not an empty process table", () => {
+    assert.throws(
+      () => {
+        harness.parseProcessTable({
+          status: 1,
+          signal: null,
+          stdout: "",
+          stderr: "ps: planted failure",
+        });
+      },
+      /ps failed: status 1.*planted failure/u,
+    );
+  });
+
+  test("harness: a signal exit has the negative signal status, never 0", () => {
+    const status = harness.exitStatus(null, "SIGKILL");
+
+    assert.equal(status, -9);
+    assert.notEqual(status, 0);
+    assert.throws(
+      () => {
+        harness.exitStatus(null, null);
+      },
+      /neither a code nor a signal/u,
+    );
+  });
+
   test("ledger and invariants: a planted bad body start fails checkBodyStarts", async () => {
     await harness.withScenario("selftest_ledger", async ({ url }) => {
       const previous = process.env["DATABASE_URL"];
@@ -41,7 +91,7 @@ describe("scenario harness checks fail on planted bad values", () => {
 
       await assert.rejects(
         async () => {
-          await invariants.checkBodyStarts(url, { "expected:key": 1 });
+          await invariants.checkBodyStarts(url, { [invariants.pairKey("expected", "key")]: 1 });
         },
         /body starts/,
       );

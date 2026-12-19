@@ -317,16 +317,16 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
           const expectedStarts: Record<string, number> = {};
 
           for (const sku of ["A1", "X2", "X3", "X4"]) {
-            expectedStarts[`normalize:${sku}`] = 1;
+            expectedStarts[invariants.pairKey("normalize", sku)] = 1;
           }
 
           for (const key of shardKeys) {
-            expectedStarts[`shard:${key}`] = 1;
+            expectedStarts[invariants.pairKey("shard", key)] = 1;
           }
 
-          expectedStarts["collect:import"] = 1;
-          expectedStarts["collect:rebuild"] = 1;
-          expectedStarts[`report:${CATALOG_ID}`] = 1;
+          expectedStarts[invariants.pairKey("collect", "import")] = 1;
+          expectedStarts[invariants.pairKey("collect", "rebuild")] = 1;
+          expectedStarts[invariants.pairKey("report", CATALOG_ID)] = 1;
           await invariants.checkBodyStarts(url, expectedStarts);
 
           // lineage: each child names the node or step of its parent.

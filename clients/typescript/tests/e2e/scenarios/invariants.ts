@@ -5,7 +5,9 @@
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 
+import { WakeUpEndCode as WakeUpEndCodeValues } from "../../../horsies/src/_catalog/catalog.ts";
 import * as H from "../../../horsies/src/index.ts";
 
 import * as ledger from "./ledger.ts";
@@ -64,8 +66,43 @@ function idText(id: { toText(): string }): string {
   return id.toText();
 }
 
+function idRuntimeKind(id: { toText(): string }): string {
+  const kind = (id as { readonly kind?: unknown }).kind;
+
+  if (typeof kind === "string") {
+    return kind;
+  }
+
+  const workerNumber = (id as { readonly _workerNumber?: unknown })._workerNumber;
+
+  if (typeof workerNumber === "number") {
+    return `WORKER_ID:${String(workerNumber)}`;
+  }
+
+  const text = id.toText();
+
+  return `TEXT_ID:${text.split("_")[0] ?? ""}`;
+}
+
 function isSameId(left: { toText(): string }, right: { toText(): string }): boolean {
-  return idText(left) === idText(right);
+  return idRuntimeKind(left) === idRuntimeKind(right) && idText(left) === idText(right);
+}
+
+/** The key of a pair of texts (a body and its key, an effect and its key) as a map key that cannot collide. */
+export function pairKey(first: string, second: string): string {
+  return JSON.stringify([first, second]);
+}
+
+/** Read a pair key made by `pairKey`; a key that is not a pair of texts is a defect of the caller. */
+export function decodePairKey(key: string): readonly [string, string] {
+  const parsed: unknown = JSON.parse(key);
+
+  assert.ok(
+    Array.isArray(parsed) && parsed.length === 2 && typeof parsed[0] === "string" && typeof parsed[1] === "string",
+    `not a pair key: ${JSON.stringify(key)}`,
+  );
+
+  return [parsed[0] as string, parsed[1] as string];
 }
 
 function timeOf(value: unknown, subject: string): Date {
@@ -237,7 +274,7 @@ export async function checkBodyStarts(url: string, expected: Readonly<Record<str
   const counted = new Map<string, number>();
 
   for (const start of await ledger.bodyStarts(url)) {
-    const label = `${start.body}:${start.key}`;
+    const label = pairKey(start.body, start.key);
 
     counted.set(label, (counted.get(label) ?? 0) + 1);
   }
@@ -402,7 +439,7 @@ export async function feedEndEvent(app: H.Horsies, run: AnyWorkflowRunRef): Prom
   }
 
   try {
-    const deadline = Date.now() + FEED_END_BOUND_MS;
+    const deadline = performance.now() + FEED_END_BOUND_MS;
 
     for (;;) {
       const read = await app.feed.read(reader, { after: position, maxWait: FEED_READ_WAIT });
@@ -431,7 +468,7 @@ export async function feedEndEvent(app: H.Horsies, run: AnyWorkflowRunRef): Prom
         assert.fail(`${idText(run.id)}: feed read failed: ${JSON.stringify(read)}`);
       }
 
-      if (Date.now() >= deadline) {
+      if (performance.now() >= deadline) {
         assert.fail(`${idText(run.id)}: no end event in the feed within ${String(FEED_END_BOUND_MS / 1000)} s`);
       }
     }
@@ -713,29 +750,7 @@ export const NON_LOSS_WAKE_UP_ENDS: ReadonlySet<H.WakeUpEndCode> = new Set([
 ]);
 /** Wake-up ends that are normal progress, not a fault or a loss. */
 
-const ALL_WAKE_UP_END_CODES: readonly H.WakeUpEndCode[] = [
-  "SUSPENDED",
-  "RE_ARMED",
-  "YIELDED",
-  "WORKFLOW_RUN_ENDED",
-  "QUARANTINED_WORKFLOW_RUN",
-  "NEW_SEGMENT",
-  "WORKER_SHUTDOWN_DRAIN_BOUND",
-  "CRASHED_ALONE_IN_FRESH_CHILD_PROCESS",
-  "TIME_LIMIT_ALONE_IN_OWN_CODE",
-  "WORKER_LOST",
-  "LOST_WITH_SHARED_CHILD_PROCESS",
-  "KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP",
-  "BLOCKED_SHARED_EVENT_LOOP",
-  "STUCK_CHILD_KILLED",
-  "END_NOT_RECORDED",
-  "LOST_IN_REUSED_CHILD_PROCESS",
-  "TIME_LIMIT_ON_SHARED_SEAT",
-  "TIME_LIMIT_IN_DATABASE_CALL",
-  "KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT",
-  "SEAT_OCCUPANT_LEASE_EXPIRED",
-  "SEAT_DEFECT",
-];
+const ALL_WAKE_UP_END_CODES: readonly H.WakeUpEndCode[] = Object.values(WakeUpEndCodeValues);
 
 export const WAKE_UP_LOSS_CODES: ReadonlySet<H.WakeUpEndCode> = new Set(
   ALL_WAKE_UP_END_CODES.filter((code) => !NON_LOSS_WAKE_UP_ENDS.has(code)),
@@ -824,38 +839,45 @@ export async function checkLostWakeUps(
   return lostWakeUps;
 }
 
-function canonical(value: unknown): unknown {
-  if (value instanceof Date) {
-    return { $date: value.toISOString() };
+function typedValueEqual(left: unknown, right: unknown): boolean {
+  if (left instanceof Date || right instanceof Date) {
+    return left instanceof Date && right instanceof Date && left.getTime() === right.getTime();
   }
 
-  if (value !== null && typeof value === "object" && typeof (value as { toText?: unknown }).toText === "function") {
-    return { $id: (value as { toText(): string }).toText() };
+  const leftId = left !== null && typeof left === "object" && typeof (left as { toText?: unknown }).toText === "function";
+  const rightId = right !== null && typeof right === "object" && typeof (right as { toText?: unknown }).toText === "function";
+
+  if (leftId || rightId) {
+    return leftId
+      && rightId
+      && isSameId(left as { toText(): string }, right as { toText(): string });
   }
 
-  if (Array.isArray(value)) {
-    return value.map(canonical);
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left)
+      && Array.isArray(right)
+      && left.length === right.length
+      && left.every((item, index) => typedValueEqual(item, right[index]));
   }
 
-  if (value !== null && typeof value === "object") {
-    const output: Record<string, unknown> = {};
+  if (left !== null && typeof left === "object" && right !== null && typeof right === "object") {
+    const leftRecord = left as Record<string, unknown>;
+    const rightRecord = right as Record<string, unknown>;
+    const keys = new Set([
+      ...Object.keys(leftRecord).filter((key) => leftRecord[key] !== undefined),
+      ...Object.keys(rightRecord).filter((key) => rightRecord[key] !== undefined),
+    ]);
 
-    for (const key of Object.keys(value).sort()) {
-      const member = (value as Record<string, unknown>)[key];
-
-      if (member !== undefined) {
-        output[key] = canonical(member);
+    for (const key of keys) {
+      if (!typedValueEqual(leftRecord[key], rightRecord[key])) {
+        return false;
       }
     }
 
-    return output;
+    return true;
   }
 
-  return value;
-}
-
-export function canonicalOrigin(value: unknown): unknown {
-  return canonical(value);
+  return Object.is(left, right);
 }
 
 export async function checkOrigin(
@@ -869,15 +891,10 @@ export async function checkOrigin(
   const state = await stateRead.call(app, run);
 
   assert.equal(state.kind, "FOUND", JSON.stringify(state));
-
-  if (state.kind !== "FOUND" || state.value === undefined) {
-    throw new Error(JSON.stringify(state));
-  }
-
-  assert.equal(
-    JSON.stringify(canonical(state.value.origin)),
-    JSON.stringify(canonical(origin)),
-    `${idText(run.id)}: origin ${JSON.stringify(state.value.origin)}, expected ${JSON.stringify(origin)}`,
+  assert.notEqual(state.value, undefined, JSON.stringify(state));
+  assert.ok(
+    typedValueEqual(state.value?.origin, origin),
+    `${idText(run.id)}: origin ${JSON.stringify(state.value?.origin)}, expected ${JSON.stringify(origin)}`,
   );
 }
 
@@ -930,7 +947,7 @@ export async function checkEffectsOnceAfterCrash(
 
     keys.add(effect.key);
     applied.set(effect.effect, keys);
-    first.set(`${effect.effect}\u0000${effect.key}`, effect);
+    first.set(pairKey(effect.effect, effect.key), effect);
   }
 
   const wanted = new Map<string, Set<string>>();
@@ -959,11 +976,11 @@ export async function checkEffectsOnceAfterCrash(
   const repeatedInAttempt = new Set<string>();
 
   for (const repeat of repeats) {
-    const original = first.get(`${repeat.effect}\u0000${repeat.key}`);
+    const original = first.get(pairKey(repeat.effect, repeat.key));
 
     assert.ok(original !== undefined, `${repeat.effect} ${repeat.key}: repeat without a first apply`);
 
-    const label = `${repeat.effect}:${repeat.key}`;
+    const label = pairKey(repeat.effect, repeat.key);
     const lost = options.lostByLabel.get(label) ?? new Set<number>();
 
     assert.equal(
@@ -985,7 +1002,7 @@ export async function checkEffectsOnceAfterCrash(
       `${repeat.effect} ${repeat.key}: repeat in attempt ${String(repeat.attempt)}, first apply in attempt ${String(original.attempt)}`,
     );
 
-    const seen = `${repeat.effect}\u0000${repeat.key}\u0000${String(repeat.attempt)}`;
+    const seen = JSON.stringify([repeat.effect, repeat.key, repeat.attempt]);
 
     assert.ok(!repeatedInAttempt.has(seen), `${repeat.effect} ${repeat.key}: two repeats in attempt ${String(repeat.attempt)}`);
     repeatedInAttempt.add(seen);
@@ -1006,7 +1023,7 @@ export async function checkBodyStartsAfterCrash(
   const counted = new Map<string, number>();
 
   for (const start of starts) {
-    const label = `${start.body}:${start.key}`;
+    const label = pairKey(start.body, start.key);
 
     counted.set(label, (counted.get(label) ?? 0) + 1);
   }
@@ -1020,11 +1037,7 @@ export async function checkBodyStartsAfterCrash(
   let extra = 0;
 
   for (const [label, count] of Object.entries(normal)) {
-    const separator = label.indexOf(":");
-    const body = separator < 0 ? label : label.slice(0, separator);
-    const name = separator < 0 ? "" : label.slice(separator + 1);
-
-    assert.ok(separator >= 0, `invalid key label ${label}`);
+    const [body, name] = decodePairKey(label);
     const lost = options.lostByLabel.get(label) ?? new Set<number>();
     const startsHere = starts.filter((start) => start.body === body && start.key === name);
     const attempts = startsHere.map((start) => start.attempt);
@@ -1127,6 +1140,12 @@ export async function stepWasCompleted(
   const found = await readStep(run, step, definition);
 
   assert.equal(found.kind, "FOUND", `${idText(run.id)} step ${String(step)}: ${JSON.stringify(found)}`);
+  assert.notEqual(found.value, undefined, `${idText(run.id)} step ${String(step)}: a FOUND read has no value: ${JSON.stringify(found)}`);
+  assert.notEqual(
+    found.value?.outcome,
+    undefined,
+    `${idText(run.id)} step ${String(step)}: a FOUND read has no outcome: ${JSON.stringify(found)}`,
+  );
 
   return found.value?.outcome?.kind === "COMPLETED";
 }

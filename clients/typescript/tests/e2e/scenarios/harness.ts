@@ -8,8 +8,9 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants as osConstants, tmpdir } from "node:os";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 
 import {
   Duration,
@@ -82,36 +83,83 @@ export function sleepMs(ms: number): Promise<void> {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
 
-interface ProcessRow {
+export interface ProcessRow {
   readonly ppid: number;
   readonly stat: string;
 }
 
-function processTable(): Map<number, ProcessRow> {
-  const listing = spawnSync("ps", ["-ax", "-o", "pid=,ppid=,stat="], { encoding: "utf8" });
-  const rows = new Map<number, ProcessRow>();
+export interface ProcessTableListing {
+  readonly status: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly error?: Error | undefined;
+  readonly stdout: string;
+  readonly stderr: string;
+}
 
-  if (listing.status !== 0) {
-    return rows;
+/** Parse the process table of a finished `ps` run. A failed `ps` is an error: an empty table would hide child
+ * processes and leaks. */
+export function parseProcessTable(listing: ProcessTableListing): Map<number, ProcessRow> {
+  if (listing.error !== undefined) {
+    throw new Error(`ps failed: ${listing.error.message}`, { cause: listing.error });
   }
 
+  if (listing.status !== 0 || listing.signal !== null) {
+    throw new Error(
+      `ps failed: status ${String(listing.status)}, signal ${String(listing.signal)}, stderr ${JSON.stringify(listing.stderr)}`,
+    );
+  }
+
+  const rows = new Map<number, ProcessRow>();
+
   for (const line of listing.stdout.split("\n")) {
-    const parts = line.trim().split(/\s+/u);
+    const trimmed = line.trim();
+
+    if (trimmed.length === 0) {
+      continue;
+    }
+
+    const parts = trimmed.split(/\s+/u);
 
     if (parts.length < 3) {
-      continue;
+      throw new Error(`ps gave a malformed row: ${JSON.stringify(line)}`);
     }
 
     const pid = Number.parseInt(parts[0] ?? "", 10);
     const ppid = Number.parseInt(parts[1] ?? "", 10);
     const stat = parts[2] ?? "";
 
-    if (Number.isSafeInteger(pid) && pid > 0 && Number.isSafeInteger(ppid)) {
-      rows.set(pid, { ppid, stat });
+    if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(ppid)) {
+      throw new Error(`ps gave an invalid pid row: ${JSON.stringify(line)}`);
     }
+
+    rows.set(pid, { ppid, stat });
   }
 
   return rows;
+}
+
+export function monotonicMs(): number {
+  return performance.now();
+}
+
+function processTable(): Map<number, ProcessRow> {
+  const listing = spawnSync("ps", ["-ax", "-o", "pid=,ppid=,stat="], { encoding: "utf8" });
+
+  return parseProcessTable(listing);
+}
+
+/** The Python `Popen.returncode` form of a child exit: the code, or the negative signal number when a signal ended it. */
+export function exitStatus(code: number | null, signal: NodeJS.Signals | null): number {
+  if (code !== null) {
+    return code;
+  }
+
+  assert.notEqual(signal, null, "child exit has neither a code nor a signal");
+  const number = osConstants.signals[signal as NodeJS.Signals];
+
+  assert.notEqual(number, undefined, `child exit has an unknown signal ${String(signal)}`);
+
+  return -(number as number);
 }
 
 export class WorkerProcess {
@@ -122,7 +170,7 @@ export class WorkerProcess {
   readonly child: ChildProcess;
   private exited = false;
   private exitCode: number | null = null;
-  private readonly ended: Promise<number | null>;
+  private readonly ended: Promise<number>;
 
   constructor(
     name: string,
@@ -153,11 +201,13 @@ export class WorkerProcess {
       closeSync(fd);
     }
 
-    this.ended = new Promise<number | null>((resolve) => {
-      this.child.once("exit", (code) => {
+    this.ended = new Promise<number>((resolve) => {
+      this.child.once("exit", (code, signal) => {
+        const status = exitStatus(code, signal);
+
         this.exited = true;
-        this.exitCode = code;
-        resolve(code);
+        this.exitCode = status;
+        resolve(status);
       });
     });
   }
@@ -170,12 +220,13 @@ export class WorkerProcess {
     return !this.exited;
   }
 
-  waitForExit(timeoutMs = WORKER_STOP_BOUND_MS): Promise<number | null> {
+  waitForExit(timeoutMs = WORKER_STOP_BOUND_MS): Promise<number> {
     if (this.exited) {
-      return Promise.resolve(this.exitCode);
+      assert.notEqual(this.exitCode, null, `worker ${this.name} has no exit status`);
+      return Promise.resolve(this.exitCode as number);
     }
 
-    return new Promise<number | null>((resolve, reject) => {
+    return new Promise<number>((resolve, reject) => {
       const timer = setTimeout(() => {
         reject(new Error(`worker ${this.name} did not exit within ${timeoutMs} ms; log=${this.logTail()}`));
       }, timeoutMs);
@@ -281,23 +332,23 @@ export class WorkerProcess {
       }
 
       try {
-        return (await this.waitForExit(WORKER_STOP_BOUND_MS)) ?? 0;
+        return await this.waitForExit(WORKER_STOP_BOUND_MS);
       } catch {
         await this.killTree();
       }
     }
 
-    assert.notEqual(this.exitCode, null, `worker ${this.name} has no exit code`);
+    assert.notEqual(this.exitCode, null, `worker ${this.name} has no exit status`);
 
-    return this.exitCode ?? 0;
+    return this.exitCode as number;
   }
 
   /** Pids of child processes seen in this tree that still run after the worker ended. */
   async leakedChildren(): Promise<number[]> {
-    const deadline = Date.now() + CHILD_EXIT_BOUND_MS;
+    const deadline = monotonicMs() + CHILD_EXIT_BOUND_MS;
     let alive: number[] = [];
 
-    while (Date.now() < deadline) {
+    while (monotonicMs() < deadline) {
       const table = processTable();
 
       alive = [];
@@ -332,7 +383,7 @@ export class Workers {
   }
 
   start(locator: string, options: { readonly name: string; readonly env?: Readonly<Record<string, string>> }): WorkerProcess {
-    const logPath = path.join(this.logFolder, `${options.name}-${Date.now()}-${this.started.length}.log`);
+    const logPath = path.join(this.logFolder, `${options.name}-${Math.trunc(monotonicMs())}-${this.started.length}.log`);
     const worker = new WorkerProcess(options.name, this.databaseUrl, logPath, locator, options.env ?? {});
 
     this.started.push(worker);
@@ -419,7 +470,7 @@ export async function waitUntil<T>(
   options: { readonly bound: Duration; readonly what: string },
 ): Promise<T> {
   const boundMs = durationMs(options.bound);
-  const deadline = Date.now() + boundMs;
+  const deadline = monotonicMs() + boundMs;
 
   for (;;) {
     const value = await read();
@@ -428,7 +479,7 @@ export async function waitUntil<T>(
       return value;
     }
 
-    if (Date.now() >= deadline) {
+    if (monotonicMs() >= deadline) {
       assert.fail(`${options.what}: not reached within ${String(boundMs / 1000)} s`);
     }
 
@@ -480,12 +531,12 @@ function idRangeNotOpen(outcome: { readonly kind: string }): boolean {
 }
 
 export async function whenRangeOpen<T extends { readonly kind: string }>(call: () => Promise<T>): Promise<T> {
-  const deadline = Date.now() + ID_RANGE_OPEN_BOUND_MS;
+  const deadline = monotonicMs() + ID_RANGE_OPEN_BOUND_MS;
 
   for (;;) {
     const outcome = await call();
 
-    if (!idRangeNotOpen(outcome) || Date.now() >= deadline) {
+    if (!idRangeNotOpen(outcome) || monotonicMs() >= deadline) {
       return outcome;
     }
 

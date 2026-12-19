@@ -211,10 +211,10 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
             audit: new Set([E1]),
           });
           await invariants.checkBodyStarts(url, {
-            [`submit:${E1}`]: 1,
-            [`submit:${EB}`]: 1,
-            [`pay:${E1}`]: 1,
-            [`audit:${E1}`]: 1,
+            [invariants.pairKey("submit", E1)]: 1,
+            [invariants.pairKey("submit", EB)]: 1,
+            [invariants.pairKey("pay", E1)]: 1,
+            [invariants.pairKey("audit", E1)]: 1,
           });
           await invariants.checkNoStuckRun(app);
         });

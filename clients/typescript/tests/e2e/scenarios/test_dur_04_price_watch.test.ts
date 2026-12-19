@@ -183,12 +183,12 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
           });
 
           const expectedStarts: Record<string, number> = {
-            [`persist:${SKU}`]: 2,
-            [`persist_args:${argsKey(received)}`]: 2,
+            [invariants.pairKey("persist", SKU)]: 2,
+            [invariants.pairKey("persist_args", argsKey(received))]: 2,
           };
 
           for (let number = 1; number <= QUOTE_COUNT; number += 1) {
-            expectedStarts[`quotes:${SKU}-${String(number)}`] = 1;
+            expectedStarts[invariants.pairKey("quotes", `${SKU}-${String(number)}`)] = 1;
           }
 
           await invariants.checkBodyStarts(url, expectedStarts);

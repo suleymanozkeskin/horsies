@@ -11,6 +11,8 @@
 // - `e2e_effect_repeats`: every later apply of a key that already exists, with the operation key that made it.
 // - `e2e_gates`: one row per opened gate.
 
+import { performance } from "node:perf_hooks";
+
 import { Client } from "pg";
 
 export const DATABASE_URL_VARIABLE = "DATABASE_URL";
@@ -268,10 +270,10 @@ export async function applyEffect(effect: string, key: string, facts: AttemptFac
 }
 
 export async function waitGate(gate: string): Promise<GateTimedOut | undefined> {
-  const deadline = Date.now() + GATE_BOUND_MS;
+  const deadline = performance.now() + GATE_BOUND_MS;
 
   return await withClient(databaseUrl(), async (client) => {
-    while (Date.now() < deadline) {
+    while (performance.now() < deadline) {
       const found = await client.query("SELECT 1 FROM e2e_gates WHERE gate = $1", [gate]);
 
       if (found.rows.length > 0) {
@@ -289,10 +291,10 @@ export async function waitGateOrStop(
   gate: string,
   stopRequested: () => boolean,
 ): Promise<GateTimedOut | GateStopped | undefined> {
-  const deadline = Date.now() + GATE_BOUND_MS;
+  const deadline = performance.now() + GATE_BOUND_MS;
 
   return await withClient(databaseUrl(), async (client) => {
-    while (Date.now() < deadline) {
+    while (performance.now() < deadline) {
       const found = await client.query("SELECT 1 FROM e2e_gates WHERE gate = $1", [gate]);
 
       if (found.rows.length > 0) {

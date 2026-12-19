@@ -309,9 +309,9 @@ describe("SIG-02 signal_or_start keeps one run per customer on both forms", () =
             record: new Set(["g1"]),
           });
           await invariants.checkBodyStarts(url, {
-            "bill:c1": 1,
-            "bill:c2": 1,
-            "record:g1": 1,
+            [invariants.pairKey("bill", "c1")]: 1,
+            [invariants.pairKey("bill", "c2")]: 1,
+            [invariants.pairKey("record", "g1")]: 1,
           });
           assert.deepEqual(await ledger.repeats(url), []);
           await invariants.checkNoStuckRun(app);

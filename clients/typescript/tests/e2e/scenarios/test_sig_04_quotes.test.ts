@@ -266,10 +266,10 @@ describe("SIG-04 replies across a crash with no reply for a signal nobody takes 
             hold: new Set([UNASKED]),
           });
           await invariants.checkBodyStarts(url, {
-            [`price:${CRASH}`]: 2,
-            [`price:${TWO}`]: 1,
-            [`hold:${UNASKED}`]: 1,
-            [`hold:${FULL}`]: 1,
+            [invariants.pairKey("price", CRASH)]: 2,
+            [invariants.pairKey("price", TWO)]: 1,
+            [invariants.pairKey("hold", UNASKED)]: 1,
+            [invariants.pairKey("hold", FULL)]: 1,
           });
           await invariants.checkNoStuckRun(app);
         });

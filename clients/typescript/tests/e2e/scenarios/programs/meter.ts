@@ -12,7 +12,6 @@
 import {
   Definitions,
   Duration,
-  PROCESS_LOSS_CODES,
   Retry,
   defineDurableFunction,
   defineSignal,

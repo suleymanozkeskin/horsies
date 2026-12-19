@@ -201,10 +201,10 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
           const expectedStarts: Record<string, number> = {};
 
           for (const key of billKeys) {
-            expectedStarts[`bill:${key}`] = 1;
+            expectedStarts[invariants.pairKey("bill", key)] = 1;
           }
 
-          expectedStarts[`checkpoint:${CUSTOMER}`] = 2;
+          expectedStarts[invariants.pairKey("checkpoint", CUSTOMER)] = 2;
           await invariants.checkBodyStarts(url, expectedStarts);
           // The steps of two segments never share an operation key (step numbers restart in each segment).
           const keys = (await ledger.effects(url))

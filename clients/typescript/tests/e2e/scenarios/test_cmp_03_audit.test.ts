@@ -254,7 +254,7 @@ describe("CMP-03 audit graph reads every end of child graphs and child durables"
 
           // effects_once: tally ran once; no other body wrote an effect.
           await invariants.checkEffectsOnce(url, { tally: new Set([AUDIT_ID]) });
-          await invariants.checkBodyStarts(url, { [`tally:${AUDIT_ID}`]: 1 });
+          await invariants.checkBodyStarts(url, { [invariants.pairKey("tally", AUDIT_ID)]: 1 });
 
           // lineage and no_stuck_run: every child names its node as its origin.
           for (const [index, name] of CHILD_NAMES.entries()) {

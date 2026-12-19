@@ -12,7 +12,6 @@ import {
   Duration,
   Horsies,
   Once,
-  PROCESS_LOSS_CODES,
   Retry,
   defineDurableFunction,
   defineGraph,
@@ -32,6 +31,7 @@ import * as ledger from "../ledger.ts";
 import {
   BODY_TIMEOUT,
   GATED_BODY_TIMEOUT,
+  LOSS_CODES,
   RETENTION,
   RETRY_DELAY,
   WORKFLOW_DEADLINE,
@@ -197,7 +197,7 @@ export function program(mode: Mode): Program {
   const markRetry = Retry.fixed({
     maxAttempts: 2,
     delay: RETRY_DELAY,
-    on: [...PROCESS_LOSS_CODES],
+    on: [...LOSS_CODES],
   });
 
   const markSent = defineTask({

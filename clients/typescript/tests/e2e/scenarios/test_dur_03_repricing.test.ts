@@ -288,11 +288,11 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
           const expectedStarts: Record<string, number> = {};
 
           for (const sku of ALL_SKUS) {
-            expectedStarts[`price:${sku}`] = lostSkus.has(sku) ? 2 : 1;
+            expectedStarts[invariants.pairKey("price", sku)] = lostSkus.has(sku) ? 2 : 1;
           }
 
           for (const region of new Set([...COMPLETING_PROBE_REGIONS, ...HELD_PROBE_REGIONS])) {
-            expectedStarts[`probe:${region}`] = 1;
+            expectedStarts[invariants.pairKey("probe", region)] = 1;
           }
 
           await invariants.checkBodyStarts(url, expectedStarts);
@@ -303,11 +303,11 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
           const runs = new Map<string, invariants.AnyTaskRunRef>();
 
           priceRefs.forEach((ref, sku) => {
-            runs.set(`price:${String(sku)}`, ref);
+            runs.set(invariants.pairKey("price", String(sku)), ref);
           });
           probeRefs.forEach((ref, region) => {
             if (COMPLETING_PROBE_REGIONS.has(String(region))) {
-              runs.set(`probe:${String(region)}`, ref);
+              runs.set(invariants.pairKey("probe", String(region)), ref);
             }
           });
 

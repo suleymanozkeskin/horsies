@@ -3,8 +3,10 @@
 
 import {
   Duration,
+  PROCESS_LOSS_CODES,
   Retention,
   type ExecutionKind,
+  type RetryableBuiltInCode,
   type Worker,
 } from "../../../../horsies/src/index.ts";
 
@@ -26,6 +28,13 @@ export function executionOf(mode: Mode): ExecutionKind {
 export function sharedExecutionOf(_mode: Mode): ExecutionKind {
   return "SHARED_ASYNC";
 }
+
+export const LOSS_CODES: readonly RetryableBuiltInCode[] = Object.freeze([
+  ...PROCESS_LOSS_CODES,
+  "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+]);
+/** The process-loss codes that a step retries when the scenario retries a loss: the whole crash family, as the Python
+ * scenario `LOSS_CODES` and `horsies check` require of a policy that retries a crash. */
 
 export const RETRY_DELAY = Duration.seconds(1);
 

@@ -36,11 +36,11 @@ const EXPECTED_EFFECTS: Record<string, ReadonlySet<string>> = {
 };
 
 const EXPECTED_BODY_STARTS: Record<string, number> = {
-  [`open:${T1}`]: 1,
-  [`open:${T2}`]: 1,
+  [invariants.pairKey("open", T1)]: 1,
+  [invariants.pairKey("open", T2)]: 1,
   ...Object.fromEntries(
     [T1, T2].flatMap((ticket) =>
-      Array.from({ length: REPLIES_PER_TICKET }, (_, i) => [`log:${ticket}:${String(i + 1)}`, 1] as const)
+      Array.from({ length: REPLIES_PER_TICKET }, (_, i) => [invariants.pairKey("log", `${ticket}:${String(i + 1)}`), 1] as const)
     ),
   ),
 };
@@ -252,12 +252,12 @@ describe("SIG-01 tickets take buffered, matched, deduplicated and offline replie
               assert.ok(made !== undefined, `${ticketId} step ${String(number)} (${body}) made no run`);
               const ref = definition as { ref(id: never): invariants.AnyTaskRunRef };
 
-              taskRuns.set(`${body}:${key}`, ref.ref(made as never));
+              taskRuns.set(invariants.pairKey(body, key), ref.ref(made as never));
             }
           }
 
           const logRuns = new Map(
-            [...taskRuns.entries()].filter(([label]) => label.startsWith("log:")),
+            [...taskRuns.entries()].filter(([label]) => invariants.decodePairKey(label)[0] === "log"),
           );
 
           await helpers.checkAttemptsMatchLedger(app, url, logRuns, new Map([["log", "log_reply"]]));

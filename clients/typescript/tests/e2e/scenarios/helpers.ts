@@ -138,19 +138,17 @@ export async function checkAttemptsMatchLedger(
   runs: ReadonlyMap<string, invariants.AnyTaskRunRef>,
   effectOfBody?: ReadonlyMap<string, string>,
 ): Promise<void> {
-  const effects = new Set((await ledger.effects(url)).map((effect) => `${effect.effect}\u0000${effect.key}`));
+  const effects = new Set((await ledger.effects(url)).map((effect) => invariants.pairKey(effect.effect, effect.key)));
   const starts = new Map<string, number>();
 
   for (const start of await ledger.bodyStarts(url)) {
-    const label = `${start.body}:${start.key}`;
+    const label = invariants.pairKey(start.body, start.key);
 
     starts.set(label, (starts.get(label) ?? 0) + 1);
   }
 
   for (const [label, run] of runs) {
-    const separator = label.indexOf(":");
-    const body = separator < 0 ? label : label.slice(0, separator);
-    const key = separator < 0 ? "" : label.slice(separator + 1);
+    const [body, key] = invariants.decodePairKey(label);
     const facts = await invariants.attempts(app, run);
 
     invariants.checkAttemptSequence(facts, { subject: `${body} ${key}` });
@@ -165,7 +163,7 @@ export async function checkAttemptsMatchLedger(
       (attempt) => attempt.kind === "ENDED" && attempt.end.kind === "ATTEMPT_COMPLETED",
     ).length;
     const effect = effectOfBody?.get(body) ?? body;
-    const applied = effects.has(`${effect}\u0000${key}`) ? 1 : 0;
+    const applied = effects.has(invariants.pairKey(effect, key)) ? 1 : 0;
 
     assert.equal(completed, applied, `${body} ${key}: ${String(completed)} completed attempts, ${String(applied)} effects applied`);
   }

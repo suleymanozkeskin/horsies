@@ -39,12 +39,14 @@ const EXPECTED_EFFECTS: Record<string, ReadonlySet<string>> = {
   ship: new Set(["A"]),
 };
 
-const EXPECTED_BODY_STARTS: Record<string, number> = {
-  "reserve:A": 2, "reserve:B": 1, "reserve:C": 1, "reserve:D": 1,
-  "ship:A": 1, "ship:B": 1, "ship:D": 1,
-  "release:B": 1, "release:C": 1, "release:D": 1,
-  "refund:B": 1, "refund:D": 1,
-};
+const EXPECTED_BODY_STARTS: Record<string, number> = Object.fromEntries(
+  ([["reserve", "A", 2], ["reserve", "B", 1], ["reserve", "C", 1], ["reserve", "D", 1],
+    ["ship", "A", 1], ["ship", "B", 1], ["ship", "D", 1],
+    ["release", "B", 1], ["release", "C", 1], ["release", "D", 1],
+    ["refund", "B", 1], ["refund", "D", 1]] as const).map(([body, key, count]) => [
+      invariants.pairKey(body, key), count,
+    ]),
+);
 
 type AnyAck = { readonly recordedAt: H.Instant };
 
@@ -271,7 +273,7 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
               assert.ok(made !== undefined, `${orderId} step ${String(number)} (${body}) made no run`);
               const ref = definition as { ref(id: never): invariants.AnyTaskRunRef };
 
-              taskRuns.set(`${body}:${orderId}`, ref.ref(made as never));
+              taskRuns.set(invariants.pairKey(body, orderId), ref.ref(made as never));
             }
           }
 
@@ -283,7 +285,7 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
           await invariants.checkTokensGrow(url, "ship");
 
           // crash_traceable: D's ship attempt; no wake-up end names another worker than the killed one.
-          const shipD = taskRuns.get("ship:D");
+          const shipD = taskRuns.get(invariants.pairKey("ship", "D"));
 
           assert.ok(shipD !== undefined, "missing ship:D");
           lostAttemptIsRecovered(await invariants.attempts(app, shipD), killedWorker, "ship D");
@@ -304,21 +306,21 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
           );
 
           assert.equal(step.kind, "FOUND", JSON.stringify(step));
+          const stepValue = (step as { readonly value?: H.StepState<unknown, unknown> }).value;
 
-          if (step.kind === "FOUND" && step.value !== undefined) {
-            const cause = step.value.outcome as { readonly kind: string; readonly reason?: { readonly kind: string; readonly code?: string } };
+          assert.notEqual(stepValue, undefined, "a FOUND ship step read has no value");
+          const cause = (stepValue as H.StepState<unknown, unknown>).outcome as { readonly kind: string; readonly reason?: { readonly kind: string; readonly code?: string } };
 
-            assert.equal(cause.kind, "NOT_COMPLETED", JSON.stringify(cause));
-            assert.equal(cause.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(cause));
-            assert.equal(cause.reason?.code, "ATTEMPT_LOST_WITH_WORKER", JSON.stringify(cause));
-          }
+          assert.equal(cause.kind, "NOT_COMPLETED", JSON.stringify(cause));
+          assert.equal(cause.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(cause));
+          assert.equal(cause.reason?.code, "ATTEMPT_LOST_WITH_WORKER", JSON.stringify(cause));
 
           for (const run of runs.values()) {
             await invariants.checkLostWakeUps(app, run, killedWorker);
           }
 
           // A: reserve attempt 1 ended by the declared error INVENTORY_BUSY, attempt 2 completed.
-          const reserveA = await invariants.attempts(app, taskRuns.get("reserve:A")!);
+          const reserveA = await invariants.attempts(app, taskRuns.get(invariants.pairKey("reserve", "A"))!);
 
           assert.equal(reserveA.length, 2, JSON.stringify(reserveA));
           const [firstAttempt, secondAttempt] = reserveA;

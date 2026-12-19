@@ -267,11 +267,11 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
 
           for (const job of Object.keys(JOBS)) {
             for (const role of ROLES) {
-              expectedStarts[`child:${childLabel(job, role)}`] = 1;
+              expectedStarts[invariants.pairKey("child", childLabel(job, role))] = 1;
             }
           }
 
-          expectedStarts["flush:JA"] = 1;
+          expectedStarts[invariants.pairKey("flush", "JA")] = 1;
           await invariants.checkBodyStarts(url, expectedStarts);
 
           const fresh: [invariants.AnyWorkflowRunRef, unknown][] = [];

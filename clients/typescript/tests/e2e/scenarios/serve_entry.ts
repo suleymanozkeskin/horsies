@@ -13,6 +13,8 @@ import { program as digestProgram, workerName as digestWorkerName, workerProfile
 import { program as meterProgram, workerName as meterWorkerName, workerProfile as meterWorkerProfile } from "./programs/meter.ts";
 import { program as importsProgram, workerName as importsWorkerName, workerProfile as importsWorkerProfile } from "./programs/imports.ts";
 import { program as meteringProgram, workerName as meteringWorkerName, workerProfile as meteringWorkerProfile } from "./programs/metering.ts";
+import { program as payoutsProgram, workerName as payoutsWorkerName, workerProfile as payoutsWorkerProfile } from "./programs/payouts.ts";
+import { program as pipelineProgram, workerName as pipelineWorkerName, workerProfile as pipelineWorkerProfile } from "./programs/pipeline.ts";
 import { program as onboardingProgram, workerName as onboardingWorkerName, workerProfile as onboardingWorkerProfile } from "./programs/onboarding.ts";
 import { program as ordersProgram, workerName as ordersWorkerName, workerProfile as ordersWorkerProfile } from "./programs/orders.ts";
 import { program as priceWatchProgram, workerName as priceWatchWorkerName, workerProfile as priceWatchWorkerProfile } from "./programs/price_watch.ts";
@@ -97,6 +99,22 @@ function build(locator: string): Built {
       definitions = prog.definitions;
       profile = digestWorkerProfile(mode);
       workerName = digestWorkerName(mode);
+      break;
+    }
+    case "payouts": {
+      const prog = payoutsProgram(mode);
+
+      definitions = prog.definitions;
+      profile = payoutsWorkerProfile(mode);
+      workerName = payoutsWorkerName(mode);
+      break;
+    }
+    case "pipeline": {
+      const prog = pipelineProgram(mode);
+
+      definitions = prog.definitions;
+      profile = pipelineWorkerProfile(mode);
+      workerName = pipelineWorkerName(mode);
       break;
     }
     case "quotes": {
