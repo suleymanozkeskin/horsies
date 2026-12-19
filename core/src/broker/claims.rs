@@ -54,6 +54,7 @@ use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::identity::uuid7::uuid_time_birth_at;
 use crate::core::history::periods::aligned_range_for_date;
+use crate::core::lifecycle::AttemptQueueState;
 use crate::core::task::{AttemptLineage, AttemptStopCause};
 use crate::core::value_codec::{value_tree_root, CodecRoot};
 use crate::db::{
@@ -2722,9 +2723,19 @@ pub(crate) async fn poll_attempt_stop_states(
             out.insert((task_run_id, claim_generation), AttemptStopState::ClaimLost);
             continue;
         }
-        let state = match raw.state {
-            3 => AttemptStopState::Running,
-            5 => {
+        let Some(queue_state) = AttemptQueueState::from_db_code(raw.state) else {
+            return Err(RowDecodeError::Shape {
+                statement: POLL_ATTEMPT_STOP_STATES.name(),
+                reason: format!(
+                    "attempt {task_run_id} has the queue state {}, outside its CHECK",
+                    raw.state
+                ),
+            }
+            .into());
+        };
+        let state = match queue_state {
+            AttemptQueueState::Begun => AttemptStopState::Running,
+            AttemptQueueState::StopRequested => {
                 let (Some(stop_cause), Some(stop_requested_at)) =
                     (raw.stop_cause, raw.stop_requested_at)
                 else {
@@ -2745,8 +2756,24 @@ pub(crate) async fn poll_attempt_stop_states(
                     stop_requested_at,
                 })
             }
-            2 => AttemptStopState::ClaimedNotBegun,
-            _ => AttemptStopState::ClaimLost,
+            AttemptQueueState::Claimed => AttemptStopState::ClaimedNotBegun,
+            // The fence above matched the worker and the generation, which
+            // only a claimed, begun or stopped entry holds
+            // (CHECK `horsies_attempt_queue_worker_by_state`).
+            AttemptQueueState::Waiting
+            | AttemptQueueState::Parked
+            | AttemptQueueState::WaitsForLimitPlace
+            | AttemptQueueState::ArrivesWhenDue => {
+                return Err(RowDecodeError::Shape {
+                    statement: POLL_ATTEMPT_STOP_STATES.name(),
+                    reason: format!(
+                        "attempt {task_run_id} in queue state {} holds a worker and a claim \
+                         generation (CHECK horsies_attempt_queue_worker_by_state)",
+                        raw.state
+                    ),
+                }
+                .into())
+            }
         };
         out.insert((task_run_id, claim_generation), state);
     }

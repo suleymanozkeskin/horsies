@@ -5854,8 +5854,11 @@ async fn settle_durable_terminal_return(
         data_plain,
     }) = error_spec
     {
+        // Error data above the stored value limit is dropped, as the end of a
+        // task run drops it (`broker::terminalization`); any other encode
+        // failure is an error, never data that silently disappears.
         let encoded_data = match data_plain {
-            Some(plain) => encode_stored_bytes(
+            Some(plain) => match encode_stored_bytes(
                 Some(ctx.codec.as_ref()),
                 plain,
                 &CodecContext {
@@ -5863,8 +5866,16 @@ async fn settle_durable_terminal_return(
                     role: CodecRole::ErrorData,
                 },
                 Some(ctx.stored_value_limit),
-            )
-            .ok(),
+            ) {
+                Ok(encoded) => Some(encoded),
+                Err(ValueCodecError::StoredSizeExceeded { .. }) => None,
+                Err(err) => {
+                    return Err(BrokerError::HistoryReadContract(format!(
+                        "failed to encode the error data of durable workflow run {}: {err}",
+                        begun.workflow_run_id
+                    )))
+                }
+            },
             None => None,
         };
         Some(encode_step_error_envelope(

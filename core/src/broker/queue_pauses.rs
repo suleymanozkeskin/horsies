@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, first_row, one_row, query_in, query_on, roll_back,
-    StatementLog,
+    RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
@@ -701,13 +701,35 @@ pub(crate) async fn read_queue_pause_state(
         column(&row, &READ_QUEUE_PAUSE_STATE, "paused_at").map_err(BrokerError::from)?;
     let command_id: Option<Uuid> =
         column(&row, &READ_QUEUE_PAUSE_STATE, "command_id").map_err(BrokerError::from)?;
+    pause_state_of(queue_id, paused_at, command_id)
+        .map_err(|shape| QueuePauseError::from(BrokerError::from(shape)))
+}
+
+/// The pause state of queue `queue_id` from the columns of its pause row,
+/// which the read joins (`LEFT JOIN`): both absent with no row, both present
+/// with one (both are NOT NULL in `horsies_queue_pauses`). Pure.
+///
+/// Errors: [`RowDecodeError::Shape`] naming the queue for one column without
+/// the other: a row that the table cannot hold, never an active queue.
+fn pause_state_of(
+    queue_id: i16,
+    paused_at: Option<DateTime<Utc>>,
+    command_id: Option<Uuid>,
+) -> Result<QueuePauseState, RowDecodeError> {
     match (paused_at, command_id) {
         (Some(paused_at), Some(command_id)) => Ok(QueuePauseState::Paused {
             queue_id,
             paused_at,
             command_id,
         }),
-        _ => Ok(QueuePauseState::Active { queue_id }),
+        (None, None) => Ok(QueuePauseState::Active { queue_id }),
+        (Some(_), None) | (None, Some(_)) => Err(RowDecodeError::Shape {
+            statement: READ_QUEUE_PAUSE_STATE.name(),
+            reason: format!(
+                "the pause of queue {queue_id} has only one of paused_at and command_id, which \
+                 horsies_queue_pauses holds together"
+            ),
+        }),
     }
 }
 
@@ -787,6 +809,35 @@ pub(crate) async fn list_paused_queues(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The joined pause row gives a paused queue with both columns, an
+    /// active queue with neither; one column without the other is a row of
+    /// the wrong shape, never an active queue.
+    #[test]
+    fn a_pause_row_with_one_of_its_two_columns_is_a_shape_error_not_an_active_queue() {
+        let at = Utc::now();
+        let command = Uuid::from_u128(0x0193_0000_0000_7000_8000_0000_0000_0007);
+        assert_eq!(
+            pause_state_of(3, None, None).ok(),
+            Some(QueuePauseState::Active { queue_id: 3 })
+        );
+        assert_eq!(
+            pause_state_of(3, Some(at), Some(command)).ok(),
+            Some(QueuePauseState::Paused {
+                queue_id: 3,
+                paused_at: at,
+                command_id: command,
+            })
+        );
+        for (paused_at, command_id) in [(Some(at), None), (None, Some(command))] {
+            let refused = pause_state_of(3, paused_at, command_id);
+            let Err(RowDecodeError::Shape { statement, reason }) = &refused else {
+                panic!("a half pause row is refused, got {refused:?}");
+            };
+            assert_eq!(*statement, READ_QUEUE_PAUSE_STATE.name());
+            assert!(reason.contains("queue 3"), "{reason}");
+        }
+    }
     use crate::broker::pools::session_core_pool_for_test_url;
     use crate::broker::registries::{
         register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,

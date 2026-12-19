@@ -1962,27 +1962,37 @@ async fn execute_stage1_slice_in(
                     .await?;
                     continue;
                 }
-                let child_id = step.child_workflow_run_id;
-                let (child_state, child_payload) = match child_id {
-                    Some(cid) => {
-                        match load_run_row_in(
-                            tx,
-                            log,
-                            run_leaf,
-                            cid,
-                            begun.retention_class_id,
-                            false,
-                            deadline,
-                        )
-                        .await?
-                        {
-                            RunRowProbe::Found(cr) => (cr.state, cr.result_or_error),
-                            RunRowProbe::Absent => {
-                                (if item.outcome_kind == Some(1) { 7 } else { 8 }, None)
-                            }
-                        }
+                // The end of a child writes this item in the transaction that
+                // ends the child: the step names its child, and the child's row
+                // is in the tree's range, which cannot close while the parent
+                // runs. A missing child is a defect, never an end made up from
+                // the item's outcome kind.
+                let Some(cid) = step.child_workflow_run_id else {
+                    return Err(inbox_shape_defect(
+                        begun.workflow_run_id,
+                        item,
+                        "names a step that holds no child run",
+                    ));
+                };
+                let (child_state, child_payload) = match load_run_row_in(
+                    tx,
+                    log,
+                    run_leaf,
+                    cid,
+                    begun.retention_class_id,
+                    false,
+                    deadline,
+                )
+                .await?
+                {
+                    RunRowProbe::Found(cr) => (cr.state, cr.result_or_error),
+                    RunRowProbe::Absent => {
+                        return Err(BrokerError::HistoryReadContract(format!(
+                            "the child run {cid} of step {seq} of graph run {} has ended and has \
+                             no row",
+                            begun.workflow_run_id
+                        )))
                     }
-                    None => (if item.outcome_kind == Some(1) { 7 } else { 8 }, None),
                 };
 
                 if child_state == 7 {
@@ -2020,7 +2030,7 @@ async fn execute_stage1_slice_in(
                                 .map_err(|err| RowDecodeError::Shape {
                                     statement: LOAD_RUN_LEAF,
                                     reason: format!(
-                                        "child workflow run {child_id:?} of step {seq} stores an \
+                                        "child workflow run {cid} of step {seq} stores an \
                                          error envelope that does not decode: {err}"
                                     ),
                                 })?
@@ -2031,7 +2041,7 @@ async fn execute_stage1_slice_in(
                             resolve_graph_child_error_in(
                                 tx,
                                 log,
-                                child_id,
+                                cid,
                                 begun.retention_class_id,
                                 child_state,
                                 deadline,
@@ -3662,7 +3672,7 @@ fn build_graph_failure_envelope(
 async fn resolve_graph_child_error_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    child_id: Option<Uuid>,
+    cid: Uuid,
     retention_class_id: i16,
     child_state: i16,
     deadline: WorkDeadline,
@@ -3679,7 +3689,7 @@ async fn resolve_graph_child_error_in(
         10 => Some(RunEndKind::DeadlinePassed),
         _ => None,
     };
-    if let (Some(cid), Some(kind)) = (child_id, end_kind) {
+    if let Some(kind) = end_kind {
         let child_loc = WorkflowRunLocation {
             workflow_run_id: cid,
             retention_class_id,
