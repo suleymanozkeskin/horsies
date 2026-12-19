@@ -26,6 +26,8 @@ mod claim_fence_tests;
 mod context_wire_tests;
 pub mod database_step;
 #[cfg(test)]
+mod database_step_fault_tests;
+#[cfg(test)]
 mod end_cause_tests;
 #[cfg(test)]
 mod exactly_once_tests;
