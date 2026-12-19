@@ -422,7 +422,17 @@ class CancelRun:
     running_steps: RunningStepsName
 
 
-EventKind: TypeAlias = SendSignal | CancelRun
+@dataclass(frozen=True, slots=True)
+class RepeatStart:
+    """An outside repeat of the keyed start of the root run (`Case.root_start` is `KeyedStart`): the same key again. With the
+    same input the engine answers with the run of the first start (`replayed`); with another input it answers `key_conflict`
+    (the key names a run made from another request). A repeat starts no run. `path` is the path of the root."""
+
+    path: str
+    same_input: bool
+
+
+EventKind: TypeAlias = SendSignal | CancelRun | RepeatStart
 
 
 @dataclass(frozen=True, slots=True)
@@ -442,6 +452,22 @@ class Fault:
 
 
 @dataclass(frozen=True, slots=True)
+class PlainStart:
+    """The root run is started with no key."""
+
+
+@dataclass(frozen=True, slots=True)
+class KeyedStart:
+    """The root run is started with a key (`start_keyed`). `lose_first_reply`: the engine commits the start and loses the reply
+    once; the library repeats the call inside the call (same key, same input), so the caller sees the run of the first copy."""
+
+    lose_first_reply: bool
+
+
+RootStart: TypeAlias = PlainStart | KeyedStart
+
+
+@dataclass(frozen=True, slots=True)
 class Case:
     """One generated case. `seed` is 16 lowercase hex digits."""
 
@@ -452,6 +478,7 @@ class Case:
     program: Run
     events: tuple[Event, ...]
     faults: tuple[Fault, ...]
+    root_start: RootStart = PlainStart()
 
 
 # --- Canonical JSON --------------------------------------------------------------------------------------------

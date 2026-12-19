@@ -7,6 +7,9 @@ form that is saved and parsed.
 from __future__ import annotations
 
 from tests.e2e.generated.case import (
+    KeyedStart,
+    PlainStart,
+    RepeatStart,
     AllOf,
     AnyOf,
     ArrivalMember,
@@ -203,12 +206,19 @@ def event_text(window: int, event: EventKind) -> str:
             return f'window {window}: send {event.signal} to {event.path} (payload {event.payload}, {key_text(event.match_key)}, {dedup})'
         case CancelRun(path=path, running_steps=running_steps):
             return f'window {window}: cancel {path} ({running_steps})'
+        case RepeatStart(path=path, same_input=same_input):
+            return f'window {window}: start {path} again with its key and ' + ('the same input' if same_input else 'another input')
 
 
 def listing(case: Case) -> str:
     """The case as lines: header, program, events, faults."""
     lines = [f'case seed {case.seed}  generator version {case.gen_version}  mode {case.mode}  runtime {case.runtime}']
     lines.extend(run_lines(case.program, 0))
+    match case.root_start:
+        case PlainStart():
+            pass
+        case KeyedStart(lose_first_reply=lose):
+            lines.append('root start: keyed' + (', the reply of the first call is lost once' if lose else ''))
     lines.append('events:' + ('' if case.events else ' none'))
     lines.extend(f'{INDENT}{event_text(e.window, e.kind)}' for e in case.events)
     lines.append('faults:' + ('' if case.faults else ' none'))

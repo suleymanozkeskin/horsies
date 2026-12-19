@@ -47,8 +47,10 @@ from tests.e2e.generated.case import (
     OnFailReturnErr,
     OnFailReturnOutcome,
     OutcomeOf,
+    KeyedStart,
     PendingMember,
     QuorumOf,
+    RepeatStart,
     ReturnErr,
     ReturnOk,
     Run,
@@ -383,6 +385,7 @@ class ChoiceRefused:
 
 
 EffectExpectation = Literal['required', 'possible', 'absent']
+StartAnswer = Literal['started', 'replayed']
 DeliveryOutcome = Literal[
     'delivered',
     'buffered',
@@ -396,8 +399,12 @@ DeliveryOutcome = Literal[
     'already_in_target_state',
     'run_already_ended',
     'not_allowed_in_state',
+    'replayed',
+    'key_conflict',
 ]
-"""What an outside event got. The first eight words are for a signal, the last four for a command (`CancelRun`). `run_ending` is
+"""What an outside event got. The first eight words are for a signal, the next four for a command (`CancelRun`), the last two for a
+repeat of the keyed start of the root (`RepeatStart`: `replayed` is `Started` with `already_started` true and the run of the first
+start, `key_conflict` is `KeyConflict`). `run_ending` is
 `SignalRefusedWorkflowRunEnding` and `run_ended` is `RunAlreadyEnded`: two refusals of R14 that are two words. The model gives
 `run_ended` only: it ends a graph in the instant of its ending (no event is sent between the two), so a `run_ending` answer
 breaks `signals_once`. The model never
@@ -506,6 +513,8 @@ class Expectation:
     choice_points: tuple[ChoicePoint, ...]
     assumptions: frozenset[str]
     open_runs: frozenset[str]
+    start_answer: StartAnswer
+    """What the first call of the root start gave: `started` (`already_started` false) or `replayed` (`already_started` true)."""
     timer_decided: frozenset[str]
     """The paths of runs where a deadline (`until`) answered a wait: a live run has no clock jump, so such a run cannot be judged live."""
 
@@ -527,6 +536,10 @@ Q_DEDUP_REFUSED: Final[str] = 'Q-DEDUP-AFTER-REFUSED-SEND'
 Q_DUPLICATE_AFTER_END: Final[str] = 'Q-DUPLICATE-AFTER-RUN-END'
 """A send whose dedup key was accepted before, to a run that has ended since: the engine answers `duplicate` (the key is
 known), not `run_ended`. Found by landing seed 125; no promise orders the two answers."""
+Q_LOST_START_REPLY: Final[str] = 'Q-LOST-START-REPLY-ANSWER'
+"""The reply of a keyed start is lost once and the library repeats the call inside the call (`TestRuntime.lose_next_reply`): the
+caller sees the run of the first copy, and no promise says whether `already_started` is true (the key named an earlier equal start)
+or false (the caller's call made the run). The model takes the engine's word as a pick; a repeat after it is `replayed` either way."""
 Q_DELIVERED_LOSES_TO_MEMBER: Final[str] = 'Q-DELIVERED-SIGNAL-LOSES-TO-ENDED-MEMBER'
 """A signal that an event delivered to an open wait, and a member of that wait that ends in the same window: the engine answers a
 wait with an ended member before any signal (`answered_first`), so the signal may stay unconsumed although the caller was told
@@ -899,6 +912,7 @@ class _World:
         self.facts: dict[int, _Fact] = {}
         self.cancel_queue: list[_CancelStep | _CancelRun] = []
         self.timer_decided: set[str] = set()
+        self.start_answer: StartAnswer = 'started'
         self.snapshots: list[_Snapshot] = []
         self.node_inputs: list[_NodeInput] = []
         self.next_group = 0
@@ -1029,7 +1043,18 @@ class _World:
 
     # --- the window loop -------------------------------------------------------------------------------------
 
+    def resolve_start_answer(self) -> StartAnswer:
+        """The answer of the first call of the root start (Q-LOST-START-REPLY-ANSWER for a lost reply)."""
+        match self.case.root_start:
+            case KeyedStart(lose_first_reply=True):
+                self.assumptions.add(Q_LOST_START_REPLY)
+                taken = self.pick('start_answer', frozenset({'started', 'replayed'}))
+                return 'replayed' if taken == 'replayed' else 'started'
+            case _:
+                return 'started'
+
     def simulate(self) -> None:
+        self.start_answer = self.resolve_start_answer()
         self.start_run(self.case.program, None, False)
         last_event = max((e.window for e in self.case.events), default=0)
         for window in range(MAX_WINDOWS):
@@ -1096,6 +1121,8 @@ class _World:
                 self.apply_signal(index, kind)
             case CancelRun():
                 self.apply_cancel(index, kind)
+            case RepeatStart():
+                self.facts[index] = _Fact(index, 'replayed' if kind.same_input else 'key_conflict')
 
     def apply_cancel(self, index: int, kind: CancelRun) -> None:
         """R31, R32: an outside cancel ends the run `Cancelled`. A run that has ended refuses it (Q-CANCEL-OF-AN-ENDED-RUN)."""
@@ -2067,6 +2094,7 @@ class _World:
             choice_points=tuple(self.choice_points),
             assumptions=frozenset(self.assumptions),
             open_runs=frozenset(open_runs),
+            start_answer=self.start_answer,
             timer_decided=frozenset(self.timer_decided),
         )
 

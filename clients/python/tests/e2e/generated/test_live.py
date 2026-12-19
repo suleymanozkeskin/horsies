@@ -19,7 +19,7 @@ import dataclasses
 from typing import Final, get_args
 
 import pytest
-from tests.e2e.generated.case import Case, Durable, Fault, Mode, Record, ReturnOk, RunStep, OnFailContinue, ScriptOk, Work
+from tests.e2e.generated.case import Case, Durable, Event, Fault, KeyedStart, Mode, Record, RepeatStart, ReturnOk, RunStep, OnFailContinue, ScriptOk, Work
 from tests.e2e.generated.case_runner import CaseObserved, run_case
 from tests.e2e.generated.bounds import GEN_VERSION
 from tests.e2e.generated.checks import format_report, judge
@@ -36,18 +36,18 @@ from tests.e2e.generated.signature import signatures_of
 LIVE_SEEDS: Final[dict[Mode, tuple[int, ...]]] = {
     'isolated': (212, 787, 873),
     'shared_async': (17, 26, 31),
-    'shared_thread': (43, 50, 63),
+    'shared_thread': (50, 63, 72),
     'mixed': (3, 23, 37),
 }
 """The pinned live sample: 3 seeds per mode, chosen by `live_night 1 1000` (cases that pass the live filter and the test runtime;
 a kill form that no chosen case reaches yet first, then the live-only value count, then the lowest seed). Seeds 212, 787 and
 873 carry a worker-tree kill before the effect, a worker-tree kill after it and a child kill."""
 
-LIVE_SAMPLE_GENERATOR_VERSION: Final[int] = 6
+LIVE_SAMPLE_GENERATOR_VERSION: Final[int] = 7
 """The generator version (`bounds.GEN_VERSION`) under which `LIVE_SEEDS` were chosen. A seed gives another case when the version
 changes, so the pins must be chosen again (`live_night FIRST LAST --pin` prints the new pins)."""
 
-LIVE_SAMPLE_DIGEST: Final[str] = '4f86d7844af55719'
+LIVE_SAMPLE_DIGEST: Final[str] = '372d8977f7d95543'
 """The digest of the pinned cases (`live_night.sample_digest`): it changes when any pinned seed gives another case, also when
 the version was not bumped."""
 
@@ -140,6 +140,19 @@ async def test_a_live_case_does_not_read_the_logs_that_an_earlier_test_runtime_c
     case = live_case(212)
     assert case.mode == 'isolated'
     judged(case, await run_live_case(live_plan(case)))
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_live_keyed_start_answers_a_repeat_with_the_same_input_replayed_and_with_another_input_a_key_conflict() -> None:
+    step = RunStep('queued', Work('r.s0', 'gen_task_none', (ScriptOk(),)), OnFailContinue())
+    program = Durable('r', 1, (step,), ReturnOk())
+    events = (Event(0, RepeatStart('r', True)), Event(1, RepeatStart('r', False)))
+    case = Case(GEN_VERSION, '00000000000000c2', 'live', 'isolated', program, events, (), KeyedStart(False))
+    result = await run_live_case(live_plan(case))
+    assert isinstance(result, LiveObserved), result
+    assert [e['outcome'] for e in result.observation['events']] == ['replayed', 'key_conflict']  # type: ignore[union-attr]
+    judged(case, result)
 
 
 def planted_case() -> Case:

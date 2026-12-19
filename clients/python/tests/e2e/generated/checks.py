@@ -676,6 +676,9 @@ def signals_once(case: Case, expectation: Expectation, observation: JsonObject) 
                 window = case.events[fact.event_index].window
                 found.append(Finding('signals_once', f'event {fact.event_index}', fact.outcome, seen.get(fact.event_index), window))
     found.extend(_signal_counts(case, expectation, observation))
+    started = _object(observation['drive'])['started_how']
+    if started != expectation.start_answer:
+        found.append(Finding('signals_once', 'the answer of the root start', expectation.start_answer, started, 0))
     return found
 
 

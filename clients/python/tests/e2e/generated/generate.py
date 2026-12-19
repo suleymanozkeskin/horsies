@@ -43,6 +43,10 @@ from tests.e2e.generated.case import (
     Ending,
     Event,
     Fault,
+    KeyedStart,
+    PlainStart,
+    RepeatStart,
+    RootStart,
     Graph,
     GraphEnd,
     Join,
@@ -202,6 +206,8 @@ WEIGHTS: Final[Mapping[str, Mapping[str, int]]] = {
     'event_key': {'matching': 3, 'other': 1},
     'dedup': {'fresh': 4, 'none': 2, 'duplicate': 1, 'conflict': 1},
     'cancel_count': {'one': 3, 'two': 1},
+    'root_start': {'plain': 6, 'keyed': 2, 'keyed_lost': 2},
+    'repeat_input': {'same': 1, 'other': 1},
     'cancel_target': {'root': 2, 'any': 3},
     'running_steps': {'LET_RUNNING_STEPS_FINISH': 1, 'STOP_RUNNING_STEPS': 1},
 }
@@ -748,6 +754,29 @@ class _Generator:
         kept = tuple(e for e in signals if e.window not in taken)[: MAX_EVENTS - len(cancels)]
         return tuple(sorted((*kept, *cancels), key=lambda event: event.window))
 
+    def start_plan(self, program: Run, events: tuple[Event, ...]) -> tuple[RootStart, tuple[Event, ...]]:
+        """How the root is started and the repeats of that start. Drawn after every other part of the case, so no earlier draw
+        moves. A repeat takes a window that holds no cancel (the order of a cancel and another event is not modelled) and
+        stays inside the event bounds."""
+        plans: dict[str, RootStart] = {'plain': PlainStart(), 'keyed': KeyedStart(False), 'keyed_lost': KeyedStart(True)}
+        start = plans[self.rng.pick_text('root_start', WEIGHTS['root_start'])]
+        if isinstance(start, PlainStart):
+            return start, events
+        cancel_windows = {e.window for e in events if isinstance(e.kind, CancelRun)}
+        per_window: dict[int, int] = {}
+        for event in events:
+            per_window[event.window] = per_window.get(event.window, 0) + 1
+        horizon = min(LAST_WINDOW, worst_length(program) + 1)
+        repeats: list[Event] = []
+        for _ in range(self.rng.between('repeat_count', 0, 2)):
+            window = self.rng.between('repeat_window', 0, horizon)
+            same_input = self.rng.pick_text('repeat_input', WEIGHTS['repeat_input']) == 'same'
+            if window in cancel_windows or len(events) + len(repeats) >= MAX_EVENTS or per_window.get(window, 0) >= MAX_EVENTS_PER_WINDOW:
+                continue
+            per_window[window] = per_window.get(window, 0) + 1
+            repeats.append(Event(window, RepeatStart(program.path, same_input)))
+        return start, tuple(sorted((*events, *repeats), key=lambda event: event.window))
+
     def cancel_events(self, program: Run, signals: tuple[Event, ...]) -> tuple[Event, ...]:
         """One or two outside cancels, each alone in its window (a signal in that window is dropped: the order of a cancel and
         another event is not modelled)."""
@@ -903,7 +932,9 @@ def generate(seed: int) -> Case:
         gen.runs_left -= 1
         program = gen.graph('r', 1, time_left) if form == 'graph' else gen.durable('r', 1, time_left)
         events = gen.events(program)
-    case = Case(GEN_VERSION, seed_text(seed), 'test_runtime', gen.mode, program, events, gen.faults(program))
+    faults = gen.faults(program)
+    root_start, events = gen.start_plan(program, events)
+    case = Case(GEN_VERSION, seed_text(seed), 'test_runtime', gen.mode, program, events, faults, root_start)
     problems = validate(case)
     if problems:
         raise GeneratorDefect(case.seed, problems)

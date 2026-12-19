@@ -62,9 +62,11 @@ from tests.e2e.generated.case import (
     Sleep,
     SendKey,
     CancelRun,
+    KeyedStart,
     Publish,
     Read,
     Record,
+    RepeatStart,
     Send,
     SendSignal,
     StartRun,
@@ -702,6 +704,11 @@ def _check_events(case: Case, found: list[Violation]) -> None:
                 _check_signal_event(sent, run, subject, key_scope, found)
             case CancelRun():
                 pass
+            case RepeatStart(path=repeated):
+                if not isinstance(case.root_start, KeyedStart):
+                    found.append(Violation('event', subject, 'a repeat of the root start needs a keyed root start'))
+                if repeated != case.program.path:
+                    found.append(Violation('event', subject, f'a repeat of the root start names {repeated}, not the root {case.program.path}'))
         if event.window in cancel_windows and sum(1 for e in case.events if e.window == event.window) > 1:
             found.append(Violation('event', subject, f'window {event.window} holds a cancel and another event: the order of an outside cancel and another event is not modelled'))
     for window, count in per_window.items():

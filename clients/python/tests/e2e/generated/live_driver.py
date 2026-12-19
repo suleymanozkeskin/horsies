@@ -30,15 +30,14 @@ from typing import Final, Literal
 import horsies
 import psycopg
 from tests.conftest import create_temp_database, drop_temp_database
-from tests.e2e.generated.case import Case, Durable, Mode
-from tests.e2e.generated.driver import Driven, EventReport, FaultReport, WindowReport, send_event
+from tests.e2e.generated.case import Case, Mode, RepeatStart
+from tests.e2e.generated.driver import Driven, EventReport, FaultReport, WindowReport, call_root_start, repeat_start, send_event
 from tests.e2e.generated.live_app import locator_of
 from tests.e2e.generated.live_filter import LiveFault, LivePlan
 from tests.e2e.generated.live_hold import HOLD_VARIABLE, PLANT_VARIABLE, PlantedBug, gate_name, hold_text
 from tests.e2e.generated.live_quiet import Busy, Quiet, QuietDefect, in_flight_task_runs, read_quiet
 from tests.e2e.generated.observe import observe
 from tests.e2e.generated.palette import Palette, palette
-from tests.e2e.generated.program_text import run_input
 from tests.e2e.generated.runs import EngineFailure, index_runs, open_run_count
 from tests.e2e.generated.tasks import DB_ROWS_SCHEMA
 from tests.e2e.generated.views import JsonObject
@@ -256,8 +255,7 @@ def _panic_lines(workers: Workers) -> list[JsonObject]:
 async def _start_root(plan: LivePlan, pal: Palette, app: horsies.AsyncHorsies) -> horsies.Started | EngineFailure:
     """Starts the root run; waits while a fresh database has no id range open yet."""
     case = plan.case
-    workflow = pal.workflows.durable_v1 if isinstance(case.program, Durable) else pal.workflows.graph
-    started = await when_range_open(lambda: app.start(workflow, run_input(case.program)))
+    started = await when_range_open(lambda: call_root_start(app, pal, case))
     if not isinstance(started, horsies.Started):
         return EngineFailure('app.start', repr(started))
     return started
@@ -268,7 +266,11 @@ async def _send_window(app: horsies.AsyncHorsies, pal: Palette, case: Case, wind
     sent: list[EventReport] = []
     for index, event in enumerate(case.events):
         if event.window == window:
-            report = await send_event(app, pal, index, event)
+            report = (
+                await repeat_start(app, pal, case, index, event)
+                if isinstance(event.kind, RepeatStart)
+                else await send_event(app, pal, index, event)
+            )
             if isinstance(report, EngineFailure):
                 return report
             sent.append(report)

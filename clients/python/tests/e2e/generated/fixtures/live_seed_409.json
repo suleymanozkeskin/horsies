@@ -2,7 +2,7 @@
  "case": {
   "events": [],
   "faults": [],
-  "gen_version": 6,
+  "gen_version": 7,
   "mode": "shared_async",
   "program": {
    "end": {
@@ -185,6 +185,9 @@
    "path": "r",
    "t": "Graph"
   },
+  "root_start": {
+   "t": "PlainStart"
+  },
   "runtime": "live",
   "seed": "0000000000000199",
   "t": "Case"
@@ -211,7 +214,7 @@
   },
   "events": [],
   "faults": [],
-  "gen_version": 6,
+  "gen_version": 7,
   "ledger": {
    "db_rows": {},
    "effects": [

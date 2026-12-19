@@ -19,6 +19,7 @@ from typing import Any, Final, Literal
 import horsies
 from tests.e2e.generated.bounds import (
     IDLE_STEPS,
+    KEY_KEEP_LONG_UNITS,
     MAX_WINDOWS,
     RUN_TO_IDLE_REAL_SECONDS_MAXIMUM,
     SETTLE_STEP_SECONDS,
@@ -32,12 +33,15 @@ from tests.e2e.generated.case import (
     Event,
     Fault,
     CancelRun,
+    KeyedStart,
+    PlainStart,
+    RepeatStart,
     RunningStepsName,
     SendSignal,
 )
 from tests.e2e.generated.model import DeliveryOutcome
 from tests.e2e.generated.palette import Palette
-from tests.e2e.generated.palette_types import GenAsk, GenNote, GenTight
+from tests.e2e.generated.palette_types import GenAsk, GenNote, GenTight, RunIn
 from tests.e2e.generated.program_text import run_input
 from tests.e2e.generated.runs import EngineFailure, RunHandle, index_runs, open_run_count
 
@@ -85,7 +89,8 @@ class WindowReport:
     real_seconds: int
 
 
-StartedHow = Literal['started', 'maybe_started']
+StartedHow = Literal['started', 'replayed', 'maybe_started']
+"""How the first call of the root start answered: `started` and `replayed` are `Started` with `already_started` false and true."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,6 +238,8 @@ async def send_event(
         case SendSignal():
             answer = await _signal(app, target.workflow_ref, kind)
             return EventReport(index, event.window, _delivery_of(answer), type(answer).__name__)
+        case RepeatStart():
+            raise AssertionError('a repeat of the root start is sent by `repeat_start`, which has the case')
         case CancelRun(running_steps=running_steps):
             answer = await app.cancel(
                 target.workflow_ref, running_steps=_running_steps(running_steps), reason='generated case'
@@ -357,6 +364,63 @@ async def _jump_to(runtime: horsies.TestRuntime, target: datetime, window: int) 
     return None
 
 
+def root_key(case: Case) -> horsies.Once:
+    """The key of the keyed start of the root: one per case, kept for the whole clock span of a case (`KEY_KEEP_LONG_UNITS`
+    windows), so a repeat in any window finds it."""
+    return horsies.Once(f'gen-root-{case.seed}', keep=TIME_UNIT * KEY_KEEP_LONG_UNITS)
+
+
+def root_workflow(case: Case, pal: Palette) -> Any:
+    """The workflow definition of the root run."""
+    return pal.workflows.durable_v1 if isinstance(case.program, Durable) else pal.workflows.graph
+
+
+async def call_root_start(app: horsies.AsyncHorsies, pal: Palette, case: Case) -> object:
+    """The call that starts the root: unkeyed, or keyed. It arms nothing: a lost reply is armed by `drive` before the call."""
+    workflow = root_workflow(case, pal)
+    match case.root_start:
+        case PlainStart():
+            return await app.start(workflow, run_input(case.program))
+        case KeyedStart():
+            return await app.start_keyed(workflow, run_input(case.program), key=root_key(case))
+
+
+async def _start_root(case: Case, pal: Palette, runtime: horsies.TestRuntime) -> object:
+    """The first call that starts the root, with the reply of the committed start lost once when the case says so."""
+    match case.root_start:
+        case KeyedStart(lose_first_reply=lose):
+            match lose:
+                case True:
+                    runtime.lose_next_reply(horsies.CallName.START)
+                case False:
+                    pass
+        case PlainStart():
+            pass
+    return await call_root_start(runtime.app, pal, case)
+
+
+def _repeat_word(answer: object) -> DeliveryOutcome:
+    match answer:
+        case horsies.Started(already_started=True):
+            return 'replayed'
+        case horsies.KeyConflict():
+            return 'key_conflict'
+        case _:
+            return 'not_sent'
+
+
+async def repeat_start(app: horsies.AsyncHorsies, pal: Palette, case: Case, index: int, event: Event) -> EventReport:
+    """The same keyed start of the root again, with the input of the case or with another input (the text of the case and one
+    more space), and the model's word for the answer. `not_sent` for any answer that is neither a replay nor a key conflict (the
+    checker then names the difference)."""
+    kind = event.kind
+    assert isinstance(kind, RepeatStart), f'event {index} is not a repeat of the root start'
+    given = run_input(case.program)
+    sent = given if kind.same_input else RunIn(text=given.text + ' ')
+    answer = await app.start_keyed(root_workflow(case, pal), sent, key=root_key(case))
+    return EventReport(index, event.window, _repeat_word(answer), type(answer).__name__)
+
+
 async def drive(case: Case, pal: Palette, runtime: horsies.TestRuntime) -> DriveResult:
     """Runs `case` on `runtime` window by window. The ledger tables and the database-step table exist already."""
     counter = _Counter(case.faults)
@@ -366,11 +430,12 @@ async def drive(case: Case, pal: Palette, runtime: horsies.TestRuntime) -> Drive
     failure = await _arm_due(runtime, counter)
     if failure is not None:
         return failure
-    workflow = pal.workflows.durable_v1 if isinstance(case.program, Durable) else pal.workflows.graph
-    started = await runtime.app.start(workflow, run_input(case.program))
+    started = await _start_root(case, pal, runtime)
     match started:
-        case horsies.Started():
+        case horsies.Started(already_started=False):
             started_how: StartedHow = 'started'
+        case horsies.Started(already_started=True):
+            started_how = 'replayed'
         case horsies.MaybeStarted():
             started_how = 'maybe_started'
         case _:
@@ -399,7 +464,11 @@ async def _windows(
                 return failure
         for index, event in enumerate(case.events):
             if event.window == window:
-                sent = await send_event(runtime.app, pal, index, event)
+                sent = (
+                    await repeat_start(runtime.app, pal, case, index, event)
+                    if isinstance(event.kind, RepeatStart)
+                    else await send_event(runtime.app, pal, index, event)
+                )
                 if isinstance(sent, EngineFailure):
                     return sent
                 events.append(sent)

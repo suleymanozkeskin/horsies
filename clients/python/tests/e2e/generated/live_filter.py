@@ -19,6 +19,7 @@ from tests.e2e.generated.case import (
     Case,
     Durable,
     Graph,
+    KeyedStart,
     Mode,
     Send,
     Sleep,
@@ -57,6 +58,7 @@ LIVE_FORM_OF_POINT: Final[dict[str, KillForm]] = {
 runtime can place: a live run cannot stop a process between two commits of the engine."""
 
 NotLiveReason = Literal[
+    'lost_start_reply',
     'sleep',
     'timer_decides_a_wait',
     'slow_retry',
@@ -247,6 +249,8 @@ def _fault_plan(case: Case, expectation: Expectation) -> tuple[LiveFault, ...] |
 def plan_live(case: Case) -> LiveVerdict:
     """The live plan of `case`, or the first reason that a live run cannot judge it. The model runs without the faults'
     effects: a fault takes an attempt, and the checker reads which attempt from the engine after the run."""
+    if case.root_start == KeyedStart(lose_first_reply=True):
+        return NotLive('lost_start_reply', 'a live caller cannot lose the reply of a start: only the test runtime can')
     sleeping = _statement_or_node_that_sleeps(case)
     if sleeping is not None:
         return NotLive('sleep', sleeping)

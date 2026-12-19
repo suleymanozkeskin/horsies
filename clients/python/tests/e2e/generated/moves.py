@@ -30,6 +30,9 @@ from tests.e2e.generated.case import (
     Event,
     Fault,
     Graph,
+    KeyedStart,
+    PlainStart,
+    RepeatStart,
     GraphEnd,
     Join,
     JoinNode,
@@ -147,10 +150,20 @@ def event_size(event: Event) -> int:
             return ELEMENT_UNITS + event.window + (0 if match_key is None else 1) + (0 if dedup_key is None else 1)
         case CancelRun():
             return ELEMENT_UNITS + event.window
+        case RepeatStart(same_input=same_input):
+            return ELEMENT_UNITS + event.window + (0 if same_input else 1)
 
 
 def fault_size(fault: Fault) -> int:
     return ELEMENT_UNITS + fault.step_index + CRASH_POINTS.index(fault.point)
+
+
+def start_size(case: Case) -> int:
+    match case.root_start:
+        case PlainStart():
+            return 0
+        case KeyedStart(lose_first_reply=lose):
+            return 1 + (1 if lose else 0)
 
 
 def case_size(case: Case) -> int:
@@ -159,6 +172,7 @@ def case_size(case: Case) -> int:
         run_size(case.program)
         + sum(event_size(e) for e in case.events)
         + sum(fault_size(f) for f in case.faults)
+        + start_size(case)
         + (0 if case.mode == 'isolated' else 1)
     )
 
@@ -505,11 +519,28 @@ def event_moves(case: Case) -> Iterator[Case]:
             if 0 <= window < event.window:
                 moved = dataclasses.replace(event, window=window)
                 yield dataclasses.replace(case, events=(*events[:index], moved, *events[index + 1 :]))
+        if isinstance(kind, RepeatStart) and not kind.same_input:
+            same = dataclasses.replace(event, kind=RepeatStart(kind.path, True))
+            yield dataclasses.replace(case, events=(*events[:index], same, *events[index + 1 :]))
         if isinstance(kind, SendSignal) and kind.dedup_key is not None:
             moved_kind = SendSignal(kind.path, kind.signal, kind.payload, kind.match_key, None)
             yield dataclasses.replace(
                 case, events=(*events[:index], dataclasses.replace(event, kind=moved_kind), *events[index + 1 :])
             )
+
+
+def start_moves(case: Case) -> Iterator[Case]:
+    """A lost reply becomes a kept one; a keyed start with no repeat becomes a plain start."""
+    match case.root_start:
+        case PlainStart():
+            return
+        case KeyedStart(lose_first_reply=lose):
+            match lose:
+                case True:
+                    yield dataclasses.replace(case, root_start=KeyedStart(False))
+                case False:
+                    if not any(isinstance(e.kind, RepeatStart) for e in case.events):
+                        yield dataclasses.replace(case, root_start=PlainStart())
 
 
 def program_moves(case: Case, edit: Callable[[Run], Iterator[Run]]) -> Iterator[Case]:
@@ -526,6 +557,7 @@ def raw_candidates(case: Case) -> Iterator[Case]:
     """Every edit of the case, in the order of the design, not yet checked."""
     yield from fault_moves(case)
     yield from event_moves(case)
+    yield from start_moves(case)
     yield from program_moves(case, child_edits)
     yield from program_moves(case, statement_edits)
     yield from program_moves(case, hoist_edits)

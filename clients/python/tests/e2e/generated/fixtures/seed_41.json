@@ -18,7 +18,7 @@
     "t": "Fault"
    }
   ],
-  "gen_version": 6,
+  "gen_version": 7,
   "mode": "isolated",
   "program": {
    "body": [
@@ -172,6 +172,9 @@
    "t": "Durable",
    "version": 1
   },
+  "root_start": {
+   "t": "PlainStart"
+  },
   "runtime": "test_runtime",
   "seed": "0000000000000029",
   "t": "Case"
@@ -254,7 +257,7 @@
     "superseded": false
    }
   ],
-  "gen_version": 6,
+  "gen_version": 7,
   "ledger": {
    "db_rows": {},
    "effects": [

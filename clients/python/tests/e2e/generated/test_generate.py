@@ -49,12 +49,15 @@ REFERENCE_SEED_1234567: Final[tuple[int, ...]] = (
 # Pinned hashes of seeds 1 to 5: a change of the generator shows here. Bump `GEN_VERSION` and these together.
 # The values come from the first complete run of this generator (a tripwire, not an oracle).
 EXPECTED_HASHES: Final[tuple[str, ...]] = (
-    '1aaf7a038fc7a488',
-    '1524602d581260c1',
-    '06752e4775539273',
-    'e8c3387d84024726',
-    '03c5b2b1e4b14c6c',
+    '35e19148468cd671',
+    '049d33b2918b807d',
+    '884c3b34ecb7b0ea',
+    '5e6d5be081299fd1',
+    'ade3159eaeb450f5',
 )
+"""Generator version 7. Seeds 1, 2, 3 and 5 have a plain start of the root: the text of each, with the version set to 6 and no
+`root_start`, hashes to the version-6 pin (`1aaf7a038fc7a488`, `1524602d581260c1`, `06752e4775539273`, `03c5b2b1e4b14c6c`): the draws
+of the start are the last of a case, so no earlier draw moved. Seed 4 has a keyed start with a repeat, so its text differs."""
 
 
 def test_splitmix64_matches_the_reference_vectors() -> None:

@@ -2,7 +2,7 @@
  "case": {
   "events": [],
   "faults": [],
-  "gen_version": 6,
+  "gen_version": 7,
   "mode": "shared_thread",
   "program": {
    "body": [
@@ -67,6 +67,9 @@
    "t": "Durable",
    "version": 1
   },
+  "root_start": {
+   "t": "PlainStart"
+  },
   "runtime": "live",
   "seed": "0000000000000056",
   "t": "Case"
@@ -91,7 +94,7 @@
   },
   "events": [],
   "faults": [],
-  "gen_version": 6,
+  "gen_version": 7,
   "ledger": {
    "db_rows": {},
    "effects": [

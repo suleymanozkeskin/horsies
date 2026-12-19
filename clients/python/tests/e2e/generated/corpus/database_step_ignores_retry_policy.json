@@ -2,7 +2,7 @@
   "case": {
     "events": [],
     "faults": [],
-    "gen_version": 6,
+    "gen_version": 7,
     "mode": "isolated",
     "program": {
       "body": [
@@ -31,6 +31,9 @@
       "path": "r",
       "t": "Durable",
       "version": 1
+    },
+    "root_start": {
+      "t": "PlainStart"
     },
     "runtime": "test_runtime",
     "seed": "0000000000000014",

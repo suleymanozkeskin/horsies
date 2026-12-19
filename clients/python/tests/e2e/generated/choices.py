@@ -178,11 +178,17 @@ def _ended_sets(case: Case, observation: JsonObject) -> dict[str, frozenset[str]
     return found
 
 
+def _start_answer(observation: JsonObject) -> dict[str, str]:
+    """`start_answer`: how the first call of the root start answered (a pick only after a lost reply)."""
+    started = _object(observation['drive'])['started_how']
+    return {'start_answer': str(started)} if started in ('started', 'replayed') else {}
+
+
 def choices_of(case: Case, observation: JsonObject) -> Choices:
     """The engine's picks of a case, read from its observation."""
     runs = _object(observation['runs'])
     works = _object(observation['works'])
-    picks = {**_cancel_races(runs, works), **_ending_races(works), **_waits(runs), **_send_limits(runs), **_signal_nodes(runs), **_existence(case, runs), **_cancel_answers(case, observation)}
+    picks = {**_cancel_races(runs, works), **_ending_races(works), **_waits(runs), **_send_limits(runs), **_signal_nodes(runs), **_existence(case, runs), **_cancel_answers(case, observation), **_start_answer(observation)}
     return Choices(
         lost_attempts=lost_attempts_of(works),
         picks=picks,
