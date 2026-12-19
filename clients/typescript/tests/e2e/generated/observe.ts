@@ -5,7 +5,7 @@ import * as H from "../../../horsies/src/index.ts";
 
 import { GEN_VERSION } from "./bounds.ts";
 import { durableSpecAt } from "./case.ts";
-import type { Case, Durable, StopSteps } from "./case.ts";
+import type { Case, StopSteps } from "./case.ts";
 import type { Driven } from "./driver.ts";
 import { canonicalJson } from "./json.ts";
 import type { JsonObject, JsonValue } from "./json.ts";
@@ -14,8 +14,7 @@ import type { Palette } from "./palette.ts";
 import { PAGE_BOUND, PAGE_SIZE, indexRuns } from "./runs.ts";
 import type { EngineFailure, RunHandle } from "./runs.ts";
 import { GEN_PUBLISHED } from "./signals.ts";
-import { payloadText, unmodelled, valueJson, viewOfOutcome, viewOfBoundOutcome } from "./views.ts";
-import { canonicalJson as textOf } from "./json.ts";
+import { unmodelled, valueJson, viewOfOutcome } from "./views.ts";
 
 export const SCHEMA_VERSION = 1;
 const NO_WAIT = H.Duration.microseconds(0);
@@ -170,6 +169,7 @@ function historyEventJson(event: unknown): JsonObject {
         cause: ended.end === "COMPLETED" ? null : causeJson(ended.cause),
       };
     }
+
     case "SIGNAL_ACCEPTED_EVENT":
       return { event: "SignalAccepted", signal: rec.signal, delivery: rec.delivery };
     case "SIGNAL_CONSUMED_EVENT":
@@ -202,6 +202,7 @@ function historyEventJson(event: unknown): JsonObject {
 
       return found;
     }
+
     case "END_REQUESTED_EVENT":
       return { event: "EndRequested", reason: rec.reason };
     case "END_HOOK_NOT_STARTED_EVENT":
@@ -634,6 +635,8 @@ async function observeTask(
   };
 }
 
+/// Limit: the TypeScript client gives an attempt's `beganAt` as a `Date` (milliseconds). Task runs that begin in one
+/// millisecond tie; the Python client keeps microseconds. The observation can only rank the milliseconds that it has.
 export function beginRanksOf(firstBegins: Map<string, Date>): JsonObject {
   const instants = [...new Set([...firstBegins.values()].map((date) => date.getTime()))].sort((a, b) => a - b);
   const position = new Map<number, number>();
@@ -656,6 +659,7 @@ export function beginRanksOf(firstBegins: Map<string, Date>): JsonObject {
 
 async function ledgerJson(url: string): Promise<JsonObject> {
   const numbers = new Map<string, number>();
+
   const numberOf = (key: string): number => {
     const existing = numbers.get(key);
 
@@ -678,18 +682,21 @@ async function ledgerJson(url: string): Promise<JsonObject> {
     has_run_id: d.taskRunId !== null,
     input_digest: d.inputDigest === null ? null : (JSON.parse(d.inputDigest) as JsonValue),
   }));
+
   const effects = (await ledger.effects(url)).map((e) => ({
     step_kind: e.effect,
     path: e.key,
     attempt: e.attempt,
     operation: numberOf(e.operationKey),
   }));
+
   const repeats = (await ledger.repeats(url)).map((r) => ({
     step_kind: r.effect,
     path: r.key,
     attempt: r.attempt,
     operation: numberOf(r.operationKey),
   }));
+
   const dbRows = await ledger.dbRowCounts(url);
 
   return { starts, effects, repeats, db_rows: dbRows };
@@ -790,6 +797,7 @@ export async function observe(
   }
 
   stopViews(case_, runs, works);
+
   const openRuns = Object.entries({ ...runs, ...works })
     .filter(([, run]) => isRecord(run.end) && run.end.end === "OPEN")
     .map(([path]) => path)

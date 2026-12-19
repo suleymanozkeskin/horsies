@@ -1,7 +1,6 @@
 // The palette tasks and their bodies (the same definitions as the Python palette).
 
 import {
-  Definitions,
   Duration,
   PROCESS_LOSS_CODES,
   Retry,
@@ -15,12 +14,15 @@ import {
   ok,
 } from "../../../horsies/src/index.ts";
 import type { ExecutionKind, RetryableBuiltInCode } from "../../../horsies/src/index.ts";
+import type { ErrorOf, GraphNodeEndReason, NodeOutcome as ProductNodeOutcome, Schema } from "../../../horsies/src/api/types.ts";
+import { unionSchema } from "../../../horsies/src/v9/schema.ts";
 
 import * as ledger from "./ledger.ts";
 import { digestOfBound } from "./views.ts";
 import { ScriptedRaise } from "./support.ts";
 import type { JsonObject } from "./json.ts";
 import type { Mode } from "./case.ts";
+import { GenNotePayloadSchema, GenTightPayloadSchema, RunSummarySchema } from "./signals.ts";
 
 export const TIME_UNIT = Duration.hours(1);
 export const FAST_RETRY_DELAY = Duration.seconds(1);
@@ -47,29 +49,80 @@ export const GenError = defineError(
   }),
 );
 
+export type ScriptBehaviour = "ok" | "declared" | "raises";
+
+export interface ScriptStep {
+  readonly behaviour: ScriptBehaviour;
+  readonly error_code: string | null;
+}
+
+export interface BoundSpec {
+  readonly bound: "value" | "outcome";
+  readonly node: string;
+}
+
+export interface WorkOut {
+  readonly path: string;
+}
+
+export interface RunSummary {
+  readonly path: string;
+  readonly entries: readonly string[];
+}
+
+export interface GenNoteValue {
+  readonly text: string;
+}
+
+export interface GenTightValue {
+  readonly word: string;
+}
+
+export type NodeValue = WorkOut | RunSummary | GenNoteValue | GenTightValue;
+
+export type NodeOutcome = ProductNodeOutcome<NodeValue | null, ErrorOf<typeof GenError>, GraphNodeEndReason>;
+
+export const BoundSpecSchema = h.object({
+  bound: h.enumOf(["value", "outcome"] as const),
+  node: h.string(),
+});
+
+export const NodeValueSchema = unionSchema<NodeValue>([
+  RunSummarySchema,
+  h.object({ path: h.string() }),
+  GenNotePayloadSchema,
+  GenTightPayloadSchema,
+]);
+
+const NodeOutcomeSchema = h.nodeOutcome({
+  input: h.json(),
+  output: unionSchema<NodeValue | null>([NodeValueSchema, h.none()]),
+  errors: [GenError],
+} as never) as unknown as Schema<NodeOutcome>;
+
+const ScriptStepSchema = h.object({
+  behaviour: h.enumOf(["ok", "declared", "raises"] as const),
+  error_code: unionSchema<string | null>([h.string(), h.none()]),
+});
+
 export const WorkInSchema = h.object({
   path: h.string(),
-  script: h.array(h.json()),
-  step_kind: h.string(),
-  bind: h.array(h.json()),
-  values: h.array(h.json()),
-  outcomes: h.array(h.json()),
+  script: h.array(ScriptStepSchema),
+  step_kind: h.enumOf(["queued", "inline", "database"] as const),
+  bind: h.array(BoundSpecSchema),
+  values: h.array(NodeValueSchema),
+  outcomes: h.array(NodeOutcomeSchema),
 });
 
 export const WorkOutSchema = h.object({ path: h.string() });
 
-export interface ScriptStep {
-  readonly behaviour: string;
-  readonly error_code: string | null;
-}
-
 export interface WorkInput {
   readonly path: string;
   readonly script: readonly ScriptStep[];
-  readonly step_kind: string;
-  readonly bind: readonly unknown[];
-  readonly values: readonly unknown[];
-  readonly outcomes: readonly unknown[];
+  readonly step_kind: "queued" | "inline" | "database";
+  readonly bind: readonly BoundSpec[];
+  readonly values: readonly NodeValue[];
+  readonly outcomes: readonly NodeOutcome[];
 }
 
 export type PaletteTaskName =
@@ -85,6 +138,7 @@ export type PaletteTaskName =
   | "gen_db_step_retry";
 
 export type RetryTrigger = "DECLARED" | "LOSS";
+
 export interface RetrySpec {
   readonly max_attempts: number;
   readonly delay_units: number;
@@ -205,7 +259,8 @@ function scriptedResult(value: WorkInput, number: number): unknown {
 
       return err(GenError({ error_code: step.error_code, path: value.path, trail: [] }));
     }
-    default:
+
+    case "raises":
       throw new ScriptedRaise(`${value.path}: scripted raise on attempt ${String(number)}`);
   }
 }
@@ -299,6 +354,7 @@ export function runLimitOf(name: PaletteTaskName): unknown {
 
 function definePaletteTask(name: PaletteTaskName, placement: Placement): { readonly definition: unknown; readonly implementation: unknown } {
   const runLimit = runLimitOf(name);
+
   const declaration = {
     name,
     input: WorkInSchema,
@@ -309,6 +365,7 @@ function definePaletteTask(name: PaletteTaskName, placement: Placement): { reado
     retry: retryOf(name),
     ...(runLimit !== undefined ? { runLimit } : {}),
   };
+
   const task = defineTask(declaration as never);
 
   return { definition: task, implementation: implement(task as never, taskBody as never) };

@@ -13,7 +13,7 @@ export const MAX_FANOUT = 12;
 export const MAX_ATTEMPTS = 3;
 export const MAX_SIGNALS_PER_RUN = 3;
 export const RUN_LIMIT_PLACES = 1;
-export const GEN_VERSION = 6;
+export const GEN_VERSION = 7;
 
 export const TIME_UNIT_SECONDS = 3600;
 export const SETTLE_STEP_SECONDS = 90;

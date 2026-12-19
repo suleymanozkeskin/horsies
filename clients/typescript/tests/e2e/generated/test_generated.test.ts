@@ -5,6 +5,7 @@ import { describe, test } from "bun:test";
 
 import * as H from "../../../horsies/src/index.ts";
 
+import { CaseTextError, parseCase } from "./case.ts";
 import type { Case, Mode } from "./case.ts";
 import { canonicalJson } from "./json.ts";
 import { beginRanksOf, endOfOutcome, readsJson } from "./observe.ts";
@@ -28,12 +29,38 @@ describe("generated programs: canonical JSON and views", () => {
     assert.equal(canonicalJson({ text: "é" }), '{"text":"\\u00e9"}');
   });
 
+  test("case text validation refuses keys, types and floats that case.py refuses", () => {
+    const good = {
+      gen_version: 7,
+      seed: "0000000000000001",
+      runtime: "test_runtime",
+      mode: "isolated",
+      program: { t: "Durable", path: "r", version: 1, body: [], ending: { t: "ReturnOk" } },
+      events: [],
+      faults: [],
+      root_start: { t: "PlainStart" },
+      t: "Case",
+    };
+
+    const text = JSON.stringify(good);
+
+    assert.equal(parseCase(text).seed, good.seed);
+    assert.throws(() => parseCase(JSON.stringify({ ...good, extra: 1 })), CaseTextError);
+    assert.throws(() => parseCase(JSON.stringify({ ...good, root_start: undefined })), CaseTextError);
+    assert.throws(() => parseCase(JSON.stringify({ ...good, gen_version: "7" })), CaseTextError);
+    assert.throws(() => parseCase(text.replace('"gen_version":7', '"gen_version":7.0')), CaseTextError);
+    assert.throws(
+      () => parseCase(JSON.stringify({ ...good, events: [{ t: "Event", window: 0, kind: { t: "Unknown" } }] })),
+      CaseTextError,
+    );
+  });
+
   test("views of outcomes match the model forms", () => {
     assert.deepEqual(viewOfOutcome({ kind: "COMPLETED", value: 1 }), { class: "completed" });
     assert.deepEqual(viewOfOutcome({ kind: "STILL_OPEN" }), {
       class: "unmodelled",
-      type: "STILL_OPEN",
-      text: JSON.stringify({ kind: "STILL_OPEN" }),
+      type: "StillOpen",
+      text: "{'kind': 'STILL_OPEN'}",
     });
     assert.deepEqual(viewOfOutcome({ kind: "NOT_COMPLETED", reason: { kind: "CANCELLED", code: "CANCELLED_BY_PARENT" } }), {
       class: "cancelled",
@@ -69,6 +96,8 @@ describe("generated programs: canonical JSON and views", () => {
     assert.deepEqual(valueJson({ path: "r.s0" }), valueJson({ path: "r.s0" }));
     assert.equal(valueJson({ text: "p0" }), "p0");
     assert.equal(valueJson({ word: "w0" }), "w0");
+    assert.equal((valueJson({ path: "p", extra: 1 }) as { readonly class?: string }).class, "unmodelled");
+    assert.equal((viewOfOutcome({ kind: "NOT_COMPLETED", reason: { kind: "DEADLINE_PASSED", code: "DEADLINE_PASSED_BEFORE_ATTEMPT" } }) as { readonly class?: string }).class, "unmodelled");
     assert.equal(payloadText({ question: "q0" }), "q0");
   });
 
@@ -76,7 +105,7 @@ describe("generated programs: canonical JSON and views", () => {
     const digest = digestOfBound(
       [{ bound: "value", node: "n0" }, { bound: "outcome", node: "n1" }],
       [{ path: "r.n0" }],
-      [{ kind: "ok", value: { path: "r.n0" } }],
+      [{ kind: "COMPLETED", value: { path: "r.n0" } }],
     );
 
     assert.equal(
@@ -98,6 +127,7 @@ describe("generated programs: canonical JSON and views", () => {
         { path: "r", position: 1, kind: "record", executions: 2, distinct: 1, record: "x" },
       ],
     );
+
     const ranks = beginRanksOf(
       new Map([
         ["r.s1", new Date(2000)],
@@ -113,10 +143,11 @@ describe("generated programs: canonical JSON and views", () => {
 describe("generated programs: one case on the test runtime", () => {
   test("a one-step durable run is observed in the model forms", async () => {
     const case_: Case = {
-      gen_version: 6,
+      gen_version: 7,
       seed: "0000000000000001",
       runtime: "test_runtime",
       mode: "isolated",
+      root_start: { t: "PlainStart" },
       program: {
         t: "Durable",
         path: "r",
@@ -139,6 +170,7 @@ describe("generated programs: one case on the test runtime", () => {
       events: [],
       faults: [],
     };
+
     const result = await runCase(case_);
     const detail = result.kind === "observed" ? "" : JSON.stringify(result.failure);
 

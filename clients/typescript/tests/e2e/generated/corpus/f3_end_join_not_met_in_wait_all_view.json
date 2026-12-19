@@ -1,0 +1,90 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 7,
+    "mode": "isolated",
+    "program": {
+      "body": [
+        {
+          "at_parent_end": "CANCEL",
+          "child": {
+            "end": {
+              "completes_when": {
+                "refs": [
+                  {
+                    "ended": false,
+                    "node": "n0",
+                    "t": "Ref"
+                  }
+                ],
+                "t": "AllOf"
+              },
+              "output": "n0",
+              "t": "GraphEnd"
+            },
+            "nodes": [
+              {
+                "bind": [],
+                "id": "n0",
+                "t": "TaskNode",
+                "waits_for": null,
+                "work": {
+                  "palette_task": "gen_task_none",
+                  "path": "r.s0.n0",
+                  "script": [
+                    {
+                      "code": "ERR_A",
+                      "t": "ScriptDeclaredError"
+                    }
+                  ],
+                  "t": "Work"
+                }
+              }
+            ],
+            "path": "r.s0",
+            "t": "Graph"
+          },
+          "label": "L1",
+          "t": "StartChild"
+        },
+        {
+          "labels": [
+            "L1"
+          ],
+          "t": "WaitAll"
+        }
+      ],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "root_start": {
+      "t": "PlainStart"
+    },
+    "runtime": "test_runtime",
+    "seed": "0000000000000f08",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": "/value/entries[]/views[]/class",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    }
+  ],
+  "name": "f3_end_join_not_met_in_wait_all_view",
+  "reason": "TypeScript client finding F3 surface: the WaitAll view of a child graph whose end join cannot hold decodes END_JOIN_NOT_MET as a system failure instead of end_join_not_met.",
+  "saved_on": "2026-12-19",
+  "status": "open",
+  "target": {
+    "difference": "/value/entries[]/views[]/class",
+    "engine_code": null,
+    "invariant": "model_end",
+    "subject_kind": "PATH"
+  }
+}

@@ -12,8 +12,9 @@ import {
   WINDOW_REAL_SECONDS_MAXIMUM,
 } from "./bounds.ts";
 import { runInput } from "./case.ts";
-import type { Case, Event, Fault, SendSignal } from "./case.ts";
+import type { Case, Event, Fault, RepeatStart, SendSignal } from "./case.ts";
 import type { Palette } from "./palette.ts";
+import { KEY_KEEP_LONG_UNITS } from "./tasks.ts";
 import { indexRuns, openRunCount } from "./runs.ts";
 import type { EngineFailure, RunHandle } from "./runs.ts";
 
@@ -34,10 +35,15 @@ export type DeliveryOutcome =
   | "run_ended"
   | "run_ending"
   | "not_sent"
+  | "replayed"
+  | "key_conflict"
+  | "maybe_started"
   | "applied"
   | "already_in_target_state"
   | "run_already_ended"
   | "not_allowed_in_state";
+
+export type StartedHow = "started" | "replayed" | "maybe_started";
 
 export interface EventReport {
   readonly index: number;
@@ -56,7 +62,7 @@ export interface WindowReport {
 export interface Driven {
   readonly kind: "driven";
   readonly root: RunHandle;
-  readonly started_how: "started" | "maybe_started";
+  readonly started_how: StartedHow;
   readonly steps: number;
   readonly windows: readonly WindowReport[];
   readonly faults: readonly FaultReport[];
@@ -258,31 +264,93 @@ async function sendEvent(app: any, pal: Palette, index: number, event: Event): P
     return { index, window: event.window, outcome: "not_sent", answer: `no run at ${kind.path}` };
   }
 
-  if (kind.t === "SendSignal") {
-    const signalDef = signalDefinition(pal, kind.signal);
-    const options: any = {};
+  switch (kind.t) {
+    case "SendSignal": {
+      const signalDef = signalDefinition(pal, kind.signal);
+      const options: any = {};
 
-    if (kind.match_key !== null) {
-      options.matchKey = kind.match_key;
+      if (kind.match_key !== null) {
+        options.matchKey = kind.match_key;
+      }
+
+      if (kind.dedup_key !== null) {
+        options.dedupKey = kind.dedup_key;
+      }
+
+      const answer = await app.signal(target.workflowRef, signalDef, signalPayload(kind), options);
+      const mapped = deliveryOf(answer);
+
+      return { index, window: event.window, outcome: mapped.outcome, answer: mapped.answer };
     }
 
-    if (kind.dedup_key !== null) {
-      options.dedupKey = kind.dedup_key;
+    case "CancelRun": {
+      const answer = await app.cancel(target.workflowRef, {
+        runningSteps: kind.running_steps,
+        reason: "generated case",
+      });
+
+      const mapped = commandWord(answer);
+
+      return { index, window: event.window, outcome: mapped.outcome, answer: mapped.answer };
     }
 
-    const answer = await app.signal(target.workflowRef, signalDef, signalPayload(kind), options);
-    const mapped = deliveryOf(answer);
+    case "RepeatStart":
+      throw new Error("a repeat of the root start is sent by repeatStart");
+  }
+}
 
-    return { index, window: event.window, outcome: mapped.outcome, answer: mapped.answer };
+function rootKey(case_: Case): H.Once {
+  return H.Once(`gen-root-${case_.seed}`, { keep: H.Duration.hours(KEY_KEEP_LONG_UNITS) });
+}
+
+function rootWorkflow(case_: Case, pal: Palette): unknown {
+  return case_.program.t === "Durable" ? pal.workflows.durableV1 : pal.workflows.graph;
+}
+
+async function callRootStart(app: any, pal: Palette, case_: Case): Promise<unknown> {
+  const workflow = rootWorkflow(case_, pal);
+  const input = runInput(case_.program);
+
+  switch (case_.root_start.t) {
+    case "PlainStart":
+      return await app.start(workflow, input);
+    case "KeyedStart":
+      return await app.startKeyed(workflow, input, { key: rootKey(case_) });
+  }
+}
+
+async function startRoot(runtime: any, case_: Case, pal: Palette): Promise<unknown> {
+  if (case_.root_start.t === "KeyedStart" && case_.root_start.lose_first_reply) {
+    runtime.loseNextReply("START");
   }
 
-  const answer = await app.cancel(target.workflowRef, {
-    runningSteps: kind.running_steps,
-    reason: "generated case",
-  });
-  const mapped = commandWord(answer);
+  return await callRootStart(runtime.app, pal, case_);
+}
 
-  return { index, window: event.window, outcome: mapped.outcome, answer: mapped.answer };
+async function repeatStart(app: any, pal: Palette, case_: Case, index: number, event: Event): Promise<EventReport> {
+  const kind = event.kind as RepeatStart;
+  const given = runInput(case_.program);
+  const sent = kind.same_input ? given : { text: `${given.text} ` };
+  const answer = asRecord(await app.startKeyed(rootWorkflow(case_, pal), sent, { key: rootKey(case_) }));
+  const answerKind = String(answer.kind ?? "");
+  let outcome: DeliveryOutcome = "not_sent";
+
+  if (answerKind === "STARTED" && answer.alreadyStarted === true) {
+    outcome = "replayed";
+  } else if (answerKind === "KEY_CONFLICT") {
+    outcome = "key_conflict";
+  } else if (answerKind === "MAYBE_STARTED") {
+    outcome = "maybe_started";
+  }
+
+  const answerName: Readonly<Record<string, string>> = {
+    STARTED: "Started",
+    KEY_CONFLICT: "KeyConflict",
+    NOT_STARTED: "NotStarted",
+    MAYBE_STARTED: "MaybeStarted",
+  };
+
+  return { index, window: event.window, outcome, answer: answerName[answerKind] ?? answerKind };
 }
 
 async function runToIdle(runtime: any, counter: Counter): Promise<number | DriverEngineFailure | StepCap> {
@@ -403,6 +471,7 @@ async function settle(
   for (;;) {
     const idleStarted = performance.now();
     const worked = await runToIdle(runtime, counter);
+
     const idleOverrun = overrunOf(
       performance.now() - idleStarted,
       RUN_TO_IDLE_REAL_SECONDS_MAXIMUM * 1000,
@@ -516,14 +585,13 @@ export async function drive(case_: Case, pal: Palette, runtime: any): Promise<Dr
     return failure;
   }
 
-  const workflow = case_.program.t === "Durable" ? pal.workflows.durableV1 : pal.workflows.graph;
-  const started = await runtime.app.start(workflow, runInput(case_.program));
+  const started = await startRoot(runtime, case_, pal);
   const startedRec = asRecord(started);
   const startedKind = String(startedRec.kind ?? "");
-  let startedHow: "started" | "maybe_started";
+  let startedHow: StartedHow;
 
   if (startedKind === "STARTED") {
-    startedHow = "started";
+    startedHow = startedRec.alreadyStarted === true ? "replayed" : "started";
   } else if (startedKind === "MAYBE_STARTED") {
     startedHow = "maybe_started";
   } else {
@@ -540,7 +608,7 @@ async function windows(
   counter: Counter,
   baseMs: number,
   rootRef: unknown,
-  startedHow: "started" | "maybe_started",
+  startedHow: StartedHow,
 ): Promise<DriveResult> {
   const reports: WindowReport[] = [];
   const events: EventReport[] = [];
@@ -560,7 +628,9 @@ async function windows(
 
     for (const [index, event] of case_.events.entries()) {
       if (event.window === window) {
-        const sent = await sendEvent(runtime.app, pal, index, event);
+        const sent = event.kind.t === "RepeatStart"
+          ? await repeatStart(runtime.app, pal, case_, index, event)
+          : await sendEvent(runtime.app, pal, index, event);
 
         if (isEngineFailure(sent)) {
           return sent;

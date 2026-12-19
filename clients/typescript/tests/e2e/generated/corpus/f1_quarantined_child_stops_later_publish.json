@@ -1,0 +1,107 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 7,
+    "mode": "isolated",
+    "program": {
+      "body": [
+        {
+          "at_parent_end": "KEEP_RUNNING",
+          "child": {
+            "body": [
+              {
+                "kind": "queued",
+                "on_fail": {
+                  "t": "OnFailReturnOutcome"
+                },
+                "t": "RunStep",
+                "work": {
+                  "palette_task": "gen_task_none",
+                  "path": "r.s0.s0",
+                  "script": [
+                    {
+                      "code": "ERR_A",
+                      "t": "ScriptDeclaredError"
+                    }
+                  ],
+                  "t": "Work"
+                }
+              }
+            ],
+            "ending": {
+              "t": "ReturnOk"
+            },
+            "path": "r.s0",
+            "t": "Durable",
+            "version": 1
+          },
+          "label": "L1",
+          "t": "StartChild"
+        },
+        {
+          "t": "Publish",
+          "text": "r.s1"
+        },
+        {
+          "labels": [
+            "L1"
+          ],
+          "t": "WaitAll"
+        },
+        {
+          "t": "Publish",
+          "text": "r.s3"
+        }
+      ],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "root_start": {
+      "t": "PlainStart"
+    },
+    "runtime": "test_runtime",
+    "seed": "0000000000000f04",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": "/end",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": "",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH published"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "history_consistent",
+      "subject_kind": "PATH: quarantine events"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "no_stuck_run",
+      "subject_kind": "run PATH"
+    }
+  ],
+  "name": "f1_quarantined_child_stops_later_publish",
+  "reason": "TypeScript client finding F1 surface: a child that returns a failed outcome is quarantined instead of ending FAILED, the parent waits on it past the end and keeps the earlier published value; the model expects the later publish.",
+  "saved_on": "2026-12-19",
+  "status": "open",
+  "target": {
+    "difference": "",
+    "engine_code": null,
+    "invariant": "model_end",
+    "subject_kind": "PATH published"
+  }
+}
