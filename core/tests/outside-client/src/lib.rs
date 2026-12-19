@@ -23,9 +23,8 @@ use std::sync::Arc;
 use horsies_core::check::{
     DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredDefinitions,
     DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
-    DeclaredRunDeadline, DeclaredTask,
-    DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
-    DeclaredWorkflowVersion,
+    DeclaredRunDeadline, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
+    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
 };
 use horsies_core::client::{
     AppDatabasesManifest, AppDatabasesRefused, ChildLaunchSettings, ClientConfigData,

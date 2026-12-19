@@ -40,9 +40,8 @@ use horsies_core::host::{
     HostBodyEnd, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks,
     ReturnedFailedOutcome, RunStopRequest, StoredValueOwner, StoredValueTypeCheck, TaskError,
     TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
-    TextGraphBuilder, TypeMismatch,
-    UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkflowCode, WorkflowCodeKey,
-    WorkflowVersionNumber,
+    TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkflowCode,
+    WorkflowCodeKey, WorkflowVersionNumber,
 };
 use horsies_core::refusal::{BoundedText, RegisteredName, RegisteredNameRefused};
 use horsies_core::testing::{
@@ -386,8 +385,7 @@ fn parse_task_bodies(
             // The check reports the name (`NAME_INVALID`) or its repeat
             // (`TASK_NAME_REPEATED`); the body is not registered.
             Err(
-                TaskRegistrationRefused::NameEmpty
-                | TaskRegistrationRefused::NameRegistered { .. },
+                TaskRegistrationRefused::NameEmpty | TaskRegistrationRefused::NameRegistered { .. },
             ) => {}
         }
     }

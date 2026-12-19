@@ -27,6 +27,8 @@ use Month
 use MonthlySchedule
 use OnStopRequest
 use QueueDeclaration
+use RETRY_POLICY_ATTEMPTS_MAXIMUM
+use RETRY_POLICY_ATTEMPTS_MINIMUM
 use RetentionClassDeclaration
 use RetentionFamily
 use RetentionKind
@@ -58,3 +60,4 @@ use WorkflowVersionDeclaration
 use fire_times_after_anchor
 use fire_times_between
 use parse_schedule_pattern
+use retries_of_attempts
