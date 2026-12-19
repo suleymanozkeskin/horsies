@@ -126,6 +126,7 @@ export function decodeStepFacts(item: ReadStepsAnsItemsItem | ReadStepAns): Step
       if (item.end === null) {
         throw new HorsiesDefect("app.steps", `the core read the step ${item.stepSeq} in ${item.state} and named no end`);
       }
+
       if (item.endedAt === null) {
         throw new HorsiesDefect("app.steps", `the core read the step ${item.stepSeq} in ${item.state} and named no end time`);
       }

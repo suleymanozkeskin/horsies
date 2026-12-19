@@ -50,6 +50,10 @@ QUEUE_CAP_MAXIMUM: Final[int] = 2_147_483_647
 METRICS_PORT_MINIMUM: Final[int] = 1
 METRICS_PORT_MAXIMUM: Final[int] = 65_535
 
+OTLP_ENDPOINT_MAXIMUM_BYTES: Final[int] = 2_048
+OUTBOX_SCHEMA_MAXIMUM_BYTES: Final[int] = 63
+RELAY_POLL_EVERY_MINIMUM_MICROS: Final[int] = 100_000
+
 SCHEDULER_INTERVAL_MINIMUM: Final[timedelta] = timedelta(seconds=1)
 SCHEDULER_INTERVAL_MAXIMUM: Final[timedelta] = timedelta(seconds=60)
 """The scheduler check interval is whole seconds from 1 to 60."""
@@ -358,6 +362,51 @@ def config_bound_problems(
                 f'metrics_port is {port}; it is {METRICS_PORT_MINIMUM} to {METRICS_PORT_MAXIMUM}',
             )
         )
+    otlp = telemetry.get('otlp_trace')
+    if isinstance(otlp, str) and not is_unencodable_text(otlp):
+        size = len(otlp.encode('utf-8'))
+        if size == 0 or size > OTLP_ENDPOINT_MAXIMUM_BYTES:
+            found.append(
+                _out_of_bound(
+                    'config telemetry.otlp_trace',
+                    f'otlp_trace is {size} bytes; it is 1 to {OTLP_ENDPOINT_MAXIMUM_BYTES} bytes',
+                )
+            )
+    app_databases = config.get('app_databases')
+    if isinstance(app_databases, Mapping):
+        # SAFETY: `isinstance(app_databases, Mapping)` above; the compiled app databases map names to entry mappings.
+        for name, entry in cast('Mapping[str, object]', app_databases).items():
+            if not isinstance(entry, Mapping):
+                continue
+            # SAFETY: `isinstance(entry, Mapping)` above; the compiled app database entry is a mapping.
+            entry_map = cast('Mapping[str, object]', entry)
+            schema = entry_map.get('schema')
+            if isinstance(schema, str) and not is_unencodable_text(schema):
+                size = len(schema.encode('utf-8'))
+                if size == 0 or size > OUTBOX_SCHEMA_MAXIMUM_BYTES or '\x00' in schema:
+                    found.append(
+                        _out_of_bound(
+                            f'config app_databases.{name}.schema',
+                            f'schema is {size} bytes; it is 1 to {OUTBOX_SCHEMA_MAXIMUM_BYTES} bytes with no NUL',
+                        )
+                    )
+            relay = entry_map.get('relay_wake')
+            if isinstance(relay, Mapping):
+                # SAFETY: `isinstance(relay, Mapping)` above; the compiled relay wake is a mapping.
+                relay_map = cast('Mapping[str, object]', relay)
+                every = relay_map.get('every_micros')
+                if (
+                    relay_map.get('kind') == 'POLL'
+                    and isinstance(every, int)
+                    and not isinstance(every, bool)
+                    and 0 <= every < RELAY_POLL_EVERY_MINIMUM_MICROS
+                ):
+                    found.append(
+                        _out_of_bound(
+                            f'config app_databases.{name}.relay_wake.every_micros',
+                            f'every is {every} microseconds; it is at least {RELAY_POLL_EVERY_MINIMUM_MICROS}',
+                        )
+                    )
     scheduler = config.get('scheduler')
     if isinstance(scheduler, Mapping):
         interval_us = cast('int', cast('Mapping[str, object]', scheduler)['check_interval_us'])

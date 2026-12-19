@@ -16,6 +16,7 @@ describe("the web UI of a test runtime app", () => {
 
       try {
         const webUi = created.value.app.ops.webUi({ allowCommands: false });
+
         const response = await webUi.handle({
           method: "GET",
           path: "/api/meta",

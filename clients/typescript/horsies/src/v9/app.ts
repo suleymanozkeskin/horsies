@@ -491,6 +491,15 @@ function launchCommandOfProcess(): { readonly program: string; readonly args: re
 const METRICS_PORT_MINIMUM = 1;
 const METRICS_PORT_MAXIMUM = 65_535;
 
+/** The bounds of an OTLP trace endpoint, an app database outbox schema, a relay poll interval and a queue priority
+ * that the client checks before it hands the value to the native bridge. */
+const OTLP_ENDPOINT_MAXIMUM_BYTES = 2_048;
+const OUTBOX_SCHEMA_MAXIMUM_BYTES = 63;
+const RELAY_POLL_EVERY_MINIMUM_MICROS = 100_000;
+const QUEUE_PRIORITY_WIRE_MAXIMUM = 32_767;
+const QUEUE_PRIORITY_MINIMUM = 1;
+const QUEUE_PRIORITY_MAXIMUM = 100;
+
 /** The problem of a `telemetry.metricsPort` outside the TCP ports, as a list, or `undefined`. Pure. */
 function metricsPortProblems(metricsPort: number | undefined): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
   if (metricsPort === undefined) {
@@ -509,6 +518,104 @@ function metricsPortProblems(metricsPort: number | undefined): readonly [ConfigP
       detail: `telemetry.metricsPort ${String(metricsPort)} is not a TCP port from ${String(METRICS_PORT_MINIMUM)} to ${String(METRICS_PORT_MAXIMUM)}`,
     },
   ];
+}
+
+/** The bound problems of configuration values that the bridge would refuse before the core check: an OTLP trace
+ * endpoint, an app database schema and a relay poll interval, as a non-empty list, or `undefined` when they have none.
+ * Pure. */
+function bridgeConfigProblems(config: {
+  readonly appDatabases?: readonly AppDatabase[] | undefined;
+  readonly telemetry?: Telemetry | undefined;
+}): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
+  const found: ConfigProblem[] = [];
+  const otlp = config.telemetry?.otlpTraceEndpoint;
+
+  if (otlp !== undefined && !hasLoneSurrogate(otlp)) {
+    const size = UTF8_ENCODER.encode(otlp).byteLength;
+
+    if (size === 0 || size > OTLP_ENDPOINT_MAXIMUM_BYTES) {
+      found.push({
+        severity: "PROBLEM",
+        code: "VALUE_OUT_OF_BOUND",
+        subject: checkSubject("config telemetry.otlp_trace"),
+        detail: `otlp_trace is ${String(size)} bytes; it is 1 to ${String(OTLP_ENDPOINT_MAXIMUM_BYTES)} bytes`,
+      });
+    }
+  }
+
+  for (const entry of config.appDatabases ?? []) {
+    const schema = entry.schema ?? "public";
+
+    if (!hasLoneSurrogate(schema)) {
+      const size = UTF8_ENCODER.encode(schema).byteLength;
+
+      if (size === 0 || size > OUTBOX_SCHEMA_MAXIMUM_BYTES || schema.includes("\0")) {
+        found.push({
+          severity: "PROBLEM",
+          code: "VALUE_OUT_OF_BOUND",
+          subject: checkSubject(`config app_databases.${entry.name}.schema`),
+          detail: `schema is ${String(size)} bytes; it is 1 to ${String(OUTBOX_SCHEMA_MAXIMUM_BYTES)} bytes with no NUL`,
+        });
+      }
+    }
+
+    if (entry.relayWake.kind === "POLL") {
+      const every = entry.relayWake.every.microseconds;
+
+      if (Number.isInteger(every) && every >= 0 && every < RELAY_POLL_EVERY_MINIMUM_MICROS) {
+        found.push({
+          severity: "PROBLEM",
+          code: "VALUE_OUT_OF_BOUND",
+          subject: checkSubject(`config app_databases.${entry.name}.relay_wake.every_micros`),
+          detail: `every is ${String(every)} microseconds; it is at least ${String(RELAY_POLL_EVERY_MINIMUM_MICROS)}`,
+        });
+      }
+    }
+  }
+
+  const [first, ...rest] = found;
+
+  return first === undefined ? undefined : [first, ...rest];
+}
+
+/** The `VALUE_OUT_OF_BOUND` problems of queue priorities that the bridge cannot narrow to its signed 16-bit wire
+ * value, as a non-empty list, or `undefined` when they have none. Pure. */
+export function queuePriorityProblems(definitions: Definitions): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
+  const defs = definitions as unknown as DefinitionsInternal;
+  const queues = new Map<string, QueueInternal>();
+
+  for (const task of defs._tasks) {
+    if (task._kind === "TASK") {
+      // SAFETY: a task definition has the execution and queue of a task.
+      const def = task._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
+      queues.set(def._execution._queue.name, def._execution._queue);
+    }
+  }
+
+  for (const workflow of defs._workflows) {
+    const queue = workflow._definition._execution._queue;
+    queues.set(queue.name, queue);
+  }
+
+  const found: ConfigProblem[] = [];
+
+  for (const queue of queues.values()) {
+    const priority = queue._priority;
+
+    if (!Number.isInteger(priority) || priority < 0 || priority > QUEUE_PRIORITY_WIRE_MAXIMUM) {
+      found.push({
+        severity: "PROBLEM",
+        code: "VALUE_OUT_OF_BOUND",
+        subject: checkSubject(`queue ${queue.name}`),
+        detail: `\`priority\` is ${String(priority)}; the bound is ${String(QUEUE_PRIORITY_MINIMUM)}..=${String(QUEUE_PRIORITY_MAXIMUM)}`,
+      });
+    }
+  }
+
+  const [first, ...rest] = found;
+
+  return first === undefined ? undefined : [first, ...rest];
 }
 
 /** The problems of the code schedules as a non-empty list, or `undefined` when they have none. Pure. */
@@ -588,6 +695,12 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
 
   if (refusedNames !== undefined) {
     return makeErr(invalidConfig(refusedNames, "CHECK"), undefined, "check");
+  }
+
+  const refusedQueuePriorities = queuePriorityProblems(definitions);
+
+  if (refusedQueuePriorities !== undefined) {
+    return makeErr(invalidConfig(refusedQueuePriorities, "CHECK"), undefined, "check");
   }
 
   const serialized = encodingDurations(() => serializeDefinitions(definitions, { parseProgram: parseWithAcorn }));
@@ -4657,6 +4770,18 @@ export const Horsies: HorsiesApi = Object.freeze({
 
     if (refusedNames !== undefined) {
       return makeErr(invalidConfig(refusedNames, "CREATE"), undefined, "Horsies.create");
+    }
+
+    const refusedQueuePriorities = queuePriorityProblems(definitions);
+
+    if (refusedQueuePriorities !== undefined) {
+      return makeErr(invalidConfig(refusedQueuePriorities, "CREATE"), undefined, "Horsies.create");
+    }
+
+    const refusedConfig = bridgeConfigProblems(config);
+
+    if (refusedConfig !== undefined) {
+      return makeErr(invalidConfig(refusedConfig, "CREATE"), undefined, "Horsies.create");
     }
 
     const refusedTexts = textProblemsOfConfig(config.database.url, config.worker?.name);

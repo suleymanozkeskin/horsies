@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import {
   Cap,
   ChangeOf,
+  check,
   defineDurableFunction,
   definePublishedValue,
   defineTask,
@@ -241,6 +242,59 @@ describe("Horsies.create pure configuration validation", () => {
 
     assert.equal(zeroChildCount.kind, "ERR");
     assert.ok(zeroChildCount.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND"));
+  });
+
+  it("rejects OTLP text, app schema, relay poll and queue priority outside the bridge bounds as INVALID_CONFIG", () => {
+    const otlp = Horsies.create(taskOnlyDefs, {
+      database: { url: VALID_DB_URL },
+      telemetry: { otlpTraceEndpoint: "" },
+    });
+
+    assert.equal(otlp.kind, "ERR");
+    assert.ok(otlp.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND" && p.subject.text === "config telemetry.otlp_trace"));
+
+    const schema = Horsies.create(taskOnlyDefs, {
+      database: { url: VALID_DB_URL },
+      appDatabases: [{
+        name: "ledger",
+        url: VALID_APP_DB_URL,
+        schema: "",
+        relayWake: { kind: "LISTEN_ON_DATABASE_URL" },
+      }],
+    });
+
+    assert.equal(schema.kind, "ERR");
+    assert.ok(schema.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND" && p.subject.text === "config app_databases.ledger.schema"));
+
+    const poll = Horsies.create(taskOnlyDefs, {
+      database: { url: VALID_DB_URL },
+      appDatabases: [{
+        name: "ledger",
+        url: VALID_APP_DB_URL,
+        relayWake: { kind: "POLL", every: Duration.milliseconds(99) },
+      }],
+    });
+
+    assert.equal(poll.kind, "ERR");
+    assert.ok(poll.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND" && p.subject.text === "config app_databases.ledger.relay_wake.every_micros"));
+
+    const wideQueue = Queue("wide", { priority: 32_768 });
+
+    const task = defineTask({
+      name: "wide_priority_task",
+      input: h.none(), output: h.none(),
+      execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: wideQueue,
+      timeout: Duration.seconds(10),
+      retry: Retry.none(),
+      retention: Retention.days(7),
+    });
+
+    const defs = Definitions({ tasks: [implement(task, async () => ok(null))], workflows: [] });
+    const priority = Horsies.create(defs, { database: { url: VALID_DB_URL } });
+
+    assert.equal(priority.kind, "ERR");
+    assert.ok(priority.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND" && p.subject.text === "queue wide"));
+    assert.equal(check(defs).kind, "ERR");
   });
 
   it("rejects worker with no child processes (WORKER_HAS_NO_CHILD_PROCESSES)", () => {

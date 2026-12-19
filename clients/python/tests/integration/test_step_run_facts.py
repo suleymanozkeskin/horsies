@@ -6,7 +6,7 @@ The pure part decodes step rows of the core's wire form. The database part reads
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -104,8 +104,7 @@ def test_an_ended_step_fact_carries_its_end_time_apart_from_recorded_at() -> Non
 
 
 def test_an_ended_step_without_an_end_time_is_a_defect_that_names_the_step() -> None:
-    row = _row('TASK', 'SUCCEEDED', task_run_id=_RUN_UUID, end='COMPLETED')
-    row.ended_at = None
+    row = replace(_row('TASK', 'SUCCEEDED', task_run_id=_RUN_UUID, end='COMPLETED'), ended_at=None)
     with pytest.raises(horsies.HorsiesDefect, match='step 3 in state SUCCEEDED has no end time'):
         _step_facts_from_wire(row)
 

@@ -724,9 +724,9 @@ def _step_facts_from_wire(item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns) -> St
             )
         case StepStateCode.SUCCEEDED | StepStateCode.FAILED | StepStateCode.CANCELLED:
             if item.end is None:
-                raise HorsiesDefect('wire.step', f'core fact missing: a step in state {state.value} has no end')
+                raise HorsiesDefect('wire.step', f'core fact missing: step {number} in state {state.value} has no end')
             if item.ended_at is None:
-                raise HorsiesDefect('wire.step', f'core fact missing: a step in state {state.value} has no end time')
+                raise HorsiesDefect('wire.step', f'core fact missing: step {number} in state {state.value} has no end time')
             return StepEnded(
                 number=number, node=node, kind=kind, run=_ended_step_run(kind, number, run_id), recorded_at=recorded_at,
                 ended_at=item.ended_at, end=run_end_kind_of(item.end, 'wire.step'),
