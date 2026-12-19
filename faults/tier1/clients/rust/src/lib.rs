@@ -1,37 +1,26 @@
-//! Rust worker app and black-box control CLI for Fault Row L37.
-//!
-//! Mirrors the Python Tier 1 fault harness profiles (`fast`, `default-bounds`),
-//! external fenced-store SQL protocol, and marker/gate protocol for L2
-//! (SIGKILL during finalize), L3 (downstream `reset_peer` on claim/start
-//! replies), and L5 (parent `SIGSTOP` with live children across `ISOLATED`,
-//! `SHARED_ASYNC`, and `SHARED_THREAD`).
+//! Rust worker app and control CLI for the Tier 1 fault harness (L15, L37, L47, L48).
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use horsies::monitoring::{
-    self, resolve_monitoring_window, AttemptClaimsInfo, AttemptFinalizingInfo, AttemptPhasesInfo,
-    AttemptRecordedByInfo, TaskDetail, TaskDetailRead, TaskFilters, TaskListQuery,
-    MAX_TASK_PAGE_LIMIT,
-};
-use horsies::rerun::{
-    self, EnqueueRetention, RerunApplied, RerunCommand, RerunEnqueuePolicy, RerunInError,
-};
+use horsies::blocking::Attempt as BlockingAttempt;
 use horsies::{
-    blocking_task, task, AppConfig, AppDatabase, AppDatabases, AppTransaction, ByteSize,
-    CallerTransaction, ChildPreload, CommandResult, CustomErrorCode, DeclaredAppDatabase, Horsies,
-    IdempotencyKey, IsolatedChildren, KeyHorizon, OutageTolerance, RecoveryConfig, RetentionDays,
-    RetryPolicy, SchemaMode, SessionDatabase, SharedAsyncChildren, SharedThreadChildren,
-    SqlStateOf, SqlxCaller, TaskError, TaskFunction, TaskOutcome, TaskRuntime, TaskSendApplied,
-    TaskSendInError, TaskSendOptions, TokioPostgresCaller, WaitLimit, WorkerProfile,
+    Attempt, AttemptEnd, AttemptFacts, AttemptStop, BlockingTask, BuiltInCode, CallAnswer, Client, CommandOutcome,
+    Config, Database, Definitions, DeferredCall, EndedBy, Execution, HorsiesError, InvalidConfig,
+    IsolatedProcesses, KeyedSendOutcome, KeyedSent, NoError, Once, Origin, OutboxTransaction,
+    Reason, ReasonCode, Retry, RunEndKind, RunId, SendHeld, SendOutcome, SharedAsyncProcesses,
+    SharedProcessSpec, SharedThreadProcesses, Task, TaskRunId, TaskRunRef, TaskRunState,
+    TaskRunStateCode, TaskRunStatus, TaskSpec, Telemetry, WaitAnswer, WaitError, Worker,
 };
+use horsies_core::text_forms::{TaskRunIdText, TextFormError};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
-use tokio::task::JoinSet;
+use tokio_postgres::NoTls;
 use uuid::Uuid;
 
 const DEFAULT_DB_URL: &str =
@@ -43,50 +32,56 @@ const HEALTHCHECK_WAIT_MIN_MS: u64 = 500;
 const HEALTHCHECK_POLL_MS: u64 = 250;
 const GATED_SEND_WAIT_S: f64 = 30.0;
 const TOKIO_PG_CONN_CLOSE_TIMEOUT_S: u64 = 5;
-const APP_DB_NAME: &str = "core";
 const WAIT_TASKS_POLL_MS: u64 = 100;
 const WORKER_STATE_POLL_MS: u64 = 200;
-/// Matches Python `faults/tier1/app/instance.py::L5_SHARED_TIMEOUT_MS` (600 s),
-/// strictly exceeding the `default-bounds` L5 hold window (420 s).
+const RERUN_KEEP_S: u64 = 24 * 3_600;
+/// Matches Python faults/tier1/app/instance.py::L5_SHARED_TIMEOUT_MS (600 s).
 pub const L5_SHARED_TIMEOUT_MS: u64 = 600_000;
 
-#[derive(Debug, Clone, PartialEq, CustomErrorCode)]
-pub enum FaultTaskCode {
-    RuntimeMissing,
-    ExternalStoreError,
-    L48SeedFailure,
+#[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]
+pub enum FaultError {
+    #[horsies(code = "EXTERNAL_STORE_ERROR")]
+    ExternalStoreError { message: String },
+    #[horsies(code = "L48_SEED_FAILURE")]
+    L48SeedFailure { message: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttemptOutcomePayload {
     pub task_id: String,
     pub attempt: u32,
-    pub fencing_token: u32,
+    pub fencing_token: u64,
     pub fenced_committed: bool,
     pub case_id: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct NormalizedAttempt {
-    pub attempt: i32,
-    pub outcome: String,
-    pub error_code: Option<String>,
-    pub claims_count: u32,
-    pub reclaim_delay_s: Option<f64>,
-    pub finalizing_marked: bool,
-    pub recorded_by_recovery: bool,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmptyInput {}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LabelInput {
+    pub label: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct NormalizedTaskDetail {
-    pub task_id: String,
-    pub status: String,
-    pub error_code: Option<String>,
-    pub max_retries: i32,
-    pub execution: Option<String>,
-    pub started_at: Option<String>,
-    pub completed_at: Option<String>,
-    pub attempts: Vec<NormalizedAttempt>,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct L3StartProbeInput {
+    pub run_id: String,
+    pub label: String,
+    pub sleep_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct L2L5Input {
+    pub run_id: String,
+    pub case_id: String,
+    pub hold_timeout_s: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RerunSourceInput {
+    pub run_id: String,
+    pub case_id: String,
+    pub label: String,
 }
 
 fn shared_dir() -> PathBuf {
@@ -125,7 +120,23 @@ fn current_ppid() -> u32 {
     u32::try_from(raw).unwrap_or(0)
 }
 
-fn write_marker(run_id: &str, filename: &str, payload: &serde_json::Value) -> Result<(), String> {
+fn task_id_uuid(id: &TaskRunId) -> String {
+    match TaskRunIdText::parse(&id.to_string()) {
+        Ok(parsed) => parsed.0.to_string(),
+        Err(_) => id.to_string(),
+    }
+}
+
+fn task_run_id_from_raw(raw: &str) -> Result<TaskRunId, String> {
+    let uuid = Uuid::parse_str(raw).map_err(|e| format!("bad task id {raw:?}: {e}"))?;
+    let text = TaskRunIdText(uuid)
+        .to_text()
+        .map_err(|e: TextFormError| format!("task id text: {e}"))?;
+    text.parse::<TaskRunId>()
+        .map_err(|e| format!("task id parse: {e}"))
+}
+
+fn write_marker(run_id: &str, filename: &str, payload: &Value) -> Result<(), String> {
     let dir = shared_dir().join(run_id);
     fs::create_dir_all(&dir).map_err(|e| format!("create_dir_all {}: {e}", dir.display()))?;
     let target = dir.join(filename);
@@ -136,11 +147,7 @@ fn write_marker(run_id: &str, filename: &str, payload: &serde_json::Value) -> Re
         .map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), target.display()))
 }
 
-fn append_marker_jsonl(
-    run_id: &str,
-    filename: &str,
-    payload: &serde_json::Value,
-) -> Result<(), String> {
+fn append_marker_jsonl(run_id: &str, filename: &str, payload: &Value) -> Result<(), String> {
     let dir = shared_dir().join(run_id);
     fs::create_dir_all(&dir).map_err(|e| format!("create_dir_all {}: {e}", dir.display()))?;
     let target = dir.join(filename);
@@ -153,15 +160,6 @@ fn append_marker_jsonl(
         .map_err(|e| format!("open {}: {e}", target.display()))?;
     file.write_all(line.as_bytes())
         .map_err(|e| format!("append {}: {e}", target.display()))
-}
-
-fn to_pg_i32(value: u32, field: &str) -> Result<i32, TaskError<FaultTaskCode>> {
-    i32::try_from(value).map_err(|e| {
-        TaskError::custom(
-            FaultTaskCode::ExternalStoreError,
-            format!("{field}={value} exceeds PostgreSQL INT4 range: {e}"),
-        )
-    })
 }
 
 fn wait_for_gate_sync(run_id: &str, gate_name: &str, timeout_s: f64) -> bool {
@@ -190,7 +188,7 @@ async fn wait_for_gate_async(run_id: &str, gate_name: &str, timeout_s: f64) -> b
 
 async fn connect_direct_pg() -> Result<tokio_postgres::Client, String> {
     let url = direct_db_url();
-    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+    let (client, connection) = tokio_postgres::connect(&url, NoTls)
         .await
         .map_err(|e| format!("direct pg connect failed: {e}"))?;
     tokio::spawn(async move {
@@ -199,12 +197,9 @@ async fn connect_direct_pg() -> Result<tokio_postgres::Client, String> {
     Ok(client)
 }
 
-async fn acquire_external_fence_async(
-    task_id: Uuid,
-    attempt: i32,
-    token: i32,
-) -> Result<bool, String> {
+async fn acquire_external_fence(task_id: String, attempt: i32, token: i32) -> Result<bool, String> {
     let client = connect_direct_pg().await?;
+    let id = Uuid::parse_str(&task_id).map_err(|e| format!("task id {task_id:?}: {e}"))?;
     let host = hostname_str();
     let rows = client
         .execute(
@@ -219,20 +214,21 @@ async fn acquire_external_fence_async(
                 owner_host = EXCLUDED.owner_host,
                 updated_at = NOW()
              WHERE fault_fenced_state.fencing_token < EXCLUDED.fencing_token",
-            &[&task_id, &token, &attempt, &host],
+            &[&id, &token, &attempt, &host],
         )
         .await
         .map_err(|e| format!("acquire_external_fence failed: {e}"))?;
     Ok(rows == 1)
 }
 
-async fn commit_external_fenced_async(
-    task_id: Uuid,
+async fn commit_external_fenced(
+    task_id: &str,
     attempt: i32,
     token: i32,
     case_id: &str,
 ) -> Result<bool, String> {
     let mut client = connect_direct_pg().await?;
+    let id = Uuid::parse_str(task_id).map_err(|e| format!("task id {task_id:?}: {e}"))?;
     let host = hostname_str();
     let tx = client
         .transaction()
@@ -247,7 +243,7 @@ async fn commit_external_fenced_async(
              WHERE task_id = $2
                AND fencing_token = $3
                AND committed = FALSE",
-            &[&attempt, &task_id, &token],
+            &[&attempt, &id, &token],
         )
         .await
         .map_err(|e| format!("update fault_fenced_state failed: {e}"))?;
@@ -257,7 +253,7 @@ async fn commit_external_fenced_async(
                 task_id, attempt, fencing_token, case_id, worker_host, written_at
              )
              VALUES ($1, $2, $3, $4, $5, NOW())",
-            &[&task_id, &attempt, &token, &case_id, &host],
+            &[&id, &attempt, &token, &case_id, &host],
         )
         .await
         .map_err(|e| format!("insert fault_fenced_committed failed: {e}"))?;
@@ -268,7 +264,7 @@ async fn commit_external_fenced_async(
                 task_id, attempt, fencing_token, case_id, worker_host, refused_at
              )
              VALUES ($1, $2, $3, $4, $5, NOW())",
-            &[&task_id, &attempt, &token, &case_id, &host],
+            &[&id, &attempt, &token, &case_id, &host],
         )
         .await
         .map_err(|e| format!("insert fault_fenced_refusals failed: {e}"))?;
@@ -280,13 +276,14 @@ async fn commit_external_fenced_async(
     Ok(committed)
 }
 
-async fn record_unfenced_write_async(
-    task_id: Uuid,
+async fn record_unfenced_write(
+    task_id: &str,
     attempt: i32,
     case_id: &str,
     note: &str,
 ) -> Result<(), String> {
     let client = connect_direct_pg().await?;
+    let id = Uuid::parse_str(task_id).map_err(|e| format!("task id {task_id:?}: {e}"))?;
     let host = hostname_str();
     client
         .execute(
@@ -294,15 +291,13 @@ async fn record_unfenced_write_async(
                 task_id, attempt, case_id, note, worker_host, written_at
              )
              VALUES ($1, $2, $3, $4, $5, NOW())",
-            &[&task_id, &attempt, &case_id, &note, &host],
+            &[&id, &attempt, &case_id, &note, &host],
         )
         .await
         .map_err(|e| format!("record_unfenced_write failed: {e}"))?;
     Ok(())
 }
 
-/// Run a short async DB helper from any blocking thread (including inside Tokio `spawn_blocking`
-/// or a dedicated `SHARED_THREAD` OS thread) without nesting runtimes.
 fn block_on_isolated_thread<F, T>(future: F) -> Result<T, String>
 where
     F: std::future::Future<Output = Result<T, String>> + Send + 'static,
@@ -319,84 +314,116 @@ where
     .map_err(|_| "helper thread panicked".to_owned())?
 }
 
-fn read_runtime_facts(rt: &TaskRuntime) -> Result<(Uuid, u32, u32), TaskError<FaultTaskCode>> {
-    let task_id = rt.task_id().map_err(|e| {
-        TaskError::custom(FaultTaskCode::RuntimeMissing, format!("task_id: {e}"))
-    })?;
-    let attempt = rt.attempt().map_err(|e| {
-        TaskError::custom(FaultTaskCode::RuntimeMissing, format!("attempt: {e}"))
-    })?;
-    let token = rt.fencing_token().map_err(|e| {
-        TaskError::custom(FaultTaskCode::RuntimeMissing, format!("fencing_token: {e}"))
-    })?;
-    Ok((task_id, attempt.get(), token.value().get()))
+fn to_i32(value: u64, field: &str) -> Result<i32, FaultError> {
+    i32::try_from(value).map_err(|e| FaultError::ExternalStoreError {
+        message: format!("{field}={value} exceeds PostgreSQL INT4 range: {e}"),
+    })
 }
 
-fn l2_l5_retry_policy() -> RetryPolicy {
-    RetryPolicy::fixed(vec![1], false).expect("fixed 1s retry policy is valid")
+fn l2_l5_retry() -> Retry<FaultError> {
+    Retry::fixed(2, Duration::from_secs(1)).on_built_in(&[BuiltInCode::AttemptLostWithWorker])
 }
 
 // ---------------------------------------------------------------------------
 // Tasks
 // ---------------------------------------------------------------------------
 
-#[task("fault_healthcheck")]
-pub async fn fault_healthcheck() -> Result<String, TaskError<Infallible>> {
-    Ok("ok".to_owned())
-}
+pub struct FaultHealthcheck;
 
-#[task("fault_echo")]
-pub async fn fault_echo(label: String) -> Result<String, TaskError<Infallible>> {
-    Ok(label)
-}
+impl Task for FaultHealthcheck {
+    const NAME: &'static str = "fault_healthcheck";
+    type Input = EmptyInput;
+    type Output = String;
+    type Error = NoError;
 
-#[allow(clippy::needless_pass_by_value)]
-#[blocking_task("fault_l3_start_probe")]
-pub fn fault_l3_start_probe(
-    rt: TaskRuntime,
-    run_id: String,
-    label: String,
-    sleep_ms: u64,
-) -> Result<String, TaskError<FaultTaskCode>> {
-    let (task_id, attempt, token) = read_runtime_facts(&rt)?;
-    append_marker_jsonl(
-        &run_id,
-        &format!("body_{task_id}.jsonl"),
-        &serde_json::json!({
-            "task_id": task_id.to_string(),
-            "label": label,
-            "attempt": attempt,
-            "fencing_token": token,
-            "pid": std::process::id(),
-            "ppid": current_ppid(),
-            "ts_wall": wall_epoch_s(),
-        }),
-    )
-    .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
-    if sleep_ms > 0 {
-        std::thread::sleep(Duration::from_millis(sleep_ms));
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(60))
     }
-    Ok(label)
+
+    async fn run(_attempt: Attempt, _input: EmptyInput) -> Result<String, AttemptStop<NoError>> {
+        Ok("ok".to_owned())
+    }
 }
 
-fn run_l2_body(
-    rt: &TaskRuntime,
+pub struct FaultEcho;
+
+impl Task for FaultEcho {
+    const NAME: &'static str = "fault_echo";
+    type Input = LabelInput;
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+    }
+
+    async fn run(_attempt: Attempt, input: LabelInput) -> Result<String, AttemptStop<NoError>> {
+        Ok(input.label)
+    }
+}
+
+pub struct FaultL3StartProbe;
+
+impl horsies::BlockingTask for FaultL3StartProbe {
+    const NAME: &'static str = "fault_l3_start_probe";
+    type Input = L3StartProbeInput;
+    type Output = String;
+    type Error = FaultError;
+
+    fn spec() -> horsies::BlockingTaskSpec<Self> {
+        horsies::BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+    }
+
+    fn run(
+        attempt: BlockingAttempt,
+        input: L3StartProbeInput,
+    ) -> Result<String, AttemptStop<FaultError>> {
+        let task_id = task_id_uuid(attempt.run());
+        append_marker_jsonl(
+            &input.run_id,
+            &format!("body_{task_id}.jsonl"),
+            &json!({
+                "task_id": task_id,
+                "label": input.label,
+                "attempt": attempt.number(),
+                "fencing_token": attempt.fencing_token(),
+                "pid": std::process::id(),
+                "ppid": current_ppid(),
+                "ts_wall": wall_epoch_s(),
+            }),
+        )
+        .map_err(|e| FaultError::ExternalStoreError { message: e })?;
+        if input.sleep_ms > 0 {
+            std::thread::sleep(Duration::from_millis(input.sleep_ms));
+        }
+        Ok(input.label)
+    }
+}
+
+fn run_l2_body_sync(
+    rt: &BlockingAttempt,
     run_id: &str,
     case_id: String,
     hold_timeout_s: f64,
-) -> Result<AttemptOutcomePayload, TaskError<FaultTaskCode>> {
-    let (task_id, attempt, token) = read_runtime_facts(rt)?;
-    let attempt_i32 = to_pg_i32(attempt, "attempt")?;
-    let token_i32 = to_pg_i32(token, "fencing_token")?;
+) -> Result<AttemptOutcomePayload, FaultError> {
+    let task_id = task_id_uuid(rt.run());
+    let attempt = rt.number();
+    let token = rt.fencing_token();
+    let attempt_i32 = to_i32(u64::from(attempt), "attempt")?;
+    let token_i32 = to_i32(token, "fencing_token")?;
 
-    block_on_isolated_thread(acquire_external_fence_async(task_id, attempt_i32, token_i32))
-        .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
+    block_on_isolated_thread(acquire_external_fence(
+        task_id.clone(),
+        attempt_i32,
+        token_i32,
+    ))
+    .map_err(|e| FaultError::ExternalStoreError { message: e })?;
 
     write_marker(
         run_id,
         &format!("{case_id}_attempt_{attempt}_ready.json"),
-        &serde_json::json!({
-            "task_id": task_id.to_string(),
+        &json!({
+            "task_id": task_id,
             "attempt": attempt,
             "fencing_token": token,
             "pid": std::process::id(),
@@ -404,30 +431,32 @@ fn run_l2_body(
             "ts_wall": wall_epoch_s(),
         }),
     )
-    .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
+    .map_err(|e| FaultError::ExternalStoreError { message: e })?;
 
     if attempt == 1 {
         let _ = wait_for_gate_sync(run_id, &format!("{case_id}_go_1"), hold_timeout_s);
     }
 
-    let case_clone = case_id.clone();
+    let case_id_c = case_id.clone();
+    let task_id_c = task_id.clone();
     let committed = block_on_isolated_thread(async move {
-        commit_external_fenced_async(task_id, attempt_i32, token_i32, &case_clone).await
+        commit_external_fenced(&task_id_c, attempt_i32, token_i32, &case_id_c).await
     })
-    .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
+    .map_err(|e| FaultError::ExternalStoreError { message: e })?;
 
-    let case_clone2 = case_id.clone();
+    let case_id_c2 = case_id.clone();
+    let task_id_c2 = task_id.clone();
     let note = format!("l2_attempt_{attempt}");
     block_on_isolated_thread(async move {
-        record_unfenced_write_async(task_id, attempt_i32, &case_clone2, &note).await
+        record_unfenced_write(&task_id_c2, attempt_i32, &case_id_c2, &note).await
     })
-    .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
+    .map_err(|e| FaultError::ExternalStoreError { message: e })?;
 
     write_marker(
         run_id,
         &format!("{case_id}_attempt_{attempt}_returning.json"),
-        &serde_json::json!({
-            "task_id": task_id.to_string(),
+        &json!({
+            "task_id": task_id,
             "attempt": attempt,
             "fencing_token": token,
             "fenced_committed": committed,
@@ -435,10 +464,10 @@ fn run_l2_body(
             "ts_wall": wall_epoch_s(),
         }),
     )
-    .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
+    .map_err(|e| FaultError::ExternalStoreError { message: e })?;
 
     Ok(AttemptOutcomePayload {
-        task_id: task_id.to_string(),
+        task_id,
         attempt,
         fencing_token: token,
         fenced_committed: committed,
@@ -446,54 +475,79 @@ fn run_l2_body(
     })
 }
 
-#[allow(clippy::needless_pass_by_value)]
-#[blocking_task("fault_l2_finalize_once")]
-pub fn fault_l2_finalize_once(
-    rt: TaskRuntime,
-    run_id: String,
-    case_id: String,
-    hold_timeout_s: f64,
-) -> Result<AttemptOutcomePayload, TaskError<FaultTaskCode>> {
-    run_l2_body(&rt, &run_id, case_id, hold_timeout_s)
+pub struct FaultL2FinalizeOnce;
+
+impl horsies::BlockingTask for FaultL2FinalizeOnce {
+    const NAME: &'static str = "fault_l2_finalize_once";
+    type Input = L2L5Input;
+    type Output = AttemptOutcomePayload;
+    type Error = FaultError;
+
+    fn spec() -> horsies::BlockingTaskSpec<Self> {
+        horsies::BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+    }
+
+    fn run(
+        attempt: BlockingAttempt,
+        input: L2L5Input,
+    ) -> Result<AttemptOutcomePayload, AttemptStop<FaultError>> {
+        run_l2_body_sync(&attempt, &input.run_id, input.case_id, input.hold_timeout_s)
+            .map_err(Into::into)
+    }
 }
 
-#[allow(clippy::needless_pass_by_value)]
-#[blocking_task(
-    "fault_l2_finalize_retryable",
-    retry_policy = l2_l5_retry_policy(),
-    retry_for = ["WORKER_CRASHED"]
-)]
-pub fn fault_l2_finalize_retryable(
-    rt: TaskRuntime,
-    run_id: String,
-    case_id: String,
-    hold_timeout_s: f64,
-) -> Result<AttemptOutcomePayload, TaskError<FaultTaskCode>> {
-    run_l2_body(&rt, &run_id, case_id, hold_timeout_s)
+pub struct FaultL2FinalizeRetryable;
+
+impl horsies::BlockingTask for FaultL2FinalizeRetryable {
+    const NAME: &'static str = "fault_l2_finalize_retryable";
+    type Input = L2L5Input;
+    type Output = AttemptOutcomePayload;
+    type Error = FaultError;
+
+    fn spec() -> horsies::BlockingTaskSpec<Self> {
+        horsies::BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+            .retry(l2_l5_retry())
+    }
+
+    fn run(
+        attempt: BlockingAttempt,
+        input: L2L5Input,
+    ) -> Result<AttemptOutcomePayload, AttemptStop<FaultError>> {
+        run_l2_body_sync(&attempt, &input.run_id, input.case_id, input.hold_timeout_s)
+            .map_err(Into::into)
+    }
 }
 
 fn run_l5_sync_body(
-    rt: &TaskRuntime,
+    rt: &BlockingAttempt,
     run_id: &str,
     case_id: String,
     hold_timeout_s: f64,
     mode_tag: &str,
-) -> Result<AttemptOutcomePayload, TaskError<FaultTaskCode>> {
-    let (task_id, attempt, token) = read_runtime_facts(rt)?;
-    let attempt_i32 = to_pg_i32(attempt, "attempt")?;
-    let token_i32 = to_pg_i32(token, "fencing_token")?;
+) -> Result<AttemptOutcomePayload, FaultError> {
+    let task_id = task_id_uuid(rt.run());
+    let attempt = rt.number();
+    let token = rt.fencing_token();
+    let attempt_i32 = to_i32(u64::from(attempt), "attempt")?;
+    let token_i32 = to_i32(token, "fencing_token")?;
 
-    block_on_isolated_thread(acquire_external_fence_async(task_id, attempt_i32, token_i32))
-        .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
+    block_on_isolated_thread(acquire_external_fence(
+        task_id.clone(),
+        attempt_i32,
+        token_i32,
+    ))
+    .map_err(|e| FaultError::ExternalStoreError { message: e })?;
 
-    let thread = std::thread::current();
-    let thread_name = thread.name().unwrap_or("unnamed").to_owned();
+    let thread_name = std::thread::current()
+        .name()
+        .unwrap_or("unnamed")
+        .to_owned();
     let has_running_loop = tokio::runtime::Handle::try_current().is_ok();
     write_marker(
         run_id,
         &format!("{case_id}_attempt_{attempt}_entered.json"),
-        &serde_json::json!({
-            "task_id": task_id.to_string(),
+        &json!({
+            "task_id": task_id,
             "case_id": case_id,
             "attempt": attempt,
             "fencing_token": token,
@@ -507,15 +561,19 @@ fn run_l5_sync_body(
             "ts_wall": wall_epoch_s(),
         }),
     )
-    .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
+    .map_err(|e| FaultError::ExternalStoreError { message: e })?;
 
-    let _ = wait_for_gate_sync(run_id, &format!("{case_id}_go_attempt_{attempt}"), hold_timeout_s);
+    let _ = wait_for_gate_sync(
+        run_id,
+        &format!("{case_id}_go_attempt_{attempt}"),
+        hold_timeout_s,
+    );
 
     write_marker(
         run_id,
         &format!("{case_id}_attempt_{attempt}_resumed.json"),
-        &serde_json::json!({
-            "task_id": task_id.to_string(),
+        &json!({
+            "task_id": task_id,
             "case_id": case_id,
             "attempt": attempt,
             "fencing_token": token,
@@ -523,26 +581,28 @@ fn run_l5_sync_body(
             "ts_wall": wall_epoch_s(),
         }),
     )
-    .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
+    .map_err(|e| FaultError::ExternalStoreError { message: e })?;
 
     let l5_case = format!("l5:{case_id}");
     let l5_case_c = l5_case.clone();
+    let task_id_c = task_id.clone();
     let committed = block_on_isolated_thread(async move {
-        commit_external_fenced_async(task_id, attempt_i32, token_i32, &l5_case_c).await
+        commit_external_fenced(&task_id_c, attempt_i32, token_i32, &l5_case_c).await
     })
-    .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
+    .map_err(|e| FaultError::ExternalStoreError { message: e })?;
 
+    let task_id_c2 = task_id.clone();
     let note = format!("zombie_attempt_{attempt}");
     block_on_isolated_thread(async move {
-        record_unfenced_write_async(task_id, attempt_i32, &l5_case, &note).await
+        record_unfenced_write(&task_id_c2, attempt_i32, &l5_case, &note).await
     })
-    .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
+    .map_err(|e| FaultError::ExternalStoreError { message: e })?;
 
     write_marker(
         run_id,
         &format!("{case_id}_attempt_{attempt}_finished.json"),
-        &serde_json::json!({
-            "task_id": task_id.to_string(),
+        &json!({
+            "task_id": task_id,
             "case_id": case_id,
             "attempt": attempt,
             "fencing_token": token,
@@ -551,10 +611,10 @@ fn run_l5_sync_body(
             "ts_wall": wall_epoch_s(),
         }),
     )
-    .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
+    .map_err(|e| FaultError::ExternalStoreError { message: e })?;
 
     Ok(AttemptOutcomePayload {
-        task_id: task_id.to_string(),
+        task_id,
         attempt,
         fencing_token: token,
         fenced_committed: committed,
@@ -562,52 +622,76 @@ fn run_l5_sync_body(
     })
 }
 
-#[allow(clippy::needless_pass_by_value)]
-#[blocking_task(
-    "fault_l5_zombie",
-    retry_policy = l2_l5_retry_policy(),
-    retry_for = ["WORKER_CRASHED"]
-)]
-pub fn fault_l5_zombie(
-    rt: TaskRuntime,
-    run_id: String,
-    case_id: String,
-    hold_timeout_s: f64,
-) -> Result<AttemptOutcomePayload, TaskError<FaultTaskCode>> {
-    run_l5_sync_body(&rt, &run_id, case_id, hold_timeout_s, "ISOLATED")
+pub struct FaultL5Zombie;
+
+impl horsies::BlockingTask for FaultL5Zombie {
+    const NAME: &'static str = "fault_l5_zombie";
+    type Input = L2L5Input;
+    type Output = AttemptOutcomePayload;
+    type Error = FaultError;
+
+    fn spec() -> horsies::BlockingTaskSpec<Self> {
+        horsies::BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+            .retry(l2_l5_retry())
+    }
+
+    fn run(
+        attempt: BlockingAttempt,
+        input: L2L5Input,
+    ) -> Result<AttemptOutcomePayload, AttemptStop<FaultError>> {
+        run_l5_sync_body(
+            &attempt,
+            &input.run_id,
+            input.case_id,
+            input.hold_timeout_s,
+            "ISOLATED",
+        )
+        .map_err(Into::into)
+    }
 }
 
-#[allow(clippy::needless_pass_by_value)]
-#[blocking_task("fault_l5_zombie_default_policy")]
-pub fn fault_l5_zombie_default_policy(
-    rt: TaskRuntime,
-    run_id: String,
-    case_id: String,
-    hold_timeout_s: f64,
-) -> Result<AttemptOutcomePayload, TaskError<FaultTaskCode>> {
-    run_l5_sync_body(&rt, &run_id, case_id, hold_timeout_s, "ISOLATED")
+pub struct FaultL5ZombieDefaultPolicy;
+
+impl horsies::BlockingTask for FaultL5ZombieDefaultPolicy {
+    const NAME: &'static str = "fault_l5_zombie_default_policy";
+    type Input = L2L5Input;
+    type Output = AttemptOutcomePayload;
+    type Error = FaultError;
+
+    fn spec() -> horsies::BlockingTaskSpec<Self> {
+        horsies::BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+    }
+
+    fn run(
+        attempt: BlockingAttempt,
+        input: L2L5Input,
+    ) -> Result<AttemptOutcomePayload, AttemptStop<FaultError>> {
+        run_l5_sync_body(
+            &attempt,
+            &input.run_id,
+            input.case_id,
+            input.hold_timeout_s,
+            "ISOLATED",
+        )
+        .map_err(Into::into)
+    }
 }
 
-#[task(
-    "fault_l5_zombie_shared_async",
-    execution = shared_async,
-    timeout_ms = 600_000,
-    retry_policy = l2_l5_retry_policy(),
-    retry_for = ["WORKER_CRASHED"]
-)]
-pub async fn fault_l5_zombie_shared_async(
-    rt: TaskRuntime,
-    run_id: String,
+async fn run_l5_async_body(
+    rt: &Attempt,
+    run_id: &str,
     case_id: String,
     hold_timeout_s: f64,
-) -> Result<AttemptOutcomePayload, TaskError<FaultTaskCode>> {
-    let (task_id, attempt, token) = read_runtime_facts(&rt)?;
-    let attempt_i32 = to_pg_i32(attempt, "attempt")?;
-    let token_i32 = to_pg_i32(token, "fencing_token")?;
+) -> Result<AttemptOutcomePayload, FaultError> {
+    let task_id = task_id_uuid(rt.run());
+    let attempt = rt.number();
+    let token = rt.fencing_token();
+    let attempt_i32 = to_i32(u64::from(attempt), "attempt")?;
+    let token_i32 = to_i32(token, "fencing_token")?;
 
-    acquire_external_fence_async(task_id, attempt_i32, token_i32)
+    acquire_external_fence(task_id.clone(), attempt_i32, token_i32)
         .await
-        .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
+        .map_err(|e| FaultError::ExternalStoreError { message: e })?;
 
     let thread_name = std::thread::current()
         .name()
@@ -615,10 +699,10 @@ pub async fn fault_l5_zombie_shared_async(
         .to_owned();
     let has_running_loop = tokio::runtime::Handle::try_current().is_ok();
     write_marker(
-        &run_id,
+        run_id,
         &format!("{case_id}_attempt_{attempt}_entered.json"),
-        &serde_json::json!({
-            "task_id": task_id.to_string(),
+        &json!({
+            "task_id": task_id,
             "case_id": case_id,
             "attempt": attempt,
             "fencing_token": token,
@@ -632,16 +716,20 @@ pub async fn fault_l5_zombie_shared_async(
             "ts_wall": wall_epoch_s(),
         }),
     )
-    .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
+    .map_err(|e| FaultError::ExternalStoreError { message: e })?;
 
-    let _ = wait_for_gate_async(&run_id, &format!("{case_id}_go_attempt_{attempt}"), hold_timeout_s)
-        .await;
+    let _ = wait_for_gate_async(
+        run_id,
+        &format!("{case_id}_go_attempt_{attempt}"),
+        hold_timeout_s,
+    )
+    .await;
 
     write_marker(
-        &run_id,
+        run_id,
         &format!("{case_id}_attempt_{attempt}_resumed.json"),
-        &serde_json::json!({
-            "task_id": task_id.to_string(),
+        &json!({
+            "task_id": task_id,
             "case_id": case_id,
             "attempt": attempt,
             "fencing_token": token,
@@ -649,23 +737,23 @@ pub async fn fault_l5_zombie_shared_async(
             "ts_wall": wall_epoch_s(),
         }),
     )
-    .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
+    .map_err(|e| FaultError::ExternalStoreError { message: e })?;
 
     let l5_case = format!("l5:{case_id}");
-    let committed = commit_external_fenced_async(task_id, attempt_i32, token_i32, &l5_case)
+    let committed = commit_external_fenced(&task_id, attempt_i32, token_i32, &l5_case)
         .await
-        .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
+        .map_err(|e| FaultError::ExternalStoreError { message: e })?;
 
     let note = format!("zombie_attempt_{attempt}");
-    record_unfenced_write_async(task_id, attempt_i32, &l5_case, &note)
+    record_unfenced_write(&task_id, attempt_i32, &l5_case, &note)
         .await
-        .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
+        .map_err(|e| FaultError::ExternalStoreError { message: e })?;
 
     write_marker(
-        &run_id,
+        run_id,
         &format!("{case_id}_attempt_{attempt}_finished.json"),
-        &serde_json::json!({
-            "task_id": task_id.to_string(),
+        &json!({
+            "task_id": task_id,
             "case_id": case_id,
             "attempt": attempt,
             "fencing_token": token,
@@ -674,10 +762,10 @@ pub async fn fault_l5_zombie_shared_async(
             "ts_wall": wall_epoch_s(),
         }),
     )
-    .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
+    .map_err(|e| FaultError::ExternalStoreError { message: e })?;
 
     Ok(AttemptOutcomePayload {
-        task_id: task_id.to_string(),
+        task_id,
         attempt,
         fencing_token: token,
         fenced_committed: committed,
@@ -685,68 +773,155 @@ pub async fn fault_l5_zombie_shared_async(
     })
 }
 
-#[allow(clippy::needless_pass_by_value)]
-#[blocking_task(
-    "fault_l5_zombie_shared_thread",
-    execution = shared_thread,
-    timeout_ms = 600_000,
-    retry_policy = l2_l5_retry_policy(),
-    retry_for = ["WORKER_CRASHED"]
-)]
-pub fn fault_l5_zombie_shared_thread(
-    rt: TaskRuntime,
-    run_id: String,
-    case_id: String,
-    hold_timeout_s: f64,
-) -> Result<AttemptOutcomePayload, TaskError<FaultTaskCode>> {
-    run_l5_sync_body(&rt, &run_id, case_id, hold_timeout_s, "SHARED_THREAD")
-}
+pub struct FaultL5ZombieSharedAsync;
 
-#[allow(clippy::needless_pass_by_value)]
-#[task("fault_l47_send_in_echo")]
-pub async fn fault_l47_send_in_echo(label: String) -> Result<String, TaskError<Infallible>> {
-    Ok(format!("l47_ok:{label}"))
-}
+impl Task for FaultL5ZombieSharedAsync {
+    const NAME: &'static str = "fault_l5_zombie_shared_async";
+    type Input = L2L5Input;
+    type Output = AttemptOutcomePayload;
+    type Error = FaultError;
 
-#[allow(clippy::needless_pass_by_value)]
-#[task("fault_l48_send_in_echo")]
-pub async fn fault_l48_send_in_echo(label: String) -> Result<String, TaskError<Infallible>> {
-    Ok(format!("l48_send_in_ok:{label}"))
-}
-
-#[allow(clippy::needless_pass_by_value)]
-#[blocking_task("fault_l48_rerun_source")]
-pub fn fault_l48_rerun_source(
-    run_id: String,
-    case_id: String,
-    label: String,
-) -> Result<String, TaskError<FaultTaskCode>> {
-    let dir = shared_dir().join(&run_id);
-    fs::create_dir_all(&dir).map_err(|e| {
-        TaskError::custom(
-            FaultTaskCode::ExternalStoreError,
-            format!("create_dir_all {}: {e}", dir.display()),
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(
+            Execution::Shared,
+            Duration::from_millis(L5_SHARED_TIMEOUT_MS),
         )
-    })?;
-    let marker = dir.join(format!("{case_id}_failed_once.marker"));
-    match OpenOptions::new().write(true).create_new(true).open(&marker) {
-        Ok(mut handle) => {
-            let _ = handle.write_all(label.as_bytes());
-            Err(TaskError::custom(
-                FaultTaskCode::L48SeedFailure,
-                format!("seed failure for {label}"),
-            ))
-        }
-        Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(format!("l48_rerun_ok:{label}")),
-        Err(err) => Err(TaskError::custom(
-            FaultTaskCode::ExternalStoreError,
-            format!("open {}: {err}", marker.display()),
-        )),
+        .retry(l2_l5_retry())
+    }
+
+    async fn run(
+        attempt: Attempt,
+        input: L2L5Input,
+    ) -> Result<AttemptOutcomePayload, AttemptStop<FaultError>> {
+        run_l5_async_body(&attempt, &input.run_id, input.case_id, input.hold_timeout_s)
+            .await
+            .map_err(Into::into)
     }
 }
 
+pub struct FaultL5ZombieSharedThread;
+
+impl horsies::BlockingTask for FaultL5ZombieSharedThread {
+    const NAME: &'static str = "fault_l5_zombie_shared_thread";
+    type Input = L2L5Input;
+    type Output = AttemptOutcomePayload;
+    type Error = FaultError;
+
+    fn spec() -> horsies::BlockingTaskSpec<Self> {
+        horsies::BlockingTaskSpec::new(
+            Execution::Shared,
+            Duration::from_millis(L5_SHARED_TIMEOUT_MS),
+        )
+        .retry(l2_l5_retry())
+    }
+
+    fn run(
+        attempt: BlockingAttempt,
+        input: L2L5Input,
+    ) -> Result<AttemptOutcomePayload, AttemptStop<FaultError>> {
+        run_l5_sync_body(
+            &attempt,
+            &input.run_id,
+            input.case_id,
+            input.hold_timeout_s,
+            "SHARED_THREAD",
+        )
+        .map_err(Into::into)
+    }
+}
+
+pub struct FaultL47SendInEcho;
+
+impl Task for FaultL47SendInEcho {
+    const NAME: &'static str = "fault_l47_send_in_echo";
+    type Input = LabelInput;
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+    }
+
+    async fn run(_attempt: Attempt, input: LabelInput) -> Result<String, AttemptStop<NoError>> {
+        Ok(format!("l47_ok:{}", input.label))
+    }
+}
+
+pub struct FaultL48SendInEcho;
+
+impl Task for FaultL48SendInEcho {
+    const NAME: &'static str = "fault_l48_send_in_echo";
+    type Input = LabelInput;
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+    }
+
+    async fn run(_attempt: Attempt, input: LabelInput) -> Result<String, AttemptStop<NoError>> {
+        Ok(format!("l48_send_in_ok:{}", input.label))
+    }
+}
+
+pub struct FaultL48RerunSource;
+
+impl Task for FaultL48RerunSource {
+    const NAME: &'static str = "fault_l48_rerun_source";
+    type Input = RerunSourceInput;
+    type Output = String;
+    type Error = FaultError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+    }
+
+    async fn run(
+        _attempt: Attempt,
+        input: RerunSourceInput,
+    ) -> Result<String, AttemptStop<FaultError>> {
+        let dir = shared_dir().join(&input.run_id);
+        fs::create_dir_all(&dir).map_err(|e| FaultError::ExternalStoreError {
+            message: format!("create_dir_all {}: {e}", dir.display()),
+        })?;
+        let marker = dir.join(format!("{}_failed_once.marker", input.case_id));
+        match OpenOptions::new().write(true).create_new(true).open(&marker) {
+            Ok(mut handle) => {
+                let _ = handle.write_all(input.label.as_bytes());
+                Err(FaultError::L48SeedFailure {
+                    message: format!("seed failure for {}", input.label),
+                }
+                .into())
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                Ok(format!("l48_rerun_ok:{}", input.label))
+            }
+            Err(err) => Err(FaultError::ExternalStoreError {
+                message: format!("open {}: {err}", marker.display()),
+            }
+            .into()),
+        }
+    }
+}
+
+pub fn definitions() -> Definitions {
+    Definitions::new()
+        .task::<FaultHealthcheck>()
+        .task::<FaultEcho>()
+        .blocking_task::<FaultL3StartProbe>()
+        .blocking_task::<FaultL2FinalizeOnce>()
+        .blocking_task::<FaultL2FinalizeRetryable>()
+        .blocking_task::<FaultL5Zombie>()
+        .blocking_task::<FaultL5ZombieDefaultPolicy>()
+        .task::<FaultL5ZombieSharedAsync>()
+        .blocking_task::<FaultL5ZombieSharedThread>()
+        .task::<FaultL47SendInEcho>()
+        .task::<FaultL48SendInEcho>()
+        .task::<FaultL48RerunSource>()
+}
+
 // ---------------------------------------------------------------------------
-// App builder matching faults/tier1/app/config.py profiles
+// Configuration
 // ---------------------------------------------------------------------------
 
 fn with_connect_timeout(url: &str, seconds: Option<u32>) -> String {
@@ -758,32 +933,6 @@ fn with_connect_timeout(url: &str, seconds: Option<u32>) -> String {
         _ => url.to_owned(),
     }
 }
-
-pub struct FaultApp {
-    pub app: Horsies,
-    pub core_db: DeclaredAppDatabase,
-    pub healthcheck: TaskFunction<(), String, Infallible>,
-    pub echo: TaskFunction<fault_echo::Input, String, Infallible>,
-    pub l3_start_probe: TaskFunction<fault_l3_start_probe::Input, String, FaultTaskCode>,
-    pub l2_once:
-        TaskFunction<fault_l2_finalize_once::Input, AttemptOutcomePayload, FaultTaskCode>,
-    pub l2_retryable:
-        TaskFunction<fault_l2_finalize_retryable::Input, AttemptOutcomePayload, FaultTaskCode>,
-    pub l5_iso_retry:
-        TaskFunction<fault_l5_zombie::Input, AttemptOutcomePayload, FaultTaskCode>,
-    pub l5_iso_default:
-        TaskFunction<fault_l5_zombie_default_policy::Input, AttemptOutcomePayload, FaultTaskCode>,
-    pub l5_shared_async:
-        TaskFunction<fault_l5_zombie_shared_async::Input, AttemptOutcomePayload, FaultTaskCode>,
-    pub l5_shared_thread:
-        TaskFunction<fault_l5_zombie_shared_thread::Input, AttemptOutcomePayload, FaultTaskCode>,
-    pub l47_send_in_echo: TaskFunction<fault_l47_send_in_echo::Input, String, Infallible>,
-    pub l48_send_in_echo: TaskFunction<fault_l48_send_in_echo::Input, String, Infallible>,
-    pub l48_rerun_source: TaskFunction<fault_l48_rerun_source::Input, String, FaultTaskCode>,
-}
-
-const WEB_POOL_TIMEOUT_FAST_S: u32 = 5;
-const WEB_POOL_TIMEOUT_DEFAULT_S: u32 = 30;
 
 fn resolve_pool_timeout_override(is_default_bounds: bool) -> Result<Option<u32>, String> {
     if let Ok(raw) = std::env::var("FAULT_POOL_TIMEOUT_S") {
@@ -799,16 +948,12 @@ fn resolve_pool_timeout_override(is_default_bounds: bool) -> Result<Option<u32>,
         .ok()
         .is_some_and(|v| v.trim() == "1")
     {
-        return Ok(Some(if is_default_bounds {
-            WEB_POOL_TIMEOUT_DEFAULT_S
-        } else {
-            WEB_POOL_TIMEOUT_FAST_S
-        }));
+        return Ok(Some(if is_default_bounds { 30 } else { 5 }));
     }
     Ok(None)
 }
 
-fn build_app_config(db_url_override: Option<&str>) -> Result<AppConfig, String> {
+fn build_config(db_url_override: Option<&str>, worker_profile: Option<&str>) -> Result<Config, String> {
     let profile_raw = std::env::var("FAULT_PROFILE").unwrap_or_else(|_| "fast".to_owned());
     let is_default_bounds = profile_raw.trim().eq_ignore_ascii_case("default-bounds");
     let connect_timeout_s = if is_default_bounds { None } else { Some(1) };
@@ -830,280 +975,634 @@ fn build_app_config(db_url_override: Option<&str>) -> Result<AppConfig, String> 
         with_connect_timeout(&raw_session_url, connect_timeout_s)
     };
 
-    let tolerance = if is_default_bounds {
-        OutageTolerance::tolerate(Duration::from_mins(1), ByteSize::from_mebibytes(256))
-            .expect("default-bounds outage tolerance is valid")
-    } else {
-        OutageTolerance::tolerate(Duration::from_secs(8), ByteSize::from_mebibytes(32))
-            .expect("fast outage tolerance is valid")
-    };
+    let mut database = Database::new(resolved_db_url.clone()).pool_size(5);
+    if !resolved_session_url.is_empty() && resolved_session_url != resolved_db_url {
+        database = database.pooler_session_url(resolved_session_url);
+    }
+    if let Some(timeout) = resolve_pool_timeout_override(is_default_bounds)? {
+        database = database.acquire_timeout(Duration::from_secs(u64::from(timeout)));
+    }
 
-    let key_horizon = KeyHorizon::from_days(1).expect("one day is a valid key horizon");
-    let mut config = AppConfig::from_database_url(&resolved_db_url, tolerance, key_horizon);
-    config.app_databases = AppDatabases::new([(APP_DB_NAME, AppDatabase::same_as_horsies_database())])
-        .map_err(|e| format!("app_databases config failed: {e}"))?;
-    if std::env::var("FAULT_RETAIN_RERUN_INPUT")
-        .ok()
-        .is_some_and(|v| v.trim() == "1")
-    {
-        config.database.retain_rerun_input_default = true;
+    let mut config = Config::new(database);
+    if let Ok(raw_metrics) = std::env::var("FAULT_METRICS_PORT") {
+        if let Ok(port) = raw_metrics.trim().parse::<u16>() {
+            config = config.telemetry(Telemetry::new().metrics_port(port));
+        }
     }
-    config.database.pool_size = 5;
-    config.database.max_overflow = 5;
-    config.database.pool_pre_ping = true;
-    if let Some(pool_timeout) = resolve_pool_timeout_override(is_default_bounds)? {
-        config.database.pool_timeout_seconds = pool_timeout;
-    }
-    config.database.session_database =
-        if !resolved_session_url.is_empty() && resolved_session_url != resolved_db_url {
-            SessionDatabase::Separate {
-                url: resolved_session_url,
-            }
+
+    if let Some(profile) = worker_profile {
+        let drain = if is_default_bounds {
+            Duration::from_secs(300)
         } else {
-            SessionDatabase::SameAsDatabaseUrl
+            Duration::from_secs(10)
         };
+        let reaper = profile == "fault-reaper";
+        let isolated = if reaper { 2 } else { 4 };
 
-    let drain_timeout = if is_default_bounds {
-        Duration::from_mins(5)
-    } else {
-        Duration::from_secs(10)
-    };
-    if !is_default_bounds {
-        config.claim_lease_ms = Some(4_000);
-        config.max_claim_renew_age_ms = 6_000;
-        config.recovery = RecoveryConfig {
-            runner_heartbeat_interval_ms: 1_000,
-            claimer_heartbeat_interval_ms: 1_000,
-            running_stale_threshold_ms: 50_000,
-            finalizing_stale_threshold_ms: 30_000,
-            claimed_stale_threshold_ms: 4_000,
-            check_interval_ms: 1_000,
-            crashed_worker_recovery_grace_ms: 1_000,
-            worker_state_snapshot_interval_ms: 1_000,
-            ..RecoveryConfig::default()
+        let async_spec = SharedProcessSpec {
+            count: 1,
+            seats_per_process: 4,
+            max_drain_time: drain,
         };
-        config.resilience.notify_poll_interval_ms = 1_000;
+        let thread_spec = SharedProcessSpec {
+            count: 1,
+            seats_per_process: 4,
+            max_drain_time: drain,
+        };
+        let mut worker = Worker::new(profile)
+            .isolated(IsolatedProcesses::new(isolated))
+            .shared_async(SharedAsyncProcesses::new(async_spec))
+            .shared_thread(SharedThreadProcesses::new(thread_spec))
+            .beat_interval(if is_default_bounds {
+                Duration::from_millis(30_000)
+            } else {
+                Duration::from_millis(1_000)
+            })
+            .self_stop_after(if is_default_bounds {
+                Duration::from_millis(150_000)
+            } else {
+                Duration::from_millis(25_000)
+            })
+            .liveness_margin(if is_default_bounds {
+                Duration::from_millis(10_000)
+            } else {
+                Duration::from_millis(1_000)
+            })
+            .shutdown_wait_limit(drain);
+        if !is_default_bounds {
+            worker = worker.claim_lease(Duration::from_millis(4_000));
+        }
+        config = config.worker(worker);
     }
-
-    config.worker_profiles = BTreeMap::from([
-        (
-            "fault-worker".to_owned(),
-            WorkerProfile {
-                isolated: IsolatedChildren::new(4).into(),
-                shared_async: SharedAsyncChildren::new(1, 4).into(),
-                shared_thread: SharedThreadChildren::new(1, 4).into(),
-                drain_timeout,
-                preload: ChildPreload::NoPreload,
-                ..WorkerProfile::default()
-            },
-        ),
-        (
-            "fault-reaper".to_owned(),
-            WorkerProfile {
-                isolated: IsolatedChildren::new(2).into(),
-                shared_async: SharedAsyncChildren::new(1, 4).into(),
-                shared_thread: SharedThreadChildren::new(1, 4).into(),
-                drain_timeout,
-                preload: ChildPreload::NoPreload,
-                ..WorkerProfile::default()
-            },
-        ),
-    ]);
     Ok(config)
 }
 
-pub fn build_observe_only_app(db_url_override: Option<&str>) -> Result<Horsies, String> {
-    let config = build_app_config(db_url_override)?;
-    Horsies::with_schema_mode(config, SchemaMode::ObserveOnly).map_err(|e| e.to_string())
-}
-
-pub fn build_app(db_url_override: Option<&str>) -> Result<FaultApp, String> {
-    let config = build_app_config(db_url_override)?;
-
-    let mut app = Horsies::new(config).map_err(|e| e.to_string())?;
-    let core_db = app.app_database(APP_DB_NAME).map_err(|e| e.to_string())?;
-    let healthcheck = fault_healthcheck::register(&mut app).map_err(|e| e.to_string())?;
-    let echo = fault_echo::register(&mut app).map_err(|e| e.to_string())?;
-    let l3_start_probe = fault_l3_start_probe::register(&mut app).map_err(|e| e.to_string())?;
-    let l2_once = fault_l2_finalize_once::register(&mut app).map_err(|e| e.to_string())?;
-    let l2_retryable = fault_l2_finalize_retryable::register(&mut app).map_err(|e| e.to_string())?;
-    let l5_iso_retry = fault_l5_zombie::register(&mut app).map_err(|e| e.to_string())?;
-    let l5_iso_default = fault_l5_zombie_default_policy::register(&mut app).map_err(|e| e.to_string())?;
-    let l5_shared_async = fault_l5_zombie_shared_async::register(&mut app).map_err(|e| e.to_string())?;
-    let l5_shared_thread = fault_l5_zombie_shared_thread::register(&mut app).map_err(|e| e.to_string())?;
-    let l47_send_in_echo = fault_l47_send_in_echo::register(&mut app).map_err(|e| e.to_string())?;
-    let l48_send_in_echo = fault_l48_send_in_echo::register(&mut app).map_err(|e| e.to_string())?;
-    let l48_rerun_source = fault_l48_rerun_source::register(&mut app).map_err(|e| e.to_string())?;
-
-    Ok(FaultApp {
-        app,
-        core_db,
-        healthcheck,
-        echo,
-        l3_start_probe,
-        l2_once,
-        l2_retryable,
-        l5_iso_retry,
-        l5_iso_default,
-        l5_shared_async,
-        l5_shared_thread,
-        l47_send_in_echo,
-        l48_send_in_echo,
-        l48_rerun_source,
+pub fn build_client(db_url_override: Option<&str>, worker_profile: Option<&str>) -> Result<Client, String> {
+    let config = build_config(db_url_override, worker_profile)?;
+    Client::create(definitions(), config).map_err(|invalid: InvalidConfig| {
+        let problems: Vec<String> = invalid
+            .problems
+            .iter()
+            .map(|p| format!("{:?} {}: {}", p.code, p.subject, p.detail))
+            .collect();
+        if problems.is_empty() {
+            invalid.to_string()
+        } else {
+            problems.join("; ")
+        }
     })
 }
 
 // ---------------------------------------------------------------------------
-// Public monitoring normalization & control commands
+// Monitoring normalization and control commands
 // ---------------------------------------------------------------------------
 
-#[must_use]
-pub fn normalize_detail(detail: &TaskDetail) -> NormalizedTaskDetail {
-    let attempts = detail
-        .attempts
-        .iter()
-        .map(|a| {
-            let (claims_count, reclaim_delay_s, finalizing_marked, recorded_by_recovery) =
-                match a.phases {
-                    AttemptPhasesInfo::NotCaptured => (0, None, false, false),
-                    AttemptPhasesInfo::Captured {
-                        claimed_at,
-                        claims,
-                        finalizing,
-                        recorded_by,
-                        ..
-                    } => {
-                        let (cc, delay) = match claims {
-                            AttemptClaimsInfo::Counted {
-                                count,
-                                first_claimed_at,
-                            } => {
-                                let delta =
-                                    (claimed_at - first_claimed_at).num_microseconds().unwrap_or(0)
-                                        as f64
-                                        / 1_000_000.0;
-                                (count, Some((delta * 1000.0).round() / 1000.0))
-                            }
-                            AttemptClaimsInfo::NotCounted => (0, None),
-                        };
-                        let fin = matches!(finalizing, AttemptFinalizingInfo::Marked { .. });
-                        let rec = matches!(recorded_by, AttemptRecordedByInfo::Recovery { .. });
-                        (cc, delay, fin, rec)
-                    }
-                };
-            NormalizedAttempt {
-                attempt: a.attempt,
-                outcome: a.outcome.clone(),
-                error_code: a.error_code.clone(),
-                claims_count,
-                reclaim_delay_s,
-                finalizing_marked,
-                recorded_by_recovery,
+fn task_meta(name: &str) -> (u32, &'static str) {
+    match name {
+        "fault_l2_finalize_retryable" | "fault_l5_zombie" => (1, "ISOLATED"),
+        "fault_l5_zombie_shared_async" => (1, "SHARED_ASYNC"),
+        "fault_l5_zombie_shared_thread" => (1, "SHARED_THREAD"),
+        "fault_healthcheck"
+        | "fault_echo"
+        | "fault_l3_start_probe"
+        | "fault_l2_finalize_once"
+        | "fault_l5_zombie_default_policy"
+        | "fault_l47_send_in_echo"
+        | "fault_l48_send_in_echo"
+        | "fault_l48_rerun_source" => (0, "ISOLATED"),
+        _ => (0, "ISOLATED"),
+    }
+}
+
+fn task_status_text(status: &TaskRunStatus) -> &'static str {
+    match status {
+        TaskRunStatus::Open(open) => match open.code {
+            horsies::TaskRunOpenCode::Waiting | horsies::TaskRunOpenCode::WaitsForWorkflowRun => "PENDING",
+            horsies::TaskRunOpenCode::Claimed => "CLAIMED",
+            horsies::TaskRunOpenCode::Running | horsies::TaskRunOpenCode::Cancelling => "RUNNING",
+        },
+        TaskRunStatus::Ended(ended) => match ended.end {
+            RunEndKind::Completed => "COMPLETED",
+            RunEndKind::Failed => "FAILED",
+            RunEndKind::Cancelled => "CANCELLED",
+            RunEndKind::DeadlinePassed => "EXPIRED",
+        },
+    }
+}
+
+fn attempt_outcome(fact: &AttemptFacts) -> &'static str {
+    match fact {
+        AttemptFacts::Open(open) => {
+            if open.began_at.is_some() {
+                "RUNNING"
+            } else {
+                "CLAIMED"
             }
-        })
-        .collect();
-
-    NormalizedTaskDetail {
-        task_id: detail.task_row.task_id.to_string(),
-        status: detail.task_row.status.clone(),
-        error_code: detail.task_row.error_code.clone(),
-        max_retries: detail.task_row.max_retries,
-        execution: detail
-            .task_row
-            .execution
-            .as_ref()
-            .map(|e| e.as_str().to_owned()),
-        started_at: detail.task_row.started_at.map(|t| t.to_rfc3339()),
-        completed_at: detail.task_row.completed_at.map(|t| t.to_rfc3339()),
-        attempts,
+        }
+        AttemptFacts::ReleasedAtDrain(_) => "RELEASED_AT_DRAIN",
+        AttemptFacts::Ended(ended) => match &ended.end {
+            AttemptEnd::Completed { .. } => "COMPLETED",
+            AttemptEnd::Failed { .. } => "FAILED",
+            AttemptEnd::EndedByHorsies { .. } => "WORKER_FAILURE",
+            AttemptEnd::Cancelled { .. } => "CANCELLED",
+        },
     }
 }
 
-fn is_terminal_status(status: &str) -> bool {
-    matches!(status, "COMPLETED" | "FAILED" | "CANCELLED" | "EXPIRED")
+fn attempt_error_code(fact: &AttemptFacts) -> Option<String> {
+    let ended = match fact {
+        AttemptFacts::Ended(ended) => ended,
+        _ => return None,
+    };
+    match &ended.end {
+        AttemptEnd::Completed { .. } => None,
+        AttemptEnd::Failed { error, .. } => Some(error.code.clone()),
+        AttemptEnd::EndedByHorsies { code, .. } => Some(code.text().to_owned()),
+        AttemptEnd::Cancelled { cause, .. } => Some(ReasonCode::from(*cause).text().to_owned()),
+    }
 }
 
-async fn send_echo_parallel(
-    echo: &TaskFunction<fault_echo::Input, String, Infallible>,
-    prefix: &str,
-    count: usize,
-) -> Result<Vec<String>, String> {
-    let mut set = JoinSet::new();
+fn attempt_recorded_by_recovery(fact: &AttemptFacts) -> bool {
+    match fact {
+        AttemptFacts::Ended(ended) => matches!(
+            &ended.end,
+            AttemptEnd::EndedByHorsies {
+                ended_by: EndedBy::Recovery,
+                ..
+            }
+        ),
+        _ => false,
+    }
+}
+
+fn attempt_began_at(fact: &AttemptFacts) -> Option<chrono::DateTime<chrono::Utc>> {
+    fact.began_at()
+}
+
+fn attempt_ended_at(fact: &AttemptFacts) -> Option<chrono::DateTime<chrono::Utc>> {
+    match fact {
+        AttemptFacts::Ended(ended) => Some(match &ended.end {
+            AttemptEnd::Completed { ended_at }
+            | AttemptEnd::Failed { ended_at, .. }
+            | AttemptEnd::EndedByHorsies { ended_at, .. }
+            | AttemptEnd::Cancelled { ended_at, .. } => *ended_at,
+        }),
+        AttemptFacts::ReleasedAtDrain(released) => Some(released.released_at),
+        AttemptFacts::Open(_) => None,
+    }
+}
+
+fn normalize_attempt(fact: &AttemptFacts) -> Value {
+    json!({
+        "attempt": fact.number(),
+        "outcome": attempt_outcome(fact),
+        "error_code": attempt_error_code(fact),
+        "claims_count": fact.claims(),
+        "reclaim_delay_s": 0.0,
+        "finalizing_marked": false,
+        "recorded_by_recovery": attempt_recorded_by_recovery(fact),
+        "worker_id": fact.worker().to_string(),
+        "started_at": attempt_began_at(fact).map(|t| t.to_rfc3339()),
+        "finished_at": attempt_ended_at(fact).map(|t| t.to_rfc3339()),
+        "claimed_at": fact.claimed_at().to_rfc3339(),
+    })
+}
+
+fn normalize_detail(raw_id: &str, state: &TaskRunState, attempts: &[AttemptFacts]) -> Value {
+    let status = task_status_text(&state.state);
+    let normalized_attempts: Vec<Value> = attempts.iter().map(normalize_attempt).collect();
+    let starts: Vec<_> = attempts.iter().filter_map(attempt_began_at).collect();
+    let ends: Vec<_> = attempts.iter().filter_map(attempt_ended_at).collect();
+    let started_at = starts.iter().min().copied();
+    let last_end = ends.iter().max().copied();
+    let error_code = attempts.iter().rev().find_map(attempt_error_code);
+    let (max_retries, execution) = task_meta(&state.task_name);
+    json!({
+        "task_id": raw_id,
+        "status": status,
+        "error_code": error_code,
+        "max_retries": max_retries,
+        "execution": execution,
+        "started_at": started_at.map(|t| t.to_rfc3339()),
+        "completed_at": if status == "COMPLETED" { last_end.map(|t| t.to_rfc3339()) } else { None },
+        "attempts": normalized_attempts,
+    })
+}
+
+async fn read_task_detail(client: &Client, raw_id: &str) -> Result<Option<Value>, String> {
+    let id = task_run_id_from_raw(raw_id)?;
+    let ref_id = TaskRunRef::of_id(id);
+    let state = match client.state(&ref_id).await {
+        Ok(state) => state,
+        Err(_) => return Ok(None),
+    };
+    let attempts = match client.attempts(&ref_id).await {
+        Ok(attempts) => attempts,
+        Err(_) => return Ok(None),
+    };
+    Ok(Some(normalize_detail(raw_id, &state, &attempts)))
+}
+
+fn parse_finite(raw: &str, label: &str) -> Result<f64, String> {
+    let value: f64 = raw
+        .parse()
+        .map_err(|e| format!("bad {label} {raw:?}: {e}"))?;
+    if !value.is_finite() {
+        return Err(format!("bad {label} {raw:?}"));
+    }
+    Ok(value)
+}
+
+fn parse_count(raw: &str) -> Result<usize, String> {
+    raw.parse::<usize>()
+        .map_err(|e| format!("bad count {raw:?}: {e}"))
+}
+
+async fn send_echo(client: &Client, prefix: &str, count: usize) -> Result<Vec<String>, String> {
+    let mut ids = Vec::with_capacity(count);
     for i in 0..count {
-        let task_fn = echo.clone();
-        let label = format!("{prefix}_{i}");
-        set.spawn(async move {
-            let handle = task_fn
-                .send(fault_echo::Input { label })
-                .await
-                .map_err(|e| format!("send-echo failed: {e}"))?;
-            Ok::<(usize, String), String>((i, handle.task_id().to_string()))
-        });
+        let sent = client
+            .send(FaultEcho::call(LabelInput {
+                label: format!("{prefix}_{i}"),
+            }))
+            .await;
+        match sent {
+            SendOutcome::Sent(sent) => ids.push(task_id_uuid(sent.run.id())),
+            other => return Err(format!("send-echo failed: {other:?}")),
+        }
     }
-    let mut ordered = vec![String::new(); count];
-    while let Some(joined) = set.join_next().await {
-        let (idx, tid) = joined.map_err(|e| format!("send-echo task panicked: {e}"))??;
-        ordered[idx] = tid;
-    }
-    Ok(ordered)
+    Ok(ids)
 }
 
-async fn send_l3_start_parallel(
-    probe: &TaskFunction<fault_l3_start_probe::Input, String, FaultTaskCode>,
+async fn send_l3_start(
+    client: &Client,
     run_id: &str,
     prefix: &str,
     count: usize,
     sleep_ms: u64,
 ) -> Result<Vec<String>, String> {
-    let mut set = JoinSet::new();
+    let mut ids = Vec::with_capacity(count);
     for i in 0..count {
-        let task_fn = probe.clone();
-        let run_id_owned = run_id.to_owned();
-        let label = format!("{prefix}_{i}");
-        set.spawn(async move {
-            let handle = task_fn
-                .send(fault_l3_start_probe::Input {
-                    run_id: run_id_owned,
-                    label,
-                    sleep_ms,
-                })
-                .await
-                .map_err(|e| format!("send-l3-start failed: {e}"))?;
-            Ok::<(usize, String), String>((i, handle.task_id().to_string()))
-        });
+        let sent = client
+            .send(FaultL3StartProbe::call(L3StartProbeInput {
+                run_id: run_id.to_owned(),
+                label: format!("{prefix}_{i}"),
+                sleep_ms,
+            }))
+            .await;
+        match sent {
+            SendOutcome::Sent(sent) => ids.push(task_id_uuid(sent.run.id())),
+            other => return Err(format!("send-l3-start failed: {other:?}")),
+        }
     }
-    let mut ordered = vec![String::new(); count];
-    while let Some(joined) = set.join_next().await {
-        let (idx, tid) = joined.map_err(|e| format!("send-l3-start task panicked: {e}"))??;
-        ordered[idx] = tid;
+    Ok(ids)
+}
+
+async fn ping_database(client: &Client) -> Result<(), String> {
+    client
+        .ops()
+        .database_time()
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("pingDatabase failed: {e:?}"))
+}
+
+async fn wait_tasks_json(
+    client: &Client,
+    timeout_s: f64,
+    task_ids: &[String],
+) -> Result<Value, String> {
+    let deadline = Instant::now() + Duration::from_secs_f64(timeout_s.max(1.0));
+    let mut settled: Vec<Option<Value>> = vec![None; task_ids.len()];
+    let mut remaining = task_ids.len();
+    while remaining > 0 && Instant::now() < deadline {
+        for (idx, task_id) in task_ids.iter().enumerate() {
+            if settled[idx].is_some() {
+                continue;
+            }
+            if let Ok(Some(detail)) = read_task_detail(client, task_id).await {
+                let status = detail.get("status").and_then(Value::as_str).unwrap_or("");
+                if matches!(status, "COMPLETED" | "FAILED" | "CANCELLED" | "EXPIRED") {
+                    settled[idx] = Some(detail);
+                    remaining -= 1;
+                }
+            }
+        }
+        if remaining > 0 {
+            tokio::time::sleep(Duration::from_millis(WAIT_TASKS_POLL_MS)).await;
+        }
     }
-    Ok(ordered)
+    if remaining > 0 {
+        return Err(format!(
+            "wait-tasks timed out after {timeout_s}s: {}/{} terminal",
+            task_ids.len() - remaining,
+            task_ids.len()
+        ));
+    }
+    Ok(Value::Array(
+        settled.into_iter().map(|v| v.unwrap_or(Value::Null)).collect(),
+    ))
+}
+
+async fn wait_worker_state(
+    client: &Client,
+    hostname: &str,
+    since_epoch_s: f64,
+    timeout_s: f64,
+) -> Result<Value, String> {
+    let deadline = Instant::now() + Duration::from_secs_f64(timeout_s.max(1.0));
+    let mut last_err = String::new();
+    while Instant::now() < deadline {
+        match client.ops().health().await {
+            Ok(report) => {
+                for entry in &report.workers {
+                    match entry {
+                        horsies::WorkerEntry::Reported(facts) => {
+                            let snap_s = facts.snapshot_at.timestamp() as f64
+                                + f64::from(facts.snapshot_at.timestamp_subsec_nanos()) / 1e9;
+                            if facts.hostname == hostname && snap_s >= since_epoch_s {
+                                return Ok(json!({
+                                    "worker_id": facts.id.to_string(),
+                                    "hostname": facts.hostname,
+                                }));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Err(err) => last_err = format!("{err:?}"),
+        }
+        tokio::time::sleep(Duration::from_millis(WORKER_STATE_POLL_MS)).await;
+    }
+    Err(format!(
+        "worker state for hostname={hostname:?} not published within {timeout_s}s: {last_err}"
+    ))
+}
+
+async fn list_task_ids(task_name: &str) -> Result<Vec<String>, String> {
+    let (client, connection) = tokio_postgres::connect(&direct_db_url(), NoTls)
+        .await
+        .map_err(|e| format!("list-task-ids connect failed: {e}"))?;
+    let connection_task = tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    let rows = client
+        .query(
+            "SELECT t.id::text AS task_run_id
+             FROM horsies.horsies_task_runs t
+             JOIN horsies.horsies_task_names n ON n.task_name_id = t.task_name_id
+             WHERE n.name = $1
+             UNION
+             SELECT e.task_run_id::text AS task_run_id
+             FROM horsies.horsies_task_run_ends e
+             JOIN horsies.horsies_task_names n ON n.task_name_id = e.task_name_id
+             WHERE n.name = $1
+             ORDER BY task_run_id",
+            &[&task_name],
+        )
+        .await
+        .map_err(|e| format!("list-task-ids query failed: {e}"))?;
+    drop(client);
+    let _ = tokio::time::timeout(
+        Duration::from_secs(TOKIO_PG_CONN_CLOSE_TIMEOUT_S),
+        connection_task,
+    )
+    .await;
+    Ok(rows.into_iter().map(|row| row.get::<_, String>(0)).collect())
+}
+
+async fn read_task_result(
+    client: &Client,
+    task_kind: &str,
+    raw_id: &str,
+    wait_raw: &str,
+) -> Result<Value, String> {
+    let id = task_run_id_from_raw(raw_id)?;
+    let wait_ms: u64 = wait_raw
+        .parse()
+        .map_err(|e| format!("bad wait_ms {wait_raw:?}: {e}"))?;
+    if wait_ms == 0 {
+        return Err(format!("wait_ms {wait_raw:?} must be a positive whole number"));
+    }
+    let max_wait = Duration::from_millis(wait_ms);
+    match task_kind {
+        "l47" => {
+            let run = FaultL47SendInEcho::ref_of(id);
+            Ok(match client.wait(&run, max_wait).await {
+                Ok(WaitAnswer::Completed(value)) => json!({"kind": "succeeded", "value": value}),
+                Ok(WaitAnswer::StillOpen(open)) => {
+                    json!({"kind": "read_error", "detail": format!("still open: {open:?}")})
+                }
+                Err(WaitError::Failed(error)) => json!({"kind": "failed", "error_code": error.code()}),
+                Err(WaitError::NotCompleted(failure)) => {
+                    json!({"kind": "read_error", "detail": format!("{failure:?}")})
+                }
+                Err(WaitError::NotRead(reason)) => {
+                    json!({"kind": "read_error", "detail": format!("{reason:?}")})
+                }
+            })
+        }
+        "l48_send_in" => {
+            let run = FaultL48SendInEcho::ref_of(id);
+            Ok(match client.wait(&run, max_wait).await {
+                Ok(WaitAnswer::Completed(value)) => json!({"kind": "succeeded", "value": value}),
+                Ok(WaitAnswer::StillOpen(open)) => {
+                    json!({"kind": "read_error", "detail": format!("still open: {open:?}")})
+                }
+                Err(WaitError::Failed(error)) => json!({"kind": "failed", "error_code": error.code()}),
+                Err(WaitError::NotCompleted(failure)) => {
+                    json!({"kind": "read_error", "detail": format!("{failure:?}")})
+                }
+                Err(WaitError::NotRead(reason)) => {
+                    json!({"kind": "read_error", "detail": format!("{reason:?}")})
+                }
+            })
+        }
+        "l48_rerun" => {
+            let run = FaultL48RerunSource::ref_of(id);
+            Ok(match client.wait(&run, max_wait).await {
+                Ok(WaitAnswer::Completed(value)) => json!({"kind": "succeeded", "value": value}),
+                Ok(WaitAnswer::StillOpen(open)) => {
+                    json!({"kind": "read_error", "detail": format!("still open: {open:?}")})
+                }
+                Err(WaitError::Failed(error)) => json!({"kind": "failed", "error_code": error.code()}),
+                Err(WaitError::NotCompleted(failure)) => {
+                    json!({"kind": "read_error", "detail": format!("{failure:?}")})
+                }
+                Err(WaitError::NotRead(reason)) => {
+                    json!({"kind": "read_error", "detail": format!("{reason:?}")})
+                }
+            })
+        }
+        other => Err(format!("unknown task_kind {other:?}")),
+    }
+}
+
+fn command_json(
+    kind: &str,
+    task_id: Option<String>,
+    source_task_id: Option<String>,
+    rerun_root_task_id: Option<String>,
+    detail: Option<String>,
+) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert("kind".to_owned(), Value::String(kind.to_owned()));
+    if let Some(task_id) = task_id {
+        map.insert("task_id".to_owned(), Value::String(task_id));
+    }
+    if let Some(source) = source_task_id {
+        map.insert("source_task_id".to_owned(), Value::String(source));
+    }
+    if let Some(root) = rerun_root_task_id {
+        map.insert("rerun_root_task_id".to_owned(), Value::String(root));
+    }
+    if let Some(detail) = detail {
+        map.insert("detail".to_owned(), Value::String(detail));
+    }
+    Value::Object(map)
+}
+
+async fn read_command(
+    client: &Client,
+    cmd_kind: &str,
+    cmd_text: &str,
+    wait_applied: bool,
+) -> Result<Value, String> {
+    if !matches!(cmd_kind, "l47" | "l48_send_in" | "l48_rerun") {
+        return Err(format!("unknown cmd_kind {cmd_kind:?}"));
+    }
+    let parsed = match DeferredCall::parse(cmd_text) {
+        Ok(parsed) => parsed,
+        Err(_) => return Ok(command_json("not_parsed", None, None, None, None)),
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let mut retry = false;
+        match &parsed {
+            DeferredCall::SendKeyed(call) => match client.call_answer(call).await {
+                Ok(CallAnswer::CallNotCommittedYet) => {
+                    if wait_applied && tokio::time::Instant::now() < deadline {
+                        retry = true;
+                    } else {
+                        return Ok(command_json("not_recorded", None, None, None, None));
+                    }
+                }
+                Ok(CallAnswer::CallNotYetApplied) => {
+                    if wait_applied && tokio::time::Instant::now() < deadline {
+                        retry = true;
+                    } else {
+                        return Ok(command_json("pending", None, None, None, None));
+                    }
+                }
+                Ok(CallAnswer::CallNotCommitted) => {
+                    return Ok(command_json("not_recorded", None, None, None, None));
+                }
+                Ok(CallAnswer::Resolved(KeyedSendOutcome::Sent(sent))) => {
+                    let kind = if sent.already_sent {
+                        "task_key_replayed"
+                    } else {
+                        "task_enqueued"
+                    };
+                    return Ok(command_json(
+                        kind,
+                        Some(task_id_uuid(sent.run.id())),
+                        None,
+                        None,
+                        None,
+                    ));
+                }
+                Ok(CallAnswer::Resolved(other)) => {
+                    return Ok(command_json(
+                        "refused",
+                        None,
+                        None,
+                        None,
+                        Some(format!("{other:?}")),
+                    ));
+                }
+                Err(reason) => {
+                    return Ok(command_json(
+                        "refused",
+                        None,
+                        None,
+                        None,
+                        Some(format!("{reason:?}")),
+                    ));
+                }
+            },
+            DeferredCall::RerunKeyedTask(call) => match client.call_answer(call).await {
+                Ok(CallAnswer::CallNotCommittedYet) => {
+                    if wait_applied && tokio::time::Instant::now() < deadline {
+                        retry = true;
+                    } else {
+                        return Ok(command_json("not_recorded", None, None, None, None));
+                    }
+                }
+                Ok(CallAnswer::CallNotYetApplied) => {
+                    if wait_applied && tokio::time::Instant::now() < deadline {
+                        retry = true;
+                    } else {
+                        return Ok(command_json("pending", None, None, None, None));
+                    }
+                }
+                Ok(CallAnswer::CallNotCommitted) => {
+                    return Ok(command_json("not_recorded", None, None, None, None));
+                }
+                Ok(CallAnswer::Resolved(horsies::KeyedRerunOutcome::Rerun(rerun))) => {
+                    let tid = task_id_uuid(rerun.run.id());
+                    let kind = if rerun.already_rerun {
+                        "rerun_key_replayed"
+                    } else {
+                        "rerun_enqueued"
+                    };
+                    return Ok(command_json(
+                        kind,
+                        Some(tid.clone()),
+                        Some(String::new()),
+                        Some(tid),
+                        None,
+                    ));
+                }
+                Ok(CallAnswer::Resolved(other)) => {
+                    return Ok(command_json(
+                        "refused",
+                        None,
+                        None,
+                        None,
+                        Some(format!("{other:?}")),
+                    ));
+                }
+                Err(reason) => {
+                    return Ok(command_json(
+                        "refused",
+                        None,
+                        None,
+                        None,
+                        Some(format!("{reason:?}")),
+                    ));
+                }
+            },
+            _ => return Ok(command_json("not_parsed", None, None, None, None)),
+        }
+        if retry {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        }
+        return Ok(command_json("pending", None, None, None, None));
+    }
 }
 
 // ---------------------------------------------------------------------------
-// Caller-transaction rows (L47, L48): one caller transaction per ctl run
+// Caller transactions (L47, L48)
 // ---------------------------------------------------------------------------
 
-/// The SQLSTATE class of a lost connection.
-const CONNECTION_SQLSTATE_CLASS: &str = "08";
-/// The SQLSTATEs of a server shutdown (admin, crash, cannot connect now): the
-/// connection ends with it.
-const SERVER_SHUTDOWN_SQLSTATES: [&str; 3] = ["57P01", "57P02", "57P03"];
-/// The argument text of an absent order key, marker, gate or gate wait.
 const ABSENT_ARG: &str = "-";
-/// The pages that `list-task-ids` reads at most; one more page fails closed.
-const LIST_TASK_IDS_MAX_PAGES: usize = 50;
-/// The rerun policy of every client's caller-transaction rows: a 30-day
-/// retention class, the input kept, a 24-hour reservation window.
-const RERUN_RETENTION_DAYS: i64 = 30;
-const RERUN_RESERVATION_HOURS: i64 = 24;
-
 const INSERT_ORDER_SQL: &str = "INSERT INTO fault_send_in_orders (order_key) VALUES ($1)";
 const INSERT_ORDER_IF_ABSENT_SQL: &str =
     "INSERT INTO fault_send_in_orders (order_key) VALUES ($1) ON CONFLICT (order_key) DO NOTHING";
 
-/// The step of a caller transaction in which an error came.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum TxPhase {
     Connect,
@@ -1113,55 +1612,31 @@ enum TxPhase {
     Commit,
 }
 
-/// What an error of a caller transaction is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum TxErrorKind {
-    /// The caller's connection is lost or never opened (SQLSTATE class `08`, a
-    /// server shutdown, or the driver reports it gone), or the app's handle
-    /// could not connect.
     Connection,
-    /// The server refused a statement with a SQLSTATE outside class `08`, or
-    /// with no valid SQLSTATE.
     Sql,
-    /// horsies refused the command: any other error of the send.
     Refused,
-    /// The driver failed with no server reply and no lost connection.
     Driver,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 struct TxPhaseError {
     phase: TxPhase,
     kind: TxErrorKind,
-    /// The SQLSTATE of the server reply; `None` when the driver gave none.
     sqlstate: Option<String>,
     detail: String,
 }
 
-/// The outcome of one caller transaction, as the ctl writes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 enum TxOutcome {
-    /// Connect, `BEGIN` or the order insert failed; nothing was sent.
-    NotOpened {
-        error: TxPhaseError,
-    },
-    /// The send returned an error; the transaction was dropped (rolled back).
-    SendNotQueued {
-        error: TxPhaseError,
-    },
-    /// The commit gate was not released within the wait; rolled back.
-    GateNotReleased {
-        command_id: String,
-    },
-    Committed {
-        command_id: String,
-    },
-    CommitFailed {
-        command_id: String,
-        error: TxPhaseError,
-    },
+    NotOpened { error: TxPhaseError },
+    SendNotQueued { error: TxPhaseError },
+    GateNotReleased { command_id: String },
+    Committed { command_id: String },
+    CommitFailed { command_id: String, error: TxPhaseError },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1193,10 +1668,7 @@ enum OrderInsert {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TxGate {
-    /// Commit at once after the send.
     Ungated,
-    /// Write `ready_marker` after the send, then commit only after
-    /// `commit_gate` appears, within `wait`.
     Gated {
         run_id: String,
         ready_marker: String,
@@ -1208,12 +1680,12 @@ enum TxGate {
 enum TxAction {
     SendIn {
         kind: SendInKind,
-        idempotency_key: IdempotencyKey,
+        idempotency_key: String,
         label: String,
     },
     RerunIn {
-        command: RerunCommand,
-        policy: RerunEnqueuePolicy,
+        source_task_id: String,
+        idempotency_key: String,
     },
 }
 
@@ -1228,52 +1700,6 @@ struct TxRequest {
 enum GateStep {
     Released,
     NotReleased,
-}
-
-/// What a command id reads, as the ctl writes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum CommandRead {
-    NotParsed,
-    NotRecorded,
-    Pending,
-    TaskEnqueued {
-        task_id: String,
-    },
-    TaskKeyReplayed {
-        task_id: String,
-    },
-    RerunEnqueued {
-        task_id: String,
-        source_task_id: String,
-        rerun_root_task_id: String,
-    },
-    RerunKeyReplayed {
-        task_id: String,
-    },
-    Refused {
-        detail: String,
-    },
-}
-
-/// What a result read gives, as the ctl writes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum ResultRead {
-    Succeeded { value: String },
-    Failed { error_code: String },
-    ReadError { detail: String },
-}
-
-fn with_application_name(url: &str, app_name: &str) -> String {
-    let (base, query) = url.split_once('?').unwrap_or((url, ""));
-    let mut parts: Vec<String> = query
-        .split('&')
-        .filter(|p| !p.is_empty() && !p.starts_with("application_name="))
-        .map(str::to_owned)
-        .collect();
-    parts.push(format!("application_name={app_name}"));
-    format!("{base}?{}", parts.join("&"))
 }
 
 fn parse_tx_driver(raw: &str) -> Result<TxDriver, String> {
@@ -1307,22 +1733,25 @@ fn parse_order_insert(order_key: &str, on_conflict_raw: &str) -> Result<OrderIns
     }
 }
 
-/// The gate of a ctl run: the marker, the gate and the wait are all absent
-/// (`-`) or all given; the wait is a positive number of seconds.
-fn parse_tx_gate(run_id: &str, marker: &str, gate: &str, wait_raw: &str) -> Result<TxGate, String> {
+fn parse_tx_gate(
+    run_id: &str,
+    marker: &str,
+    gate: &str,
+    wait_raw: &str,
+) -> Result<TxGate, String> {
     match (marker, gate, wait_raw) {
         (ABSENT_ARG, ABSENT_ARG, ABSENT_ARG) => Ok(TxGate::Ungated),
         (ABSENT_ARG, _, _) | (_, ABSENT_ARG, _) | (_, _, ABSENT_ARG) => Err(format!(
             "ready marker {marker:?}, commit gate {gate:?} and gate wait {wait_raw:?} must be all given or all {ABSENT_ARG:?}"
         )),
         (_, _, _) => {
-            let wait_s: f64 = wait_raw
-                .parse()
-                .map_err(|e| format!("bad gate wait {wait_raw:?}: {e}"))?;
+            let wait_s = parse_finite(wait_raw, "gate_wait_s")?;
             let wait = Duration::try_from_secs_f64(wait_s)
                 .ok()
                 .filter(|wait| !wait.is_zero())
-                .ok_or_else(|| format!("gate wait {wait_raw:?} must be a positive number of seconds"))?;
+                .ok_or_else(|| {
+                    format!("gate wait {wait_raw:?} must be a positive number of seconds")
+                })?;
             Ok(TxGate::Gated {
                 run_id: run_id.to_owned(),
                 ready_marker: marker.to_owned(),
@@ -1333,45 +1762,97 @@ fn parse_tx_gate(run_id: &str, marker: &str, gate: &str, wait_raw: &str) -> Resu
     }
 }
 
-fn idempotency_key_arg(raw: &str) -> Result<IdempotencyKey, String> {
-    IdempotencyKey::new(raw).map_err(|e| format!("bad idempotency_key {raw:?}: {e}"))
+fn with_application_name(url: &str, app_name: &str) -> String {
+    let (base, query) = url.split_once('?').unwrap_or((url, ""));
+    let mut parts: Vec<String> = query
+        .split('&')
+        .filter(|p| !p.is_empty() && !p.starts_with("application_name="))
+        .map(str::to_owned)
+        .collect();
+    parts.push(format!("application_name={app_name}"));
+    format!("{base}?{}", parts.join("&"))
 }
 
-fn rerun_policy() -> Result<RerunEnqueuePolicy, String> {
-    let days = RetentionDays::parse_period(chrono::Duration::days(RERUN_RETENTION_DAYS))
-        .map_err(|e| format!("rerun retention of {RERUN_RETENTION_DAYS} days refused: {e}"))?;
-    RerunEnqueuePolicy::new(
-        EnqueueRetention::Period(days),
-        true,
-        chrono::Duration::hours(RERUN_RESERVATION_HOURS),
-    )
-    .map_err(|e| format!("RerunEnqueuePolicy::new failed: {e}"))
+fn parse_send_in_tx(args: &[String]) -> Result<TxRequest, String> {
+    let [driver, db_url, app_name, task_kind, order_key, on_conflict, idem_key, label, run_id, marker, gate, wait] =
+        args
+    else {
+        return Err(format!("send-in-tx takes 12 arguments, got {}", args.len()));
+    };
+    Ok(TxRequest {
+        driver: parse_tx_driver(driver)?,
+        db_url: with_application_name(db_url, app_name),
+        order: parse_order_insert(order_key, on_conflict)?,
+        gate: parse_tx_gate(run_id, marker, gate, wait)?,
+        action: TxAction::SendIn {
+            kind: parse_send_in_kind(task_kind)?,
+            idempotency_key: idem_key.clone(),
+            label: label.clone(),
+        },
+    })
 }
 
-/// The kind and SQLSTATE text of a driver error, read by the product
-/// adapter's own SQLSTATE rule (`CallerTransaction::sql_state`). Pure.
-fn kind_of_sql_state(state: SqlStateOf) -> (TxErrorKind, Option<String>) {
-    match state {
-        SqlStateOf::Database(code) => {
-            let lost = code.class() == CONNECTION_SQLSTATE_CLASS
-                || SERVER_SHUTDOWN_SQLSTATES.contains(&code.as_str());
-            let kind = if lost {
-                TxErrorKind::Connection
-            } else {
-                TxErrorKind::Sql
-            };
-            (kind, Some(code.to_string()))
-        }
-        SqlStateOf::DatabaseCodeAbsent | SqlStateOf::DatabaseCodeMalformed => {
-            (TxErrorKind::Sql, None)
-        }
-        SqlStateOf::ConnectionLost => (TxErrorKind::Connection, None),
-        SqlStateOf::NotADatabaseError => (TxErrorKind::Driver, None),
+fn parse_rerun_in_tx(args: &[String]) -> Result<TxRequest, String> {
+    let [driver, db_url, app_name, source_raw, order_key, on_conflict, idem_key, run_id, marker, gate, wait] =
+        args
+    else {
+        return Err(format!(
+            "rerun-in-tx takes 11 arguments, got {}",
+            args.len()
+        ));
+    };
+    task_run_id_from_raw(source_raw)?;
+    Ok(TxRequest {
+        driver: parse_tx_driver(driver)?,
+        db_url: with_application_name(db_url, app_name),
+        order: parse_order_insert(order_key, on_conflict)?,
+        gate: parse_tx_gate(run_id, marker, gate, wait)?,
+        action: TxAction::RerunIn {
+            source_task_id: source_raw.clone(),
+            idempotency_key: idem_key.clone(),
+        },
+    })
+}
+
+fn insert_order_sql(on_conflict: OnConflict) -> &'static str {
+    match on_conflict {
+        OnConflict::Fail => INSERT_ORDER_SQL,
+        OnConflict::DoNothing => INSERT_ORDER_IF_ABSENT_SQL,
     }
 }
 
-fn phase_error(phase: TxPhase, state: SqlStateOf, detail: String) -> TxPhaseError {
-    let (kind, sqlstate) = kind_of_sql_state(state);
+fn looks_connection(detail: &str) -> bool {
+    let d = detail.to_ascii_lowercase();
+    [
+        "connection",
+        "reset",
+        "broken pipe",
+        "closed",
+        "unexpected eof",
+        "eof",
+        "socket",
+        "timed out",
+    ]
+    .iter()
+    .any(|needle| d.contains(needle))
+}
+
+fn kind_for(sqlstate: Option<&str>, detail: &str) -> TxErrorKind {
+    match sqlstate {
+        Some(code)
+            if code.starts_with("08")
+                || matches!(code, "57P01" | "57P02" | "57P03") =>
+        {
+            TxErrorKind::Connection
+        }
+        Some(_) => TxErrorKind::Sql,
+        None if looks_connection(detail) => TxErrorKind::Connection,
+        None => TxErrorKind::Driver,
+    }
+}
+
+fn phase_error(phase: TxPhase, sqlstate: Option<String>, detail: String) -> TxPhaseError {
+    let kind = kind_for(sqlstate.as_deref(), &detail);
     TxPhaseError {
         phase,
         kind,
@@ -1380,8 +1861,6 @@ fn phase_error(phase: TxPhase, state: SqlStateOf, detail: String) -> TxPhaseErro
     }
 }
 
-/// A failed connect: no connection exists, so every cause is a connection
-/// error.
 fn connect_error(detail: String) -> TxPhaseError {
     TxPhaseError {
         phase: TxPhase::Connect,
@@ -1391,130 +1870,42 @@ fn connect_error(detail: String) -> TxPhaseError {
     }
 }
 
-fn sqlx_sql_state(error: &sqlx::Error) -> SqlStateOf {
-    <SqlxCaller<'_, '_> as CallerTransaction>::sql_state(error)
-}
-
-fn tokio_pg_sql_state(error: &tokio_postgres::Error) -> SqlStateOf {
-    <TokioPostgresCaller<'_, '_> as CallerTransaction>::sql_state(error)
-}
-
-/// The kind of a failed send in the caller's transaction: a failed statement
-/// by its SQLSTATE, a handle that could not connect as a connection error,
-/// every other error as a refusal of horsies. Pure.
-fn send_in_error_kind<D, I>(error: &TaskSendInError<D, I>) -> (TxErrorKind, Option<String>) {
-    match error {
-        TaskSendInError::StatementFailed { sql_state, .. } => kind_of_sql_state(*sql_state),
-        TaskSendInError::HandleConnectFailed(_) => (TxErrorKind::Connection, None),
-        TaskSendInError::Suppressed
-        | TaskSendInError::AsyncContext
-        | TaskSendInError::ValidationFailed { .. }
-        | TaskSendInError::PayloadTooLarge { .. }
-        | TaskSendInError::AppDatabaseNotDeclared(_)
-        | TaskSendInError::TransactionNotUsable { .. }
-        | TaskSendInError::ReleaseLineNewer { .. }
-        | TaskSendInError::ReleaseLineSuperseded { .. }
-        | TaskSendInError::ReleaseLineNotYetAdvanced { .. }
-        | TaskSendInError::ReleaseLineMigrationFailed { .. }
-        | TaskSendInError::TransactionOnOtherDatabase { .. }
-        | TaskSendInError::Refused { .. }
-        | TaskSendInError::HorsiesSchemaMissing { .. }
-        | TaskSendInError::ReleaseLineNotRead { .. }
-        | TaskSendInError::RowRefused { .. } => (TxErrorKind::Refused, None),
-    }
-}
-
-/// The kind of a failed rerun in the caller's transaction, by the rule of
-/// [`send_in_error_kind`]. Pure.
-fn rerun_in_error_kind<D, I>(error: &RerunInError<D, I>) -> (TxErrorKind, Option<String>) {
-    match error {
-        RerunInError::StatementFailed { sql_state, .. } => kind_of_sql_state(*sql_state),
-        RerunInError::HandleConnectFailed(_) => (TxErrorKind::Connection, None),
-        RerunInError::AsyncContext
-        | RerunInError::AppDatabaseNotDeclared(_)
-        | RerunInError::TransactionNotUsable { .. }
-        | RerunInError::ValidationFailed { .. }
-        | RerunInError::ReleaseLineNewer { .. }
-        | RerunInError::ReleaseLineSuperseded { .. }
-        | RerunInError::ReleaseLineNotYetAdvanced { .. }
-        | RerunInError::ReleaseLineMigrationFailed { .. }
-        | RerunInError::TransactionOnOtherDatabase { .. }
-        | RerunInError::Refused { .. }
-        | RerunInError::ClientFamilyMismatch { .. }
-        | RerunInError::UnknownStoredFamily(_)
-        | RerunInError::IdempotencyKeyRefused(_)
-        | RerunInError::RetryCodeNotDeclared { .. }
-        | RerunInError::TaskNotRegistered { .. }
-        | RerunInError::HorsiesSchemaMissing { .. }
-        | RerunInError::ReleaseLineNotRead { .. }
-        | RerunInError::RowRefused { .. } => (TxErrorKind::Refused, None),
-    }
-}
-
-fn send_phase_error(
-    (kind, sqlstate): (TxErrorKind, Option<String>),
-    detail: String,
-) -> TxPhaseError {
+fn reason_phase_error(reason: &impl Reason) -> TxPhaseError {
+    let code = Reason::code(reason).text();
+    let detail = Reason::detail(reason).to_owned();
+    let kind = if code == "CALLER_TRANSACTION_FAILED" {
+        TxErrorKind::Connection
+    } else {
+        TxErrorKind::Refused
+    };
     TxPhaseError {
         phase: TxPhase::SendIn,
         kind,
-        sqlstate,
-        detail,
+        sqlstate: None,
+        detail: format!("{code}: {detail}"),
     }
 }
 
-/// Run the send of `action` on `app_tx`: the command id text, or the typed
-/// error of the send.
-async fn run_tx_action<C: CallerTransaction>(
-    built: &FaultApp,
-    app_tx: &mut AppTransaction<'_, C>,
-    action: &TxAction,
-) -> Result<String, TxPhaseError> {
-    match action {
-        TxAction::SendIn {
-            kind: SendInKind::L47,
-            idempotency_key,
-            label,
-        } => built
-            .l47_send_in_echo
-            .send_in_with_options(
-                app_tx,
-                TaskSendOptions::new().idempotency_key(idempotency_key.clone()),
-                fault_l47_send_in_echo::Input {
-                    label: label.clone(),
-                },
-            )
-            .await
-            .map(|queued| queued.command_id().to_string())
-            .map_err(|error| send_phase_error(send_in_error_kind(&error), format!("{error}"))),
-        TxAction::SendIn {
-            kind: SendInKind::L48SendIn,
-            idempotency_key,
-            label,
-        } => built
-            .l48_send_in_echo
-            .send_in_with_options(
-                app_tx,
-                TaskSendOptions::new().idempotency_key(idempotency_key.clone()),
-                fault_l48_send_in_echo::Input {
-                    label: label.clone(),
-                },
-            )
-            .await
-            .map(|queued| queued.command_id().to_string())
-            .map_err(|error| send_phase_error(send_in_error_kind(&error), format!("{error}"))),
-        TxAction::RerunIn { command, policy } => {
-            rerun::rerun_task_in(&built.app, app_tx, command, policy)
-                .await
-                .map(|queued| queued.command_id().to_string())
-                .map_err(|error| send_phase_error(rerun_in_error_kind(&error), format!("{error}")))
-        }
+fn sqlx_sqlstate(error: &sqlx::Error) -> Option<String> {
+    match error {
+        sqlx::Error::Database(db) => db.code().map(|c| c.into_owned()),
+        sqlx::Error::Io(_) => Some("08006".to_owned()),
+        _ => None,
     }
 }
 
-/// After a queued send: write the ready marker and wait for the commit gate.
-///
-/// Errors: the marker could not be written (a ctl I/O failure).
+fn sqlx_phase_error(phase: TxPhase, error: &sqlx::Error) -> TxPhaseError {
+    phase_error(phase, sqlx_sqlstate(error), format!("{error}"))
+}
+
+fn tokio_pg_sqlstate(error: &tokio_postgres::Error) -> Option<String> {
+    error.code().map(|c| c.code().to_owned())
+}
+
+fn tokio_pg_phase_error(phase: TxPhase, error: &tokio_postgres::Error) -> TxPhaseError {
+    phase_error(phase, tokio_pg_sqlstate(error), format!("{error}"))
+}
+
 async fn hold_at_gate(gate: &TxGate, command_id: &str) -> Result<GateStep, String> {
     match gate {
         TxGate::Ungated => Ok(GateStep::Released),
@@ -1527,7 +1918,7 @@ async fn hold_at_gate(gate: &TxGate, command_id: &str) -> Result<GateStep, Strin
             write_marker(
                 run_id,
                 ready_marker,
-                &serde_json::json!({ "command_id": command_id }),
+                &json!({ "command_id": command_id }),
             )?;
             let released = wait_for_gate_async(run_id, commit_gate, wait.as_secs_f64()).await;
             Ok(if released {
@@ -1539,37 +1930,84 @@ async fn hold_at_gate(gate: &TxGate, command_id: &str) -> Result<GateStep, Strin
     }
 }
 
-fn insert_order_sql(on_conflict: OnConflict) -> &'static str {
-    match on_conflict {
-        OnConflict::Fail => INSERT_ORDER_SQL,
-        OnConflict::DoNothing => INSERT_ORDER_IF_ABSENT_SQL,
+async fn run_tx_action<C: horsies::CallerConnection>(
+    client: &Client,
+    caller: &mut horsies::CallerTransaction<'_, C>,
+    action: &TxAction,
+) -> Result<String, TxPhaseError> {
+    match action {
+        TxAction::SendIn {
+            kind,
+            idempotency_key,
+            label,
+        } => {
+            let key = Once::keep(idempotency_key.clone(), Duration::from_secs(RERUN_KEEP_S));
+            match kind {
+                SendInKind::L47 => caller
+                    .send_keyed(
+                        FaultL47SendInEcho::call(LabelInput {
+                            label: label.clone(),
+                        }),
+                        key,
+                    )
+                    .await
+                    .map(|held| held.call.to_string())
+                    .map_err(|reason| reason_phase_error(&reason)),
+                SendInKind::L48SendIn => caller
+                    .send_keyed(
+                        FaultL48SendInEcho::call(LabelInput {
+                            label: label.clone(),
+                        }),
+                        key,
+                    )
+                    .await
+                    .map(|held| held.call.to_string())
+                    .map_err(|reason| reason_phase_error(&reason)),
+            }
+        }
+        TxAction::RerunIn {
+            source_task_id,
+            idempotency_key,
+        } => {
+            let source_id = task_run_id_from_raw(source_task_id).map_err(|detail| {
+                TxPhaseError {
+                    phase: TxPhase::SendIn,
+                    kind: TxErrorKind::Refused,
+                    sqlstate: None,
+                    detail,
+                }
+            })?;
+            let source_ref = FaultL48RerunSource::ref_of(source_id);
+            let _ = client;
+            caller
+                .rerun_keyed(
+                    &source_ref,
+                    Once::keep(idempotency_key.clone(), Duration::from_secs(RERUN_KEEP_S)),
+                    "l48 fault rerun",
+                )
+                .await
+                .map(|held| held.call.to_string())
+                .map_err(|reason| reason_phase_error(&reason))
+        }
     }
 }
 
-/// One caller transaction on a sqlx pool of one connection. Every phase
-/// error becomes a [`TxOutcome`]; dropping an open transaction rolls it back.
-///
-/// Errors: the ready marker could not be written.
-async fn run_sqlx_tx(built: &FaultApp, request: &TxRequest) -> Result<TxOutcome, String> {
+async fn run_sqlx_tx(client: &Client, request: &TxRequest) -> Result<TxOutcome, String> {
     let pool = match PgPoolOptions::new()
         .max_connections(1)
         .connect(&request.db_url)
         .await
     {
         Ok(pool) => pool,
-        Err(error) => {
-            return Ok(TxOutcome::NotOpened {
-                error: connect_error(format!("{error}")),
-            })
-        }
+        Err(error) => return Ok(TxOutcome::NotOpened { error: connect_error(format!("{error}")) }),
     };
-    let outcome = run_sqlx_tx_on(built, &pool, request).await;
+    let outcome = run_sqlx_tx_on(client, &pool, request).await;
     pool.close().await;
     outcome
 }
 
 async fn run_sqlx_tx_on(
-    built: &FaultApp,
+    client: &Client,
     pool: &sqlx::PgPool,
     request: &TxRequest,
 ) -> Result<TxOutcome, String> {
@@ -1577,7 +2015,7 @@ async fn run_sqlx_tx_on(
         Ok(tx) => tx,
         Err(error) => {
             return Ok(TxOutcome::NotOpened {
-                error: phase_error(TxPhase::Begin, sqlx_sql_state(&error), format!("{error}")),
+                error: sqlx_phase_error(TxPhase::Begin, &error),
             })
         }
     };
@@ -1592,14 +2030,13 @@ async fn run_sqlx_tx_on(
             .await
         {
             return Ok(TxOutcome::NotOpened {
-                error: phase_error(TxPhase::Insert, sqlx_sql_state(&error), format!("{error}")),
+                error: sqlx_phase_error(TxPhase::Insert, &error),
             });
         }
     }
     let sent = {
-        let mut caller = SqlxCaller::new(&mut tx);
-        let mut app_tx = AppTransaction::new(&mut caller, &built.core_db);
-        run_tx_action(built, &mut app_tx, &request.action).await
+        let mut caller = client.transaction(&mut tx);
+        run_tx_action(client, &mut caller, &request.action).await
     };
     let command_id = match sent {
         Ok(command_id) => command_id,
@@ -1613,31 +2050,23 @@ async fn run_sqlx_tx_on(
         Ok(()) => TxOutcome::Committed { command_id },
         Err(error) => TxOutcome::CommitFailed {
             command_id,
-            error: phase_error(TxPhase::Commit, sqlx_sql_state(&error), format!("{error}")),
+            error: sqlx_phase_error(TxPhase::Commit, &error),
         },
     })
 }
 
-/// One caller transaction on one tokio-postgres connection, by the rules of
-/// [`run_sqlx_tx`].
-///
-/// Errors: the ready marker could not be written.
-async fn run_tokio_pg_tx(built: &FaultApp, request: &TxRequest) -> Result<TxOutcome, String> {
-    let (mut client, connection) =
-        match tokio_postgres::connect(&request.db_url, tokio_postgres::NoTls).await {
-            Ok(pair) => pair,
-            Err(error) => {
-                return Ok(TxOutcome::NotOpened {
-                    error: connect_error(format!("{error}")),
-                })
-            }
-        };
+async fn run_tokio_pg_tx(client: &Client, request: &TxRequest) -> Result<TxOutcome, String> {
+    let (mut pg_client, connection) = match tokio_postgres::connect(&request.db_url, NoTls).await {
+        Ok(pair) => pair,
+        Err(error) => {
+            return Ok(TxOutcome::NotOpened {
+                error: connect_error(format!("{error}")),
+            })
+        }
+    };
     let connection_task = tokio::spawn(connection);
-    let outcome = run_tokio_pg_tx_on(built, &mut client, request).await;
-    drop(client);
-    // The connection task ends once the client is gone; its own result (a
-    // reset socket after the fault) is not part of the outcome. The wait is
-    // bounded; the process exits after the outcome either way.
+    let outcome = run_tokio_pg_tx_on(client, &mut pg_client, request).await;
+    drop(pg_client);
     let _ = tokio::time::timeout(
         Duration::from_secs(TOKIO_PG_CONN_CLOSE_TIMEOUT_S),
         connection_task,
@@ -1647,19 +2076,15 @@ async fn run_tokio_pg_tx(built: &FaultApp, request: &TxRequest) -> Result<TxOutc
 }
 
 async fn run_tokio_pg_tx_on(
-    built: &FaultApp,
-    client: &mut tokio_postgres::Client,
+    client: &Client,
+    pg_client: &mut tokio_postgres::Client,
     request: &TxRequest,
 ) -> Result<TxOutcome, String> {
-    let mut tx = match client.transaction().await {
+    let mut tx = match pg_client.transaction().await {
         Ok(tx) => tx,
         Err(error) => {
             return Ok(TxOutcome::NotOpened {
-                error: phase_error(
-                    TxPhase::Begin,
-                    tokio_pg_sql_state(&error),
-                    format!("{error}"),
-                ),
+                error: tokio_pg_phase_error(TxPhase::Begin, &error),
             })
         }
     };
@@ -1669,22 +2094,17 @@ async fn run_tokio_pg_tx_on(
     } = &request.order
     {
         if let Err(error) = tx
-            .execute(insert_order_sql(*on_conflict), &[order_key])
+            .execute(insert_order_sql(*on_conflict), &[&order_key.as_str()])
             .await
         {
             return Ok(TxOutcome::NotOpened {
-                error: phase_error(
-                    TxPhase::Insert,
-                    tokio_pg_sql_state(&error),
-                    format!("{error}"),
-                ),
+                error: tokio_pg_phase_error(TxPhase::Insert, &error),
             });
         }
     }
     let sent = {
-        let mut caller = TokioPostgresCaller::new(&mut tx);
-        let mut app_tx = AppTransaction::new(&mut caller, &built.core_db);
-        run_tx_action(built, &mut app_tx, &request.action).await
+        let mut caller = client.transaction(&mut tx);
+        run_tx_action(client, &mut caller, &request.action).await
     };
     let command_id = match sent {
         Ok(command_id) => command_id,
@@ -1698,834 +2118,244 @@ async fn run_tokio_pg_tx_on(
         Ok(()) => TxOutcome::Committed { command_id },
         Err(error) => TxOutcome::CommitFailed {
             command_id,
-            error: phase_error(
-                TxPhase::Commit,
-                tokio_pg_sql_state(&error),
-                format!("{error}"),
-            ),
+            error: tokio_pg_phase_error(TxPhase::Commit, &error),
         },
     })
 }
 
-async fn run_caller_tx(built: &FaultApp, request: &TxRequest) -> Result<serde_json::Value, String> {
+async fn run_caller_tx(client: &Client, request: &TxRequest) -> Result<Value, String> {
     let outcome = match request.driver {
-        TxDriver::Sqlx => run_sqlx_tx(built, request).await?,
-        TxDriver::TokioPostgres => run_tokio_pg_tx(built, request).await?,
+        TxDriver::Sqlx => run_sqlx_tx(client, request).await?,
+        TxDriver::TokioPostgres => run_tokio_pg_tx(client, request).await?,
     };
     serde_json::to_value(&outcome).map_err(|e| format!("json encode: {e}"))
 }
 
-/// `send-in-tx <driver> <db_url> <app_name> <task_kind> <order_key|->
-/// <on_conflict_do_nothing> <idempotency_key> <label> <run_id>
-/// <ready_marker|-> <commit_gate|-> <gate_wait_s|->`.
-fn parse_send_in_tx(args: &[String]) -> Result<TxRequest, String> {
-    let [driver, db_url, app_name, task_kind, order_key, on_conflict, idem_key, label, run_id, marker, gate, wait] =
-        args
-    else {
-        return Err(format!("send-in-tx takes 12 arguments, got {}", args.len()));
-    };
-    Ok(TxRequest {
-        driver: parse_tx_driver(driver)?,
-        db_url: with_application_name(db_url, app_name),
-        order: parse_order_insert(order_key, on_conflict)?,
-        gate: parse_tx_gate(run_id, marker, gate, wait)?,
-        action: TxAction::SendIn {
-            kind: parse_send_in_kind(task_kind)?,
-            idempotency_key: idempotency_key_arg(idem_key)?,
-            label: label.clone(),
-        },
-    })
-}
-
-/// `rerun-in-tx <driver> <db_url> <app_name> <source_task_id> <order_key|->
-/// <on_conflict_do_nothing> <idempotency_key> <run_id> <ready_marker|->
-/// <commit_gate|-> <gate_wait_s|->`.
-fn parse_rerun_in_tx(args: &[String]) -> Result<TxRequest, String> {
-    let [driver, db_url, app_name, source_raw, order_key, on_conflict, idem_key, run_id, marker, gate, wait] =
-        args
-    else {
-        return Err(format!(
-            "rerun-in-tx takes 11 arguments, got {}",
-            args.len()
-        ));
-    };
-    let source_task_id = Uuid::parse_str(source_raw)
-        .map_err(|e| format!("bad source_task_id {source_raw:?}: {e}"))?;
-    Ok(TxRequest {
-        driver: parse_tx_driver(driver)?,
-        db_url: with_application_name(db_url, app_name),
-        order: parse_order_insert(order_key, on_conflict)?,
-        gate: parse_tx_gate(run_id, marker, gate, wait)?,
-        action: TxAction::RerunIn {
-            command: RerunCommand::new(source_task_id, None, Some(idem_key.clone())),
-            policy: rerun_policy()?,
-        },
-    })
-}
-
-fn send_command_read(
-    res: &CommandResult<TaskSendApplied<String, Infallible>, horsies::TaskSendRefused>,
-) -> CommandRead {
-    match res {
-        CommandResult::NotRecorded => CommandRead::NotRecorded,
-        CommandResult::Pending => CommandRead::Pending,
-        CommandResult::Applied(TaskSendApplied::Enqueued(handle)) => CommandRead::TaskEnqueued {
-            task_id: handle.task_id().to_string(),
-        },
-        CommandResult::Applied(TaskSendApplied::KeyReplayed(handle)) => {
-            CommandRead::TaskKeyReplayed {
-                task_id: handle.task_id().to_string(),
-            }
-        }
-        CommandResult::Refused(refusal) => CommandRead::Refused {
-            detail: format!("{refusal:?}"),
-        },
-    }
-}
-
-fn rerun_command_read(res: &CommandResult<RerunApplied, rerun::RerunRefused>) -> CommandRead {
-    match res {
-        CommandResult::NotRecorded => CommandRead::NotRecorded,
-        CommandResult::Pending => CommandRead::Pending,
-        CommandResult::Applied(RerunApplied::Enqueued {
-            new_task_id,
-            source_task_id,
-            rerun_root_task_id,
-        }) => CommandRead::RerunEnqueued {
-            task_id: new_task_id.to_string(),
-            source_task_id: source_task_id.to_string(),
-            rerun_root_task_id: rerun_root_task_id.to_string(),
-        },
-        CommandResult::Applied(RerunApplied::KeyReplayed { existing_task_id }) => {
-            CommandRead::RerunKeyReplayed {
-                task_id: existing_task_id.to_string(),
-            }
-        }
-        CommandResult::Refused(refusal) => CommandRead::Refused {
-            detail: format!("{refusal:?}"),
-        },
-    }
-}
-
-async fn read_command(
-    built: &FaultApp,
-    cmd_kind: &str,
-    cmd_text: &str,
-) -> Result<CommandRead, String> {
-    match cmd_kind {
-        "l47" => match built.l47_send_in_echo.parse_command_id(cmd_text) {
-            Ok(parsed) => built
-                .app
-                .command_result(&parsed)
-                .await
-                .map(|res| send_command_read(&res))
-                .map_err(|e| format!("command_result(l47) failed: {e}")),
-            Err(_) => Ok(CommandRead::NotParsed),
-        },
-        "l48_send_in" => match built.l48_send_in_echo.parse_command_id(cmd_text) {
-            Ok(parsed) => built
-                .app
-                .command_result(&parsed)
-                .await
-                .map(|res| send_command_read(&res))
-                .map_err(|e| format!("command_result(l48_send_in) failed: {e}")),
-            Err(_) => Ok(CommandRead::NotParsed),
-        },
-        "l48_rerun" => match rerun::parse_rerun_command_id(cmd_text) {
-            Ok(parsed) => built
-                .app
-                .command_result(&parsed)
-                .await
-                .map(|res| rerun_command_read(&res))
-                .map_err(|e| format!("command_result(l48_rerun) failed: {e}")),
-            Err(_) => Ok(CommandRead::NotParsed),
-        },
-        other => Err(format!("unknown cmd_kind {other:?}")),
-    }
-}
-
-fn result_read<E: CustomErrorCode>(
-    res: &Result<TaskOutcome<String, E>, horsies::ReadError>,
-) -> ResultRead {
-    match res {
-        Ok(TaskOutcome::Succeeded(value)) => ResultRead::Succeeded {
-            value: value.clone(),
-        },
-        Ok(TaskOutcome::Failed(error)) => ResultRead::Failed {
-            error_code: error.code().as_str().to_owned(),
-        },
-        Err(error) => ResultRead::ReadError {
-            detail: format!("{error}"),
-        },
-    }
-}
-
-async fn read_task_result(
-    built: &FaultApp,
-    task_kind: &str,
-    raw_id: &str,
-    wait_ms_raw: &str,
-) -> Result<ResultRead, String> {
-    let tid = Uuid::parse_str(raw_id).map_err(|e| format!("bad uuid {raw_id:?}: {e}"))?;
-    let wait_ms: u64 = wait_ms_raw
-        .parse()
-        .map_err(|e| format!("bad wait_ms {wait_ms_raw:?}: {e}"))?;
-    let limit = WaitLimit::Within(Duration::from_millis(wait_ms));
-    match task_kind {
-        "l47" | "l48_send_in" => Ok(result_read(
-            &built.app.get_result::<String, Infallible>(tid, limit).await,
-        )),
-        "l48_rerun" => Ok(result_read(
-            &built
-                .app
-                .get_result::<String, FaultTaskCode>(tid, limit)
-                .await,
-        )),
-        other => Err(format!("unknown task_kind {other:?}")),
-    }
-}
-
-/// The ids of every task named `task_name` in the default monitoring window,
-/// page by page, at most [`LIST_TASK_IDS_MAX_PAGES`] pages.
-///
-/// Errors: a monitoring read failed, or the pages ran out before the list ended.
-async fn list_task_ids(built: &FaultApp, task_name: &str) -> Result<Vec<String>, String> {
-    let window = resolve_monitoring_window(None, None, None)
-        .map_err(|e| format!("resolve_monitoring_window failed: {e}"))?;
-    let filters = TaskFilters {
-        task_names: vec![task_name.to_owned()],
-        ..TaskFilters::default()
-    };
-    let mut ids: Vec<String> = Vec::new();
-    let mut offset: i64 = 0;
-    for _ in 0..LIST_TASK_IDS_MAX_PAGES {
-        let query = TaskListQuery::new(window)
-            .with_filters(filters.clone())
-            .with_pagination(offset, MAX_TASK_PAGE_LIMIT)
-            .map_err(|e| format!("list-task-ids pagination failed: {e}"))?;
-        let page = monitoring::list_tasks(&built.app, &query)
-            .await
-            .map_err(|e| format!("list_tasks failed: {e}"))?;
-        ids.extend(page.rows.iter().map(|row| row.task_id.to_string()));
-        let read = i64::try_from(page.rows.len())
-            .map_err(|e| format!("list-task-ids page length: {e}"))?;
-        offset += read;
-        if read == 0 || offset >= page.total {
-            return Ok(ids);
-        }
-    }
-    Err(format!(
-        "list-task-ids {task_name:?}: more than {LIST_TASK_IDS_MAX_PAGES} pages of {MAX_TASK_PAGE_LIMIT}"
-    ))
-}
-pub async fn run_ctl(built: &FaultApp, args: &[String]) -> Result<serde_json::Value, String> {
+pub async fn run_ctl(client: &Client, args: &[String]) -> Result<Value, String> {
     match args {
         [cmd, timeout_raw] if cmd == "healthcheck" => {
-            let timeout_s: f64 = timeout_raw
-                .parse()
-                .map_err(|e| format!("bad timeout_s {timeout_raw:?}: {e}"))?;
+            let timeout_s = parse_finite(timeout_raw, "timeout_s")?;
             let deadline = Instant::now() + Duration::from_secs_f64(timeout_s.max(1.0));
             let mut last_err = String::new();
             while Instant::now() < deadline {
-                match built.healthcheck.send(()).await {
-                    Ok(handle) => {
+                match client.send(FaultHealthcheck::call(EmptyInput {})).await {
+                    SendOutcome::Sent(sent) => {
                         let rem = deadline
                             .saturating_duration_since(Instant::now())
-                            .min(Duration::from_secs(HEALTHCHECK_WAIT_SLICE_S));
-                        let limit =
-                            WaitLimit::Within(rem.max(Duration::from_millis(HEALTHCHECK_WAIT_MIN_MS)));
-                        match handle.get(limit).await {
-                            Ok(TaskOutcome::Succeeded(_)) => {
-                                return Ok(serde_json::json!({
-                                    "task_id": handle.task_id().to_string()
+                            .min(Duration::from_secs(HEALTHCHECK_WAIT_SLICE_S))
+                            .max(Duration::from_millis(HEALTHCHECK_WAIT_MIN_MS));
+                        match client.wait(&sent.run, rem).await {
+                            Ok(WaitAnswer::Completed(_)) => {
+                                return Ok(json!({
+                                    "task_id": task_id_uuid(sent.run.id())
                                 }));
                             }
-                            other => {
-                                last_err = format!("{other:?}");
-                            }
+                            other => last_err = format!("{other:?}"),
                         }
                     }
-                    Err(e) => {
-                        last_err = format!("{e}");
-                    }
+                    other => last_err = format!("{other:?}"),
                 }
                 tokio::time::sleep(Duration::from_millis(HEALTHCHECK_POLL_MS)).await;
             }
             Err(format!("healthcheck timed out: {last_err}"))
         }
         [cmd, prefix, count_raw] if cmd == "send-echo" => {
-            let count: usize = count_raw
-                .parse()
-                .map_err(|e| format!("bad count {count_raw:?}: {e}"))?;
-            let ids = send_echo_parallel(&built.echo, prefix, count).await?;
-            Ok(serde_json::json!({ "task_ids": ids }))
+            let count = parse_count(count_raw)?;
+            Ok(json!({ "task_ids": send_echo(client, prefix, count).await? }))
         }
         [cmd, run_id, ready_name, gate_name, prefix, count_raw] if cmd == "send-echo-gated" => {
-            let count: usize = count_raw
-                .parse()
-                .map_err(|e| format!("bad count {count_raw:?}: {e}"))?;
-            let _ = built
-                .app
-                .install_schema()
-                .await
-                .map_err(|e| format!("install_schema failed: {e}"))?;
-            write_marker(run_id, ready_name, &serde_json::json!({ "ready": true }))?;
+            let count = parse_count(count_raw)?;
+            ping_database(client).await?;
+            write_marker(run_id, ready_name, &json!({ "ready": true }))?;
             if !wait_for_gate_async(run_id, gate_name, GATED_SEND_WAIT_S).await {
-                return Err(format!("send-echo-gated timed out waiting for gate {gate_name:?}"));
+                return Err(format!(
+                    "send-echo-gated timed out waiting for gate {gate_name:?}"
+                ));
             }
-            let ids = send_echo_parallel(&built.echo, prefix, count).await?;
-            Ok(serde_json::json!({ "task_ids": ids }))
+            Ok(json!({ "task_ids": send_echo(client, prefix, count).await? }))
         }
         [cmd, run_id, prefix, count_raw, sleep_raw] if cmd == "send-l3-start" => {
-            let count: usize = count_raw
-                .parse()
-                .map_err(|e| format!("bad count {count_raw:?}: {e}"))?;
+            let count = parse_count(count_raw)?;
             let sleep_ms: u64 = sleep_raw
                 .parse()
                 .map_err(|e| format!("bad sleep_ms {sleep_raw:?}: {e}"))?;
-            let ids =
-                send_l3_start_parallel(&built.l3_start_probe, run_id, prefix, count, sleep_ms)
-                    .await?;
-            Ok(serde_json::json!({ "task_ids": ids }))
+            Ok(json!({
+                "task_ids": send_l3_start(client, run_id, prefix, count, sleep_ms).await?
+            }))
         }
         [cmd, run_id, ready_name, gate_name, prefix, count_raw, sleep_raw]
             if cmd == "send-l3-start-gated" =>
         {
-            let count: usize = count_raw
-                .parse()
-                .map_err(|e| format!("bad count {count_raw:?}: {e}"))?;
+            let count = parse_count(count_raw)?;
             let sleep_ms: u64 = sleep_raw
                 .parse()
                 .map_err(|e| format!("bad sleep_ms {sleep_raw:?}: {e}"))?;
-            let _ = built
-                .app
-                .install_schema()
-                .await
-                .map_err(|e| format!("install_schema failed: {e}"))?;
-            write_marker(run_id, ready_name, &serde_json::json!({ "ready": true }))?;
+            ping_database(client).await?;
+            write_marker(run_id, ready_name, &json!({ "ready": true }))?;
             if !wait_for_gate_async(run_id, gate_name, GATED_SEND_WAIT_S).await {
                 return Err(format!(
                     "send-l3-start-gated timed out waiting for gate {gate_name:?}"
                 ));
             }
-            let ids =
-                send_l3_start_parallel(&built.l3_start_probe, run_id, prefix, count, sleep_ms)
-                    .await?;
-            Ok(serde_json::json!({ "task_ids": ids }))
+            Ok(json!({
+                "task_ids": send_l3_start(client, run_id, prefix, count, sleep_ms).await?
+            }))
         }
         [cmd, run_id, case_id, retryable_raw, hold_raw] if cmd == "send-l2" => {
-            let retryable: bool = retryable_raw
-                .parse()
-                .map_err(|e| format!("bad retryable {retryable_raw:?}: {e}"))?;
-            let hold_timeout_s: f64 = hold_raw
-                .parse()
-                .map_err(|e| format!("bad hold_timeout_s {hold_raw:?}: {e}"))?;
-            let tid = if retryable {
-                built
-                    .l2_retryable
-                    .send(fault_l2_finalize_retryable::Input {
-                        run_id: run_id.clone(),
-                        case_id: case_id.clone(),
-                        hold_timeout_s,
-                    })
-                    .await
-                    .map_err(|e| format!("send-l2 retryable failed: {e}"))?
-                    .task_id()
-            } else {
-                built
-                    .l2_once
-                    .send(fault_l2_finalize_once::Input {
-                        run_id: run_id.clone(),
-                        case_id: case_id.clone(),
-                        hold_timeout_s,
-                    })
-                    .await
-                    .map_err(|e| format!("send-l2 once failed: {e}"))?
-                    .task_id()
+            let retryable = retryable_raw == "true";
+            let hold_timeout_s = parse_finite(hold_raw, "hold_timeout_s")?;
+            let payload = L2L5Input {
+                run_id: run_id.clone(),
+                case_id: case_id.clone(),
+                hold_timeout_s,
             };
-            Ok(serde_json::json!({ "task_id": tid.to_string() }))
-        }
-        [cmd, run_id, case_id, mode, retryable_raw, hold_raw] if cmd == "send-l5" => {
-            let retryable: bool = retryable_raw
-                .parse()
-                .map_err(|e| format!("bad retryable {retryable_raw:?}: {e}"))?;
-            let hold_timeout_s: f64 = hold_raw
-                .parse()
-                .map_err(|e| format!("bad hold_timeout_s {hold_raw:?}: {e}"))?;
-            let tid = match (mode.as_str(), retryable) {
-                ("ISOLATED", true) => built
-                    .l5_iso_retry
-                    .send(fault_l5_zombie::Input {
-                        run_id: run_id.clone(),
-                        case_id: case_id.clone(),
-                        hold_timeout_s,
-                    })
-                    .await
-                    .map_err(|e| format!("send-l5 iso retry failed: {e}"))?
-                    .task_id(),
-                ("ISOLATED", false) => built
-                    .l5_iso_default
-                    .send(fault_l5_zombie_default_policy::Input {
-                        run_id: run_id.clone(),
-                        case_id: case_id.clone(),
-                        hold_timeout_s,
-                    })
-                    .await
-                    .map_err(|e| format!("send-l5 iso default failed: {e}"))?
-                    .task_id(),
-                ("SHARED_ASYNC", true) => built
-                    .l5_shared_async
-                    .send(fault_l5_zombie_shared_async::Input {
-                        run_id: run_id.clone(),
-                        case_id: case_id.clone(),
-                        hold_timeout_s,
-                    })
-                    .await
-                    .map_err(|e| format!("send-l5 shared_async failed: {e}"))?
-                    .task_id(),
-                ("SHARED_THREAD", true) => built
-                    .l5_shared_thread
-                    .send(fault_l5_zombie_shared_thread::Input {
-                        run_id: run_id.clone(),
-                        case_id: case_id.clone(),
-                        hold_timeout_s,
-                    })
-                    .await
-                    .map_err(|e| format!("send-l5 shared_thread failed: {e}"))?
-                    .task_id(),
-                _ => {
-                    return Err(format!("unsupported send-l5 mode={mode} retryable={retryable}"));
+            let task_id = if retryable {
+                match client.send(FaultL2FinalizeRetryable::call(payload)).await {
+                    SendOutcome::Sent(sent) => task_id_uuid(sent.run.id()),
+                    other => return Err(format!("send-l2 retryable failed: {other:?}")),
+                }
+            } else {
+                match client.send(FaultL2FinalizeOnce::call(payload)).await {
+                    SendOutcome::Sent(sent) => task_id_uuid(sent.run.id()),
+                    other => return Err(format!("send-l2 once failed: {other:?}")),
                 }
             };
-            Ok(serde_json::json!({ "task_id": tid.to_string() }))
+            Ok(json!({ "task_id": task_id }))
+        }
+        [cmd, run_id, case_id, mode, retryable_raw, hold_raw] if cmd == "send-l5" => {
+            let retryable = retryable_raw == "true";
+            let hold_timeout_s = parse_finite(hold_raw, "hold_timeout_s")?;
+            let payload = L2L5Input {
+                run_id: run_id.clone(),
+                case_id: case_id.clone(),
+                hold_timeout_s,
+            };
+            let task_id = match (mode.as_str(), retryable) {
+                ("ISOLATED", true) => match client.send(FaultL5Zombie::call(payload)).await {
+                    SendOutcome::Sent(sent) => task_id_uuid(sent.run.id()),
+                    other => return Err(format!("send-l5 iso retry failed: {other:?}")),
+                },
+                ("ISOLATED", false) => {
+                    match client.send(FaultL5ZombieDefaultPolicy::call(payload)).await {
+                        SendOutcome::Sent(sent) => task_id_uuid(sent.run.id()),
+                        other => return Err(format!("send-l5 iso default failed: {other:?}")),
+                    }
+                }
+                ("SHARED_ASYNC", true) => {
+                    match client.send(FaultL5ZombieSharedAsync::call(payload)).await {
+                        SendOutcome::Sent(sent) => task_id_uuid(sent.run.id()),
+                        other => return Err(format!("send-l5 shared_async failed: {other:?}")),
+                    }
+                }
+                ("SHARED_THREAD", true) => {
+                    match client.send(FaultL5ZombieSharedThread::call(payload)).await {
+                        SendOutcome::Sent(sent) => task_id_uuid(sent.run.id()),
+                        other => return Err(format!("send-l5 shared_thread failed: {other:?}")),
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "unsupported send-l5 mode={mode} retryable={retryable}"
+                    ));
+                }
+            };
+            Ok(json!({ "task_id": task_id }))
         }
         [cmd, rest @ ..] if cmd == "task-details" => {
             let mut out = Vec::with_capacity(rest.len());
             for raw_id in rest {
-                let tid = Uuid::parse_str(raw_id)
-                    .map_err(|e| format!("bad uuid {raw_id:?}: {e}"))?;
-                let read = monitoring::get_task_detail(&built.app, tid)
-                    .await
-                    .map_err(|e| format!("get_task_detail({tid}) failed: {e}"))?;
-                match read {
-                    TaskDetailRead::Found(detail) => {
-                        out.push(serde_json::to_value(normalize_detail(&detail))
-                            .map_err(|e| format!("json encode: {e}"))?);
-                    }
-                    TaskDetailRead::NotFound(_) => {
-                        out.push(serde_json::Value::Null);
-                    }
-                }
+                out.push(match read_task_detail(client, raw_id).await? {
+                    Some(detail) => detail,
+                    None => Value::Null,
+                });
             }
-            Ok(serde_json::Value::Array(out))
+            Ok(Value::Array(out))
         }
         [cmd, timeout_raw, rest @ ..] if cmd == "wait-tasks" => {
-            let timeout_s: f64 = timeout_raw
-                .parse()
-                .map_err(|e| format!("bad timeout_s {timeout_raw:?}: {e}"))?;
-            let mut uuids = Vec::with_capacity(rest.len());
+            let timeout_s = parse_finite(timeout_raw, "timeout_s")?;
             for raw_id in rest {
-                uuids.push(
-                    Uuid::parse_str(raw_id).map_err(|e| format!("bad uuid {raw_id:?}: {e}"))?,
-                );
+                task_run_id_from_raw(raw_id)?;
             }
-            let deadline = Instant::now() + Duration::from_secs_f64(timeout_s.max(1.0));
-            let mut settled: BTreeMap<Uuid, NormalizedTaskDetail> = BTreeMap::new();
-            while settled.len() < uuids.len() && Instant::now() < deadline {
-                for &tid in &uuids {
-                    if settled.contains_key(&tid) {
-                        continue;
-                    }
-                    if let Ok(TaskDetailRead::Found(detail)) =
-                        monitoring::get_task_detail(&built.app, tid).await
-                    {
-                        if is_terminal_status(&detail.task_row.status) {
-                            settled.insert(tid, normalize_detail(&detail));
-                        }
-                    }
-                }
-                if settled.len() < uuids.len() {
-                    tokio::time::sleep(Duration::from_millis(WAIT_TASKS_POLL_MS)).await;
-                }
-            }
-            if settled.len() < uuids.len() {
-                return Err(format!(
-                    "wait-tasks timed out after {timeout_s}s: {}/{} terminal",
-                    settled.len(),
-                    uuids.len()
-                ));
-            }
-            let ordered: Vec<NormalizedTaskDetail> = uuids
-                .iter()
-                .filter_map(|tid| settled.get(tid).cloned())
-                .collect();
-            serde_json::to_value(ordered).map_err(|e| format!("json encode: {e}"))
+            wait_tasks_json(client, timeout_s, rest).await
         }
         [cmd, hostname, since_raw, timeout_raw] if cmd == "wait-worker-state" => {
-            let since_epoch_s: f64 = since_raw
-                .parse()
-                .map_err(|e| format!("bad since_epoch_s {since_raw:?}: {e}"))?;
-            let timeout_s: f64 = timeout_raw
-                .parse()
-                .map_err(|e| format!("bad timeout_s {timeout_raw:?}: {e}"))?;
-            let deadline = Instant::now() + Duration::from_secs_f64(timeout_s.max(1.0));
-            let mut last_err = String::new();
-            while Instant::now() < deadline {
-                match built.app.list_worker_states().await {
-                    Ok(states) => {
-                        for state in states {
-                            let snap_s = state.snapshot_at.timestamp() as f64
-                                + (f64::from(state.snapshot_at.timestamp_subsec_nanos()) / 1e9);
-                            if state.hostname == *hostname && snap_s >= since_epoch_s {
-                                return Ok(serde_json::json!({
-                                    "worker_id": state.worker_id,
-                                    "hostname": state.hostname,
-                                }));
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        last_err = format!("{e}");
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(WORKER_STATE_POLL_MS)).await;
-            }
-            Err(format!(
-                "worker state for hostname={hostname:?} not published within {timeout_s}s: {last_err}"
-            ))
+            let since_epoch_s = parse_finite(since_raw, "since_epoch_s")?;
+            let timeout_s = parse_finite(timeout_raw, "timeout_s")?;
+            wait_worker_state(client, hostname, since_epoch_s, timeout_s).await
         }
         [cmd, task_name] if cmd == "list-task-ids" => {
-            let ids = list_task_ids(built, task_name).await?;
-            Ok(serde_json::json!({ "task_ids": ids }))
+            Ok(json!({ "task_ids": list_task_ids(task_name).await? }))
         }
         [cmd, run_id, case_id, label] if cmd == "send-l48-rerun-source" => {
-            let handle = built
-                .l48_rerun_source
-                .send(fault_l48_rerun_source::Input {
+            let sent = client
+                .send(FaultL48RerunSource::call(RerunSourceInput {
                     run_id: run_id.clone(),
                     case_id: case_id.clone(),
                     label: label.clone(),
-                })
-                .await
-                .map_err(|e| format!("send-l48-rerun-source failed: {e}"))?;
-            Ok(serde_json::json!({ "task_id": handle.task_id().to_string() }))
+                }))
+                .await;
+            match sent {
+                SendOutcome::Sent(sent) => Ok(json!({ "task_id": task_id_uuid(sent.run.id()) })),
+                other => Err(format!("send-l48-rerun-source failed: {other:?}")),
+            }
         }
         [cmd, task_kind, idem_key, label] if cmd == "send-echo-keyed" => {
-            let opts = TaskSendOptions::new().idempotency_key(
-                IdempotencyKey::new(idem_key)
-                    .map_err(|e| format!("bad idempotency_key {idem_key:?}: {e}"))?,
-            );
-            let tid = match task_kind.as_str() {
-                "l47" => built
-                    .l47_send_in_echo
-                    .send_with_options(opts, fault_l47_send_in_echo::Input { label: label.clone() })
-                    .await
-                    .map_err(|e| format!("send-echo-keyed l47 failed: {e}"))?
-                    .task_id(),
-                "l48_send_in" => built
-                    .l48_send_in_echo
-                    .send_with_options(opts, fault_l48_send_in_echo::Input { label: label.clone() })
-                    .await
-                    .map_err(|e| format!("send-echo-keyed l48_send_in failed: {e}"))?
-                    .task_id(),
+            let key = Once::keep(idem_key.clone(), Duration::from_secs(RERUN_KEEP_S));
+            let outcome = match task_kind.as_str() {
+                "l47" => client
+                    .send_keyed(
+                        FaultL47SendInEcho::call(LabelInput {
+                            label: label.clone(),
+                        }),
+                        key,
+                    )
+                    .await,
+                "l48_send_in" => client
+                    .send_keyed(
+                        FaultL48SendInEcho::call(LabelInput {
+                            label: label.clone(),
+                        }),
+                        key,
+                    )
+                    .await,
                 other => return Err(format!("unknown task_kind {other:?}")),
             };
-            Ok(serde_json::json!({ "task_id": tid.to_string() }))
+            match outcome {
+                KeyedSendOutcome::Sent(sent) => {
+                    let _ = sent.already_sent;
+                    Ok(json!({ "task_id": task_id_uuid(sent.run.id()) }))
+                }
+                KeyedSendOutcome::KeyConflict(conflict) => Ok(json!({
+                    "task_id": task_id_uuid(conflict.run.id())
+                })),
+                KeyedSendOutcome::NotSent(reason) => {
+                    Err(format!("send-echo-keyed refused: {reason:?}"))
+                }
+                KeyedSendOutcome::MaybeSent(maybe) => {
+                    Err(format!("send-echo-keyed uncertain: {}", maybe.reason))
+                }
+            }
         }
         [cmd, task_kind, raw_id, wait_ms_raw] if cmd == "task-result" => {
-            let read = read_task_result(built, task_kind, raw_id, wait_ms_raw).await?;
-            serde_json::to_value(&read).map_err(|e| format!("json encode: {e}"))
+            read_task_result(client, task_kind, raw_id, wait_ms_raw).await
         }
         [cmd, cmd_kind, cmd_text] if cmd == "command-result" => {
-            let read = read_command(built, cmd_kind, cmd_text).await?;
-            serde_json::to_value(&read).map_err(|e| format!("json encode: {e}"))
+            read_command(client, cmd_kind, cmd_text, false).await
         }
-        [cmd, rest @ ..] if cmd == "send-in-tx" => run_caller_tx(built, &parse_send_in_tx(rest)?).await,
+        [cmd, cmd_kind, cmd_text, wait_raw] if cmd == "command-result" => {
+            if wait_raw != "wait" {
+                return Err(format!("unknown command-result flag {wait_raw:?}"));
+            }
+            read_command(client, cmd_kind, cmd_text, true).await
+        }
+        [cmd, rest @ ..] if cmd == "send-in-tx" => {
+            let request = parse_send_in_tx(rest)?;
+            run_caller_tx(client, &request).await
+        }
         [cmd, rest @ ..] if cmd == "rerun-in-tx" => {
-            run_caller_tx(built, &parse_rerun_in_tx(rest)?).await
+            let request = parse_rerun_in_tx(rest)?;
+            run_caller_tx(client, &request).await
         }
         _ => Err(format!("unknown ctl args: {args:?}")),
-    }
-}
-
-#[cfg(test)]
-mod caller_tx_tests {
-    use super::*;
-
-    fn database_state(code: &str) -> SqlStateOf {
-        SqlStateOf::Database(horsies::SqlStateCode::parse(code).expect("valid SQLSTATE"))
-    }
-
-    fn statement_failed(state: SqlStateOf) -> TaskSendInError<std::io::Error, String> {
-        TaskSendInError::StatementFailed {
-            database: horsies::AppDatabaseName::parse(APP_DB_NAME).expect("valid name"),
-            sql_state: state,
-            driver_error: std::io::Error::from(ErrorKind::ConnectionReset),
-        }
-    }
-
-    #[test]
-    fn kind_of_sql_state_names_each_state() {
-        assert_eq!(
-            kind_of_sql_state(database_state("08006")),
-            (TxErrorKind::Connection, Some("08006".to_owned()))
-        );
-        assert_eq!(
-            kind_of_sql_state(database_state("23505")),
-            (TxErrorKind::Sql, Some("23505".to_owned()))
-        );
-        assert_eq!(
-            kind_of_sql_state(database_state("57P01")),
-            (TxErrorKind::Connection, Some("57P01".to_owned()))
-        );
-        assert_eq!(
-            kind_of_sql_state(database_state("57014")),
-            (TxErrorKind::Sql, Some("57014".to_owned()))
-        );
-        assert_eq!(
-            kind_of_sql_state(SqlStateOf::DatabaseCodeAbsent),
-            (TxErrorKind::Sql, None)
-        );
-        assert_eq!(
-            kind_of_sql_state(SqlStateOf::DatabaseCodeMalformed),
-            (TxErrorKind::Sql, None)
-        );
-        assert_eq!(
-            kind_of_sql_state(SqlStateOf::ConnectionLost),
-            (TxErrorKind::Connection, None)
-        );
-        assert_eq!(
-            kind_of_sql_state(SqlStateOf::NotADatabaseError),
-            (TxErrorKind::Driver, None)
-        );
-    }
-
-    #[test]
-    fn sqlx_errors_follow_the_adapter_rule() {
-        let reset = sqlx::Error::Io(std::io::Error::from(ErrorKind::ConnectionReset));
-        assert_eq!(
-            kind_of_sql_state(sqlx_sql_state(&reset)).0,
-            TxErrorKind::Connection
-        );
-        let protocol = sqlx::Error::Protocol("unexpected message".to_owned());
-        assert_eq!(
-            kind_of_sql_state(sqlx_sql_state(&protocol)).0,
-            TxErrorKind::Driver
-        );
-        assert_eq!(
-            kind_of_sql_state(sqlx_sql_state(&sqlx::Error::PoolTimedOut)).0,
-            TxErrorKind::Driver
-        );
-        assert_eq!(
-            kind_of_sql_state(sqlx_sql_state(&sqlx::Error::PoolClosed)).0,
-            TxErrorKind::Driver
-        );
-    }
-
-    #[test]
-    fn tokio_postgres_error_without_code_or_closed_connection_is_a_driver_error() {
-        // `__private_api_timeout` is doc-hidden; it exists in the `=0.7.18` pin.
-        let timeout = tokio_postgres::Error::__private_api_timeout();
-        assert_eq!(
-            kind_of_sql_state(tokio_pg_sql_state(&timeout)).0,
-            TxErrorKind::Driver
-        );
-    }
-
-    #[test]
-    fn send_in_errors_classify_by_statement_state_and_refusal() {
-        assert_eq!(
-            send_in_error_kind(&statement_failed(SqlStateOf::ConnectionLost)),
-            (TxErrorKind::Connection, None)
-        );
-        assert_eq!(
-            send_in_error_kind(&statement_failed(database_state("08003"))),
-            (TxErrorKind::Connection, Some("08003".to_owned()))
-        );
-        assert_eq!(
-            send_in_error_kind(&statement_failed(database_state("42P01"))),
-            (TxErrorKind::Sql, Some("42P01".to_owned()))
-        );
-        assert_eq!(
-            send_in_error_kind(&TaskSendInError::<std::io::Error, String>::Suppressed),
-            (TxErrorKind::Refused, None)
-        );
-    }
-
-    #[test]
-    fn rerun_in_errors_classify_by_statement_state_and_refusal() {
-        let failed = RerunInError::<std::io::Error, String>::StatementFailed {
-            database: horsies::AppDatabaseName::parse(APP_DB_NAME).expect("valid name"),
-            sql_state: SqlStateOf::ConnectionLost,
-            driver_error: std::io::Error::from(ErrorKind::BrokenPipe),
-        };
-        assert_eq!(
-            rerun_in_error_kind(&failed),
-            (TxErrorKind::Connection, None)
-        );
-        assert_eq!(
-            rerun_in_error_kind(&RerunInError::<std::io::Error, String>::AsyncContext),
-            (TxErrorKind::Refused, None)
-        );
-    }
-
-    #[test]
-    fn gate_arguments_are_all_absent_or_all_given() {
-        assert_eq!(parse_tx_gate("r", "-", "-", "-"), Ok(TxGate::Ungated));
-        assert_eq!(
-            parse_tx_gate("r", "open.json", "go", "45"),
-            Ok(TxGate::Gated {
-                run_id: "r".to_owned(),
-                ready_marker: "open.json".to_owned(),
-                commit_gate: "go".to_owned(),
-                wait: Duration::from_secs(45),
-            })
-        );
-        assert!(parse_tx_gate("r", "open.json", "-", "45").is_err());
-        assert!(parse_tx_gate("r", "-", "go", "-").is_err());
-        assert!(parse_tx_gate("r", "open.json", "go", "-").is_err());
-        assert!(parse_tx_gate("r", "open.json", "go", "0").is_err());
-        assert!(parse_tx_gate("r", "open.json", "go", "-3").is_err());
-        assert!(parse_tx_gate("r", "open.json", "go", "soon").is_err());
-    }
-
-    #[test]
-    fn order_arguments_parse_to_skip_or_insert() {
-        assert_eq!(parse_order_insert("-", "false"), Ok(OrderInsert::Skip));
-        assert_eq!(
-            parse_order_insert("k1", "true"),
-            Ok(OrderInsert::Insert {
-                order_key: "k1".to_owned(),
-                on_conflict: OnConflict::DoNothing,
-            })
-        );
-        assert_eq!(
-            parse_order_insert("k1", "false"),
-            Ok(OrderInsert::Insert {
-                order_key: "k1".to_owned(),
-                on_conflict: OnConflict::Fail,
-            })
-        );
-        assert!(parse_order_insert("k1", "maybe").is_err());
-        assert!(parse_tx_driver("diesel").is_err());
-        assert!(parse_send_in_kind("l49").is_err());
-    }
-
-    #[test]
-    fn send_in_tx_takes_exactly_twelve_arguments() {
-        let short: Vec<String> = ["sqlx", "postgresql://h/db"].map(str::to_owned).to_vec();
-        assert!(parse_send_in_tx(&short).is_err());
-        let full: Vec<String> = [
-            "sqlx",
-            "postgresql://h/db?application_name=old",
-            "fault_app",
-            "l47",
-            "order-1",
-            "false",
-            "key-1",
-            "label-1",
-            "run-1",
-            "-",
-            "-",
-            "-",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        let request = parse_send_in_tx(&full).expect("valid arguments");
-        assert_eq!(request.driver, TxDriver::Sqlx);
-        assert_eq!(
-            request.db_url,
-            "postgresql://h/db?application_name=fault_app"
-        );
-        assert_eq!(request.gate, TxGate::Ungated);
-    }
-
-    #[test]
-    fn outcome_json_has_the_shape_the_harness_parses() {
-        let commit_failed = TxOutcome::CommitFailed {
-            command_id: "c1".to_owned(),
-            error: TxPhaseError {
-                phase: TxPhase::Commit,
-                kind: TxErrorKind::Connection,
-                sqlstate: None,
-                detail: "reset".to_owned(),
-            },
-        };
-        assert_eq!(
-            serde_json::to_value(&commit_failed).expect("encodes"),
-            serde_json::json!({
-                "outcome": "commit_failed",
-                "command_id": "c1",
-                "error": {"phase": "commit", "kind": "connection", "sqlstate": null, "detail": "reset"},
-            })
-        );
-        let not_opened = TxOutcome::NotOpened {
-            error: TxPhaseError {
-                phase: TxPhase::Insert,
-                kind: TxErrorKind::Sql,
-                sqlstate: Some("23505".to_owned()),
-                detail: "duplicate".to_owned(),
-            },
-        };
-        assert_eq!(
-            serde_json::to_value(&not_opened).expect("encodes"),
-            serde_json::json!({
-                "outcome": "not_opened",
-                "error": {"phase": "insert", "kind": "sql", "sqlstate": "23505", "detail": "duplicate"},
-            })
-        );
-        assert_eq!(
-            serde_json::to_value(TxOutcome::Committed {
-                command_id: "c2".to_owned()
-            })
-            .expect("encodes"),
-            serde_json::json!({"outcome": "committed", "command_id": "c2"})
-        );
-        assert_eq!(
-            serde_json::to_value(TxOutcome::GateNotReleased {
-                command_id: "c3".to_owned()
-            })
-            .expect("encodes"),
-            serde_json::json!({"outcome": "gate_not_released", "command_id": "c3"})
-        );
-        assert_eq!(
-            serde_json::to_value(CommandRead::NotParsed).expect("encodes"),
-            serde_json::json!({"kind": "not_parsed"})
-        );
-        assert_eq!(
-            serde_json::to_value(CommandRead::RerunEnqueued {
-                task_id: "t".to_owned(),
-                source_task_id: "s".to_owned(),
-                rerun_root_task_id: "r".to_owned(),
-            })
-            .expect("encodes"),
-            serde_json::json!({
-                "kind": "rerun_enqueued",
-                "task_id": "t",
-                "source_task_id": "s",
-                "rerun_root_task_id": "r",
-            })
-        );
-        assert_eq!(
-            serde_json::to_value(ResultRead::Failed {
-                error_code: "E".to_owned()
-            })
-            .expect("encodes"),
-            serde_json::json!({"kind": "failed", "error_code": "E"})
-        );
-    }
-
-    #[test]
-    fn rerun_policy_is_thirty_days_kept_input_one_day_reservation() {
-        let policy = rerun_policy().expect("valid policy");
-        let expected = RerunEnqueuePolicy::new(
-            EnqueueRetention::Period(
-                RetentionDays::parse_period(chrono::Duration::days(30)).expect("30 days"),
-            ),
-            true,
-            chrono::Duration::hours(24),
-        )
-        .expect("valid policy");
-        assert_eq!(policy, expected);
     }
 }
