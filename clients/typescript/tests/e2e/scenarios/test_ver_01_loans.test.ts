@@ -138,7 +138,11 @@ describe("VER-01 a patch keeps old runs on the old path and new runs on the new 
               const events = await invariants.history(appNew, run);
 
               assert.deepEqual(invariants.eventsOf(events, "WORKFLOW_RUN_QUARANTINED_EVENT"), [], loan);
-              await invariants.checkSignalsOnce(appNew, run, ["DELIVERED"]);
+              await invariants.checkSignalsOnce(
+                appNew,
+                run,
+                [["DELIVERED", invariants.SignalResolution.CONSUMED]],
+              );
               await invariants.checkOrigin(appNew, run, { kind: "SENT_BY_CALLER" });
             }
 

@@ -24,7 +24,9 @@ import {
   type BatchReport,
   type OrderError,
   type OrderIn,
+  type PackIn,
   type PackItemIn,
+  type Packed,
   type PackedItem,
   type Program,
   type Shipment,
@@ -36,8 +38,6 @@ const GATED_BODIES_AT_KILL = 3;
 
 /** Pack bodies that must stand at the gate before the kill: one more than any single order's, so the kill hits more
  * than one child graph. */
-const ZERO_WAIT = H.Duration.microseconds(0);
-
 const BATCH: Batch = {
   batchId: "b1",
   orders: [
@@ -254,33 +254,107 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
             assert.deepEqual(nodeO3.value.outcome, failed, JSON.stringify(nodeO3));
           }
 
-          const o3GraphId = await invariants.stepRunId(app, o3Run, 2, prog.packOrder);
+          const packGraphs = new Map<string, H.GraphRunRef<PackIn, Packed>>();
 
-          assert.ok(o3GraphId !== undefined, "o3 made no child graph");
+          for (const order of BATCH.orders) {
+            const orderRun = helpersH.must(orders.get(order.orderId), `missing order run ${order.orderId}`);
+            const graphId = await invariants.stepRunId(app, orderRun, 2, prog.packOrder);
 
-          if (o3GraphId === undefined) {
-            throw new Error("o3 made no child graph");
+            assert.ok(graphId !== undefined, `${order.orderId} made no child graph`);
+
+            if (graphId === undefined) {
+              throw new Error(`${order.orderId} made no child graph`);
+            }
+
+            packGraphs.set(order.orderId, prog.packOrder.ref(graphId as H.WorkflowRunId));
           }
 
-          const o3Graph = prog.packOrder.ref(o3GraphId as H.WorkflowRunId);
-          const o3End = await invariants.waitWorkflow(app, o3Graph, ZERO_WAIT);
+          for (const order of BATCH.orders) {
+            if (order.damagedItem !== undefined) {
+              continue;
+            }
 
-          assert.equal((o3End as { readonly kind: string }).kind, "NOT_COMPLETED", JSON.stringify(o3End));
+            const graph = helpersH.must(packGraphs.get(order.orderId), `missing pack graph of ${order.orderId}`);
+
+            const packed: Packed = {
+              orderId: order.orderId,
+              items: order.items.filter((item) => item !== order.damagedItem),
+            };
+
+            await invariants.checkWorkflowEnd(app, graph, "COMPLETED", { kind: "COMPLETED", value: packed });
+          }
+
+          const o3Graph = helpersH.must(packGraphs.get("o3"), "missing pack graph of o3");
+
+          await invariants.checkEndReads(
+            app,
+            o3Graph,
+            "FAILED",
+            (outcome) => {
+              const value = outcome as {
+                readonly kind?: string;
+                readonly reason?: { readonly kind?: string; readonly code?: string };
+              };
+
+              return value.kind === "NOT_COMPLETED"
+                && value.reason?.kind === "END_JOIN_NOT_MET"
+                && value.reason.code === "END_JOIN_NOT_MET";
+            },
+            { subject: "pack_order(o3)" },
+          );
+          const o3Event = await invariants.endEvent(app, o3Graph);
+
           assert.equal(
-            (o3End as { readonly reason?: { readonly kind?: string } }).reason?.kind,
+            (o3Event.ended as { readonly cause?: unknown }).cause,
             "END_JOIN_NOT_MET",
-            JSON.stringify(o3End),
+            JSON.stringify(o3Event),
           );
 
           const packG = await app.step(o3Graph, "pack_g", prog.packItem);
 
           assert.equal(packG.kind, "FOUND", JSON.stringify(packG));
 
-          if (packG.kind === "FOUND") {
-            assert.deepEqual(packG.value.outcome, { kind: "ITEM_DAMAGED", item: "g" }, JSON.stringify(packG));
-            assert.equal(packG.value.facts.state, "ENDED", JSON.stringify(packG));
-            assert.equal(packG.value.facts.end, "FAILED", JSON.stringify(packG));
+          if (packG.kind !== "FOUND") {
+            throw new Error(JSON.stringify(packG));
           }
+
+          assert.deepEqual(packG.value.outcome, { kind: "ITEM_DAMAGED", item: "g" }, JSON.stringify(packG));
+          const packGFacts = packG.value.facts;
+
+          assert.equal(packGFacts.state, "ENDED", JSON.stringify(packG));
+
+          if (packGFacts.state !== "ENDED") {
+            throw new Error(JSON.stringify(packGFacts));
+          }
+
+          assert.equal(packGFacts.end, "FAILED", JSON.stringify(packG));
+          assert.equal(packGFacts.run.kind, "RUN", JSON.stringify(packGFacts));
+
+          if (packGFacts.run.kind !== "RUN") {
+            throw new Error(JSON.stringify(packGFacts));
+          }
+
+          const packGAttempts = await invariants.attempts(
+            app,
+            prog.packItem.ref(packGFacts.run.run as H.TaskRunId),
+          );
+
+          assert.equal(packGAttempts.length, 1, JSON.stringify(packGAttempts));
+          const packGAttempt = helpersH.must(packGAttempts[0], "missing pack_g attempt");
+
+          assert.equal(packGAttempt.kind, "ENDED", JSON.stringify(packGAttempt));
+
+          if (packGAttempt.kind !== "ENDED") {
+            throw new Error(JSON.stringify(packGAttempt));
+          }
+
+          assert.equal(packGAttempt.end.kind, "ATTEMPT_FAILED", JSON.stringify(packGAttempt));
+
+          if (packGAttempt.end.kind !== "ATTEMPT_FAILED") {
+            throw new Error(JSON.stringify(packGAttempt));
+          }
+
+          assert.equal(packGAttempt.end.error.code, "ITEM_DAMAGED", JSON.stringify(packGAttempt));
 
           const seal = await app.step(o3Graph, "seal", prog.sealBox);
 
@@ -338,17 +412,29 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
             }
           }
 
+          const damagedItem = BATCH.orders.find((order) => order.damagedItem !== undefined)?.damagedItem;
+
+          assert.ok(damagedItem !== undefined, "BATCH has no damaged order");
+
+          if (damagedItem === undefined) {
+            throw new Error("BATCH has no damaged order");
+          }
+
           for (const [key, run] of packs) {
             const facts = await invariants.attempts(app, run);
+            const damaged = key === `o3:${damagedItem}`;
 
             const lost = invariants.checkLostThenRetried(facts, {
               worker: killedWorker,
               subject: `pack ${key}`,
+              lastCompleted: !damaged,
             });
 
-            if (gatedAtKill.has(key)) {
-              assert.equal(lost, 1, `pack ${key} stood at the gate at the kill and lost ${String(lost)} attempts`);
-            }
+            assert.equal(
+              lost,
+              gatedAtKill.has(key) ? 1 : 0,
+              `pack ${key}: ${String(lost)} lost attempts, ${JSON.stringify(facts)}`,
+            );
 
             starts[invariants.pairKey("pack", key)] = 1 + (gatedAtKill.has(key) ? 1 : 0);
           }
@@ -357,12 +443,22 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
           await invariants.checkTokensGrow(url, "pack");
 
           // signals_once, crash_traceable for wake-ups, lineage, no_stuck_run.
-          await invariants.checkSignalsOnce(app, helpersH.must(orders.get("o1"), "missing o1"), ["DELIVERED"]);
-          await invariants.checkSignalsOnce(app, helpersH.must(orders.get("o2"), "missing o2"), ["BUFFERED"]);
+          const consumed = invariants.SignalResolution.CONSUMED;
+
+          await invariants.checkSignalsOnce(
+            app,
+            helpersH.must(orders.get("o1"), "missing o1"),
+            [["DELIVERED", consumed]],
+          );
+          await invariants.checkSignalsOnce(
+            app,
+            helpersH.must(orders.get("o2"), "missing o2"),
+            [["BUFFERED", consumed]],
+          );
           await invariants.checkSignalsOnce(app, helpersH.must(orders.get("o3"), "missing o3"), []);
 
           for (const run of [root, ...orders.values()]) {
-            await invariants.checkLostWakeUps(app, run, killedWorker);
+            await invariants.checkLostWakeUps(app, run, killedWorker, { requireLoss: false });
           }
 
           for (const [orderId, run] of orders) {

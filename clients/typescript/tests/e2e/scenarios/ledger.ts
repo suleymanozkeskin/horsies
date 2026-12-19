@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS e2e_body_starts (
     attempt integer NOT NULL,
     fencing_token bigint NOT NULL,
     pid integer NOT NULL,
-    started_at timestamptz NOT NULL DEFAULT clock_timestamp()
+    started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    task_run_id text
 );
 CREATE TABLE IF NOT EXISTS e2e_effects (
     effect text NOT NULL,
@@ -68,6 +69,7 @@ export interface BodyStart {
   readonly fencingToken: number;
   readonly pid: number;
   readonly startedAt: Date;
+  readonly taskRunId: string | null;
 }
 
 export interface Effect {
@@ -140,7 +142,7 @@ export async function openGate(url: string, gate: string): Promise<void> {
 export async function bodyStarts(url: string, body?: string): Promise<BodyStart[]> {
   return await withClient(url, async (client) => {
     const picked = await client.query(
-      "SELECT body, key, operation_key, attempt, fencing_token, pid, started_at FROM e2e_body_starts"
+      "SELECT body, key, operation_key, attempt, fencing_token, pid, started_at, task_run_id FROM e2e_body_starts"
       + " WHERE $1::text IS NULL OR body = $1 ORDER BY id",
       [body ?? null],
     );
@@ -153,6 +155,7 @@ export async function bodyStarts(url: string, body?: string): Promise<BodyStart[
       fencingToken: Number(row.fencing_token),
       pid: Number(row.pid),
       startedAt: row.started_at instanceof Date ? row.started_at : new Date(String(row.started_at)),
+      taskRunId: row.task_run_id === null || row.task_run_id === undefined ? null : String(row.task_run_id),
     }));
   });
 }
@@ -232,11 +235,16 @@ export async function effectTimes(url: string, effect: string): Promise<Map<stri
 
 // --- Body side
 
-const START_SQL = "INSERT INTO e2e_body_starts (body, key, operation_key, attempt, fencing_token, pid) VALUES ($1, $2, $3, $4, $5, $6)";
+const START_SQL = "INSERT INTO e2e_body_starts (body, key, operation_key, attempt, fencing_token, pid, task_run_id) VALUES ($1, $2, $3, $4, $5, $6, $7)";
 const EFFECT_SQL = "INSERT INTO e2e_effects (effect, key, operation_key, attempt, fencing_token) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (effect, key) DO NOTHING RETURNING effect";
 const REPEAT_SQL = "INSERT INTO e2e_effect_repeats (effect, key, operation_key, attempt, fencing_token) VALUES ($1, $2, $3, $4, $5)";
 
-export async function recordStart(body: string, key: string, facts: AttemptFacts): Promise<void> {
+export async function recordStart(
+  body: string,
+  key: string,
+  facts: AttemptFacts,
+  options: { readonly taskRunId?: string | undefined } = {},
+): Promise<void> {
   await withClient(databaseUrl(), async (client) => {
     await client.query(START_SQL, [
       body,
@@ -245,6 +253,7 @@ export async function recordStart(body: string, key: string, facts: AttemptFacts
       facts.attempt,
       facts.fencingToken,
       process.pid,
+      options.taskRunId ?? null,
     ]);
   });
 }

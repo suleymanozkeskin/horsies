@@ -211,11 +211,43 @@ async function runFleet(
 
     assert.deepEqual(swept, { kind: "COMPLETED", value: { stage: "tidy", label: SWEEPER } });
     await invariants.checkWorkflowEnd(app, sweeper, "COMPLETED", swept);
-    await helpers.waitForEnd(app, listener, { bound: harness.RECOVERY_BOUND });
+    const listenerWaited = await helpers.waitForEnd(app, listener, { bound: harness.RECOVERY_BOUND });
+
     await checkCancelledByReads(app, listener, "CANCELLED_BY_RUN");
+    const listenerCauses = await invariants.stateCauses(app, listener);
+
+    assert.equal(
+      listenerCauses.filter((cause) => cause === "ENDING_BY_RUN_CANCEL").length,
+      1,
+      `listener: ${JSON.stringify(listenerCauses)}`,
+    );
+    const listenerAccepted = invariants.eventsOf(await invariants.history(app, listener), "SIGNAL_ACCEPTED_EVENT");
+
+    assert.equal(listenerAccepted.length, 1, JSON.stringify(listenerAccepted));
+    const accepted = helpersH.must(listenerAccepted[0], "the listener accepted no signal");
+    const delivery = accepted.delivery;
+
+    assert.ok(
+      delivery === "DELIVERED" || delivery === "BUFFERED",
+      JSON.stringify(listenerAccepted),
+    );
+    await invariants.checkSignalsOnce(app, listener, [[delivery, invariants.SignalResolution.CONSUMED]]);
     await ledger.openGate(url, `hold:${LISTENER}`);
-    await helpers.waitForEnd(app, idler, { bound: harness.RECOVERY_BOUND });
+    const idlerWaited = await helpers.waitForEnd(app, idler, { bound: harness.RECOVERY_BOUND });
+
     await checkCancelledByReads(app, idler, "END_WINDOW_PASSED");
+    const idlerCauses = await invariants.stateCauses(app, idler);
+
+    assert.equal(
+      idlerCauses.filter((cause) => cause === "ENDING_BY_END_WINDOW").length,
+      1,
+      `idler: ${JSON.stringify(idlerCauses)}`,
+    );
+    assert.equal(
+      invariants.eventsOf(await invariants.history(app, idler), "END_REQUESTED_EVENT").length,
+      1,
+      "the end request was recorded twice",
+    );
 
     // Each command appears once in the history of its target, with the cause of a command of a run.
     const sweeperCauses = await invariants.stateCauses(app, sweeper);
@@ -250,7 +282,7 @@ async function runFleet(
       .filter((event) => event.endedHow === "WORKER_LOST");
 
     assert.equal(lost.length, 1, `the supervisor lost ${String(lost.length)} wake-ups, expected 1: ${JSON.stringify(lost)}`);
-    await invariants.checkLostWakeUps(app, root, killedWorker);
+    await invariants.checkLostWakeUps(app, root, killedWorker, { requireLoss: true });
 
     const holdStep = helpersH.must(
       (await invariants.steps(app, listener)).find((step) => step.kind === "TASK"),
@@ -267,7 +299,66 @@ async function runFleet(
     const attempts = await invariants.attempts(app, holdRun);
 
     assert.equal(attempts.length, 2, JSON.stringify(attempts));
-    assert.equal(invariants.checkLostThenRetried(attempts, { worker: killedWorker, subject: "hold" }), 1);
+    assert.equal(
+      invariants.checkLostThenRetried(attempts, { worker: killedWorker, subject: "hold", lastCompleted: false }),
+      1,
+    );
+
+    const tidyStep = helpersH.must(
+      (await invariants.steps(app, sweeper)).find((step) => step.kind === "TASK"),
+      "the sweeper has no TASK step",
+    );
+
+    const tidyRead = await app.step(sweeper, tidyStep.number, prog.tidy);
+
+    assert.equal(tidyRead.kind, "FOUND", JSON.stringify(tidyRead));
+
+    if (tidyRead.kind !== "FOUND") {
+      throw new Error(JSON.stringify(tidyRead));
+    }
+
+    const tidyFacts = tidyRead.value.facts as H.StepFacts;
+
+    assert.ok("run" in tidyFacts && tidyFacts.run.kind === "RUN", JSON.stringify(tidyFacts));
+
+    if (!("run" in tidyFacts) || tidyFacts.run.kind !== "RUN") {
+      throw new Error(JSON.stringify(tidyFacts));
+    }
+
+    const tidyRun = prog.tidy.ref(tidyFacts.run.run as H.TaskRunId);
+
+    const checkpointSteps = (await invariants.steps(app, root))
+      .filter((step) => step.kind === "INLINE_TASK" || step.kind === "TASK");
+
+    assert.equal(checkpointSteps.length, 1, JSON.stringify(checkpointSteps));
+    const checkpointStep = helpersH.must(checkpointSteps[0], "the supervisor has no checkpoint step");
+    const checkpointRead = await app.step(root, checkpointStep.number, prog.checkpoint);
+
+    assert.equal(checkpointRead.kind, "FOUND", JSON.stringify(checkpointRead));
+
+    if (checkpointRead.kind !== "FOUND") {
+      throw new Error(JSON.stringify(checkpointRead));
+    }
+
+    const checkpointFacts = checkpointRead.value.facts as H.StepFacts;
+
+    assert.ok("run" in checkpointFacts && checkpointFacts.run.kind === "RUN", JSON.stringify(checkpointFacts));
+
+    if (!("run" in checkpointFacts) || checkpointFacts.run.kind !== "RUN") {
+      throw new Error(JSON.stringify(checkpointFacts));
+    }
+
+    const checkpointRun = prog.checkpoint.ref(checkpointFacts.run.run as H.TaskRunId);
+
+    const taskOrigins: readonly (readonly [invariants.AnyTaskRunRef, H.Origin])[] = [
+      [tidyRun, { kind: "SENT_BY_RUN", run: sweeper.id, step: tidyStep.number }],
+      [checkpointRun, { kind: "SENT_BY_RUN", run: root.id, step: checkpointStep.number }],
+      [holdRun, { kind: "SENT_BY_RUN", run: listener.id, step: holdStep.number }],
+    ];
+
+    for (const [run, origin] of taskOrigins) {
+      await invariants.checkOrigin(app, run, origin);
+    }
 
     // effects_once, bodies_bounded, no_overlap, lineage, outcome_everywhere on a fresh app, no_stuck_run.
     await invariants.checkEffectsOnce(url, {
@@ -279,7 +370,10 @@ async function runFleet(
       [invariants.pairKey("checkpoint", LABEL)]: 2,
       [invariants.pairKey("hold", LISTENER)]: 2,
     });
-    await invariants.checkTokensGrow(url, "hold");
+    await invariants.checkTokensGrow(url, "hold", { attemptsByKey: { [LISTENER]: attempts } });
+    await invariants.checkTokensGrow(url, "checkpoint", {
+      attemptsByKey: { [LABEL]: await invariants.attempts(app, checkpointRun) },
+    });
     await invariants.checkOrigin(app, root, { kind: "SENT_BY_CALLER" });
 
     for (const [role, member] of [
@@ -294,7 +388,12 @@ async function runFleet(
       });
     }
 
-    await helpers.checkFreshAppReads(prog.definitions, url, [[root, end], [sweeper, swept]]);
+    await helpers.checkFreshAppReads(prog.definitions, url, [
+      [root, end],
+      [sweeper, swept],
+      [listener, listenerWaited],
+      [idler, idlerWaited],
+    ]);
     await invariants.checkNoStuckRun(app);
   });
 }

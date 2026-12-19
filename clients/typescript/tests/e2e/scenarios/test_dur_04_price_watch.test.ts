@@ -207,6 +207,22 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
             START: 1,
             INLINE_TASK: 2,
           }, JSON.stringify(kinds));
+          const publishedSteps = steps.filter((step) => step.kind === "PUBLISHED_VALUE");
+
+          assert.deepEqual(
+            publishedSteps.map((step) => [step.number, step.kind]),
+            [[4, "PUBLISHED_VALUE"], [14, "PUBLISHED_VALUE"]],
+            JSON.stringify(publishedSteps),
+          );
+
+          for (const step of publishedSteps) {
+            assert.equal(step.state, "ENDED", JSON.stringify(step));
+
+            if (step.state === "ENDED") {
+              assert.equal(step.end, "COMPLETED", JSON.stringify(step));
+              assert.equal(step.run.kind, "NO_RUN", JSON.stringify(step));
+            }
+          }
 
           const published = await app.published(run, WATCH);
 
@@ -249,9 +265,54 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
           assert.equal(sendStep.kind, "FOUND", JSON.stringify(sendStep));
           const feedRunId = endedStepRun(sendStep, "quote_feed step");
           const feed = prog.quoteFeed.ref(feedRunId as H.TaskRunId);
+          const feedEnd = await app.wait(feed, { maxWait: H.Duration.microseconds(0) });
+
+          assert.deepEqual(feedEnd, { kind: "COMPLETED", value: { sku: SKU } }, JSON.stringify(feedEnd));
+          const feedState = await app.state(feed);
+
+          assert.equal(feedState.kind, "FOUND", JSON.stringify(feedState));
+
+          if (feedState.kind === "FOUND") {
+            assert.ok(
+              feedState.value.state.kind === "ENDED" && feedState.value.state.end === "COMPLETED",
+              JSON.stringify(feedState),
+            );
+          }
+
           const feedPublished = await app.published(feed, QUOTE);
 
           assert.deepEqual(feedPublished, { kind: "PUBLISHED", value: QUOTE_COUNT }, JSON.stringify(feedPublished));
+          await invariants.checkOrigin(app, feed, {
+            kind: "SENT_BY_RUN",
+            run: run.id,
+            step: feedNumber,
+          });
+          const feedAttempts = await invariants.attempts(app, feed);
+
+          assert.equal(feedAttempts.length, 1, JSON.stringify(feedAttempts));
+          const feedAttempt = feedAttempts[0];
+
+          assert.ok(feedAttempt !== undefined && feedAttempt.kind === "ENDED", JSON.stringify(feedAttempts));
+
+          if (feedAttempt !== undefined && feedAttempt.kind === "ENDED") {
+            assert.equal(feedAttempt.end.kind, "ATTEMPT_COMPLETED", JSON.stringify(feedAttempt));
+          }
+
+          const peers = await app.ops.listRuns(H.RunFilter.workflowRuns({ workflow: prog.peer }), {
+            pageSize: invariants.PAGE_SIZE,
+          });
+
+          assert.equal(peers.kind, "FOUND", JSON.stringify(peers));
+          assert.equal(peers.kind === "FOUND" ? peers.value.items.length : -1, 1, JSON.stringify(peers));
+          const peerItem = peers.kind === "FOUND" ? peers.value.items[0] : undefined;
+
+          assert.ok(peerItem !== undefined, "no peer run");
+          const peer = prog.peer.ref(peerItem.run as H.WorkflowRunId);
+          const peerEnd = await app.wait(peer, { maxWait: H.Duration.microseconds(0) });
+
+          assert.deepEqual(peerEnd, { kind: "COMPLETED", value: { sku: SKU } }, JSON.stringify(peerEnd));
+          await invariants.checkWorkflowEnd(app, peer, "COMPLETED", peerEnd);
+          await invariants.checkOrigin(app, peer, { kind: "SENT_BY_RUN", run: run.id, step: 9 });
 
           // crash_traceable: the lost try names the killed worker; no wake-up end names another worker as lost.
           const lostRunId = endedStepRun(lostStep, "lost persist step");
@@ -287,7 +348,12 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
             assert.equal(doneAttempt.end.kind, "ATTEMPT_COMPLETED", JSON.stringify(doneAttempt));
           }
 
-          await invariants.checkLostWakeUps(app, run, killedWorker);
+          const lostWakeUps = await invariants.checkLostWakeUps(app, run, killedWorker);
+
+          assert.ok(
+            lostWakeUps >= 1,
+            `the kill of the worker running the inline step lost ${String(lostWakeUps)} wake-ups`,
+          );
 
           // No quarantine: the replay after the crash read the recorded values and the recorded waits.
           const causes = await invariants.stateCauses(app, run);
@@ -342,12 +408,24 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
           });
 
           assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
-          const gone = await helpers.waitForEnd(app, big.run, { bound: harness.STEP_BOUND });
-          const goneValue = gone as { readonly kind: string; readonly reason?: { readonly kind: string } };
+          const bigEnd = await helpers.waitForEnd(app, big.run, { bound: harness.STEP_BOUND });
 
-          assert.equal(goneValue.kind, "NOT_COMPLETED", JSON.stringify(gone));
-          assert.equal(goneValue.reason?.kind, "CANCELLED", JSON.stringify(gone));
-          await invariants.checkWorkflowEnd(app, big.run, "CANCELLED", gone);
+          const bigValue = bigEnd as {
+            readonly kind: string;
+            readonly reason?: { readonly kind: string; readonly code?: string };
+          };
+
+          assert.equal(bigValue.kind, "NOT_COMPLETED", JSON.stringify(bigEnd));
+          assert.equal(bigValue.reason?.kind, "CANCELLED", JSON.stringify(bigEnd));
+          assert.equal(bigValue.reason?.code, "CANCELLED_BY_OPERATOR", JSON.stringify(bigEnd));
+          await invariants.checkWorkflowEnd(app, big.run, "CANCELLED", bigEnd);
+          await invariants.checkOrigin(app, big.run, { kind: "SENT_BY_CALLER" });
+          await helpers.checkFreshAppReads(prog.definitions, url, [
+            [run, end],
+            [feed, feedEnd],
+            [peer, peerEnd],
+            [big.run, bigEnd],
+          ]);
           await invariants.checkNoStuckRun(app);
         });
       });

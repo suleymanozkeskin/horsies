@@ -396,8 +396,16 @@ async function runWorkerCase(
     await helpers.checkAttemptsMatchLedger(app, url, taskRuns);
 
     // signals_once, lineage and no_stuck_run.
-    await invariants.checkSignalsOnce(app, helpersH.must(orders.get("o1"), "missing o1"), ["DELIVERED"]);
-    await invariants.checkSignalsOnce(app, helpersH.must(orders.get("o2"), "missing o2"), ["DELIVERED"]);
+    await invariants.checkSignalsOnce(
+      app,
+      helpersH.must(orders.get("o1"), "missing o1"),
+      [["DELIVERED", invariants.SignalResolution.CONSUMED]],
+    );
+    await invariants.checkSignalsOnce(
+      app,
+      helpersH.must(orders.get("o2"), "missing o2"),
+      [["DELIVERED", invariants.SignalResolution.CONSUMED]],
+    );
     await invariants.checkSignalsOnce(app, helpersH.must(orders.get("o3"), "missing o3"), []);
     await invariants.checkOrigin(app, root, { kind: "SENT_BY_CALLER" });
 

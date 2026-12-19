@@ -3,7 +3,15 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import { Duration, type DurableRunRef, type GraphRunRef } from "../../../horsies/src/index.ts";
+import {
+  Duration,
+  type AttemptFacts,
+  type DurableRunRef,
+  type GraphRunRef,
+  type Origin,
+  type StepState,
+  type TaskRunId,
+} from "../../../horsies/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
@@ -225,32 +233,240 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
           await invariants.checkEffectsOnce(url, expectedEffects());
           await invariants.checkBodyStarts(url, expectedBodyStarts());
 
-          for (const body of ["schema", "seed"]) {
-            await invariants.checkTokensGrow(url, body);
+          // history_matches_effects: every task run of the tree has as many attempts as its body starts, and each
+          // completed attempt is its applied effect. The four steps that stood at the gate lost one attempt on the
+          // killed worker and completed on the retry; no other attempt is a loss.
+          const K = invariants.pairKey;
+          const taskRuns = new Map<string, invariants.AnyTaskRunRef>();
+          const taskOutcomes = new Map<string, unknown>();
+          const taskOrigins = new Map<string, Origin>();
+
+          const addTask = (
+            body: string,
+            key: string,
+            run: invariants.AnyTaskRunRef,
+            outcome: unknown,
+            origin: Origin,
+          ): void => {
+            const label = K(body, key);
+
+            taskRuns.set(label, run);
+            taskOutcomes.set(label, outcome);
+            taskOrigins.set(label, origin);
+          };
+
+          for (const step of await invariants.steps(app, root)) {
+            if (step.state === "ENDED" && (step.kind === "INLINE_TASK" || step.kind === "TASK")) {
+              const isInline = step.kind === "INLINE_TASK";
+              const definition = isInline ? prog.validateTenant : prog.notifyOwner;
+
+              const found = await app.step(root, step.number, definition);
+
+              assert.equal(found.kind, "FOUND", JSON.stringify(found));
+              const made = await invariants.stepRunId(app, root, step.number, definition);
+
+              assert.ok(made !== undefined, JSON.stringify(step));
+
+              if (made === undefined) {
+                throw new Error(JSON.stringify(step));
+              }
+
+              if (isInline) {
+                addTask(
+                  "validate",
+                  TENANT.tenantId,
+                  prog.validateTenant.ref(made as TaskRunId),
+                  { kind: "COMPLETED", value: { tenantId: TENANT.tenantId } },
+                  { kind: "SENT_BY_RUN", run: root.id, step: step.number },
+                );
+              } else {
+                addTask(
+                  "notify",
+                  TENANT.tenantId,
+                  prog.notifyOwner.ref(made as TaskRunId),
+                  { kind: "COMPLETED", value: { tenantId: TENANT.tenantId } },
+                  { kind: "SENT_BY_RUN", run: root.id, step: step.number },
+                );
+              }
+            }
           }
 
-          // history_matches_effects and crash_traceable: each step that stood at the gate lost one attempt on the
-          // killed worker and completed on the retry; no other attempt is a loss.
+          const dnsStep = await app.step(provision, "dns", prog.allocateDns);
+
+          assert.equal(dnsStep.kind, "FOUND", JSON.stringify(dnsStep));
+
+          if (dnsStep.kind !== "FOUND") {
+            throw new Error(JSON.stringify(dnsStep));
+          }
+
+          const dnsId = await invariants.stepRunId(app, provision, "dns", prog.allocateDns);
+
+          assert.ok(dnsId !== undefined, JSON.stringify(dnsStep));
+
+          if (dnsId === undefined) {
+            throw new Error(JSON.stringify(dnsStep));
+          }
+
+          addTask(
+            "dns",
+            TENANT.tenantId,
+            prog.allocateDns.ref(dnsId as TaskRunId),
+            { kind: "COMPLETED", value: { tenantId: TENANT.tenantId, host: hostOf(TENANT.tenantId) } },
+            { kind: "SENT_BY_RUN", run: provision.id, step: dnsStep.value.facts.number },
+          );
+          const smokeStep = await app.step(provision, "smoke", prog.smokeTest);
+
+          assert.equal(smokeStep.kind, "FOUND", JSON.stringify(smokeStep));
+
+          if (smokeStep.kind !== "FOUND") {
+            throw new Error(JSON.stringify(smokeStep));
+          }
+
+          const smokeId = await invariants.stepRunId(app, provision, "smoke", prog.smokeTest);
+
+          assert.ok(smokeId !== undefined, JSON.stringify(smokeStep));
+
+          if (smokeId === undefined) {
+            throw new Error(JSON.stringify(smokeStep));
+          }
+
+          addTask(
+            "smoke",
+            TENANT.tenantId,
+            prog.smokeTest.ref(smokeId as TaskRunId),
+            EXPECTED_PROVISION,
+            { kind: "SENT_BY_RUN", run: provision.id, step: smokeStep.value.facts.number },
+          );
+
           for (const [name, run] of services) {
-            for (const [number, task] of [[1, prog.createSchema], [2, prog.seedData]] as const) {
-              const taskRun = await helpers.childRun(app, run, number, task, {
-                what: `the run of step ${String(number)} of ${name}`,
+            const serviceLabel = `${TENANT.tenantId}:${name}`;
+
+            const serviceSteps = [
+              {
+                number: 1,
+                body: "schema",
+                task: prog.createSchema,
+                outcome: { kind: "COMPLETED", value: { tenantId: TENANT.tenantId, name } },
+              },
+              {
+                number: 2,
+                body: "seed",
+                task: prog.seedData,
+                outcome: { kind: "COMPLETED", value: { tenantId: TENANT.tenantId, name } },
+              },
+            ];
+
+            for (const spec of serviceSteps) {
+              const taskRun = await helpers.childRun(app, run, spec.number, spec.task, {
+                what: `the run of step ${String(spec.number)} of ${name}`,
               });
 
+              addTask(
+                spec.body,
+                serviceLabel,
+                taskRun,
+                spec.outcome,
+                { kind: "SENT_BY_RUN", run: run.id, step: spec.number },
+              );
               const facts = await invariants.attempts(app, taskRun);
 
               const lost = invariants.checkLostThenRetried(facts, {
                 worker: killedWorker,
-                subject: `${name} step ${String(number)}`,
+                subject: `${name} step ${String(spec.number)}`,
               });
 
-              assert.equal(lost, 1, `${name} step ${String(number)}: ${String(lost)} lost attempts`);
+              assert.equal(lost, 1, `${name} step ${String(spec.number)}: ${String(lost)} lost attempts`);
               assert.equal(facts.length, 2);
+            }
+
+            const migrate = migrates.get(name);
+
+            assert.ok(migrate !== undefined, `missing migrate run of ${name}`);
+
+            if (migrate === undefined) {
+              throw new Error(`missing migrate run of ${name}`);
+            }
+
+            for (const spec of [
+              { nodeId: "migrate_up", task: prog.migrateUp },
+              { nodeId: "verify", task: prog.verify },
+            ]) {
+              const node: { readonly kind: string; readonly value?: StepState<unknown, unknown> } =
+                await app.step(migrate, spec.nodeId, spec.task);
+
+              assert.equal(node.kind, "FOUND", JSON.stringify(node));
+              assert.ok(node.value !== undefined, JSON.stringify(node));
+
+              if (node.kind !== "FOUND" || node.value === undefined) {
+                throw new Error(JSON.stringify(node));
+              }
+
+              const made = await invariants.stepRunId(app, migrate, spec.nodeId, spec.task);
+
+              assert.ok(made !== undefined, JSON.stringify(node));
+
+              if (made === undefined) {
+                throw new Error(JSON.stringify(node));
+              }
+
+              addTask(
+                spec.nodeId,
+                serviceLabel,
+                spec.task.ref(made as TaskRunId),
+                { kind: "COMPLETED", value: { tenantId: TENANT.tenantId, name } },
+                { kind: "SENT_BY_RUN", run: migrate.id, step: node.value.facts.number },
+              );
             }
           }
 
+          await helpers.checkAttemptsMatchLedger(app, url, taskRuns);
+          const schemaAttempts: Record<string, readonly AttemptFacts[]> = {};
+          const seedAttempts: Record<string, readonly AttemptFacts[]> = {};
+
+          for (const name of TENANT.services) {
+            const serviceLabel = `${TENANT.tenantId}:${name}`;
+            const schemaRun = taskRuns.get(K("schema", serviceLabel));
+            const seedRun = taskRuns.get(K("seed", serviceLabel));
+
+            assert.ok(schemaRun !== undefined, `missing schema task run of ${serviceLabel}`);
+            assert.ok(seedRun !== undefined, `missing seed task run of ${serviceLabel}`);
+
+            if (schemaRun === undefined || seedRun === undefined) {
+              throw new Error(`missing schema or seed task run of ${serviceLabel}`);
+            }
+
+            schemaAttempts[serviceLabel] = await invariants.attempts(app, schemaRun);
+            seedAttempts[serviceLabel] = await invariants.attempts(app, seedRun);
+          }
+
+          await invariants.checkTokensGrow(url, "schema", { attemptsByKey: schemaAttempts });
+          await invariants.checkTokensGrow(url, "seed", { attemptsByKey: seedAttempts });
+          const taskReads: [invariants.AnyTaskRunRef, unknown][] = [];
+
+          for (const [label, taskRun] of taskRuns) {
+            const [body, key] = invariants.decodePairKey(label);
+            const expected = taskOutcomes.get(label);
+            const waited = await invariants.waitWorkflow(app, taskRun, Duration.microseconds(0));
+
+            assert.deepEqual(
+              waited,
+              expected,
+              `${body} ${key}: task wait ${JSON.stringify(waited)}, expected ${JSON.stringify(expected)}`,
+            );
+            const state = await app.state(taskRun);
+
+            assert.equal(state.kind, "FOUND", `${body} ${key}: ${JSON.stringify(state)}`);
+            assert.ok(
+              state.kind === "FOUND" && state.value.state.kind === "ENDED" && state.value.state.end === "COMPLETED",
+              `${body} ${key}: ${JSON.stringify(state)}`,
+            );
+            taskReads.push([taskRun, expected]);
+          }
+
+          await helpers.checkFreshAppReads(prog.definitions, url, taskReads);
+
           for (const run of [root, provision, ...services.values(), ...migrates.values()]) {
-            await invariants.checkLostWakeUps(app, run, killedWorker);
+            await invariants.checkLostWakeUps(app, run, killedWorker, { requireLoss: false });
           }
 
           // lineage: each level names the step or node that made it.
@@ -284,6 +500,18 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
             });
 
             await invariants.checkOrigin(app, firstNode, { kind: "SENT_BY_RUN", run: migrate.id, step: 1 });
+          }
+
+          for (const [label, taskRun] of taskRuns) {
+            const origin = taskOrigins.get(label);
+
+            assert.ok(origin !== undefined, `missing origin of ${label}`);
+
+            if (origin === undefined) {
+              throw new Error(`missing origin of ${label}`);
+            }
+
+            await invariants.checkOrigin(app, taskRun, origin);
           }
 
           await invariants.checkNoStuckRun(app);

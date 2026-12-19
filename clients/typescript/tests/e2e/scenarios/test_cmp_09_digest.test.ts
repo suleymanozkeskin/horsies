@@ -134,6 +134,34 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
             const done = await invariants.waitWorkflow(app, email, H.Duration.microseconds(0));
 
             assert.deepEqual(done, { kind: "COMPLETED", value: { day: DAY, number } }, `email ${String(number)}: ${JSON.stringify(done)}`);
+            const emailState = await app.state(email);
+
+            assert.equal(emailState.kind, "FOUND", `${String(number)}: ${JSON.stringify(emailState)}`);
+            assert.ok(
+              emailState.kind === "FOUND"
+                && emailState.value.state.kind === "ENDED"
+                && emailState.value.state.end === "COMPLETED",
+              `${String(number)}: ${JSON.stringify(emailState)}`,
+            );
+            const emailAttempts = await invariants.attempts(app, email);
+
+            assert.equal(emailAttempts.length, 1, `${String(number)}: ${JSON.stringify(emailAttempts)}`);
+            const emailAttempt = emailAttempts[0];
+
+            assert.ok(
+              emailAttempt !== undefined && emailAttempt.kind === "ENDED",
+              `${String(number)}: ${JSON.stringify(emailAttempts)}`,
+            );
+
+            if (emailAttempt === undefined || emailAttempt.kind !== "ENDED") {
+              throw new Error(`${String(number)}: ${JSON.stringify(emailAttempts)}`);
+            }
+
+            assert.equal(
+              emailAttempt.end.kind,
+              "ATTEMPT_COMPLETED",
+              `${String(number)}: ${JSON.stringify(emailAttempt)}`,
+            );
             await invariants.checkOrigin(app, email, { kind: "SENT_BY_RUN", run: root.id, step: number });
             reads.push([email, done]);
           }
@@ -202,6 +230,56 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
             assert.ok(failure.reason?.detail?.includes("HorsiesDefect") === true, JSON.stringify(failure.reason));
           }
 
+          // The archive task run that the aggregate body sent ended COMPLETED, with its origin on the aggregate run.
+          const archiveStarts = (await ledger.bodyStarts(url)).filter((start) => start.body === "archive");
+
+          assert.equal(archiveStarts.length, 1, JSON.stringify(archiveStarts));
+          const archiveStart = archiveStarts[0];
+
+          assert.ok(archiveStart !== undefined && archiveStart.taskRunId !== null, JSON.stringify(archiveStarts));
+          const parsedArchive = H.TaskRunId.parse(archiveStart.taskRunId as string);
+
+          assert.equal(parsedArchive.kind, "OK", JSON.stringify(parsedArchive));
+
+          if (parsedArchive.kind !== "OK") {
+            throw new Error(JSON.stringify(parsedArchive));
+          }
+
+          const archive = prog.archiveTask.ref(parsedArchive.value);
+          const archiveEnd = await invariants.waitWorkflow(app, archive, H.Duration.microseconds(0));
+
+          assert.deepEqual(archiveEnd, { kind: "COMPLETED", value: { day: DAY } }, JSON.stringify(archiveEnd));
+          const archiveState = await app.state(archive);
+
+          assert.equal(archiveState.kind, "FOUND", JSON.stringify(archiveState));
+          assert.ok(
+            archiveState.kind === "FOUND"
+              && archiveState.value.state.kind === "ENDED"
+              && archiveState.value.state.end === "COMPLETED",
+            JSON.stringify(archiveState),
+          );
+          await invariants.checkOrigin(app, archive, { kind: "SENT_BY_RUN", run: aggregateRun.id });
+          const archiveAttempts = await invariants.attempts(app, archive);
+
+          assert.equal(archiveAttempts.length, 1, JSON.stringify(archiveAttempts));
+          const archiveAttempt = archiveAttempts[0];
+
+          assert.ok(
+            archiveAttempt !== undefined && archiveAttempt.kind === "ENDED",
+            JSON.stringify(archiveAttempts),
+          );
+
+          if (archiveAttempt === undefined || archiveAttempt.kind !== "ENDED") {
+            throw new Error(JSON.stringify(archiveAttempts));
+          }
+
+          assert.equal(
+            archiveAttempt.end.kind,
+            "ATTEMPT_COMPLETED",
+            JSON.stringify(archiveAttempt),
+          );
+          reads.push([archive, archiveEnd]);
+
           // Lineage of the runs that a task body made: their origin is the aggregate attempt's run, with no step; their
           // root origin is the caller that started the digest.
           const cleanups = await app.ops.listRuns(
@@ -222,9 +300,31 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
               const cleanupEnd = await invariants.waitWorkflow(app, cleanup, H.Duration.microseconds(0));
 
               assert.deepEqual(cleanupEnd, { kind: "COMPLETED", value: { day: DAY } }, JSON.stringify(cleanupEnd));
+              const cleanupState = await app.state(cleanup);
+
+              assert.equal(cleanupState.kind, "FOUND", JSON.stringify(cleanupState));
+              assert.ok(
+                cleanupState.kind === "FOUND"
+                  && cleanupState.value.state.kind === "ENDED"
+                  && cleanupState.value.state.end === "COMPLETED",
+                JSON.stringify(cleanupState),
+              );
+              const cleanupSteps = await invariants.steps(app, cleanup);
+
+              assert.equal(cleanupSteps.length, 1, JSON.stringify(cleanupSteps));
+              const cleanupStep = cleanupSteps[0];
+
+              assert.ok(
+                cleanupStep !== undefined && cleanupStep.state === "ENDED",
+                JSON.stringify(cleanupSteps),
+              );
               await invariants.checkOrigin(app, cleanup, { kind: "SENT_BY_RUN", run: aggregateRun.id });
+              reads.push([cleanup, cleanupEnd]);
             }
           }
+
+          reads.push([rollup, rollupEnd]);
+          await helpers.checkFreshAppReads(prog.definitions, url, reads);
 
           const origin = originText({ kind: "SENT_BY_RUN", run: aggregateRun.id });
           // A send or a start from a body makes a new run tree, so each of these runs is the root of its own tree: the
@@ -272,7 +372,13 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
           );
 
           assert.equal(lost, 1, `mark_sent lost ${String(lost)} attempts`);
-          const lostWakeUps = await invariants.checkLostWakeUps(app, root, killedWorker);
+
+          const lostWakeUps = await invariants.checkLostWakeUps(
+            app,
+            root,
+            killedWorker,
+            { requireLoss: mode !== "isolated" },
+          );
 
           if (mode === "shared_async") {
             assert.ok(lostWakeUps >= 1, `shared_async: the kill lost ${String(lostWakeUps)} wake-ups of the root, expected at least 1`);

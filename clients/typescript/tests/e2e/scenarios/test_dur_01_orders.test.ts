@@ -166,6 +166,23 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
             { bound: harness.STEP_BOUND, what: "A and B asleep in their cool-off" },
           );
 
+          const aWakeUps = invariants.eventsOf(
+            await invariants.history(app, runs.get("A")!),
+            "WAKE_UP_ENDED_EVENT",
+          );
+
+          const lastAWakeUp = aWakeUps[aWakeUps.length - 1];
+
+          assert.ok(
+            aWakeUps.length > 0 && lastAWakeUp !== undefined && lastAWakeUp.endedHow === "SUSPENDED",
+            JSON.stringify(aWakeUps),
+          );
+
+          if (lastAWakeUp === undefined) {
+            throw new Error(`no wake-up end of A: ${JSON.stringify(aWakeUps)}`);
+          }
+
+          assert.ok(lastAWakeUp.endedAt.getTime() <= Date.now(), JSON.stringify(lastAWakeUp));
           const killedPids = new Set([first.pid, ...first.descendants()]);
           const killTime = new Date();
 
@@ -183,6 +200,7 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
           assert.ok(shipStart !== undefined && killedPids.has(shipStart.pid), "D's ship body did not run on the killed worker");
 
           const second = workers.start(`orders:${mode}`, { name: "w2" });
+          const replacementStartedAt = new Date();
 
           await harness.liveWorkerId(app, second.pid);
 
@@ -200,11 +218,19 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
           assert.deepEqual(ends.get("A"), { kind: "COMPLETED", value: { orderId: "A" } });
           assert.deepEqual(ends.get("B"), { kind: "SHIPPING_FAILED", orderId: "B" });
           assert.deepEqual(ends.get("C"), { kind: "PAYMENT_EXPIRED", orderId: "C" });
-          const lost = ends.get("D") as { readonly kind: string; readonly reason?: { readonly kind: string; readonly code?: string } };
+
+          const lost = ends.get("D") as {
+            readonly kind: string;
+            readonly reason?: { readonly kind: string; readonly code?: string; readonly detail?: string };
+          };
 
           assert.equal(lost.kind, "NOT_COMPLETED", JSON.stringify(lost));
           assert.equal(lost.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(lost));
           assert.equal(lost.reason?.code, "FAILED_OUTCOME_RETURNED", JSON.stringify(lost));
+          assert.ok(
+            lost.reason?.detail !== undefined && lost.reason.detail.includes("ATTEMPT_LOST_WITH_WORKER"),
+            JSON.stringify(lost.reason?.detail),
+          );
 
           // outcome_everywhere: wait, state, history end event, the step of each run, and a fresh app.
           const expectedKinds: Record<string, H.RunEndKind> = {
@@ -280,8 +306,41 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
           await invariants.checkEffectsOnce(url, EXPECTED_EFFECTS);
           await invariants.checkBodyStarts(url, EXPECTED_BODY_STARTS);
           await helpers.checkAttemptsMatchLedger(app, url, taskRuns);
-          await invariants.checkTokensGrow(url, "reserve");
-          await invariants.checkTokensGrow(url, "ship");
+          const reserveAttempts: Record<string, readonly H.AttemptFacts[]> = {};
+          const shipAttempts: Record<string, readonly H.AttemptFacts[]> = {};
+
+          for (const [label, taskRun] of taskRuns) {
+            const [body, orderId] = invariants.decodePairKey(label);
+
+            if (body === "reserve") {
+              reserveAttempts[orderId] = await invariants.attempts(app, taskRun);
+            } else if (body === "ship") {
+              shipAttempts[orderId] = await invariants.attempts(app, taskRun);
+            }
+          }
+
+          await invariants.checkTokensGrow(url, "reserve", { attemptsByKey: reserveAttempts });
+          await invariants.checkTokensGrow(url, "ship", { attemptsByKey: shipAttempts });
+
+          for (const [orderId, steps] of Object.entries(layout)) {
+            const run = runs.get(orderId);
+            const numbers = taskSteps.get(orderId);
+
+            assert.ok(run !== undefined && numbers !== undefined, `missing ${orderId}`);
+            assert.equal(numbers.length, steps.length, `${orderId}: ${JSON.stringify(numbers)}`);
+
+            for (const [index, entry] of steps.entries()) {
+              const body = entry[0];
+              const definition = entry[1];
+              const number: number | undefined = numbers[index];
+
+              assert.ok(number !== undefined, `${orderId} step ${String(index)} has no number`);
+              await invariants.checkCompletedIffEffect(app, url, run, number, definition, {
+                effect: body,
+                key: orderId,
+              });
+            }
+          }
 
           // crash_traceable: D's ship attempt; no wake-up end names another worker than the killed one.
           const shipD = taskRuns.get(invariants.pairKey("ship", "D"));
@@ -315,9 +374,17 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
           assert.equal(cause.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(cause));
           assert.equal(cause.reason?.code, "ATTEMPT_LOST_WITH_WORKER", JSON.stringify(cause));
 
-          for (const run of runs.values()) {
-            await invariants.checkLostWakeUps(app, run, killedWorker);
+          const lostWakeUps = new Map<string, number>();
+
+          for (const [orderId, run] of runs) {
+            lostWakeUps.set(orderId, await invariants.checkLostWakeUps(app, run, killedWorker, { requireLoss: false }));
           }
+
+          assert.equal(
+            lostWakeUps.get("A"),
+            0,
+            `A's wake-up ended SUSPENDED before the kill (no seat held), so no wake-up of A reads WORKER_LOST: ${JSON.stringify(lostWakeUps)}`,
+          );
 
           // A: reserve attempt 1 ended by the declared error INVENTORY_BUSY, attempt 2 completed.
           const reserveA = await invariants.attempts(app, taskRuns.get(invariants.pairKey("reserve", "A"))!);
@@ -354,6 +421,10 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
             `A slept ${String(succeededAt[0]?.getTime())} - ${String(startedAt[0]?.getTime())}, the cool-off is ${String(harness.durationMs(COOL_OFF))}`,
           );
           assert.ok((succeededAt[0]?.getTime() ?? 0) >= killTime.getTime(), JSON.stringify([succeededAt[0], killTime]));
+          assert.ok(
+            (succeededAt[0]?.getTime() ?? 0) >= replacementStartedAt.getTime(),
+            JSON.stringify([succeededAt[0], replacementStartedAt]),
+          );
           assert.equal(await helpers.openStepOfKind(app, runs.get("A")!, "SLEEP"), false);
 
           // signals_once, and the reply of each paid order (the ack carries a time between the signal and the end).
@@ -361,7 +432,7 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
             const run = runs.get(orderId);
 
             assert.ok(run !== undefined, `missing ${orderId}`);
-            await invariants.checkSignalsOnce(app, run, ["DELIVERED"]);
+            await invariants.checkSignalsOnce(app, run, [["DELIVERED", invariants.SignalResolution.CONSUMED]]);
             const handle = handles.get(orderId);
 
             assert.ok(handle !== undefined, `missing handle of ${orderId}`);

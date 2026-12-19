@@ -75,6 +75,7 @@ export interface Program {
   readonly waveReport: GraphDefinition<Label, Done>;
   readonly auditReport: GraphDefinition<Label, Done>;
   readonly waveStep: TaskDefinition<Label, Done, never>;
+  readonly waveNode: TaskDefinition<Label, Done, never>;
   readonly announceStep: TaskDefinition<Label, Done, never>;
   readonly recordChildEnd: TaskDefinition<any, HookDone, never>;
 }
@@ -251,6 +252,7 @@ export function program(mode: Mode): Program {
     waveReport,
     auditReport,
     waveStep: waveStep.definition,
+    waveNode: waveNode.definition,
     announceStep: announceStep.definition,
     recordChildEnd,
   };

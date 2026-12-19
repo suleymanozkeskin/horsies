@@ -221,6 +221,10 @@ describe("MOD-01 render jobs", () => {
             assert.ok(![...firstPids.values()].includes(pid), "a retry ran in the child that died");
           }
 
+          await helpersJ.waitChildModes(app, worker.pid, new Set(retryPids.values()), "ISOLATED", {
+            what: `${mode}: the retries run on isolated seats`,
+          });
+
           await ledger.openGate(url, RELEASE_GATE);
           const rendered = await app.wait(job, { maxWait: helpersJ.DEATH_BOUND });
           const drawn = await app.wait(sheet, { maxWait: helpersJ.DEATH_BOUND });

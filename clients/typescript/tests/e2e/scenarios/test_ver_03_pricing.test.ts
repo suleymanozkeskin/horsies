@@ -174,6 +174,17 @@ describe("VER-03 workers serve the versions they register, a move replays first 
 
         await helpersH.waitSuspendedIn(app, childRef, "WAIT_FOR_FIRST", { what: "the child of F waiting for Go" });
 
+        const childWakeWorkers = invariants
+          .eventsOf(await invariants.history(app, childRef), "WAKE_UP_ENDED_EVENT")
+          .map((event) => event.worker);
+
+        assert.ok(
+          childWakeWorkers.length > 0 &&
+            childWakeWorkers.every(
+              (workerId) => invariants.isSameId(workerId, bId) || invariants.isSameId(workerId, a2Id),
+            ),
+          `the v2 child wake-ups ran on ${JSON.stringify(childWakeWorkers.map((workerId) => workerId.toText()))}, expected workers serving v2: B ${bId.toText()} or A2 ${a2Id.toText()}`,
+        );
         const childState = await app.state(childRef);
         const fState = await app.state(fRun);
 
@@ -197,7 +208,9 @@ describe("VER-03 workers serve the versions they register, a move replays first 
         );
 
         // Version 3 is registered by worker B's replacement: the move of Q is recorded, and the replay on version 3
-        // (another first step) refuses it; Q goes on and ends on version 1.
+        // (another first step) refuses it; Q goes on and ends on version 1. Worker A2 is stopped first: it also serves
+        // version 1 and could claim Q's continuation, while the assertion expects worker B2 only.
+        await workerA2.terminate();
         await workerB.terminate();
         const workerB2 = worker("worker-b2", [1, 2, 3]);
         const b2Id = await helpersH.liveWorkerId(app, workerB2.pid);
@@ -338,7 +351,7 @@ describe("VER-03 workers serve the versions they register, a move replays first 
 
         // signals_once and lineage.
         for (const run of [pRun, v2Run, qRun, rRun, childRef, fRun]) {
-          await invariants.checkSignalsOnce(app, run, ["DELIVERED"]);
+          await invariants.checkSignalsOnce(app, run, [["DELIVERED", invariants.SignalResolution.CONSUMED]]);
         }
 
         for (const run of [pRun, v2Run, qRun, rRun, fRun]) {

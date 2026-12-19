@@ -211,9 +211,13 @@ export interface Program {
   readonly announceDocs: DurableFunctionDefinition<DocsIn, Built, never>;
   readonly deepGraph: GraphDefinition<BuildIn, Built>;
   readonly innerGraph: GraphDefinition<BuildIn, Built>;
+  readonly buildTask: TaskDefinition<BuildIn, Built, never>;
   readonly breakTask: TaskDefinition<BuildIn, Built, ReturnType<typeof BuildBroken>>;
+  readonly innerBreakTask: TaskDefinition<BuildIn, Built, ReturnType<typeof BuildBroken>>;
   readonly noteTask: TaskDefinition<any, Note, never>;
+  readonly testOkStep: TaskDefinition<TestIn, Tested, never>;
   readonly testGatedStep: TaskDefinition<TestIn, Tested, never>;
+  readonly quorumTask: TaskDefinition<any, QuorumValue, never>;
   readonly lintTask: TaskDefinition<LintIn, Linted, ReturnType<typeof LintFailed>>;
   readonly publishTask: TaskDefinition<DocsIn, Built, never>;
   readonly auditTask: TaskDefinition<any, Audit, never>;
@@ -857,9 +861,13 @@ export function program(mode: Mode): Program {
     announceDocs,
     deepGraph,
     innerGraph,
+    buildTask,
     breakTask,
+    innerBreakTask,
     noteTask,
+    testOkStep,
     testGatedStep,
+    quorumTask,
     lintTask,
     publishTask,
     auditTask,

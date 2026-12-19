@@ -335,7 +335,11 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
                 const causes = await invariants.stateCauses(app, run);
 
                 assert.equal(causes.filter((cause) => cause === "UNBLOCKED_BY_OPERATOR").length, 1, `${claim}: ${JSON.stringify(causes)}`);
-                await invariants.checkSignalsOnce(app, run, ["DELIVERED"]);
+                await invariants.checkSignalsOnce(
+                  app,
+                  run,
+                  [["DELIVERED", invariants.SignalResolution.CONSUMED]],
+                );
               }
 
               const r3Events = await invariants.history(app, helpersH.must(runs.get(R3), `missing ${R3}`));

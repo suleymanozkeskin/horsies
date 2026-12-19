@@ -217,17 +217,43 @@ describe("SIG-01 tickets take buffered, matched, deduplicated and offline replie
 
           // signals_once: the accepted signals of each ticket in order; the duplicate wrote no event; the reply with
           // the key of the other ticket and the two extra replies end unconsumed.
-          await invariants.checkSignalsOnce(app, runT1, [buffered, buffered, buffered, delivered, delivered]);
-          await invariants.checkSignalsOnce(app, runT2, [delivered, delivered, delivered, delivered, buffered, buffered]);
+          const consumed = invariants.SignalResolution.CONSUMED;
+          const left = invariants.SignalResolution.NOT_CONSUMED_AT_END;
+
+          await invariants.checkSignalsOnce(app, runT1, [
+            [buffered, consumed],
+            [buffered, consumed],
+            [buffered, left],
+            [delivered, consumed],
+            [delivered, consumed],
+          ]);
+          await invariants.checkSignalsOnce(app, runT2, [
+            [delivered, consumed],
+            [delivered, consumed],
+            [delivered, consumed],
+            [delivered, consumed],
+            [buffered, left],
+            [buffered, left],
+          ]);
 
           for (const [ticketId, left] of [[T1, 1], [T2, 2]] as const) {
             const run = runs.get(ticketId);
 
             assert.ok(run !== undefined, `missing run of ${ticketId}`);
             const events = await invariants.history(app, run);
+            const consumedEvents = invariants.eventsOf(events, "SIGNAL_CONSUMED_EVENT");
+            const leftEvents = invariants.eventsOf(events, "SIGNAL_NOT_CONSUMED_AT_END_EVENT");
 
-            assert.equal(invariants.eventsOf(events, "SIGNAL_CONSUMED_EVENT").length, REPLIES_PER_TICKET, ticketId);
-            assert.equal(invariants.eventsOf(events, "SIGNAL_NOT_CONSUMED_AT_END_EVENT").length, left, ticketId);
+            assert.equal(consumedEvents.length, REPLIES_PER_TICKET, ticketId);
+            assert.equal(leftEvents.length, left, ticketId);
+
+            const acceptedNames = new Set(
+              invariants.eventsOf(events, "SIGNAL_ACCEPTED_EVENT").map((event) => event.signal),
+            );
+
+            assert.deepEqual(acceptedNames, new Set(["sig01_customer_reply"]), ticketId);
+            assert.deepEqual(new Set(consumedEvents.map((event) => event.signal)), acceptedNames, ticketId);
+            assert.deepEqual(new Set(leftEvents.map((event) => event.signal)), acceptedNames, ticketId);
           }
 
           // effects_once, bodies_bounded, history_matches_effects, no_overlap.
@@ -267,15 +293,21 @@ describe("SIG-01 tickets take buffered, matched, deduplicated and offline replie
 
           // crash_traceable: both tickets waited with no seat at the kill, so no wake-up and no attempt was lost.
           for (const run of runs.values()) {
-            await invariants.checkLostWakeUps(app, run, killedWorker);
+            await invariants.checkLostWakeUps(app, run, killedWorker, { requireLoss: false });
 
             for (const event of invariants.eventsOf(await invariants.history(app, run), "WAKE_UP_ENDED_EVENT")) {
               assert.notEqual(event.endedHow, "WORKER_LOST", `a ticket held a seat at the kill: ${JSON.stringify(event)}`);
             }
           }
 
-          for (const run of taskRuns.values()) {
-            for (const attempt of await invariants.attempts(app, run)) {
+          for (const [label, run] of taskRuns) {
+            const attempts = await invariants.attempts(app, run);
+            const expectedStarts = EXPECTED_BODY_STARTS[label];
+
+            assert.ok(expectedStarts !== undefined, `no expected starts of ${label}`);
+            assert.equal(attempts.length, expectedStarts, `${label}: ${JSON.stringify(attempts)}`);
+
+            for (const attempt of attempts) {
               assert.equal(attempt.kind, "ENDED", JSON.stringify(attempt));
 
               if (attempt.kind === "ENDED") {

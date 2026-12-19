@@ -17,6 +17,8 @@ const KEEP = H.Duration.seconds(12);
 /** The keep window of the timed keys: above the time that a run of this program needs to end and be read, below the
  * bound that the scenario waits for the window to pass. */
 const CONCURRENT_CALLERS = 10;
+const FEED_WAIT = H.Duration.milliseconds(500);
+const READER_LAG = H.Duration.minutes(10);
 const STEP_BOUND = harness.STEP_BOUND;
 
 /** The Python LIM-03 program and test use the shared async seat only. */
@@ -68,6 +70,32 @@ interface StateRead {
 
 interface WaitRead {
   readonly kind: string;
+}
+
+async function readFeed(
+  app: H.Horsies,
+  name: string,
+  after: H.FeedPosition,
+): Promise<H.EventAtPosition<H.FeedEvent>[]> {
+  const items: H.EventAtPosition<H.FeedEvent>[] = [];
+  let position = after;
+
+  for (;;) {
+    const window = await app.feed.read(name, { after: position, maxWait: FEED_WAIT });
+
+    if (window.kind === "FEED_EMPTY") {
+      return items;
+    }
+
+    assert.equal(window.kind, "FEED_WINDOW", JSON.stringify(window));
+
+    if (window.kind !== "FEED_WINDOW") {
+      throw new Error(`feed read of ${name} gave ${JSON.stringify(window)}`);
+    }
+
+    items.push(...window.events);
+    position = window.lastPosition;
+  }
 }
 
 async function waitRun(app: H.Horsies, run: AnyRun, maxWait: H.Duration): Promise<WaitRead> {
@@ -329,20 +357,34 @@ async function runKeyScenario(app: H.Horsies, url: string, mode: Mode): Promise<
 
   const expected: Record<string, Set<string>> = {};
   const freshReads: [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown][] = [];
+  const registered = await app.feed.register("lim03", { start: "NOW", maxLag: READER_LAG });
+
+  assert.equal(registered.kind, "READER_REGISTERED", JSON.stringify(registered));
+
+  if (registered.kind !== "READER_REGISTERED") {
+    throw new Error(`feed register gave ${JSON.stringify(registered)}`);
+  }
+
+  const feedStart = registered.position;
+  const madeByForm = new Map<string, readonly (readonly [string, AnyRun])[]>();
 
   for (const form of forms) {
     const { keys, runs } = await exercise(app, form);
 
+    madeByForm.set(form.name, runs);
     expected[form.effect] = keys;
 
     for (const [suffix, run] of runs) {
-      freshReads.push([run, { kind: "COMPLETED", value: { ref: `${form.name}-${suffix}` } }]);
+      const outcome = { kind: "COMPLETED", value: { ref: `${form.name}-${suffix}` } };
+
+      freshReads.push([run, outcome]);
 
       if (form.name === "graph" || form.name === "durable") {
         if (!("form" in run)) {
           throw new Error(`not a workflow run: ${run.id.toText()}`);
         }
 
+        await invariants.checkWorkflowEnd(app, run, "COMPLETED", outcome);
         const events = await invariants.history(app, run);
 
         assert.equal(
@@ -370,6 +412,24 @@ async function runKeyScenario(app: H.Horsies, url: string, mode: Mode): Promise<
       }
     }
   }
+
+  // One TaskRunSent event per task run made; no replay, conflict or concurrent repeat wrote another.
+  const feedItems = await readFeed(app, "lim03", feedStart);
+
+  const taskSent = feedItems
+    .map((item) => item.event)
+    .filter(
+      (event): event is H.TaskRunSentEvent =>
+        event.kind === "TASK_RUN_SENT_EVENT" && event.taskName === prog.charge.name,
+    );
+
+  const expectedTaskRuns = (madeByForm.get("task") ?? []).map(([, run]) => run.id);
+
+  assert.equal(taskSent.length, expectedTaskRuns.length, `TaskRunSent events: ${JSON.stringify(taskSent)}`);
+  assert.ok(
+    invariants.sameIdSet(taskSent.map((event) => event.run), expectedTaskRuns),
+    JSON.stringify({ taskSent, expectedTaskRuns: expectedTaskRuns.map((id) => id.toText()) }),
+  );
 
   // Every run that was made applied one effect of its own; a replayed or conflicting call made none.
   for (const [effect, keys] of Object.entries(expected)) {

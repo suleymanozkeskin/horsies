@@ -163,6 +163,18 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
             new Set(Array.from({ length: USAGES_IN_FIRST_SEGMENT }, (_, n) => `u${String(n + 1)}`)),
             JSON.stringify([...billedBeforeRoll]),
           );
+          const runIdBeforeRoll = run.id;
+          const beforeRoll = await invariants.history(app, run);
+
+          assert.ok(
+            beforeRoll.length > 0 && beforeRoll.every((entry) => invariants.isSameId(entry.event.run, runIdBeforeRoll)),
+            JSON.stringify(beforeRoll),
+          );
+          assert.equal(
+            invariants.eventsOf(beforeRoll, "WORKFLOW_RUN_STARTED_EVENT").length,
+            1,
+            JSON.stringify(beforeRoll),
+          );
           await first.killTree();
           const second = workers.start(locator, { name: "w2" });
 
@@ -189,7 +201,14 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
           }
 
           // history_matches_effects: one roll; no quarantine; the wake-ups that the kill ended name the killed worker.
+          assert.ok(invariants.isSameId(run.id, runIdBeforeRoll), `${run.id.toText()} != ${runIdBeforeRoll.toText()}`);
           const events = await invariants.history(app, run);
+
+          assert.ok(
+            events.length > 0 && events.every((entry) => invariants.isSameId(entry.event.run, run.id)),
+            JSON.stringify(events),
+          );
+          assert.equal(invariants.eventsOf(events, "WORKFLOW_RUN_STARTED_EVENT").length, 1, JSON.stringify(events));
           const wakeUps = invariants.eventsOf(events, "WAKE_UP_ENDED_EVENT");
           const rolls = wakeUps.filter((wake) => wake.endedHow === "NEW_SEGMENT");
 
@@ -219,6 +238,47 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
             .map((effect) => effect.operationKey);
 
           assert.equal(new Set(keys).size, TOTAL_USAGES, JSON.stringify(keys));
+
+          // history_matches_effects: each bill step has one task run with one completed attempt and its effect.
+          const billSteps = (await invariants.steps(app, run)).filter((step) => step.kind === "TASK");
+
+          assert.equal(billSteps.length, TOTAL_USAGES, JSON.stringify(billSteps));
+          const billRuns = new Map<string, invariants.AnyTaskRunRef>();
+          const billTaskReads: [invariants.AnyTaskRunRef, unknown][] = [];
+
+          for (const [index, step] of billSteps.entries()) {
+            const number = index + 1;
+            const usageId = `u${String(number)}`;
+            const found = await app.step(run, step.number, prog.billUsage);
+
+            assert.equal(found.kind, "FOUND", `${usageId}: ${JSON.stringify(found)}`);
+
+            if (found.kind === "FOUND") {
+              assert.deepEqual(
+                found.value.outcome,
+                { kind: "COMPLETED", value: { usageId } },
+                `${usageId}: ${JSON.stringify(found.value.outcome)}`,
+              );
+            }
+
+            const made = await invariants.stepRunId(app, run, step.number, prog.billUsage);
+
+            assert.ok(made !== undefined, `${usageId}: bill step made no run`);
+            const ref = prog.billUsage.ref(made as never);
+
+            billRuns.set(invariants.pairKey("bill", usageId), ref);
+            const billTaskEnd = await app.wait(ref, { maxWait: H.Duration.microseconds(0) });
+
+            assert.deepEqual(
+              billTaskEnd,
+              { kind: "COMPLETED", value: { usageId } },
+              `${usageId}: ${JSON.stringify(billTaskEnd)}`,
+            );
+            billTaskReads.push([ref, billTaskEnd]);
+          }
+
+          await helpers.checkAttemptsMatchLedger(app, url, billRuns);
+          await helpers.checkFreshAppReads(prog.definitions, url, billTaskReads);
 
           // The inline checkpoint: first try lost with the killed worker and recovered, second try completed.
           const inlineSteps = (await invariants.steps(app, run)).filter(
@@ -283,7 +343,11 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
           }
 
           // signals_once: the 20 accepted usages, in order, each consumed once; the repeats are not accepted.
-          await invariants.checkSignalsOnce(app, run, deliveries);
+          await invariants.checkSignalsOnce(
+            app,
+            run,
+            deliveries.map((delivery) => [delivery, invariants.SignalResolution.CONSUMED] as const),
+          );
           assert.equal(invariants.eventsOf(events, "SIGNAL_CONSUMED_EVENT").length, TOTAL_USAGES, JSON.stringify(events));
           assert.deepEqual(invariants.eventsOf(events, "SIGNAL_NOT_CONSUMED_AT_END_EVENT"), [], JSON.stringify(events));
           await invariants.checkOrigin(app, run, { kind: "SENT_BY_CALLER" });
@@ -338,6 +402,7 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
           assert.equal(goneValue.kind, "NOT_COMPLETED", JSON.stringify(gone));
           assert.equal(goneValue.reason?.kind, "CANCELLED", JSON.stringify(gone));
           await invariants.checkWorkflowEnd(app, greedy.run, "CANCELLED", gone);
+          await helpers.checkFreshAppReads(prog.definitions, url, [[run, end], [greedy.run, gone]]);
           await invariants.checkNoStuckRun(app);
         });
       });

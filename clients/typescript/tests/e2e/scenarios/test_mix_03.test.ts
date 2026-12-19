@@ -178,7 +178,7 @@ async function checkCompletedDispatch(
   const packed = { kind: "COMPLETED", value: { orderId: dispatchId, items: [...DISPATCH_ITEMS] } };
 
   await invariants.checkWorkflowEnd(app, graph, "COMPLETED", packed);
-  await invariants.checkSignalsOnce(app, order, ["DELIVERED"]);
+  await invariants.checkSignalsOnce(app, order, [["DELIVERED", invariants.SignalResolution.CONSUMED]]);
   await invariants.checkOrigin(app, order, {
     kind: "SENT_BY_RUN",
     run: root.id,

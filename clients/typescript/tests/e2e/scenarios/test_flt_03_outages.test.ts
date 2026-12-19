@@ -175,6 +175,13 @@ describe("FLT-03 outages", () => {
 
               assert.equal(facts.length, 1, `${key} after the short outage: ${JSON.stringify(facts)}`);
               assert.equal(helpersH.must(facts[0], `${key}: no attempt`).kind, "OPEN", `${key}: ${JSON.stringify(facts)}`);
+              const state = await app.state(run);
+
+              assert.equal(state.kind, "FOUND", `${key} after the short outage: ${JSON.stringify(state)}`);
+
+              if (state.kind === "FOUND") {
+                assert.equal(state.value.state.kind, "OPEN", `${key} after the short outage: ${JSON.stringify(state)}`);
+              }
             }
 
             await helpersH.checkBodyStarts(
@@ -303,10 +310,10 @@ describe("FLT-03 outages", () => {
             for (const name of ["g_child", "d_child", "d_leaf", "g_in_d"] as const) {
               const child = children[name];
 
-              await invariants.checkLostWakeUps(app, child.run, killed);
+              await invariants.checkLostWakeUps(app, child.run, killed, { requireLoss: false });
             }
 
-            await invariants.checkLostWakeUps(app, root, killed);
+            await invariants.checkLostWakeUps(app, root, killed, { requireLoss: false });
             await invariants.checkNoStuckRun(app);
             await helpers.checkFreshAppReads(prog.definitions, url, [
               [root, end],

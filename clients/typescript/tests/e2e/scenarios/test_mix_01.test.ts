@@ -195,7 +195,7 @@ describe("MIX-01 claims intake across two seat kinds", () => {
           assert.equal(lost, 1, `${name} stood at its gate at the kill and lost ${String(lost)} attempts`);
         }
 
-        await invariants.checkLostWakeUps(app, root, killed);
+        await invariants.checkLostWakeUps(app, root, killed, { requireLoss: false });
         await invariants.checkNoStuckRun(app);
       });
     });

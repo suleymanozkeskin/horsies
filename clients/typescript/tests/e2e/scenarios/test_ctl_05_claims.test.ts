@@ -78,9 +78,8 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
           ]);
 
           const endC1 = await helpers.waitForEnd(app, c1, { bound: harness.STEP_BOUND });
-
-          await helpers.waitForEnd(app, c2, { bound: harness.STEP_BOUND });
-          await helpers.waitForEnd(app, c3, { bound: harness.STEP_BOUND });
+          const endC2 = await helpers.waitForEnd(app, c2, { bound: harness.STEP_BOUND });
+          const endC3 = await helpers.waitForEnd(app, c3, { bound: harness.STEP_BOUND });
           // The verify bodies of C2 and C3 were stopped with their parents: opening their gates now applies nothing.
           await ledger.openGate(url, gateName("verify", "C2"));
           await ledger.openGate(url, gateName("verify", "C3"));
@@ -151,10 +150,46 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
 
           assert.deepEqual(recordedAt, [...recordedAt].sort((left, right) => left - right), JSON.stringify(recordedAt));
           const childRecordedAt = firstRecord.get("CHILD");
+          const sleepRecordedAt = firstRecord.get("SLEEP");
+          const waitRecordedAt = firstRecord.get("WAIT_FOR_FIRST");
 
           assert.ok(
             childRecordedAt !== undefined && childRecordedAt < pausedAt,
             JSON.stringify([...firstRecord.entries()]),
+          );
+          assert.ok(
+            sleepRecordedAt !== undefined && sleepRecordedAt < pausedAt,
+            JSON.stringify([...firstRecord.entries()]),
+          );
+          assert.ok(
+            waitRecordedAt !== undefined && waitRecordedAt > resumedAt,
+            JSON.stringify([...firstRecord.entries()]),
+          );
+
+          const childSucceeded: number[] = [];
+          const waitSucceeded: number[] = [];
+
+          for (let index = 0; index < events.length; index += 1) {
+            const event = events[index]?.event;
+
+            if (event?.kind === "STEP_RECORDED_EVENT" && event.state === "SUCCEEDED") {
+              if (event.stepKind === "CHILD") {
+                childSucceeded.push(index);
+              }
+
+              if (event.stepKind === "WAIT_FOR_FIRST") {
+                waitSucceeded.push(index);
+              }
+            }
+          }
+
+          assert.ok(
+            childSucceeded.length > 0 && childSucceeded.every((index) => index > resumedAt),
+            `C1: child records ${JSON.stringify(childSucceeded)}, resumed ${String(resumedAt)}`,
+          );
+          assert.ok(
+            waitSucceeded.length > 0 && waitSucceeded.every((index) => index > resumedAt),
+            `C1: WAIT_FOR_FIRST records ${JSON.stringify(waitSucceeded)}, resumed ${String(resumedAt)}`,
           );
 
           const verifyId = await invariants.stepRunId(app, c1, 2, prog.verify);
@@ -165,7 +200,16 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
             throw new Error("C1: no verify child");
           }
 
-          const verifyEvents = await invariants.history(app, prog.verify.ref(verifyId as H.WorkflowRunId));
+          const verifyChild = prog.verify.ref(verifyId as H.WorkflowRunId);
+          const verifyEnd = await invariants.waitWorkflow(app, verifyChild, H.Duration.microseconds(0));
+
+          assert.deepEqual(
+            verifyEnd,
+            { kind: "COMPLETED", value: { stage: "verify", label: "C1" } },
+            JSON.stringify(verifyEnd),
+          );
+          await invariants.checkWorkflowEnd(app, verifyChild, "COMPLETED", verifyEnd);
+          const verifyEvents = await invariants.history(app, verifyChild);
           const verifyEndedAt = verifyEvents.find((entry) => entry.event.kind === "WORKFLOW_RUN_ENDED_EVENT")?.at;
           const resumedEntry = events[resumedAt];
 
@@ -197,6 +241,12 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
           const pausedC2 = causePosition(eventsC2, "PAUSED_BY_OPERATOR");
           const deadlineAt = causePosition(eventsC2, "ENDING_BY_DEADLINE");
 
+          const acceptedAt = onePosition(
+            eventsC2,
+            (event) => event.kind === "SIGNAL_ACCEPTED_EVENT",
+            "SignalAcceptedEvent",
+          );
+
           const consumedAt = onePosition(
             eventsC2,
             (event) => event.kind === "SIGNAL_CONSUMED_EVENT",
@@ -204,8 +254,8 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
           );
 
           assert.ok(
-            pausedC2 < consumedAt && consumedAt < deadlineAt,
-            `C2: paused ${String(pausedC2)}, Evidence consumed ${String(consumedAt)}, deadline ${String(deadlineAt)}`,
+            pausedC2 < acceptedAt && acceptedAt < consumedAt && consumedAt < deadlineAt,
+            `C2: paused ${String(pausedC2)}, Evidence accepted ${String(acceptedAt)}, consumed ${String(consumedAt)}, deadline ${String(deadlineAt)}`,
           );
           const causesC2 = await invariants.stateCauses(app, c2);
 
@@ -248,8 +298,8 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
           }
 
           // signals_once, effects_once, bodies_bounded, history_matches_effects, lineage, no_stuck_run.
-          await invariants.checkSignalsOnce(app, c1, ["BUFFERED"]);
-          await invariants.checkSignalsOnce(app, c2, ["DELIVERED"]);
+          await invariants.checkSignalsOnce(app, c1, [["BUFFERED", invariants.SignalResolution.CONSUMED]]);
+          await invariants.checkSignalsOnce(app, c2, [["DELIVERED", invariants.SignalResolution.CONSUMED]]);
           await invariants.checkSignalsOnce(app, c3, []);
           await invariants.checkEffectsOnce(url, {
             assess: new Set(["C1", "C2", "C3"]),
@@ -266,8 +316,10 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
 
           starts[invariants.pairKey("settle", "C1")] = 1;
           await invariants.checkBodyStarts(url, starts);
+          const taskRuns = new Map<string, invariants.AnyTaskRunRef>();
 
           for (const [label, run] of [["C1", c1], ["C2", c2], ["C3", c3]] as const) {
+            await invariants.checkOrigin(app, run, { kind: "SENT_BY_CALLER" });
             const tasks = await helpersL.stepFacts(app, run, "TASK");
             const assessStep = tasks[0];
 
@@ -276,6 +328,23 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
               effect: "assess",
               key: label,
             });
+
+            const assessRead = await app.step(run, assessStep.number, prog.assess);
+
+            assert.equal(assessRead.kind, "FOUND", JSON.stringify(assessRead));
+
+            if (assessRead.kind === "FOUND") {
+              const facts = assessRead.value.facts as H.StepFacts;
+
+              assert.ok("run" in facts && facts.run.kind === "RUN", JSON.stringify(facts));
+
+              if ("run" in facts && facts.run.kind === "RUN") {
+                taskRuns.set(
+                  invariants.pairKey("assess", label),
+                  prog.assess.ref(facts.run.run as H.TaskRunId),
+                );
+              }
+            }
 
             const child = await app.step(run, 2, prog.verify);
 
@@ -299,8 +368,58 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
               effect: "verify",
               key: label,
             });
+            const verifyStepRead = await app.step(childRun, 1, prog.verifyStep);
+
+            assert.equal(verifyStepRead.kind, "FOUND", JSON.stringify(verifyStepRead));
+
+            if (verifyStepRead.kind === "FOUND") {
+              const facts = verifyStepRead.value.facts as H.StepFacts;
+
+              if (facts.state === "ENDED" && facts.run.kind === "RUN") {
+                taskRuns.set(
+                  invariants.pairKey("verify", label),
+                  prog.verifyStep.ref(facts.run.run as H.TaskRunId),
+                );
+              }
+            }
+
+            if (label === "C1") {
+              const settleSteps = (await helpersL.stepFacts(app, run, "TASK"))
+                .filter((step) => step.number !== assessStep.number);
+
+              assert.equal(settleSteps.length, 1, JSON.stringify(settleSteps));
+              const settleStep = settleSteps[0];
+
+              assert.ok(settleStep !== undefined, "C1: no settle step");
+              const settleRead = await app.step(run, settleStep.number, prog.settle);
+
+              assert.equal(settleRead.kind, "FOUND", JSON.stringify(settleRead));
+
+              if (settleRead.kind === "FOUND") {
+                const facts = settleRead.value.facts as H.StepFacts;
+
+                assert.ok("run" in facts && facts.run.kind === "RUN", JSON.stringify(facts));
+
+                if ("run" in facts && facts.run.kind === "RUN") {
+                  taskRuns.set(
+                    invariants.pairKey("settle", "C1"),
+                    prog.settle.ref(facts.run.run as H.TaskRunId),
+                  );
+                }
+              }
+            }
           }
 
+          await helpers.checkAttemptsMatchLedger(app, url, taskRuns);
+
+          const freshReads: [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown][] = [
+            [c1, endC1],
+            [c2, endC2],
+            [c3, endC3],
+            [verifyChild, verifyEnd],
+          ];
+
+          await helpers.checkFreshAppReads(prog.definitions, url, freshReads);
           await invariants.checkNoStuckRun(app);
         });
       });

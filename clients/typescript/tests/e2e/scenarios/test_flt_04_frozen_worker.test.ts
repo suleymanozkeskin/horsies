@@ -264,7 +264,7 @@ async function runFrozenWorker(scenario: harness.Scenario, mode: Mode): Promise<
         run: helpersH.must(stepRuns.get(key), `missing run for ${key}`),
       })),
     );
-    await invariants.checkLostWakeUps(app, root, w1Id);
+    await invariants.checkLostWakeUps(app, root, w1Id, { requireLoss: false });
     await invariants.checkNoStuckRun(app);
 
     const attemptsBefore = await taskSnapshot(app, stepRuns);

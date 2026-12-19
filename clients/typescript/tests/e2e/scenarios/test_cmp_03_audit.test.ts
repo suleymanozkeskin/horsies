@@ -90,10 +90,84 @@ function endText(outcome: unknown): string {
   assert.fail(`an outcome that no child of the audit has: ${JSON.stringify(outcome)}`);
 }
 
-async function readStep(app: H.Horsies, run: invariants.AnyWorkflowRunRef, node: string, definition: unknown): Promise<unknown> {
+function reasonClassName(kind: string): string {
+  switch (kind) {
+    case "SYSTEM_FAILURE":
+      return "SystemFailure";
+    case "CANCELLED":
+      return "Cancelled";
+    case "DEADLINE_PASSED":
+      return "DeadlinePassed";
+    case "END_JOIN_NOT_MET":
+      return "EndJoinNotMet";
+    case "NODE_SKIPPED":
+      return "NodeSkipped";
+    case "CHILD_STEP_RELEASED":
+      return "ChildStepReleased";
+    default:
+      assert.fail(`an outcome that no child of the audit has: ${kind}`);
+  }
+}
+
+function outcomeSignature(outcome: unknown): string {
+  const value = outcome as {
+    readonly kind: string;
+    readonly reason?: { readonly kind: string; readonly code?: string };
+  };
+
+  if (value.kind === "COMPLETED") {
+    return "Completed";
+  }
+
+  if (value.kind === "NOT_COMPLETED") {
+    const reason = value.reason;
+
+    if (reason === undefined) {
+      assert.fail(`NOT_COMPLETED without a reason: ${JSON.stringify(outcome)}`);
+    }
+
+    return `NotCompleted(${reasonClassName(reason.kind)}, ${String(reason.code)})`;
+  }
+
+  assert.fail(`an outcome that no child of the audit has: ${JSON.stringify(outcome)}`);
+}
+
+function endEventCause(outcome: unknown): unknown {
+  const value = outcome as {
+    readonly kind: string;
+    readonly reason?: { readonly kind: string; readonly code?: string };
+  };
+
+  if (value.kind === "COMPLETED") {
+    return undefined;
+  }
+
+  if (value.kind === "NOT_COMPLETED") {
+    const reason = value.reason;
+
+    if (reason === undefined) {
+      assert.fail(`NOT_COMPLETED without a reason: ${JSON.stringify(outcome)}`);
+    }
+
+    if (reason.kind === "END_JOIN_NOT_MET") {
+      return "END_JOIN_NOT_MET";
+    }
+
+    return reason.code;
+  }
+
+  assert.fail(`an outcome that no child of the audit has: ${JSON.stringify(outcome)}`);
+}
+
+async function readStep(
+  app: H.Horsies,
+  run: invariants.AnyWorkflowRunRef,
+  node: string | number,
+  definition: unknown,
+): Promise<unknown> {
   const step = app.step as unknown as (
     run: invariants.AnyWorkflowRunRef,
-    node: string,
+    node: string | number,
     definition: unknown,
   ) => Promise<unknown>;
 
@@ -110,6 +184,44 @@ function foundStep(read: unknown, subject: string): H.StepState<unknown, unknown
   }
 
   return value.value;
+}
+
+function childOf(
+  children: ReadonlyMap<string, invariants.AnyWorkflowRunRef>,
+  name: string,
+): invariants.AnyWorkflowRunRef {
+  const child = children.get(name);
+
+  assert.ok(child !== undefined, `missing ${name}`);
+
+  if (child === undefined) {
+    throw new Error(`missing ${name}`);
+  }
+
+  return child;
+}
+
+function endedTaskStep(
+  read: unknown,
+  task: { ref(id: never): invariants.AnyTaskRunRef },
+  subject: string,
+): { readonly run: invariants.AnyTaskRunRef; readonly number: number } {
+  const state = foundStep(read, subject);
+  const facts = state.facts;
+
+  assert.equal(facts.state, "ENDED", `${subject}: ${JSON.stringify(facts)}`);
+
+  if (facts.state !== "ENDED") {
+    throw new Error(`${subject}: ${JSON.stringify(facts)}`);
+  }
+
+  assert.equal(facts.run.kind, "RUN", `${subject}: ${JSON.stringify(facts)}`);
+
+  if (facts.run.kind !== "RUN") {
+    throw new Error(`${subject}: ${JSON.stringify(facts)}`);
+  }
+
+  return { run: task.ref(facts.run.run as never), number: facts.number };
 }
 
 describe("CMP-03 audit graph reads every end of child graphs and child durables", () => {
@@ -230,10 +342,22 @@ describe("CMP-03 audit graph reads every end of child graphs and child durables"
             const event = await invariants.endEvent(app, child);
 
             assert.equal(event.ended.end, kind, `${name}: end event ${JSON.stringify(event)}`);
+            const eventCause = (event.ended as { readonly cause?: unknown }).cause;
+
+            assert.equal(
+              eventCause,
+              endEventCause(waited),
+              `${name}: end event cause ${JSON.stringify(eventCause)}, wait ${JSON.stringify(waited)}`,
+            );
 
             const node = foundStep(await readStep(app, root, name, definitionOf(prog, name)), `${name} node`);
 
             assert.equal(endText(node.outcome), text, `${name}: node outcome ${JSON.stringify(node.outcome)}`);
+            assert.equal(
+              outcomeSignature(node.outcome),
+              outcomeSignature(waited),
+              `${name}: node outcome ${JSON.stringify(node.outcome)}, wait ${JSON.stringify(waited)}`,
+            );
             assert.ok(
               node.facts.state === "ENDED" && node.facts.end === kind,
               `${name}: ${JSON.stringify(node.facts)}`,
@@ -255,6 +379,117 @@ describe("CMP-03 audit graph reads every end of child graphs and child durables"
           // effects_once: tally ran once; no other body wrote an effect.
           await invariants.checkEffectsOnce(url, { tally: new Set([AUDIT_ID]) });
           await invariants.checkBodyStarts(url, { [invariants.pairKey("tally", AUDIT_ID)]: 1 });
+
+          // history_matches_effects: each task run of a child names its one attempt and its end; a skipped task node
+          // made no run. The ok and bad nodes of the child graphs, the raising step of d_failed and tally.
+          const taskRuns = new Map<string, invariants.AnyTaskRunRef>();
+          const taskEnds = new Map<string, H.RunEndKind>();
+          const taskOrigins = new Map<string, H.Origin>();
+
+          const recordEndedTask = async (
+            name: string,
+            graph: invariants.AnyWorkflowRunRef,
+            nodeId: number | string,
+            task: { ref(id: never): invariants.AnyTaskRunRef },
+            end: H.RunEndKind,
+          ): Promise<void> => {
+            const made = endedTaskStep(
+              await readStep(app, graph, nodeId, task),
+              task,
+              `${name} ${String(nodeId)}`,
+            );
+
+            taskRuns.set(name, made.run);
+            taskEnds.set(name, end);
+            taskOrigins.set(name, { kind: "SENT_BY_RUN", run: graph.id, step: made.number });
+          };
+
+          await recordEndedTask("g_ok", childOf(children, "g_ok"), "work", prog.okWork, "COMPLETED");
+          await recordEndedTask("g_join", childOf(children, "g_join"), "bad", prog.badWork, "FAILED");
+          await recordEndedTask("d_failed", childOf(children, "d_failed"), 1, prog.explode, "FAILED");
+          await recordEndedTask("tally", root, "tally", prog.tallyTask, "COMPLETED");
+
+          const taskExpected: Readonly<Record<string, readonly [number, string | null]>> = {
+            g_ok: [1, null],
+            g_join: [1, "BAD_WORK"],
+            d_failed: [1, "UNHANDLED_EXCEPTION"],
+            tally: [1, null],
+          };
+
+          for (const [name, run] of taskRuns) {
+            const expected = taskExpected[name];
+
+            assert.ok(expected !== undefined, `no expected attempts for ${name}`);
+
+            if (expected === undefined) {
+              throw new Error(`no expected attempts for ${name}`);
+            }
+
+            const attempts = await invariants.attempts(app, run);
+            const [expectedCount, expectedCode] = expected;
+
+            assert.equal(attempts.length, expectedCount, `${name}: ${JSON.stringify(attempts)}`);
+            const attempt = attempts[0];
+
+            assert.ok(attempt !== undefined && attempt.kind === "ENDED", `${name}: ${JSON.stringify(attempts)}`);
+
+            if (attempt === undefined || attempt.kind !== "ENDED") {
+              throw new Error(`${name}: ${JSON.stringify(attempts)}`);
+            }
+
+            if (expectedCode === null) {
+              assert.equal(attempt.end.kind, "ATTEMPT_COMPLETED", `${name}: ${JSON.stringify(attempt)}`);
+            } else if (expectedCode === "BAD_WORK") {
+              assert.equal(attempt.end.kind, "ATTEMPT_FAILED", `${name}: ${JSON.stringify(attempt)}`);
+
+              if (attempt.end.kind === "ATTEMPT_FAILED") {
+                assert.equal(attempt.end.error.code, "BAD_WORK", `${name}: ${JSON.stringify(attempt)}`);
+              }
+            } else {
+              assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${name}: ${JSON.stringify(attempt)}`);
+
+              if (attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+                assert.equal(attempt.end.code, "UNHANDLED_EXCEPTION", `${name}: ${JSON.stringify(attempt)}`);
+              }
+            }
+
+            const state = await app.state(run);
+            const expectedEnd = taskEnds.get(name);
+
+            assert.ok(expectedEnd !== undefined, `missing end of ${name}`);
+            assert.equal(state.kind, "FOUND", `${name}: ${JSON.stringify(state)}`);
+            assert.ok(
+              state.kind === "FOUND"
+                && state.value.state.kind === "ENDED"
+                && state.value.state.end === expectedEnd,
+              `${name}: ${JSON.stringify(state)}`,
+            );
+            const origin = taskOrigins.get(name);
+
+            assert.ok(origin !== undefined, `missing origin of ${name}`);
+
+            if (origin === undefined) {
+              throw new Error(`missing origin of ${name}`);
+            }
+
+            await invariants.checkOrigin(app, run, origin);
+          }
+
+          for (const name of ["g_failed", "g_cancel", "g_late"]) {
+            const graph = childOf(children, name);
+
+            const skippedFinish = foundStep(
+              await readStep(app, graph, "finish", prog.okWork),
+              `${name} finish`,
+            );
+
+            assert.equal(skippedFinish.facts.state, "SKIPPED", `${name}: ${JSON.stringify(skippedFinish.facts)}`);
+            assert.equal(
+              await invariants.stepRunId(app, graph, "finish", prog.okWork),
+              undefined,
+              `${name}: a skipped finish made a run`,
+            );
+          }
 
           // lineage and no_stuck_run: every child names its node as its origin.
           for (const [index, name] of CHILD_NAMES.entries()) {

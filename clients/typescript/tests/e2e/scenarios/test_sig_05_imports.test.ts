@@ -70,29 +70,6 @@ async function childrenOf(
   return found;
 }
 
-async function checkCancelledByReads(
-  app: H.Horsies,
-  run: invariants.AnyWorkflowRunRef,
-  cause: H.CancelCause,
-): Promise<void> {
-  const waited = await invariants.waitWorkflow(app, run, H.Duration.microseconds(0));
-  const value = waited as { readonly kind: string; readonly reason?: { readonly kind: string; readonly code?: string } };
-
-  assert.equal(value.kind, "NOT_COMPLETED", JSON.stringify(waited));
-  assert.equal(value.reason?.kind, "CANCELLED", JSON.stringify(waited));
-  assert.equal(value.reason?.code, cause, JSON.stringify(waited));
-  const state = await app.state(run);
-
-  assert.equal(state.kind, "FOUND", JSON.stringify(state));
-
-  if (state.kind === "FOUND") {
-    assert.ok(
-      state.value.state.kind === "ENDED" && state.value.state.end === "CANCELLED",
-      JSON.stringify(state.value.state),
-    );
-  }
-}
-
 describe("SIG-05 end requests reach durable parents with every kind of open child", () => {
   for (const mode of MODES) {
     test(`sig_05_end_requests_reach_durable_parents_with_every_kind_of_open_child [${mode}]`, async () => {
@@ -176,25 +153,36 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
             await helpers.waitForEnd(app, keep, { bound: harness.STEP_BOUND });
           }
 
+          const freshReads: [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown][] = [];
+          const taskRuns = new Map<string, invariants.AnyTaskRunRef>();
+          const taskOrigins = new Map<string, H.Origin>();
+          let flushRun: invariants.AnyTaskRunRef | undefined;
+          let flushRunSeen = false;
+
+          const readStep = app.step as unknown as (
+            target: invariants.AnyWorkflowRunRef,
+            step: number | string,
+            definition: unknown,
+          ) => Promise<{ readonly kind: string; readonly value?: { readonly facts: H.StepFacts } }>;
+
           for (const [job, root] of roots) {
             const spec = END_OF[job];
 
             assert.ok(spec !== undefined, `no spec of ${job}`);
-            const [cancelCode, cause] = spec;
+            const [cancelCode, endingCause] = spec;
 
-            await checkCancelledByReads(app, root, cancelCode);
+            await invariants.checkWorkflowNotCompleted(app, root, "CANCELLED", "CANCELLED", cancelCode);
+            freshReads.push([root, await invariants.waitWorkflow(app, root, H.Duration.microseconds(0))]);
+            const events = await invariants.history(app, root);
+
+            assert.equal(invariants.eventsOf(events, "END_REQUESTED_EVENT").length, 1, `${job}: end requests recorded`);
+            assert.equal(
+              (await invariants.stateCauses(app, root)).filter((item) => item === endingCause).length,
+              1,
+              job,
+            );
 
             if (job === "JA") {
-              await invariants.checkWorkflowNotCompleted(app, root, "CANCELLED", "CANCELLED", cancelCode);
-              const events = await invariants.history(app, root);
-
-              assert.equal(invariants.eventsOf(events, "END_REQUESTED_EVENT").length, 1, `${job}: end requests recorded`);
-              assert.equal(
-                (await invariants.stateCauses(app, root)).filter((item) => item === cause).length,
-                1,
-                job,
-              );
-
               const flushSteps = (await invariants.steps(app, root)).filter(
                 (step): step is H.StepEnded => step.state === "ENDED" && step.kind === "TASK",
               );
@@ -217,6 +205,39 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
 
               assert.ok(endedAt !== undefined, "no end event");
               assert.ok(onlyFlush.recordedAt.getTime() <= endedAt.getTime(), `${onlyFlush.recordedAt.toISOString()} after ${endedAt.toISOString()}`);
+
+              const flushEffectAt = events.find(
+                (entry) => entry.event.kind === "WORKFLOW_RUN_ENDED_EVENT",
+              )?.at;
+
+              const ledgerEnd = (await ledger.effectTimes(url, "flush")).get("JA");
+
+              assert.ok(
+                flushEffectAt !== undefined
+                  && ledgerEnd !== undefined
+                  && ledgerEnd.getTime() <= flushEffectAt.getTime(),
+                JSON.stringify([ledgerEnd, flushEffectAt]),
+              );
+
+              const flushFacts = flushStep.kind === "FOUND" ? flushStep.value.facts : undefined;
+
+              assert.ok(
+                flushFacts !== undefined && "run" in flushFacts && flushFacts.run.kind === "RUN",
+                JSON.stringify(flushFacts),
+              );
+
+              if (flushFacts === undefined || !("run" in flushFacts) || flushFacts.run.kind !== "RUN") {
+                throw new Error(`flush step has no run: ${JSON.stringify(flushFacts)}`);
+              }
+
+              flushRun = prog.flush.ref(flushFacts.run.run as never);
+              flushRunSeen = true;
+              taskRuns.set(invariants.pairKey("flush", "JA"), flushRun);
+              taskOrigins.set(invariants.pairKey("flush", "JA"), {
+                kind: "SENT_BY_RUN",
+                run: root.id,
+                step: onlyFlush.number,
+              });
             }
 
             for (const role of ["cancel", "waited"] as const) {
@@ -224,6 +245,33 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
 
               assert.ok(child !== undefined, `no ${job}/${role}`);
               await invariants.checkWorkflowNotCompleted(app, child, "CANCELLED", "CANCELLED", "CANCELLED_BY_PARENT");
+              freshReads.push([child, await invariants.waitWorkflow(app, child, H.Duration.microseconds(0))]);
+
+              const childStep = await readStep.call(
+                app,
+                child,
+                JOBS[job]?.childForm === "graph" ? "child" : 1,
+                prog.childStep,
+              );
+
+              assert.equal(childStep.kind, "FOUND", `${job}/${role}: ${JSON.stringify(childStep)}`);
+              const childFacts = childStep.value?.facts;
+
+              assert.ok(
+                childFacts !== undefined && childFacts.state === "ENDED",
+                `${job}/${role}: ${JSON.stringify(childFacts)}`,
+              );
+
+              if (childFacts !== undefined && childFacts.state === "ENDED" && childFacts.run.kind === "RUN") {
+                const label = childLabel(job, role);
+
+                taskRuns.set(invariants.pairKey("child", label), prog.childStep.ref(childFacts.run.run as never));
+                taskOrigins.set(invariants.pairKey("child", label), {
+                  kind: "SENT_BY_RUN",
+                  run: child.id,
+                  step: childFacts.number,
+                });
+              }
             }
 
             const keep = kids.get(job)?.["keep"];
@@ -236,6 +284,38 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
               value: { stage: "child", label: childLabel(job, "keep") },
             });
             await invariants.checkWorkflowEnd(app, keep, "COMPLETED", done);
+            freshReads.push([keep, done]);
+
+            const keepStep = await readStep.call(
+              app,
+              keep,
+              JOBS[job]?.childForm === "graph" ? "child" : 1,
+              prog.childStep,
+            );
+
+            assert.equal(keepStep.kind, "FOUND", `${job}/keep: ${JSON.stringify(keepStep)}`);
+            const keepFacts = keepStep.value?.facts;
+
+            assert.ok(
+              keepFacts !== undefined && keepFacts.state === "ENDED",
+              `${job}/keep: ${JSON.stringify(keepFacts)}`,
+            );
+            assert.ok(
+              keepFacts !== undefined && keepFacts.state === "ENDED" && keepFacts.run.kind === "RUN",
+              `${job}/keep: ${JSON.stringify(keepFacts)}`,
+            );
+
+            if (keepFacts !== undefined && keepFacts.state === "ENDED" && keepFacts.run.kind === "RUN") {
+              const label = childLabel(job, "keep");
+
+              taskRuns.set(invariants.pairKey("child", label), prog.childStep.ref(keepFacts.run.run as never));
+              taskOrigins.set(invariants.pairKey("child", label), {
+                kind: "SENT_BY_RUN",
+                run: keep.id,
+                step: keepFacts.number,
+              });
+            }
+
             const keepNumber = CHILD_STEP_NUMBER["keep"];
 
             assert.ok(keepNumber !== undefined, "no keep step number");
@@ -262,6 +342,15 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
             await invariants.checkOrigin(app, root, { kind: "SENT_BY_CALLER" });
           }
 
+          assert.ok(flushRunSeen && flushRun !== undefined, "no flush run seen");
+
+          for (const [key, run] of taskRuns) {
+            const origin = taskOrigins.get(key);
+
+            assert.ok(origin !== undefined, `no origin of ${key}`);
+            await invariants.checkOrigin(app, run, origin);
+          }
+
           // The accepting job ran its flush step once, before it ended; the others ran none.
           await invariants.checkEffectsOnce(url, {
             child: new Set(Object.keys(JOBS).map((job) => childLabel(job, "keep"))),
@@ -278,17 +367,8 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
 
           expectedStarts[invariants.pairKey("flush", "JA")] = 1;
           await invariants.checkBodyStarts(url, expectedStarts);
-
-          const fresh: [invariants.AnyWorkflowRunRef, unknown][] = [];
-
-          for (const job of Object.keys(JOBS)) {
-            const keep = kids.get(job)?.["keep"];
-
-            assert.ok(keep !== undefined, `no ${job}/keep`);
-            fresh.push([keep, { kind: "COMPLETED", value: { stage: "child", label: childLabel(job, "keep") } }]);
-          }
-
-          await helpers.checkFreshAppReads(prog.definitions, url, fresh);
+          await helpers.checkAttemptsMatchLedger(app, url, taskRuns);
+          await helpers.checkFreshAppReads(prog.definitions, url, freshReads);
           await invariants.checkNoStuckRun(app);
         });
       });

@@ -96,6 +96,54 @@ function childOf(
   return child;
 }
 
+async function readStep(
+  app: H.Horsies,
+  run: invariants.AnyWorkflowRunRef,
+  node: string | number,
+  definition: unknown,
+): Promise<unknown> {
+  const step = app.step as unknown as (
+    run: invariants.AnyWorkflowRunRef,
+    node: string | number,
+    definition: unknown,
+  ) => Promise<unknown>;
+
+  return await step.call(app, run, node, definition);
+}
+
+function endedTaskRun(
+  read: unknown,
+  task: { ref(id: never): invariants.AnyTaskRunRef },
+  subject: string,
+): { readonly run: invariants.AnyTaskRunRef; readonly number: number } {
+  const value = read as {
+    readonly kind: string;
+    readonly value?: { readonly facts?: H.StepFacts };
+  };
+
+  assert.equal(value.kind, "FOUND", `${subject}: ${JSON.stringify(read)}`);
+
+  if (value.kind !== "FOUND" || value.value?.facts === undefined) {
+    throw new Error(`${subject}: ${JSON.stringify(read)}`);
+  }
+
+  const facts = value.value.facts;
+
+  assert.equal(facts.state, "ENDED", `${subject}: ${JSON.stringify(facts)}`);
+
+  if (facts.state !== "ENDED") {
+    throw new Error(`${subject}: ${JSON.stringify(facts)}`);
+  }
+
+  assert.equal(facts.run.kind, "RUN", `${subject}: ${JSON.stringify(facts)}`);
+
+  if (facts.run.kind !== "RUN") {
+    throw new Error(`${subject}: ${JSON.stringify(facts)}`);
+  }
+
+  return { run: task.ref(facts.run.run as never), number: facts.number };
+}
+
 describe("CMP-08 release train joins skips and nested failures through a worker kill", () => {
   for (const mode of MODES) {
     test(`cmp_08_release_train_joins_skips_and_nested_failures_through_a_worker_kill [${mode}]`, async () => {
@@ -321,24 +369,163 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
             [K("lint_attempts", TRAIN_ID)]: 1,
             [K("audit", TRAIN_ID)]: 1,
           });
-          await invariants.checkTokensGrow(url, "break");
-          await invariants.checkTokensGrow(url, "test");
+          // history_matches_effects: every task run of the train has its attempts, its origin and its effect.
+          const taskRuns = new Map<string, invariants.AnyTaskRunRef>();
+          const taskOrigins = new Map<string, H.Origin>();
 
-          // crash_traceable: the two gated tasks lost one attempt on the killed worker; no wake-up read a loss elsewhere.
-          const breakRun = await helpers.childRun(app, childOf(children, "build_c"), "broken", prog.breakTask, {
-            what: "the run of broken",
+          const recordTask = (
+            key: string,
+            run: invariants.AnyTaskRunRef,
+            origin: H.Origin,
+          ): void => {
+            taskRuns.set(key, run);
+            taskOrigins.set(key, origin);
+          };
+
+          for (const spec of [
+            { childName: "build_a", nodeId: "work", task: prog.buildTask, key: K("build", "a") },
+            { childName: "build_b", nodeId: "work", task: prog.buildTask, key: K("build", "b") },
+          ]) {
+            const graph = childOf(children, spec.childName);
+
+            const made = endedTaskRun(
+              await readStep(app, graph, spec.nodeId, spec.task),
+              spec.task,
+              `${spec.childName} ${spec.nodeId}`,
+            );
+
+            recordTask(spec.key, made.run, { kind: "SENT_BY_RUN", run: graph.id, step: made.number });
+          }
+
+          const buildC = childOf(children, "build_c");
+
+          const breakMade = endedTaskRun(
+            await readStep(app, buildC, "broken", prog.breakTask),
+            prog.breakTask,
+            "build_c broken",
+          );
+
+          const breakRun = breakMade.run;
+
+          recordTask(K("break", "c"), breakRun, {
+            kind: "SENT_BY_RUN",
+            run: buildC.id,
+            step: breakMade.number,
           });
 
+          const innerStepMade = endedTaskRun(
+            await readStep(app, inner as invariants.AnyWorkflowRunRef, "broken", prog.innerBreakTask),
+            prog.innerBreakTask,
+            "deep inner broken",
+          );
+
+          recordTask(K("inner_break", "deep-inner"), innerStepMade.run, {
+            kind: "SENT_BY_RUN",
+            run: inner.id,
+            step: innerStepMade.number,
+          });
+
+          for (const spec of [
+            { nodeId: "first_build", task: prog.noteTask, key: K("note", TRAIN_ID) },
+            { nodeId: "quorum", task: prog.quorumTask, key: K("quorum", TRAIN_ID) },
+            { nodeId: "audit", task: prog.auditTask, key: K("audit", TRAIN_ID) },
+          ]) {
+            const made = endedTaskRun(
+              await readStep(app, root, spec.nodeId, spec.task),
+              spec.task,
+              spec.nodeId,
+            );
+
+            recordTask(spec.key, made.run, { kind: "SENT_BY_RUN", run: root.id, step: made.number });
+          }
+
+          const lintMade = endedTaskRun(
+            await readStep(app, root, "lint", prog.lintTask),
+            prog.lintTask,
+            "lint",
+          );
+
+          const lintRun = lintMade.run;
+          const lintAttempts = await invariants.attempts(app, lintRun);
+
+          assert.equal(lintAttempts.length, 1, JSON.stringify(lintAttempts));
+          const lintAttempt = lintAttempts[0];
+
+          assert.ok(lintAttempt !== undefined && lintAttempt.kind === "ENDED", JSON.stringify(lintAttempts));
+
+          if (lintAttempt === undefined || lintAttempt.kind !== "ENDED") {
+            throw new Error(JSON.stringify(lintAttempts));
+          }
+
+          assert.equal(lintAttempt.end.kind, "ATTEMPT_FAILED", JSON.stringify(lintAttempt));
+
+          if (lintAttempt.end.kind === "ATTEMPT_FAILED") {
+            assert.equal(lintAttempt.end.error.code, "LINT_FAILED", JSON.stringify(lintAttempt));
+          }
+
+          await invariants.checkOrigin(app, lintRun, {
+            kind: "SENT_BY_RUN",
+            run: root.id,
+            step: lintMade.number,
+          });
+          const testX = childOf(children, "test_x");
+          const testY = childOf(children, "test_y");
+
+          const xStep = await helpers.childRun(app, testX, 1, prog.testGatedStep, {
+            what: "the step of test_x",
+          });
+
+          recordTask(K("test", "x"), xStep as invariants.AnyTaskRunRef, {
+            kind: "SENT_BY_RUN",
+            run: testX.id,
+            step: endedTaskRun(
+              await readStep(app, testX, 1, prog.testGatedStep),
+              prog.testGatedStep,
+              "test_x step",
+            ).number,
+          });
+
+          const yStep = await helpers.childRun(app, testY, 1, prog.testOkStep, {
+            what: "the step of test_y",
+          });
+
+          recordTask(K("test", "y"), yStep as invariants.AnyTaskRunRef, {
+            kind: "SENT_BY_RUN",
+            run: testY.id,
+            step: endedTaskRun(
+              await readStep(app, testY, 1, prog.testOkStep),
+              prog.testOkStep,
+              "test_y step",
+            ).number,
+          });
+          await helpers.checkAttemptsMatchLedger(app, url, taskRuns);
+
+          for (const [key, taskRun] of taskRuns) {
+            const origin = taskOrigins.get(key);
+
+            assert.ok(origin !== undefined, `missing origin of ${key}`);
+
+            if (origin === undefined) {
+              throw new Error(`missing origin of ${key}`);
+            }
+
+            await invariants.checkOrigin(app, taskRun, origin);
+          }
+
+          await invariants.checkTokensGrow(url, "break", {
+            attemptsByKey: { c: await invariants.attempts(app, breakRun) },
+          });
+          await invariants.checkTokensGrow(url, "test", {
+            attemptsByKey: { x: await invariants.attempts(app, xStep as invariants.AnyTaskRunRef) },
+          });
+
+          // crash_traceable: the two gated tasks lost one attempt on the killed worker; no wake-up read a loss elsewhere.
           const lostBreak = invariants.checkLostThenRetried(
-            await invariants.attempts(app, breakRun as invariants.AnyTaskRunRef),
-            { worker: killedWorker, subject: "build_c broken" },
+            await invariants.attempts(app, breakRun),
+            { worker: killedWorker, subject: "build_c broken", lastCompleted: false },
           );
 
           assert.equal(lostBreak, 1);
-
-          const xStep = await helpers.childRun(app, childOf(children, "test_x"), 1, prog.testGatedStep, {
-            what: "the step of test_x",
-          });
 
           const lostTest = invariants.checkLostThenRetried(
             await invariants.attempts(app, xStep as invariants.AnyTaskRunRef),
@@ -348,11 +535,15 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
           assert.equal(lostTest, 1);
 
           for (const run of [root, ...children.values()]) {
-            await invariants.checkLostWakeUps(app, run, killedWorker);
+            await invariants.checkLostWakeUps(app, run, killedWorker, { requireLoss: false });
           }
 
           // signals_once, lineage, no_stuck_run.
-          await invariants.checkSignalsOnce(app, childOf(children, "build_b"), ["DELIVERED"]);
+          await invariants.checkSignalsOnce(
+            app,
+            childOf(children, "build_b"),
+            [["DELIVERED", invariants.SignalResolution.CONSUMED]],
+          );
           await invariants.checkOrigin(app, root, { kind: "SENT_BY_CALLER" });
 
           for (const [node, child] of children) {

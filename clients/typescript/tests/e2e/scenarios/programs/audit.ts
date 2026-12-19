@@ -116,6 +116,9 @@ export interface Program {
   readonly napGraph: GraphDefinition<{ readonly name: string }, WorkDone>;
   readonly failDurable: DurableFunctionDefinition<{ readonly name: string }, WorkDone, never>;
   readonly holdDurable: DurableFunctionDefinition<{ readonly name: string }, WorkDone, never>;
+  readonly okWork: TaskDefinition<{ readonly name: string }, WorkDone, never>;
+  readonly badWork: TaskDefinition<{ readonly name: string }, WorkDone, ReturnType<typeof BadWork>>;
+  readonly explode: TaskDefinition<{ readonly name: string }, WorkDone, never>;
   readonly tallyTask: TaskDefinition<any, Tally, never>;
 }
 
@@ -403,6 +406,9 @@ export function program(mode: Mode): Program {
     napGraph,
     failDurable,
     holdDurable,
+    okWork,
+    badWork,
+    explode,
     tallyTask,
   };
 

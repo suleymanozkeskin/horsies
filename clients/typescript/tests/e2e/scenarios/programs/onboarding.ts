@@ -127,6 +127,12 @@ export interface Program {
     { readonly tenantId: string; readonly name: string },
     { readonly tenantId: string; readonly name: string }
   >;
+  readonly validateTenant: TaskDefinition<{ readonly tenantId: string }, { readonly tenantId: string }, never>;
+  readonly allocateDns: TaskDefinition<
+    { readonly tenantId: string },
+    { readonly tenantId: string; readonly host: string },
+    never
+  >;
   readonly createSchema: TaskDefinition<
     { readonly tenantId: string; readonly name: string; readonly host: string },
     { readonly tenantId: string; readonly name: string },
@@ -147,6 +153,15 @@ export interface Program {
     { readonly tenantId: string; readonly name: string },
     never
   >;
+  readonly smokeTest: TaskDefinition<
+    {
+      readonly tenantId: string;
+      readonly ready: readonly { readonly tenantId: string; readonly name: string; readonly host: string }[];
+    },
+    { readonly tenantId: string; readonly services: readonly string[] },
+    never
+  >;
+  readonly notifyOwner: TaskDefinition<{ readonly tenantId: string }, { readonly tenantId: string }, never>;
 }
 
 let cached: Program | undefined;
@@ -474,10 +489,14 @@ export function program(mode: Mode): Program {
     provision,
     configureService,
     migrate,
+    validateTenant,
+    allocateDns,
     createSchema,
     seedData,
     migrateUp,
     verify,
+    smokeTest,
+    notifyOwner,
   };
 
   cached = result;

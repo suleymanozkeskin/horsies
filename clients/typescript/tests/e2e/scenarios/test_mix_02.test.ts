@@ -17,6 +17,7 @@ import * as H from "../../../horsies/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as helpersH from "./helpers_h.ts";
+import * as helpersJ from "./helpers_j.ts";
 import * as helpersM from "./helpers_m.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
@@ -154,6 +155,16 @@ async function runBlockedBooksEvent(
       assert.equal((await invariants.attempts(app, run)).length, 1, `${node} of another mode lost an attempt`);
     }
 
+    const transformStarts = (await ledger.bodyStarts(url, "transform")).filter((start) => start.key === period);
+
+    assert.equal(transformStarts.length, 2, JSON.stringify(transformStarts));
+    await helpersJ.waitChildModes(
+      app,
+      worker.pid,
+      new Set([helpersH.must(transformStarts[transformStarts.length - 1], "missing transform retry start").pid]),
+      "ISOLATED",
+      { what: "MIX-02: the transform retry runs on an isolated seat" },
+    );
     assert.deepEqual(
       mix.lostWakeUpCodes(await invariants.history(app, root)),
       [],
@@ -211,7 +222,7 @@ describe("MIX-02 nightly ledger graph across two seat kinds", () => {
           await invariants.checkTokensGrow(url, node);
         }
 
-        await invariants.checkLostWakeUps(app, root, killed);
+        await invariants.checkLostWakeUps(app, root, killed, { requireLoss: false });
         await invariants.checkNoStuckRun(app);
       });
     });

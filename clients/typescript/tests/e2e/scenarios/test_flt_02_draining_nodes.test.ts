@@ -160,8 +160,8 @@ describe("FLT-02 draining nodes", () => {
             { body: "drain", key: RETRIED_LABEL, run: retriedRef },
             { body: "drain", key: DEFAULT_LABEL, run: defaultRef },
           ]);
-          await invariants.checkLostWakeUps(app, retried, killed);
-          await invariants.checkLostWakeUps(app, fallback, killed);
+          await invariants.checkLostWakeUps(app, retried, killed, { requireLoss: false });
+          await invariants.checkLostWakeUps(app, fallback, killed, { requireLoss: false });
           await invariants.checkNoStuckRun(app);
           await helpers.checkFreshAppReads(prog.definitions, url, [
             [retried, ends.drain_retried],

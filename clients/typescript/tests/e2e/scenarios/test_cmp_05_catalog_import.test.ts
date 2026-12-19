@@ -83,6 +83,50 @@ function childOf(
   return child;
 }
 
+async function readStep(
+  app: H.Horsies,
+  run: invariants.AnyWorkflowRunRef,
+  node: string | number,
+  definition: unknown,
+): Promise<unknown> {
+  const step = app.step as unknown as (
+    run: invariants.AnyWorkflowRunRef,
+    node: string | number,
+    definition: unknown,
+  ) => Promise<unknown>;
+
+  return await step.call(app, run, node, definition);
+}
+
+function stepRunOf(read: unknown, subject: string): { readonly run: H.TaskRunId; readonly number: number } {
+  const value = read as {
+    readonly kind: string;
+    readonly value?: { readonly facts?: H.StepFacts };
+  };
+
+  assert.equal(value.kind, "FOUND", `${subject}: ${JSON.stringify(read)}`);
+
+  if (value.kind !== "FOUND" || value.value?.facts === undefined) {
+    throw new Error(`${subject}: ${JSON.stringify(read)}`);
+  }
+
+  const facts = value.value.facts;
+
+  assert.ok("run" in facts, `${subject}: ${JSON.stringify(facts)}`);
+
+  if (!("run" in facts)) {
+    throw new Error(`${subject}: ${JSON.stringify(facts)}`);
+  }
+
+  assert.equal(facts.run.kind, "RUN", `${subject}: ${JSON.stringify(facts)}`);
+
+  if (facts.run.kind !== "RUN") {
+    throw new Error(`${subject}: ${JSON.stringify(facts)}`);
+  }
+
+  return { run: facts.run.run as H.TaskRunId, number: facts.number };
+}
+
 describe("CMP-05 children quarantined by a deploy bug hold their parents until a bulk unblock", () => {
   for (const mode of MODES) {
     test(`cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_until_a_bulk_unblock [${mode}]`, async () => {
@@ -251,18 +295,158 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
             endings.push([child, waited]);
           }
 
-          const node = await app.step(importRun, "n_X2", prog.normalizeItem);
+          const expectedNodes: Record<string, readonly [unknown, unknown]> = {
+            n_A1: [
+              prog.normalizeItem,
+              { kind: "COMPLETED", value: { sku: "A1", text: "normalized:A1" } },
+            ],
+            n_X2: [
+              prog.normalizeItem,
+              { kind: "COMPLETED", value: { sku: "X2", text: "normalized:X2" } },
+            ],
+            n_X3: [
+              prog.normalizeItem,
+              { kind: "COMPLETED", value: { sku: "X3", text: "normalized:X3" } },
+            ],
+            shards: [
+              prog.shardIndex,
+              { kind: "COMPLETED", value: { label: "import", parts: [0, 1, 2] } },
+            ],
+          };
 
-          assert.equal(node.kind, "FOUND", JSON.stringify(node));
+          for (const [nodeId, [definition, expected]] of Object.entries(expectedNodes)) {
+            const node = await readStep(app, importRun, nodeId, definition) as {
+              readonly kind: string;
+              readonly value?: { readonly outcome?: unknown };
+            };
 
-          if (node.kind === "FOUND") {
-            assert.deepEqual(node.value.outcome, {
-              kind: "COMPLETED",
-              value: { sku: "X2", text: "normalized:X2" },
-            });
+            assert.equal(node.kind, "FOUND", `${nodeId}: ${JSON.stringify(node)}`);
+            assert.deepEqual(node.value?.outcome, expected, `${nodeId}: ${JSON.stringify(node)}`);
           }
 
-          await helpers.checkFreshAppReads(prog.definitions, url, endings);
+          const shardStep = await app.step(rebuildRun, 1, prog.shardIndex);
+
+          assert.equal(shardStep.kind, "FOUND", JSON.stringify(shardStep));
+
+          if (shardStep.kind !== "FOUND") {
+            throw new Error(JSON.stringify(shardStep));
+          }
+
+          assert.deepEqual(
+            shardStep.value.outcome,
+            { kind: "COMPLETED", value: { label: "rebuild", parts: [0, 1, 2] } },
+            JSON.stringify(shardStep),
+          );
+          const itemStep = await app.step(rebuildRun, 2, prog.normalizeItem);
+
+          assert.equal(itemStep.kind, "FOUND", JSON.stringify(itemStep));
+
+          if (itemStep.kind !== "FOUND") {
+            throw new Error(JSON.stringify(itemStep));
+          }
+
+          assert.deepEqual(
+            itemStep.value.outcome,
+            { kind: "COMPLETED", value: { sku: "X4", text: "normalized:X4" } },
+            JSON.stringify(itemStep),
+          );
+
+          // history_matches_effects: every task run of the shape has one completed attempt and its origin, and its
+          // body start and effect count.
+          const K = invariants.pairKey;
+          const taskRuns = new Map<string, invariants.AnyTaskRunRef>();
+          const taskOutcomes: [invariants.AnyTaskRunRef, unknown][] = [];
+          const taskOrigins: [invariants.AnyTaskRunRef, H.Origin][] = [];
+
+          for (const [name, sku] of [
+            ["import/A1", "A1"],
+            ["import/X2", "X2"],
+            ["import/X3", "X3"],
+            ["rebuild/X4", "X4"],
+          ] as const) {
+            const child = childOf(children, name);
+
+            const made = stepRunOf(
+              await readStep(app, child, 1, prog.normalizeStep),
+              `${name} normalize step`,
+            );
+
+            const ref = prog.normalizeStep.ref(made.run);
+
+            taskRuns.set(K("normalize", sku), ref);
+            taskOutcomes.push([
+              ref,
+              { kind: "COMPLETED", value: { sku, text: `normalized:${sku}` } },
+            ]);
+            taskOrigins.push([ref, { kind: "SENT_BY_RUN", run: child.id, step: 1 }]);
+          }
+
+          for (const [graphName, label] of [["import/shards", "import"], ["rebuild/shards", "rebuild"]] as const) {
+            const graph = childOf(children, graphName);
+
+            for (let number = 0; number < SHARDS; number += 1) {
+              const nodeId = `shard_${String(number)}`;
+
+              const made = stepRunOf(
+                await readStep(app, graph, nodeId, prog.shardTask),
+                `${graphName} ${nodeId}`,
+              );
+
+              const ref = prog.shardTask.ref(made.run);
+              const key = `${label}:${String(number)}`;
+
+              taskRuns.set(K("shard", key), ref);
+              taskOutcomes.push([ref, { kind: "COMPLETED", value: { label, number } }]);
+              taskOrigins.push([ref, { kind: "SENT_BY_RUN", run: graph.id, step: made.number }]);
+            }
+
+            const collectMade = stepRunOf(
+              await readStep(app, graph, "collect", prog.collectTask),
+              `${graphName} collect`,
+            );
+
+            const collectRef = prog.collectTask.ref(collectMade.run);
+
+            taskRuns.set(K("collect", label), collectRef);
+            taskOutcomes.push([
+              collectRef,
+              { kind: "COMPLETED", value: { label, parts: [0, 1, 2] } },
+            ]);
+            taskOrigins.push([collectRef, { kind: "SENT_BY_RUN", run: graph.id, step: collectMade.number }]);
+          }
+
+          const reportMade = stepRunOf(
+            await readStep(app, importRun, "report", prog.reportTask),
+            "report step",
+          );
+
+          const reportRef = prog.reportTask.ref(reportMade.run);
+
+          taskRuns.set(K("report", CATALOG_ID), reportRef);
+          taskOutcomes.push([reportRef, EXPECTED_IMPORT]);
+          taskOrigins.push([reportRef, { kind: "SENT_BY_RUN", run: importRun.id, step: reportMade.number }]);
+          await helpers.checkAttemptsMatchLedger(app, url, taskRuns);
+
+          for (const [ref, outcome] of taskOutcomes) {
+            const waitedTask = await invariants.waitWorkflow(app, ref, H.Duration.microseconds(0));
+
+            assert.deepEqual(
+              waitedTask,
+              outcome,
+              `${ref.id.toText()}: ${JSON.stringify(waitedTask)}, expected ${JSON.stringify(outcome)}`,
+            );
+          }
+
+          for (const [ref, origin] of taskOrigins) {
+            await invariants.checkOrigin(app, ref, origin);
+          }
+
+          const allReads: [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown][] = [
+            ...endings,
+            ...taskOutcomes,
+          ];
+
+          await helpers.checkFreshAppReads(prog.definitions, url, allReads);
 
           // history: each quarantined child records its quarantine with the reason, then the operator's unblock, then
           // ends.

@@ -517,6 +517,21 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
       const runsInFeed = oneStartAndOneEndPerRun(whole);
 
       assert.equal(runsInFeed.size, 7 + 17, `${String(runsInFeed.size)} runs in the feed`);
+
+      const forbiddenPayloadFields: ReadonlySet<string> = new Set([
+        "input",
+        "output",
+        "payload",
+        "value",
+        "text",
+        "data",
+        "error_data",
+        "errorData",
+        "result",
+        "args",
+        "details",
+      ]);
+
       let eventsWithoutPayload = 0;
 
       for (const item of whole) {
@@ -524,10 +539,17 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
           !eventContainsNeedle(item.event, ["b1", "ops"]),
           `an event carries a payload at ${item.position.toText()}: ${JSON.stringify(item.event)}`,
         );
+        const names = new Set(Object.keys(item.event));
+        const forbidden = [...names].filter((name) => forbiddenPayloadFields.has(name));
+
+        assert.deepEqual(forbidden, [], `an event carries payload fields: ${JSON.stringify([...names])}`);
         eventsWithoutPayload += 1;
       }
 
       assert.equal(eventsWithoutPayload, whole.length);
+      const positions = whole.map((item) => item.position.toText());
+
+      assert.equal(new Set(positions).size, positions.length, "two feed events share one position");
 
       // Notices: the handler that raises did not stop the handler that records, and the worker went on. Each run that
       // the worker ended has its ended event in the notices, and no notice is an event that the feed lacks.

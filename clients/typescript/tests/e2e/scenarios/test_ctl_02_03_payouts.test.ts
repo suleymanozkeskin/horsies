@@ -554,6 +554,14 @@ describe("CTL-03 durable parents failed by the operator or ended by the deadline
 
           for (const batch of failed) {
             await invariants.checkWorkflowNotCompleted(app, batch.root, "FAILED", "SYSTEM_FAILURE", "FAILED_BY_OPERATOR");
+            const event = await invariants.endEvent(app, batch.root);
+
+            assert.equal(event.ended.end, "FAILED", JSON.stringify(event));
+
+            if (event.ended.end === "FAILED") {
+              assert.equal(event.ended.cause, "FAILED_BY_OPERATOR", JSON.stringify(event));
+            }
+
             const causes = await invariants.stateCauses(app, batch.root);
 
             assert.ok(causes.includes("ENDING_BY_OPERATOR_FAIL"), `${batch.label}: ${JSON.stringify(causes)}`);
@@ -561,6 +569,14 @@ describe("CTL-03 durable parents failed by the operator or ended by the deadline
 
           for (const batch of late) {
             await invariants.checkWorkflowNotCompleted(app, batch.root, "DEADLINE_PASSED", "DEADLINE_PASSED", "WORKFLOW_RUN_DEADLINE_PASSED");
+            const event = await invariants.endEvent(app, batch.root);
+
+            assert.equal(event.ended.end, "DEADLINE_PASSED", JSON.stringify(event));
+
+            if (event.ended.end === "DEADLINE_PASSED") {
+              assert.equal(event.ended.cause, "WORKFLOW_RUN_DEADLINE_PASSED", JSON.stringify(event));
+            }
+
             const causes = await invariants.stateCauses(app, batch.root);
 
             assert.ok(causes.includes("ENDING_BY_DEADLINE"), `${batch.label}: ${JSON.stringify(causes)}`);

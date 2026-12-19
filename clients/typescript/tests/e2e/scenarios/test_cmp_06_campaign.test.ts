@@ -35,6 +35,54 @@ function childOf(
   return child;
 }
 
+async function readStep(
+  app: H.Horsies,
+  run: invariants.AnyWorkflowRunRef,
+  node: string | number,
+  definition: unknown,
+): Promise<unknown> {
+  const step = app.step as unknown as (
+    run: invariants.AnyWorkflowRunRef,
+    node: string | number,
+    definition: unknown,
+  ) => Promise<unknown>;
+
+  return await step.call(app, run, node, definition);
+}
+
+function endedTaskRun(
+  read: unknown,
+  task: { ref(id: never): invariants.AnyTaskRunRef },
+  subject: string,
+): { readonly run: invariants.AnyTaskRunRef; readonly number: number } {
+  const value = read as {
+    readonly kind: string;
+    readonly value?: { readonly facts?: H.StepFacts };
+  };
+
+  assert.equal(value.kind, "FOUND", `${subject}: ${JSON.stringify(read)}`);
+
+  if (value.kind !== "FOUND" || value.value?.facts === undefined) {
+    throw new Error(`${subject}: ${JSON.stringify(read)}`);
+  }
+
+  const facts = value.value.facts;
+
+  assert.equal(facts.state, "ENDED", `${subject}: ${JSON.stringify(facts)}`);
+
+  if (facts.state !== "ENDED") {
+    throw new Error(`${subject}: ${JSON.stringify(facts)}`);
+  }
+
+  assert.equal(facts.run.kind, "RUN", `${subject}: ${JSON.stringify(facts)}`);
+
+  if (facts.run.kind !== "RUN") {
+    throw new Error(`${subject}: ${JSON.stringify(facts)}`);
+  }
+
+  return { run: task.ref(facts.run.run as never), number: facts.number };
+}
+
 describe("CMP-06 a returning parent cancels its cancel children and releases its keep children", () => {
   for (const mode of MODES) {
     test(`cmp_06_a_returning_parent_cancels_its_cancel_children_and_releases_its_keep_children [${mode}]`, async () => {
@@ -81,6 +129,8 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
 
           // The cancel children end CANCELLED_BY_PARENT; the keep children are open, and the parent's steps read
           // RELEASED with the child id; the parent's history records the release twice.
+          const cancelledOutcomes = new Map<string, unknown>();
+
           for (const label of CANCELLED) {
             const child = childOf(children, label);
 
@@ -101,6 +151,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             assert.equal(cancelled.kind, "NOT_COMPLETED", JSON.stringify(waited));
             assert.equal(cancelled.reason?.kind, "CANCELLED", JSON.stringify(waited));
             assert.equal(cancelled.reason?.code, "CANCELLED_BY_PARENT", JSON.stringify(waited));
+            cancelledOutcomes.set(label, waited);
             await invariants.checkEndReads(
               app,
               child,
@@ -196,7 +247,15 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             await ledger.openGate(url, gateName("wave", label));
           }
 
-          const finished: [invariants.AnyWorkflowRunRef, unknown][] = [[root, end]];
+          const finished: [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown][] = [
+            [root, end],
+            ...[...cancelledOutcomes.entries()].map(
+              ([label, outcome]): [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown] => [
+                childOf(children, label),
+                outcome,
+              ],
+            ),
+          ];
 
           for (const label of KEPT) {
             const child = childOf(children, label);
@@ -205,9 +264,140 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             assert.deepEqual(done, { kind: "COMPLETED", value: { stage: "wave", label } }, `${label}: ${JSON.stringify(done)}`);
             await invariants.checkWorkflowEnd(app, child, "COMPLETED", done);
             finished.push([child, done]);
+            const stepNumber = STEP_OF[label] ?? 0;
+            const foundHooks = await app.endHooks(root, { step: stepNumber });
+
+            assert.equal(foundHooks.kind, "FOUND", `${label}: ${JSON.stringify(foundHooks)}`);
+
+            if (foundHooks.kind !== "FOUND") {
+              throw new Error(`${label}: ${JSON.stringify(foundHooks)}`);
+            }
+
+            assert.equal(foundHooks.value.runs.length, 1, `${label}: ${JSON.stringify(foundHooks)}`);
+            const hookRunId = foundHooks.value.runs[0];
+
+            assert.ok(hookRunId !== undefined, `${label}: ${JSON.stringify(foundHooks)}`);
+
+            if (hookRunId === undefined) {
+              throw new Error(`${label}: ${JSON.stringify(foundHooks)}`);
+            }
+
+            const hookRef = prog.recordChildEnd.ref(hookRunId as H.TaskRunId);
+            const hookEnd = await invariants.waitWorkflow(app, hookRef, harness.STEP_BOUND);
+
+            assert.deepEqual(
+              hookEnd,
+              { kind: "COMPLETED", value: { hook: hookKey(stepNumber, child.id.toText()) } },
+              `${label}: ${JSON.stringify(hookEnd)}`,
+            );
+            await invariants.checkOrigin(app, hookRef, { kind: "END_HOOK_OF", run: root.id, step: stepNumber });
+            finished.push([hookRef, hookEnd]);
           }
 
           await helpers.checkFreshAppReads(prog.definitions, url, finished);
+
+          // history_matches_effects: every wave task run and the announce step made one ended attempt and its origin.
+          for (const [label, child] of children) {
+            const useWaveNode = label === "report" || label === "audit_report";
+            const taskDef = useWaveNode ? prog.waveNode : prog.waveStep;
+
+            const read = await readStep(
+              app,
+              child,
+              useWaveNode ? "wave" : 1,
+              taskDef,
+            );
+
+            const made = endedTaskRun(read, taskDef, `${label} wave`);
+            const attempts = await invariants.attempts(app, made.run);
+
+            assert.ok(
+              attempts.length === 1 && attempts[0]?.kind === "ENDED",
+              `${label}: ${JSON.stringify(attempts)}`,
+            );
+            await invariants.checkOrigin(app, made.run, {
+              kind: "SENT_BY_RUN",
+              run: child.id,
+              step: made.number,
+            });
+          }
+
+          const announceSteps = (await invariants.steps(app, root)).filter((step) => step.kind === "TASK");
+
+          assert.equal(announceSteps.length, 1, JSON.stringify(announceSteps));
+          const announceStepInfo = announceSteps[0];
+
+          assert.ok(announceStepInfo !== undefined, JSON.stringify(announceSteps));
+
+          if (announceStepInfo === undefined) {
+            throw new Error(JSON.stringify(announceSteps));
+          }
+
+          const announceStepRead = await app.step(root, announceStepInfo.number, prog.announceStep);
+          const announceMade = endedTaskRun(announceStepRead, prog.announceStep, "announce step");
+          const announceAttempts = await invariants.attempts(app, announceMade.run);
+
+          assert.equal(announceAttempts.length, 1, JSON.stringify(announceAttempts));
+          const announceAttempt = announceAttempts[0];
+
+          assert.ok(
+            announceAttempt !== undefined && announceAttempt.kind === "ENDED",
+            JSON.stringify(announceAttempts),
+          );
+
+          if (announceAttempt === undefined || announceAttempt.kind !== "ENDED") {
+            throw new Error(JSON.stringify(announceAttempts));
+          }
+
+          assert.equal(
+            announceAttempt.end.kind,
+            "ATTEMPT_COMPLETED",
+            JSON.stringify(announceAttempt),
+          );
+          await invariants.checkOrigin(app, announceMade.run, {
+            kind: "SENT_BY_RUN",
+            run: root.id,
+            step: announceStepInfo.number,
+          });
+
+          // The released steps of the parent stay RELEASED after their children complete.
+          for (const label of KEPT) {
+            const child = childOf(children, label);
+            const definition = label === "send" ? prog.sendWave : prog.waveReport;
+
+            const releasedAfter = await readStep(app, root, STEP_OF[label] ?? 0, definition) as {
+              readonly kind: string;
+              readonly value?: { readonly facts?: H.StepFacts; readonly outcome?: unknown };
+            };
+
+            assert.equal(releasedAfter.kind, "FOUND", JSON.stringify(releasedAfter));
+
+            if (releasedAfter.kind !== "FOUND" || releasedAfter.value?.facts === undefined) {
+              throw new Error(JSON.stringify(releasedAfter));
+            }
+
+            const facts = releasedAfter.value.facts;
+
+            assert.equal(facts.state, "RELEASED", `${label}: ${JSON.stringify(facts)}`);
+
+            if (facts.state !== "RELEASED") {
+              throw new Error(`${label}: ${JSON.stringify(facts)}`);
+            }
+
+            assert.ok(invariants.isSameId(facts.child, child.id), `${label}: release child id`);
+
+            const outcome = releasedAfter.value.outcome as {
+              readonly kind?: string;
+              readonly reason?: { readonly kind?: string; readonly child?: { toText(): string } };
+            } | undefined;
+
+            assert.equal(outcome?.kind, "NOT_COMPLETED", `${label}: ${JSON.stringify(outcome)}`);
+            assert.equal(outcome?.reason?.kind, "CHILD_STEP_RELEASED", `${label}: ${JSON.stringify(outcome)}`);
+            assert.ok(
+              outcome?.reason?.child !== undefined && invariants.isSameId(outcome.reason.child, child.id),
+              `${label}: release outcome child id`,
+            );
+          }
 
           // effects_once and bodies_bounded: announce once, the two kept waves, one hook record per released step; the
           // cancelled children applied nothing past their gate.

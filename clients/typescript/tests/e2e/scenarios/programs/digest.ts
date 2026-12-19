@@ -289,7 +289,7 @@ export function program(mode: Mode): Program {
   const archiveBody = implement(archiveTask, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
-    await ledger.recordStart("archive", value.day, facts);
+    await ledger.recordStart("archive", value.day, facts, { taskRunId: attempt.run.toText() });
 
     for (const [effect, key] of recordOrigin(attempt, "archive", value.day)) {
       await ledger.applyEffect(effect, key, facts);
