@@ -133,6 +133,11 @@ async def index_runs(app: horsies.AsyncHorsies, pal: Palette) -> dict[str, RunHa
         found[path] = RunHandle(path, kind, summary.name, ref, None, None)
         path_of_run[summary.run] = path
         makers.append((path, ref))
+    for sent in pal.send_log.records():
+        # the same sent run is named by every execution of its send (a replay of the body, an equal keyed send)
+        found.setdefault(
+            sent.work_path, RunHandle(sent.work_path, 'task', sent.task_name, None, sent.run, sent.sender)
+        )
     for maker, ref in makers:
         added = await _add_tasks(app, found, maker, ref)
         if isinstance(added, EngineFailure):

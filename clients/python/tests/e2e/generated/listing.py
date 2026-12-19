@@ -41,6 +41,7 @@ from tests.e2e.generated.case import (
     Publish,
     Read,
     Record,
+    Send,
     Sleep,
     SleepNode,
     StartChild,
@@ -129,6 +130,9 @@ def stmt_lines(index: int, stmt: Stmt, depth: int) -> list[str]:
             return [f'{pad}{index}: read {kind}']
         case Record(text=text):
             return [f'{pad}{index}: record {text}']
+        case Send(work=work, key=key):
+            keyed = 'no key' if key is None else f'key {key.text} (keep {key.keep})'
+            return [f'{pad}{index}: send (not waited) {work_text(work)}; {keyed}']
 
 
 def ref_text(ref: Ref) -> str:

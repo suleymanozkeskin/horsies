@@ -45,6 +45,8 @@ from tests.e2e.generated.case import (
     Publish,
     Read,
     Record,
+    Send,
+    SendKey,
     Sleep,
     SleepNode,
     StartChild,
@@ -59,6 +61,7 @@ from tests.e2e.generated.case import (
     WaitFirst,
     Work,
 )
+from tests.e2e.generated.bounds import KEY_KEEP_LONG_UNITS
 from tests.e2e.generated.check_inputs import CHECK_INPUTS
 from tests.e2e.generated.palette_plan import Placement
 from tests.e2e.generated.palette_types import (
@@ -88,6 +91,8 @@ from tests.e2e.generated.interpreter_support import (
     ReadLog,
     ReadRecord,
     RunState,
+    SendLog,
+    SendRecord,
     WorkflowSet,
     payload_text,
     trail_of,
@@ -97,9 +102,9 @@ from tests.e2e.generated.tasks import TaskSet
 from tests.e2e.generated.views import view_of_outcome
 
 def build_workflows(
-    tasks: TaskSet, durable: Placement, graph: Placement, inline_allowed: bool, read_log: ReadLog
+    tasks: TaskSet, durable: Placement, graph: Placement, inline_allowed: bool, read_log: ReadLog, send_log: SendLog
 ) -> WorkflowSet:
-    """The durable and graph definitions, calling `tasks`. Each read of a body adds a record to `read_log`. `inline_allowed`: every task of the inline arms runs in the seat
+    """The durable and graph definitions, calling `tasks`. Each read of a body adds a record to `read_log`, each send that made or named a task run adds one to `send_log`. `inline_allowed`: every task of the inline arms runs in the seat
     kind of the wake-up (the check refuses an inline step of any other kind); a plan that does not allow it has no inline arms."""
 
     def step_call(ctx: horsies.WorkflowContext, kind: StepKindName, work: Work) -> Any:
@@ -177,6 +182,67 @@ def build_workflows(
                 return ctx.start_step(tasks.gen_task_fanout, step_in)
             case _:
                 raise AssertionError(f'{work.path}: {work.palette_task} is no queued task')
+
+    def once_of(key: SendKey) -> horsies.Once:
+        match key.keep:
+            case 'forever':
+                return horsies.Once.forever(key.text)
+            case 'long':
+                return horsies.Once(key.text, keep=units(KEY_KEEP_LONG_UNITS))
+
+    def send_plain(ctx: horsies.WorkflowContext, work: Work, step_in: WorkIn) -> Any:
+        match work.palette_task:
+            case 'gen_task_none':
+                return ctx.send(tasks.gen_task_none, step_in)
+            case 'gen_task_declared':
+                return ctx.send(tasks.gen_task_declared, step_in)
+            case 'gen_task_loss':
+                return ctx.send(tasks.gen_task_loss, step_in)
+            case 'gen_task_exponential':
+                return ctx.send(tasks.gen_task_exponential, step_in)
+            case 'gen_task_slow':
+                return ctx.send(tasks.gen_task_slow, step_in)
+            case 'gen_task_refuse':
+                return ctx.send(tasks.gen_task_refuse, step_in)
+            case 'gen_task_wait':
+                return ctx.send(tasks.gen_task_wait, step_in)
+            case _:
+                raise AssertionError(f'{work.path}: {work.palette_task} cannot be sent')
+
+    def send_keyed(ctx: horsies.WorkflowContext, work: Work, step_in: WorkIn, once: horsies.Once) -> Any:
+        match work.palette_task:
+            case 'gen_task_none':
+                return ctx.send_keyed(tasks.gen_task_none, step_in, key=once)
+            case 'gen_task_declared':
+                return ctx.send_keyed(tasks.gen_task_declared, step_in, key=once)
+            case 'gen_task_loss':
+                return ctx.send_keyed(tasks.gen_task_loss, step_in, key=once)
+            case 'gen_task_exponential':
+                return ctx.send_keyed(tasks.gen_task_exponential, step_in, key=once)
+            case 'gen_task_slow':
+                return ctx.send_keyed(tasks.gen_task_slow, step_in, key=once)
+            case 'gen_task_refuse':
+                return ctx.send_keyed(tasks.gen_task_refuse, step_in, key=once)
+            case 'gen_task_wait':
+                return ctx.send_keyed(tasks.gen_task_wait, step_in, key=once)
+            case _:
+                raise AssertionError(f'{work.path}: {work.palette_task} cannot be sent')
+
+    def send_call(ctx: horsies.WorkflowContext, work: Work, key: SendKey | None, sender: str) -> str:
+        """The answer word of one send, in the form of the model: `sent`, `replayed`, `key_conflict`, `run_limit_full`. A send
+        that made or named a task run adds its ref to the send log."""
+        step_in = work_input(work, 'queued')
+        outcome = (send_plain(ctx, work, step_in) if key is None else send_keyed(ctx, work, step_in, once_of(key)))
+        match outcome:
+            case horsies.Sent(run=run, already_sent=already_sent):
+                send_log.append(SendRecord(sender, work.path, work.palette_task, run))
+                return 'replayed' if already_sent else 'sent'
+            case horsies.KeyConflict():
+                return 'key_conflict'
+            case horsies.NotSent(reason=horsies.RunLimitFull()):
+                return 'run_limit_full'
+            case _:
+                return f'unmodelled {outcome!r}'
 
     def run_child_call(ctx: horsies.WorkflowContext, child: Durable | Graph) -> Any:
         match child:
@@ -303,6 +369,10 @@ def build_workflows(
                 read_log.append(ReadRecord(path, index, kind, answer))
                 entry['s'] = 'read'
                 entry['kind'] = kind
+                state.entries.append(entry)
+            case Send(work=work, key=key):
+                entry['s'] = 'send'
+                entry['answer'] = send_call(ctx, work, key, path)
                 state.entries.append(entry)
             case Record(text=text):
                 recorded = ctx.record(lambda: text)

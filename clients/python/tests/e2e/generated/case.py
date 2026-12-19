@@ -25,6 +25,8 @@ PaletteTaskName = Literal[
     'gen_task_exponential',
     'gen_task_slow',
     'gen_task_fanout',
+    'gen_task_refuse',
+    'gen_task_wait',
     'gen_db_step',
     'gen_db_step_retry',
 ]
@@ -33,6 +35,7 @@ SignalNameText = Literal['GenNote', 'GenTight', 'GenAsk']
 ListLimit = Literal['per_creating_run', 'none']
 AtParentEnd = Literal['CANCEL', 'KEEP_RUNNING']
 RunningStepsName = Literal['LET_RUNNING_STEPS_FINISH', 'STOP_RUNNING_STEPS']
+KeepName = Literal['forever', 'long']
 ReadKindName = Literal['now', 'new_id', 'origin', 'root_origin', 'segment_steps_left']
 """The context reads that the model cannot give an answer for. Their answer must be the same on every execution of the body
 at the same position (D29, DUR-16, DUR-18, DUR-25)."""
@@ -211,6 +214,25 @@ class Record:
     text: str
 
 
+@dataclass(frozen=True, slots=True)
+class SendKey:
+    """The key of a keyed send: `Once(text, keep=...)`. `forever` is `Once.forever`; `long` keeps the key past the last window
+    (`KEY_KEEP_LONG_UNITS`). A key is used only in the body of one run."""
+
+    text: str
+    keep: KeepName
+
+
+@dataclass(frozen=True, slots=True)
+class Send:
+    """Send a task run that this run does not wait for (`ctx.send`, or `ctx.send_keyed` with a key). The summary records the
+    answer: `sent`, `replayed` (the key named the run of an equal earlier send; `work` equals that send's work),
+    `key_conflict` (the key names a run made from another work) or `run_limit_full` (the task's limit refused it)."""
+
+    work: Work
+    key: SendKey | None
+
+
 Stmt: TypeAlias = (
     RunStep
     | StartStep
@@ -225,6 +247,7 @@ Stmt: TypeAlias = (
     | Publish
     | Read
     | Record
+    | Send
 )
 
 

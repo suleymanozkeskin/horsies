@@ -49,6 +49,7 @@ from tests.e2e.generated.case import (
     Publish,
     Read,
     Record,
+    Send,
     Sleep,
     SleepNode,
     StartChild,
@@ -108,6 +109,8 @@ def stmt_size(stmt: Stmt) -> int:
             return ELEMENT_UNITS + units
         case Publish() | Read() | Record():
             return ELEMENT_UNITS
+        case Send(work=work, key=key):
+            return ELEMENT_UNITS + work_size(work) + (0 if key is None else 1)
 
 
 def node_size(node: Node) -> int:
@@ -262,7 +265,7 @@ def labels_made_by(stmt: Stmt) -> tuple[str, ...]:
             return (label,)
         case WaitFirst(members=members):
             return tuple(m.label for m in members if isinstance(m, ArrivalMember))
-        case RunStep() | RunChild() | WaitAll() | WaitAllList() | StopSteps() | Sleep() | Publish() | Read() | Record():
+        case RunStep() | RunChild() | WaitAll() | WaitAllList() | StopSteps() | Sleep() | Publish() | Read() | Record() | Send():
             return ()
 
 
@@ -405,6 +408,11 @@ def _stmt_edits(stmt: Stmt) -> Iterator[Stmt]:
         case StartStep(label=label, work=work):
             for smaller in work_edits(work):
                 yield StartStep(label, smaller)
+        case Send(work=work, key=key):
+            for smaller in work_edits(work):
+                yield Send(smaller, key)
+            if key is not None:
+                yield Send(work, None)
         case StartStepList(label=label, works=works, limit=limit):
             if len(works) > 1:
                 yield StartStepList(label, works[:-1], limit)

@@ -59,10 +59,12 @@ from tests.e2e.generated.case import (
     StartStepList,
     StopSteps,
     Sleep,
+    SendKey,
     CancelRun,
     Publish,
     Read,
     Record,
+    Send,
     SendSignal,
     TaskNode,
     ValueOf,
@@ -81,8 +83,11 @@ from tests.e2e.generated.palette_spec import (
     ERROR_CODES,
     FANOUT_TASK,
     GRAPH_SIGNALS,
+    LIMIT_OF_TASK,
+    LIMITED_TASKS,
     QUEUED_TASKS,
     RETRY_SPECS,
+    SEND_TASKS,
 )
 
 Rule = Literal[
@@ -98,6 +103,8 @@ Rule = Literal[
     'binding',
     'graph_end',
     'signal',
+    'key',
+    'limit',
     'event',
     'fault',
     'time',
@@ -135,7 +142,8 @@ def child_runs(run: Run) -> tuple[Run, ...]:
 
 
 def works_of(run: Run) -> tuple[Work, ...]:
-    """The works that `run` itself makes (not those of its children)."""
+    """The works that `run` itself makes (not those of its children). A `Send` that repeats an earlier keyed send makes no
+    new work: its work is the earlier one (`sent_works` lists each work once)."""
     found: list[Work] = []
     match run:
         case Durable(body=body):
@@ -145,6 +153,8 @@ def works_of(run: Run) -> tuple[Work, ...]:
                         found.append(work)
                     case StartStepList(works=works):
                         found.extend(works)
+                    case Send(work=work) if work not in found:
+                        found.append(work)
                     case _:
                         pass
         case Graph(nodes=nodes):
@@ -197,8 +207,16 @@ def _durable_worst(body: tuple[object, ...]) -> int:
     now = 0
     handle_end: dict[str, int] = {}
     kept_end = 0
+    line_end: dict[str, int] = {}
     for stmt in body:
         match stmt:
+            case Send(work=work):
+                # a run that waits for a place starts when the run before it in the line ends (a retry keeps the place)
+                start = now
+                if LIMIT_OF_TASK.get(work.palette_task) == 'WAIT':
+                    start = max(now, line_end.get(work.palette_task, now))
+                    line_end[work.palette_task] = start + work_duration(work)
+                kept_end = max(kept_end, start + work_duration(work))
             case RunStep(work=work):
                 now += work_duration(work)
             case StartStep(label=label, work=work):
@@ -287,6 +305,7 @@ def _check_tree(case: Case, found: list[Violation]) -> None:
         found.append(Violation('bound', 'depth', f'depth {deepest} exceeds the limit for this shape'))
     if worst_length(case.program) > LAST_WINDOW:
         found.append(Violation('time', case.program.path, 'worst end is after the last window'))
+    _check_send_scopes(runs, found)
     for run, _ in runs:
         match run:
             case Durable():
@@ -294,9 +313,30 @@ def _check_tree(case: Case, found: list[Violation]) -> None:
             case Graph():
                 _check_graph(run, case.mode, found)
         _check_consumers(run, found)
+        if isinstance(run, Durable):
+            _check_keys_and_limits(run, found)
         for child in child_runs(run):
             if not child.path.startswith(run.path + '.'):
                 found.append(Violation('path', child.path, f'is not below {run.path}'))
+
+
+def _check_send_scopes(runs: list[tuple[Run, int]], found: list[Violation]) -> None:
+    """A key text is used by one run only, and the runs of the limited tasks are all sent by one run, so the order of arrival
+    at a key or a limit is the statement order of that run."""
+    key_owner: dict[str, str] = {}
+    limit_senders: set[str] = set()
+    for run, _ in runs:
+        if not isinstance(run, Durable):
+            continue
+        for stmt in run.body:
+            if not isinstance(stmt, Send):
+                continue
+            if stmt.key is not None and key_owner.setdefault(stmt.key.text, run.path) != run.path:
+                found.append(Violation('key', stmt.key.text, f'used by {key_owner[stmt.key.text]} and by {run.path}'))
+            if stmt.work.palette_task in LIMITED_TASKS:
+                limit_senders.add(run.path)
+    if len(limit_senders) > 1:
+        found.append(Violation('limit', 'limited tasks', f'sent by {sorted(limit_senders)}: one run sends them all'))
 
 
 def _is_chain(run: Run) -> bool:
@@ -378,11 +418,51 @@ def _check_durable(run: Durable, mode: Mode, found: list[Violation]) -> None:
                 _check_statement_text(text, where, found)
             case Read():
                 pass
+            case Send(work=work, key=key):
+                _check_send(work, key, where, found)
     match run.ending:
         case ReturnErr(code=code):
             _check_code(code, run.path, found)
         case ReturnOk():
             pass
+
+
+def _check_send(work: Work, key: SendKey | None, where: str, found: list[Violation]) -> None:
+    if work.palette_task not in SEND_TASKS:
+        found.append(Violation('step_kind', work.path, f'{work.palette_task} cannot be sent'))
+    if not 1 <= len(work.script) <= MAX_ATTEMPTS:
+        found.append(Violation('script', work.path, f'script length {len(work.script)} is outside 1..{MAX_ATTEMPTS}'))
+    for behaviour in work.script:
+        if isinstance(behaviour, ScriptDeclaredError) and behaviour.code not in ERROR_CODES:
+            found.append(Violation('script', work.path, f'unknown error code {behaviour.code}'))
+    if key is not None and not 1 <= len(key.text.encode('ascii', errors='replace')) <= KEY_BYTES_MAXIMUM:
+        found.append(Violation('key', where, f'key {key.text!r} has no 1 to {KEY_BYTES_MAXIMUM} ASCII bytes'))
+    if key is not None and not key.text.isascii():
+        found.append(Violation('key', where, f'key {key.text!r} is not ASCII'))
+
+
+def _check_keys_and_limits(run: Durable, found: list[Violation]) -> None:
+    """A key names one work: the same key with an equal work repeats the send, with another work of the same palette task it
+    conflicts (a key shared by two palette tasks is not generated: the scope of a key is not modelled). The order of two
+    sends is the statement order, so a key is used in the body of one run only (checked by `_check_tree`)."""
+    first: dict[str, Work] = {}
+    keys: dict[str, SendKey] = {}
+    keyed_works: dict[Work, SendKey | None] = {}
+    for index, stmt in enumerate(run.body):
+        if not isinstance(stmt, Send):
+            continue
+        if stmt.work in keyed_works and (stmt.key is None or keyed_works[stmt.work] != stmt.key):
+            found.append(Violation('key', f'{run.path}.stmt{index}', f'work {stmt.work.path} is sent again without its key'))
+        keyed_works.setdefault(stmt.work, stmt.key)
+        if stmt.key is None:
+            continue
+        if keys.setdefault(stmt.key.text, stmt.key) != stmt.key:
+            found.append(Violation('key', f'{run.path}.stmt{index}', f'key {stmt.key.text} is used with two keep words'))
+        earlier = first.setdefault(stmt.key.text, stmt.work)
+        if earlier != stmt.work and earlier.palette_task != stmt.work.palette_task:
+            found.append(Violation('key', f'{run.path}.stmt{index}', f'key {stmt.key.text} is used for two palette tasks'))
+        if earlier != stmt.work and earlier.path == stmt.work.path:
+            found.append(Violation('key', f'{run.path}.stmt{index}', f'key {stmt.key.text} repeats a path with another work'))
 
 
 def _check_on_fail(on_fail: OnFail, where: str, found: list[Violation]) -> None:

@@ -61,6 +61,8 @@ from tests.e2e.generated.case import (
     Publish,
     Read,
     Record,
+    Send,
+    SendKey,
     Sleep,
     SleepNode,
     StartChild,
@@ -75,7 +77,7 @@ from tests.e2e.generated.case import (
     WaitFirst,
     Work,
 )
-from tests.e2e.generated.palette_spec import CRASH_POINTS, DATABASE_TASKS, RETRY_SPECS, SIGNAL_BUFFER_LIMITS
+from tests.e2e.generated.palette_spec import CRASH_POINTS, DATABASE_TASKS, LIMIT_OF_TASK, RETRY_SPECS, SIGNAL_BUFFER_LIMITS
 
 JsonObject: TypeAlias = 'dict[str, object]'
 
@@ -476,6 +478,14 @@ Q_CANCEL_ENDED_RUN: Final[str] = 'Q-CANCEL-OF-AN-ENDED-RUN-ANSWER'
 """A cancel of a run that has ended. R38 gives `RunAlreadyEnded` for pause and resume of an ended run; no promise names the
 answer of a cancel. A run that completed or failed: `run_already_ended` (the R38 word). A run that ended cancelled: a pick
 between `run_already_ended` and `already_in_target_state` (the answer type `WorkflowCommandOutcome` has both words)."""
+Q_KEY_BEFORE_LIMIT: Final[str] = 'Q-KEY-ANSWER-BEFORE-RUN-LIMIT'
+"""A keyed send of a limited task whose key already names a run: the key answers (`replayed` or `key_conflict`) and the limit is
+not asked. No promise orders the two checks."""
+Q_KEY_AFTER_REFUSED_SEND: Final[str] = 'Q-KEY-AFTER-REFUSED-SEND'
+"""A keyed send that the run limit refused records no key: the same key sent again later may make a run. No promise says so."""
+Q_WAIT_TASK_RETRY: Final[str] = 'Q-WAIT-LIMIT-TASK-RETRY'
+"""Design 1.2 lists no retry policy for `gen_task_wait`; the palette gives it two attempts, one unit apart, on the declared error,
+so that a waiter waits across a window. The place stays held across the retry (durable-reach-design.md, run limits)."""
 Q_OPERATOR_CANCEL_POLICY: Final[str] = 'Q-OPERATOR-CANCEL-RUNNING-STEPS-POLICY-NO-OPEN-ATTEMPT'
 """R31 gives two policies for the steps that are running at a cancel. A cancel is sent at the start of a window, when no
 attempt of the test runtime is running (every attempt ends inside the window that starts it): both policies give one result."""
@@ -613,6 +623,18 @@ class _Node:
 
 
 @dataclass(slots=True)
+class _Sent:
+    """A task run that a body sent and does not wait for. It is not a step: the sender's end and a stop do not reach it.
+    `created`: the window of the send call; `execution`: the sender's wake count at the call (a send in the same execution as
+    an earlier send sees that earlier run still open)."""
+
+    step: _Step
+    sender: _Run
+    created: int
+    execution: int
+
+
+@dataclass(slots=True)
 class _Run:
     spec: Run
     parent: _Run | None
@@ -643,6 +665,7 @@ class _Run:
     reads: list[tuple[int, str]] = field(default_factory=lambda: [])
     children_started: list[_Run] = field(default_factory=lambda: [])
     steps: list[_Step] = field(default_factory=lambda: [])
+    sent: list[_Sent] = field(default_factory=lambda: [])
     published: list[str] = field(default_factory=lambda: [])
     reads: list[tuple[int, str]] = field(default_factory=lambda: [])
 
@@ -794,6 +817,8 @@ class _World:
         self.node_inputs: list[_NodeInput] = []
         self.next_group = 0
         self.rank = 0
+        self.sent: list[_Sent] = []
+        self.keys: dict[str, Work] = {}
 
     def next_rank(self) -> int:
         """The next rank of a queued attempt or dispatch: one counter for the whole case, so ranks of runs compare."""
@@ -829,16 +854,78 @@ class _World:
         return run
 
     def start_step(self, run: _Run, work: Work, kind: StepKindName, start_pass: int = 0) -> _Step:
+        step = self.simulate_work(run, work, kind, self.window, start_pass)
+        run.steps.append(step)
+        return step
+
+    def simulate_work(self, run: _Run, work: Work, kind: StepKindName, start_window: int, start_pass: int) -> _Step:
+        """The attempts of one task run whose first attempt is in `start_window`, with the attempts that a fault took."""
         if work.palette_task == 'gen_task_slow':
             self.assumptions.add(Q_SLOW_RETRY_ON)
+        if work.palette_task == 'gen_task_wait':
+            self.assumptions.add(Q_WAIT_TASK_RETRY)
         lost = self.choices.lost_attempts.get(work.path, {})
         allowed = loss_codes_of_mode(self.case.mode, CRASH_POINTS)
         for number, code in sorted(lost.items()):
             if code not in allowed:
                 raise ModelRefusal(work.path, f'attempt {number} ended {code}: no crash point gives it in mode {self.case.mode}')
-        step = _simulate_step(work, kind, self.window, start_pass, lost, run, self.next_rank)
-        run.steps.append(step)
-        return step
+        return _simulate_step(work, kind, start_window, start_pass, lost, run, self.next_rank)
+
+    # --- sends: task runs that a body does not wait for --------------------------------------------------------
+
+    def send(self, run: _Run, work: Work, key: SendKey | None, index: int) -> str:
+        """The answer word of one `Send` (`entry['answer']`). A key that names a run answers before the limit is asked. A
+        refused send makes no run and records no key."""
+        limit = LIMIT_OF_TASK.get(work.palette_task)
+        if key is not None and key.text in self.keys:
+            if limit is not None:
+                self.assumptions.add(Q_KEY_BEFORE_LIMIT)
+            return 'replayed' if self.keys[key.text] == work else 'key_conflict'
+        start_window = self.window
+        match limit:
+            case None:
+                pass
+            case 'REFUSE':
+                if self.limit_is_full(run, work, index):
+                    if key is not None:
+                        self.assumptions.add(Q_KEY_AFTER_REFUSED_SEND)
+                    return 'run_limit_full'
+            case 'WAIT':
+                start_window = self.place_window(work)
+        step = self.simulate_work(run, work, 'queued', start_window, 0)
+        sent = _Sent(step, run, self.window, run.wakes)
+        self.sent.append(sent)
+        run.sent.append(sent)
+        if key is not None:
+            self.keys[key.text] = work
+        return 'sent'
+
+    def holders_of(self, work: Work) -> list[_Sent]:
+        return [s for s in self.sent if s.step.work.palette_task == work.palette_task]
+
+    def limit_is_full(self, run: _Run, work: Work, index: int) -> bool:
+        """Whether the one place of a REFUSE limit is held at this send. A holder keeps its place until its run ends (a retry
+        keeps it). One that ends in a later window holds it now. One that ends in this window holds it when the same body
+        execution sent it (no engine step ran between the two calls); a holder of an earlier execution may or may not have run
+        its attempt yet: a pick."""
+        held = False
+        unsure = False
+        for holder in self.holders_of(work):
+            end = holder.step.end_window
+            if end > self.window or (end == self.window and holder.sender is run and holder.execution == run.wakes):
+                held = True
+            elif end == self.window:
+                unsure = True
+        if held:
+            return True
+        if not unsure:
+            return False
+        return self.pick(f'send_limit:{run.path}:{index}', frozenset({'sent', 'run_limit_full'})) == 'run_limit_full'
+
+    def place_window(self, work: Work) -> int:
+        """The window of the first attempt of a run that waits for the one place of a WAIT limit: the window in which the run
+        before it in the line ends (the place passes at that end), or this window when no earlier run is still open."""
+        return max([self.window, *(h.step.end_window for h in self.holders_of(work))])
 
     # --- the window loop -------------------------------------------------------------------------------------
 
@@ -1145,6 +1232,11 @@ class _World:
                 entry['s'] = 'record'
                 entry['value'] = text
                 run.reads.append((index, 'record'))
+                run.entries.append(entry)
+                run.pc += 1
+            case Send(work=work, key=key):
+                entry['s'] = 'send'
+                entry['answer'] = self.send(run, work, key, index)
                 run.entries.append(entry)
                 run.pc += 1
             case _:
@@ -1643,6 +1735,9 @@ class _World:
             if step.start == window:
                 step.possible = True
             self.cancel_queue.append(_CancelStep(step, 'parent_ended', None, 0))
+        for sent in run.sent:
+            if sent.created == window:
+                sent.step.possible = True
         for child in run.children_started:
             if child.keep_running:
                 self.mark_possible(child, window)
@@ -1655,6 +1750,9 @@ class _World:
         for step in run.steps:
             if step.start == window:
                 step.possible = True
+        for sent in run.sent:
+            if sent.created == window:
+                sent.step.possible = True
         for child in run.children_started:
             self.mark_possible(child, window)
 
@@ -1742,6 +1840,8 @@ class _World:
             )
             for step in run.steps:
                 works[step.work.path] = self.work_expectation(step)
+        for sent in self.sent:
+            works[sent.step.work.path] = self.work_expectation(sent.step)
         self.check_lost_attempts_used(works)
         return Expectation(
             runs=runs,

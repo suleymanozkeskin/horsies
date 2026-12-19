@@ -74,6 +74,8 @@ from tests.e2e.generated.case import (
     Read,
     ReadKindName,
     Record,
+    Send,
+    SendKey,
     RunningStepsName,
     Sleep,
     SleepNode,
@@ -100,6 +102,7 @@ from tests.e2e.generated.palette_spec import (
     ERROR_CODES,
     FANOUT_TASK,
     GRAPH_SIGNALS,
+    LIMITED_TASKS,
     QUEUED_TASKS,
     RETRY_SPECS,
 )
@@ -127,6 +130,9 @@ SWARM_GROUPS: Final[tuple[str, ...]] = (
     'steps_other',
     'context',
     'commands',
+    'sends',
+    'keys',
+    'limits',
 )
 
 # Every decision site and its weights. Generator tuning: a weight changes the share of a shape, never a verdict.
@@ -151,7 +157,19 @@ WEIGHTS: Final[Mapping[str, Mapping[str, int]]] = {
         'publish': 2,
         'read': 2,
         'record': 1,
+        'send': 4,
     },
+    'send_task': {
+        'gen_task_none': 3,
+        'gen_task_declared': 2,
+        'gen_task_loss': 2,
+        'gen_task_exponential': 1,
+        'gen_task_slow': 1,
+        'gen_task_refuse': 4,
+        'gen_task_wait': 4,
+    },
+    'send_key': {'none': 2, 'fresh': 3, 'replay': 2, 'conflict': 1},
+    'key_keep': {'forever': 1, 'long': 1},
     'read_kind': {'now': 2, 'new_id': 2, 'origin': 1, 'root_origin': 1, 'segment_steps_left': 2},
     'step_kind': {'queued': 6, 'inline': 2, 'database': 2},
     'queued_task': {
@@ -206,6 +224,10 @@ class _Scope:
     open_children: list[str] = field(default_factory=lambda: [])
     arrivals: set[tuple[str, str | None]] = field(default_factory=lambda: set())
     labels_made: int = 0
+    path: str = 'r'
+    keys_made: int = 0
+    sent_with_key: dict[str, Send] = field(default_factory=lambda: {})
+    """The first `Send` of each key text of this body: a replay repeats it, a conflict sends another work of its task."""
 
 
 class _Generator:
@@ -214,6 +236,8 @@ class _Generator:
         self.groups = {g: self.rng.pick_text('swarm_group', WEIGHTS['swarm_group']) == 'on' for g in SWARM_GROUPS}
         self.mode: Mode = self._pick_mode()
         self.runs_left = 0
+        self.limit_run: str | None = None
+        """The path of the one run that sends the limited tasks of this case (validate: one run sends them all)."""
 
     def _pick_mode(self) -> Mode:
         text = self.rng.pick_text('mode', WEIGHTS['mode'])
@@ -300,7 +324,7 @@ class _Generator:
 
     def durable(self, path: str, depth: int, time_left: int) -> Durable:
         """A durable run whose worst length is at most `time_left` units."""
-        scope = _Scope()
+        scope = _Scope(path=path)
         body: list[Stmt] = []
         count = self.rng.between('body_len', 1, MAX_STATEMENTS)
         for index in range(count):
@@ -353,6 +377,8 @@ class _Generator:
             blocked.add('stop_steps')
         if not self.groups['context']:
             blocked.update({'publish', 'read', 'record'})
+        if not self.groups['sends'] or self.runs_left < 1:
+            blocked.add('send')
         if room < 1 or not self.groups['timers']:
             blocked.update({'sleep', 'wait_first'})
         return blocked
@@ -396,8 +422,56 @@ class _Generator:
                 return Read(self._read_kind())
             case 'record':
                 return Record(where)
+            case 'send':
+                return self._send(where, room, scope)
             case _:
                 raise AssertionError(f'unknown statement kind {kind}')
+
+    def _send(self, where: str, room: int, scope: _Scope) -> Stmt:
+        """A `Send`: a fresh run (keyed or not), the repeat of an earlier keyed send, or a keyed send of another work."""
+        blocked: set[str] = set()
+        if not self.groups['keys']:
+            blocked.update({'fresh', 'replay', 'conflict'})
+        if not scope.sent_with_key:
+            blocked.update({'replay', 'conflict'})
+        use = self.rng.pick_text('send_key', self._gated('send_key', blocked))
+        if use in ('replay', 'conflict'):
+            texts = sorted(scope.sent_with_key)
+            first = scope.sent_with_key[texts[self.rng.choose_index('send_key_pick', len(texts))]]
+            assert first.key is not None
+            if use == 'replay':
+                return first
+            self.runs_left -= 1
+            return Send(self._send_work(where, first.work.palette_task), first.key)
+        task = self._send_task(scope, room)
+        self.runs_left -= 1
+        key: SendKey | None = None
+        if use == 'fresh':
+            scope.keys_made += 1
+            keep = 'forever' if self.rng.pick_text('key_keep', WEIGHTS['key_keep']) == 'forever' else 'long'
+            key = SendKey(f'{scope.path}#k{scope.keys_made}', keep)
+        send = Send(self._send_work(where, task), key)
+        if key is not None:
+            scope.sent_with_key[key.text] = send
+        return send
+
+    def _send_task(self, scope: _Scope, room: int) -> PaletteTaskName:
+        blocked: set[str] = set()
+        if not self.groups['retries']:
+            blocked.update(t for t in QUEUED_TASKS if t != 'gen_task_none')
+            blocked.add('gen_task_wait')
+        if room < RETRY_SPECS['gen_task_slow'].delay_units:
+            blocked.update({'gen_task_slow', 'gen_task_wait'})
+        if not self.groups['limits'] or self.limit_run not in (None, scope.path):
+            blocked.update(LIMITED_TASKS)
+        task = self._pick_task('send_task', blocked, (*QUEUED_TASKS, *LIMITED_TASKS))
+        if task in LIMITED_TASKS:
+            self.limit_run = scope.path
+        return task
+
+    def _send_work(self, where: str, task: PaletteTaskName) -> Work:
+        length = self.rng.between('script_len', 1, RETRY_SPECS[task].max_attempts)
+        return Work(where, task, tuple(self._behaviour() for _ in range(length)))
 
     def _read_kind(self) -> ReadKindName:
         text = self.rng.pick_text('read_kind', WEIGHTS['read_kind'])

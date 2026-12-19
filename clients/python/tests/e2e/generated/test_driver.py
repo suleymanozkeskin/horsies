@@ -19,6 +19,7 @@ from tests.e2e.generated.case import (
     ReturnOk,
     RunStep,
     ScriptOk,
+    Send,
     SendSignal,
     Sleep,
     Work,
@@ -100,7 +101,7 @@ async def test_a_fault_is_armed_before_its_step_and_reported() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('seed', [3, 6, 8, 13])
+@pytest.mark.parametrize('seed', [1, 5, 6, 10])
 async def test_one_seed_gives_one_observation_when_no_two_siblings_race(seed: int) -> None:
     case = generate(seed)
     assert not _has_siblings(case), 'a case with siblings races: the order of their begins is the engine pick'
@@ -109,10 +110,10 @@ async def test_one_seed_gives_one_observation_when_no_two_siblings_race(seed: in
 
 
 def _has_siblings(case: Case) -> bool:
-    """True when a run of the case can have two things start at once: a graph, or a body that starts steps or children."""
+    """True when a run of the case can have two things start at once: a graph, or a body that starts steps, children or sent runs."""
     runs = [run for run, _ in iter_runs(case.program)]
     return any(
-        isinstance(run, Graph) or any(isinstance(stmt, (StartChild, StartStep, StartStepList)) for stmt in run.body) for run in runs
+        isinstance(run, Graph) or any(isinstance(stmt, (StartChild, StartStep, StartStepList, Send)) for stmt in run.body) for run in runs
     )
 
 

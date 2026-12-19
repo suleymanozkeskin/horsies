@@ -13,6 +13,7 @@ from datetime import timedelta
 from typing import Final
 
 import horsies
+from tests.e2e.generated.bounds import RUN_LIMIT_PLACES
 from tests.e2e.generated.palette_plan import ModePlan, Placement
 from tests.e2e.generated.palette_spec import (
     DATABASE_TASKS,
@@ -125,6 +126,23 @@ def _retry_on(spec: RetrySpec) -> tuple[type[horsies.Error] | horsies.BuiltInCod
 
 
 FANOUT_LIMIT: Final = horsies.RunLimit('gen_fanout_places', initial_max_open=FANOUT_PLACES, when_full=horsies.WhenFull.WAIT)
+REFUSE_LIMIT: Final = horsies.RunLimit(
+    'gen_refuse_place', initial_max_open=RUN_LIMIT_PLACES, when_full=horsies.WhenFull.REFUSE
+)
+WAIT_LIMIT: Final = horsies.RunLimit('gen_wait_place', initial_max_open=RUN_LIMIT_PLACES, when_full=horsies.WhenFull.WAIT)
+
+
+def run_limit_of(name: PaletteTask) -> horsies.RunLimit | horsies.KeyedRunLimit | None:
+    """The run limit that a palette task names (design 1.2)."""
+    match name:
+        case 'gen_task_fanout':
+            return FANOUT_LIMIT.per_creating_run()
+        case 'gen_task_refuse':
+            return REFUSE_LIMIT
+        case 'gen_task_wait':
+            return WAIT_LIMIT
+        case _:
+            return None
 
 
 def define_task(name: PaletteTask, placement: Placement) -> horsies.Task[WorkIn, WorkOut, GenError]:
@@ -134,7 +152,7 @@ def define_task(name: PaletteTask, placement: Placement) -> horsies.Task[WorkIn,
         execution=placement.execution,
         timeout=BODY_TIMEOUT,
         retry=retry_of(name),
-        run_limit=FANOUT_LIMIT.per_creating_run() if name == 'gen_task_fanout' else None,
+        run_limit=run_limit_of(name),
     )
     if placement.blocking:
 
@@ -181,6 +199,8 @@ class TaskSet:
     gen_task_exponential: horsies.Task[WorkIn, WorkOut, GenError]
     gen_task_slow: horsies.Task[WorkIn, WorkOut, GenError]
     gen_task_fanout: horsies.Task[WorkIn, WorkOut, GenError]
+    gen_task_refuse: horsies.Task[WorkIn, WorkOut, GenError]
+    gen_task_wait: horsies.Task[WorkIn, WorkOut, GenError]
     gen_db_step: horsies.DatabaseStepTask[WorkIn, WorkOut, GenError]
     gen_db_step_retry: horsies.DatabaseStepTask[WorkIn, WorkOut, GenError]
 
@@ -194,6 +214,8 @@ def build_tasks(plan: ModePlan) -> TaskSet:
         gen_task_exponential=define_task('gen_task_exponential', plan.tasks['gen_task_exponential']),
         gen_task_slow=define_task('gen_task_slow', plan.tasks['gen_task_slow']),
         gen_task_fanout=define_task('gen_task_fanout', plan.tasks['gen_task_fanout']),
+        gen_task_refuse=define_task('gen_task_refuse', plan.tasks['gen_task_refuse']),
+        gen_task_wait=define_task('gen_task_wait', plan.tasks['gen_task_wait']),
         gen_db_step=define_database_task('gen_db_step', plan.tasks['gen_db_step']),
         gen_db_step_retry=define_database_task('gen_db_step_retry', plan.tasks['gen_db_step_retry']),
     )

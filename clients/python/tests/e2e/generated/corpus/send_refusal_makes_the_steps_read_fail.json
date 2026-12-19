@@ -1,0 +1,67 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 4,
+    "mode": "isolated",
+    "program": {
+      "body": [
+        {
+          "key": null,
+          "t": "Send",
+          "work": {
+            "palette_task": "gen_task_refuse",
+            "path": "r.s0",
+            "script": [
+              {
+                "t": "ScriptOk"
+              }
+            ],
+            "t": "Work"
+          }
+        },
+        {
+          "key": null,
+          "t": "Send",
+          "work": {
+            "palette_task": "gen_task_refuse",
+            "path": "r.s1",
+            "script": [
+              {
+                "t": "ScriptOk"
+              }
+            ],
+            "t": "Work"
+          }
+        }
+      ],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "runtime": "test_runtime",
+    "seed": "0000000000000001",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": null,
+      "engine_code": "DeployError",
+      "invariant": "engine_clean",
+      "subject_kind": "app.steps PATH"
+    }
+  ],
+  "name": "send_refusal_makes_the_steps_read_fail",
+  "reason": "app.steps of a durable run that recorded a refused send (a full REFUSE limit, or a key that names a run made from another work) answers NotRead(DeployError VALUE_CODEC_REFUSED): malformed stored value codec header Some(123); the recorded refusal is stored as JSON text, not with the value codec header",
+  "saved_on": "2026-12-19",
+  "status": "open",
+  "target": {
+    "difference": null,
+    "engine_code": "DeployError",
+    "invariant": "engine_clean",
+    "subject_kind": "app.steps PATH"
+  }
+}

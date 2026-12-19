@@ -155,6 +155,10 @@ async def _steps(
             return None
         if isinstance(found, horsies.NotRead) and isinstance(found.reason, horsies.GraphNotBuiltYet):
             return items
+        if isinstance(found, horsies.NotRead) and isinstance(found.reason, horsies.DeployError):
+            # the engine cannot decode what it stored: a defect of the product, not of the case (`engine_clean`)
+            defects.append({'call': 'app.steps', 'subject': subject, 'text': f'DeployError {found.reason.code.value}: {found.reason.detail}'})
+            return None
         if not isinstance(found, horsies.Found):
             return EngineFailure('app.steps', repr(found))
         items.extend(event_json(step) for step in found.value.items)

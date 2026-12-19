@@ -10,6 +10,8 @@ that the pick is allowed. This module reads the picks from the observation, neve
 - `run_exists:<path>`: `never_existed` when the run of the case is not in the observation (its start was refused in a cancel window);
 - `cancel_answer:<event>`: the word that an outside cancel got (a cancel of a run that ended cancelled has two allowed words);
 - `cancel_race:<path>`: `cancelled` when the step or run ended cancelled, else `natural`;
+- `send_limit:<run>:<statement>`: `sent` or `run_limit_full`, the answer that the body recorded for a send of a REFUSE-limited task
+  whose place a run of an earlier execution may or may not still have held;
 - `signal_wait:<run>.<node>`: `signal` when the signal-wait node completed, else `timeout`;
 - `ended_set:<run>:<node>`: the join members that had ended when a node started, when every member is a bound outcome.
 
@@ -116,10 +118,21 @@ def _waits(runs: JsonObject) -> dict[str, str]:
     return picks
 
 
+def _send_limits(runs: JsonObject) -> dict[str, str]:
+    picks: dict[str, str] = {}
+    for path, run in runs.items():
+        for entry in entries_of(_object(run)):
+            if entry.get('s') == 'send' and entry.get('answer') in ('sent', 'run_limit_full'):
+                picks[f'send_limit:{path}:{entry["i"]}'] = str(entry['answer'])
+    return picks
+
+
 def _signal_nodes(runs: JsonObject) -> dict[str, str]:
     picks: dict[str, str] = {}
     for path, run in runs.items():
         steps = _object(run)['steps']
+        if steps is None:
+            continue  # the steps of this run could not be read: `read_defects` has the defect
         assert isinstance(steps, list)
         for step in steps:
             if step.get('kind') == SIGNAL_WAIT_STEP_KIND and step.get('node') is not None:
@@ -152,7 +165,7 @@ def choices_of(case: Case, observation: JsonObject) -> Choices:
     """The engine's picks of a case, read from its observation."""
     runs = _object(observation['runs'])
     works = _object(observation['works'])
-    picks = {**_cancel_races(runs, works), **_waits(runs), **_signal_nodes(runs), **_existence(case, runs), **_cancel_answers(case, observation)}
+    picks = {**_cancel_races(runs, works), **_waits(runs), **_send_limits(runs), **_signal_nodes(runs), **_existence(case, runs), **_cancel_answers(case, observation)}
     return Choices(
         lost_attempts=lost_attempts_of(works),
         picks=picks,

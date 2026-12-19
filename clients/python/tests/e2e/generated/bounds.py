@@ -58,6 +58,13 @@ MAX_FAULTS: Final[int] = 3
 # Generator tuning: factor 3 over the model's count of work units covers recovery and sequencer steps (design 3.4).
 FAULT_STEP_FACTOR: Final[int] = 3
 
+# Source: derived. `Once.keep` of a generated key is `forever` or this many units: one more than the last window, so the key
+# never expires inside a case. Expiry of a key inside a case is not modelled.
+KEY_KEEP_LONG_UNITS: Final[int] = MAX_WINDOWS + 1
+
+# Source: design 1.2 (`RunLimit(initial_max_open=1)` of `gen_task_refuse` and `gen_task_wait`).
+RUN_LIMIT_PLACES: Final[int] = 1
+
 # Source: DEF-24 of the test oracle: a match key has 1 to 255 bytes. R53: a dedup key has at most 255 bytes.
 KEY_BYTES_MAXIMUM: Final[int] = 255
 
@@ -69,7 +76,7 @@ RUN_BUDGET_SMALL: Final[int] = 6
 RUN_BUDGET_LARGE: Final[int] = MAX_RUNS
 
 # Source of the generator version: bump when a seed gives another text.
-GEN_VERSION: Final[int] = 3
+GEN_VERSION: Final[int] = 4
 
 # --- The time grid and the driver (design 3.2, 3.3) ---
 

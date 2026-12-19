@@ -53,6 +53,35 @@ class ReadLog:
         return tuple(self._records)
 
 
+@dataclass(frozen=True, slots=True)
+class SendRecord:
+    """One execution of a `Send` that made a task run, or named the run of an equal earlier send: the path of the run whose
+    body sent it, the path of the work and the ref that the answer gave. A task run that a body sent is not a step of the
+    sender, so no list read finds it; the observer reads it through this ref."""
+
+    sender: str
+    work_path: str
+    task_name: str
+    run: horsies.TaskRunRef[object, object, object]
+
+
+class SendLog:
+    """The task runs that the bodies of one case sent (design 4). The test runtime runs the bodies in the test process, so the
+    interpreters append here, as to the read log. The runner clears it before each case."""
+
+    def __init__(self) -> None:
+        self._records: list[SendRecord] = []
+
+    def append(self, record: SendRecord) -> None:
+        self._records.append(record)
+
+    def clear(self) -> None:
+        self._records.clear()
+
+    def records(self) -> tuple[SendRecord, ...]:
+        return tuple(self._records)
+
+
 @dataclass(slots=True)
 class RunState:
     """What one execution of a durable body has made so far: the handles by label and the summary entries."""

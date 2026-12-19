@@ -2,7 +2,7 @@
   "case": {
     "events": [],
     "faults": [],
-    "gen_version": 3,
+    "gen_version": 4,
     "mode": "shared_async",
     "program": {
       "body": [

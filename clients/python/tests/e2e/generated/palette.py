@@ -19,7 +19,7 @@ from tests.e2e.generated import workflows_async, workflows_blocking
 from tests.e2e.generated.case import Mode
 from tests.e2e.generated.palette_plan import inline_allowed, plan_of
 from tests.e2e.generated.tasks import TaskSet, build_tasks
-from tests.e2e.generated.interpreter_support import ReadLog, WorkflowSet
+from tests.e2e.generated.interpreter_support import ReadLog, SendLog, WorkflowSet
 
 MODES: Final[tuple[str, ...]] = get_args(Mode)
 
@@ -33,6 +33,7 @@ class Palette:
     tasks: TaskSet
     workflows: WorkflowSet
     read_log: ReadLog
+    send_log: SendLog
 
 
 @functools.cache
@@ -42,7 +43,8 @@ def palette(mode: Mode) -> Palette:
     tasks = build_tasks(plan)
     build = workflows_blocking.build_workflows if plan.durable.blocking else workflows_async.build_workflows
     read_log = ReadLog()
-    workflows = build(tasks, plan.durable, plan.graph, inline_allowed(plan), read_log)
+    send_log = SendLog()
+    workflows = build(tasks, plan.durable, plan.graph, inline_allowed(plan), read_log, send_log)
     definitions = horsies.Definitions(
         tasks=(
             tasks.gen_task_none,
@@ -51,12 +53,14 @@ def palette(mode: Mode) -> Palette:
             tasks.gen_task_exponential,
             tasks.gen_task_slow,
             tasks.gen_task_fanout,
+            tasks.gen_task_refuse,
+            tasks.gen_task_wait,
             tasks.gen_db_step,
             tasks.gen_db_step_retry,
         ),
         workflows=(workflows.durable_v1, workflows.durable_v2, workflows.graph),
     )
-    return Palette(mode=mode, definitions=definitions, tasks=tasks, workflows=workflows, read_log=read_log)
+    return Palette(mode=mode, definitions=definitions, tasks=tasks, workflows=workflows, read_log=read_log, send_log=send_log)
 
 
 def __getattr__(name: str) -> horsies.Definitions:
