@@ -207,6 +207,7 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         assert isinstance(cancelled, horsies.Applied), cancelled
         bad_end = await wait_for_end(app, bad.run, bound=STEP_BOUND)
         assert isinstance(bad_end, horsies.NotCompleted) and isinstance(bad_end.reason, horsies.Cancelled), bad_end
+        assert bad_end.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR, bad_end
         assert await holders(app, DOCK_NAME, horsies.LimitPlace.HOLDS_PLACE) == []
         assert await place_of(app, bad.run) is horsies.LimitPlace.PLACE_RELEASED
 
@@ -223,6 +224,15 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         gap = cool_starts['c2'][0] - first_state.value.sent_at
         assert gap >= COOL_REUSE_DELAY, f'the second cool_down began {gap} after the first run took its place'
         assert await holders(app, COOL_NAME, horsies.LimitPlace.HOLDS_PLACE) == []
+
+        # Place progression: every limited run that ended released its place.
+        for run in (*unloads, *doors.values(), first_cool.run, second_cool.run, late_unload.run, late_session.run, bad.run):
+            assert await place_of(app, run) is horsies.LimitPlace.PLACE_RELEASED, run
+        pd_id = await inv.step_run_id(app, parent.run, 1, prog.dock_session)
+        pg_id = await inv.step_run_id(app, graph.run, 'session', prog.dock_session)
+        assert pd_id is not None and pg_id is not None
+        for run in (prog.dock_session.ref(pd_id), prog.dock_session.ref(pg_id)):
+            assert await place_of(app, run) is horsies.LimitPlace.PLACE_RELEASED, run
 
         # outcome_everywhere and lineage.
         await inv.check_workflow_end(app, parent.run, horsies.RunEndKind.COMPLETED, parent_end)

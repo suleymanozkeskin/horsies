@@ -92,6 +92,15 @@ async def test_sig_05_end_requests_reach_durable_parents_with_every_kind_of_open
                 events = await inv.history(app, root)
                 assert len(inv.events_of(events, horsies.EndRequestedEvent)) == 1, f'{job}: end requests recorded'
                 assert (await inv.state_causes(app, root)).count(END_OF[job][1]) == 1, job
+                flush_steps = [
+                    s for s in await inv.steps(app, root)
+                    if isinstance(s, horsies.StepEnded) and s.kind is horsies.StepKind.TASK
+                ]
+                assert len(flush_steps) == 1, f'{job}: flush steps {flush_steps}'
+                flush_step = await app.step(root, flush_steps[0].number, prog.flush)
+                assert isinstance(flush_step, horsies.Found) and isinstance(flush_step.value.outcome, horsies.Completed), flush_step
+                ended_at = next(at for at, e in events if isinstance(e, horsies.WorkflowRunEndedEvent))
+                assert flush_steps[0].recorded_at <= ended_at, (flush_steps[0].recorded_at, ended_at)
             for role in ('cancel', 'waited'):
                 await inv.check_workflow_not_completed(
                     app, kids[job][role], horsies.RunEndKind.CANCELLED, horsies.Cancelled,

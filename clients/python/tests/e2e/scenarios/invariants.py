@@ -7,8 +7,10 @@ the difference. Expected values come from the scenario's own specification, neve
 
 from __future__ import annotations
 
+import time
+import uuid
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import Any, Final
 
@@ -20,6 +22,13 @@ PAGE_SIZE: Final = 1_000
 
 PAGE_BOUND: Final = 100
 """The most pages that one read follows: 100,000 items, far above any scenario; more is a defect of the read."""
+
+FEED_END_BOUND: Final = timedelta(seconds=30)
+"""How long the feed read waits for the end event of a run whose end is already readable through `app.wait`: the end
+event is written in the end transaction, so only a loaded machine can delay the read."""
+
+FEED_READ_WAIT: Final = timedelta(seconds=1)
+"""One read of the feed waits this long for events: the end event is already committed when this check runs."""
 
 
 async def history(app: horsies.AsyncHorsies, run: Any) -> list[tuple[datetime, Any]]:
@@ -93,14 +102,28 @@ def check_body_starts(url: str, expected: dict[tuple[str, str], int]) -> None:
     assert dict(counted) == expected, f'body starts: {dict(counted)}, expected {expected}'
 
 
-def check_tokens_grow(url: str, body: str) -> None:
-    """no_overlap: the fencing tokens of the starts of one key strictly grow, attempt by attempt."""
+def check_tokens_grow(url: str, body: str, *, attempts: Iterable[tuple[Any, ...]] = ()) -> None:
+    """no_overlap, from the ledger: the fencing tokens of the starts of one key strictly grow, attempt by attempt,
+    and the body of a later attempt never started before the body of the attempt before it.
+
+    `attempts`: optional attempt fact tuples of `app.attempts`; each is also checked with
+    `check_attempt_sequence` (the read's begin/end facts)."""
     by_key: dict[str, list[ledger.BodyStart]] = {}
     for start in ledger.body_starts(url, body):
         by_key.setdefault(start.key, []).append(start)
     for key, starts in by_key.items():
-        tokens = [s.fencing_token for s in sorted(starts, key=lambda s: s.attempt)]
+        ordered = sorted(starts, key=lambda s: s.attempt)
+        tokens = [s.fencing_token for s in ordered]
         assert tokens == sorted(set(tokens)), f'{body} {key}: fencing tokens {tokens} do not strictly grow'
+        attempts_seen = [s.attempt for s in ordered]
+        assert attempts_seen == sorted(set(attempts_seen)), f'{body} {key}: body starts {attempts_seen} repeat an attempt'
+        for earlier, later in zip(ordered, ordered[1:], strict=False):
+            assert earlier.started_at <= later.started_at, (
+                f'{body} {key}: attempt {later.attempt} body started at {later.started_at}, '
+                f'before attempt {earlier.attempt} body at {earlier.started_at}'
+            )
+    for facts in attempts:
+        check_attempt_sequence(facts, subject=f'{body} attempts')
 
 
 async def check_no_stuck_run(app: horsies.AsyncHorsies) -> None:
@@ -136,13 +159,27 @@ async def draining_children(app: horsies.AsyncHorsies) -> list[horsies.ChildProc
 
 
 async def check_signals_once(app: horsies.AsyncHorsies, run: Any, expected: list[horsies.SignalDelivery]) -> None:
-    """signals_once: the accepted signals of a run, in order, each consumed exactly once."""
+    """signals_once: the accepted signals of a run, in order, each consumed or not-consumed exactly once after its
+    acceptance, in event order and per signal name."""
     events = await history(app, run)
     accepted = [e.delivery for e in events_of(events, horsies.SignalAcceptedEvent)]
-    consumed = events_of(events, horsies.SignalConsumedEvent)
-    left = events_of(events, horsies.SignalNotConsumedAtEndEvent)
     assert accepted == expected, f'{run.id}: accepted {accepted}, expected {expected}'
-    assert len(consumed) + len(left) == len(accepted), f'{run.id}: {len(consumed)} consumed + {len(left)} left of {accepted}'
+    accepted_by_name: Counter[str] = Counter()
+    resolved_by_name: Counter[str] = Counter()
+    consumed = events_of(events, horsies.SignalConsumedEvent)
+    for _, event in events:
+        match event:
+            case horsies.SignalAcceptedEvent():
+                accepted_by_name[event.signal] += 1
+            case horsies.SignalConsumedEvent() | horsies.SignalNotConsumedAtEndEvent():
+                assert accepted_by_name[event.signal] > resolved_by_name[event.signal], (
+                    f'{run.id}: {type(event).__name__} for signal {event.signal!r} has no earlier accepted signal: '
+                    f'{event}'
+                )
+                resolved_by_name[event.signal] += 1
+    assert resolved_by_name == accepted_by_name, (
+        f'{run.id}: accepted {dict(accepted_by_name)} but resolved {dict(resolved_by_name)}'
+    )
     assert len({e.step for e in consumed}) == len(consumed), f'{run.id}: one step consumed two signals: {consumed}'
 
 
@@ -152,8 +189,126 @@ async def end_event(app: horsies.AsyncHorsies, run: Any) -> Any:
     return ends[0]
 
 
+async def feed_end_event(app: horsies.AsyncHorsies, run: Any) -> Any:
+    """The one end event of `run` in the sequenced feed; read by a fresh reader from the oldest event and compared
+    with the history end event. Raises if the feed does not hold the end event within `FEED_END_BOUND`."""
+    reader = f'oc1-feed-{uuid.uuid4().hex}'
+    registered = await app.feed.register(reader, start=horsies.FeedStart.OLDEST, max_lag=timedelta(minutes=5))
+    match registered:
+        case horsies.ReaderRegistered() as ok:
+            position = ok.position
+        case horsies.ReaderAlreadyRegistered() as already:
+            position = already.position
+        case _:
+            raise AssertionError(f'{run.id}: feed reader {reader} not registered: {registered}')
+    try:
+        deadline = time.monotonic() + FEED_END_BOUND.total_seconds()
+        while True:
+            read = await app.feed.read(reader, after=position, max_wait=FEED_READ_WAIT)
+            match read:
+                case horsies.FeedWindow(events=events, last_position=last_position):
+                    position = last_position
+                    ends = [
+                        item.event for item in events
+                        if isinstance(item.event, horsies.WorkflowRunEndedEvent) and item.event.run == run.id
+                    ]
+                    if len(ends) > 1:
+                        raise AssertionError(f'{run.id}: {len(ends)} end events in the feed: {ends}')
+                    if ends:
+                        return ends[0]
+                case horsies.FeedEmpty(position=last_position):
+                    position = last_position
+                case _:
+                    raise AssertionError(f'{run.id}: feed read failed: {read}')
+            if time.monotonic() >= deadline:
+                raise AssertionError(f'{run.id}: no end event in the feed within {FEED_END_BOUND.total_seconds()} s')
+    finally:
+        removed = await app.feed.unregister(reader)
+        assert isinstance(removed, (horsies.ReaderRemoved, horsies.ReaderAlreadyAbsent)), removed
+
+
+async def _check_feed_end(app: horsies.AsyncHorsies, run: Any, history_end: Any) -> None:
+    feed_end = await feed_end_event(app, run)
+    assert feed_end.end is history_end.end, (
+        f'{run.id}: feed end {feed_end.end}, history end {history_end.end}'
+    )
+    assert feed_end.cause == history_end.cause, (
+        f'{run.id}: feed end cause {feed_end.cause!r}, history end cause {history_end.cause!r}'
+    )
+
+
+GRAPH_STEP_END_STATES: Final = frozenset({
+    horsies.StepStateCode.SUCCEEDED,
+    horsies.StepStateCode.FAILED,
+    horsies.StepStateCode.SKIPPED,
+    horsies.StepStateCode.CANCELLED,
+    horsies.StepStateCode.RELEASED,
+})
+"""StepRecorded states that end a graph node step."""
+
+
+async def check_graph_end_order(app: horsies.AsyncHorsies, run: Any) -> None:
+    """graph_ends_after_nodes (promise G4): a graph run ends only after every node is terminal. The run end event
+    time is at or after each node's step end in the history and each node task run's last attempt end. No node
+    attempt begins after the run end."""
+    events = await history(app, run)
+    ends = [
+        (at, event) for at, event in events
+        if isinstance(event, horsies.WorkflowRunEndedEvent) and event.run == run.id
+    ]
+    assert len(ends) == 1, f'{run.id}: {len(ends)} end events'
+    end_at = ends[0][0]
+    step_events = [
+        (at, event) for at, event in events
+        if isinstance(event, horsies.StepRecordedEvent) and event.run == run.id
+    ]
+    for step in await steps(app, run):
+        subject = f'{run.id} node {step.number} ({step.node})'
+        assert not isinstance(step, horsies.StepOpen), f'{subject} is open at the run end: {step}'
+        terminal_times = [
+            at for at, event in step_events
+            if event.step == step.number and event.state in GRAPH_STEP_END_STATES
+        ]
+        if terminal_times:
+            assert max(terminal_times) <= end_at, (
+                f'{subject} step ended at {max(terminal_times)}, after the run end at {end_at}'
+            )
+        match step:
+            case horsies.StepReleased():
+                assert step.released_at <= end_at, (
+                    f'{subject} released at {step.released_at}, after the run end at {end_at}'
+                )
+            case horsies.StepEnded():
+                match step.kind:
+                    case horsies.StepKind.TASK:
+                        if isinstance(step.run, horsies.StepHasRun):
+                            facts = await attempts(app, horsies.TaskRunRef.of_id(step.run.run))
+                            for attempt in facts:
+                                began = getattr(attempt, 'began_at', None)
+                                if isinstance(began, datetime):
+                                    assert began <= end_at, (
+                                        f'{subject} attempt {attempt.number} began at {began}, after the run end at {end_at}'
+                                    )
+                            if facts:
+                                last = facts[-1]
+                                assert isinstance(last, horsies.AttemptEnded), (
+                                    f'{subject}: last attempt is not ended at the run end: {last}'
+                                )
+                                assert last.end.ended_at <= end_at, (
+                                    f'{subject}: last attempt ended at {last.end.ended_at}, after the run end at {end_at}'
+                                )
+                    case _:
+                        assert terminal_times, f'{subject}: no step end event in the history for ended step {step}'
+            case horsies.StepSkipped():
+                if step.kind is not horsies.StepKind.TASK:
+                    assert terminal_times, f'{subject}: no skipped step event in the history for step {step}'
+            case _:
+                raise AssertionError(f'{subject}: unexpected step facts {step}')
+
+
 async def check_workflow_end(app: horsies.AsyncHorsies, run: Any, end: horsies.RunEndKind, outcome: object) -> None:
-    """outcome_everywhere, for one workflow run: app.wait, app.state and the history end event agree."""
+    """outcome_everywhere, for one workflow run: app.wait, app.state, the history end event and the feed end event
+    agree. A graph run also checks its end order against its nodes."""
     waited = await app.wait(run, max_wait=timedelta(0))
     assert waited == outcome, f'{run.id}: wait read {waited}, expected {outcome}'
     state = await app.state(run)
@@ -161,11 +316,60 @@ async def check_workflow_end(app: horsies.AsyncHorsies, run: Any, end: horsies.R
     assert state.value.state == horsies.RunEnded(end=end), f'{run.id}: state {state.value.state}, expected {end}'
     event = await end_event(app, run)
     assert event.end is end, f'{run.id}: end event {event}, expected {end}'
+    await _check_feed_end(app, run, event)
+    if isinstance(run, horsies.GraphRunRef):
+        await check_graph_end_order(app, run)
+
+
+def check_attempt_sequence(facts: tuple[Any, ...], *, subject: str) -> None:
+    """no_overlap, from the attempt facts the read gives: attempts are in increasing number order; every attempt
+    began at or after it was claimed and ended at or after it began; every attempt after the first began at or
+    after the attempt before it ended (README rule 5: a retry never starts while the earlier attempt runs).
+
+    The read names the attempt's end time (`ended_at`); it does not name the child process exit time. A worker-loss
+    attempt ends by recovery after the process is gone, so its `ended_at` is later than the exit; the check uses
+    that readable time."""
+    if not facts:
+        return
+    previous_end: datetime | None = None
+    previous_number: int | None = None
+    for attempt in facts:
+        number = getattr(attempt, 'number', None)
+        assert isinstance(number, int), f'{subject}: attempt without a number: {attempt}'
+        if previous_number is not None:
+            assert number >= previous_number, f'{subject}: attempt {number} follows attempt {previous_number}'
+        previous_number = number
+        claimed = getattr(attempt, 'claimed_at', None)
+        assert isinstance(claimed, datetime), f'{subject}: attempt {number} has no claimed time: {attempt}'
+        began = getattr(attempt, 'began_at', None)
+        match attempt:
+            case horsies.AttemptEnded():
+                ended = attempt.end.ended_at
+            case horsies.AttemptReleasedAtDrain():
+                ended = attempt.released_at
+            case _:
+                raise AssertionError(f'{subject}: attempt {number} is not ended: {attempt}')
+        assert claimed <= ended, f'{subject}: attempt {number} ended at {ended}, before its claim at {claimed}'
+        if began is not None:
+            assert claimed <= began, f'{subject}: attempt {number} began at {began}, before its claim at {claimed}'
+            assert began <= ended, f'{subject}: attempt {number} ended at {ended}, before it began at {began}'
+        if previous_end is not None:
+            assert claimed >= previous_end, (
+                f'{subject}: attempt {number} claimed at {claimed}, before attempt {number - 1} ended at {previous_end}'
+            )
+            if began is not None:
+                assert began >= previous_end, (
+                    f'{subject}: attempt {number} began at {began}, before attempt {number - 1} ended at {previous_end}'
+                )
+        previous_end = ended
 
 
 def check_lost_then_retried(facts: tuple[Any, ...], *, worker: horsies.WorkerId, subject: str) -> int:
     """crash_traceable: every attempt that the kill ended reads ATTEMPT_LOST_WITH_WORKER, ended by recovery, on the
-    killed worker; the last attempt is not a loss. Gives the number of lost attempts."""
+    killed worker; the last attempt is not a loss. Gives the number of lost attempts. Also checks the attempt
+    order and no_overlap facts."""
+    assert facts, f'{subject}: no attempts'
+    check_attempt_sequence(facts, subject=subject)
     lost = 0
     for attempt in facts[:-1]:
         assert isinstance(attempt, horsies.AttemptEnded), f'{subject}: an earlier attempt is not ended: {attempt}'
@@ -182,12 +386,89 @@ def check_lost_then_retried(facts: tuple[Any, ...], *, worker: horsies.WorkerId,
     return lost
 
 
-async def check_lost_wake_ups(app: horsies.AsyncHorsies, run: Any, worker: horsies.WorkerId) -> None:
-    """crash_traceable, for wake-ups: a wake-up that the kill ended reads WORKER_LOST on the killed worker; no other
-    wake-up end is a loss."""
+NON_LOSS_WAKE_UP_ENDS: Final = frozenset({
+    horsies.WakeUpEndCode.SUSPENDED,
+    horsies.WakeUpEndCode.RE_ARMED,
+    horsies.WakeUpEndCode.YIELDED,
+    horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED,
+    horsies.WakeUpEndCode.QUARANTINED_WORKFLOW_RUN,
+    horsies.WakeUpEndCode.NEW_SEGMENT,
+    horsies.WakeUpEndCode.WORKER_SHUTDOWN_DRAIN_BOUND,
+})
+"""Wake-up ends that are normal progress, not a fault or a loss."""
+
+WAKE_UP_LOSS_CODES: Final = frozenset(
+    code for code in horsies.WakeUpEndCode if code not in NON_LOSS_WAKE_UP_ENDS
+)
+"""The wake-up end codes that are loss or fault codes; a kill may end a wake-up only with the expected code."""
+
+
+async def check_lost_wake_ups(
+    app: horsies.AsyncHorsies,
+    run: Any,
+    worker: horsies.WorkerId,
+    *,
+    expected_code: horsies.WakeUpEndCode = horsies.WakeUpEndCode.WORKER_LOST,
+    attempts: Iterable[tuple[Any, ...]] = (),
+    require_loss: bool = False,
+) -> int:
+    """crash_traceable, for wake-ups: every wake-up end that is a loss code equals `expected_code`, names the killed
+    worker, and has valid begin/end times; no other loss code is accepted. Gives the number of lost wake-ups.
+
+    `attempts`: optional attempt fact tuples of `app.attempts`; a loss attempt with `expected_code`'s matching
+    built-in code on `worker` counts as a lost attempt (for child-kill expectations pass the code as
+    `expected_code`). With `require_loss` the call also requires at least one lost attempt or wake-up with that
+    code. Runs that were suspended when the kill landed have no loss (for example SIG-01), so the default stays
+    false; the fault of those scenarios is checked by their own reads."""
+    expected_attempt_code = _attempt_code_for_wake_up(expected_code)
+    lost_wake_ups = 0
     for event in events_of(await history(app, run), horsies.WakeUpEndedEvent):
-        if event.ended_how is horsies.WakeUpEndCode.WORKER_LOST:
+        if event.ended_how in WAKE_UP_LOSS_CODES:
+            assert event.ended_how is expected_code, (
+                f'{run.id}: wake-up ended {event.ended_how.value}, expected {expected_code.value}: {event}'
+            )
             assert event.worker == worker, f'{run.id}: wake-up lost on {event.worker}, the killed worker is {worker}'
+            assert isinstance(event.began_at, datetime) and isinstance(event.ended_at, datetime), event
+            assert event.began_at <= event.ended_at, f'{run.id}: wake-up ended before it began: {event}'
+            lost_wake_ups += 1
+    lost_attempts = 0
+    for facts in attempts:
+        for attempt in facts:
+            if (
+                isinstance(attempt, horsies.AttemptEnded)
+                and isinstance(attempt.end, horsies.AttemptEndedByHorsies)
+                and attempt.end.code is expected_attempt_code
+            ):
+                assert attempt.worker == worker, (
+                    f'{run.id}: attempt loss on {attempt.worker}, the killed worker is {worker}'
+                )
+                lost_attempts += 1
+    if require_loss:
+        assert lost_wake_ups + lost_attempts >= 1, (
+            f'{run.id}: no lost attempt or wake-up with {expected_code.value} on worker {worker}'
+        )
+    return lost_wake_ups
+
+
+def _attempt_code_for_wake_up(code: horsies.WakeUpEndCode) -> horsies.BuiltInCode | None:
+    """The built-in attempt end code that matches a wake-up loss code, or None when no attempt code matches."""
+    match code:
+        case horsies.WakeUpEndCode.WORKER_LOST:
+            return horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
+        case horsies.WakeUpEndCode.LOST_WITH_SHARED_CHILD_PROCESS:
+            return horsies.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS
+        case horsies.WakeUpEndCode.CRASHED_ALONE_IN_FRESH_CHILD_PROCESS:
+            return horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS
+        case horsies.WakeUpEndCode.KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP:
+            return horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP
+        case horsies.WakeUpEndCode.BLOCKED_SHARED_EVENT_LOOP:
+            return horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP
+        case horsies.WakeUpEndCode.STUCK_CHILD_KILLED:
+            return horsies.BuiltInCode.NEIGHBOUR_STUCK
+        case horsies.WakeUpEndCode.LOST_IN_REUSED_CHILD_PROCESS:
+            return horsies.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED
+        case _:
+            return None
 
 
 async def check_origin(app: horsies.AsyncHorsies, run: Any, origin: object) -> None:
@@ -202,8 +483,8 @@ async def check_end_reads(
 ) -> Any:
     """outcome_everywhere, for a run whose outcome carries a reason that has no equality (a refusal, an end join, a
     cancel cause): `app.wait` gives an outcome that `matches` accepts, `app.state` reads the end, and a workflow run's
-    history end event reads the same end. Gives the waited outcome. (New beside `check_workflow_end`, which compares
-    the outcome by equality.)"""
+    history end event reads the same end. Gives the waited outcome. A graph run also checks its end order against its
+    nodes. (New beside `check_workflow_end`, which compares the outcome by equality.)"""
     waited = await app.wait(run, max_wait=timedelta(0))
     assert matches(waited), f'{subject}: wait read {waited}'
     state = await app.state(run)
@@ -212,14 +493,20 @@ async def check_end_reads(
     if isinstance(run, (horsies.DurableRunRef, horsies.GraphRunRef)):
         event = await end_event(app, run)
         assert event.end is end, f'{subject}: end event {event}, expected {end}'
+        await _check_feed_end(app, run, event)
+        if isinstance(run, horsies.GraphRunRef):
+            await check_graph_end_order(app, run)
     return waited
 
 
-def check_effects_once_after_crash(url: str, expected: dict[str, set[str]], *, max_repeats: int) -> int:
+def check_effects_once_after_crash(
+    url: str, expected: dict[str, set[str]], *, lost_by_label: Mapping[str, set[int]]
+) -> int:
     """effects_once, for a run that an engine crash may have repeated: the ledger holds exactly the expected effects;
     a second apply is allowed only by the step that applied the key first (same operation key: the retry of the
-    attempt that the crash ended), and at most `max_repeats` in all. Gives the number of repeats. (New beside
-    `check_effects_once`, which allows no repeat.)"""
+    attempt that the crash ended). Each repeat must follow a lost attempt of its own key label `<effect>:<key>`, and
+    the first apply must be in that lost attempt. Gives the number of repeats. (New beside `check_effects_once`, which
+    allows no repeat.)"""
     applied: dict[str, set[str]] = {}
     first: dict[tuple[str, str], ledger.Effect] = {}
     for effect in ledger.effects(url):
@@ -227,29 +514,70 @@ def check_effects_once_after_crash(url: str, expected: dict[str, set[str]], *, m
         first[(effect.effect, effect.key)] = effect
     assert applied == {k: v for k, v in expected.items() if v}, f'effects: applied {applied}, expected {expected}'
     repeats = ledger.repeats(url)
+    repeated_in_attempt: set[tuple[str, str, int]] = set()
     for repeat in repeats:
         original = first[(repeat.effect, repeat.key)]
+        label = f'{repeat.effect}:{repeat.key}'
+        lost = lost_by_label.get(label, set())
         assert repeat.operation_key == original.operation_key, f'{repeat.effect} {repeat.key} applied by another step: {repeat}'
         assert repeat.attempt > original.attempt, f'{repeat.effect} {repeat.key}: repeat of attempt {repeat.attempt} before {original.attempt}'
-    assert len(repeats) <= max_repeats, f'{len(repeats)} repeated effects, at most {max_repeats} allowed: {repeats}'
+        assert repeat.attempt - 1 in lost, (
+            f'{repeat.effect} {repeat.key}: repeat in attempt {repeat.attempt} does not follow a lost attempt of {label}; '
+            f'lost attempts: {sorted(lost)}'
+        )
+        assert original.attempt == repeat.attempt - 1, (
+            f'{repeat.effect} {repeat.key}: repeat in attempt {repeat.attempt}, first apply in attempt {original.attempt}'
+        )
+        seen = (repeat.effect, repeat.key, repeat.attempt)
+        assert seen not in repeated_in_attempt, f'{repeat.effect} {repeat.key}: two repeats in attempt {repeat.attempt}'
+        repeated_in_attempt.add(seen)
     return len(repeats)
 
 
 def check_body_starts_after_crash(
-    url: str, normal: dict[tuple[str, str], int], *, max_extra: int, may_start_fewer: frozenset[tuple[str, str]] = frozenset()
+    url: str,
+    normal: dict[tuple[str, str], int],
+    *,
+    lost_by_label: Mapping[str, set[int]],
+    may_start_fewer: frozenset[tuple[str, str]] = frozenset(),
+    attemptless_bodies: frozenset[str] = frozenset(),
 ) -> int:
     """bodies_bounded, for a run that an engine crash may have repeated: each body started as often as the program
     gives, or once less for a key in `may_start_fewer` (a crash ended an attempt before its body ran, and the retry
-    skipped the behaviour of attempt 1), and at most `max_extra` more times in all (the attempt that the crash ended
-    and its retry). Gives the number of extra starts. (New beside `check_body_starts`, which allows no deviation.)"""
-    counted = Counter((start.body, start.key) for start in ledger.body_starts(url))
+    skipped the behaviour of attempt 1). A body key cannot start twice in one attempt. Each extra start must belong to
+    a lost attempt of its own key label `<body>:<key>`, and a lost attempt that started its body must have the start
+    of its retry. Gives the number of extra starts. (New beside `check_body_starts`, which allows no deviation.)
+
+    `attemptless_bodies`: bodies whose starts carry no attempt number (a database step: its run again after a crash
+    before its commit consumes no attempt). Each of their keys must start; the caller checks how often."""
+    starts = ledger.body_starts(url)
+    counted = Counter((start.body, start.key) for start in starts)
     assert set(counted) == set(normal), f'body starts: {dict(counted)}, expected keys {sorted(normal)}'
     extra = 0
     for key, count in normal.items():
+        body, name = key
+        if body in attemptless_bodies:
+            continue
+        label = f'{body}:{name}'
+        lost = lost_by_label.get(label, set())
+        starts_here = [start for start in starts if start.body == body and start.key == name]
+        attempts = [start.attempt for start in starts_here]
+        assert len(set(attempts)) == len(attempts), f'{label}: body started twice in one attempt: {starts_here}'
         lowest = count - 1 if key in may_start_fewer else count
         assert counted[key] >= lowest, f'{key}: {counted[key]} starts, at least {lowest} expected'
-        extra += max(0, counted[key] - count)
-    assert extra <= max_extra, f'{extra} extra body starts, at most {max_extra} allowed: {dict(counted)}'
+        if counted[key] > count:
+            explained = [number for number in lost if number in attempts]
+            assert counted[key] - count == len(explained), (
+                f'{key}: {counted[key]} starts, {counted[key] - count} extra without a lost body attempt: '
+                f'starts {starts_here}, lost attempts {sorted(lost)}'
+            )
+            extra += counted[key] - count
+        for lost_number in sorted(lost):
+            if lost_number in attempts:
+                assert lost_number + 1 in attempts, (
+                    f'{label}: attempt {lost_number} started its body and was lost, but attempt {lost_number + 1} '
+                    f'has no body start: {starts_here}'
+                )
     return extra
 
 # --- Control scenarios (added for CTL-01, CTL-05)
@@ -259,7 +587,8 @@ async def check_workflow_not_completed(
     app: horsies.AsyncHorsies, run: Any, end: horsies.RunEndKind, reason_kind: type, code: object
 ) -> None:
     """outcome_everywhere, for a workflow run that ended with no output: `app.wait` reads `NotCompleted(reason)` with a
-    reason of type `reason_kind` and the code `code`, `app.state` reads `RunEnded(end)`, and the one end event agrees."""
+    reason of type `reason_kind` and the code `code`, `app.state` reads `RunEnded(end)`, and the one end event agrees.
+    A graph run also checks its end order against its nodes."""
     waited = await app.wait(run, max_wait=timedelta(0))
     assert isinstance(waited, horsies.NotCompleted), f'{run.id}: wait read {waited}, expected NotCompleted'
     reason = waited.reason
@@ -270,6 +599,9 @@ async def check_workflow_not_completed(
     assert state.value.state == horsies.RunEnded(end=end), f'{run.id}: state {state.value.state}, expected {end}'
     event = await end_event(app, run)
     assert event.end is end, f'{run.id}: end event {event}, expected {end}'
+    await _check_feed_end(app, run, event)
+    if isinstance(run, horsies.GraphRunRef):
+        await check_graph_end_order(app, run)
 
 
 async def state_causes(app: horsies.AsyncHorsies, run: Any) -> list[horsies.StateChangeCause]:

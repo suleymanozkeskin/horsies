@@ -223,6 +223,7 @@ class Program:
     pack_order: horsies.Graph[PackIn, Packed]
     price_batch: horsies.Task[PriceIn, Prices, PricingBusy]
     pack_item: horsies.Task[PackItemIn, PackedItem, ItemDamaged]
+    seal_box: horsies.Task[SealIn, Packed, Any]
     reserve_stock: horsies.Task[ReserveIn, Reservation, Any]
     ship_order: horsies.Task[ShipIn, Shipment, Any]
     summarize: horsies.Task[SummaryIn, BatchReport, Any]
@@ -464,8 +465,8 @@ def program(plan: Plan) -> Program:
     )
     return Program(
         plan=plan, definitions=definitions, fulfil_batch=fulfil_batch, fulfil_order=fulfil_order,
-        pack_order=pack_order, price_batch=price_batch, pack_item=pack_item, reserve_stock=reserve_stock,
-        ship_order=ship_order, summarize=summarize,
+        pack_order=pack_order, price_batch=price_batch, pack_item=pack_item, seal_box=seal_box,
+        reserve_stock=reserve_stock, ship_order=ship_order, summarize=summarize,
     )
 
 

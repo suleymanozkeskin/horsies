@@ -80,6 +80,7 @@ class BodyStart:
     attempt: int
     fencing_token: int
     pid: int
+    started_at: datetime
 
 
 @dataclass(frozen=True)
@@ -134,11 +135,11 @@ def open_gate(url: str, gate: str) -> None:
 def body_starts(url: str, body: str | None = None) -> list[BodyStart]:
     with psycopg.connect(url, autocommit=True) as connection:
         rows = connection.execute(
-            'SELECT body, key, operation_key, attempt, fencing_token, pid FROM e2e_body_starts'
+            'SELECT body, key, operation_key, attempt, fencing_token, pid, started_at FROM e2e_body_starts'
             ' WHERE %s::text IS NULL OR body = %s ORDER BY id',
             (body, body),
         ).fetchall()
-    return [BodyStart(r[0], r[1], r[2], r[3], r[4], r[5]) for r in rows]
+    return [BodyStart(r[0], r[1], r[2], r[3], r[4], r[5], r[6]) for r in rows]
 
 
 def effects(url: str) -> list[Effect]:

@@ -11,6 +11,7 @@ import pytest
 
 import horsies
 from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import check_fresh_app_reads, live_worker_id
@@ -119,6 +120,9 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
             assert state.value.state.code is horsies.WorkflowRunStateCode.ACTIVE, state
             assert isinstance(await app.wait(parent, max_wait=timedelta(0)), horsies.StillOpen)
         inv.check_effects_once(scenario.url, {'normalize': {'A1'}})
+        assert {s.key for s in ledger.body_starts(scenario.url)} == {'A1'}, ledger.body_starts(scenario.url)
+        for name in QUARANTINED:
+            assert await inv.steps(app, children[name]) == [], f'{name}: a step ran before the unblock'
 
         # Deploy build 2; unblock each child with its current id; a second unblock with the old id is refused: the run is
         # not quarantined any more (NotQuarantined; QuarantineNotCurrent is for a run that is quarantined again).
@@ -156,6 +160,9 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
             causes = await inv.state_causes(app, children[name])
             assert horsies.StateChangeCause.UNBLOCKED_BY_OPERATOR in causes, f'{name}: {causes}'
             assert causes.count(horsies.StateChangeCause.UNBLOCKED_BY_OPERATOR) == 1, f'{name}: {causes}'
+            assert inv.events_of(events, horsies.CommandAppliedEvent) == [], (
+                f'{name}: an unblock changes state and is recorded as WorkflowRunStateChanged UNBLOCKED_BY_OPERATOR'
+            )
             kinds = [type(event) for _, event in events]
             assert kinds.index(horsies.WorkflowRunQuarantinedEvent) < kinds.index(horsies.WorkflowRunEndedEvent)
         a1_causes = await inv.state_causes(app, children['import/A1'])

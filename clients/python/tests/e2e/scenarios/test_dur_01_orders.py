@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Final
 
 import pytest
@@ -130,6 +130,7 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
 
         await wait_until(cooling_off, bound=STEP_BOUND, what='A and B asleep in their cool-off')
         killed_pids = {p.pid for p in first.descendants()} | {first.pid}
+        kill_time = datetime.now(timezone.utc)
         first.kill_tree()
         ship_starts_at_kill = ledger.body_starts(scenario.url, 'ship')
         assert [s.key for s in ship_starts_at_kill] == ['D'], (
@@ -212,6 +213,7 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
         succeeded_at = [at for at, state in records if state is horsies.StepStateCode.SUCCEEDED]
         assert len(started_at) == 1 and len(succeeded_at) == 1, records
         assert succeeded_at[0] - started_at[0] >= COOL_OFF, f'A slept {succeeded_at[0] - started_at[0]}, the cool-off is {COOL_OFF}'
+        assert succeeded_at[0] >= kill_time, (succeeded_at[0], kill_time)
         assert not await open_step_of_kind(app, runs['A'], horsies.StepKind.SLEEP)
 
         # signals_once, and the reply of each paid order (the ack carries a time between the signal and the end).
@@ -222,6 +224,8 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
             accepted_at = next(at for at, e in events if isinstance(e, horsies.SignalAcceptedEvent))
             ended_at = next(at for at, e in events if isinstance(e, horsies.WorkflowRunEndedEvent))
             assert accepted_at <= ack.recorded_at <= ended_at, (order_id, accepted_at, ack, ended_at)
+            assert len(inv.events_of(events, horsies.SignalConsumedEvent)) == 1, events
+            assert inv.events_of(events, horsies.SignalNotConsumedAtEndEvent) == [], events
         await inv.check_signals_once(app, runs['C'], [])
 
         # lineage and no_stuck_run.

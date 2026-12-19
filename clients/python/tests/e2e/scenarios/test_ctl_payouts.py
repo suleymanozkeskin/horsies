@@ -283,6 +283,23 @@ async def test_ctl_02_durable_parents_with_every_kind_of_child_under_pause_and_b
         for batch in (*paused, *stopped, *let_finish):
             await check_payout_steps_match_effects(app, prog, url, batch)
             await check_lineage(app, prog, batch)
+        for batch in stopped:
+            for role in ('cancel', 'waited'):
+                step: int | str = 1 if batch.form is ChildForm.DURABLE else 'payout'
+                found_step = await app.step(batch.children[role], step, prog.payout)
+                assert isinstance(found_step, horsies.Found) and isinstance(found_step.value.facts, horsies.StepEnded), found_step
+                assert found_step.value.facts.end is horsies.RunEndKind.CANCELLED, (batch.label, role, found_step.value.facts)
+        for batch in let_finish:
+            for role in ROLES:
+                step = 1 if batch.form is ChildForm.DURABLE else 'payout'
+                found_step = await app.step(batch.children[role], step, prog.payout)
+                assert isinstance(found_step, horsies.Found) and isinstance(found_step.value.facts, horsies.StepEnded), found_step
+                assert found_step.value.facts.end is horsies.RunEndKind.COMPLETED, (batch.label, role, found_step.value.facts)
+                ended_at = next(
+                    at for at, event in await inv.history(app, batch.children[role])
+                    if isinstance(event, horsies.WorkflowRunEndedEvent)
+                )
+                assert found_step.value.facts.recorded_at <= ended_at, (batch.label, role, found_step.value.facts, ended_at)
         await inv.check_no_stuck_run(app)
 
 
@@ -354,6 +371,11 @@ async def test_ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_ope
             await check_cancelled_children(app, prog, batch)
             await check_payout_steps_match_effects(app, prog, url, batch)
             await check_lineage(app, prog, batch)
+            for role in ('cancel', 'waited'):
+                step: int | str = 1 if batch.form is ChildForm.DURABLE else 'payout'
+                found_step = await app.step(batch.children[role], step, prog.payout)
+                assert isinstance(found_step, horsies.Found) and isinstance(found_step.value.facts, horsies.StepEnded), found_step
+                assert found_step.value.facts.end is horsies.RunEndKind.CANCELLED, (batch.label, role, found_step.value.facts)
         async with open_app(prog.definitions, url) as fresh:
             for batch in failed:
                 await inv.check_workflow_not_completed(

@@ -14,7 +14,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers, wait_until
-from tests.e2e.scenarios.helpers_a import RECOVERY_BOUND, live_worker_id
+from tests.e2e.scenarios.helpers_a import RECOVERY_BOUND, check_fresh_app_reads, live_worker_id
 from tests.e2e.scenarios.helpers_f import STEP_BOUND, child_ref, start_workflow, wait_body_started, wait_end
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.gated import Label
@@ -117,21 +117,38 @@ async def test_sig_04_replies_across_a_crash_with_no_reply_for_a_signal_nobody_t
         assert len(inv.events_of(events, horsies.SignalAcceptedEvent)) == 2, 'a refused signal was written'
         cancelled = await app.cancel(full, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='done')
         assert isinstance(cancelled, horsies.Applied), cancelled
-        await wait_end(app, full)
+        full_end = await wait_end(app, full)
+        assert isinstance(full_end, horsies.NotCompleted), full_end
+        assert isinstance(full_end.reason, horsies.Cancelled), full_end
+        assert full_end.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR, full_end
         ledger.open_gate(url, f'hold:{FULL}')
 
         # The crash seller takes a second Quote and ends with no reply to it; every seller that ran to its end completed.
         second_quote = await app.signal(crash_seller, Quote(item=CRASH))
         assert isinstance(second_quote, horsies.Signaled), second_quote
         assert isinstance(await wait_reply(app, second_quote.sent, bound=STEP_BOUND), horsies.ReplyNotComing)
+        completed_ends: list[tuple[Any, object]] = [(full, full_end)]
         for run, item in ((crash_seller, CRASH), (two, TWO), (unasked, UNASKED)):
             end = await wait_end(app, run)
             assert end == horsies.Completed(Sold(item=item)), end
+            completed_ends.append((run, end))
             state = await app.state(run)
             assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(end=horsies.RunEndKind.COMPLETED)
             if item != UNASKED:  # (the history of a run that ends with an unconsumed reply signal is the bug test below)
                 await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
             await inv.check_origin(app, run, horsies.SentByCaller())
+        await check_fresh_app_reads(prog.definitions, url, completed_ends)
+
+        # signals_once for the three sellers whose history is readable; unasked stays in the history bug test.
+        await inv.check_signals_once(app, crash_seller, [horsies.SignalDelivery.BUFFERED, horsies.SignalDelivery.DELIVERED])
+        await inv.check_signals_once(app, two, [horsies.SignalDelivery.BUFFERED, horsies.SignalDelivery.DELIVERED])
+        # full's history is blocked by the untaken reply-signal history defect (the strict xfail test below).
+
+        # The held and priced task runs each have one completed attempt.
+        for run, step, definition in ((two, 2, prog.price), (unasked, 1, prog.hold)):
+            task_run = await child_ref(app, run, step, definition)
+            task_attempts = await inv.attempts(app, task_run)
+            assert len(task_attempts) == 1 and isinstance(task_attempts[0].end, horsies.AttemptCompleted), (run, task_attempts)
 
         # crash_traceable: the price attempt that the kill ended was lost with the killed worker and retried once.
         price_run = await child_ref(app, crash_seller, 2, prog.price)

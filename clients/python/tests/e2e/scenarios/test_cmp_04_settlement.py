@@ -112,6 +112,10 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
             return True if await suspended_in_step_of_kind(app, root, horsies.StepKind.WAIT_FOR_ALL) else None
 
         await wait_until(waiting, bound=STEP_BOUND, what='a4 waiting for its signal and the parent waiting for the children')
+        killed_pids = {p.pid for p in first.descendants()} | {first.pid}
+        ledger_at_kill = {s.key: s.pid for s in ledger.body_starts(scenario.url, 'ledger') if s.key in ('l1', 'l2')}
+        assert set(ledger_at_kill) == {'l1', 'l2'}, f'l1 and l2 must stand at their gates at the kill: {ledger_at_kill}'
+        assert all(pid in killed_pids for pid in ledger_at_kill.values()), (ledger_at_kill, killed_pids)
         first.kill_tree()
 
         second = scenario.workers.start(locator, name='w2')
@@ -154,14 +158,28 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
         assert frozen == AccountFrozen(name='a2', reason=FROZEN_REASON), frozen
 
         # effects_once and bodies_bounded: a1's step started twice (the kill ended the first attempt), a3's step twice
-        # (both attempts raise), the record step once. A ledger node started once or twice: a retry after the kill
-        # starts only if the operator or the deadline had not ended the child first.
+        # (both attempts raise), the record step once. A ledger node starts once, or twice when a retry follows the
+        # loss before the operator or the deadline ends the child; its starts equal its attempts (each terminal).
         inv.check_effects_once(scenario.url, {'settle': {'a1'}, 'settlement': {BATCH_ID}})
         counted = Counter((s.body, s.key) for s in ledger.body_starts(scenario.url))
         expected: dict[tuple[str, str], int] = {('settle', 'a1'): 2, ('flaky', 'a3'): 2, ('settlement', BATCH_ID): 1}
+        ledger_attempts: dict[str, tuple[Any, ...]] = {}
         for name in LEDGERS:
-            assert 1 <= counted[('ledger', name)] <= 2, f'ledger {name}: {counted[("ledger", name)]} starts'
-            expected[('ledger', name)] = counted[('ledger', name)]
+            node_run = await child_run(app, children[name], 'check', prog.ledger_step, what=f'the run of the node of {name}')
+            facts = await inv.attempts(app, node_run)
+            ledger_attempts[name] = facts
+            assert 1 <= len(facts) <= 2, f'ledger {name}: {len(facts)} attempts'
+            assert all(isinstance(a, horsies.AttemptEnded) for a in facts), f'ledger {name}: {facts}'
+            lost_here = sum(
+                1 for a in facts
+                if isinstance(a.end, horsies.AttemptEndedByHorsies)
+                and a.end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
+            )
+            assert lost_here <= 1, f'ledger {name}: {lost_here} lost attempts: {facts}'
+            starts = counted[('ledger', name)]
+            assert starts == len(facts), f'ledger {name}: {starts} starts, {len(facts)} attempts'
+            assert starts == 1 or lost_here == 1, f'ledger {name}: {starts} starts without a lost attempt: {facts}'
+            expected[('ledger', name)] = len(facts)
         inv.check_body_starts(scenario.url, expected)
         inv.check_tokens_grow(scenario.url, 'settle')
         inv.check_tokens_grow(scenario.url, 'ledger')
@@ -178,12 +196,31 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
             assert attempt.end.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION, attempt
         for name in LEDGERS:
             node_run = await child_run(app, children[name], 'check', prog.ledger_step, what=f'the run of the node of {name}')
-            for attempt in await inv.attempts(app, node_run):
+            for attempt in ledger_attempts[name]:
                 if isinstance(attempt, horsies.AttemptEnded) and isinstance(attempt.end, horsies.AttemptEndedByHorsies):
                     if attempt.end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER:
                         assert attempt.worker == killed_worker, f'{name}: loss on {attempt.worker}'
+                        assert attempt.end.ended_by is horsies.EndedBy.RECOVERY, f'{name}: loss not ended by recovery: {attempt}'
         for run in (root, *children.values()):
             await inv.check_lost_wake_ups(app, run, killed_worker)
+
+        # The parent woke once for the end of wait_all_list, after the last child ended.
+        child_histories = {name: await inv.history(app, child) for name, child in children.items()}
+        last_child_end = max(
+            at for events in child_histories.values() for at, event in events
+            if isinstance(event, horsies.WorkflowRunEndedEvent)
+        )
+        parent_events = await inv.history(app, root)
+        wait_ends = [
+            at for at, event in parent_events
+            if isinstance(event, horsies.StepRecordedEvent) and event.kind is horsies.StepKind.WAIT_FOR_ALL
+            and event.state is horsies.StepStateCode.SUCCEEDED
+        ]
+        assert len(wait_ends) == 1 and wait_ends[0] >= last_child_end, (wait_ends, last_child_end)
+        assert any(
+            isinstance(event, horsies.WakeUpEndedEvent) and event.ended_at >= last_child_end
+            for _, event in parent_events
+        ), 'the parent had no wake-up after the last child ended'
 
         # signals_once: no signal was sent; the holding children end without one. Lineage: each child names its step.
         for name in ('a4', 'a5'):
@@ -191,4 +228,9 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
         await inv.check_origin(app, root, horsies.SentByCaller())
         for name, child in children.items():
             await inv.check_origin(app, child, horsies.SentByRun(run=root.id, step=CHILD_STEP[name]))
+        await inv.check_origin(app, settle_run, horsies.SentByRun(run=children['a1'].id, step=1))
+        await inv.check_origin(app, flaky_run, horsies.SentByRun(run=children['a3'].id, step=1))
+        for name in LEDGERS:
+            node_run = await child_run(app, children[name], 'check', prog.ledger_step, what=f'the run of the node of {name}')
+            await inv.check_origin(app, node_run, horsies.SentByRun(run=children[name].id, step=1))
         await inv.check_no_stuck_run(app)

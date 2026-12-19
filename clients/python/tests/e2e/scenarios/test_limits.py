@@ -86,6 +86,7 @@ async def check_refused_step(app: horsies.AsyncHorsies, run: Any, number: int, d
     assert facts.run == horsies.StepHasNoRun(), facts
     assert facts.end is horsies.RunEndKind.FAILED, facts
     assert is_refused_call(found.value.outcome), found.value.outcome
+    assert LIMIT_NAME in found.value.outcome.reason.detail, found.value.outcome
 
 
 @pytest.mark.e2e
@@ -173,6 +174,7 @@ async def test_lim_01_a_full_refuse_limit_refuses_every_way_of_making_a_run_and_
         node = await app.step(graphed.run, 'session', prog.vendor_session)
         assert isinstance(node, horsies.Found) and is_refused_call(node.value.outcome), node
         assert isinstance(node.value.facts, horsies.StepEnded) and node.value.facts.run == horsies.StepHasNoRun(), node
+        assert node.value.outcome.reason.detail == 'child workflow run limit is full (REFUSE)', node.value.outcome
 
         # effects_once, bodies_bounded: only the holder ever ran a body.
         inv.check_effects_once(scenario.url, {'vendor': {'holder'}})
@@ -190,8 +192,21 @@ async def test_lim_01_a_full_refuse_limit_refuses_every_way_of_making_a_run_and_
         not_completed = await app.ops.list_runs(horsies.RunFilter.not_completed_task_runs(), page_size=inv.PAGE_SIZE)
         assert isinstance(not_completed, horsies.Found), not_completed
         assert [r.run for r in not_completed.value.items] == [delayed.run.id], not_completed.value.items
-        sessions = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.vendor_session), page_size=inv.PAGE_SIZE)
-        assert isinstance(sessions, horsies.Found) and sessions.value.items == (), sessions
+        for workflow, wanted_runs in (
+            (prog.vendor_session, set()),
+            (prog.orchestrate, {orchestrated.run.id}),
+            (prog.vendor_graph, {graphed.run.id}),
+        ):
+            found_runs = await app.ops.list_runs(
+                horsies.RunFilter.workflow_runs(workflow=workflow), page_size=inv.PAGE_SIZE
+            )
+            assert isinstance(found_runs, horsies.Found), found_runs
+            assert {item.run for item in found_runs.value.items} == wanted_runs, (workflow, found_runs.value.items)
+        refused_tasks = await app.ops.list_runs(
+            horsies.RunFilter.not_completed_task_runs(task=prog.call_vendor), page_size=inv.PAGE_SIZE
+        )
+        assert isinstance(refused_tasks, horsies.Found)
+        assert [item.run for item in refused_tasks.value.items] == [delayed.run.id], refused_tasks.value.items
 
         # no_stuck_run, and the kill left no lost wake-up (the run was suspended, not running).
         await inv.check_no_stuck_run(app)

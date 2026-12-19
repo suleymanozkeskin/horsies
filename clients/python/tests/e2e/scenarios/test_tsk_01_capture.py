@@ -62,6 +62,11 @@ async def check_attempts(
         previous, current = facts[number - 2], facts[number - 1]
         waited = current.claimed_at - previous.end.ended_at
         assert waited >= delay_before(number), f'{case}: attempt {number} began {waited} after attempt {number - 1}'
+    last = facts[-1]
+    assert isinstance(last, horsies.AttemptEnded), (case, last)
+    if case == 'not_listed':
+        assert isinstance(last.end, horsies.AttemptFailed), (case, last)
+        assert last.end.error.code == 'TSK01_CARD_DECLINED', (case, last)
     return facts
 
 

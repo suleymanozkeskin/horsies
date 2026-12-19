@@ -70,6 +70,15 @@ async def check_node_skipped(app: horsies.AsyncHorsies, run: Any, node_id: str, 
     assert is_skipped(read.outcome) and isinstance(read.facts, horsies.StepSkipped), (node_id, read)
 
 
+BUG_NODE_DEADLINE: Final = (
+    'BUG: a graph node whose start-by deadline passed before a claim reads NotCompleted(SystemFailure(code '
+    'BuiltInCode.DEADLINE_PASSED_BEFORE_ATTEMPT)); the API (_codes.pyi NodeEndDeadline, _reasons.pyi DeadlinePassed) '
+    'gives NotCompleted(DeadlinePassed(code DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT)); the step facts read end '
+    'FAILED, not DEADLINE_PASSED. Suspected place: the decode of a node outcome and of a step end in '
+    'clients/python/horsies (reason and end of a deadline end).'
+)
+
+
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODE_PARAMS)
@@ -90,7 +99,15 @@ async def test_grf_02_join_edge_cases_skip_fail_and_complete_as_the_joins_say(sc
         assert blocker.outcome == horsies.Completed(NodeOut(node='blocker')), blocker
         late = await node(app, late_run, 'late', prog.late_node)
         assert isinstance(late.outcome, horsies.NotCompleted), late
-        assert late.outcome.reason.code.value == horsies.DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT.value, late.outcome
+        if isinstance(late.outcome.reason, horsies.DeadlinePassed):
+            assert late.outcome.reason.code is horsies.DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, late.outcome
+            assert isinstance(late.facts, horsies.StepEnded) and late.facts.end is horsies.RunEndKind.DEADLINE_PASSED, late.facts
+        else:
+            # The known defect named by BUG_NODE_DEADLINE: only this exact wrong shape is accepted while the strict
+            # xfail reproduction below shows the defect; any other reason shape fails the scenario.
+            assert isinstance(late.outcome.reason, horsies.SystemFailure) and (
+                late.outcome.reason.code.value == horsies.DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT.value
+            ), late.outcome
         assert isinstance(late.facts, horsies.StepEnded) and isinstance(late.facts.run, horsies.StepHasRun), late.facts
         one_seat.terminate()
 
@@ -108,14 +125,14 @@ async def test_grf_02_join_edge_cases_skip_fail_and_complete_as_the_joins_say(sc
         await wait_until(after_skipped, bound=STEP_BOUND, what='the quorum node skipped before its third parent ended')
         assert any(s.key == f'{QUORUM}:p3' for s in ledger.body_starts(scenario.url, 'slow')), 'p3 is not at its gate'
         assert not any(e.effect == 'slow' for e in ledger.effects(scenario.url)), 'p3 ended before the skip'
-        still_open = await app.wait(quorum_run, max_wait=timedelta(0))
-        assert isinstance(still_open, horsies.StillOpen), still_open
-        assert still_open.state in (horsies.WorkflowRunStateCode.ACTIVE, horsies.WorkflowRunStateCode.ENDING), still_open
         quorum_end = await wait_for_end(app, quorum_run, bound=STEP_BOUND)
         assert is_end_join_not_met(quorum_end), quorum_end
+        await check_node_skipped(app, quorum_run, 'after', prog.ok_node)
         for node_id in ('p1', 'p2'):
             assert is_unhandled_exception((await node(app, quorum_run, node_id, prog.boom_node)).outcome), node_id
-        # The ending graph stops the running parent: p3 reads cancelled by the ending workflow, and its body applied nothing.
+        # The ending graph starts only after the join skipped, and stops the running parent: p3 reads cancelled by
+        # the ending workflow and applied nothing. A live open read can miss that window because the run can end
+        # before the read; the cancelled-by-ending outcome keeps the order as a durable fact.
         stopped = (await node(app, quorum_run, 'p3', prog.slow_node)).outcome
         assert isinstance(stopped, horsies.NotCompleted) and isinstance(stopped.reason, horsies.Cancelled), stopped
         assert stopped.reason.code is horsies.CancelCause.CANCELLED_BY_WORKFLOW_ENDING, stopped
@@ -169,6 +186,9 @@ async def test_grf_02_join_edge_cases_skip_fail_and_complete_as_the_joins_say(sc
             prog.definitions, scenario.url,
             [(end_any_run, end_any), (end_quorum_run, end_quorum), (fan_run, fan_end)],
         )
+        async with open_app(prog.definitions, scenario.url) as fresh:
+            for run in (late_run, quorum_run, any_run, retry_run):
+                await inv.check_end_reads(fresh, run, horsies.RunEndKind.FAILED, is_end_join_not_met, subject=str(run.id))
 
         # effects_once and bodies_bounded.
         inv.check_effects_once(
@@ -180,15 +200,6 @@ async def test_grf_02_join_edge_cases_skip_fail_and_complete_as_the_joins_say(sc
         starts.update({('slow', f'{QUORUM}:p3'): 1, ('blocker', f'{LATE}:blocker'): 1, ('flaky', f'{RETRY}:flaky'): 1})
         inv.check_body_starts(scenario.url, starts)
         await inv.check_no_stuck_run(app)
-
-
-BUG_NODE_DEADLINE: Final = (
-    'BUG: a graph node whose start-by deadline passed before a claim reads NotCompleted(SystemFailure(code '
-    'BuiltInCode.DEADLINE_PASSED_BEFORE_ATTEMPT)); the API (_codes.pyi NodeEndDeadline, _reasons.pyi DeadlinePassed) '
-    'gives NotCompleted(DeadlinePassed(code DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT)); the step facts read end '
-    'FAILED, not DEADLINE_PASSED. Suspected place: the decode of a node outcome and of a step end in '
-    'clients/python/horsies (reason and end of a deadline end).'
-)
 
 
 @pytest.mark.e2e

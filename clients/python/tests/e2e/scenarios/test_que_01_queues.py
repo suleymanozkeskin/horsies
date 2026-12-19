@@ -14,7 +14,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
-from tests.e2e.scenarios.helpers_a import STEP_BOUND, describe_run, live_worker_id, wait_for_end
+from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_fresh_app_reads, describe_run, live_worker_id, wait_for_end
 from tests.e2e.scenarios.helpers_g import ended_steps_of_kind, max_overlap, pass_database_time
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.queues import (
@@ -188,6 +188,22 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
         ledger.open_gate(scenario.url, FAN_GATE)
         capped_end = await wait_for_end(app, capped.run, bound=STEP_BOUND * 2)
         assert isinstance(capped_end, horsies.Completed), f'{capped_end}: {await describe_run(app, capped.run)}'
+        # The bulk cap bounds wake-ups and steps together: overlay the wake-up intervals of the root with the spans of
+        # its four gated steps.
+        capped_wake_ups = [
+            (e.began_at, e.ended_at)
+            for e in inv.events_of(await inv.history(app, capped.run), horsies.WakeUpEndedEvent)
+        ]
+        capped_effects = ledger.effect_times(scenario.url, 'hold_bulk')
+        capped_spans = [
+            (s.started_at, capped_effects[s.key]) for s in ledger.body_starts(scenario.url, 'hold_bulk')
+            if s.key in c_keys and s.key in capped_effects
+        ]
+        assert len(capped_spans) == CAPPED_FAN_STEPS, capped_spans
+        assert max_overlap(capped_wake_ups + capped_spans) <= BULK_CAP, (
+            f'{max_overlap(capped_wake_ups + capped_spans)} bulk wake-ups and steps ran at once: '
+            f'wake-ups {capped_wake_ups}, steps {capped_spans}'
+        )
 
         # cluster_cap_steps: with the gate closed, three steps run in the whole cluster, two of them bulk at most.
         fan = await app.start(prog.cluster_fan, RunIn(label='cluster'))
@@ -209,6 +225,22 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
         ledger.open_gate(scenario.url, CLUSTER_GATE)
         fan_end = await wait_for_end(app, fan.run, bound=STEP_BOUND * 3)
         assert isinstance(fan_end, horsies.Completed), f'{fan_end}: {await describe_run(app, fan.run)}'
+        fan_wake_ups = [
+            (e.began_at, e.ended_at)
+            for e in inv.events_of(await inv.history(app, fan.run), horsies.WakeUpEndedEvent)
+        ]
+        fan_spans: list[tuple[Any, Any]] = []
+        for body in ('hold_urgent', 'hold_bulk'):
+            ended_body = ledger.effect_times(scenario.url, body)
+            fan_spans.extend(
+                (s.started_at, ended_body[s.key]) for s in ledger.body_starts(scenario.url, body)
+                if s.key in fan_keys and s.key in ended_body
+            )
+        assert len(fan_spans) == CLUSTER_FAN_URGENT + CLUSTER_FAN_BULK, fan_spans
+        assert max_overlap(fan_wake_ups + fan_spans) <= CLUSTER_CAP, (
+            f'{max_overlap(fan_wake_ups + fan_spans)} cluster wake-ups and steps ran at once: '
+            f'wake-ups {fan_wake_ups}, steps {fan_spans}'
+        )
 
         # No moment had more steps running than a cap allows (from the ledger's start and end times).
         starts = {body: ledger.start_times(scenario.url, body) for body in ('hold_bulk', 'hold_urgent')}
@@ -232,6 +264,18 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
             (body, key): 1 for body, keys in expected_effects.items() for key in keys
         }
         inv.check_body_starts(scenario.url, starts_expected)
+        child_end = await app.wait(child, max_wait=STEP_BOUND)
+        assert child_end == completion_of('rush-2'), child_end
+        for run, outcome in (
+            (sweep.run, sweep_end), (rush.run, rush_end), (watch.run, watch_end),
+            (capped.run, capped_end), (fan.run, fan_end), (child, child_end),
+        ):
+            await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, outcome)
+        await check_fresh_app_reads(
+            prog.definitions, scenario.url,
+            [(sweep.run, sweep_end), (rush.run, rush_end), (watch.run, watch_end), (capped.run, capped_end),
+             (fan.run, fan_end), (child, child_end)],
+        )
         await inv.check_no_stuck_run(app)
 
 
@@ -239,6 +283,10 @@ def prog_stepped(key: str) -> Any:
     from tests.e2e.scenarios.programs.queues import Stepped
 
     return Stepped(key=key)
+
+
+def completion_of(key: str) -> Any:
+    return horsies.Completed(prog_stepped(key))
 
 
 async def _graphs(app: horsies.AsyncHorsies, prog: Any) -> str:

@@ -25,6 +25,7 @@ from tests.e2e.scenarios.programs.fulfilment import (
     Approved,
     Batch,
     BatchReport,
+    ItemDamaged,
     Order,
     PackFailed,
     Plan,
@@ -165,8 +166,13 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
 
         await wait_until(ready_to_kill, bound=STEP_BOUND, what='pack bodies at the gate and every order suspended')
         killed_pids = {p.pid for p in first.descendants()} | {first.pid}
+        gated_before_kill = [s for s in ledger.body_starts(scenario.url, 'pack') if s.pid in killed_pids]
+        assert len(gated_before_kill) >= GATED_BODIES_AT_KILL, (
+            f'{len(gated_before_kill)} pack bodies are in the killed tree, expected at least {GATED_BODIES_AT_KILL}: '
+            f'{gated_before_kill}'
+        )
         first.kill_tree()
-        gated_at_kill = {s.key for s in ledger.body_starts(scenario.url, 'pack') if s.pid in killed_pids}
+        gated_at_kill = {s.key for s in gated_before_kill}
 
         second = scenario.workers.start(locator, name='w2')
         await worker_id_of(app, second.pid)
@@ -195,6 +201,18 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
         o3_graph = prog.pack_order.ref(await inv.step_run_id(app, orders['o3'], 2, prog.pack_order))
         o3_end = await app.wait(o3_graph, max_wait=timedelta(0))
         assert isinstance(o3_end, horsies.NotCompleted) and isinstance(o3_end.reason, horsies.EndJoinNotMet), o3_end
+        pack_g = await app.step(o3_graph, 'pack_g', prog.pack_item)
+        assert isinstance(pack_g, horsies.Found) and pack_g.value.outcome == ItemDamaged(item='g'), pack_g
+        assert isinstance(pack_g.value.facts, horsies.StepEnded) and pack_g.value.facts.end is horsies.RunEndKind.FAILED, pack_g
+        seal = await app.step(o3_graph, 'seal', prog.seal_box)
+        assert isinstance(seal, horsies.Found) and isinstance(seal.value.facts, horsies.StepSkipped), seal
+        price_ref = await inv.step_run_id(app, root, 'price', prog.price_batch)
+        assert price_ref is not None
+        price_attempts = await inv.attempts(app, prog.price_batch.ref(price_ref))
+        assert len(price_attempts) == 2, price_attempts
+        assert isinstance(price_attempts[0], horsies.AttemptEnded) and isinstance(price_attempts[0].end, horsies.AttemptFailed), price_attempts[0]
+        assert price_attempts[0].end.error.code == 'PRICING_BUSY', price_attempts[0]
+        assert isinstance(price_attempts[1], horsies.AttemptEnded) and isinstance(price_attempts[1].end, horsies.AttemptCompleted), price_attempts[1]
 
         # effects_once, bodies_bounded, no_overlap.
         inv.check_effects_once(scenario.url, expected_effects(BATCH))

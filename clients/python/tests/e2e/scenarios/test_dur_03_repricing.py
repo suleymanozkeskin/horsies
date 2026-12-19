@@ -162,10 +162,15 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
                      if isinstance(e, horsies.StepRecordedEvent) and e.kind is horsies.StepKind.WAIT_FOR_ALL
                      and e.state is horsies.StepStateCode.SUCCEEDED]
         assert len(ended_all) == 1 and ended_all[0] >= last_effect, (ended_all, last_effect)
-        known = {*worker_ids.values(), (await live_worker_id(app, replacement.pid))}
+        replacement_worker = await live_worker_id(app, replacement.pid)
+        known = {*worker_ids.values(), replacement_worker}
+        surviving = {worker_ids[w.name] for w in workers if w is not victim} | {replacement_worker}
+        wake_up_workers: set[Any] = set()
         for _, event in await inv.history(app, run):
             if isinstance(event, horsies.WakeUpEndedEvent):
                 assert event.worker in known, f'a wake-up ran on an unknown worker: {event}'
+                wake_up_workers.add(event.worker)
+        assert surviving <= wake_up_workers, f'wake-ups ran on {wake_up_workers}, surviving workers are {surviving}'
 
         # lineage and no_stuck_run.
         await inv.check_origin(app, run, horsies.SentByCaller())
