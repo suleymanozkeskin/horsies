@@ -705,6 +705,7 @@ dependencies = [
  "chrono-tz",
  "horsies-core",
  "horsies-derive",
+ "opentelemetry",
  "serde",
  "serde_json",
  "thiserror",
@@ -786,7 +787,9 @@ name = "horsies-e2e"
 version = "0.9.0"
 dependencies = [
  "chrono",
+ "chrono-tz",
  "horsies",
+ "horsies-core",
  "horsies-program-test-support",
  "libc",
  "opentelemetry",

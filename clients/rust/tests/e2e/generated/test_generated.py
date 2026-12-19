@@ -18,9 +18,15 @@ import time
 from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
-REFERENCE_ROOT = HERE / 'python_reference'
-if str(REFERENCE_ROOT) not in sys.path:
-    sys.path.insert(0, str(REFERENCE_ROOT))
+WORKTREE = HERE.parents[4]
+# The Python generated layer lives at clients/python/tests/e2e/generated in the repository tree. The test imports it
+# as `tests.e2e.generated`, so the import root is clients/python. HORSIES_GEN_PYTHON_ROOT names another checkout of the
+# repository to read that layer from (read-only) until the layer lands in this tree.
+PYTHON_ROOT = pathlib.Path(os.environ.get('HORSIES_GEN_PYTHON_ROOT', str(WORKTREE)))
+PYTHON_IMPORT_ROOT = PYTHON_ROOT / 'clients' / 'python'
+PYTHON_GENERATED = PYTHON_IMPORT_ROOT / 'tests' / 'e2e' / 'generated'
+if str(PYTHON_IMPORT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PYTHON_IMPORT_ROOT))
 
 from tests.e2e.generated.case import canonical_json  # noqa: E402
 from tests.e2e.generated.checks import CheckReport, format_report, judge  # noqa: E402
@@ -28,13 +34,12 @@ from tests.e2e.generated.corpus import CorpusEntry, known_open_signatures, load_
 from tests.e2e.generated.generate import generate  # noqa: E402
 from tests.e2e.generated.signature import signatures_of  # noqa: E402
 
-WORKTREE = HERE.parents[4]
 DRIVER = pathlib.Path(os.environ.get('HORSIES_GEN_DRIVER', str(WORKTREE / 'target' / 'debug' / 'generated-driver')))
 RUST_CORPUS = HERE / 'corpus'
 
 
 def load_entries() -> tuple[CorpusEntry, ...]:
-    entries = list(load_corpus(REFERENCE_ROOT / 'tests' / 'e2e' / 'generated' / 'corpus'))
+    entries = list(load_corpus(PYTHON_GENERATED / 'corpus'))
     if RUST_CORPUS.is_dir():
         entries.extend(load_corpus(RUST_CORPUS))
     return tuple(entries)

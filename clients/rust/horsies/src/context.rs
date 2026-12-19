@@ -1774,12 +1774,17 @@ impl<E> From<MaybeApplied> for AttemptStop<E> {
 
 /// Why a durable body stops with no output. The body returns `Result<T, RunStop<E>>`: a declared error becomes a stop
 /// with `.into()`, and so do a step that did not complete (`failure.into()`) and the failed outcome of a `ctx` call.
+/// A body also returns the declared-error outcome of a step or child as `RunStop::ReturnedDeclaredError`, which ends
+/// the run with `FailedOutcomeReturned`.
 /// `?` passes on a step with no declared error (`StepError<NoError>`); for a step with a declared error `?` does not
 /// compile, so a declared error that a task adds later fails the build on that line.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RunStop<E> {
     /// The run fails with a declared error.
     Failed(E),
+    /// The body returned the declared-error outcome of a step or child (`FailedOutcomeReturned`). The outcome names
+    /// the declared error as its cause.
+    ReturnedDeclaredError(E),
     /// The run fails because a step or a child did not complete; the cause names the step.
     StepNotCompleted(StepNotCompleted),
     /// The run fails with the failed outcome of a `ctx` call (`FailedOutcomeReturned`).

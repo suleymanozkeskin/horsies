@@ -260,7 +260,9 @@ fn after_failure_step(
             trail_of(entries),
         ))),
         OnFail::OnFailReturnOutcome {} => match error {
-            StepError::Failed(declared) => Flow::Stop(RunStop::Failed(declared.clone())),
+            StepError::Failed(declared) => {
+                Flow::Stop(RunStop::ReturnedDeclaredError(declared.clone()))
+            }
             StepError::NotCompleted(not_completed) => {
                 Flow::Stop(RunStop::StepNotCompleted(StepNotCompleted::Step(
                     not_completed.clone(),
@@ -287,7 +289,9 @@ fn after_failure_durable(
             trail_of(entries),
         ))),
         OnFail::OnFailReturnOutcome {} => match error {
-            StepError::Failed(declared) => Flow::Stop(RunStop::Failed(declared.clone())),
+            StepError::Failed(declared) => {
+                Flow::Stop(RunStop::ReturnedDeclaredError(declared.clone()))
+            }
             StepError::NotCompleted(not_completed) => Flow::Stop(
                 RunStop::StepNotCompleted(StepNotCompleted::DurableChild(not_completed.clone())),
             ),
@@ -500,9 +504,9 @@ fn outcome_marker(node: &NodeRef) -> Value {
     match node {
         NodeRef::Task(node) => serde_json::to_value(node.outcome()).expect("an outcome marker"),
         NodeRef::GraphChild(node) => serde_json::to_value(node.outcome()).expect("an outcome marker"),
-        NodeRef::SignalWait(_) | NodeRef::Sleep(_) | NodeRef::Join(_) => {
-            panic!("RUST_PALETTE_GAP: generated graph binds the outcome of a signal wait, sleep or join node, which the Rust GraphBuilder has no outcome stand-in for")
-        }
+        NodeRef::SignalWait(node) => serde_json::to_value(node.outcome()).expect("an outcome marker"),
+        NodeRef::Sleep(node) => serde_json::to_value(node.outcome()).expect("an outcome marker"),
+        NodeRef::Join(node) => serde_json::to_value(node.outcome()).expect("an outcome marker"),
     }
 }
 
@@ -647,8 +651,9 @@ pub fn build_graph(
     match output {
         NodeRef::Task(node) => g.end(node, end_join),
         NodeRef::GraphChild(node) => g.end(node, end_join),
-        NodeRef::SignalWait(_) | NodeRef::Sleep(_) | NodeRef::Join(_) => {
-            panic!("RUST_PALETTE_GAP: generated graph output is a signal wait, sleep or join node, which the Rust GraphBuilder::end does not accept")
+        NodeRef::SignalWait(node) => g.end(node, end_join),
+        NodeRef::Sleep(_) | NodeRef::Join(_) => {
+            panic!("graph end output is a node without a value")
         }
     }
 }

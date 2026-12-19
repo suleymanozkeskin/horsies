@@ -246,8 +246,10 @@ impl<
     }
 }
 
-/// A node of a graph that is being built.
+/// A node of a graph that is being built. `Output` is the value the graph completes with when this node is the
+/// output of `GraphBuilder::end`: the task's value, the signal's payload, or `()` for a node that holds no value.
 pub trait Node: Sealed + crate::sealed::NodeRef {
+    type Output;
     fn id(&self) -> &str;
 }
 
@@ -307,6 +309,10 @@ impl<P> SignalWaitNode<P> {
     pub fn value(&self) -> NodeValue<P> {
         NodeValue::stand_in(self.builder_id, self.step_seq, PlaceholderOf::Value)
     }
+    /// A stand-in for the node's outcome, only for a field of another node's input.
+    pub fn outcome(&self) -> NodeOutcomeValue<P, crate::definitions::NoError, NodeEndReason> {
+        NodeOutcomeValue::stand_in(self.builder_id, self.step_seq)
+    }
 }
 
 /// A node that waits until a time.
@@ -324,6 +330,11 @@ impl SleepNode {
             step_seq,
             id,
         }
+    }
+
+    /// A stand-in for the node's outcome, only for a field of another node's input.
+    pub fn outcome(&self) -> NodeOutcomeValue<(), crate::definitions::NoError, NodeEndReason> {
+        NodeOutcomeValue::stand_in(self.builder_id, self.step_seq)
     }
 }
 
@@ -343,30 +354,70 @@ impl JoinNode {
             id,
         }
     }
+
+    /// A stand-in for the node's outcome, only for a field of another node's input.
+    pub fn outcome(&self) -> NodeOutcomeValue<(), crate::definitions::NoError, NodeEndReason> {
+        NodeOutcomeValue::stand_in(self.builder_id, self.step_seq)
+    }
 }
 
 impl<T, E, N> Sealed for WorkNode<T, E, N> {}
 impl<T, E, N> Node for WorkNode<T, E, N> {
+    type Output = T;
     fn id(&self) -> &str {
         &self.id
     }
 }
 impl<P> Sealed for SignalWaitNode<P> {}
 impl<P> Node for SignalWaitNode<P> {
+    type Output = P;
     fn id(&self) -> &str {
         &self.id
     }
 }
 impl Sealed for SleepNode {}
 impl Node for SleepNode {
+    type Output = ();
     fn id(&self) -> &str {
         &self.id
     }
 }
 impl Sealed for JoinNode {}
 impl Node for JoinNode {
+    type Output = ();
     fn id(&self) -> &str {
         &self.id
+    }
+}
+
+/// A node whose outcome a later node can bind as a field of its input (`outcomes_of`).
+pub trait OutcomeNode: Node {
+    type Outcome;
+    fn outcome(&self) -> Self::Outcome;
+}
+
+impl<T, E, N> OutcomeNode for WorkNode<T, E, N> {
+    type Outcome = NodeOutcomeValue<T, E, N>;
+    fn outcome(&self) -> Self::Outcome {
+        NodeOutcomeValue::stand_in(self.builder_id, self.step_seq)
+    }
+}
+impl<P> OutcomeNode for SignalWaitNode<P> {
+    type Outcome = NodeOutcomeValue<P, crate::definitions::NoError, NodeEndReason>;
+    fn outcome(&self) -> Self::Outcome {
+        NodeOutcomeValue::stand_in(self.builder_id, self.step_seq)
+    }
+}
+impl OutcomeNode for SleepNode {
+    type Outcome = NodeOutcomeValue<(), crate::definitions::NoError, NodeEndReason>;
+    fn outcome(&self) -> Self::Outcome {
+        NodeOutcomeValue::stand_in(self.builder_id, self.step_seq)
+    }
+}
+impl OutcomeNode for JoinNode {
+    type Outcome = NodeOutcomeValue<(), crate::definitions::NoError, NodeEndReason>;
+    fn outcome(&self) -> Self::Outcome {
+        NodeOutcomeValue::stand_in(self.builder_id, self.step_seq)
     }
 }
 
@@ -492,8 +543,8 @@ impl QuorumOf {
 }
 
 /// Stand-ins for the outcomes of `nodes`, in order, only for a field of another node's input.
-pub fn outcomes_of<T, E, N>(nodes: &[WorkNode<T, E, N>]) -> Vec<NodeOutcomeValue<T, E, N>> {
-    nodes.iter().map(WorkNode::outcome).collect()
+pub fn outcomes_of<N: OutcomeNode>(nodes: &[N]) -> Vec<N::Outcome> {
+    nodes.iter().map(OutcomeNode::outcome).collect()
 }
 
 /// Stand-ins for the values of `nodes`, in order (the later node waits for every node to complete), only for a field
@@ -685,14 +736,17 @@ impl GraphBuilder {
             value.name(),
         );
     }
-    /// The run completes with `output`'s value when `completes_when` holds; else it ends `EndJoinNotMet`.
-    pub fn end<T, E, N>(
+    /// The run completes with `output`'s value when `completes_when` holds; else it ends `EndJoinNotMet`. `output`
+    /// may be any node: a work node or signal wait gives its value (`GraphEnd<T>`), and a sleep or join node, which
+    /// has no value, gives `GraphEnd<()>` (the core refuses such an end rule).
+    pub fn end<N: Node>(
         &mut self,
-        output: &WorkNode<T, E, N>,
+        output: &N,
         completes_when: impl Into<Join>,
-    ) -> GraphEnd<T> {
+    ) -> GraphEnd<N::Output> {
+        let (builder_id, step_seq) = crate::sealed::NodeRef::node_ref(output);
         self.inner
-            .set_end(output.builder_id, output.step_seq, completes_when.into())
+            .set_end(builder_id, step_seq, completes_when.into())
     }
     /// What made this run.
     pub fn origin(&self) -> &Origin {

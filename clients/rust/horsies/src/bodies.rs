@@ -566,6 +566,13 @@ fn durable_result_of<T: serde::Serialize, E: HorsiesError>(
                 ))),
             }
         }
+        Err(RunStop::ReturnedDeclaredError(error)) => {
+            let subject = ReasonSubject {
+                call: crate::reasons::CallName::Step,
+                target: None,
+            };
+            Ok(returned_failed_outcome(&subject, "DeclaredError", error.code()).into_body_result())
+        }
         Err(RunStop::StepNotCompleted(not_completed)) => {
             Ok(step_not_completed_result(&not_completed))
         }
@@ -942,6 +949,32 @@ mod durable_body_tests {
         match durable_result_of::<u32, NoError>(Err(stop), &slot()).expect("a result") {
             DurableBodyResult::Failed { error_code, .. } => {
                 assert_eq!(error_code, "FAILED_OUTCOME_RETURNED");
+            }
+            other => panic!("another result: {other:?}"),
+        }
+    }
+
+    #[derive(
+        Debug, Clone, PartialEq, Eq, crate::HorsiesError, serde::Serialize, serde::Deserialize,
+    )]
+    enum Declined {
+        #[horsies(code = "CARD_DECLINED")]
+        CardDeclined,
+    }
+
+    #[test]
+    fn a_run_whose_body_returns_a_declared_error_outcome_ends_failed_outcome_returned() {
+        let stop = RunStop::ReturnedDeclaredError(Declined::CardDeclined);
+        match durable_result_of::<u32, Declined>(Err(stop), &slot()).expect("a result") {
+            DurableBodyResult::Failed {
+                error_code,
+                error_message,
+                ..
+            } => {
+                assert_eq!(error_code, "FAILED_OUTCOME_RETURNED");
+                let message = error_message.expect("a message");
+                assert!(message.contains("DeclaredError"), "{message}");
+                assert!(message.contains("CARD_DECLINED"), "{message}");
             }
             other => panic!("another result: {other:?}"),
         }
