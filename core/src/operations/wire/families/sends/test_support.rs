@@ -11,6 +11,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -30,6 +31,7 @@ use crate::client::{
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::rerun::CallerTransaction;
+use crate::core::value_codec::ValueCodec;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -159,6 +161,24 @@ pub(crate) fn client_with_definitions(
         FaultSeam::Production,
         crate::client::GiveUpAfter::default(),
         definitions,
+        AppCodec::PlainValues,
+    )
+}
+
+/// The client of [`client_with_definitions`] with the value codec `codec`.
+pub(crate) fn client_with_definitions_and_codec(
+    url: &str,
+    app_databases: AppDatabasesManifest,
+    definitions: crate::worker::from_manifest::AppDefinitions,
+    codec: Arc<dyn ValueCodec>,
+) -> ClientCore {
+    client_parts(
+        url,
+        app_databases,
+        FaultSeam::Production,
+        crate::client::GiveUpAfter::default(),
+        definitions,
+        AppCodec::Codec(codec),
     )
 }
 
@@ -174,6 +194,7 @@ pub(crate) fn client_giving_up_after(
         faults,
         give_up_after,
         empty_definitions(),
+        AppCodec::PlainValues,
     )
 }
 
@@ -183,6 +204,7 @@ fn client_parts(
     faults: FaultSeam,
     give_up_after: crate::client::GiveUpAfter,
     definitions: crate::worker::from_manifest::AppDefinitions,
+    codec: AppCodec,
 ) -> ClientCore {
     let config = small_config(url);
     let data = ClientConfigData {
@@ -197,7 +219,7 @@ fn client_parts(
             metrics: MetricsPort::Off,
             otlp_trace: OtlpEndpoint::Off,
         },
-        codec: AppCodec::PlainValues,
+        codec,
         sends_and_starts: SendsAndStarts::Allowed,
         process_exit: crate::process_exit::ProcessExit::default(),
         give_up_after,

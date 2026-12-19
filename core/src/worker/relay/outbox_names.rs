@@ -430,9 +430,10 @@ fn map_task_rerun_refusal(refusal: &TaskRerunRefusal, source_id: Uuid) -> CallRe
         TaskRerunRefusal::SourceCompleted { .. } => CallRefusedAtApply::RerunSourceCompleted {
             source_task_run_id: source_id,
         },
-        TaskRerunRefusal::SourceInputErased { erased, .. } => {
-            CallRefusedAtApply::ValueErased { root: erased.root }
-        }
+        TaskRerunRefusal::SourceInputErased { .. } => CallRefusedAtApply::DeployRefused {
+            item_index: 0,
+            code: DeployCode::RunValueUnreadable,
+        },
         TaskRerunRefusal::SourceAbsent { reason, .. } => match reason {
             TaskAbsenceReason::RunNotFound => CallRefusedAtApply::RunNotFound {
                 target_id: source_id,
@@ -541,13 +542,26 @@ fn map_workflow_rerun_error(
         crate::core::history::rerun::WorkflowRerunError::Broker(broker) => {
             ResolveError::Database(broker)
         }
-        crate::core::history::rerun::WorkflowRerunError::ReasonLength { .. }
+        other @ (crate::core::history::rerun::WorkflowRerunError::ReasonLength { .. }
         | crate::core::history::rerun::WorkflowRerunError::CommandIdNotUuid7 { .. }
-        | crate::core::history::rerun::WorkflowRerunError::SourceInputNotDecoded { .. }
+        | crate::core::history::rerun::WorkflowRerunError::SourceInputNotDecoded {
+            ..
+        }
         | crate::core::history::rerun::WorkflowRerunError::Start(_)
         | crate::core::history::rerun::WorkflowRerunError::Prepare(_)
         | crate::core::history::rerun::WorkflowRerunError::OutcomeUnknown { .. }
-        | crate::core::history::rerun::WorkflowRerunError::Held(_) => malformed(),
+        | crate::core::history::rerun::WorkflowRerunError::Held(_)) => {
+            match stored_refusal_code_of(other, crate::operations::CallName::Rerun) {
+                Ok(StoredRefusalCode::Deploy(code)) => deploy(0, code),
+                Ok(StoredRefusalCode::InvalidCall(code)) => {
+                    refused(CallRefusedAtApply::InvalidCallRefused {
+                        item_index: 0,
+                        code,
+                    })
+                }
+                Err(_) => malformed(),
+            }
+        }
     }
 }
 
@@ -567,9 +581,10 @@ fn map_workflow_rerun_refusal(
         } => CallRefusedAtApply::RerunSourceIsChild {
             root_workflow_run_id: *root_workflow_run_id,
         },
-        WorkflowRerunRefusal::SourceInputErased(erased) => {
-            CallRefusedAtApply::ValueErased { root: erased.root }
-        }
+        WorkflowRerunRefusal::SourceInputErased(_) => CallRefusedAtApply::DeployRefused {
+            item_index: 0,
+            code: DeployCode::RunValueUnreadable,
+        },
         WorkflowRerunRefusal::SourceAbsent(reason) => match reason {
             crate::broker::workflow_reads::WorkflowAbsenceReason::RunNotFound => {
                 CallRefusedAtApply::RunNotFound {

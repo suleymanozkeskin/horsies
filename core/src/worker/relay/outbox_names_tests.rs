@@ -2,6 +2,8 @@
 //! database, an unknown name as an apply refusal read with `call_answer`, and
 //! the source or target of a rerun or signal read at the relay.
 
+use std::sync::Arc;
+
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -13,22 +15,69 @@ use crate::broker::outbox::{
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{test_durable_body, WorkflowForm, WorkflowVersionBody};
 use crate::catalog::DeployCode;
+use crate::client::ClientCore;
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabasesManifest};
-use crate::core::defaults::RELAY_BATCH;
+use crate::core::defaults::{DEFAULT_STORED_VALUE_LIMIT_BYTES, RELAY_BATCH};
+use crate::core::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
+use crate::core::value_codec::{CodecContext, ValueCodec, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN};
 use crate::db::CorePool;
 use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations::sends::workflow_start::fixture::{failed_run, DURABLE};
 use crate::operations::wire::families::sends::test_support::{
-    call_in, client_with_definitions, failed_task_run, key, outbox_definitions, slot, task,
-    task_item, whole, workflow_item,
+    call, call_in, client_with_definitions, client_with_definitions_and_codec, failed_task_run,
+    key, outbox_definitions, slot, task, task_item, whole, workflow_item,
 };
-use crate::operations::wire::test_support::answered;
+use crate::operations::wire::test_support::{answered, refused};
+use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
 use crate::worker::relay::{fetch_app_outbox_page, relay_app_outbox, PassPosition};
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+
+/// A codec that encodes plainly and reports every custom value as erased when
+/// it decodes it.
+struct NeverDecodesCodec;
+
+impl ValueCodec for NeverDecodesCodec {
+    fn encode(&self, plain: &[u8], _context: &CodecContext) -> Vec<u8> {
+        plain.to_vec()
+    }
+
+    fn decode(&self, _stored: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+/// The refusal record that the wire `call_answer` of `record` answers.
+async fn wire_answer_refusal(client: &ClientCore, record: &DeferredCallRecord) -> Value {
+    let call_text = record.to_text().expect("the record writes");
+    refused(call(client, "call_answer", json!({ "call": call_text }), &[]).await)
+}
+
+fn answer_client(url: &str, manifest: AppDatabasesManifest) -> ClientCore {
+    client_with_definitions(url, manifest, outbox_definitions())
+}
+
+async fn overwrite_task_source_input(fixture: &TaskSendFixture, id: Uuid, input: Vec<u8>) {
+    sql::query("UPDATE horsies.horsies_task_runs SET input = $2 WHERE id = $1")
+        .bind(id)
+        .bind(input)
+        .execute(&fixture.pool)
+        .await
+        .expect("rewrite the task source input");
+}
+
+async fn overwrite_workflow_source_input(h: &GraphTestHarness, id: Uuid, input: Vec<u8>) {
+    h.db.client()
+        .execute(
+            "UPDATE horsies.horsies_workflow_runs SET input = $2 WHERE id = $1",
+            &[&id, &input],
+        )
+        .await
+        .expect("rewrite the workflow source input");
+}
 
 const APP_DATABASE: &str = "orders_app";
 const UNREACHABLE_HORSIES: &str = "postgresql://postgres@127.0.0.1:1/horsies_unreachable_for_tests";
@@ -488,6 +537,437 @@ async fn a_version_2_outbox_workflow_rerun_resolves_its_source_and_applies() {
             rerun_of_workflow_run_id: source,
             rerun_root_workflow_run_id: source,
         })
+    );
+    app.close().await;
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn an_outbox_task_rerun_of_an_erased_source_answers_apply_refused_run_value_unreadable() {
+    let fx = TaskSendFixture::new().await;
+    let app = AppOutboxFixture::new().await;
+    let client = client_with_definitions(
+        UNREACHABLE_HORSIES,
+        app.manifest.clone(),
+        outbox_definitions(),
+    );
+    let source = failed_task_run(&fx).await;
+    overwrite_task_source_input(&fx, source, vec![CODEC_HEADER_CUSTOM, 0]).await;
+    let rerun = json!({
+        "source": source.to_string(),
+        "reason": "again",
+        "task": "plain_task",
+    });
+    let (record, answer) = app
+        .call_wire(&client, "rerun_task_run_in_caller", rerun, &[])
+        .await;
+    assert_eq!(answer["kind"], "queued", "{answer}");
+    let erased = NeverDecodesCodec;
+    let report = relay_app_outbox(
+        &fx.core,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        Some(&erased),
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay answers the erased source");
+    assert_eq!((report.applied, report.refused), (0, 1));
+    let answer_client = answer_client(fx.pool.url(), app.manifest.clone());
+    let refusal = wire_answer_refusal(&answer_client, &record).await;
+    assert_eq!(refusal["class"], "ApplyRefused", "{refusal}");
+    assert_eq!(
+        refusal["cause"],
+        json!({ "class": "Deploy", "code": "RUN_VALUE_UNREADABLE" }),
+        "{refusal}"
+    );
+    app.close().await;
+}
+
+#[tokio::test]
+async fn an_outbox_workflow_rerun_of_an_erased_source_answers_apply_refused_run_value_unreadable() {
+    let h = crate::operations::sends::workflow_start::fixture::harness().await;
+    let app = AppOutboxFixture::new().await;
+    let mut defs = durable_definitions();
+    for workflow in &mut defs.workflows {
+        workflow.signals.clear();
+    }
+    for version in &mut defs.workflow_versions {
+        version.signals.clear();
+    }
+    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let source = failed_run(&h).await;
+    overwrite_workflow_source_input(&h, source, vec![CODEC_HEADER_CUSTOM, 0]).await;
+    let rerun = json!({
+        "source": source.to_string(),
+        "reason": "again",
+        "workflow": durable_target(),
+    });
+    let (record, answer) = app
+        .call_wire(&client, "rerun_workflow_run_in_caller", rerun, &[])
+        .await;
+    assert_eq!(answer["kind"], "deferred", "{answer}");
+    let erased = NeverDecodesCodec;
+    let report = relay_app_outbox(
+        &h.pool,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        Some(&erased),
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay answers the erased source");
+    assert_eq!((report.applied, report.refused), (0, 1));
+    let answer_client = answer_client(h.db.url(), app.manifest.clone());
+    let refusal = wire_answer_refusal(&answer_client, &record).await;
+    assert_eq!(refusal["class"], "ApplyRefused", "{refusal}");
+    assert_eq!(
+        refusal["cause"],
+        json!({ "class": "Deploy", "code": "RUN_VALUE_UNREADABLE" }),
+        "{refusal}"
+    );
+    app.close().await;
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn an_outbox_task_send_or_batch_whose_input_decode_is_erased_answers_value_erased() {
+    let fx = TaskSendFixture::new().await;
+    let app = AppOutboxFixture::new().await;
+    let client = client_with_definitions_and_codec(
+        UNREACHABLE_HORSIES,
+        app.manifest.clone(),
+        outbox_definitions(),
+        Arc::new(NeverDecodesCodec),
+    );
+    let input = b"{\"a\":1}";
+    let send = json!({
+        "task": task("plain_task"),
+        "item": task_item(whole(input)),
+    });
+    let (send_record, send_answer) = app
+        .call_wire(&client, "send_task_in_caller", send, input)
+        .await;
+    assert_eq!(send_answer["kind"], "queued", "{send_answer}");
+    let erased = NeverDecodesCodec;
+    let report = relay_app_outbox(
+        &fx.core,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        Some(&erased),
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay answers the erased send");
+    assert_eq!((report.applied, report.refused), (0, 1));
+    let answer_client = answer_client(fx.pool.url(), app.manifest.clone());
+    let refusal = wire_answer_refusal(&answer_client, &send_record).await;
+    assert_eq!(
+        (refusal["class"].as_str(), refusal["code"].as_str()),
+        (Some("ValueErased"), Some("VALUE_ERASED")),
+        "{refusal}"
+    );
+
+    let values = b"{}[]";
+    let batch = json!({
+        "task": task("plain_task"),
+        "items": [task_item(slot(0, 2)), task_item(slot(2, 2))],
+    });
+    let (batch_record, batch_answer) = app
+        .call_wire(&client, "send_task_batch_in_caller", batch, values)
+        .await;
+    assert_eq!(batch_answer["kind"], "queued", "{batch_answer}");
+    let report = relay_app_outbox(
+        &fx.core,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        Some(&erased),
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay answers the erased send batch");
+    assert_eq!((report.applied, report.refused), (0, 1));
+    let refusal = wire_answer_refusal(&answer_client, &batch_record).await;
+    assert_eq!(
+        (refusal["class"].as_str(), refusal["code"].as_str()),
+        (Some("ValueErased"), Some("VALUE_ERASED")),
+        "{refusal}"
+    );
+    app.close().await;
+}
+
+#[tokio::test]
+async fn an_outbox_start_or_batch_whose_input_decode_is_erased_answers_value_erased() {
+    let h = GraphTestHarness::new(
+        HarnessConfig::default().with_workflow(WorkflowSpecConfig::graph("wf.app")),
+    )
+    .await;
+    let app = AppOutboxFixture::new().await;
+    let client = client_with_definitions_and_codec(
+        UNREACHABLE_HORSIES,
+        app.manifest.clone(),
+        outbox_definitions(),
+        Arc::new(NeverDecodesCodec),
+    );
+    let target = json!({ "name": "wf.app", "version": 1, "form": { "kind": "graph" } });
+    let input = b"{}";
+    let start = json!({
+        "workflow": target,
+        "item": workflow_item(whole(input)),
+    });
+    let (start_record, start_answer) = app
+        .call_wire(&client, "start_workflow_in_caller", start, input)
+        .await;
+    assert_eq!(start_answer["kind"], "app_outbox", "{start_answer}");
+    let erased = NeverDecodesCodec;
+    let report = relay_app_outbox(
+        &h.pool,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        Some(&erased),
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay answers the erased start");
+    assert_eq!((report.applied, report.refused), (0, 1));
+    let answer_client = answer_client(h.db.url(), app.manifest.clone());
+    let refusal = wire_answer_refusal(&answer_client, &start_record).await;
+    assert_eq!(
+        (refusal["class"].as_str(), refusal["code"].as_str()),
+        (Some("ValueErased"), Some("VALUE_ERASED")),
+        "{refusal}"
+    );
+
+    let values = b"{}[]";
+    let batch = json!({
+        "workflow": target,
+        "items": [workflow_item(slot(0, 2)), workflow_item(slot(2, 2))],
+    });
+    let (batch_record, batch_answer) = app
+        .call_wire(&client, "start_workflow_batch_in_caller", batch, values)
+        .await;
+    assert_eq!(batch_answer["kind"], "app_outbox", "{batch_answer}");
+    let report = relay_app_outbox(
+        &h.pool,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        Some(&erased),
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay answers the erased start batch");
+    assert_eq!((report.applied, report.refused), (0, 1));
+    let refusal = wire_answer_refusal(&answer_client, &batch_record).await;
+    assert_eq!(
+        (refusal["class"].as_str(), refusal["code"].as_str()),
+        (Some("ValueErased"), Some("VALUE_ERASED")),
+        "{refusal}"
+    );
+    app.close().await;
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn an_outbox_task_rerun_of_an_open_absent_source_answers_run_not_found_may_still_commit() {
+    let fx = TaskSendFixture::new().await;
+    let app = AppOutboxFixture::new().await;
+    let client = client_with_definitions(
+        UNREACHABLE_HORSIES,
+        app.manifest.clone(),
+        outbox_definitions(),
+    );
+    let now = fx.db_now().await;
+    let missing = mint_task_id_at(now.timestamp_millis()).expect("an id");
+    let rerun = json!({
+        "source": missing.to_string(),
+        "reason": "again",
+        "task": "plain_task",
+    });
+    let (record, answer) = app
+        .call_wire(&client, "rerun_task_run_in_caller", rerun, &[])
+        .await;
+    assert_eq!(answer["kind"], "queued", "{answer}");
+    let report = relay_app_outbox(
+        &fx.core,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay answers the absent source");
+    assert_eq!((report.applied, report.refused), (0, 1));
+    let answer_client = answer_client(fx.pool.url(), app.manifest.clone());
+    let refusal = wire_answer_refusal(&answer_client, &record).await;
+    assert_eq!(
+        (refusal["class"].as_str(), refusal["code"].as_str()),
+        (
+            Some("RunNotFoundMayStillCommit"),
+            Some("RUN_NOT_FOUND_MAY_STILL_COMMIT")
+        ),
+        "{refusal}"
+    );
+    app.close().await;
+}
+
+#[tokio::test]
+async fn an_outbox_workflow_rerun_of_an_open_absent_source_answers_run_not_found_may_still_commit()
+{
+    let h = crate::operations::sends::workflow_start::fixture::harness().await;
+    let app = AppOutboxFixture::new().await;
+    let mut defs = durable_definitions();
+    for workflow in &mut defs.workflows {
+        workflow.signals.clear();
+    }
+    for version in &mut defs.workflow_versions {
+        version.signals.clear();
+    }
+    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let missing = mint_workflow_id().expect("an id");
+    let rerun = json!({
+        "source": missing.to_string(),
+        "reason": "again",
+        "workflow": durable_target(),
+    });
+    let (record, answer) = app
+        .call_wire(&client, "rerun_workflow_run_in_caller", rerun, &[])
+        .await;
+    assert_eq!(answer["kind"], "deferred", "{answer}");
+    let report = relay_app_outbox(
+        &h.pool,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay answers the absent source");
+    assert_eq!((report.applied, report.refused), (0, 1));
+    let answer_client = answer_client(h.db.url(), app.manifest.clone());
+    let refusal = wire_answer_refusal(&answer_client, &record).await;
+    assert_eq!(
+        (refusal["class"].as_str(), refusal["code"].as_str()),
+        (
+            Some("RunNotFoundMayStillCommit"),
+            Some("RUN_NOT_FOUND_MAY_STILL_COMMIT")
+        ),
+        "{refusal}"
+    );
+    app.close().await;
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn an_outbox_workflow_rerun_with_an_input_its_codec_cannot_decode_answers_apply_refused() {
+    let h = crate::operations::sends::workflow_start::fixture::harness().await;
+    let app = AppOutboxFixture::new().await;
+    let mut defs = durable_definitions();
+    for workflow in &mut defs.workflows {
+        workflow.signals.clear();
+    }
+    for version in &mut defs.workflow_versions {
+        version.signals.clear();
+    }
+    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let source = failed_run(&h).await;
+    overwrite_workflow_source_input(&h, source, vec![CODEC_HEADER_CUSTOM, 0]).await;
+    let rerun = json!({
+        "source": source.to_string(),
+        "reason": "again",
+        "workflow": durable_target(),
+    });
+    let (record, answer) = app
+        .call_wire(&client, "rerun_workflow_run_in_caller", rerun, &[])
+        .await;
+    assert_eq!(answer["kind"], "deferred", "{answer}");
+    let report = relay_app_outbox(
+        &h.pool,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay answers the undecodable input");
+    assert_eq!((report.applied, report.refused), (0, 1));
+    let answer_client = answer_client(h.db.url(), app.manifest.clone());
+    let refusal = wire_answer_refusal(&answer_client, &record).await;
+    assert_eq!(refusal["class"], "ApplyRefused", "{refusal}");
+    assert_eq!(
+        refusal["cause"],
+        json!({ "class": "Deploy", "code": "RUN_VALUE_UNREADABLE" }),
+        "{refusal}"
+    );
+    app.close().await;
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn an_outbox_workflow_rerun_whose_prepare_refuses_the_input_answers_apply_refused_deploy() {
+    let h = crate::operations::sends::workflow_start::fixture::harness().await;
+    let app = AppOutboxFixture::new().await;
+    let mut defs = durable_definitions();
+    for workflow in &mut defs.workflows {
+        workflow.signals.clear();
+    }
+    for version in &mut defs.workflow_versions {
+        version.signals.clear();
+    }
+    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let source = failed_run(&h).await;
+    let mut oversized = Vec::with_capacity(DEFAULT_STORED_VALUE_LIMIT_BYTES as usize + 2);
+    oversized.push(CODEC_HEADER_PLAIN);
+    oversized.extend(std::iter::repeat_n(
+        b'a',
+        DEFAULT_STORED_VALUE_LIMIT_BYTES as usize + 1,
+    ));
+    overwrite_workflow_source_input(&h, source, oversized).await;
+    let rerun = json!({
+        "source": source.to_string(),
+        "reason": "again",
+        "workflow": durable_target(),
+    });
+    let (record, answer) = app
+        .call_wire(&client, "rerun_workflow_run_in_caller", rerun, &[])
+        .await;
+    assert_eq!(answer["kind"], "deferred", "{answer}");
+    let report = relay_app_outbox(
+        &h.pool,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay answers the oversized input");
+    assert_eq!((report.applied, report.refused), (0, 1));
+    let answer_client = answer_client(h.db.url(), app.manifest.clone());
+    let refusal = wire_answer_refusal(&answer_client, &record).await;
+    assert_eq!(refusal["class"], "ApplyRefused", "{refusal}");
+    assert_eq!(
+        refusal["cause"],
+        json!({ "class": "Deploy", "code": "VALUE_OVER_REGISTERED_LIMIT" }),
+        "{refusal}"
     );
     app.close().await;
     h.teardown().await;

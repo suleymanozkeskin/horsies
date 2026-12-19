@@ -68,7 +68,8 @@ use crate::refusal::{CallField, Failure, Refusal, RefusalKind, RefusalOf, RunId,
 use crate::worker::from_manifest::AppDefinitions;
 use crate::workflow_engine::signals::{SignalSendRequest, SignalSender};
 use crate::workflow_engine::start::{
-    prepare_workflow_start, PreparedWorkflowStart, WorkflowStartItem, WorkflowStartValidationError,
+    prepare_workflow_start, prepare_workflow_start_batch, PreparedWorkflowStart,
+    WorkflowStartBatch, WorkflowStartItem,
 };
 
 fn to_i16(value: i64) -> i16 {
@@ -408,14 +409,13 @@ pub(crate) fn send_batch(
     })
 }
 
-fn prepare_start(
+fn raw_start_item(
+    defs: &AppDefinitions,
     target: &WorkflowTarget,
     item: &WorkflowItem,
     trace: Option<&crate::workflow_engine::start::WorkflowStartTrace>,
-    context: &BuildContext<'_>,
-    contract: CallContract,
-) -> Result<PreparedWorkflowStart, BuildFailure> {
-    let defs = context.checked.definitions();
+    creating_run: Option<Uuid>,
+) -> Result<WorkflowStartItem, Failure> {
     let _form = workflow_form_of(defs, target)?;
     let retention = retention_of(item.retention);
     check_retention(
@@ -427,9 +427,9 @@ fn prepare_start(
     let declared_run_limit = item
         .run_limit
         .as_ref()
-        .map(|limit| limit.declared(context.creating_run));
+        .map(|limit| limit.declared(creating_run));
     check_run_limit(defs, declared_run_limit.as_ref(), CallField::Workflow)?;
-    let raw = WorkflowStartItem {
+    Ok(WorkflowStartItem {
         workflow_run_id: item.run.map(|run| run.uuid()),
         workflow_name: target.name.as_str().to_owned(),
         version: Some(to_i16(target.version.0)),
@@ -442,9 +442,24 @@ fn prepare_start(
         declared_run_limit,
         trace: trace.cloned(),
         started_at: item.started_at,
-    };
-    let config = start_config(context);
-    prepare_workflow_start(&raw, &config).map_err(|error| {
+    })
+}
+
+fn prepare_start(
+    target: &WorkflowTarget,
+    item: &WorkflowItem,
+    trace: Option<&crate::workflow_engine::start::WorkflowStartTrace>,
+    context: &BuildContext<'_>,
+    contract: CallContract,
+) -> Result<PreparedWorkflowStart, BuildFailure> {
+    let raw = raw_start_item(
+        context.checked.definitions(),
+        target,
+        item,
+        trace,
+        context.creating_run,
+    )?;
+    prepare_workflow_start(&raw, &start_config(context)).map_err(|error| {
         contract.refused(
             SubjectTarget::NoTarget,
             error.failure(&build_site(contract.call)),
@@ -519,28 +534,31 @@ pub(crate) fn start_batch(
 ) -> Result<OutboxRow, BuildFailure> {
     let trace = request.trace.as_ref().map(workflow_trace);
     let contract = contract_of::<StartWorkflowBatchInCaller>();
-    let mut items = Vec::with_capacity(request.items.0.len());
+    let defs = context.checked.definitions();
+    let mut raw_items = Vec::with_capacity(request.items.0.len());
     for item in &request.items.0 {
-        let prepared_item =
-            prepare_start(&request.workflow, item, trace.as_ref(), context, contract)?;
-        items.push(outbox_start_item(&prepared_item, item, trace.as_ref()));
+        raw_items.push(raw_start_item(
+            defs,
+            &request.workflow,
+            item,
+            trace.as_ref(),
+            context.creating_run,
+        )?);
     }
-    if items.is_empty() {
-        return Err(contract.refused(
-            SubjectTarget::NoTarget,
-            WorkflowStartValidationError::BatchEmpty.failure(&build_site(CallName::StartBatch)),
-        ));
-    }
-    if items.len() > crate::core::defaults::BATCH_ITEM_MAXIMUM {
-        return Err(contract.refused(
-            SubjectTarget::NoTarget,
-            WorkflowStartValidationError::BatchOverMaximum {
-                count: items.len(),
-                maximum: crate::core::defaults::BATCH_ITEM_MAXIMUM,
-            }
-            .failure(&build_site(CallName::StartBatch)),
-        ));
-    }
+    let batch =
+        prepare_workflow_start_batch(&WorkflowStartBatch::new(raw_items), &start_config(context))
+            .map_err(|error| {
+            contract.refused(
+                SubjectTarget::NoTarget,
+                error.failure(&build_site(contract.call)),
+            )
+        })?;
+    let items: Vec<OutboxStartItem> = batch
+        .items
+        .iter()
+        .zip(request.items.0.iter())
+        .map(|(prepared_item, item)| outbox_start_item(prepared_item, item, trace.as_ref()))
+        .collect();
     let payload = encode_outbox_start_batch(&items)
         .map_err(|error| BuildFailure::Failed(error.failure(&build_site(CallName::StartBatch))))?;
     let command_id = items
@@ -617,14 +635,15 @@ pub(crate) fn task_rerun(
     outbox: &AppOutbox,
 ) -> Result<OutboxRow, BuildFailure> {
     let defs = context.checked.definitions();
-    let source_name = request
-        .task
-        .as_ref()
-        .map(|name| name.as_str().to_owned())
-        .unwrap_or_default();
-    if let Some(name) = request.task.as_ref() {
-        let _task = task_declaration(defs, name.as_str())?;
-    }
+    let Some(name) = request.task.as_ref() else {
+        return Err(invalid_name(
+            CallField::Task,
+            "task rerun names no source task definition",
+        )
+        .into());
+    };
+    let _task = task_declaration(defs, name.as_str())?;
+    let source_name = name.as_str().to_owned();
     let mut rerun = TaskRerunRequest::new(request.source.uuid(), 1, request.reason.0.clone());
     rerun.command_id = request.run.map(|run| run.uuid());
     rerun.once = request.key.as_ref().map(|key| key.0.clone());

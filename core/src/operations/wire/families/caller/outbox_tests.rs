@@ -38,6 +38,16 @@ struct OutboxFixture {
 
 impl OutboxFixture {
     async fn new() -> Self {
+        Self::with_definitions(outbox_definitions()).await
+    }
+
+    async fn with_limit(stored_value_limit: i64) -> Self {
+        let mut definitions = outbox_definitions();
+        definitions.cluster_settings.stored_value_limit = stored_value_limit;
+        Self::with_definitions(definitions).await
+    }
+
+    async fn with_definitions(definitions: crate::worker::from_manifest::AppDefinitions) -> Self {
         let app_db = TestDatabase::create_empty().await;
         let app_pool = session_core_pool_for_test_url(app_db.url(), 2);
         let name = AppDatabaseName::parse(APP_DATABASE).expect("a name");
@@ -58,7 +68,7 @@ impl OutboxFixture {
             crate::operations::wire::families::sends::test_support::client_with_definitions(
                 "postgresql://postgres@127.0.0.1:1/horsies_unreachable_for_tests",
                 manifest,
-                outbox_definitions(),
+                definitions,
             );
         Self { app_db, client }
     }
@@ -345,6 +355,103 @@ async fn outbox_calls_check_the_app_definitions_before_they_write_a_row() {
     assert_eq!(
         (record["code"].as_str(), record["field"].as_str()),
         (Some("SIGNAL_NOT_DECLARED"), Some("payload"))
+    );
+    assert_eq!(f.row_count().await, 0);
+}
+
+#[tokio::test]
+async fn outbox_start_batch_refuses_a_repeated_key_before_the_rows_are_written() {
+    let f = OutboxFixture::new().await;
+    let values = b"{}[]";
+    let mut first = workflow_item(slot(0, 2));
+    first["key"] = key("same-key");
+    let mut second = workflow_item(slot(2, 2));
+    second["key"] = key("same-key");
+    let call = json!({ "workflow": workflow_target(), "items": [first, second] });
+    let record = f
+        .refusal("start_workflow_batch_in_caller", call, values)
+        .await;
+    assert_eq!(
+        (
+            record["class"].as_str(),
+            record["code"].as_str(),
+            record["field"].as_str()
+        ),
+        (
+            Some("InvalidCall"),
+            Some("KEY_REPEATED_IN_BATCH"),
+            Some("items")
+        ),
+        "{record}"
+    );
+    assert_eq!(f.row_count().await, 0);
+}
+
+fn input_bytes_of(len: usize) -> Vec<u8> {
+    let mut input = Vec::with_capacity(len + 2);
+    input.push(b'"');
+    input.extend(std::iter::repeat_n(b'a', len));
+    input.push(b'"');
+    input
+}
+
+#[tokio::test]
+async fn outbox_start_batch_refuses_a_total_over_the_declared_stored_limit() {
+    let f = OutboxFixture::with_limit(1024).await;
+    let input = input_bytes_of(600);
+    let values = [input.as_slice(), input.as_slice()].concat();
+    let items = vec![
+        workflow_item(slot(0, input.len())),
+        workflow_item(slot(input.len(), input.len())),
+    ];
+    let call = json!({ "workflow": workflow_target(), "items": items });
+    let record = f
+        .refusal("start_workflow_batch_in_caller", call, &values)
+        .await;
+    assert_eq!(
+        (record["class"].as_str(), record["code"].as_str()),
+        (Some("Deploy"), Some("BATCH_TOO_LARGE")),
+        "{record}"
+    );
+    assert_eq!(f.row_count().await, 0);
+}
+
+#[tokio::test]
+async fn outbox_send_batch_refuses_a_total_over_the_declared_stored_limit() {
+    let f = OutboxFixture::with_limit(1024).await;
+    let input = input_bytes_of(600);
+    let values = [input.as_slice(), input.as_slice()].concat();
+    let items = vec![
+        task_item(slot(0, input.len())),
+        task_item(slot(input.len(), input.len())),
+    ];
+    let call = json!({ "task": task("plain_task"), "items": items });
+    let record = f.refusal("send_task_batch_in_caller", call, &values).await;
+    assert_eq!(
+        (record["class"].as_str(), record["code"].as_str()),
+        (Some("Deploy"), Some("BATCH_TOO_LARGE")),
+        "{record}"
+    );
+    assert_eq!(f.row_count().await, 0);
+}
+
+#[tokio::test]
+async fn outbox_task_rerun_without_a_task_definition_is_refused_name_invalid() {
+    let f = OutboxFixture::new().await;
+    let source = Uuid::from_u128(7);
+    let call = json!({
+        "source": source.to_string(),
+        "reason": "again",
+    });
+    let record = f.refusal("rerun_task_run_in_caller", call, &[]).await;
+    assert_eq!(
+        (
+            record["class"].as_str(),
+            record["code"].as_str(),
+            record["field"].as_str()
+        ),
+        (Some("InvalidCall"), Some("NAME_INVALID"), Some("task")),
+        "{record}"
     );
     assert_eq!(f.row_count().await, 0);
 }
