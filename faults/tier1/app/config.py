@@ -60,6 +60,8 @@ FINALIZING_MARKER_BOUND_MS: Final = 10_000
 FINALIZING_MARKER_END_MS: Final = FINALIZING_MARKER_BOUND_MS + WORST_END_AFTER_DEADLINE_MS
 FINALIZING_MARKER_END_S: Final = FINALIZING_MARKER_END_MS / 1_000.0
 CHILD_KILL_WAIT_MS: Final = 30_000
+# Mirrors core/src/core/defaults.rs CHILD_KILL_WAIT_MICROS (the worker liveness killing bound).
+LIVENESS_CHILD_KILL_WAIT_MS: Final = 5_000
 CHILD_STOP_TIMEOUT_MS: Final = 10_000
 # Child crash detection bounds mirroring core/src/worker/executor/supervisor/{exit_watch,channel}.rs.
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
@@ -228,6 +230,41 @@ class ProfileTiming:
     def outage_tolerance_s(self) -> float:
         """Declared outage tolerance duration in seconds."""
         return self.outage_tolerance_ms / 1000.0
+
+    @property
+    def self_stop_after_ms(self) -> int:
+        """Worker self-stop bound ``T_self`` in ms (``_worker_profile``)."""
+        return self.running_stale_threshold_ms // FAIL_CLOSED_WINDOW_DIVISOR
+
+    @property
+    def self_stop_after_s(self) -> float:
+        """Worker self-stop bound ``T_self`` in seconds."""
+        return self.self_stop_after_ms / 1000.0
+
+    @property
+    def liveness_margin_s(self) -> float:
+        """Worker liveness margin in seconds (``_worker_profile``)."""
+        return self.crashed_worker_recovery_grace_s
+
+    @property
+    def death_span_ms(self) -> int:
+        """Peer worker death span ``T_dead = T_self + T_beat + T_kill + T_margin`` in ms."""
+        return (
+            self.self_stop_after_ms
+            + self.runner_heartbeat_interval_ms
+            + LIVENESS_CHILD_KILL_WAIT_MS
+            + self.crashed_worker_recovery_grace_ms
+        )
+
+    @property
+    def death_span_s(self) -> float:
+        """Peer worker death span ``T_dead`` in seconds."""
+        return self.death_span_ms / 1000.0
+
+    @property
+    def recovery_tick_s(self) -> float:
+        """Recovery and death-watch wake interval: min(check interval, beat interval)."""
+        return min(self.check_interval_s, self.runner_heartbeat_s)
 
     @property
     def fail_closed_window_s(self) -> float:

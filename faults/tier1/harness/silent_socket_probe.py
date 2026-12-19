@@ -65,13 +65,29 @@ IDLE_APP_NAME: Final = 'fault_l44_client_idle'
 WRITE_APP_NAME: Final = 'fault_l44_client_write'
 
 DEFAULT_TCP_USER_TIMEOUT_S: Final = DATABASE_TCP_USER_TIMEOUT.total_seconds()
+DEFAULT_TCP_USER_TIMEOUT_MS: Final = int(DEFAULT_TCP_USER_TIMEOUT_S * 1_000)
 DEFAULT_POOL_RECYCLE_S: Final = DATABASE_RECYCLE_AFTER.total_seconds()
+# Client socket defaults fixed by core/src/db/connect.rs DEFAULT_SOCKET_SETTINGS.
+DEFAULT_KEEPALIVE_IDLE_SECONDS: Final = 30
+DEFAULT_KEEPALIVE_INTERVAL_SECONDS: Final = 10
+DEFAULT_KEEPALIVE_PROBES: Final = 3
+# Keepalive on (30 s idle, 10 s interval, 3 probes) with tcp_user_timeout 30 s drops
+# an idle silent socket at ~min(30 + 10*3, max(30, 30) + 10) = 40 s.
+EXPECTED_IDLE_DETECT_S: Final = float(
+    min(
+        DEFAULT_KEEPALIVE_IDLE_SECONDS
+        + DEFAULT_KEEPALIVE_INTERVAL_SECONDS * DEFAULT_KEEPALIVE_PROBES,
+        max(DEFAULT_KEEPALIVE_IDLE_SECONDS, int(DEFAULT_TCP_USER_TIMEOUT_S))
+        + DEFAULT_KEEPALIVE_INTERVAL_SECONDS,
+    ),
+)
 
 # Guard invariants: the caller_work statement deadline exceeds TCP_USER_TIMEOUT,
 # the probe wait budget exceeds the socket timeout, and pool recycling cannot
 # close the idle connection during observation.
 assert PROBE_WRITE_POOL_TIMEOUT_S > DEFAULT_TCP_USER_TIMEOUT_S
 assert DEFAULT_DETECT_TIMEOUT_S > PROBE_WRITE_POOL_TIMEOUT_S
+assert DEFAULT_DETECT_TIMEOUT_S > EXPECTED_IDLE_DETECT_S
 assert DEFAULT_POOL_RECYCLE_S > DEFAULT_DETECT_TIMEOUT_S
 
 

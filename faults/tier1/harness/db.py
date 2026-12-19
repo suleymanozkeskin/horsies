@@ -543,25 +543,29 @@ def chain_version_before(chain_versions: Iterable[int], *, version: int) -> int:
     return max(older)
 
 
-def fetch_worker_beat_state(db_url: str, *, hostname: str) -> dict[str, Any]:
-    """Return the latest worker row for ``hostname``: beat count and beat timestamps."""
-    with psycopg.connect(db_url, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT worker_id,
-                       beat_count,
-                       EXTRACT(EPOCH FROM alive_at)::double precision AS alive_at_epoch,
-                       EXTRACT(EPOCH FROM dead_at)::double precision AS dead_at_epoch,
-                       EXTRACT(EPOCH FROM stopped_at)::double precision AS stopped_at_epoch
-                FROM horsies.horsies_workers
-                WHERE hostname = %s
-                ORDER BY booted_at DESC, worker_id DESC
-                LIMIT 1
-                """,
-                (hostname,),
-            )
-            row = cur.fetchone()
+def fetch_worker_beat_state_on_connection(
+    conn: psycopg.Connection[Any],
+    *,
+    hostname: str,
+) -> dict[str, Any]:
+    """Read the latest worker beat row for ``hostname`` on an open connection."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT worker_id,
+                   beat_count,
+                   EXTRACT(EPOCH FROM alive_at)::double precision AS alive_at_epoch,
+                   EXTRACT(EPOCH FROM dead_at)::double precision AS dead_at_epoch,
+                   EXTRACT(EPOCH FROM stopped_at)::double precision AS stopped_at_epoch,
+                   EXTRACT(EPOCH FROM clock_timestamp())::double precision AS read_at_epoch
+            FROM horsies.horsies_workers
+            WHERE hostname = %s
+            ORDER BY booted_at DESC, worker_id DESC
+            LIMIT 1
+            """,
+            (hostname,),
+        )
+        row = cur.fetchone()
     if row is None:
         return {
             'worker_id': None,
@@ -569,6 +573,7 @@ def fetch_worker_beat_state(db_url: str, *, hostname: str) -> dict[str, Any]:
             'alive_at_epoch': None,
             'dead_at_epoch': None,
             'stopped_at_epoch': None,
+            'read_at_epoch': None,
         }
     return {
         'worker_id': int(row[0]),
@@ -576,7 +581,14 @@ def fetch_worker_beat_state(db_url: str, *, hostname: str) -> dict[str, Any]:
         'alive_at_epoch': float(row[2]) if row[2] is not None else None,
         'dead_at_epoch': float(row[3]) if row[3] is not None else None,
         'stopped_at_epoch': float(row[4]) if row[4] is not None else None,
+        'read_at_epoch': float(row[5]) if row[5] is not None else None,
     }
+
+
+def fetch_worker_beat_state(db_url: str, *, hostname: str) -> dict[str, Any]:
+    """Return the latest worker row for ``hostname``: beat count and beat timestamps."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        return fetch_worker_beat_state_on_connection(conn, hostname=hostname)
 
 
 def list_live_worker_liveness_rows(db_url: str) -> list[tuple[str, str]]:

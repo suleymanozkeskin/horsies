@@ -104,8 +104,8 @@ class Attempt1RecordFields:
     recorded_by_kind: str | None
 
 
-ATTEMPT1_CRASH_OUTCOME: Final = 'FAILED'
-ATTEMPT1_CRASH_ERROR_CODE: Final = 'WORKER_CRASHED'
+ATTEMPT1_CRASH_OUTCOME: Final = 'WORKER_FAILURE'
+ATTEMPT1_CRASH_ERROR_CODE: Final = 'ATTEMPT_LOST_WITH_WORKER'
 ATTEMPT1_CAPTURED_PHASES_KIND: Final = 'captured'
 ATTEMPT1_CRASH_RECORD_BY_WRITER: Final[Mapping[str, Attempt1EndRecord]] = {
     'recovery': Attempt1EndRecord.CRASH_BY_RECOVERY,
@@ -2412,7 +2412,7 @@ class L44SubcaseObservation:
     - ``time_to_recovery_s`` is PostgreSQL server clock delta
       (``attempt1.finished_at - t_fault_db_s``).
     - ``child_stopped_after_fault_s``, ``time_to_worker_exit_s``, and
-      ``server_lock_release_s`` are runner host ``time.monotonic()`` deltas from
+      ``worker_backend_release_s`` are runner host ``time.monotonic()`` deltas from
       fault injection.
     """
 
@@ -2421,7 +2421,7 @@ class L44SubcaseObservation:
     network_disconnected_proven: bool
     server_keepalive_config_proven: bool
     client_tcp_config_proven: bool
-    advisory_lock_held_before_cut: bool
+    worker_row_live_before_cut: bool
     liveness_path_reachable: bool
     worker_exited_during_fault: bool
     worker_exit_code: int | None
@@ -2440,9 +2440,9 @@ class L44SubcaseObservation:
     recovered_status: str | None
     attempts: tuple[int, ...]
     fenced_commits: tuple[int, ...]
-    server_lock_released_before_recovery: bool
-    server_lock_release_s: float | None
-    server_lock_release_bound_s: float
+    worker_backends_released_before_recovery: bool
+    worker_backend_release_s: float | None
+    worker_backend_release_bound_s: float
     time_to_recovery_s: float | None
     doc_recovery_lower_bound_s: float
     doc_recovery_upper_bound_s: float
@@ -2456,7 +2456,7 @@ class L44Observation:
     """Combined L44 observation across server keepalive OFF and ON subcases."""
 
     subcases: tuple[L44SubcaseObservation, ...]
-    expect_keepalive_on_faster_recovery: bool
+    require_keepalive_contrast: bool
 
 
 def _l44_stop_before_start_gap_s(sub: L44SubcaseObservation) -> float | None:
@@ -2466,17 +2466,18 @@ def _l44_stop_before_start_gap_s(sub: L44SubcaseObservation) -> float | None:
 
 
 def _l44_subcase_proof_label(sub: L44SubcaseObservation) -> str:
-    lock_part = (
-        f'lock_released@{sub.server_lock_release_s}s'
-        if sub.server_lock_released_before_recovery
-        else 'lock_held_past_recovery=True'
+    backend_part = (
+        f'worker_backends_released@{sub.worker_backend_release_s}s'
+        if sub.worker_backends_released_before_recovery
+        else 'worker_backends_held_past_recovery=True'
     )
     stop_gap = _l44_stop_before_start_gap_s(sub)
     return (
         f'{sub.case_id}:disconnected={sub.network_disconnected_proven},'
         f'ka_cfg={sub.server_keepalive_config_proven},'
         f'client_tcp_cfg={sub.client_tcp_config_proven},'
-        f'{lock_part},'
+        f'worker_live_before_cut={sub.worker_row_live_before_cut},'
+        f'{backend_part},'
         f'child_state={sub.child_state_during_fault.value},'
         f'gone_before_reconnect={sub.child_gone_before_reconnect},'
         f'stop_to_a2_start={stop_gap}s,'
@@ -2512,7 +2513,7 @@ def decide_l44_net_cut_verdict(obs: L44Observation) -> VerdictDecision:
             sub.network_disconnected_proven
             and sub.server_keepalive_config_proven
             and sub.client_tcp_config_proven
-            and sub.advisory_lock_held_before_cut
+            and sub.worker_row_live_before_cut
             and sub.reaper_running_after_fault
         ):
             return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
@@ -2593,16 +2594,16 @@ def _l44_silent_peer_fault(obs: L44Observation) -> L44SilentPeerFaultProven | L4
             sub.network_disconnected_proven
             and sub.server_keepalive_config_proven
             and sub.client_tcp_config_proven
-            and sub.advisory_lock_held_before_cut
+            and sub.worker_row_live_before_cut
             and sub.reaper_running_after_fault
         ):
             return L44SilentPeerVerdictReason.FAULT_NOT_PROVEN
-        if not sub.server_keepalive_enabled and sub.server_lock_released_before_recovery:
+        if not sub.server_keepalive_enabled and sub.worker_backends_released_before_recovery:
             return L44SilentPeerVerdictReason.LOCK_RELEASED_WITHOUT_KEEPALIVE
         if sub.server_keepalive_enabled and (
-            not sub.server_lock_released_before_recovery
-            or sub.server_lock_release_s is None
-            or sub.server_lock_release_s > sub.server_lock_release_bound_s
+            not sub.worker_backends_released_before_recovery
+            or sub.worker_backend_release_s is None
+            or sub.worker_backend_release_s > sub.worker_backend_release_bound_s
         ):
             return L44SilentPeerVerdictReason.LOCK_NOT_RELEASED_WITH_KEEPALIVE
     return L44SilentPeerFaultProven()
@@ -2611,15 +2612,14 @@ def _l44_silent_peer_fault(obs: L44Observation) -> L44SilentPeerFaultProven | L4
 def decide_l44_silent_peer_verdict(obs: L44Observation) -> VerdictDecision:
     """Decide ``L44-silent-peer`` (``crash-detected/silent-peer``). Pure.
 
-    Evaluates server advisory-lock retention (OFF) vs release (ON), recovery
-    time against the exact documented window (``AMBER`` with ``L44_DOC_LIMIT_REF``
-    if within the separate operational slack band, ``RED`` outside it), and
-    ON < OFF ordering when the profile allows liveness-gone recovery to beat
-    ``running_stale_threshold_ms``. When the profile cannot exercise ON < OFF
-    ordering (e.g. ``fast`` where ``owner_gone_span_s + server_lock_release_bound_s = 61 s > 50 s``),
-    real recovery/window failures still return ``RED`` while otherwise passing
-    runs return ``INCONCLUSIVE`` (never claiming ``GREEN`` for an unexercised
-    clause).
+    Evaluates server release of the disconnected worker's PostgreSQL backends
+    (held past recovery with server keepalives OFF; released within the derived
+    bound with them ON) and peer recovery time from the redesigned worker death
+    span against the documented window (``AMBER`` with ``L44_DOC_LIMIT_REF`` if
+    within the separate operational slack band, ``RED`` outside it). When the
+    profile cannot exercise the keepalive contrast, real recovery/window
+    failures still return ``RED`` while otherwise passing runs return
+    ``INCONCLUSIVE``.
     """
     if not obs.subcases:
         return VerdictDecision(
@@ -2635,8 +2635,6 @@ def decide_l44_silent_peer_verdict(obs: L44Observation) -> VerdictDecision:
         case L44SilentPeerFaultProven():
             pass
 
-    off_cases = [sub for sub in obs.subcases if not sub.server_keepalive_enabled]
-    on_cases = [sub for sub in obs.subcases if sub.server_keepalive_enabled]
     proof = ';'.join(_l44_subcase_proof_label(sub) for sub in obs.subcases)
     used_slack = False
 
@@ -2657,21 +2655,12 @@ def decide_l44_silent_peer_verdict(obs: L44Observation) -> VerdictDecision:
         if not (sub.doc_recovery_lower_bound_s <= t_rec <= sub.doc_recovery_upper_bound_s):
             used_slack = True
 
-    keepalive_off = off_cases[0]
-    keepalive_on = on_cases[0]
-    if not obs.expect_keepalive_on_faster_recovery:
-        # Profile cannot exercise the ON-faster-than-OFF recovery clause because
-        # owner_gone_span_s + server_lock_release_bound_s exceeds running_stale_s -> INCONCLUSIVE.
+    if not obs.require_keepalive_contrast:
         return VerdictDecision(
             verdict=Verdict.INCONCLUSIVE,
             fault_proof=proof,
             reason=L44SilentPeerVerdictReason.PROFILE_CANNOT_COMPARE_KEEPALIVE_RECOVERY.value,
         )
-
-    assert keepalive_on.time_to_recovery_s is not None
-    assert keepalive_off.time_to_recovery_s is not None
-    if keepalive_on.time_to_recovery_s >= keepalive_off.time_to_recovery_s:
-        return _l44_silent_peer_red(proof)
 
     if used_slack:
         return VerdictDecision(

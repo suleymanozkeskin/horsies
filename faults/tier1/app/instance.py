@@ -1769,9 +1769,13 @@ def fault_l21_regain_finalize(
     return Ok(f'l21_ok:{case_id}:{item_idx}')
 
 
+L22_TASK_TIMEOUT_MS: Final = 600_000
+
+
 @app.task(
     name='fault_l22_below_tolerance',
     execution=Execution.ISOLATED,
+    timeout_ms=L22_TASK_TIMEOUT_MS,
 )
 def fault_l22_below_tolerance(
     runtime: TaskRuntime,
