@@ -14,6 +14,7 @@ from horsies.core.bridge_dict import BridgeDict
 
 if TYPE_CHECKING:
     from horsies._definitions import Retry
+    from horsies._errors import Error
 
 
 def td_us(td: timedelta) -> int:
@@ -38,11 +39,10 @@ def _unknown_kind(kind: str) -> HorsiesDefect:
     return HorsiesDefect('compile.retry', f'a retry policy has the kind {kind!r}; it is NONE, FIXED or EXPONENTIAL')
 
 
-# SAFETY: `item` is an entry of `Retry.on` as an untyped caller gives it; the arms read each accepted form and refuse
-# any other value as a defect, as `retry_entry_code` does.
-def _retry_code_declaration(item: object) -> dict[str, str]:
+def _retry_code_declaration(item: type[Error] | BuiltInCode | str) -> dict[str, str]:
     """One entry of `Retry.on` with its kind: a built-in code, or a code that the task declares (a declared error class
-    or a code text; the check of the task refuses a text that the task does not declare)."""
+    or a code text; the check of the task refuses a text that the task does not declare). Another value, from an
+    untyped caller, is a defect."""
     match item:
         case BuiltInCode():
             return {'kind': 'BUILT_IN', 'code': item.value}
