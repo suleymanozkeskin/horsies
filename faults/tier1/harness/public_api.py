@@ -202,6 +202,19 @@ def _read_error(subject: str, result: NotRead[Any]) -> MonitoringReadError:
     return MonitoringReadError(kind, f'{subject}: {reason!r}')
 
 
+def worker_db_id_of(value: object) -> int:
+    """The database integer ``horsies_workers.worker_id`` of a public WorkerId or its text."""
+    if isinstance(value, horsies.WorkerId):
+        return int(value._value)  # pyright: ignore[reportPrivateUsage]
+    text = str(value)
+    if text.isdigit():
+        return int(text)
+    parsed = horsies.WorkerId.parse(text)
+    if isinstance(parsed, horsies.Ok):
+        return int(parsed.value._value)  # pyright: ignore[reportPrivateUsage]
+    raise ValueError(f'{value!r} is neither a database worker id nor a public WorkerId text')
+
+
 def db_uuid_of(value: object) -> str:
     """The database UUID text of a public run id, run ref, or old UUID text."""
     if isinstance(value, (TaskRunRef, horsies.DurableRunRef, horsies.GraphRunRef)):

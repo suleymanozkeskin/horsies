@@ -113,6 +113,10 @@ class TaskHandle:
             case _:
                 return Err(ReadOtherError(outcome))
 
+    async def get_result_async(self, *, wait_ms: int = 1_000) -> Ok | Err:
+        """Old ``get_result_async`` view over ``app.wait`` for one task ref."""
+        return await self.get_async(wait_ms=wait_ms)
+
 
 class WorkflowHandle:
     """Old-style handle view over one redesigned workflow run ref."""
