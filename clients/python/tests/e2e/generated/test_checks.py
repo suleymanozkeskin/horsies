@@ -17,6 +17,7 @@ import json
 import pathlib
 from typing import Final, cast
 
+import horsies
 import pytest
 from tests.e2e.generated import model as model_module
 from tests.e2e.generated.bulk import repeat_difference
@@ -30,7 +31,7 @@ from tests.e2e.generated.checks import (
     format_report,
     judge,
 )
-from tests.e2e.generated.views import JsonObject
+from tests.e2e.generated.views import PARENT_ENDED_CAUSES, JsonObject
 
 FIXTURES: Final[pathlib.Path] = pathlib.Path(__file__).parent / 'fixtures'
 
@@ -269,6 +270,40 @@ def test_crash_traceable_accepts_the_reused_child_code_for_a_fired_child_death_f
         attempt['code'] = 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED'
     report = judge(case, observation)
     assert [f for f in report.findings if f.invariant == 'crash_traceable'] == []
+
+
+def load_live(seed: int) -> tuple[Case, JsonObject]:
+    """The case and the observation of a live run (a worker process per attempt), stored in `fixtures/live_seed_<seed>.json`."""
+    data = json.loads((FIXTURES / f'live_seed_{seed}.json').read_text())
+    return parse_case(json.dumps(data['case'])), copy.deepcopy(data['observation'])
+
+
+def test_a_live_attempt_that_a_stop_reached_after_it_applied_its_effect_matches_the_effect() -> None:
+    """The run returned with a step list not waited for: the engine stopped the members that had not ended; a stopped attempt
+    that applied its effect before it saw the stop (the stop is cooperative) is the history of a possible effect (D16)."""
+    case, observation = load_live(86)
+    report = judge(case, observation)
+    assert report.passed, format_report(report)
+    applied = {e['path'] for e in observation['ledger']['effects']}
+    stopped: list[str] = []
+    for path, work in observation['works'].items():
+        attempts = cast('list[dict[str, object]]', work['attempts'] or [])
+        if path in applied and any(a['end'] == 'cancelled' for a in attempts):
+            stopped.append(path)
+    assert stopped, 'the fixture has a stopped attempt with an effect'
+
+
+def test_a_live_graph_ending_that_found_its_node_attempts_finished_conforms_to_a_live_case_only() -> None:
+    """Nodes of the graph ran their attempts before the cancel of the ending reached them. A live case may have that; the
+    test runtime orders a wake-up before an attempt, so the same observation of a test-runtime case breaks `choice_allowed`."""
+    case, observation = load_live(409)
+    assert judge(case, observation).passed
+    as_test_runtime = dataclasses.replace(case, runtime='test_runtime')
+    assert 'choice_allowed' in judge(as_test_runtime, observation).broken
+
+
+def test_a_task_run_that_its_run_cancelled_reads_as_ended_with_its_run() -> None:
+    assert str(horsies.CancelCause.CANCELLED_BY_RUN) in PARENT_ENDED_CAUSES
 
 
 def test_lineage_breaks_on_another_maker() -> None:

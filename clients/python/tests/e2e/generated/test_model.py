@@ -719,6 +719,17 @@ def test_g51_a_child_that_ends_with_no_attempt_ends_before_the_task_nodes_that_i
     assert found.works['r.n1'].effect == 'absent'
 
 
+def test_g51b_a_child_that_ends_with_no_attempt_ends_before_an_attempt_that_an_earlier_wake_up_queued() -> None:
+    """`t1` is queued by the first wake-up; the end of `t0` is a second wake-up that begins the child `c`. The child fails in its
+    first wake-up, which comes before every attempt, so `t1` (queued earlier) has not begun when the ending starts."""
+    child = durable('r.c', ending=ReturnErr('ERR_C'))
+    nodes = (task_node('t0', 'r.t0'), task_node('t1', 'r.t1'), _child_node('c', child, AllOf((Ref('t0', False),))))
+    found = result(case_of(graph('r', nodes, 'c', Ref('c', False), Ref('t1', False))))
+    assert found.works['r.t0'].view == ViewCompleted()
+    assert found.works['r.t1'].view == ViewCancelled('parent_ended')
+    assert found.works['r.t1'].attempts_max == 0
+
+
 def test_g52_a_child_with_a_queued_attempt_ends_after_the_task_nodes_that_were_queued_before_its_attempt() -> None:
     """The child's step is queued by the child's first wake-up, after the attempt of the task node that its maker queued in
     the wake-up before. The task node runs first; the end of the child comes after the child's own attempt."""

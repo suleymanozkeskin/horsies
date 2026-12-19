@@ -25,7 +25,7 @@ from tests.e2e.generated.palette_types import (
 JsonObject = dict[str, Any]
 """A JSON object of the observation. Its values are JSON data of forms that this module and the model define."""
 
-_PARENT_ENDED_CAUSES: Final[frozenset[str]] = frozenset({'CANCELLED_BY_WORKFLOW_ENDING', 'CANCELLED_BY_PARENT', 'CANCELLED_BY_RUN'})
+PARENT_ENDED_CAUSES: Final[frozenset[str]] = frozenset({'CANCELLED_BY_WORKFLOW_ENDING', 'CANCELLED_BY_PARENT', 'CANCELLED_BY_RUN'})
 """The cancel causes that mean "the run that made it ended": D16 says only that a handle no wait uses is cancelled at the return
 and names no code; a live worker ends such a task run `CANCELLED_BY_RUN` (the test runtime never stops one at the return, because a
 begun attempt finishes first). Open question `Q-CANCEL-BY-PARENT-END-CODE` (model): which of these codes a promise gives."""
@@ -72,7 +72,7 @@ def view_of_reason(reason: object) -> JsonObject:
                 return {'class': 'outcome_returned', 'cause': view_of_returned_code(reason.detail)}
             return {'class': 'system_failure', 'code': str(code)}
         case horsies.Cancelled(code=code):
-            if str(code) in _PARENT_ENDED_CAUSES:
+            if str(code) in PARENT_ENDED_CAUSES:
                 return {'class': 'cancelled', 'cause': 'parent_ended'}
             if str(code) in _STOPPED_CAUSES:
                 return {'class': 'cancelled', 'cause': 'stopped'}
@@ -104,7 +104,7 @@ def view_of_returned_code(detail: str) -> JsonObject:
     if code == GEN_ERROR_CODE:
         return {'class': 'declared_error', 'code': GEN_ERROR_CODE}
     if code in _CANCEL_CODES:
-        return {'class': 'cancelled', 'cause': 'parent_ended' if code in _PARENT_ENDED_CAUSES else 'stopped' if code in _STOPPED_CAUSES else 'operator' if code in _OPERATOR_CAUSES else code}
+        return {'class': 'cancelled', 'cause': 'parent_ended' if code in PARENT_ENDED_CAUSES else 'stopped' if code in _STOPPED_CAUSES else 'operator' if code in _OPERATOR_CAUSES else code}
     if code == 'END_JOIN_NOT_MET':
         return {'class': 'end_join_not_met'}
     if code == 'FAILED_OUTCOME_RETURNED':
