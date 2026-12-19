@@ -603,19 +603,21 @@ pub(crate) fn implementation_problems(
         }
     }
     for version in &defs.workflow_versions {
-        let form = defs
+        let declared = defs
             .workflows
             .iter()
-            .find(|workflow| workflow.name == version.workflow_name)
-            .map(|workflow| workflow.form);
-        let has_body = match (form, version_key(version)) {
-            (Some(WorkflowForm::Graph), Some(key)) => {
+            .any(|workflow| workflow.name == version.workflow_name);
+        // A client registers the body of a version in the form of the
+        // version; a version whose form is not the form of its workflow is
+        // `WORKFLOW_FORM_MISMATCH` alone.
+        let has_body = match (declared, version_key(version), version.body.form()) {
+            (true, Some(key), WorkflowForm::Graph) => {
                 code.workflows().graph_builder(&key).is_some()
             }
-            (Some(WorkflowForm::DurableFunction), Some(key)) => {
+            (true, Some(key), WorkflowForm::DurableFunction) => {
                 code.workflows().durable_body(&key).is_some()
             }
-            (None, _) | (_, None) => true,
+            (false, _, _) | (_, None, _) => true,
         };
         if !has_body {
             found.add(

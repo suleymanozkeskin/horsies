@@ -93,12 +93,13 @@ core/src/check/inputs.rs	27	CHECK_INPUT_LIST_MAXIMUM	usize	1_000	no
 core/src/check/inputs.rs	32	CHILD_NESTING_WALK_DEPTH_MAXIMUM	u32	32	yes
 core/src/check/inputs.rs	37	BODY_SCAN_SOURCE_MAXIMUM_BYTES	usize	1_048_576	yes
 core/src/check/inputs.rs	42	BODY_SCAN_DEPTH_MAXIMUM	u32	256	yes
-core/src/check/rules/modes.rs	31	DEFINITION_NAMES_LISTED	usize	3	no
-core/src/check/rules/parse.rs	42	VERSION_BOUND	(i64, i64)	(MIN_WORKFLOW_VERSION as i64, MAX_WORKFLOW_VERSION as i64)	no
-core/src/check/rules/parse.rs	45	PRIORITY_BOUND	(i64, i64)	(MIN_PRIORITY as i64, MAX_PRIORITY as i64)	no
-core/src/check/rules/parse.rs	49	CAP_BOUND	(i64, i64)	(1, i32::MAX as i64)	yes
-core/src/check/rules/parse.rs	53	CATCH_UP_BOUND	(i64, i64)	(1, i32::MAX as i64)	yes
-core/src/check/rules/parse_task.rs	52	DATABASE_STEP_TIMEOUT_BOUND	(i64, i64)	(MIN_TASK_TIMEOUT_MICROS as i64, i64::MAX)	no
+core/src/check/rules/modes.rs	28	DEFINITION_NAMES_LISTED	usize	3	no
+core/src/check/rules/parse.rs	45	VERSION_BOUND	(i64, i64)	(MIN_WORKFLOW_VERSION as i64, MAX_WORKFLOW_VERSION as i64)	no
+core/src/check/rules/parse.rs	48	PRIORITY_BOUND	(i64, i64)	(MIN_PRIORITY as i64, MAX_PRIORITY as i64)	no
+core/src/check/rules/parse.rs	52	CAP_BOUND	(i64, i64)	(1, i32::MAX as i64)	yes
+core/src/check/rules/parse.rs	56	CATCH_UP_BOUND	(i64, i64)	(1, i32::MAX as i64)	yes
+core/src/check/rules/parse.rs	60	DEADLINE_LENGTH_BOUND	(i64, i64)	(1, DEADLINE_LENGTH_MAXIMUM.as_micros() as i64)	no
+core/src/check/rules/parse_task.rs	53	DATABASE_STEP_TIMEOUT_BOUND	(i64, i64)	(MIN_TASK_TIMEOUT_MICROS as i64, i64::MAX)	no
 core/src/check/types.rs	33	CHECK_TEXT_MAXIMUM_BYTES	usize	1_024	no
 core/src/check/types.rs	36	CHECK_PROBLEM_LIST_MAXIMUM	usize	10_000	no
 core/src/client/config.rs	35	OTLP_ENDPOINT_MAXIMUM_BYTES	usize	2_048	no
@@ -193,127 +194,120 @@ core/src/core/config/worker_profile.rs	94	DEFAULT_RECYCLE_AFTER_TASKS	u32	100	no
 core/src/core/config/worker_profile.rs	97	DEFAULT_DRAIN_TIMEOUT	Duration	Duration::from_secs(300)	no
 core/src/core/config/worker_profile.rs	100	MAX_DRAIN_TIMEOUT	Duration	Duration::from_secs(24 * 60 * 60)	no
 core/src/core/config/worker_profile.rs	103	PROFILE_NAME_MAX_LENGTH	usize	64	no
-core/src/core/defaults.rs	11	STORED_VALUE_MIN_BYTES	u64	1_024	no
-core/src/core/defaults.rs	14	STORED_VALUE_MAXIMUM	u64	268_435_456	no
-core/src/core/defaults.rs	17	STORED_VALUE_WRAPPER_MARGIN	u64	1_048_576	no
-core/src/core/defaults.rs	20	DEFAULT_STORED_VALUE_LIMIT_BYTES	u64	8_388_608	no
-core/src/core/defaults.rs	23	RECORDED_VALUE_MAXIMUM	u64	1_048_576	no
-core/src/core/defaults.rs	26	QUARANTINE_DETAIL_MAXIMUM	usize	65_536	no
-core/src/core/defaults.rs	29	ERROR_MESSAGE_MAXIMUM	usize	65_536	no
-core/src/core/defaults.rs	32	INCIDENT_SUSPECTS_MAXIMUM	usize	65_536	no
-core/src/core/defaults.rs	35	TRACE_CARRIER_MAXIMUM	usize	4_096	yes
-core/src/core/defaults.rs	38	KEY_TEXT_PLAIN_MAXIMUM	usize	255	no
-core/src/core/defaults.rs	41	KEY_TEXT_STORED_MAXIMUM	usize	1_024	no
-core/src/core/defaults.rs	44	MATCH_KEY_PLAIN_MAXIMUM	usize	255	no
-core/src/core/defaults.rs	47	MATCH_KEY_STORED_MAXIMUM	usize	1_024	no
-core/src/core/defaults.rs	50	DEDUP_KEY_PLAIN_MAXIMUM	usize	255	no
-core/src/core/defaults.rs	53	OPERATOR_REASON_MAXIMUM	usize	1_024	no
-core/src/core/defaults.rs	59	COMMAND_ANSWER_DETAIL_MAXIMUM	usize	32_768	no
-core/src/core/defaults.rs	65	QUEUE_NAME_MAX_BYTES	usize	255	no
-core/src/core/defaults.rs	68	DEFINITION_NAME_MAX_BYTES	usize	255	no
-core/src/core/defaults.rs	71	DECLARED_ERROR_CODE_MAX_BYTES	usize	64	yes
-core/src/core/defaults.rs	78	RETENTION_PERIOD_MAXIMUM_DAYS	u16	18_250	no
-core/src/core/defaults.rs	81	LEAVES_PER_PERIOD	u16	16	no
-core/src/core/defaults.rs	84	LEAF_LEAD_TIME_LEAVES	u16	2	no
-core/src/core/defaults.rs	87	MAX_CLIENT_CLOCK_SKEW_SECS	u64	300	no
-core/src/core/defaults.rs	90	DEFAULT_WORKER_SNAPSHOT_DAYS	u16	7	no
-core/src/core/defaults.rs	93	DEFAULT_INCIDENT_RECORD_DAYS	u16	30	no
-core/src/core/defaults.rs	96	DEFAULT_REQUEST_RECORD_DAYS	u16	1	no
-core/src/core/defaults.rs	99	CLUSTER_WINDOW_MAX_DAYS	u16	1_825	no
-core/src/core/defaults.rs	102	SCHEDULE_REFUSAL_KEEP_DAYS	u16	30	no
-core/src/core/defaults.rs	105	LEAF_ANALYZE_PAGES_TRIGGER	u32	32	no
-core/src/core/defaults.rs	108	PURGE_PASS_INTERVAL_SECS	u64	60	no
-core/src/core/defaults.rs	111	PURGE_TREES_PER_BATCH	u32	64	no
-core/src/core/defaults.rs	114	PURGE_WORKFLOW_RUNS_PER_BATCH	u32	256	no
-core/src/core/defaults.rs	117	PURGE_TASK_RUNS_PER_BATCH	u32	2_048	no
-core/src/core/defaults.rs	120	PURGE_FAMILY1_RUNS_PER_BATCH	u32	512	no
-core/src/core/defaults.rs	123	PURGE_MAX_BATCHES_PER_PASS	u32	32	no
-core/src/core/defaults.rs	126	PURGE_TX_STATEMENT_TIMEOUT_SECS	u64	10	no
-core/src/core/defaults.rs	129	PURGE_VACUUM_ROW_THRESHOLD	u64	10_000	no
-core/src/core/defaults.rs	136	BATCH_ITEM_MAXIMUM	usize	1_000	no
-core/src/core/defaults.rs	139	PAGE_MAXIMUM	usize	1_000	no
-core/src/core/defaults.rs	142	DEFAULT_BATCHES_AT_ONCE	u32	4	no
-core/src/core/defaults.rs	145	BATCHES_AT_ONCE_MAXIMUM	u32	10_000	no
-core/src/core/defaults.rs	148	DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS	u32	1_000	no
-core/src/core/defaults.rs	151	END_BATCH_MAXIMUM	usize	64	no
-core/src/core/defaults.rs	154	LIVE_SCAN_MAXIMUM	usize	10_000	no
-core/src/core/defaults.rs	157	ATTEMPT_CLAIMS_CAP	i16	32_767	no
-core/src/core/defaults.rs	160	NO_BODY_RELEASE_DELAY_SECS	u64	5	no
-core/src/core/defaults.rs	163	REGISTRY_REFRESH_INTERVAL_SECS	u64	10	no
-core/src/core/defaults.rs	166	MAX_ATTEMPTS_MIN	u16	1	no
-core/src/core/defaults.rs	169	MAX_ATTEMPTS_MAX	u16	32_767	yes
-core/src/core/defaults.rs	172	RUN_LIMIT_MAXIMUM	u32	10_000	no
-core/src/core/defaults.rs	175	GROW_BATCH	usize	64	no
-core/src/core/defaults.rs	180	RELAY_BATCH	usize	64	no
-core/src/core/defaults.rs	186	APP_OUTBOX_RELAY_CONNECTIONS	u32	1	no
-core/src/core/defaults.rs	199	WORKFLOW_TREE_DEPTH_MAXIMUM	u16	32	no
-core/src/core/defaults.rs	202	GRAPH_NODE_COUNT_MAXIMUM	usize	10_000	no
-core/src/core/defaults.rs	205	GRAPH_JOIN_TREE_MAX_DEPTH	usize	16	no
-core/src/core/defaults.rs	208	GRAPH_JOIN_TREE_MAX_NODES	usize	16_384	no
-core/src/core/defaults.rs	211	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
-core/src/core/defaults.rs	214	MAX_STEPS_PER_SEGMENT_MAXIMUM	u32	10_000	no
-core/src/core/defaults.rs	217	WAIT_MEMBER_MAXIMUM	usize	10_000	no
-core/src/core/defaults.rs	220	STOP_STEPS_MAXIMUM	usize	1_000	no
-core/src/core/defaults.rs	223	SIGNAL_BUFFER_LIMIT_MAXIMUM	u32	10_000	no
-core/src/core/defaults.rs	226	HOOKS_PER_SUBJECT_MAXIMUM	usize	8	no
-core/src/core/defaults.rs	229	FRONTIER_TARGETS_MAXIMUM	usize	64	no
-core/src/core/defaults.rs	232	SIGNAL_OR_START_TRIES	u32	8	no
-core/src/core/defaults.rs	235	CHANGE_NOTICE_BATCH	usize	16	no
-core/src/core/defaults.rs	238	CHANGE_WAITER_BATCH	usize	64	no
-core/src/core/defaults.rs	241	WORKFLOW_DEFINITION_LIST_MAXIMUM	usize	1_000	no
-core/src/core/defaults.rs	244	APP_DEFINITIONS_LIST_MAXIMUM	usize	10_000	no
-core/src/core/defaults.rs	247	END_JOIN_NOT_MET_CAP	usize	100	no
-core/src/core/defaults.rs	250	OUTPUT_CHUNK_BYTES_MAXIMUM	usize	65_536	no
-core/src/core/defaults.rs	253	OUTPUT_FLUSH_INTERVAL_MS	u64	250	no
-core/src/core/defaults.rs	256	OUTPUT_READ_CHUNKS_MAXIMUM	usize	1_000	no
-core/src/core/defaults.rs	259	OUTPUT_READ_BYTES_MAXIMUM	usize	4_194_304	no
-core/src/core/defaults.rs	262	FIRE_TIMES_READ_MAXIMUM	usize	10_000	no
-core/src/core/defaults.rs	265	FEED_KEEP_DAYS	u16	7	no
-core/src/core/defaults.rs	268	FEED_GROUP_EVENTS_MAXIMUM	usize	1_000	no
-core/src/core/defaults.rs	271	FEED_EVENT_DATA_MAXIMUM	usize	1_024	no
-core/src/core/defaults.rs	274	FEED_REASON_MAXIMUM	usize	1_024	no
-core/src/core/defaults.rs	277	FEED_SEQUENCE_BATCH	usize	1_000	no
-core/src/core/defaults.rs	280	FEED_SEQUENCE_INTERVAL_MS	u64	100	no
-core/src/core/defaults.rs	283	FEED_LEAF_POSITIONS	u64	67_108_864	no
-core/src/core/defaults.rs	286	FEED_LEAVES_AHEAD	u32	2	no
-core/src/core/defaults.rs	289	FEED_PAGE_ROWS	usize	1_000	no
-core/src/core/defaults.rs	292	FEED_POSITION_SAVE_INTERVAL_SECS	u64	10	no
-core/src/core/defaults.rs	295	FEED_READER_MIN_LAG_SECS	u64	60	no
-core/src/core/defaults.rs	305	FEED_PAGE_EVENTS_MAXIMUM	usize	1_000	no
-core/src/core/defaults.rs	312	DEFAULT_BEAT_INTERVAL_MICROS	u64	30_000_000	no
-core/src/core/defaults.rs	315	DEFAULT_CLAIM_LEASE_MICROS	u64	60_000_000	no
-core/src/core/defaults.rs	318	DEFAULT_SELF_STOP_AFTER_MICROS	u64	120_000_000	no
-core/src/core/defaults.rs	321	DEFAULT_LIVENESS_MARGIN_MICROS	u64	30_000_000	no
-core/src/core/defaults.rs	324	DEFAULT_SHUTDOWN_WAIT_LIMIT_MICROS	u64	300_000_000	no
-core/src/core/defaults.rs	327	DEFAULT_WAKE_UP_TIME_LIMIT_MICROS	u64	60_000_000	no
-core/src/core/defaults.rs	330	DEFAULT_WAKE_UP_TIME_SLICE_MICROS	u64	10_000_000	no
-core/src/core/defaults.rs	333	DEFAULT_WAKE_UP_LINGER_MICROS	u64	2_000_000	no
-core/src/core/defaults.rs	336	MONITORING_LIST_CAP	usize	64	no
-core/src/core/defaults.rs	339	WORKER_SNAPSHOT_QUEUES_MAXIMUM	usize	100	no
-core/src/core/defaults.rs	342	CHILD_KILL_WAIT_MICROS	u64	5_000_000	yes
-core/src/core/defaults.rs	346	WORKER_STATE_LIVE_WINDOW_SECONDS	u64	120	no
-core/src/core/defaults.rs	349	MAX_CLAIM_RENEW_AGE_MICROS	u64	180_000_000	no
-core/src/core/defaults.rs	356	TEXT_FORM_MAX_TASK_RUN_ID	usize	128	no
-core/src/core/defaults.rs	359	TEXT_FORM_MAX_WORKFLOW_RUN_ID	usize	128	no
-core/src/core/defaults.rs	362	TEXT_FORM_MAX_QUARANTINE_ID	usize	128	no
-core/src/core/defaults.rs	365	TEXT_FORM_MAX_WORKER_ID	usize	64	no
-core/src/core/defaults.rs	368	TEXT_FORM_MAX_FEED_POSITION	usize	64	no
-core/src/core/defaults.rs	371	TEXT_FORM_MAX_CHANGE_TOKEN	usize	256	no
-core/src/core/defaults.rs	374	TEXT_FORM_MAX_PAGE_CURSOR	usize	1_024	no
-core/src/core/defaults.rs	377	TEXT_FORM_MAX_DEFERRED_CALL	usize	32_768	no
-core/src/core/defaults.rs	380	TEXT_FORM_MAX_OUTCOME_UNKNOWN	usize	360_710_144	no
-core/src/core/defaults.rs	387	LOCK_NS_WORKFLOW_RUN	i32	1_213_354_823	no
-core/src/core/defaults.rs	390	LOCK_NS_SHAPE	i32	1_213_354_824	no
-core/src/core/defaults.rs	393	LOCK_NS_ID_RANGE	i32	1_213_354_825	no
-core/src/core/defaults.rs	396	LOCK_NS_ROOT_START_ID	i32	1_213_354_826	no
-core/src/core/defaults.rs	399	LOCK_NS_FEED_REGISTRY	i32	1_213_354_827	no
-core/src/core/defaults.rs	402	LOCK_NS_LIMIT_KEY	i32	1_213_354_828	no
-core/src/core/defaults.rs	405	LOCK_NS_REGISTRY_ORDER	i32	1_213_354_829	no
-core/src/core/defaults.rs	408	LOCK_NS_APP_OUTBOX_CALL	i32	1_213_354_830	no
-core/src/core/defaults.rs	411	LOCK_NS_FEED_SEQUENCER	i32	1_213_354_831	no
-core/src/core/defaults.rs	417	LOCK_NS_APP_OUTBOX_RELAY	i32	1_213_354_832	no
-core/src/core/defaults.rs	425	LOCK_NS_PARTITION_DDL	i32	1_213_354_833	no
-core/src/core/defaults.rs	430	LOCK_NS_SCHEMA_REGISTRATION	i32	1_213_354_834	no
+core/src/core/defaults.rs	21	STORED_VALUE_WRAPPER_MARGIN	u64	1_048_576	no
+core/src/core/defaults.rs	24	DEFAULT_STORED_VALUE_LIMIT_BYTES	u64	8_388_608	no
+core/src/core/defaults.rs	27	RECORDED_VALUE_MAXIMUM	u64	1_048_576	no
+core/src/core/defaults.rs	30	QUARANTINE_DETAIL_MAXIMUM	usize	65_536	no
+core/src/core/defaults.rs	33	ERROR_MESSAGE_MAXIMUM	usize	65_536	no
+core/src/core/defaults.rs	36	INCIDENT_SUSPECTS_MAXIMUM	usize	65_536	no
+core/src/core/defaults.rs	39	TRACE_CARRIER_MAXIMUM	usize	4_096	yes
+core/src/core/defaults.rs	42	KEY_TEXT_PLAIN_MAXIMUM	usize	255	no
+core/src/core/defaults.rs	45	KEY_TEXT_STORED_MAXIMUM	usize	1_024	no
+core/src/core/defaults.rs	48	MATCH_KEY_PLAIN_MAXIMUM	usize	255	no
+core/src/core/defaults.rs	51	MATCH_KEY_STORED_MAXIMUM	usize	1_024	no
+core/src/core/defaults.rs	54	DEDUP_KEY_PLAIN_MAXIMUM	usize	255	no
+core/src/core/defaults.rs	57	OPERATOR_REASON_MAXIMUM	usize	1_024	no
+core/src/core/defaults.rs	63	COMMAND_ANSWER_DETAIL_MAXIMUM	usize	32_768	no
+core/src/core/defaults.rs	69	QUEUE_NAME_MAX_BYTES	usize	255	no
+core/src/core/defaults.rs	72	DEFINITION_NAME_MAX_BYTES	usize	255	no
+core/src/core/defaults.rs	75	DECLARED_ERROR_CODE_MAX_BYTES	usize	64	yes
+core/src/core/defaults.rs	87	LEAVES_PER_PERIOD	u16	16	no
+core/src/core/defaults.rs	90	LEAF_LEAD_TIME_LEAVES	u16	2	no
+core/src/core/defaults.rs	93	MAX_CLIENT_CLOCK_SKEW_SECS	u64	300	no
+core/src/core/defaults.rs	96	DEFAULT_WORKER_SNAPSHOT_DAYS	u16	7	no
+core/src/core/defaults.rs	99	DEFAULT_INCIDENT_RECORD_DAYS	u16	30	no
+core/src/core/defaults.rs	102	DEFAULT_REQUEST_RECORD_DAYS	u16	1	no
+core/src/core/defaults.rs	109	SCHEDULE_REFUSAL_KEEP_DAYS	u16	30	no
+core/src/core/defaults.rs	112	LEAF_ANALYZE_PAGES_TRIGGER	u32	32	no
+core/src/core/defaults.rs	115	PURGE_PASS_INTERVAL_SECS	u64	60	no
+core/src/core/defaults.rs	118	PURGE_TREES_PER_BATCH	u32	64	no
+core/src/core/defaults.rs	121	PURGE_WORKFLOW_RUNS_PER_BATCH	u32	256	no
+core/src/core/defaults.rs	124	PURGE_TASK_RUNS_PER_BATCH	u32	2_048	no
+core/src/core/defaults.rs	127	PURGE_FAMILY1_RUNS_PER_BATCH	u32	512	no
+core/src/core/defaults.rs	130	PURGE_MAX_BATCHES_PER_PASS	u32	32	no
+core/src/core/defaults.rs	133	PURGE_TX_STATEMENT_TIMEOUT_SECS	u64	10	no
+core/src/core/defaults.rs	136	PURGE_VACUUM_ROW_THRESHOLD	u64	10_000	no
+core/src/core/defaults.rs	143	BATCH_ITEM_MAXIMUM	usize	1_000	no
+core/src/core/defaults.rs	146	PAGE_MAXIMUM	usize	1_000	no
+core/src/core/defaults.rs	149	DEFAULT_BATCHES_AT_ONCE	u32	4	no
+core/src/core/defaults.rs	157	DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS	u32	1_000	no
+core/src/core/defaults.rs	160	END_BATCH_MAXIMUM	usize	64	no
+core/src/core/defaults.rs	163	LIVE_SCAN_MAXIMUM	usize	10_000	no
+core/src/core/defaults.rs	166	ATTEMPT_CLAIMS_CAP	i16	32_767	no
+core/src/core/defaults.rs	169	NO_BODY_RELEASE_DELAY_SECS	u64	5	no
+core/src/core/defaults.rs	172	REGISTRY_REFRESH_INTERVAL_SECS	u64	10	no
+core/src/core/defaults.rs	175	MAX_ATTEMPTS_MIN	u16	1	no
+core/src/core/defaults.rs	178	MAX_ATTEMPTS_MAX	u16	32_767	yes
+core/src/core/defaults.rs	185	GROW_BATCH	usize	64	no
+core/src/core/defaults.rs	190	RELAY_BATCH	usize	64	no
+core/src/core/defaults.rs	196	APP_OUTBOX_RELAY_CONNECTIONS	u32	1	no
+core/src/core/defaults.rs	209	WORKFLOW_TREE_DEPTH_MAXIMUM	u16	32	no
+core/src/core/defaults.rs	212	GRAPH_NODE_COUNT_MAXIMUM	usize	10_000	no
+core/src/core/defaults.rs	215	GRAPH_JOIN_TREE_MAX_DEPTH	usize	16	no
+core/src/core/defaults.rs	218	GRAPH_JOIN_TREE_MAX_NODES	usize	16_384	no
+core/src/core/defaults.rs	221	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
+core/src/core/defaults.rs	224	MAX_STEPS_PER_SEGMENT_MAXIMUM	u32	10_000	no
+core/src/core/defaults.rs	227	WAIT_MEMBER_MAXIMUM	usize	10_000	no
+core/src/core/defaults.rs	230	STOP_STEPS_MAXIMUM	usize	1_000	no
+core/src/core/defaults.rs	237	HOOKS_PER_SUBJECT_MAXIMUM	usize	8	no
+core/src/core/defaults.rs	240	FRONTIER_TARGETS_MAXIMUM	usize	64	no
+core/src/core/defaults.rs	243	SIGNAL_OR_START_TRIES	u32	8	no
+core/src/core/defaults.rs	246	CHANGE_NOTICE_BATCH	usize	16	no
+core/src/core/defaults.rs	249	CHANGE_WAITER_BATCH	usize	64	no
+core/src/core/defaults.rs	252	WORKFLOW_DEFINITION_LIST_MAXIMUM	usize	1_000	no
+core/src/core/defaults.rs	255	APP_DEFINITIONS_LIST_MAXIMUM	usize	10_000	no
+core/src/core/defaults.rs	258	END_JOIN_NOT_MET_CAP	usize	100	no
+core/src/core/defaults.rs	261	OUTPUT_CHUNK_BYTES_MAXIMUM	usize	65_536	no
+core/src/core/defaults.rs	264	OUTPUT_FLUSH_INTERVAL_MS	u64	250	no
+core/src/core/defaults.rs	267	OUTPUT_READ_CHUNKS_MAXIMUM	usize	1_000	no
+core/src/core/defaults.rs	270	OUTPUT_READ_BYTES_MAXIMUM	usize	4_194_304	no
+core/src/core/defaults.rs	273	FIRE_TIMES_READ_MAXIMUM	usize	10_000	no
+core/src/core/defaults.rs	276	FEED_KEEP_DAYS	u16	7	no
+core/src/core/defaults.rs	279	FEED_GROUP_EVENTS_MAXIMUM	usize	1_000	no
+core/src/core/defaults.rs	282	FEED_EVENT_DATA_MAXIMUM	usize	1_024	no
+core/src/core/defaults.rs	285	FEED_REASON_MAXIMUM	usize	1_024	no
+core/src/core/defaults.rs	288	FEED_SEQUENCE_BATCH	usize	1_000	no
+core/src/core/defaults.rs	291	FEED_SEQUENCE_INTERVAL_MS	u64	100	no
+core/src/core/defaults.rs	294	FEED_LEAF_POSITIONS	u64	67_108_864	no
+core/src/core/defaults.rs	297	FEED_LEAVES_AHEAD	u32	2	no
+core/src/core/defaults.rs	300	FEED_PAGE_ROWS	usize	1_000	no
+core/src/core/defaults.rs	303	FEED_POSITION_SAVE_INTERVAL_SECS	u64	10	no
+core/src/core/defaults.rs	306	FEED_READER_MIN_LAG_SECS	u64	60	no
+core/src/core/defaults.rs	316	FEED_PAGE_EVENTS_MAXIMUM	usize	1_000	no
+core/src/core/defaults.rs	323	DEFAULT_BEAT_INTERVAL_MICROS	u64	30_000_000	no
+core/src/core/defaults.rs	326	DEFAULT_CLAIM_LEASE_MICROS	u64	60_000_000	no
+core/src/core/defaults.rs	329	DEFAULT_SELF_STOP_AFTER_MICROS	u64	120_000_000	no
+core/src/core/defaults.rs	332	DEFAULT_LIVENESS_MARGIN_MICROS	u64	30_000_000	no
+core/src/core/defaults.rs	335	DEFAULT_SHUTDOWN_WAIT_LIMIT_MICROS	u64	300_000_000	no
+core/src/core/defaults.rs	338	DEFAULT_WAKE_UP_TIME_LIMIT_MICROS	u64	60_000_000	no
+core/src/core/defaults.rs	341	DEFAULT_WAKE_UP_TIME_SLICE_MICROS	u64	10_000_000	no
+core/src/core/defaults.rs	344	DEFAULT_WAKE_UP_LINGER_MICROS	u64	2_000_000	no
+core/src/core/defaults.rs	347	MONITORING_LIST_CAP	usize	64	no
+core/src/core/defaults.rs	350	WORKER_SNAPSHOT_QUEUES_MAXIMUM	usize	100	no
+core/src/core/defaults.rs	353	CHILD_KILL_WAIT_MICROS	u64	5_000_000	yes
+core/src/core/defaults.rs	357	WORKER_STATE_LIVE_WINDOW_SECONDS	u64	120	no
+core/src/core/defaults.rs	360	MAX_CLAIM_RENEW_AGE_MICROS	u64	180_000_000	no
+core/src/core/defaults.rs	367	TEXT_FORM_MAX_TASK_RUN_ID	usize	128	no
+core/src/core/defaults.rs	370	TEXT_FORM_MAX_WORKFLOW_RUN_ID	usize	128	no
+core/src/core/defaults.rs	373	TEXT_FORM_MAX_QUARANTINE_ID	usize	128	no
+core/src/core/defaults.rs	376	TEXT_FORM_MAX_WORKER_ID	usize	64	no
+core/src/core/defaults.rs	379	TEXT_FORM_MAX_FEED_POSITION	usize	64	no
+core/src/core/defaults.rs	382	TEXT_FORM_MAX_CHANGE_TOKEN	usize	256	no
+core/src/core/defaults.rs	385	TEXT_FORM_MAX_PAGE_CURSOR	usize	1_024	no
+core/src/core/defaults.rs	388	TEXT_FORM_MAX_DEFERRED_CALL	usize	32_768	no
+core/src/core/defaults.rs	391	TEXT_FORM_MAX_OUTCOME_UNKNOWN	usize	360_710_144	no
+core/src/core/defaults.rs	398	LOCK_NS_WORKFLOW_RUN	i32	1_213_354_823	no
+core/src/core/defaults.rs	401	LOCK_NS_SHAPE	i32	1_213_354_824	no
+core/src/core/defaults.rs	404	LOCK_NS_ID_RANGE	i32	1_213_354_825	no
+core/src/core/defaults.rs	407	LOCK_NS_ROOT_START_ID	i32	1_213_354_826	no
+core/src/core/defaults.rs	410	LOCK_NS_FEED_REGISTRY	i32	1_213_354_827	no
+core/src/core/defaults.rs	413	LOCK_NS_LIMIT_KEY	i32	1_213_354_828	no
+core/src/core/defaults.rs	416	LOCK_NS_REGISTRY_ORDER	i32	1_213_354_829	no
+core/src/core/defaults.rs	419	LOCK_NS_APP_OUTBOX_CALL	i32	1_213_354_830	no
+core/src/core/defaults.rs	422	LOCK_NS_FEED_SEQUENCER	i32	1_213_354_831	no
+core/src/core/defaults.rs	428	LOCK_NS_APP_OUTBOX_RELAY	i32	1_213_354_832	no
+core/src/core/defaults.rs	436	LOCK_NS_PARTITION_DDL	i32	1_213_354_833	no
+core/src/core/defaults.rs	441	LOCK_NS_SCHEMA_REGISTRATION	i32	1_213_354_834	no
 core/src/core/history/commands.rs	15	DETACH_STATEMENT_TIMEOUT_MICROS	u64	5_000_000	no
 core/src/core/history/ddl/classes.rs	9	DEFAULT_RETENTION_CLASS_KEY	&str	"standard_30d"	no
 core/src/core/history/enqueue.rs	648	MIN_OPTIONS_INTEGER	i64	i64::MIN	no
@@ -792,9 +786,7 @@ core/src/worker/retry/stored_policy.rs	41	MIN_POLICY_LIST_ITEMS	usize	1	no
 core/src/worker/retry/stored_policy.rs	43	MAX_VALIDATION_ERRORS_IN_TEXT	usize	10	no
 core/src/worker/retry.rs	34	MIN_TASK_TIMEOUT_MICROS	u64	1_000_000	no
 core/src/worker/retry.rs	36	MAX_TASK_TIMEOUT_MICROS	u64	4_294_967_295_000	yes
-core/src/worker/retry.rs	38	MIN_CANCEL_GRACE_MICROS	u64	1	no
-core/src/worker/retry.rs	40	MAX_CANCEL_GRACE_MICROS	u64	i64::MAX as u64	no
-core/src/worker/retry.rs	55	RECLAIM_FLOOR	Duration	Duration::from_secs(1)	no
+core/src/worker/retry.rs	59	RECLAIM_FLOOR	Duration	Duration::from_secs(1)	no
 core/src/worker/runner_beats/suspend.rs	23	NANOSECONDS_PER_SECOND	u32	1_000_000_000	no
 core/src/worker/scheduler/calculator.rs	23	SCHEDULE_TIMEZONE_MAX_BYTES	usize	64	no
 core/src/worker/scheduler/calculator.rs	464	MAX_CRON_SCAN_DAYS	i64	146097	no
@@ -814,8 +806,8 @@ core/src/worker_manifest.rs	62	WORKER_MANIFEST_VERSION	u32	1	no
 core/src/worker_manifest.rs	65	MIN_DRAIN_TIMEOUT_MICROS	u64	1	no
 core/src/worker_manifest.rs	68	MAX_DRAIN_TIMEOUT_MICROS	u64	MAX_DRAIN_TIMEOUT.as_micros() as u64	no
 core/src/worker_manifest.rs	72	MAX_QUEUE_PRIORITY	u32	100	no
-core/src/worker_manifest.rs	675	MAX_DRAIN_TIME_MICROS	u64	u64::MAX	no
-core/src/worker_manifest.rs	971	MAX_CHILD_START_HOOK_MICROS	u64	u64::MAX	no
+core/src/worker_manifest.rs	677	MAX_DRAIN_TIME_MICROS	u64	u64::MAX	no
+core/src/worker_manifest.rs	973	MAX_CHILD_START_HOOK_MICROS	u64	u64::MAX	no
 core/src/workflow_engine/args_merge.rs	33	STEP_ERROR_ENVELOPE_MAGIC	&[u8; 5]	b"HSTE\x01"	no
 core/src/workflow_engine/durable/database_step.rs	1062	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
 core/src/workflow_engine/durable/frontier/dry_replay.rs	52	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
@@ -878,7 +870,8 @@ core/src/workflow_engine/stored_input.rs	35	FIRST_SEGMENT	i32	1	no
 clients/rust/horsies/src/caller_adapter.rs	180	HEX	&[u8; 16]	b"0123456789abcdef"	no
 clients/rust/horsies/src/child.rs	21	CHILD_REFUSED_EXIT_CODE	i32	2	no
 clients/rust/horsies/src/client.rs	155	DAY	Duration	Duration::from_secs(24 * 60 * 60)	no
-clients/rust/horsies/src/compile.rs	44	SECONDS_PER_DAY	u64	24 * 60 * 60	no
+clients/rust/horsies/src/compile.rs	44	NANOS_PER_DAY	u128	86_400 * 1_000_000_000	no
+clients/rust/horsies/src/compile.rs	49	DAY_FRACTION_DIGITS	u32	14	no
 clients/rust/horsies/src/definitions.rs	2130	DEFAULT_CANCEL_GRACE	Duration	Duration::from_secs(5)	yes
 clients/rust/horsies/src/definitions.rs	2133	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
 clients/rust/horsies/src/error_codec.rs	698	END_HOOK_INPUT_VERSION	u8	2	no
@@ -917,13 +910,13 @@ clients/python/bridge/src/process_core.rs	60	ABORT_LOG_DRAIN_BOUND	std::time::Du
 clients/python/bridge/src/test_allocator.rs	21	HELD_BYTES	Cell<isize>	const { Cell::new(0) }	no
 clients/python/bridge/src/test_allocator.rs	23	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
 clients/python/bridge/src/test_allocator.rs	25	ALLOCATIONS	Cell<usize>	const { Cell::new(0) }	no
-clients/typescript/bridge/src/app_code.rs	49	TASK_BODY_QUEUE	usize	256	no
-clients/typescript/bridge/src/app_code.rs	50	DB_STEP_QUEUE	usize	128	no
-clients/typescript/bridge/src/app_code.rs	51	DURABLE_BODY_QUEUE	usize	256	no
-clients/typescript/bridge/src/app_code.rs	52	GRAPH_BUILDER_QUEUE	usize	64	no
-clients/typescript/bridge/src/app_code.rs	53	CHILD_HOOK_QUEUE	usize	32	no
-clients/typescript/bridge/src/app_code.rs	54	NOTICE_QUEUE	usize	256	no
-clients/typescript/bridge/src/app_code.rs	488	UNREAD_SEGMENT_LIMIT	SegmentStepLimit	match SegmentStepLimit::new(1_000) {	no
+clients/typescript/bridge/src/app_code.rs	50	TASK_BODY_QUEUE	usize	256	no
+clients/typescript/bridge/src/app_code.rs	51	DB_STEP_QUEUE	usize	128	no
+clients/typescript/bridge/src/app_code.rs	52	DURABLE_BODY_QUEUE	usize	256	no
+clients/typescript/bridge/src/app_code.rs	53	GRAPH_BUILDER_QUEUE	usize	64	no
+clients/typescript/bridge/src/app_code.rs	54	CHILD_HOOK_QUEUE	usize	32	no
+clients/typescript/bridge/src/app_code.rs	55	NOTICE_QUEUE	usize	256	no
+clients/typescript/bridge/src/app_code.rs	526	UNREAD_SEGMENT_LIMIT	SegmentStepLimit	match SegmentStepLimit::new(1_000) {	no
 clients/typescript/bridge/src/call/callback.rs	65	MAX_PENDING_CALLBACKS	usize	65_536	no
 clients/typescript/bridge/src/call/callback.rs	368	NEXT_CALL_ID	AtomicU64	AtomicU64::new(1)	no
 clients/typescript/bridge/src/call/callback_probe.rs	19	PROBE_QUEUE_BOUND	usize	1	no

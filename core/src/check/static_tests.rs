@@ -218,14 +218,10 @@ fn code_of(defs: &AppDefinitions) -> AppCode {
         let _ = tasks.register(declared.name.clone(), body);
     }
     let mut workflows = WorkflowCode::new();
+    // A client registers the body of a version in the form of the version.
     for declared in &defs.workflow_versions {
-        let form = defs
-            .workflows
-            .iter()
-            .find(|workflow| workflow.name == declared.workflow_name)
-            .map(|workflow| workflow.form);
-        let _ = match form {
-            Some(WorkflowForm::DurableFunction) => workflows.register_durable(
+        let _ = match declared.body.form() {
+            WorkflowForm::DurableFunction => workflows.register_durable(
                 key(&declared.workflow_name),
                 crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS,
                 Arc::new(|_context| -> DurableBodyFuture {
@@ -238,7 +234,7 @@ fn code_of(defs: &AppDefinitions) -> AppCode {
                     })
                 }) as Arc<dyn DurableBody>,
             ),
-            _ => workflows.register_graph(
+            WorkflowForm::Graph => workflows.register_graph(
                 &key(&declared.workflow_name),
                 Arc::new(|_ctx: &GraphBuildContext| Ok(one_task_blueprint()))
                     as Arc<dyn GraphBuilder>,
@@ -3261,5 +3257,19 @@ fn a_run_limit_declared_twice_with_two_scopes_is_one_run_limit_name_repeated() {
     assert_eq!(
         codes_of(fixture),
         vec![CheckProblemCode::RunLimitNameRepeated]
+    );
+}
+
+/// A version whose form is not the form of its workflow, whose client
+/// registered its body in the form of the version, is one
+/// `WORKFLOW_FORM_MISMATCH`: the body rule looks the body up in the form of
+/// the version, so it adds no `IMPLEMENTATION_NOT_LISTED`.
+#[test]
+fn a_version_of_another_form_than_its_workflow_is_one_workflow_form_mismatch() {
+    let mut fixture = Fixture::clean();
+    fixture.defs.workflow_versions[0].body = test_durable_body();
+    assert_eq!(
+        codes_of(fixture),
+        vec![CheckProblemCode::WorkflowFormMismatch]
     );
 }

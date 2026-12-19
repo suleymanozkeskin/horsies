@@ -2094,7 +2094,6 @@ fn a_workflow_name_under_two_forms_is_one_workflow_form_mismatch_of_the_core() {
 }
 
 #[test]
-#[ignore = "known bug of the core: `implementation_problems` (core/src/check/rules/references.rs) looks up the body of a version by the form of its workflow, so a graph version of a durable function also gets IMPLEMENTATION_NOT_LISTED beside WORKFLOW_FORM_MISMATCH"]
 fn a_workflow_name_under_two_forms_is_one_core_problem() {
     refused_with(
         durable_and_graph_under_one_name,
