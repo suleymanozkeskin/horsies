@@ -4,16 +4,19 @@
 
 import { Horsies, type Definitions, type Worker } from "../../../horsies/src/index.ts";
 
+import { program as approvalsProgram, workerName as approvalsWorkerName, workerProfile as approvalsWorkerProfile } from "./programs/approvals.ts";
 import { program as auditProgram, workerName as auditWorkerName, workerProfile as auditWorkerProfile } from "./programs/audit.ts";
 import { program as campaignProgram, workerName as campaignWorkerName, workerProfile as campaignWorkerProfile } from "./programs/campaign.ts";
 import { program as catalogImportProgram, workerName as catalogImportWorkerName, workerProfile as catalogImportWorkerProfile } from "./programs/catalog_import.ts";
 import { mixedWorker, type Mode, type WorkerProfileOptions } from "./programs/common.ts";
 import { program as digestProgram, workerName as digestWorkerName, workerProfile as digestWorkerProfile } from "./programs/digest.ts";
 import { program as meterProgram, workerName as meterWorkerName, workerProfile as meterWorkerProfile } from "./programs/meter.ts";
+import { program as importsProgram, workerName as importsWorkerName, workerProfile as importsWorkerProfile } from "./programs/imports.ts";
 import { program as meteringProgram, workerName as meteringWorkerName, workerProfile as meteringWorkerProfile } from "./programs/metering.ts";
 import { program as onboardingProgram, workerName as onboardingWorkerName, workerProfile as onboardingWorkerProfile } from "./programs/onboarding.ts";
 import { program as ordersProgram, workerName as ordersWorkerName, workerProfile as ordersWorkerProfile } from "./programs/orders.ts";
 import { program as priceWatchProgram, workerName as priceWatchWorkerName, workerProfile as priceWatchWorkerProfile } from "./programs/price_watch.ts";
+import { program as quotesProgram, workerName as quotesWorkerName, workerProfile as quotesWorkerProfile } from "./programs/quotes.ts";
 import { program as releaseTrainProgram, workerName as releaseTrainWorkerName, workerProfile as releaseTrainWorkerProfile } from "./programs/release_train.ts";
 import { program as repricingProgram, workerName as repricingWorkerName, workerProfile as repricingWorkerProfile } from "./programs/repricing.ts";
 import { program as ticketsProgram, workerName as ticketsWorkerName, workerProfile as ticketsWorkerProfile } from "./programs/tickets.ts";
@@ -46,6 +49,14 @@ function build(locator: string): Built {
       definitions = prog.definitions;
       profile = onboardingWorkerProfile(mode);
       workerName = onboardingWorkerName(mode);
+      break;
+    }
+    case "approvals": {
+      const prog = approvalsProgram(mode);
+
+      definitions = prog.definitions;
+      profile = approvalsWorkerProfile(mode);
+      workerName = approvalsWorkerName(mode);
       break;
     }
     case "audit": {
@@ -86,6 +97,22 @@ function build(locator: string): Built {
       definitions = prog.definitions;
       profile = digestWorkerProfile(mode);
       workerName = digestWorkerName(mode);
+      break;
+    }
+    case "quotes": {
+      const prog = quotesProgram(mode);
+
+      definitions = prog.definitions;
+      profile = quotesWorkerProfile(mode);
+      workerName = quotesWorkerName(mode);
+      break;
+    }
+    case "imports": {
+      const prog = importsProgram(mode);
+
+      definitions = prog.definitions;
+      profile = importsWorkerProfile(mode);
+      workerName = importsWorkerName(mode);
       break;
     }
     case "meter": {

@@ -1,8 +1,6 @@
-// Smallest reproduction of the TypeScript product findings that CMP-09 hits:
-// (1) a task body that waits through an app it keeps is refused, and the attempt ends UNHANDLED_EXCEPTION, but the
-//     failure detail is the bridge panic text and does not name HorsiesDefect as the Python client does;
-// (2) on the async seats a workflow wake-up that starts a queued step ends SUSPENDED, so a kill that lands while the
-//     step body stands at a gate loses only the attempt and leaves no WORKER_LOST wake-up on the workflow run.
+// Smallest reproduction of the TypeScript product finding that CMP-09 hits: a task body that waits through an app it
+// keeps is refused, and the attempt ends UNHANDLED_EXCEPTION, but the failure detail is the bridge panic text and does
+// not name HorsiesDefect as the Python client does.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";

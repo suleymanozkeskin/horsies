@@ -1,11 +1,13 @@
 // Scenario CMP-09 (composition): runs that runs make and never wait for. A durable run sends and starts, a task body
 // sends and starts, and none of them waits; a worker kill replays the durable run and makes no second run of any of them.
-// TypeScript findings: (1) the kept-app wait inside the aggregate task body is refused and its attempt ends
+// TypeScript finding: the kept-app wait inside the aggregate task body is refused and its attempt ends
 // UNHANDLED_EXCEPTION, but the failure detail is the bridge panic text "WAIT: the app was called inside a worker child
-// process; a body uses its attempt or its context" and does not contain "HorsiesDefect"; (2) the client has no
-// SHARED_THREAD seat, and on isolated/shared_async the root wake-up ends SUSPENDED after recording the queued mark_sent
-// step, so the kill loses only the mark_sent attempt and root has no WORKER_LOST wake-up. The scenario test stays
-// faithful (test.failing) until both checks hold. Smallest reproductions: test_ts_bug_digest_findings.test.ts.
+// process; a body uses its attempt or its context" and does not contain "HorsiesDefect". The scenario test stays
+// faithful (test.failing) until that check holds. Smallest reproduction: test_ts_bug_digest_findings.test.ts.
+// The lost wake-up check is mode-dependent, as the Python oracle is: both Python and TypeScript have no lost root
+// wake-up on isolated and one lost root wake-up on shared_async. At the kill the mark_sent body stands at the gate
+// digest; on shared_async the root wake-up shares the killed shared child process and ends WORKER_LOST, while on
+// isolated the root wake-up has suspended and the kill ends only the attempt of the isolated body.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -267,7 +269,11 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
           assert.equal(lost, 1, `mark_sent lost ${String(lost)} attempts`);
           const lostWakeUps = await invariants.checkLostWakeUps(app, root, killedWorker);
 
-          assert.ok(lostWakeUps >= 1, `the kill lost ${String(lostWakeUps)} wake-ups of the root, expected at least 1`);
+          if (mode === "shared_async") {
+            assert.ok(lostWakeUps >= 1, `shared_async: the kill lost ${String(lostWakeUps)} wake-ups of the root, expected at least 1`);
+          } else {
+            assert.equal(lostWakeUps, 0, `isolated: the mark_sent body stands at gate digest in its isolated child process; the root wake-up suspended, so the kill lost ${String(lostWakeUps)} wake-ups`);
+          }
           await invariants.checkNoStuckRun(app);
         });
       });
