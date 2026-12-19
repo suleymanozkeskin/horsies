@@ -20,6 +20,7 @@ import horsies
 from tests.e2e.generated.bounds import (
     IDLE_STEPS,
     MAX_WINDOWS,
+    RUN_TO_IDLE_REAL_SECONDS_MAXIMUM,
     SETTLE_STEP_SECONDS,
     SETTLE_ZONE_SECONDS,
     TIME_UNIT_SECONDS,
@@ -44,6 +45,7 @@ SETTLE_STEP: Final = timedelta(seconds=SETTLE_STEP_SECONDS)
 SETTLE_ZONE: Final = timedelta(seconds=SETTLE_ZONE_SECONDS)
 TIME_UNIT: Final = timedelta(seconds=TIME_UNIT_SECONDS)
 WINDOW_REAL_MAXIMUM: Final = timedelta(seconds=WINDOW_REAL_SECONDS_MAXIMUM)
+RUN_TO_IDLE_REAL_MAXIMUM: Final = timedelta(seconds=RUN_TO_IDLE_REAL_SECONDS_MAXIMUM)
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,7 +106,7 @@ class GridViolation:
     """The case left the time grid: a harness failure, not a product failure."""
 
     window: int
-    cause: Literal['step_cap', 'work_after_zone', 'window_too_slow', 'clock_behind']
+    cause: Literal['step_cap', 'work_after_zone', 'window_too_slow', 'run_to_idle_too_slow', 'clock_behind']
     detail: str
 
 
@@ -298,15 +300,27 @@ async def _note_fired(runtime: horsies.TestRuntime, counter: _Counter) -> Engine
     return None
 
 
+def overrun_of(real: timedelta, bound: timedelta) -> timedelta | None:
+    """How far `real` is past `bound`, or `None` when it is inside."""
+    return real - bound if real > bound else None
+
+
 async def _settle(
-    runtime: horsies.TestRuntime, counter: _Counter, window: int
+    runtime: horsies.TestRuntime, counter: _Counter, window: int, window_started: float
 ) -> WindowReport | EngineFailure | GridViolation:
-    started = time.monotonic()
+    """Settles one window. `window_started`: the monotonic time at which the window began (its clock jump and its outside
+    events count toward its real time). Each run to idle and the whole window are measured against their bounds."""
     elapsed = timedelta(0)
     working = 0
     advances = 0
     while True:
+        idle_started = time.monotonic()
         worked = await _run_to_idle(runtime, counter)
+        idle_overrun = overrun_of(timedelta(seconds=time.monotonic() - idle_started), RUN_TO_IDLE_REAL_MAXIMUM)
+        if idle_overrun is not None:
+            return GridViolation(
+                window, 'run_to_idle_too_slow', f'one run to idle took {idle_overrun} more than {RUN_TO_IDLE_REAL_MAXIMUM} of real time'
+            )
         if isinstance(worked, _StepCap):
             return GridViolation(window, 'step_cap', f'{IDLE_STEPS} engine steps in one run to idle')
         if isinstance(worked, EngineFailure):
@@ -321,9 +335,10 @@ async def _settle(
             return EngineFailure('clock.advance', repr(advanced.error))
         elapsed += SETTLE_STEP
         advances += 1
-    real = timedelta(seconds=time.monotonic() - started)
-    if real > WINDOW_REAL_MAXIMUM:
-        return GridViolation(window, 'window_too_slow', f'{real} of real time in one window')
+    real = timedelta(seconds=time.monotonic() - window_started)
+    window_overrun = overrun_of(real, WINDOW_REAL_MAXIMUM)
+    if window_overrun is not None:
+        return GridViolation(window, 'window_too_slow', f'{real} of real time in one window: {window_overrun} more than {WINDOW_REAL_MAXIMUM}')
     return WindowReport(window, working, advances, round(real.total_seconds()))
 
 
@@ -375,6 +390,7 @@ async def _windows(
     last_event_window = max((e.window for e in case.events), default=0)
     ended_all = False
     for window in range(MAX_WINDOWS):
+        window_started = time.monotonic()
         if window > 0:
             failure = await _jump_to(runtime, base + TIME_UNIT * window, window)
             if failure is not None:
@@ -385,7 +401,7 @@ async def _windows(
                 if isinstance(sent, EngineFailure):
                     return sent
                 events.append(sent)
-        settled = await _settle(runtime, counter, window)
+        settled = await _settle(runtime, counter, window, window_started)
         if isinstance(settled, (EngineFailure, GridViolation)):
             return settled
         reports.append(settled)

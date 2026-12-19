@@ -95,6 +95,11 @@ SETTLE_ZONE_SECONDS: Final[int] = 20 * 60
 # Source: design 3.2 (the grid assert): the real time of one window. A window that takes longer is off the grid.
 WINDOW_REAL_SECONDS_MAXIMUM: Final[int] = 5 * 60
 
+# Source: design 3.2 (the death span of the test runtime, core/src/test_runtime/engine.rs:74). Real time adds to the engine
+# clock: a run to idle that takes this long in real time lets the engine declare a worker dead without a fault. A run to idle
+# that took longer left the grid (a harness result), and no check judges its case.
+RUN_TO_IDLE_REAL_SECONDS_MAXIMUM: Final[int] = 30
+
 # Source: the step cap of one run to idle in FLT-07 (`scenarios/test_faults.py`, `IDLE_STEPS`): far above the steps of the
 # program (about 150). A run that needs more is a harness failure.
 IDLE_STEPS: Final[int] = 5_000
