@@ -148,7 +148,7 @@ def test_an_isolated_task_with_leave_to_body_compiles_no_cancel_grace_and_kill_a
         _ = attempt
         return Ok(value)
 
-    compiled, _checks = compile_mod.compile_app_definitions(Definitions(tasks=(left, killed)))
+    compiled = compile_mod.compile_app_definitions(Definitions(tasks=(left, killed)))
     entries = compiled['tasks']  # pyright: ignore[reportGeneralTypeIssues]
     assert [entry['name'] for entry in entries] == ['fs3_isolated_left', 'fs3_isolated_killed']  # pyright: ignore[reportIndexIssue]
     assert [entry['cancel_grace_micros'] for entry in entries] == [None, 1_500_000]  # pyright: ignore[reportIndexIssue]
