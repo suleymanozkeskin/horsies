@@ -46,45 +46,44 @@ const ZERO_WAIT = H.Duration.microseconds(0);
 
 interface Effect {
   readonly workerReplaced: boolean;
-  /** The engine died and a fresh worker took over (the test runtime replaces the dead worker). */
-  readonly lostAttempts: number;
   /** Task attempts that a loss code ended: the attempt that was begun or running when the engine died. */
-  readonly lostWakeUps: number;
+  readonly lostAttempts: number;
   /** Wake-ups of workflow runs that ended WORKER_LOST: the wake-up that was begun when the engine died. */
-  readonly startReplyLost?: boolean;
+  readonly lostWakeUps: number;
   /** The caller's `start` committed and its reply was lost: the outcome is `MaybeStarted`. */
-  readonly extraDatabaseSteps?: number;
+  readonly startReplyLost?: boolean;
   /** Starts of the database step body beyond one per order: the step that died before its commit runs again. */
+  readonly extraDatabaseSteps: number;
 }
 
 const EFFECT_OF_POINT: Readonly<Record<H.CrashPoint, Effect>> = {
   // The start of the batch commits; the engine dies before the caller reads the reply.
-  AFTER_SEND_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 0, startReplyLost: true },
+  AFTER_SEND_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 0, startReplyLost: true, extraDatabaseSteps: 0 },
   // A claim is released and made again; nothing ran.
-  AFTER_CLAIM_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 0 },
+  AFTER_CLAIM_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 0, extraDatabaseSteps: 0 },
   // An attempt that began and never ran is lost.
-  AFTER_BEGIN_COMMIT: { workerReplaced: true, lostAttempts: 1, lostWakeUps: 0 },
+  AFTER_BEGIN_COMMIT: { workerReplaced: true, lostAttempts: 1, lostWakeUps: 0, extraDatabaseSteps: 0 },
   // The child process of the body dies: the attempt is lost, the worker lives on.
-  CHILD_PROCESS_DIES_IN_BODY: { workerReplaced: false, lostAttempts: 1, lostWakeUps: 0 },
+  CHILD_PROCESS_DIES_IN_BODY: { workerReplaced: false, lostAttempts: 1, lostWakeUps: 0, extraDatabaseSteps: 0 },
   // The body ran; its end was not written: the attempt is lost.
-  BEFORE_END_COMMIT: { workerReplaced: true, lostAttempts: 1, lostWakeUps: 0 },
+  BEFORE_END_COMMIT: { workerReplaced: true, lostAttempts: 1, lostWakeUps: 0, extraDatabaseSteps: 0 },
   // The end is written: nothing is lost.
-  AFTER_END_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 0 },
+  AFTER_END_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 0, extraDatabaseSteps: 0 },
   // A claimed wake-up is released and made again; it never began.
-  AFTER_WAKE_UP_CLAIM_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 0 },
+  AFTER_WAKE_UP_CLAIM_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 0, extraDatabaseSteps: 0 },
   // A wake-up that began dies: it ends WORKER_LOST.
-  AFTER_WAKE_UP_BEGIN_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 1 },
-  BEFORE_WAKE_UP_SLICE_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 1 },
+  AFTER_WAKE_UP_BEGIN_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 1, extraDatabaseSteps: 0 },
+  BEFORE_WAKE_UP_SLICE_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 1, extraDatabaseSteps: 0 },
   // The slice and its wake-up end are written: nothing is lost.
-  AFTER_WAKE_UP_SLICE_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 0 },
+  AFTER_WAKE_UP_SLICE_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 0, extraDatabaseSteps: 0 },
   // The frontier of a wake-up is written; its wake-up did not end.
-  AFTER_FRONTIER_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 1 },
+  AFTER_FRONTIER_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 1, extraDatabaseSteps: 0 },
   // The database step dies before its commit: its wake-up is lost, the body runs again, and its row is committed once.
   BEFORE_DATABASE_STEP_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 1, extraDatabaseSteps: 1 },
   // The program never quarantines a run: the point is never reached and the armed crash stays armed.
-  AFTER_QUARANTINE_COMMIT: { workerReplaced: false, lostAttempts: 0, lostWakeUps: 0 },
+  AFTER_QUARANTINE_COMMIT: { workerReplaced: false, lostAttempts: 0, lostWakeUps: 0, extraDatabaseSteps: 0 },
   // The end of a run is written; the engine dies before it tells anyone: the end stands.
-  AFTER_RUN_END_BEFORE_NOTICE: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 0 },
+  AFTER_RUN_END_BEFORE_NOTICE: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 0, extraDatabaseSteps: 0 },
 };
 
 const APPROVER = "ops";
@@ -535,7 +534,7 @@ async function runPoint(point: H.CrashPoint): Promise<void> {
         dbExtra += count - 1;
       }
 
-      assert.equal(dbExtra, effect.extraDatabaseSteps ?? 0, `${point}: ${String(dbExtra)} extra database step starts`);
+      assert.equal(dbExtra, effect.extraDatabaseSteps, `${point}: ${String(dbExtra)} extra database step starts, expected ${String(effect.extraDatabaseSteps)}`);
       assert.ok(repeats <= extra, `${String(repeats)} repeated effects but ${String(extra)} extra body starts`);
 
       // The workers of the lost attempts.
