@@ -58,8 +58,8 @@ use crate::catalog::{DeployCode, InvalidCallCode, RunEndKind, SeatEndCode, TaskR
 use crate::core::config::schedule::{IntervalSchedule, SchedulePattern};
 use crate::core::history::commands::{CloseOptions, DropOptions};
 use crate::core::history::enqueue::{
-    prepare_task_send, prepare_task_send_batch, DeclaredRunLimit, PrepareSendConfig, TaskSendBatch,
-    TaskSendDeadline, TaskSendDue, TaskSendItem,
+    prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
+    TaskSendBatch, TaskSendDeadline, TaskSendDue, TaskSendItem,
 };
 use crate::core::history::reads::{TaskEndRead, TaskReadOutcome};
 use crate::core::lifecycle::AttemptFence;
@@ -182,7 +182,7 @@ async fn refused_and_replayed_keyed_sends_leave_no_extra_key_rows() {
 
     // Fill the 1-place REFUSE run limit with an unkeyed run.
     let mut holder = TaskSendItem::new("refuse_whole_task", fx.period_14d_class, b"{}".to_vec());
-    holder.declared_run_limit = Some(DeclaredRunLimit::whole("refuse_whole"));
+    holder.declared_run_limit = Some(DeclaredRunLimitBinding::whole("refuse_whole"));
     assert!(matches!(
         send_item(&fx, &holder).await,
         SendItemOutcome::Sent { .. }
@@ -191,7 +191,7 @@ async fn refused_and_replayed_keyed_sends_leave_no_extra_key_rows() {
     // 1. Keyed send refused by full REFUSE run limit leaves zero key rows.
     let mut refused_limit =
         TaskSendItem::new("refuse_whole_task", fx.period_14d_class, b"{}".to_vec());
-    refused_limit.declared_run_limit = Some(DeclaredRunLimit::whole("refuse_whole"));
+    refused_limit.declared_run_limit = Some(DeclaredRunLimitBinding::whole("refuse_whole"));
     refused_limit.once = Some(SendOnce::new("refused-by-limit-key", 600).unwrap());
     let prep_lim = prepare_task_send(&refused_limit, &cfg).unwrap();
     let lim_err = send_task(
@@ -1169,11 +1169,11 @@ async fn wait_task_run_end_wakes_with_cancelled_outcome_and_split_cancel_cause()
     // Part B: Delayed REFUSE run refused at arrival returns Cancelled + REFUSED_BY_RUN_LIMIT.
     let now = fx.db_now().await;
     let mut holder = TaskSendItem::new("refuse_delayed_task", fx.period_14d_class, b"1".to_vec());
-    holder.declared_run_limit = Some(DeclaredRunLimit::whole("refuse_delayed"));
+    holder.declared_run_limit = Some(DeclaredRunLimitBinding::whole("refuse_delayed"));
     let _ = send_item(&fx, &holder).await;
 
     let mut delayed = TaskSendItem::new("refuse_delayed_task", fx.period_14d_class, b"2".to_vec());
-    delayed.declared_run_limit = Some(DeclaredRunLimit::whole("refuse_delayed"));
+    delayed.declared_run_limit = Some(DeclaredRunLimitBinding::whole("refuse_delayed"));
     delayed.due = TaskSendDue::At(now + ChronoDuration::seconds(5));
     let delayed_id = match send_item(&fx, &delayed).await {
         SendItemOutcome::Sent { task_run_id, .. } => task_run_id,

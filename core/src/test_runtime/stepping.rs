@@ -339,7 +339,18 @@ impl Stepper<'_> {
         else {
             return Err(StepError::NoWorkflowCode { name, version });
         };
-        let options = self.durable_options(durable.max_steps_per_segment.as_engine_limit());
+        let Some(segment_limit) = self
+            .shared
+            .boot
+            .definitions
+            .durable_segment_limit(&name, version)
+        else {
+            panic!(
+                "the durable function '{name}' version {version} has no declared segment limit in \
+                 this runtime"
+            );
+        };
+        let options = self.durable_options(segment_limit.as_engine_limit());
         let hosted = HostedCode {
             code: Arc::clone(self.code),
             database_app: database_step_app_database(),

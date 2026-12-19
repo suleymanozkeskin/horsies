@@ -43,7 +43,7 @@ use crate::core::defaults::{
 use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::enqueue::{
-    DeclaredRunLimit, PreparedOnceKey, PreparedTaskSend, PreparedTaskSendBatch,
+    DeclaredRunLimitBinding, PreparedOnceKey, PreparedTaskSend, PreparedTaskSendBatch,
     SendValidationError, TaskSendDeadline, TaskSendDue, TaskSendTrace,
 };
 use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
@@ -1113,7 +1113,7 @@ pub(crate) fn read_prepared_workflow_start(
                 }
             };
             let limit_key_digest = reader.read_uuid()?;
-            Some(DeclaredRunLimit {
+            Some(DeclaredRunLimitBinding {
                 limit_name,
                 scope,
                 limit_key_digest,
@@ -1250,7 +1250,7 @@ pub(crate) fn write_deadline(buf: &mut Vec<u8>, deadline: Option<TaskSendDeadlin
 /// Writes a declared run limit: a presence byte and its fields.
 pub(crate) fn write_declared_limit(
     buf: &mut Vec<u8>,
-    declared: Option<&DeclaredRunLimit>,
+    declared: Option<&DeclaredRunLimitBinding>,
 ) -> Result<(), TextFormError> {
     match declared {
         None => buf.push(0),
@@ -1450,7 +1450,7 @@ pub(crate) fn read_deadline(
 /// Reads a declared run limit written by [`write_declared_limit`].
 pub(crate) fn read_declared_limit(
     reader: &mut BinaryReader<'_>,
-) -> Result<Option<DeclaredRunLimit>, TextFormError> {
+) -> Result<Option<DeclaredRunLimitBinding>, TextFormError> {
     match reader.read_u8()? {
         0 => Ok(None),
         1 => {
@@ -1462,7 +1462,7 @@ pub(crate) fn read_declared_limit(
                 _ => return Err(malformed("invalid run limit scope code")),
             };
             let limit_key_digest = reader.read_uuid()?;
-            Ok(Some(DeclaredRunLimit {
+            Ok(Some(DeclaredRunLimitBinding {
                 limit_name,
                 scope,
                 limit_key_digest,
@@ -3278,7 +3278,7 @@ mod tests {
             scope: DeadlineScope::BeforeEveryAttempt,
         });
         rich.once = Some(SendOnce::new("inv-123", 3_600).unwrap());
-        rich.declared_run_limit = Some(DeclaredRunLimit::whole("wait_whole"));
+        rich.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wait_whole"));
         rich.trace = Some(TaskSendTrace {
             trace_id: Uuid::new_v4(),
             trace_carrier: r#"{"traceparent":"00-1111-2222-01"}"#.to_owned(),

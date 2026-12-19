@@ -17,7 +17,6 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS;
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
@@ -122,7 +121,7 @@ pub(super) fn register(registry: &mut TaskRegistry, workflows: &mut WorkflowCode
         (STUCK_ONCE_FLOW, stuck_once_flow()),
     ];
     for (name, body) in bodies {
-        register_test_durable(workflows, name, TEST_DURABLE_SEGMENT_STEPS, body);
+        register_test_durable(workflows, name, body);
     }
 }
 

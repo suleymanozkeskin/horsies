@@ -21,7 +21,7 @@ use crate::broker::enqueue_task::{
 };
 use crate::catalog::BuiltInCode;
 use crate::core::history::enqueue::{
-    prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendItem,
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
 use crate::core::lifecycle::AttemptFence;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -42,7 +42,7 @@ pub(super) fn plain_item(fx: &TaskSendFixture, tag: &str) -> TaskSendItem {
 /// A send item of [`LIMITED_TASK`] in the fixture's 14-day class.
 pub(super) fn limited_item(fx: &TaskSendFixture, tag: &str) -> TaskSendItem {
     let mut item = TaskSendItem::new(LIMITED_TASK, fx.period_14d_class, tag.as_bytes().to_vec());
-    item.declared_run_limit = Some(DeclaredRunLimit::whole(LIMIT));
+    item.declared_run_limit = Some(DeclaredRunLimitBinding::whole(LIMIT));
     item
 }
 

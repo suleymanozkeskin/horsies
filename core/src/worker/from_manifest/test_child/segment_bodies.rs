@@ -10,13 +10,11 @@
     clippy::unused_result_ok
 )]
 
-use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::broker::registries::{SegmentStepLimit, TEST_DURABLE_SEGMENT_STEPS};
 use crate::core::registry::task::TaskRegistry;
 use crate::host::WorkflowCode;
 use crate::host::{DurableBody, DurableBodyFuture, DurableContextHandle};
@@ -31,46 +29,12 @@ use super::{core_test_child_command, FLOW_OUTPUT};
 /// of its segment.
 pub(in crate::worker::from_manifest) const SEGMENT_FLOW: &str = "app.flows.segments";
 
-/// The argument before the segment step limit that the child registers
-/// [`SEGMENT_FLOW`] with.
-const SEGMENT_LIMIT_ARGUMENT: &str = "--horsies-test-child-segment-limit";
-
-/// The command of a core test child whose [`SEGMENT_FLOW`] has the segment
-/// limit `limit`, and whose processes record their pids in `pid_directory`.
+/// The command of a core test child whose processes record their pids in
+/// `pid_directory`.
 pub(in crate::worker::from_manifest) fn segment_child_command(
     pid_directory: &Path,
-    limit: SegmentStepLimit,
 ) -> ChildCommand {
-    let mut command = core_test_child_command(pid_directory);
-    let child_mode = command
-        .args
-        .pop()
-        .expect("the child command ends with the child mode argument");
-    command.args.push(SEGMENT_LIMIT_ARGUMENT.into());
-    command.args.push(limit.get().to_string().into());
-    command.args.push(child_mode);
-    command
-}
-
-/// The segment limit that the arguments of this child name; the limit of
-/// the tests of the core when they name none.
-///
-/// # Panics
-///
-/// When the argument names a limit that is no segment limit: the command of
-/// the test is built by [`segment_child_command`].
-fn segment_limit_of(arguments: &[OsString]) -> SegmentStepLimit {
-    let Some(at) = arguments
-        .iter()
-        .position(|argument| argument == SEGMENT_LIMIT_ARGUMENT)
-    else {
-        return TEST_DURABLE_SEGMENT_STEPS;
-    };
-    let text = arguments[at + 1].to_string_lossy().into_owned();
-    let limit: u32 = text
-        .parse()
-        .expect("the segment limit argument is a number");
-    SegmentStepLimit::new(limit).expect("the segment limit argument is a segment limit")
+    core_test_child_command(pid_directory)
 }
 
 /// Registers the tasks and the workflow bodies of this module in the app of
@@ -80,13 +44,7 @@ fn segment_limit_of(arguments: &[OsString]) -> SegmentStepLimit {
 ///
 /// When a name is registered twice: a defect of the test app.
 pub(super) fn register(_registry: &mut TaskRegistry, workflows: &mut WorkflowCode) {
-    let arguments: Vec<OsString> = std::env::args_os().collect();
-    register_test_durable(
-        workflows,
-        SEGMENT_FLOW,
-        segment_limit_of(&arguments),
-        records_flow(),
-    );
+    register_test_durable(workflows, SEGMENT_FLOW, records_flow());
 }
 
 /// The number of values that the run input `input` names.

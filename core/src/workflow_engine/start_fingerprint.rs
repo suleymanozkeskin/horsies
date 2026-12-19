@@ -83,7 +83,7 @@ mod tests {
     use chrono::Utc;
 
     use super::*;
-    use crate::core::history::enqueue::DeclaredRunLimit;
+    use crate::core::history::enqueue::DeclaredRunLimitBinding;
     use crate::workflow_engine::start::WorkflowStartTrace;
 
     #[test]
@@ -129,7 +129,7 @@ mod tests {
         );
 
         let mut with_limit = base.clone();
-        with_limit.declared_run_limit = Some(DeclaredRunLimit::whole("orders.limit"));
+        with_limit.declared_run_limit = Some(DeclaredRunLimitBinding::whole("orders.limit"));
         assert_ne!(d_base, compute_workflow_start_digest(&with_limit));
     }
 

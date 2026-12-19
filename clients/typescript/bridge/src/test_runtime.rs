@@ -33,7 +33,6 @@ use crate::call::guard::{sync_call, CallKind};
 use crate::call::operation::{resolve, spawn_operation};
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::client::CoreClient;
-use crate::declared_number::segment_limit;
 use crate::parse_definitions::parse_definitions_bundle_json;
 use crate::wire::{
     native_check_problems, refusal_meta_bytes, wire_call_of, NativeCheckProblem, NativeWireReply,
@@ -101,36 +100,29 @@ struct DeployManifestDto {
 }
 
 /// The refusal of the first deploy entry that the code registry cannot hold:
-/// a name or a version outside the code key ([`workflow_code_key`]), a
-/// segment limit outside its bound, or a version that an earlier entry of the
-/// deploy names; none when the registry holds every entry. A deploy registers
+/// a name or a version outside the code key ([`workflow_code_key`]), or a
+/// version that an earlier entry of the deploy names; none when the registry
+/// holds every entry. A deploy registers
 /// code with no check after it, so such an entry is a defect of the caller,
 /// not a declaration for the check (as it is for the registration of
 /// `create`, `build_workflow_code`). Pure.
 fn deploy_entry_refused(dto: &DeployManifestDto) -> Option<String> {
     let mut keys: Vec<WorkflowCodeKey> = Vec::new();
-    let durable = dto.durable_workflows.iter().map(|entry| {
-        (
-            "durable workflow",
-            &entry.name,
-            &entry.version,
-            segment_limit(&entry.max_steps_per_segment.0).is_some(),
-        )
-    });
+    let durable = dto
+        .durable_workflows
+        .iter()
+        .map(|entry| ("durable workflow", &entry.name, &entry.version));
     let graphs = dto
         .graph_workflows
         .iter()
-        .map(|entry| ("graph workflow", &entry.name, &entry.version, true));
-    for (form, name, version, limit_held) in durable.chain(graphs) {
+        .map(|entry| ("graph workflow", &entry.name, &entry.version));
+    for (form, name, version) in durable.chain(graphs) {
         let refused = format!("{form} {name:?} version {}", version.0);
         let Some(key) = workflow_code_key(name, version) else {
             return Some(format!(
                 "{refused}: the name or the version is outside the code key"
             ));
         };
-        if !limit_held {
-            return Some(format!("{refused}: the segment limit is outside its bound"));
-        }
         if keys.contains(&key) {
             return Some(format!(
                 "{refused}: an earlier entry of the deploy names it"

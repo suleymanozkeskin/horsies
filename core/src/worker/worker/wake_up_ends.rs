@@ -440,9 +440,25 @@ impl WorkerCoordinator {
                 wake_up.workflow_run_id
             );
         };
+        let max_steps_per_segment = match wake_up.form {
+            crate::broker::registries::WorkflowForm::DurableFunction => Some(
+                *self
+                    .segment_limits
+                    .get(&(wake_up.workflow_name.clone(), wake_up.workflow_version))
+                    .unwrap_or_else(|| {
+                        panic!(
+                        "the begun wake-up of durable function '{}' version {} has no declared \
+                         segment limit in this worker",
+                        wake_up.workflow_name, wake_up.workflow_version
+                    )
+                    }),
+            ),
+            crate::broker::registries::WorkflowForm::Graph => None,
+        };
         WakeUpFrame {
             workflow_run_id: wake_up.workflow_run_id,
             retention_class_id: wake_up.retention_class_id,
+            max_steps_per_segment,
             workflow_version_id: wake_up.workflow_version_id,
             pending_version_id: wake_up.pending_version_id,
             workflow_name: wake_up.workflow_name.clone(),

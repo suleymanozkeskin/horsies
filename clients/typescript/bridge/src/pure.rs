@@ -619,6 +619,32 @@ pub fn schedule_pattern_problems(
     })
 }
 
+/// The stored step-options text of a retry declaration (wire JSON) and
+/// timeout (microseconds), from the core writer; `ok` with no value for no
+/// retry. Pure.
+#[napi(ts_return_type = "NativeEnvelope<NativeTextOutcome>")]
+pub fn stored_step_options(
+    retry_json: String,
+    timeout_micros: Option<i64>,
+) -> Envelope<NativeTextOutcome> {
+    sync_call(
+        "stored_step_options",
+        || match crate::parse_definitions::stored_step_options(&retry_json, timeout_micros) {
+            Ok(Some(text)) => text_ok(text),
+            Ok(None) => Envelope::Value(NativeTextOutcome {
+                ok: true,
+                value: None,
+                code: None,
+                detail: None,
+            }),
+            Err(rule) => Envelope::Thrown(crate::call::thrown::NativeThrown::ClientDefect {
+                subject: "stored_step_options".to_owned(),
+                rule,
+            }),
+        },
+    )
+}
+
 #[napi(ts_return_type = "NativeEnvelope<NativeTextOutcome>")]
 pub fn parse_graph_blueprint_data(text: String) -> Envelope<NativeTextOutcome> {
     sync_call(
@@ -796,7 +822,6 @@ fn build_check_only_app_code(
                         name: reg_name,
                         version,
                     },
-                    crate::app_code::UNREAD_SEGMENT_LIMIT,
                     Arc::new(CheckStubDurable),
                 );
             }

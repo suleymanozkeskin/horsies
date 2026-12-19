@@ -19,7 +19,7 @@ use super::limits::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::core::history::enqueue::{
-    prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendItem,
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -33,7 +33,7 @@ async fn four_sends(fixture: &TaskSendFixture) -> Vec<Uuid> {
             fixture.period_14d_class,
             format!(r#"{{"i":{index}}}"#).into_bytes(),
         );
-        item.declared_run_limit = Some(DeclaredRunLimit::whole("wait_whole"));
+        item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wait_whole"));
         let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
         let answer = send_task(
             &fixture.core,
@@ -194,7 +194,7 @@ async fn send_keyed(fixture: &TaskSendFixture, field_bytes: &[u8], tag: &str) ->
         fixture.period_14d_class,
         format!(r#"{{"tag":"{tag}"}}"#).into_bytes(),
     );
-    item.declared_run_limit = Some(DeclaredRunLimit::input_field(
+    item.declared_run_limit = Some(DeclaredRunLimitBinding::input_field(
         "wait_per_field",
         "tenant",
         field_bytes,

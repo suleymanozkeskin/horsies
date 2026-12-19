@@ -4738,7 +4738,8 @@ export type CheckProblemCode =
   | "NODE_VALUE_OF_NODE_WITHOUT_VALUE"
   | "RETRY_WAIT_COUNT_MISMATCH"
   | "DURATION_NOT_WHOLE_DAYS"
-  | "COMMAND_NOT_UTF8";
+  | "TEXT_NOT_UTF8"
+  | "APP_DATABASE_NAME_REPEATED";
 
 /** What a problem or a finding of `Horsies.create`, `check` or `ops.checkLive` is about (a task, a workflow version, a
  * schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`,

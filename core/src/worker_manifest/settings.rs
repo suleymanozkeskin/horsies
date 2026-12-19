@@ -431,83 +431,144 @@ fn memory_limit(
     }
 }
 
-/// The isolated child processes of the settings. Pure.
-fn isolated_of(settings: IsolatedProcessesSettings) -> Result<Isolated, WorkerSettingRefused> {
+/// Adds the refusal of `result` to `refusals` and gives its value, or none
+/// when it is refused. Pure.
+fn take<T>(
+    result: Result<T, WorkerSettingRefused>,
+    refusals: &mut Vec<WorkerSettingRefused>,
+) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(refused) => {
+            if !refusals.contains(&refused) {
+                refusals.push(refused);
+            }
+            None
+        }
+    }
+}
+
+/// The isolated child processes of the settings, with every refused setting
+/// of the group in `refusals`. Pure.
+fn isolated_of(
+    settings: IsolatedProcessesSettings,
+    refusals: &mut Vec<WorkerSettingRefused>,
+) -> Option<Isolated> {
     let field = WorkerSettingField::Isolated;
     match settings {
-        IsolatedProcessesSettings::NoProcesses => Ok(Isolated::NoChildren),
-        IsolatedProcessesSettings::Processes { count, recycle } => Ok(Isolated::Children {
-            count: IsolatedCount(bounded(
-                u64::from(count),
-                field(ProcessSettingField::Count),
-            )?),
-            recycle: IsolatedRecycleManifest {
-                after: task_limit(
+        IsolatedProcessesSettings::NoProcesses => Some(Isolated::NoChildren),
+        IsolatedProcessesSettings::Processes { count, recycle } => {
+            let count = take(
+                bounded(u64::from(count), field(ProcessSettingField::Count)),
+                refusals,
+            );
+            let after = take(
+                task_limit(
                     recycle.after_count,
                     field(ProcessSettingField::RecycleAfterCount),
-                )?,
-                above: memory_limit(
+                ),
+                refusals,
+            );
+            let above = take(
+                memory_limit(
                     recycle.above_memory,
                     field(ProcessSettingField::RecycleAboveMemoryBytes),
-                )?,
-            },
-            pool: ISOLATED_POOL,
-        }),
+                ),
+                refusals,
+            );
+            match (count, after, above) {
+                (Some(count), Some(after), Some(above)) => Some(Isolated::Children {
+                    count: IsolatedCount(count),
+                    recycle: IsolatedRecycleManifest { after, above },
+                    pool: ISOLATED_POOL,
+                }),
+                _ => None,
+            }
+        }
     }
 }
 
 /// The recycle, the drain time and the database step connections of shared
-/// child processes, common to both shared modes. Pure.
+/// child processes, common to both shared modes, with every refusal in
+/// `refusals`. Pure.
 fn shared_parts(
     settings: &SharedProcessSettings,
     field: fn(ProcessSettingField) -> WorkerSettingField,
-) -> Result<
-    (
-        SharedRecycleManifest,
-        MaxDrainTimeMicros,
-        DatabaseStepConnections,
-    ),
-    WorkerSettingRefused,
-> {
+    refusals: &mut Vec<WorkerSettingRefused>,
+) -> Option<(
+    SharedRecycleManifest,
+    MaxDrainTimeMicros,
+    DatabaseStepConnections,
+)> {
     let RecycleSettings {
         after_count,
         above_memory,
     } = settings.recycle;
-    let recycle = SharedRecycleManifest {
-        after: task_limit(after_count, field(ProcessSettingField::RecycleAfterCount))?,
-        above: memory_limit(
+    let after = take(
+        task_limit(after_count, field(ProcessSettingField::RecycleAfterCount)),
+        refusals,
+    );
+    let above = take(
+        memory_limit(
             above_memory,
             field(ProcessSettingField::RecycleAboveMemoryBytes),
-        )?,
-    };
+        ),
+        refusals,
+    );
     let drain_field = field(ProcessSettingField::MaxDrainTime);
-    let drain_micros = micros(settings.max_drain_time, drain_field)?;
-    let drain = MaxDrainTimeMicros::try_from(drain_micros)
-        .map_err(|_| refused_value(drain_field, drain_micros, 1, u64::MAX))?;
-    let connections = DatabaseStepConnections(bounded(
-        u64::from(settings.database_step_connections),
-        field(ProcessSettingField::DatabaseStepConnections),
-    )?);
-    Ok((recycle, drain, connections))
+    let drain_micros = take(
+        micros(settings.max_drain_time, drain_field).and_then(|micros| {
+            MaxDrainTimeMicros::try_from(micros)
+                .map_err(|_| refused_value(drain_field, micros, 1, u64::MAX))
+        }),
+        refusals,
+    );
+    let connections = take(
+        bounded(
+            u64::from(settings.database_step_connections),
+            field(ProcessSettingField::DatabaseStepConnections),
+        ),
+        refusals,
+    );
+    match (after, above, drain_micros, connections) {
+        (Some(after), Some(above), Some(drain), Some(connections)) => Some((
+            SharedRecycleManifest { after, above },
+            drain,
+            DatabaseStepConnections(connections),
+        )),
+        _ => None,
+    }
 }
 
-/// The shared async child processes of the settings. Pure.
-fn shared_async_of(settings: SharedProcessesSettings) -> Result<SharedAsync, WorkerSettingRefused> {
+/// The shared async child processes of the settings, with every refusal in
+/// `refusals`. Pure.
+fn shared_async_of(
+    settings: SharedProcessesSettings,
+    refusals: &mut Vec<WorkerSettingRefused>,
+) -> Option<SharedAsync> {
     let field = WorkerSettingField::SharedAsync;
     let SharedProcessesSettings::Processes(processes) = settings else {
-        return Ok(SharedAsync::NoChildren);
+        return Some(SharedAsync::NoChildren);
     };
-    let (recycle, max_drain_time_micros, database_step_connections) =
-        shared_parts(&processes, field)?;
-    Ok(SharedAsync::Children {
-        count: SharedAsyncCount(bounded(
+    let parts = shared_parts(&processes, field, refusals);
+    let count = take(
+        bounded(
             u64::from(processes.count),
             field(ProcessSettingField::Count),
-        )?),
-        seats: SharedAsyncSeatCount(bounded(
+        ),
+        refusals,
+    );
+    let seats = take(
+        bounded(
             u64::from(processes.seats_per_process),
             field(ProcessSettingField::SeatsPerProcess),
-        )?),
+        ),
+        refusals,
+    );
+    let (recycle, max_drain_time_micros, database_step_connections) = parts?;
+    Some(SharedAsync::Children {
+        count: SharedAsyncCount(count?),
+        seats: SharedAsyncSeatCount(seats?),
         recycle,
         pool: SHARED_POOL,
         executor: DefaultExecutor::FromSeats,
@@ -516,25 +577,35 @@ fn shared_async_of(settings: SharedProcessesSettings) -> Result<SharedAsync, Wor
     })
 }
 
-/// The shared thread child processes of the settings. Pure.
+/// The shared thread child processes of the settings, with every refusal in
+/// `refusals`. Pure.
 fn shared_thread_of(
     settings: SharedProcessesSettings,
-) -> Result<SharedThread, WorkerSettingRefused> {
+    refusals: &mut Vec<WorkerSettingRefused>,
+) -> Option<SharedThread> {
     let field = WorkerSettingField::SharedThread;
     let SharedProcessesSettings::Processes(processes) = settings else {
-        return Ok(SharedThread::NoChildren);
+        return Some(SharedThread::NoChildren);
     };
-    let (recycle, max_drain_time_micros, database_step_connections) =
-        shared_parts(&processes, field)?;
-    Ok(SharedThread::Children {
-        count: SharedThreadCount(bounded(
+    let parts = shared_parts(&processes, field, refusals);
+    let count = take(
+        bounded(
             u64::from(processes.count),
             field(ProcessSettingField::Count),
-        )?),
-        seats: SharedThreadSeatCount(bounded(
+        ),
+        refusals,
+    );
+    let seats = take(
+        bounded(
             u64::from(processes.seats_per_process),
             field(ProcessSettingField::SeatsPerProcess),
-        )?),
+        ),
+        refusals,
+    );
+    let (recycle, max_drain_time_micros, database_step_connections) = parts?;
+    Some(SharedThread::Children {
+        count: SharedThreadCount(count?),
+        seats: SharedThreadSeatCount(seats?),
         recycle,
         pool: SHARED_POOL,
         max_drain_time_micros,
@@ -542,72 +613,89 @@ fn shared_thread_of(
     })
 }
 
-/// The profile of the settings. Pure.
-fn profile_of(worker: &WorkerSettings) -> Result<WorkerProfileManifest, WorkerSettingRefused> {
+/// The profile of the settings, with every refusal of its section in
+/// `refusals`. Pure.
+fn profile_of(
+    worker: &WorkerSettings,
+    refusals: &mut Vec<WorkerSettingRefused>,
+) -> Option<WorkerProfileManifest> {
     let drain_field = WorkerSettingField::ShutdownWaitLimit;
-    let drain_micros = micros(worker.shutdown_wait_limit, drain_field)?;
-    let drain_timeout_micros = DrainTimeoutMicros::try_from(drain_micros).map_err(|_| {
-        refused_value(
-            drain_field,
-            drain_micros,
-            1,
-            super::MAX_DRAIN_TIMEOUT_MICROS,
-        )
-    })?;
-    Ok(WorkerProfileManifest {
-        isolated: isolated_of(worker.isolated)?,
-        shared_async: shared_async_of(worker.shared_async)?,
-        shared_thread: shared_thread_of(worker.shared_thread)?,
-        pool: ParentPoolManifest {
-            max_size: PoolMaxSize::FromSeats,
+    let drain_micros = take(
+        micros(worker.shutdown_wait_limit, drain_field).and_then(|micros| {
+            DrainTimeoutMicros::try_from(micros)
+                .map_err(|_| refused_value(drain_field, micros, 1, super::MAX_DRAIN_TIMEOUT_MICROS))
+        }),
+        refusals,
+    );
+    let isolated = isolated_of(worker.isolated, refusals);
+    let shared_async = shared_async_of(worker.shared_async, refusals);
+    let shared_thread = shared_thread_of(worker.shared_thread, refusals);
+    let preload = match &worker.launch.preload {
+        PreloadSettings::NoPreload => Preload::NoPreload,
+        PreloadSettings::Preload { imports, .. } => match imports {
+            PreloadImports::Library => Preload::Library,
+            PreloadImports::App => Preload::App,
         },
-        claim: ClaimLimitsManifest {
-            per_queue_per_pass: TaskLimit::NoLimit,
-            claimed_per_worker: TaskLimit::NoLimit,
-        },
-        drain_timeout_micros,
-        preload: match &worker.launch.preload {
-            PreloadSettings::NoPreload => Preload::NoPreload,
-            PreloadSettings::Preload { imports, .. } => match imports {
-                PreloadImports::Library => Preload::Library,
-                PreloadImports::App => Preload::App,
-            },
-        },
-        parent_cpu: worker.parent_cpu,
-    })
+    };
+    match (isolated, shared_async, shared_thread, drain_micros) {
+        (Some(isolated), Some(shared_async), Some(shared_thread), Some(drain_timeout_micros)) => {
+            Some(WorkerProfileManifest {
+                isolated,
+                shared_async,
+                shared_thread,
+                pool: ParentPoolManifest {
+                    max_size: PoolMaxSize::FromSeats,
+                },
+                claim: ClaimLimitsManifest {
+                    per_queue_per_pass: TaskLimit::NoLimit,
+                    claimed_per_worker: TaskLimit::NoLimit,
+                },
+                drain_timeout_micros,
+                preload,
+                parent_cpu: worker.parent_cpu,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// The scheduler choice of the settings: the check interval as whole
-/// seconds from 1 to 60. Pure.
+/// seconds from 1 to 60, with its refusal in `refusals`.
 ///
 /// Errors: [`WorkerSettingCause::NotWholeSeconds`] for a part below a
 /// second; [`WorkerSettingCause::OutsideBound`], in seconds, outside 1 to 60.
-fn scheduler_of(settings: &SchedulerSettings) -> Result<SchedulerChoice, WorkerSettingRefused> {
+fn scheduler_of(
+    settings: &SchedulerSettings,
+    refusals: &mut Vec<WorkerSettingRefused>,
+) -> Option<SchedulerChoice> {
     let field = WorkerSettingField::SchedulerCheckInterval;
     let SchedulerSettings::RunScheduler { check_interval } = settings else {
-        return Ok(SchedulerChoice::NoScheduler);
+        return Some(SchedulerChoice::NoScheduler);
     };
     if check_interval.subsec_nanos() != 0 {
-        return Err(WorkerSettingRefused {
+        refusals.push(WorkerSettingRefused {
             field,
             cause: WorkerSettingCause::NotWholeSeconds,
         });
+        return None;
     }
-    bounded(check_interval.as_secs(), field).map(|seconds| SchedulerChoice::RunScheduler {
+    let seconds = take(bounded(check_interval.as_secs(), field), refusals)?;
+    Some(SchedulerChoice::RunScheduler {
         check_interval_seconds: SchedulerCheckIntervalSeconds(seconds),
     })
 }
 
 /// The wake-up settings of the recovery section: the policy, or the core
-/// defaults of a worker of no workflow. Pure.
+/// defaults of a worker of no workflow, with every refusal in `refusals`.
 fn wake_up_micros(
     workflows: WorkflowPolicySettings,
-) -> Result<(WakeUpCrashLimitChoice, u64, u64, u64), WorkerSettingRefused> {
+    refusals: &mut Vec<WorkerSettingRefused>,
+) -> Option<(WakeUpCrashLimitChoice, u64, u64, u64)> {
     let field = WorkerSettingField::Workflows;
     match workflows {
         WorkflowPolicySettings::NoPolicy => {
             let defaults = RecoveryConfig::default();
-            Ok((
+            Some((
                 WakeUpCrashLimitChoice::NotSet,
                 defaults.wake_up_time_limit_micros,
                 defaults.wake_up_time_slice_micros,
@@ -619,63 +707,104 @@ fn wake_up_micros(
             wake_up_time_limit,
             wake_up_time_slice,
             linger,
-        } => Ok((
-            WakeUpCrashLimitChoice::Limit {
-                limit: WakeUpCrashLimit(bounded(
+        } => {
+            let crash = take(
+                bounded(
                     u64::from(wake_up_crash_limit),
                     field(WorkflowPolicyField::WakeUpCrashLimit),
-                )?),
-            },
-            micros(
-                wake_up_time_limit,
-                field(WorkflowPolicyField::WakeUpTimeLimit),
-            )?,
-            micros(
-                wake_up_time_slice,
-                field(WorkflowPolicyField::WakeUpTimeSlice),
-            )?,
-            micros(linger, field(WorkflowPolicyField::Linger))?,
-        )),
+                ),
+                refusals,
+            );
+            let limit = take(
+                micros(
+                    wake_up_time_limit,
+                    field(WorkflowPolicyField::WakeUpTimeLimit),
+                ),
+                refusals,
+            );
+            let slice = take(
+                micros(
+                    wake_up_time_slice,
+                    field(WorkflowPolicyField::WakeUpTimeSlice),
+                ),
+                refusals,
+            );
+            let linger = take(micros(linger, field(WorkflowPolicyField::Linger)), refusals);
+            Some((
+                WakeUpCrashLimitChoice::Limit {
+                    limit: WakeUpCrashLimit(crash?),
+                },
+                limit?,
+                slice?,
+                linger?,
+            ))
+        }
     }
 }
 
-/// The recovery section of the settings. Pure.
-fn recovery_of(worker: &WorkerSettings) -> Result<RecoveryManifest, WorkerSettingRefused> {
+/// The recovery section of the settings, with every refusal of its section
+/// in `refusals`. Pure.
+fn recovery_of(
+    worker: &WorkerSettings,
+    refusals: &mut Vec<WorkerSettingRefused>,
+) -> Option<RecoveryManifest> {
     use WorkerSettingField as F;
-    let (wake_up_crash_limit, limit, slice, linger) = wake_up_micros(worker.workflows)?;
+    let wake_up = wake_up_micros(worker.workflows, refusals);
     let field = WorkerSettingField::Workflows;
     let defaults = RecoveryConfig::default();
-    Ok(RecoveryManifest {
-        beat_interval_micros: BeatIntervalMicros(bounded_micros(
-            worker.beat_interval,
-            F::BeatInterval,
-        )?),
-        self_stop_after_micros: SelfStopAfterMicros(bounded_micros(
-            worker.self_stop_after,
-            F::SelfStopAfter,
-        )?),
-        liveness_margin_micros: LivenessMarginMicros(bounded_micros(
-            worker.liveness_margin,
-            F::LivenessMargin,
-        )?),
-        claim_lease_micros: ClaimLeaseMicros(bounded_micros(worker.claim_lease, F::ClaimLease)?),
-        shutdown_wait_limit_micros: ShutdownWaitLimitMicros(bounded_micros(
-            worker.shutdown_wait_limit,
-            F::ShutdownWaitLimit,
-        )?),
-        wake_up_crash_limit,
-        wake_up_time_limit_micros: WakeUpTimeLimitMicros(bounded_u64(
-            limit,
-            field(WorkflowPolicyField::WakeUpTimeLimit),
-        )?),
-        wake_up_time_slice_micros: WakeUpTimeSliceMicros(bounded_u64(
-            slice,
-            field(WorkflowPolicyField::WakeUpTimeSlice),
-        )?),
-        wake_up_linger_micros: WakeUpLingerMicros(bounded_u64(
-            linger,
-            field(WorkflowPolicyField::Linger),
-        )?),
+    let beat = take(
+        bounded_micros(worker.beat_interval, F::BeatInterval),
+        refusals,
+    );
+    let self_stop = take(
+        bounded_micros(worker.self_stop_after, F::SelfStopAfter),
+        refusals,
+    );
+    let liveness = take(
+        bounded_micros(worker.liveness_margin, F::LivenessMargin),
+        refusals,
+    );
+    let claim_lease = take(bounded_micros(worker.claim_lease, F::ClaimLease), refusals);
+    let shutdown = take(
+        bounded_micros(worker.shutdown_wait_limit, F::ShutdownWaitLimit),
+        refusals,
+    );
+    let (crash, limit, slice, linger) = wake_up?;
+    let (limit, slice, linger) = match crash {
+        WakeUpCrashLimitChoice::NotSet => (
+            WakeUpTimeLimitMicros(default_bounded_micros(limit, "wake-up time limit")),
+            WakeUpTimeSliceMicros(default_bounded_micros(slice, "wake-up time slice")),
+            WakeUpLingerMicros(default_bounded_micros(linger, "wake-up linger")),
+        ),
+        WakeUpCrashLimitChoice::Limit { .. } => {
+            let limit = take(
+                bounded_u64(limit, field(WorkflowPolicyField::WakeUpTimeLimit)),
+                refusals,
+            )
+            .map(WakeUpTimeLimitMicros);
+            let slice = take(
+                bounded_u64(slice, field(WorkflowPolicyField::WakeUpTimeSlice)),
+                refusals,
+            )
+            .map(WakeUpTimeSliceMicros);
+            let linger = take(
+                bounded_u64(linger, field(WorkflowPolicyField::Linger)),
+                refusals,
+            )
+            .map(WakeUpLingerMicros);
+            (limit?, slice?, linger?)
+        }
+    };
+    Some(RecoveryManifest {
+        beat_interval_micros: BeatIntervalMicros(beat?),
+        self_stop_after_micros: SelfStopAfterMicros(self_stop?),
+        liveness_margin_micros: LivenessMarginMicros(liveness?),
+        claim_lease_micros: ClaimLeaseMicros(claim_lease?),
+        shutdown_wait_limit_micros: ShutdownWaitLimitMicros(shutdown?),
+        wake_up_crash_limit: crash,
+        wake_up_time_limit_micros: limit,
+        wake_up_time_slice_micros: slice,
+        wake_up_linger_micros: linger,
         check_interval_micros: CheckIntervalMicros(default_bounded_micros(
             defaults.check_interval_micros,
             "check interval",
@@ -687,73 +816,92 @@ fn recovery_of(worker: &WorkerSettings) -> Result<RecoveryManifest, WorkerSettin
     })
 }
 
-/// The served queues: the queues of the definitions, in their order. Pure.
-fn queues_of(queues: &[QueueDeclaration]) -> Result<Queues, WorkerSettingRefused> {
-    let manifests = queues
-        .iter()
-        .enumerate()
-        .map(|(position, queue)| {
-            let field = |field| WorkerSettingField::Queue { position, field };
-            let priority_field = field(QueueSettingField::Priority);
-            let priority = u64::try_from(queue.priority)
-                .map_err(|_| outside(priority_field, 1, u64::from(MAX_PRIORITY.unsigned_abs())))
-                .and_then(|priority| bounded(priority, priority_field))?;
-            Ok(CustomQueueManifest {
+/// The served queues: the queues of the definitions, in their order, with
+/// every refusal in `refusals`. Pure.
+fn queues_of(
+    queues: &[QueueDeclaration],
+    refusals: &mut Vec<WorkerSettingRefused>,
+) -> Option<Queues> {
+    let mut manifests = Vec::with_capacity(queues.len());
+    for (position, queue) in queues.iter().enumerate() {
+        let field = |field| WorkerSettingField::Queue { position, field };
+        let priority_field = field(QueueSettingField::Priority);
+        let priority = u64::try_from(queue.priority)
+            .map_err(|_| outside(priority_field, 1, u64::from(MAX_PRIORITY.unsigned_abs())))
+            .and_then(|priority| bounded(priority, priority_field));
+        let priority = take(priority, refusals);
+        let cap_field = field(QueueSettingField::Cap);
+        let cap = match queue.permit_limit {
+            None => Some(QueueConcurrency::NoLimit),
+            Some(limit) => {
+                let converted = u64::try_from(limit)
+                    .map_err(|_| outside(cap_field, 1, u64::from(i32::MAX.unsigned_abs())))
+                    .and_then(|limit| bounded(limit, cap_field));
+                take(converted, refusals).map(|limit| QueueConcurrency::Tasks {
+                    tasks: QueueConcurrencyLimit(limit),
+                })
+            }
+        };
+        if let (Some(priority), Some(cap)) = (priority, cap) {
+            manifests.push(CustomQueueManifest {
                 name: queue.name.clone(),
                 priority: QueuePriority(priority),
-                max_concurrency: match queue.permit_limit {
-                    None => QueueConcurrency::NoLimit,
-                    Some(limit) => {
-                        let cap_field = field(QueueSettingField::Cap);
-                        QueueConcurrency::Tasks {
-                            tasks: QueueConcurrencyLimit(
-                                u64::try_from(limit)
-                                    .map_err(|_| {
-                                        outside(cap_field, 1, u64::from(i32::MAX.unsigned_abs()))
-                                    })
-                                    .and_then(|limit| bounded(limit, cap_field))?,
-                            ),
-                        }
-                    }
-                },
-            })
-        })
-        .collect::<Result<Vec<_>, WorkerSettingRefused>>()?;
-    Ok(Queues::Custom { queues: manifests })
+                max_concurrency: cap,
+            });
+        }
+    }
+    match manifests.len() == queues.len() {
+        true => Some(Queues::Custom { queues: manifests }),
+        false => None,
+    }
 }
 
 /// The claim section of the settings, with the cluster cap of the
-/// definitions. Pure.
+/// definitions and every refusal in `refusals`. Pure.
 fn claim_of(
     worker: &WorkerSettings,
     queues: &[QueueDeclaration],
     cluster: &ClusterSettingsDeclaration,
-) -> Result<WorkerClaimManifest, WorkerSettingRefused> {
+    refusals: &mut Vec<WorkerSettingRefused>,
+) -> Option<WorkerClaimManifest> {
     let cap_field = WorkerSettingField::Cluster(ClusterSettingField::ClusterCap);
-    Ok(WorkerClaimManifest {
-        queues: queues_of(queues)?,
-        prefetch_buffer: ClaimCount(bounded(
+    let queues = queues_of(queues, refusals);
+    let prefetch = take(
+        bounded(
             u64::from(worker.prefetch_buffer),
             WorkerSettingField::PrefetchBuffer,
-        )?),
-        claim_lease: ClaimLease::Microseconds {
-            micros: Microseconds(bounded_micros(
-                worker.claim_lease,
-                WorkerSettingField::ClaimLease,
-            )?),
-        },
-        max_claim_renew_age_micros: CLAIM_RENEW_AGE,
-        cluster_wide_cap: match cluster.cluster_cap {
-            None => ClusterWideCap::NoLimit,
-            Some(cap) => ClusterWideCap::Tasks {
-                tasks: LimitTasks(
-                    u64::try_from(cap.limit)
-                        .map_err(|_| outside(cap_field, 1, u64::from(i32::MAX.unsigned_abs())))
-                        .and_then(|limit| bounded(limit, cap_field))?,
-                ),
-            },
-        },
-    })
+        ),
+        refusals,
+    );
+    let lease = take(
+        bounded_micros(worker.claim_lease, WorkerSettingField::ClaimLease),
+        refusals,
+    );
+    let cap = match cluster.cluster_cap {
+        None => Some(ClusterWideCap::NoLimit),
+        Some(cap) => {
+            let converted = u64::try_from(cap.limit)
+                .map_err(|_| outside(cap_field, 1, u64::from(i32::MAX.unsigned_abs())))
+                .and_then(|limit| bounded(limit, cap_field));
+            take(converted, refusals).map(|limit| ClusterWideCap::Tasks {
+                tasks: LimitTasks(limit),
+            })
+        }
+    };
+    match (queues, prefetch, lease, cap) {
+        (Some(queues), Some(prefetch), Some(lease), Some(cluster_wide_cap)) => {
+            Some(WorkerClaimManifest {
+                queues,
+                prefetch_buffer: ClaimCount(prefetch),
+                claim_lease: ClaimLease::Microseconds {
+                    micros: Microseconds(lease),
+                },
+                max_claim_renew_age_micros: CLAIM_RENEW_AGE,
+                cluster_wide_cap,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// The days of a window of the cluster settings. Pure.
@@ -769,24 +917,37 @@ fn window_days(
 }
 
 /// The retention section: the windows of the cluster settings and the core
-/// defaults of the retention passes. Pure.
+/// defaults of the retention passes, with every refusal in `refusals`. Pure.
 fn retention_of(
     cluster: &ClusterSettingsDeclaration,
-) -> Result<RetentionManifest, WorkerSettingRefused> {
+    refusals: &mut Vec<WorkerSettingRefused>,
+) -> Option<RetentionManifest> {
     let defaults = RetentionConfig::default();
-    Ok(RetentionManifest {
-        worker_snapshot_days: window_days(
+    let snapshots = take(
+        window_days(
             cluster.worker_snapshot_days,
             ClusterSettingField::WorkerSnapshots,
-        )?,
-        incident_record_days: window_days(
+        ),
+        refusals,
+    );
+    let incidents = take(
+        window_days(
             cluster.incident_record_days,
             ClusterSettingField::IncidentRecords,
-        )?,
-        request_record_days: window_days(
+        ),
+        refusals,
+    );
+    let requests = take(
+        window_days(
             cluster.request_record_days,
             ClusterSettingField::RepeatRecords,
-        )?,
+        ),
+        refusals,
+    );
+    Some(RetentionManifest {
+        worker_snapshot_days: snapshots?,
+        incident_record_days: incidents?,
+        request_record_days: requests?,
         retention_periods: Vec::new(),
         queue_retention: BTreeMap::new(),
         partition_maintenance_interval_seconds: MaintenanceIntervalSeconds(default_bounded(
@@ -821,55 +982,65 @@ fn payload_default() -> PayloadManifest {
 
 /// The command `command` in the text form of the manifest. Pure.
 ///
-/// Errors: [`WorkerSettingCause::NotUtf8`] for a part that is not UTF-8.
+/// Errors: [`WorkerSettingCause::NotUtf8`] for a part that is not UTF-8 (one
+/// refusal of the command setting for every bad part together).
 fn command_of(
     command: &ChildCommand,
     field: WorkerSettingField,
 ) -> Result<ChildCommandManifest, WorkerSettingRefused> {
-    let text = |part: &OsStr| {
-        part.to_str()
-            .map(str::to_owned)
-            .ok_or(WorkerSettingRefused {
-                field,
-                cause: WorkerSettingCause::NotUtf8,
-            })
+    let not_utf8 = || WorkerSettingRefused {
+        field,
+        cause: WorkerSettingCause::NotUtf8,
     };
+    let program = command.program.as_os_str().to_str().ok_or_else(not_utf8)?;
+    let mut args = Vec::with_capacity(command.args.len());
+    for arg in &command.args {
+        args.push(arg.as_os_str().to_str().ok_or_else(not_utf8)?.to_owned());
+    }
     Ok(ChildCommandManifest {
-        program: text(command.program.as_os_str())?,
-        args: command
-            .args
-            .iter()
-            .map(|arg| text(arg))
-            .collect::<Result<Vec<String>, WorkerSettingRefused>>()?,
+        program: program.to_owned(),
+        args,
     })
 }
 
-/// How each child process starts. Pure.
+/// How each child process starts, with every refusal in `refusals`. Pure.
 fn launch_of(
     launch: &ChildLaunchSettings,
     start: ChildProcessStartSettings,
-) -> Result<ChildLaunchManifest, WorkerSettingRefused> {
+    refusals: &mut Vec<WorkerSettingRefused>,
+) -> Option<ChildLaunchManifest> {
     let start_field = WorkerSettingField::ChildProcessStart;
-    Ok(ChildLaunchManifest {
-        command: command_of(&launch.command, WorkerSettingField::LaunchCommand)?,
-        preload: match &launch.preload {
-            PreloadSettings::NoPreload => PreloadLaunch::NoPreloadProgram,
-            PreloadSettings::Preload { command, .. } => PreloadLaunch::Command {
-                command: command_of(command, WorkerSettingField::PreloadCommand)?,
-            },
-        },
+    let command = take(
+        command_of(&launch.command, WorkerSettingField::LaunchCommand),
+        refusals,
+    );
+    let preload = match &launch.preload {
+        PreloadSettings::NoPreload => Some(PreloadLaunch::NoPreloadProgram),
+        PreloadSettings::Preload { command, .. } => take(
+            command_of(command, WorkerSettingField::PreloadCommand),
+            refusals,
+        )
+        .map(|command| PreloadLaunch::Command { command }),
+    };
+    let start_hook = match start {
+        ChildProcessStartSettings::NoStart => Some(ChildStartHookManifest::NoStartHook),
+        ChildProcessStartSettings::Within(limit) => take(
+            micros(limit, start_field).and_then(|limit_micros| {
+                ChildStartHookMicros::try_from(limit_micros)
+                    .map_err(|_| refused_value(start_field, limit_micros, 1, u64::MAX))
+            }),
+            refusals,
+        )
+        .map(|max_duration_micros| ChildStartHookManifest::StartHook {
+            max_duration_micros,
+        }),
+    };
+    Some(ChildLaunchManifest {
+        command: command?,
+        preload: preload?,
         program: launch.program.clone(),
         log_level: launch.log_level,
-        start_hook: match start {
-            ChildProcessStartSettings::NoStart => ChildStartHookManifest::NoStartHook,
-            ChildProcessStartSettings::Within(limit) => {
-                let limit_micros = micros(limit, start_field)?;
-                ChildStartHookManifest::StartHook {
-                    max_duration_micros: ChildStartHookMicros::try_from(limit_micros)
-                        .map_err(|_| refused_value(start_field, limit_micros, 1, u64::MAX))?,
-                }
-            }
-        },
+        start_hook: start_hook?,
     })
 }
 
@@ -926,8 +1097,8 @@ pub(crate) enum ClaimSection {
     /// Built of the settings and of the queues and the cluster settings of
     /// the definitions.
     Built(WorkerClaimManifest),
-    /// A setting of the claim section is refused.
-    Refused(WorkerSettingRefused),
+    /// Every setting of the claim section that is refused is listed.
+    Refused(Vec<WorkerSettingRefused>),
     /// The queues or the cluster settings of the definitions are refused:
     /// the definitions rules report them, and the section, which reads
     /// them, is not built.
@@ -937,10 +1108,10 @@ pub(crate) enum ClaimSection {
 /// The sections of the worker manifest that the rules of the check read,
 /// each built on its own: a refused section does not hide the problems of
 /// another, and refused definitions do not hide the sections that do not
-/// read them.
+/// read them. Every refused setting inside a section is listed.
 pub(crate) struct WorkerSections {
-    pub(crate) profile: Result<WorkerProfileManifest, WorkerSettingRefused>,
-    pub(crate) recovery: Result<RecoveryManifest, WorkerSettingRefused>,
+    pub(crate) profile: Result<WorkerProfileManifest, Vec<WorkerSettingRefused>>,
+    pub(crate) recovery: Result<RecoveryManifest, Vec<WorkerSettingRefused>>,
     pub(crate) claim: ClaimSection,
     /// The refusals of the sections that no rule reads: the retention
     /// windows, the launch and the scheduler.
@@ -958,25 +1129,53 @@ impl WorkerSections {
     ) -> Self {
         let (claim, retention) = match definitions {
             None => (ClaimSection::DefinitionsRefused, Ok(())),
-            Some((queues, cluster)) => (
-                match claim_of(worker, queues, cluster) {
-                    Ok(claim) => ClaimSection::Built(claim),
-                    Err(refused) => ClaimSection::Refused(refused),
-                },
-                retention_of(cluster).map(|_retention| ()),
-            ),
+            Some((queues, cluster)) => {
+                let mut claim_refusals = Vec::new();
+                let claim = match claim_of(worker, queues, cluster, &mut claim_refusals) {
+                    Some(claim) => ClaimSection::Built(claim),
+                    None => ClaimSection::Refused(claim_refusals),
+                };
+                let mut retention_refusals = Vec::new();
+                let retention = match retention_of(cluster, &mut retention_refusals) {
+                    Some(_retention) => Ok(()),
+                    None => Err(retention_refusals),
+                };
+                (claim, retention)
+            }
         };
-        let other_refusals = [
-            retention,
-            launch_of(&worker.launch, worker.child_process_start).map(|_launch| ()),
-            scheduler_of(scheduler).map(|_scheduler| ()),
-        ]
-        .into_iter()
-        .filter_map(Result::err)
-        .collect();
+        let mut launch_refusals = Vec::new();
+        let launch = match launch_of(
+            &worker.launch,
+            worker.child_process_start,
+            &mut launch_refusals,
+        ) {
+            Some(_launch) => Ok(()),
+            None => Err(launch_refusals),
+        };
+        let mut scheduler_refusals = Vec::new();
+        let scheduler_choice = match scheduler_of(scheduler, &mut scheduler_refusals) {
+            Some(_scheduler) => Ok(()),
+            None => Err(scheduler_refusals),
+        };
+        let mut other_refusals = Vec::new();
+        for section in [retention, launch, scheduler_choice] {
+            if let Err(refused) = section {
+                other_refusals.extend(refused);
+            }
+        }
+        let mut profile_refusals = Vec::new();
+        let profile = match profile_of(worker, &mut profile_refusals) {
+            Some(profile) => Ok(profile),
+            None => Err(profile_refusals),
+        };
+        let mut recovery_refusals = Vec::new();
+        let recovery = match recovery_of(worker, &mut recovery_refusals) {
+            Some(recovery) => Ok(recovery),
+            None => Err(recovery_refusals),
+        };
         Self {
-            profile: profile_of(worker),
-            recovery: recovery_of(worker),
+            profile,
+            recovery,
             claim,
             other_refusals,
         }
@@ -987,24 +1186,31 @@ impl WorkerSections {
     /// read (the shutdown wait limit) is listed with its first refusal.
     /// Pure.
     pub(crate) fn refusals(&self) -> Vec<WorkerSettingRefused> {
-        let claim = match &self.claim {
-            ClaimSection::Refused(refused) => Some(*refused),
-            ClaimSection::Built(_) | ClaimSection::DefinitionsRefused => None,
-        };
         let mut listed: Vec<WorkerSettingRefused> = Vec::new();
-        let all = [self.profile.as_ref().err(), self.recovery.as_ref().err()]
-            .into_iter()
-            .flatten()
-            .copied()
-            .chain(claim)
-            .chain(self.other_refusals.iter().copied());
-        for refused in all {
-            if !listed.iter().any(|seen| seen.field == refused.field) {
-                listed.push(refused);
+        let mut add = |refusals: &[WorkerSettingRefused]| {
+            for refused in refusals {
+                if !listed.iter().any(|seen| seen.field == refused.field) {
+                    listed.push(*refused);
+                }
             }
+        };
+        if let Err(refusals) = &self.profile {
+            add(refusals);
         }
+        if let Err(refusals) = &self.recovery {
+            add(refusals);
+        }
+        if let ClaimSection::Refused(refusals) = &self.claim {
+            add(refusals);
+        }
+        add(&self.other_refusals);
         listed
     }
+}
+
+/// The first refusal of a section, in the order of the section. Pure.
+fn first_refusal(mut refusals: Vec<WorkerSettingRefused>) -> WorkerSettingRefused {
+    refusals.swap_remove(0)
 }
 
 impl WorkerManifest {
@@ -1023,7 +1229,28 @@ impl WorkerManifest {
         parts: &WorkerManifestParts<'_>,
     ) -> Result<WorkerManifest, WorkerSettingRefused> {
         let worker = parts.worker;
-        let profile = profile_of(worker)?;
+        let mut profile_refusals = Vec::new();
+        let profile = profile_of(worker, &mut profile_refusals)
+            .ok_or_else(|| first_refusal(profile_refusals))?;
+        let mut recovery_refusals = Vec::new();
+        let recovery = recovery_of(worker, &mut recovery_refusals)
+            .ok_or_else(|| first_refusal(recovery_refusals))?;
+        let mut claim_refusals = Vec::new();
+        let claim = claim_of(worker, parts.queues, parts.cluster, &mut claim_refusals)
+            .ok_or_else(|| first_refusal(claim_refusals))?;
+        let mut retention_refusals = Vec::new();
+        let retention = retention_of(parts.cluster, &mut retention_refusals)
+            .ok_or_else(|| first_refusal(retention_refusals))?;
+        let mut launch_refusals = Vec::new();
+        let launch = launch_of(
+            &worker.launch,
+            worker.child_process_start,
+            &mut launch_refusals,
+        )
+        .ok_or_else(|| first_refusal(launch_refusals))?;
+        let mut scheduler_refusals = Vec::new();
+        let scheduler = scheduler_of(parts.scheduler, &mut scheduler_refusals)
+            .ok_or_else(|| first_refusal(scheduler_refusals))?;
         Ok(WorkerManifest {
             manifest_version: WorkerManifestVersion::CURRENT,
             database: database_of(parts.database, parts.connect),
@@ -1035,9 +1262,9 @@ impl WorkerManifest {
                 name: worker.name.clone(),
             },
             metrics_endpoint: metrics_of(parts.telemetry.metrics),
-            recovery: recovery_of(worker)?,
-            claim: claim_of(worker, parts.queues, parts.cluster)?,
-            retention: retention_of(parts.cluster)?,
+            recovery,
+            claim,
+            retention,
             payload: payload_default(),
             idempotency_key_horizon: default_inside(
                 KeyHorizon::from_micros(KEY_HORIZON_MIN_MICROS),
@@ -1050,9 +1277,9 @@ impl WorkerManifest {
                     endpoint: endpoint.clone(),
                 },
             },
-            child_launch: launch_of(&worker.launch, worker.child_process_start)?,
+            child_launch: launch,
             app_databases: parts.app_databases.clone(),
-            scheduler: scheduler_of(parts.scheduler)?,
+            scheduler,
         })
     }
 }

@@ -28,7 +28,7 @@ use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
 use crate::core::history::enqueue::{
-    prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendItem,
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
 use crate::db::IsolationLevel;
 use crate::workflow_engine::durable::recorded_calls::{RecordedLimit, RecordedSend};
@@ -86,7 +86,7 @@ fn limited_item(h: &GraphTestHarness, tag: &str) -> TaskSendItem {
         h.task_class_id,
         format!("\"{tag}\"").into_bytes(),
     );
-    item.declared_run_limit = Some(DeclaredRunLimit::whole(ONE_PLACE));
+    item.declared_run_limit = Some(DeclaredRunLimitBinding::whole(ONE_PLACE));
     item
 }
 
@@ -187,7 +187,7 @@ async fn a_frontier_that_sends_to_a_held_limit_key_waits_for_its_lock_before_any
 /// A start of one run of [`LIMITED_GRAPH`].
 fn limited_start(h: &GraphTestHarness) -> crate::workflow_engine::start::PreparedWorkflowStart {
     let mut item = WorkflowStartItem::new(LIMITED_GRAPH, None, h.workflow_class_id, b"{}".to_vec());
-    item.declared_run_limit = Some(DeclaredRunLimit::whole(ONE_PLACE));
+    item.declared_run_limit = Some(DeclaredRunLimitBinding::whole(ONE_PLACE));
     prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).expect("a start")
 }
 

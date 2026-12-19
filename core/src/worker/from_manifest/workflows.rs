@@ -20,7 +20,7 @@ use std::time::Duration;
 use super::claimed::QueueNames;
 use super::{AppDefinitions, WakeUpPolicyRefused};
 use crate::broker::claims::WakeUpClaimRouteInput;
-use crate::broker::registries::{ExecutionMode, RegisteredIds};
+use crate::broker::registries::{ExecutionMode, RegisteredIds, SegmentStepLimit};
 use crate::core::config::recovery::RecoveryConfig;
 use crate::worker::claim_pass::RegisteredWorkflowVersions;
 use crate::worker::executor::slots::route::ClaimPlan;
@@ -77,6 +77,7 @@ pub(super) struct WakeUpClaimSetup {
     pub(super) routes: Vec<WakeUpClaimRouteInput>,
     pub(super) isolated_routes: HashMap<i32, i32>,
     pub(super) versions: RegisteredWorkflowVersions,
+    pub(super) segment_limits: HashMap<(String, i16), SegmentStepLimit>,
 }
 
 /// What the wake-up claim setup reads besides the registration.
@@ -96,6 +97,7 @@ pub(super) fn wake_up_claim_setup_of(
     let served_classes = inputs.plan.served_classes();
     let mut setup = WakeUpClaimSetup {
         versions: served_versions(ids, inputs.definitions),
+        segment_limits: inputs.definitions.durable_segment_limits(),
         ..WakeUpClaimSetup::default()
     };
     for (&(queue_id, version_id, mode), &route_id) in &ids.wake_up_routes {

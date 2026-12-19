@@ -517,6 +517,42 @@ impl DatabaseStepOptions {
     }
 }
 
+/// The stored `task_options` text that the core reads for the retry of an
+/// inline step: `retry_policy`, `good_until` and `timeout_micros` (the keys
+/// that the step reader reads, with the timeout as given, or null). Pure.
+pub fn stored_step_options_text(
+    retry_policy: Option<&RetryPolicy>,
+    retry_for: Option<&[TaskErrorCode]>,
+    timeout_micros: Option<u64>,
+) -> String {
+    let stored = StoredStepOptionsText {
+        retry_policy: retry_policy.map(|policy| StoredRetryPolicy {
+            max_retries: policy.max_retries,
+            intervals_micros: &policy.intervals_micros,
+            backoff_strategy: policy.backoff_strategy,
+            jitter_percent: policy.jitter_percent,
+            max_delay_micros: policy.max_delay_micros,
+            retry_for: retry_for
+                .unwrap_or_default()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        }),
+        good_until: None,
+        timeout_micros,
+    };
+    serde_json::to_string(&stored).expect("stored step options encode to JSON")
+}
+
+/// The stored text of an inline step task, in the key order of
+/// [`StoredTaskOptions`].
+#[derive(Serialize)]
+struct StoredStepOptionsText<'a> {
+    retry_policy: Option<StoredRetryPolicy<'a>>,
+    good_until: Option<String>,
+    timeout_micros: Option<u64>,
+}
+
 /// The stored text of a database step task, in the key order of
 /// [`StoredTaskOptions`].
 #[derive(Serialize)]

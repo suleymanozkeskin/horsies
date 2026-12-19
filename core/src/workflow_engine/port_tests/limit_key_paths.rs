@@ -26,7 +26,7 @@ use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
 };
 use crate::core::history::enqueue::{
-    prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendItem,
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
 use crate::workflow_engine::args_merge::encode_plain_json_bytes;
 use crate::workflow_engine::durable::{
@@ -117,7 +117,9 @@ fn plain_then_keyed() -> GraphBlueprint {
 /// Sends the keyed task with the run limit as a client declares it.
 async fn send_keyed(h: &GraphTestHarness) -> Uuid {
     let mut item = TaskSendItem::new(KEYED_TASK, h.task_class_id, INPUT.to_vec());
-    item.declared_run_limit = Some(DeclaredRunLimit::input_field(LIMIT, KEY_FIELD, KEY_JSON));
+    item.declared_run_limit = Some(DeclaredRunLimitBinding::input_field(
+        LIMIT, KEY_FIELD, KEY_JSON,
+    ));
     let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
     let answer = send_task(
         &h.pool,
@@ -290,7 +292,8 @@ async fn a_sent_run_a_graph_node_after_the_build_and_durable_steps_of_one_key_sh
     assert_eq!(entry_state(&h, durable_step).await, WAITS_FOR_PLACE);
     assert_eq!(entry_state(&h, other_step).await, HOLDS_PLACE);
 
-    let send_key = DeclaredRunLimit::input_field(LIMIT, KEY_FIELD, KEY_JSON).limit_key_digest;
+    let send_key =
+        DeclaredRunLimitBinding::input_field(LIMIT, KEY_FIELD, KEY_JSON).limit_key_digest;
     let same_key_runs = [
         RunSubject::TaskRun(sent),
         RunSubject::TaskRun(graph_node),

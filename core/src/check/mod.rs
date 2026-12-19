@@ -29,12 +29,13 @@ pub use client_problem::{
     CheckSubject, ClientCheckCode, ClientCheckCodeRefused, ClientCheckProblem,
 };
 pub use declared::{
-    DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings,
-    DeclaredCodeSchedule, DeclaredDefinitions, DeclaredHookDeadline, DeclaredHookTarget,
-    DeclaredMaxDelayMicros, DeclaredNumber, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
-    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
-    DeclaredSignal, DeclaredStripes, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
-    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    stored_step_options_text, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
+    DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredHookDeadline,
+    DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber, DeclaredQueue, DeclaredQueueCap,
+    DeclaredRetention, DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit,
+    DeclaredScheduleTarget, DeclaredSign, DeclaredSignal, DeclaredStripes, DeclaredTask,
+    DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion,
 };
 pub use inputs::{
     BodyKind, DurableBodyScan, RetryCodeDeclaration, WakeUpTimeLimit, BODY_SCAN_DEPTH_MAXIMUM,

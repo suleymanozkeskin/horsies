@@ -335,53 +335,53 @@ describe("a name or a version that the code registry cannot hold registers no bo
   });
 });
 
-describe("a text with a lone surrogate is one problem with the code of its cause", () => {
+describe("a text with a lone surrogate is one TEXT_NOT_UTF8 whose subject names the text", () => {
   const lone = "\uD800x";
 
-  it("a task, a queue, a run limit and a published value name are NAME_INVALID", () => {
-    assertBoth(tasks(taskNamed(lone)), [["NAME_INVALID", `task ${lone}`]]);
-    assertBoth(tasks(taskNamed("occ_lone_queue", { queue: Queue(lone, { priority: 1 }) })), [["NAME_INVALID", `queue ${lone}`]]);
+  it("a task, a queue, a run limit and a published value name", () => {
+    assertBoth(tasks(taskNamed(lone)), [["TEXT_NOT_UTF8", "task name"]]);
+    assertBoth(tasks(taskNamed("occ_lone_queue", { queue: Queue(lone, { priority: 1 }) })), [["TEXT_NOT_UTF8", "queue name"]]);
     assertBoth(tasks(taskNamed("occ_lone_limit", { runLimit: RunLimit(lone, { initialMaxOpen: 1, whenFull: "REFUSE" }) })), [
-      ["NAME_INVALID", `run limit ${lone}`],
+      ["TEXT_NOT_UTF8", "run limit name"],
     ]);
     assertBoth(tasks(taskNamed("occ_lone_published", { published: [definePublishedValue({ name: lone, value: h.int() })] })), [
-      ["NAME_INVALID", "task occ_lone_published"],
+      ["TEXT_NOT_UTF8", "task occ_lone_published published value name"],
     ]);
   });
 
-  it("the key field of a run limit is NAME_INVALID", () => {
+  it("the key field of a run limit", () => {
     const limit = RunLimit("occ_keyed", { initialMaxOpen: 1, whenFull: "REFUSE" }).perKey((input: number) => input, { field: lone });
 
-    assertBoth(tasks(taskNamed("occ_lone_key", { runLimit: limit })), [["NAME_INVALID", "run limit occ_keyed"]]);
+    assertBoth(tasks(taskNamed("occ_lone_key", { runLimit: limit })), [["TEXT_NOT_UTF8", "run limit occ_keyed key field"]]);
   });
 
-  it("a workflow, a signal, a wait target and an end hook target name are NAME_INVALID", () => {
+  it("a workflow, a signal, a wait target and an end hook target name", () => {
     const unlisted = taskNamed(lone);
 
-    assertBoth(durables(durableNamed(lone)), [["NAME_INVALID", `workflow ${lone}`]]);
+    assertBoth(durables(durableNamed(lone)), [["TEXT_NOT_UTF8", "workflow name"]]);
     assertBoth(durables(durableNamed("occ_lone_signal", { signals: [defineSignal({ name: lone, payload: h.int(), bufferLimit: 1 })] })), [
-      ["NAME_INVALID", "workflow occ_lone_signal"],
+      ["TEXT_NOT_UTF8", "workflow occ_lone_signal signal name"],
     ]);
-    assertBoth(durables(durableNamed("occ_lone_wait", { waitsOn: [unlisted] })), [["NAME_INVALID", "workflow occ_lone_wait version 1"]]);
+    assertBoth(durables(durableNamed("occ_lone_wait", { waitsOn: [unlisted] })), [["TEXT_NOT_UTF8", "workflow occ_lone_wait version 1 wait target name"]]);
     assertBoth(durables(durableNamed("occ_lone_hook", { endHooks: [EndHook.task(unlisted)] })), [
-      ["NAME_INVALID", "workflow occ_lone_hook version 1"],
+      ["TEXT_NOT_UTF8", "workflow occ_lone_hook version 1 end hook target name"],
     ]);
   });
 
-  it("a schedule name and a schedule target name are NAME_INVALID", () => {
-    assertBoth(scheduled({ name: lone }), [["NAME_INVALID", `schedule ${lone}`]]);
+  it("a schedule name and a schedule target name", () => {
+    assertBoth(scheduled({ name: lone }), [["TEXT_NOT_UTF8", "schedule name"]]);
     assertBoth(scheduled({ target: taskNamed(lone) }), [
-      ["NAME_INVALID", `task ${lone}`],
-      ["NAME_INVALID", "schedule occ_schedule"],
+      ["TEXT_NOT_UTF8", "task name"],
+      ["TEXT_NOT_UTF8", "schedule occ_schedule schedule target name"],
     ]);
   });
 
-  it("an error code is ERROR_CODE_TEXT_INVALID, a time zone TIME_ZONE_UNKNOWN, a cron text CRON_EXPRESSION_MALFORMED", () => {
+  it("an error code, a time zone and a cron text", () => {
     const code = `E${lone}`;
 
-    assertBoth(tasks(taskNamed("occ_lone_error", { errors: [defineError(code)] })), [["ERROR_CODE_TEXT_INVALID", `error code ${code}`]]);
-    assertBoth(scheduled({ timezone: lone }), [["TIME_ZONE_UNKNOWN", "schedule occ_schedule"]]);
-    assertBoth(scheduled({ pattern: SchedulePattern.cron(`0 0 * * ${lone}`) }), [["CRON_EXPRESSION_MALFORMED", "schedule occ_schedule"]]);
+    assertBoth(tasks(taskNamed("occ_lone_error", { errors: [defineError(code)] })), [["TEXT_NOT_UTF8", "error code of task occ_lone_error"]]);
+    assertBoth(scheduled({ timezone: lone }), [["TEXT_NOT_UTF8", "schedule occ_schedule time zone"]]);
+    assertBoth(scheduled({ pattern: SchedulePattern.cron(`0 0 * * ${lone}`) }), [["TEXT_NOT_UTF8", "schedule occ_schedule pattern text"]]);
   });
 });
 
@@ -411,6 +411,97 @@ describe("a declared length reaches the check as given", () => {
     assertBoth(tasks(taskNamed("occ_fraction", { timeout: Duration.microseconds(30_000_000.5) })), [
       ["DURATION_NOT_WHOLE_MICROSECONDS", "task occ_fraction"],
     ]);
+  });
+});
+
+describe("a graph node id with a lone surrogate is TEXT_NOT_UTF8 in the client", () => {
+  it("check names the text and does not reach the bridge", () => {
+    const task = defineTask({
+      name: "occ_node_id_task",
+      input: h.int(),
+      output: h.int(),
+      execution: "SHARED_ASYNC",
+      queue: QUEUE,
+      timeout: Duration.seconds(30),
+      retry: Retry.none(),
+      retention: Retention.days(7),
+    });
+
+    const graph = defineGraph({
+      name: "occ_node_id_graph",
+      version: 1,
+      input: h.int(),
+      output: h.int(),
+      execution: "SHARED_ASYNC",
+      queue: QUEUE,
+      deadline: Duration.minutes(5),
+      retention: Retention.days(7),
+    });
+
+    const definitions = Definitions({
+      tasks: [implement(task, async (_attempt, input) => ok(input))],
+      workflows: [
+        implement(graph, {
+          checkInputs: [1],
+          build(g, input) {
+            const node = g.task("a\uD800", task, input);
+
+            return g.end({ output: node, completesWhen: AllOf([node]) });
+          },
+        }),
+      ],
+    });
+
+    assert.deepEqual(checked(definitions), [["TEXT_NOT_UTF8", "workflow occ_node_id_graph version 1 check input 0"]]);
+  });
+});
+
+describe("a schedule pattern goes to the core check with the rest", () => {
+  it("a malformed pattern and a bad time zone are both reported", () => {
+    assertBoth(scheduled({ pattern: SchedulePattern.cron("bad"), timezone: "Nope/Zone" }), [
+      ["TIME_ZONE_UNKNOWN", "schedule occ_schedule"],
+      ["CRON_EXPRESSION_MALFORMED", "schedule occ_schedule"],
+    ]);
+  });
+});
+
+describe("config causes have their own codes", () => {
+  it("a negative length is DURATION_NOT_ABOVE_ZERO and a duplicate app database is APP_DATABASE_NAME_REPEATED", () => {
+    const definitions = tasks(taskNamed("occ_cfg_task"));
+
+    const negative = Horsies.create(definitions, {
+      database: { url: UNREACHABLE_URL },
+      worker: {
+        name: "occ",
+        sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) },
+        beatInterval: Duration.seconds(-1),
+      },
+    });
+
+    assert.equal(negative.kind, "ERR");
+    assert.ok(negative.kind === "ERR" ? negative.error.problems.some((p) => p.code === "DURATION_NOT_ABOVE_ZERO") : false);
+
+    const database = { name: "ledger", url: UNREACHABLE_URL, relayWake: { kind: "LISTEN_ON_DATABASE_URL" as const } };
+
+    const duplicate = Horsies.create(definitions, {
+      database: { url: UNREACHABLE_URL },
+      appDatabases: [database, database],
+    });
+
+    assert.equal(duplicate.kind, "ERR");
+    assert.ok(duplicate.kind === "ERR" ? duplicate.error.problems.some((p) => p.code === "APP_DATABASE_NAME_REPEATED") : false);
+  });
+
+  it("an isolated task with LEAVE_TO_BODY sends its grace as Python does", () => {
+    const def = taskNamed("occ_leave", { execution: "ISOLATED", onStopRequest: "LEAVE_TO_BODY", cancelGrace: Duration.seconds(3) });
+    const serialized = serializeDefinitions(tasks(def));
+
+    // SAFETY: the test reads the placement of the one task of the serialized bundle by its contract shape.
+    const bundle = JSON.parse(serialized.bundleJson) as {
+      readonly definitions: { readonly tasks: readonly { readonly placement: { readonly cancel_grace_micros: unknown } }[] };
+    };
+
+    assert.deepEqual(bundle.definitions.tasks.map((t) => t.placement.cancel_grace_micros), [3_000_000]);
   });
 });
 

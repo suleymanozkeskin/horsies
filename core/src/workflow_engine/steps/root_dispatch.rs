@@ -934,7 +934,7 @@ pub(super) async fn prepare_task_root_in(
         options_id: meta.options_id,
         run_limit_id: meta.run_limit_id,
         priority,
-        max_attempts: spec.max_attempts,
+        max_attempts: meta.max_attempts,
         input,
         deadline,
         deadline_scope,

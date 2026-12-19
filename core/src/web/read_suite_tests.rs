@@ -419,14 +419,14 @@ async fn the_holders_of_an_unknown_limit_answer_404_and_a_bad_key_400() {
 async fn send_keyed_task(fx: &TaskSendFixture, field_bytes: &[u8], tag: &str) -> Uuid {
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
     use crate::core::history::enqueue::{
-        prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendItem,
+        prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
     };
     let mut item = TaskSendItem::new(
         "wait_per_field_task",
         fx.period_14d_class,
         format!(r#"{{"tag":"{tag}"}}"#).into_bytes(),
     );
-    item.declared_run_limit = Some(DeclaredRunLimit::input_field(
+    item.declared_run_limit = Some(DeclaredRunLimitBinding::input_field(
         "wait_per_field",
         "tenant",
         field_bytes,

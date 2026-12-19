@@ -151,9 +151,9 @@ fn duration_refusal(
         DeclaredNumber::Whole(value) => {
             (!(minimum..=maximum).contains(value)).then_some(DurationRefusal::OutsideBound)
         }
-        DeclaredNumber::WholeOutside64Bits { text } => match text.starts_with('-') {
-            true => Some(DurationRefusal::NotAboveZero),
-            false => Some(DurationRefusal::OutsideBound),
+        DeclaredNumber::WholeOutside64Bits { sign, .. } => match sign {
+            crate::check::DeclaredSign::Negative => Some(DurationRefusal::NotAboveZero),
+            crate::check::DeclaredSign::Positive => Some(DurationRefusal::OutsideBound),
         },
         DeclaredNumber::NotWhole { text } => match text.parse::<f64>() {
             Ok(value) if value <= 0.0 => Some(DurationRefusal::NotAboveZero),
@@ -549,10 +549,19 @@ fn checked_schedule(
         CATCH_UP_BOUND,
     );
     let target = checked_schedule_target(found, &owner, &schedule.target);
+    let pattern = match crate::worker::scheduler::calculator::parse_schedule_pattern(
+        &schedule.pattern_text,
+    ) {
+        Ok(pattern) => Some(pattern),
+        Err(cause) => {
+            found.add(cause.check_code(), &owner, &cause.to_string());
+            None
+        }
+    };
     Some(CodeScheduleDeclaration {
         name: schedule.name.clone(),
         target: target?,
-        pattern: schedule.pattern.clone(),
+        pattern: pattern?,
         time_zone: schedule.time_zone.clone(),
         catch_up: catch_up?,
         input: schedule.input.clone(),

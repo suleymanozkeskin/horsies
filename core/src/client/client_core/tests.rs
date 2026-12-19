@@ -1365,7 +1365,11 @@ async fn a_call_with_its_own_give_up_after_longer_than_the_app_bound_keeps_tryin
 async fn a_replay_test_on_a_database_that_was_never_installed_reports_no_run() {
     let database = TestDatabase::create_empty().await;
     let client = client_on(database.url());
-    let operation = crate::operations::ops::replay_test::ReplayTest::new(Arc::new(app_code()), 10);
+    let operation = crate::operations::ops::replay_test::ReplayTest::new(
+        Arc::new(app_code()),
+        Arc::new(empty_definitions()),
+        10,
+    );
 
     let report = client
         .run(operation, CallForm::Async)

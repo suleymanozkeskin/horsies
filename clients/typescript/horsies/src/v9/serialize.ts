@@ -23,6 +23,7 @@ import { UTF8_DECODER } from "./ids.ts";
 import { HorsiesDefect } from "../defect.ts";
 import { schedulePatternText } from "./schedule_checks.ts";
 import { durationToMicros, MICROS_PER_DAY, MICROS_PER_SECOND } from "./units.ts";
+import { getAddon, unwrapSync } from "./bridge.ts";
 import type {
   CapInternal,
   DatabaseStepTaskDefinitionInternal,
@@ -49,6 +50,11 @@ import type {
   Duration,
   ValueCodec,
 } from "./types.ts";
+
+/** `true` when JSON text holds the escape of a lone surrogate (bytes `\ud800` to `\udfff`). Pure. */
+function hasLoneSurrogateEscape(text: string): boolean {
+  return /\\u[dD][89abAB][0-9a-fA-F]{2}/u.test(text);
+}
 
 
 export interface SerializedDefinitions {
@@ -118,9 +124,7 @@ function serializeCap(cap: CapInternal): unknown {
 function cancelGraceOf(execution: ExecutionInternal): number | null {
   switch (execution._mode) {
     case "ISOLATED":
-      return execution._onStopRequest === "KILL_AFTER_GRACE" && execution._grace !== undefined
-        ? declaredMicros(execution._grace, "execution.cancelGrace")
-        : null;
+      return execution._grace === undefined ? null : declaredMicros(execution._grace, "execution.cancelGrace");
     case "SHARED_ASYNC":
     case "SHARED_THREAD":
       return execution._grace === undefined ? null : declaredMicros(execution._grace, "execution.cancelGrace");
@@ -230,8 +234,8 @@ function serializeRetry(retry: RetryInternal<AnyErrorDefinition> | undefined): u
 }
 
 /**
- * The stored task options text that the core reads for the retry of an inline or a database step (`retry_policy` and
- * `timeout_micros`). `null` when the task has no retry policy: the step has one attempt. Pure.
+ * The stored step-options text that the core writes from the task's typed retry declaration and timeout, for the
+ * retry of an inline or database step. `null` when the task has no retry policy: the step has one attempt. Pure.
  */
 export function storedStepOptionsText(
   retry: RetryInternal<AnyErrorDefinition> | undefined,
@@ -241,33 +245,37 @@ export function storedStepOptionsText(
     return null;
   }
 
-  const { strings } = retryCodeStrings(retry);
+  const { codes } = retryCodeStrings(retry);
 
-  const policy =
+  const backoff =
     retry._kind === "FIXED"
       ? {
-          max_retries: retry._maxAttempts - 1,
-          intervals_micros: fixedIntervalsOf(retry).map((interval) => durationToMicros(interval, "retry.intervals")),
-          backoff_strategy: "fixed",
-          jitter_percent: retry._jitterPct,
-          retry_for: strings,
+          kind: "FIXED",
+          intervals_micros: fixedIntervalsOf(retry).map((interval) => declaredMicros(interval, "retry.intervals")),
         }
       : {
-          max_retries: retry._maxAttempts - 1,
-          intervals_micros: [durationToMicros(exponentialBaseOf(retry), "retry.base")],
-          backoff_strategy: "exponential",
-          jitter_percent: retry._jitterPct,
-          ...(retry._maxDelay !== undefined
-            ? { max_delay_micros: durationToMicros(retry._maxDelay, "retry.maxDelay") }
-            : {}),
-          retry_for: strings,
+          kind: "EXPONENTIAL",
+          base_micros: declaredMicros(exponentialBaseOf(retry), "retry.base"),
+          max_delay_micros: retry._maxDelay !== undefined ? declaredMicros(retry._maxDelay, "retry.maxDelay") : null,
         };
 
-  return JSON.stringify({
-    retry_policy: policy,
-    good_until: null,
-    timeout_micros: durationToMicros(timeout, "timeout"),
+  const retryJson = JSON.stringify({
+    kind: "RETRY_ON",
+    codes,
+    max_attempts: retry._maxAttempts,
+    jitter_percent: retry._jitterPct,
+    backoff,
   });
+
+  const outcome = unwrapSync("storedStepOptions", () =>
+    getAddon().storedStepOptions(retryJson, durationToMicros(timeout, "timeout")),
+  );
+
+  if (!outcome.ok) {
+    throw new HorsiesDefect("storedStepOptions", outcome.detail ?? "the core refused the retry declaration");
+  }
+
+  return outcome.value ?? null;
 }
 
 function serializeHookTarget(hook: EndHookInternal<unknown>): unknown {
@@ -364,7 +372,6 @@ export function serializeDefinitions(
   const durableManifestEntries: {
     readonly name: string;
     readonly version: number;
-    readonly max_steps_per_segment: number;
   }[] = [];
 
   const graphManifestEntries: { readonly name: string; readonly version: number }[] = [];
@@ -586,7 +593,6 @@ export function serializeDefinitions(
       durableManifestEntries.push({
         name: durDef.name,
         version: durDef.version,
-        max_steps_per_segment: durDef._maxStepsPerSegment,
       });
 
       const bodySource = impl._durableBody !== undefined ? impl._durableBody.toString() : "";
@@ -753,12 +759,20 @@ export function serializeDefinitions(
               // Malformed blueprint JSON will be caught by core check.
             }
 
-            blueprintsDto.push({
-              workflow_name: graphDef.name,
-              version: graphDef.version,
-              check_input_utf8: UTF8_DECODER.decode(checkInputBytes),
-              blueprint_json: blueprintJson,
-            });
+            if (hasLoneSurrogateEscape(blueprintJson)) {
+              hostProblemsDto.push({
+                code: "TEXT_NOT_UTF8",
+                subject: checkInputSubject,
+                detail: "a blueprint node id holds a lone surrogate that UTF-8 cannot encode",
+              });
+            } else {
+              blueprintsDto.push({
+                workflow_name: graphDef.name,
+                version: graphDef.version,
+                check_input_utf8: UTF8_DECODER.decode(checkInputBytes),
+                blueprint_json: blueprintJson,
+              });
+            }
           } catch (err) {
             hostProblemsDto.push(
               ...toHostProblemDtos([

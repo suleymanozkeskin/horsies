@@ -429,7 +429,7 @@ describe("buildGraphBlueprintJson v2 blueprint encoding", () => {
     const t1Body = (bp.nodes[3]!.body as { readonly TASK: Record<string, unknown> }).TASK;
 
     assert.equal(t1Body["task_name"], "fetch_item");
-    assert.equal(t1Body["max_attempts"], 3);
+    assert.equal("max_attempts" in t1Body, false);
     assert.equal(t1Body["publish_as"], "progress");
     assert.equal(t1Body["run_limit_key_field"], "tenantId");
     // The key value as a send of the node's input carries it: the plain canonical JSON of the key.

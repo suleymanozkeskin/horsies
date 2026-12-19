@@ -41,7 +41,7 @@ use crate::core::defaults::LOCK_NS_LIMIT_KEY;
 use crate::core::history::commands::{CloseOptions, CoverageOptions, DropOptions};
 use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::enqueue::{
-    prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendItem, TaskSendTrace,
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem, TaskSendTrace,
 };
 use crate::core::history::identity::uuid7::{mint_engine_v8_id, mint_task_id, mint_task_id_at};
 use crate::core::history::periods::aligned_range_for_date;
@@ -111,7 +111,7 @@ async fn send_and_fail_plain_task_in_class(
     retention_class_id: i16,
     plain_input: &[u8],
     once: Option<SendOnce>,
-    declared_limit: Option<DeclaredRunLimit>,
+    declared_limit: Option<DeclaredRunLimitBinding>,
     cfg: &PrepareSendConfig<'_>,
 ) -> Uuid {
     seed_error_code(fx, 9101, "CUSTOM_FAIL").await;
@@ -183,7 +183,7 @@ async fn send_and_fail_plain_task(
     task_name: &str,
     plain_input: &[u8],
     once: Option<SendOnce>,
-    declared_limit: Option<DeclaredRunLimit>,
+    declared_limit: Option<DeclaredRunLimitBinding>,
     cfg: &PrepareSendConfig<'_>,
 ) -> Uuid {
     send_and_fail_plain_task_in_class(
@@ -973,7 +973,7 @@ async fn inline_caller_tx_rerun_rolls_back_and_limited_inline_rerun_takes_no_lim
     );
 
     // 2. Unkeyed LIMITED inline rerun inserts state = 7 with NO limit-key lock held!
-    let declared_limit = DeclaredRunLimit::whole("wait_whole");
+    let declared_limit = DeclaredRunLimitBinding::whole("wait_whole");
     let src_limited = send_and_fail_plain_task(
         &fx,
         "wait_whole_task",

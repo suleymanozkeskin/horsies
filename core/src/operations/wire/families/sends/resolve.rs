@@ -32,7 +32,9 @@ use crate::broker::workflow_reads::{
 use crate::catalog::DeployCode;
 use crate::check::CheckedClient;
 use crate::client::{Connected, IdClock, SendsAndStarts};
-use crate::core::history::enqueue::{DeclaredRunLimit, PrepareSendConfig, SendValidationError};
+use crate::core::history::enqueue::{
+    DeclaredRunLimitBinding, PrepareSendConfig, SendValidationError,
+};
 use crate::core::history::identity::uuid7::{mint_task_id_at, mint_workflow_id, Uuid7Error};
 use crate::core::history::reads::TaskReadOutcome;
 use crate::core::history::rerun::TaskRerunError;
@@ -265,7 +267,7 @@ pub(crate) fn max_attempts_of_options(options: &[u8]) -> Result<i16, Failure> {
 pub(crate) struct TaskRerunSource {
     pub task_name: String,
     pub retention_class_id: i16,
-    pub run_limit: Option<DeclaredRunLimit>,
+    pub run_limit: Option<DeclaredRunLimitBinding>,
 }
 
 /// The name and the scope of a run limit.
@@ -353,7 +355,7 @@ pub(crate) async fn rerun_limit_in(
     run_limit_id: Option<i32>,
     source_key: Option<Uuid>,
     site: &CallSite,
-) -> Result<Option<DeclaredRunLimit>, Failure> {
+) -> Result<Option<DeclaredRunLimitBinding>, Failure> {
     let Some(run_limit_id) = run_limit_id else {
         return Ok(None);
     };
@@ -380,12 +382,12 @@ fn rerun_limit_of(
     scope: i16,
     source_key: Option<Uuid>,
     site: &CallSite,
-) -> Result<DeclaredRunLimit, Failure> {
+) -> Result<DeclaredRunLimitBinding, Failure> {
     let scope = RunLimitScope::from_i16(scope).map_err(|error| error.failure(site))?;
     match (scope, source_key) {
-        (RunLimitScope::WholeLimit, _) => Ok(DeclaredRunLimit::whole(name)),
-        (RunLimitScope::CreatingRun, _) => Ok(DeclaredRunLimit::creating_run(name, None)),
-        (RunLimitScope::InputField, Some(limit_key_digest)) => Ok(DeclaredRunLimit {
+        (RunLimitScope::WholeLimit, _) => Ok(DeclaredRunLimitBinding::whole(name)),
+        (RunLimitScope::CreatingRun, _) => Ok(DeclaredRunLimitBinding::creating_run(name, None)),
+        (RunLimitScope::InputField, Some(limit_key_digest)) => Ok(DeclaredRunLimitBinding {
             limit_name: name,
             scope,
             limit_key_digest,

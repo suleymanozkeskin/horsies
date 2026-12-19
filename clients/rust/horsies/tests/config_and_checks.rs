@@ -1030,7 +1030,10 @@ fn config_refuses_duplicate_app_database_and_sub_ms_relay_poll() {
             )),
     )
     .expect_err("duplicate app database name must fail");
-    assert!(has_code(&err, CheckProblemCode::ValueOutOfBound), "{err:?}");
+    assert!(
+        has_code(&err, CheckProblemCode::AppDatabaseNameRepeated),
+        "{err:?}"
+    );
 
     let err = Client::create(
         Definitions::new().task::<HighQueueTask>(),
@@ -2478,4 +2481,38 @@ fn a_duration_with_a_part_below_a_microsecond_is_one_core_problem() {
     for (definitions, expected) in cases {
         refused_with(definitions, &expected);
     }
+}
+
+#[test]
+fn a_relay_poll_interval_with_a_part_below_a_microsecond_is_duration_not_whole_microseconds() {
+    let err = Client::create(
+        Definitions::new().task::<HighQueueTask>(),
+        Config::new(Database::new(UNUSED_DB)).app_database(AppDatabase::new(
+            "submicro",
+            APP_DB_URL,
+            RelayWake::Poll(Duration::new(1, 1_500)),
+        )),
+    )
+    .expect_err("a sub-microsecond relay poll interval must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::DurationNotWholeMicroseconds),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_schedule_of_an_unlisted_target_with_a_bad_pattern_reports_both_problems() {
+    let err = horsies::check(&Definitions::new().schedule(Schedule::new(
+        "unlisted_bad_pattern",
+        HighQueueTask::call(()),
+        SchedulePattern::cron("not a cron"),
+        Tz::UTC,
+        1,
+    )))
+    .expect_err("the unlisted target and the bad pattern are both refused");
+    assert!(
+        has_code(&err, CheckProblemCode::DefinitionReferencedNotListed)
+            && has_code(&err, CheckProblemCode::CronExpressionMalformed),
+        "{err:?}"
+    );
 }

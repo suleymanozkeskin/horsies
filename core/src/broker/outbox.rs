@@ -2964,7 +2964,7 @@ mod tests {
     use crate::core::defaults::TEXT_FORM_MAX_DEFERRED_CALL;
     use crate::core::history::commands::{CloseOptions, DropOptions};
     use crate::core::history::enqueue::{
-        prepare_task_send, prepare_task_send_batch, DeclaredRunLimit, PrepareSendConfig,
+        prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
         TaskSendBatch, TaskSendDue, TaskSendItem,
     };
     use crate::core::history::identity::uuid7::mint_task_id;
@@ -3423,7 +3423,7 @@ mod tests {
             CallRefusedAtApply::RunLimitFull {
                 item_index: 0,
                 run_limit_id: 42,
-                limit_key_digest: DeclaredRunLimit::whole("refuse_whole").limit_key_digest,
+                limit_key_digest: DeclaredRunLimitBinding::whole("refuse_whole").limit_key_digest,
             },
             CallRefusedAtApply::DeployRefused {
                 item_index: 1,
@@ -3668,7 +3668,7 @@ mod tests {
         let fx = TaskSendFixture::new().await;
         let db_name = AppDatabaseName::parse("main").expect("valid db name");
         let now = fx.db_now().await;
-        let whole_limit = DeclaredRunLimit::whole("refuse_whole");
+        let whole_limit = DeclaredRunLimitBinding::whole("refuse_whole");
         let whole_key = whole_limit.limit_key_digest;
 
         // Fill the single place of `refuse_whole` (max_open = 1) via a direct send.

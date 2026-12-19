@@ -231,6 +231,7 @@ fn worker_config(h: &GraphTestHarness) -> WorkerCoordinatorConfig {
         wake_up_routes: Vec::new(),
         wake_up_isolated_routes: HashMap::new(),
         registered_workflow_versions: RegisteredWorkflowVersions::default(),
+        segment_limits: HashMap::new(),
         wake_up_policy: None,
         claim_limit: crate::broker::claims::ClaimLimit::from_constant(1),
         claim_lease: Duration::from_secs(60),

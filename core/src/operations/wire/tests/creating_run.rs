@@ -4,7 +4,7 @@
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::core::history::enqueue::DeclaredRunLimit;
+use crate::core::history::enqueue::DeclaredRunLimitBinding;
 use crate::operations::wire::families::sends::values::RunLimitWire;
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ValueArea};
 use crate::operations::CallOrigin;
@@ -20,11 +20,11 @@ fn a_creating_run_limit_counts_the_run_that_makes_the_call() {
     let run = Uuid::from_u128(0x77);
     assert_eq!(
         wire.declared(Some(run)),
-        DeclaredRunLimit::creating_run("per_run", Some(run))
+        DeclaredRunLimitBinding::creating_run("per_run", Some(run))
     );
     assert_eq!(
         wire.declared(None),
-        DeclaredRunLimit::creating_run("per_run", None)
+        DeclaredRunLimitBinding::creating_run("per_run", None)
     );
     assert_ne!(wire.declared(Some(run)), wire.declared(None));
 }

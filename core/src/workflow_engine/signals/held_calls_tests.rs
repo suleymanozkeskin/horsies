@@ -26,7 +26,7 @@ use crate::broker::registries::{
 use crate::catalog::{DeployCode, InvalidCallCode, WorkflowRunState};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::RELAY_BATCH;
-use crate::core::history::enqueue::DeclaredRunLimit;
+use crate::core::history::enqueue::DeclaredRunLimitBinding;
 use crate::core::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
 use crate::core::task::send_types::SendOnce;
 use crate::core::value_codec::{
@@ -747,7 +747,7 @@ async fn a_held_signal_or_start_stores_the_refusals_of_the_open_runs_signal_and_
     }
     let mut holder =
         WorkflowStartItem::new("dur.limited", Some(1), h.workflow_class_id, b"{}".to_vec());
-    holder.declared_run_limit = Some(DeclaredRunLimit::whole("held.refuse"));
+    holder.declared_run_limit = Some(DeclaredRunLimitBinding::whole("held.refuse"));
     let holder = prepare_workflow_start(&holder, &Default::default()).expect("holder");
     let _holder = start_workflow(
         &h.pool,
@@ -759,7 +759,7 @@ async fn a_held_signal_or_start_stores_the_refusals_of_the_open_runs_signal_and_
     .await
     .expect("the holder takes the place");
     let mut limited = keyed_item(&h, "dur.limited", "limited-1");
-    limited.declared_run_limit = Some(DeclaredRunLimit::whole("held.refuse"));
+    limited.declared_run_limit = Some(DeclaredRunLimitBinding::whole("held.refuse"));
 
     let full_again = signal_or_start_call(&full_item, b"5", SignalDedup::ByRequestId);
     let full_again = hold_signal_or_start(&h, None, &full_again).await;

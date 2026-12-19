@@ -1871,8 +1871,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::ScheduleOptionNotForTarget => {
             Some(horsies_core::check::CheckProblemCode::ScheduleOptionNotForTarget)
         }
-        CheckProblemCode::CommandNotUtf8 => {
-            Some(horsies_core::check::CheckProblemCode::CommandNotUtf8)
+        CheckProblemCode::TextNotUtf8 => Some(horsies_core::check::CheckProblemCode::TextNotUtf8),
+        CheckProblemCode::AppDatabaseNameRepeated => {
+            Some(horsies_core::check::CheckProblemCode::AppDatabaseNameRepeated)
         }
     }
 }
@@ -2312,8 +2313,9 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::ScheduleOptionNotForTarget => {
             Some(CheckProblemCode::ScheduleOptionNotForTarget)
         }
-        horsies_core::check::CheckProblemCode::CommandNotUtf8 => {
-            Some(CheckProblemCode::CommandNotUtf8)
+        horsies_core::check::CheckProblemCode::TextNotUtf8 => Some(CheckProblemCode::TextNotUtf8),
+        horsies_core::check::CheckProblemCode::AppDatabaseNameRepeated => {
+            Some(CheckProblemCode::AppDatabaseNameRepeated)
         }
     }
 }

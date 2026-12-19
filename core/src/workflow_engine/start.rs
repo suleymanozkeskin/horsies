@@ -20,7 +20,7 @@ use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, DEFAULT_STORED_VALUE_LIMIT_BYTES, DEFINITION_NAME_MAX_BYTES,
     KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, STORED_VALUE_MAXIMUM, TRACE_CARRIER_MAXIMUM,
 };
-use crate::core::history::enqueue::{DeclaredRunLimit, PreparedOnceKey};
+use crate::core::history::enqueue::{DeclaredRunLimitBinding, PreparedOnceKey};
 use crate::core::history::identity::key_horizon::{KeyKeepWindow, KeyKeepWindowError};
 use crate::core::history::identity::keys::workflow_key_digest;
 use crate::core::history::identity::uuid7::{
@@ -96,7 +96,7 @@ pub struct WorkflowStartItem {
     /// Optional `Once(key, keep)` or `Once.forever(key)` idempotency key specification.
     pub once: Option<SendOnce>,
     /// Run limit declared on the caller's workflow definition, if any.
-    pub declared_run_limit: Option<DeclaredRunLimit>,
+    pub declared_run_limit: Option<DeclaredRunLimitBinding>,
     /// Optional producer trace context (`trace_carrier <= 4,096` UTF-8 bytes).
     pub trace: Option<WorkflowStartTrace>,
     /// Optional explicit start timestamp; defaults to the UUIDv7 birth timestamp.
@@ -189,7 +189,7 @@ pub struct PreparedWorkflowStart {
     pub due: WorkflowStartDue,
     pub deadline: WorkflowStartDeadline,
     pub once: Option<PreparedOnceKey>,
-    pub declared_run_limit: Option<DeclaredRunLimit>,
+    pub declared_run_limit: Option<DeclaredRunLimitBinding>,
     pub trace: Option<WorkflowStartTrace>,
 }
 

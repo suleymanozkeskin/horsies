@@ -1300,8 +1300,11 @@ class CheckProblemCode(Enum):
     SCHEDULE_OPTION_NOT_FOR_TARGET = 'SCHEDULE_OPTION_NOT_FOR_TARGET'
     """A schedule names an option that its target does not take: an option of the target call (a schedule takes none), or a task-only option (`priority`, `deadline_after`) on a workflow target."""
 
-    COMMAND_NOT_UTF8 = 'COMMAND_NOT_UTF8'
-    """A part of the launch or the preload command of the worker is not UTF-8 text."""
+    TEXT_NOT_UTF8 = 'TEXT_NOT_UTF8'
+    """A text of a check is not valid UTF-8 (a name, a node id, a worker command); the subject names which text."""
+
+    APP_DATABASE_NAME_REPEATED = 'APP_DATABASE_NAME_REPEATED'
+    """The configuration lists one app database name twice."""
 
 
 class ClientFamily(Enum):

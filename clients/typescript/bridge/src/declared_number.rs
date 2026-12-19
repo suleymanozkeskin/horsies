@@ -13,8 +13,7 @@
 
 use std::fmt;
 
-use horsies_core::check::DeclaredNumber;
-use horsies_core::definitions::SegmentStepLimit;
+use horsies_core::check::{DeclaredNumber, DeclaredSign};
 use horsies_core::host::WorkflowVersionNumber;
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -67,6 +66,7 @@ impl Visitor<'_> for WideNumberVisitor {
         Ok(match i64::try_from(value) {
             Ok(whole) => DeclaredNumber::Whole(whole),
             Err(_) => DeclaredNumber::WholeOutside64Bits {
+                sign: DeclaredSign::Positive,
                 text: value.to_string(),
             },
         })
@@ -96,6 +96,10 @@ fn of_float(value: f64) -> DeclaredNumber {
         // A whole float inside the signed 64-bit range converts exactly.
         (true, true) => DeclaredNumber::Whole(value as i64),
         (true, false) => DeclaredNumber::WholeOutside64Bits {
+            sign: match value.is_sign_negative() {
+                true => DeclaredSign::Negative,
+                false => DeclaredSign::Positive,
+            },
             text: javascript_text(value),
         },
         (false, _) => DeclaredNumber::NotWhole {
@@ -142,14 +146,6 @@ pub fn code_key_version(version: &DeclaredNumber) -> Option<WorkflowVersionNumbe
     WorkflowVersionNumber::new(narrow).ok()
 }
 
-/// The segment limit of a durable body when it is inside its bound
-/// ([`SegmentStepLimit`]); none otherwise. Pure.
-pub fn segment_limit(limit: &DeclaredNumber) -> Option<SegmentStepLimit> {
-    let whole = limit.whole()?;
-    let narrow = u32::try_from(whole).ok()?;
-    SegmentStepLimit::new(narrow).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,7 +163,12 @@ mod tests {
     }
 
     fn outside(text: &str) -> DeclaredNumber {
+        let sign = match text.starts_with('-') {
+            true => DeclaredSign::Negative,
+            false => DeclaredSign::Positive,
+        };
         DeclaredNumber::WholeOutside64Bits {
+            sign,
             text: text.to_owned(),
         }
     }

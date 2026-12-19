@@ -88,7 +88,10 @@ pub fn render_check_rules_module() -> String {
         "{GENERATED_HEADER}\n\"\"\"The rule table of the client checks, from horsies-check-rules.\"\"\"\n\n{PRELUDE}"
     );
     text.push_str("CHECK_RULES: Final[tuple[CheckRule, ...]] = (\n");
-    for rule in &RULES {
+    for rule in RULES
+        .iter()
+        .filter(|rule| rule.clients.includes(Language::Python))
+    {
         text.push_str(&rule_text(rule));
     }
     text.push_str(")\n\n\n");
@@ -110,8 +113,17 @@ mod tests {
     #[test]
     fn the_module_holds_each_rule_of_the_table() {
         let rendered = render_check_rules_module();
-        for rule in &RULES {
+        for rule in RULES
+            .iter()
+            .filter(|rule| rule.clients.includes(Language::Python))
+        {
             assert!(rendered.contains(&format!("code=CheckProblemCode.{},", rule.code)));
+        }
+        for rule in RULES
+            .iter()
+            .filter(|rule| !rule.clients.includes(Language::Python))
+        {
+            assert!(!rendered.contains(&format!("code=CheckProblemCode.{},", rule.code)));
         }
         assert!(rendered.contains("FloorEntry('PATH', 'time.time')"));
     }

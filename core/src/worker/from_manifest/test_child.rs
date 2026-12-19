@@ -20,7 +20,6 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::broker::registries::{SegmentStepLimit, TEST_DURABLE_SEGMENT_STEPS};
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
@@ -245,7 +244,7 @@ fn test_app() -> ChildApp {
         (LEAF_FLOW, leaf_flow()),
     ];
     for (name, body) in bodies {
-        register_test_durable(&mut workflows, name, TEST_DURABLE_SEGMENT_STEPS, body);
+        register_test_durable(&mut workflows, name, body);
     }
     workflows
         .register_graph(&test_key(GRAPH_FLOW), Arc::new(fan_in_graph))
@@ -304,11 +303,10 @@ pub(super) fn test_key(name: &str) -> WorkflowCodeKey {
 pub(super) fn register_test_durable(
     workflows: &mut WorkflowCode,
     name: &str,
-    max_steps_per_segment: SegmentStepLimit,
     body: Arc<dyn DurableBody>,
 ) {
     workflows
-        .register_durable(test_key(name), max_steps_per_segment, body)
+        .register_durable(test_key(name), body)
         .expect("the durable function registers");
 }
 

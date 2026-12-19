@@ -78,7 +78,7 @@ const fn worker_setting_code(cause: WorkerSettingCause) -> CheckProblemCode {
         WorkerSettingCause::NotAboveZero => CheckProblemCode::DurationNotAboveZero,
         WorkerSettingCause::NotWholeMicroseconds => CheckProblemCode::DurationNotWholeMicroseconds,
         WorkerSettingCause::NotWholeSeconds => CheckProblemCode::DurationNotWholeSeconds,
-        WorkerSettingCause::NotUtf8 => CheckProblemCode::CommandNotUtf8,
+        WorkerSettingCause::NotUtf8 => CheckProblemCode::TextNotUtf8,
     }
 }
 
@@ -120,9 +120,17 @@ pub(crate) fn worker_problems(
     let sections = WorkerSections::of(settings, &config.scheduler, definitions);
     let refusals = sections.refusals();
     for refused in &refusals {
+        // The subject of a non-UTF-8 text names the text (its setting).
+        let subject = match refused.cause {
+            WorkerSettingCause::NotUtf8 => format!("worker {}", refused.field),
+            WorkerSettingCause::OutsideBound { .. }
+            | WorkerSettingCause::NotWholeSeconds
+            | WorkerSettingCause::NotWholeMicroseconds
+            | WorkerSettingCause::NotAboveZero => "worker".to_owned(),
+        };
         found.add(
             worker_setting_code(refused.cause),
-            "worker",
+            &subject,
             &refused.to_string(),
         );
     }

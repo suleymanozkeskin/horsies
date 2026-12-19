@@ -133,6 +133,12 @@ export function oneCauseCases(): readonly OneCauseCase[] {
       subject: "task occ_live_waits",
     },
     {
+      label: "a task name with a lone surrogate",
+      definitions: program([taskNamed("occ_live_lone\uD800")]),
+      code: "TEXT_NOT_UTF8",
+      subject: "task name",
+    },
+    {
       label: "a schedule with a cron text of four fields",
       definitions: program([target], [], [cron]),
       code: "CRON_EXPRESSION_MALFORMED",

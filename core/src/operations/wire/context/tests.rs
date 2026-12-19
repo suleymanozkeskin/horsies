@@ -749,25 +749,25 @@ fn recorded_send(run_limit: impl FnOnce(&mut WireOut) -> Value) -> (Value, WireO
 #[test]
 fn a_recorded_send_takes_the_key_of_a_send_with_the_recording_run_as_its_creating_run() {
     use super::requests::SendCall;
-    use crate::core::history::enqueue::DeclaredRunLimit;
+    use crate::core::history::enqueue::DeclaredRunLimitBinding;
 
     let recording_run = uuid::Uuid::from_u128(0x0193_0000_0000_7000_8000_0000_0000_00aa);
     type RunLimitMembers = Box<dyn FnOnce(&mut WireOut) -> Value>;
-    let cases: [(RunLimitMembers, DeclaredRunLimit); 3] = [
+    let cases: [(RunLimitMembers, DeclaredRunLimitBinding); 3] = [
         (
             Box::new(|_| json!({"kind": "whole", "limit": "lim"})),
-            DeclaredRunLimit::whole("lim"),
+            DeclaredRunLimitBinding::whole("lim"),
         ),
         (
             Box::new(|_| json!({"kind": "creating_run", "limit": "lim"})),
-            DeclaredRunLimit::creating_run("lim", Some(recording_run)),
+            DeclaredRunLimitBinding::creating_run("lim", Some(recording_run)),
         ),
         (
             Box::new(|out: &mut WireOut| {
                 let value = out.slot(br#""acme""#);
                 json!({"kind": "input_field", "limit": "lim", "field": "tenant", "value": value})
             }),
-            DeclaredRunLimit::input_field("lim", "tenant", br#""acme""#),
+            DeclaredRunLimitBinding::input_field("lim", "tenant", br#""acme""#),
         ),
     ];
     for (run_limit, expected) in cases {

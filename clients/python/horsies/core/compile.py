@@ -29,7 +29,7 @@ from horsies._reasons import BuiltInCode, CallName, CheckProblemCode, HorsiesDef
 from horsies._outcomes import Err, Ok
 from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection
 from horsies.core.client_checks import HOST_FINDING_CODES, HostProblem, HostSubject, run_client_checks
-from horsies.core.client_checks.bounds import config_bound_problems, definition_bounds, is_unencodable_text
+from horsies.core.client_checks.bounds import config_bound_problems, definition_bounds
 from horsies.core.client_checks.durable_scan import DurableBodyScan
 from horsies.core.client_checks.graph_check import GraphBlueprint
 from horsies.core.client_checks.durable_scan import UNREADABLE_BODY, UNRESOLVED_CHILD, UNRESOLVED_STEP
@@ -663,7 +663,6 @@ def compile_app_code(
                 {
                     'workflow_name': wf.name,
                     'version': wf.version,
-                    'max_steps_per_segment': df_impl._max_steps_per_segment,
                     'is_blocking': not df_impl._is_async,
                     'body': wrap_async_durable_body(df_impl, value_codec=value_codec)
                     if df_impl._is_async
@@ -1127,24 +1126,6 @@ def give_up_after_problem(give_up_after: timedelta | None) -> ConfigProblem | No
     )
 
 
-def schedule_pattern_refusal(definitions: Definitions, call: CallName) -> InvalidConfig | None:
-    """`InvalidConfig` for the schedule patterns that the core cannot parse (`CRON_EXPRESSION_MALFORMED`,
-    `DURATION_NOT_WHOLE_SECONDS`, `VALUE_OUT_OF_BOUND`). `None` when every pattern parses. The core builds the other
-    checks from parsed patterns, so they run after the patterns are fixed. A schedule whose name UTF-8 cannot encode is
-    not asked: the core cannot read the name, and `definition_bounds` refuses it as `NAME_INVALID`. Pure."""
-    from horsies._app import InvalidConfig as PublicInvalidConfig
-
-    schedules = [
-        (sched._name, sched._pattern._text_for_core)
-        for sched in definitions._schedules
-        if not is_unencodable_text(sched._name)
-    ]
-    problems = decode_config_problems(_core.schedule_pattern_problems(schedules))
-    if not problems:
-        return None
-    return PublicInvalidConfig(problems=(problems[0], *problems[1:]), call=call)
-
-
 def client_refusal(
     definitions: Definitions,
     call: CallName,
@@ -1157,11 +1138,10 @@ def client_refusal(
     It checks `give_up_after`, the definitions that the core cannot read (`definition_bounds`: a name that UTF-8 cannot
     encode, an error code that is not text), and, when `settings` is given, the settings of the app that the bridge
     reads in a fixed width (`config_bound_problems`). The core owns every bound of the definitions: it reads each
-    declared number wide and refuses it at its check. Every problem is in the one refusal, after the problems that the
-    core finds in the definitions, so the definitions are refused all at once. A schedule pattern that the core cannot
-    parse is refused with these problems and without the core check of the definitions (`schedule_pattern_refusal`):
-    the core builds its checks from parsed patterns. A host problem is not decided here: `create` sends it, and the
-    core gives it its severity. Pure, no I/O.
+    declared number wide and refuses it at its check, and it parses the text of each schedule pattern with the rest of
+    the check. Every problem is in the one refusal, after the problems that the core finds in the definitions, so the
+    definitions are refused all at once. A host problem is not decided here: `create` sends it, and the core gives it
+    its severity. Pure, no I/O.
     """
     from horsies._app import InvalidConfig as PublicInvalidConfig
 
@@ -1172,11 +1152,7 @@ def client_refusal(
     definition_found = definition_bounds(definitions)
     bounds.extend(definition_found.problems)
     if settings is not None:
-        bounds.extend(config_bound_problems(settings.config))
-    pattern_refusal = schedule_pattern_refusal(definitions, call)
-    if pattern_refusal is not None:
-        refused = (*pattern_refusal.problems, *bounds)
-        return PublicInvalidConfig(problems=(refused[0], *refused[1:]), call=call)
+        bounds.extend(config_bound_problems(settings.config, settings.duplicate_app_databases))
     if not bounds:
         return None
     core_problems: tuple[ConfigProblem, ...] = ()
@@ -1190,10 +1166,12 @@ def client_refusal(
 
 @dataclasses.dataclass(frozen=True)
 class ClientSettings:
-    """The compiled settings of an app, as the bound check reads them: the config of the client. The cluster settings
-    are part of the definitions, whose bounds the core checks."""
+    """The compiled settings of an app, as the bound check reads them: the config of the client, and the app database
+    names that the caller listed more than once (a mapping keeps one entry per name). The cluster settings are part of
+    the definitions, whose bounds the core checks."""
 
     config: Mapping[str, object]
+    duplicate_app_databases: tuple[str, ...] = ()
 
 
 def client_settings_of(
@@ -1207,6 +1185,8 @@ def client_settings_of(
     give_up_after: timedelta | None,
 ) -> ClientSettings:
     """The compiled settings of the arguments of `create`. Pure."""
+    names = [database_entry._name for database_entry in app_databases]
+    duplicates = tuple(name for name in dict.fromkeys(names) if names.count(name) > 1)
     return ClientSettings(
         config=compile_client_config(
             database=database,
@@ -1217,6 +1197,7 @@ def client_settings_of(
             refuse_sends_and_starts=refuse_sends_and_starts,
             give_up_after=give_up_after,
         ),
+        duplicate_app_databases=duplicates,
     )
 
 

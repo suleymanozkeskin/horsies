@@ -45,7 +45,7 @@ use super::{
 use crate::broker::core_rows::column;
 use crate::broker::registries::{RetentionFamily, RunLimitScope};
 use crate::catalog::WorkflowOrigin;
-use crate::core::history::enqueue::DeclaredRunLimit;
+use crate::core::history::enqueue::DeclaredRunLimitBinding;
 use crate::core::task::TaskRunOrigin;
 use crate::db::{ParameterType, TypedStatement};
 use crate::workflow_engine::start::{
@@ -75,7 +75,7 @@ static LOAD_WORKFLOW_FIRE_TARGET: TypedStatement = TypedStatement::new(
 pub(super) struct WorkflowFireTarget {
     workflow_name: String,
     version: i16,
-    declared_run_limit: Option<DeclaredRunLimit>,
+    declared_run_limit: Option<DeclaredRunLimitBinding>,
 }
 
 /// What a schedule's fire makes runs of.
@@ -365,7 +365,7 @@ fn declared_fire_limit(
     version: i16,
     scope: Option<i16>,
     limit_name: Option<String>,
-) -> Result<Option<DeclaredRunLimit>, ScheduleError> {
+) -> Result<Option<DeclaredRunLimitBinding>, ScheduleError> {
     let (scope, limit_name) = match (scope, limit_name) {
         (None, None) => return Ok(None),
         (Some(scope), Some(limit_name)) => (scope, limit_name),
@@ -378,8 +378,10 @@ fn declared_fire_limit(
         panic!("version {version} of workflow {workflow_name:?}: run limit scope: {cause}")
     });
     match scope {
-        RunLimitScope::WholeLimit => Ok(Some(DeclaredRunLimit::whole(limit_name))),
-        RunLimitScope::CreatingRun => Ok(Some(DeclaredRunLimit::creating_run(limit_name, None))),
+        RunLimitScope::WholeLimit => Ok(Some(DeclaredRunLimitBinding::whole(limit_name))),
+        RunLimitScope::CreatingRun => Ok(Some(DeclaredRunLimitBinding::creating_run(
+            limit_name, None,
+        ))),
         RunLimitScope::InputField => Err(ScheduleError::InputFieldRunLimitNotSupported {
             target_name: workflow_name.to_owned(),
         }),
@@ -853,11 +855,11 @@ mod pure_tests {
         let whole = declared_fire_limit("wf", 1, Some(1), Some("lim".to_owned()))
             .expect("whole")
             .expect("a limit");
-        assert_eq!(whole, DeclaredRunLimit::whole("lim"));
+        assert_eq!(whole, DeclaredRunLimitBinding::whole("lim"));
         let creating = declared_fire_limit("wf", 1, Some(3), Some("lim".to_owned()))
             .expect("creating run")
             .expect("a limit");
-        assert_eq!(creating, DeclaredRunLimit::creating_run("lim", None));
+        assert_eq!(creating, DeclaredRunLimitBinding::creating_run("lim", None));
         assert!(matches!(
             declared_fire_limit("wf", 1, Some(2), Some("lim".to_owned())),
             Err(ScheduleError::InputFieldRunLimitNotSupported { target_name }) if target_name == "wf"

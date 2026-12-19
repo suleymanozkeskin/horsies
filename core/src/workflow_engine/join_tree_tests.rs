@@ -404,7 +404,6 @@ fn v2_nested_doc() -> serde_json::Value {
         "task_name": "t.a",
         "queue_override": null,
         "priority_override": null,
-        "max_attempts": 1,
         "static_input_json": null,
         "input_bindings": [],
         "publish_as": null,

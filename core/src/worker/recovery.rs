@@ -1813,14 +1813,14 @@ mod dead_worker_releaser_tests {
     /// passed: no holder, no waiter, and the place reuse delay over.
     #[tokio::test]
     async fn a_recovery_turn_sweeps_a_run_limit_key_whose_idle_time_passed() {
-        use crate::core::history::enqueue::DeclaredRunLimit;
+        use crate::core::history::enqueue::DeclaredRunLimitBinding;
 
         let fx = TaskSendFixture::new().await;
         let releaser = TaskEndDeadWorkerReleaser::new(
             crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
         );
         let mut item = TaskSendItem::new("wait_reuse_task", fx.period_14d_class, b"w".to_vec());
-        item.declared_run_limit = Some(DeclaredRunLimit::whole("wait_reuse"));
+        item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wait_reuse"));
         let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).unwrap();
         let sent = send_task(
             &fx.core,

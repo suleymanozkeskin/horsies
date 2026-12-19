@@ -587,5 +587,16 @@ pub fn schedule_pattern_problems<'py>(
     check_problems_to_py(py, &problems)
 }
 
+/// The stored step-options text of a retry declaration and timeout, from the
+/// core writer; none for no retry. Pure.
+#[pyfunction]
+#[pyo3(signature = (retry, timeout_micros=None))]
+pub fn stored_step_options(
+    retry: Option<&Bound<'_, pyo3::types::PyDict>>,
+    timeout_micros: Option<i64>,
+) -> PyResult<Option<String>> {
+    crate::parse_definitions::stored_step_options(retry, timeout_micros)
+}
+
 /// Silence unused `Duration` import if needed.
 const _: fn() -> Duration = || Duration::from_secs(0);

@@ -43,6 +43,7 @@ use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
 use crate::refusal::{CallField, Failure, RefusalCode, RefusalOf, RegisteredName, SubjectTarget};
+use crate::worker::from_manifest::AppDefinitions;
 use crate::workflow_engine::durable::frontier::dry_replay::{
     dry_replay_hosted, DryReplayEnd, DryReplayFailure, DryReplayInputs, NotReplayableKind,
 };
@@ -173,14 +174,21 @@ pub(crate) struct LiveRun {
 #[derive(Clone)]
 pub struct ReplayTest {
     code: Arc<AppCode>,
+    /// The checked definitions of the app: the declared segment step limit of
+    /// each durable function version.
+    definitions: Arc<AppDefinitions>,
     max_runs: u32,
 }
 
 impl ReplayTest {
     /// A replay test of at most `max_runs` runs ([`REPLAY_RUNS_MINIMUM`] to
     /// [`REPLAY_RUNS_MAXIMUM`]; a call outside it is refused when it runs).
-    pub fn new(code: Arc<AppCode>, max_runs: u32) -> ReplayTest {
-        ReplayTest { code, max_runs }
+    pub fn new(code: Arc<AppCode>, definitions: Arc<AppDefinitions>, max_runs: u32) -> ReplayTest {
+        ReplayTest {
+            code,
+            definitions,
+            max_runs,
+        }
     }
 }
 
@@ -233,7 +241,10 @@ impl CoreOperation for ReplayTest {
                         as i32,
                     run: run.run,
                 };
-                tally.note(run, replay_one(&self.code, inputs, run).await);
+                tally.note(
+                    run,
+                    replay_one(&self.code, &self.definitions, inputs, run).await,
+                );
             }
             let replayed = u32::try_from(live.len()).unwrap_or(u32::MAX);
             Ok(tally.report(total.saturating_sub(replayed)))
@@ -254,14 +265,22 @@ enum RunFinding {
 }
 
 /// Replays `run` over the body that `code` registers for its version.
-async fn replay_one(code: &AppCode, mut inputs: DryReplayInputs<'_>, run: &LiveRun) -> RunFinding {
+async fn replay_one(
+    code: &AppCode,
+    definitions: &AppDefinitions,
+    mut inputs: DryReplayInputs<'_>,
+    run: &LiveRun,
+) -> RunFinding {
     let Some(key) = code_key_of(run) else {
         return no_body();
     };
     let Some(durable) = code.workflows().durable_code(&key) else {
         return no_body();
     };
-    inputs.max_steps_per_segment = durable.max_steps_per_segment.as_engine_limit();
+    let Some(segment_limit) = definitions.durable_segment_limit(&run.name, run.version) else {
+        return no_body();
+    };
+    inputs.max_steps_per_segment = segment_limit.as_engine_limit();
     match dry_replay_hosted(&inputs, durable.body.as_ref()).await {
         Ok(DryReplayEnd::Matched { .. }) => RunFinding::Matched,
         Ok(DryReplayEnd::Differs { text, .. }) => RunFinding::Differs { text },

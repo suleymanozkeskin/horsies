@@ -96,9 +96,16 @@ fn schedule_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for schedule in &defs.code_schedules {
         let owner = format!("schedule {}", schedule.name);
         name_in_bounds(found, &owner, &schedule.name, REGISTRY_NAME_MAX_BYTES);
-        match crate::worker::scheduler::calculator::canonical_pattern_text(&schedule.pattern) {
-            Ok(pattern) => name_in_bounds(found, &owner, &pattern, REGISTRY_NAME_MAX_BYTES),
-            Err(cause) => found.add(cause.check_code(), &owner, &cause.to_string()),
+        // The pattern rule of `parse` reports a text the core cannot parse; this rule
+        // judges the canonical pattern text of a pattern that parsed.
+        if let Ok(pattern) =
+            crate::worker::scheduler::calculator::parse_schedule_pattern(&schedule.pattern_text)
+        {
+            if let Ok(canonical) =
+                crate::worker::scheduler::calculator::canonical_pattern_text(&pattern)
+            {
+                name_in_bounds(found, &owner, &canonical, REGISTRY_NAME_MAX_BYTES);
+            }
         }
         // The time zone is not a name of the registry: `TIME_ZONE_UNKNOWN`
         // (the rule of the values) owns every text that is not an IANA name,

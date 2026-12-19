@@ -35,7 +35,7 @@ use crate::workflow_engine::graph_runtime::{
 };
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, TaskHandlerOutcome, WorkflowSpecConfig,
+    retrying_task_options, GraphTestHarness, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 
 /// The hooks of every subject in these tests: one task target and one
@@ -52,10 +52,12 @@ async fn harness() -> GraphTestHarness {
     let both = both_targets()
         .into_iter()
         .fold(both, WorkflowSpecConfig::with_run_hook);
-    let config = harness_config().with_workflow(WorkflowSpecConfig {
-        form: WorkflowForm::DurableFunction,
-        ..both
-    });
+    let config = harness_config()
+        .with_task_options("t.a", retrying_task_options(2, &["BOOM"]))
+        .with_workflow(WorkflowSpecConfig {
+            form: WorkflowForm::DurableFunction,
+            ..both
+        });
     let mut h = GraphTestHarness::new(config).await;
     for name in ["wf.plain", "wf.timed", "wf.hooked"] {
         h.register_builder(name, 1, |_| {
@@ -322,10 +324,9 @@ async fn state_change_codes(h: &GraphTestHarness, run: Uuid) -> Vec<i16> {
         .collect()
 }
 
-/// A graph of one `t.a` node with both hook targets and `max_attempts`.
-fn hooked_node_graph(max_attempts: i16) -> GraphBlueprint {
+/// A graph of one `t.a` node with both hook targets.
+fn hooked_node_graph() -> GraphBlueprint {
     let mut node = GraphTaskNodeSpec::new("t.a");
-    node.max_attempts = max_attempts;
     node.end_hooks = both_targets();
     one_task_graph(node)
 }
@@ -334,7 +335,7 @@ fn hooked_node_graph(max_attempts: i16) -> GraphBlueprint {
 async fn a_task_step_that_fails_after_a_retry_gives_both_hook_targets_its_stored_error_one_superseded_attempt_and_its_end_time(
 ) {
     let mut h = harness().await;
-    h.register_builder("wf.plain", 1, |_| Ok(hooked_node_graph(2)));
+    h.register_builder("wf.plain", 1, |_| Ok(hooked_node_graph()));
     let run = h.start_graph("wf.plain", 1, b"{}").await;
     let _built = h.pump_one_wake_up(None).await.expect("build wake-up");
     let first = h.claim_and_begin_one_task().await.expect("attempt 1");
@@ -366,7 +367,7 @@ async fn a_task_step_that_fails_after_a_retry_gives_both_hook_targets_its_stored
 async fn a_task_step_that_the_runs_ending_cancels_gives_both_hook_targets_the_ending_cancel_cause()
 {
     let mut h = harness().await;
-    h.register_builder("wf.plain", 1, |_| Ok(hooked_node_graph(1)));
+    h.register_builder("wf.plain", 1, |_| Ok(hooked_node_graph()));
     let run = h.start_graph("wf.plain", 1, b"{}").await;
     let _built = h.pump_one_wake_up(None).await.expect("build wake-up");
     let cancel = WorkflowRunCommandAction::Cancel {
@@ -390,7 +391,7 @@ async fn a_task_step_that_the_runs_ending_cancels_gives_both_hook_targets_the_en
 async fn a_task_step_whose_deadline_passes_before_its_attempt_gives_both_hook_targets_where_it_waited(
 ) {
     let mut h = harness().await;
-    h.register_builder("wf.plain", 1, |_| Ok(hooked_node_graph(1)));
+    h.register_builder("wf.plain", 1, |_| Ok(hooked_node_graph()));
     let run = h.start_graph("wf.plain", 1, b"{}").await;
     let _built = h.pump_one_wake_up(None).await.expect("build wake-up");
     execute(

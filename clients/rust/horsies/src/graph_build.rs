@@ -385,9 +385,6 @@ impl GraphBuilderInner {
         let end_hooks = self.hook_targets_of(hooks);
 
         let task_spec = self.specs.task(call.task_name());
-        let max_attempts = task_spec
-            .map(|spec| crate::link::narrowed::<_, i16>("graph_build.rs", spec.max_attempts))
-            .unwrap_or(1);
         let run_limit = task_spec.and_then(|spec| spec.run_limit.clone());
         let (run_limit_key_field, limit_key_json) =
             self.limit_fields_of(run_limit.as_ref(), call.input(), &input_bindings);
@@ -414,7 +411,6 @@ impl GraphBuilderInner {
             task_name: call.task_name().to_owned(),
             queue_override: opts.queue.map(|q| q.name().to_owned()),
             priority_override: opts.priority.map(i16::from),
-            max_attempts,
             static_input,
             input_bindings,
             publish_as: None,

@@ -15,18 +15,26 @@ use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::core_database_url;
 use horsies_core::worker_manifest::{ChildProgram, WorkerLogLevel};
 
-use crate::client::{AppDatabase, Config, Database, LogFormat, ParentCpu, RelayWake, Worker};
+use crate::client::{
+    AppDatabase, CheckProblemCode, Config, Database, LogFormat, ParentCpu, RelayWake, Worker,
+};
 
 /// Why a config value is refused: the text that names the field and the cause.
 #[derive(Debug, Clone)]
 pub(crate) struct ConfigRefusal {
+    pub(crate) code: CheckProblemCode,
     pub(crate) subject: String,
     pub(crate) detail: String,
 }
 
 impl ConfigRefusal {
-    pub(crate) fn new(subject: &str, detail: impl Into<String>) -> ConfigRefusal {
+    pub(crate) fn new(
+        code: CheckProblemCode,
+        subject: &str,
+        detail: impl Into<String>,
+    ) -> ConfigRefusal {
         ConfigRefusal {
+            code,
             subject: subject.to_owned(),
             detail: detail.into(),
         }
@@ -62,6 +70,7 @@ fn telemetry_settings(config: &Config) -> Result<TelemetrySettings, ConfigRefusa
             Some(port) => MetricsPort::Port(port),
             None => {
                 return Err(ConfigRefusal::new(
+                    CheckProblemCode::ValueOutOfBound,
                     "telemetry.metrics_port",
                     "metrics_port is 0; it is 1 to 65535",
                 ));
@@ -74,6 +83,7 @@ fn telemetry_settings(config: &Config) -> Result<TelemetrySettings, ConfigRefusa
             Ok(endpoint) => OtlpEndpoint::Endpoint(endpoint),
             Err(refused) => {
                 return Err(ConfigRefusal::new(
+                    CheckProblemCode::ValueOutOfBound,
                     "telemetry.otlp_trace_endpoint",
                     refused.to_string(),
                 ));
@@ -98,14 +108,16 @@ fn app_databases_manifest(
         let subject = format!("app_database.{}", db.name);
         if entries.contains_key(&db.name) {
             return Err(ConfigRefusal::new(
+                CheckProblemCode::AppDatabaseNameRepeated,
                 &subject,
                 format!("app database '{}' is declared twice", db.name),
             ));
         }
         let schema = match &db.schema {
             None => OutboxSchema::public(),
-            Some(name) => OutboxSchema::parse(name)
-                .map_err(|refused| ConfigRefusal::new(&subject, refused.to_string()))?,
+            Some(name) => OutboxSchema::parse(name).map_err(|refused| {
+                ConfigRefusal::new(CheckProblemCode::NameInvalid, &subject, refused.to_string())
+            })?,
         };
         let relay_wake = match &db.relay_wake {
             RelayWake::ListenOnDatabaseUrl => RelayWakeManifest::ListenOnDatabaseUrl,
@@ -115,15 +127,25 @@ fn app_databases_manifest(
             RelayWake::Poll(interval) => {
                 if interval.subsec_nanos() % 1_000 != 0 {
                     return Err(ConfigRefusal::new(
+                        CheckProblemCode::DurationNotWholeMicroseconds,
                         &subject,
                         "relay poll interval has a part below one microsecond",
                     ));
                 }
                 let micros = u64::try_from(interval.as_micros()).map_err(|_| {
-                    ConfigRefusal::new(&subject, "relay poll interval is above bound")
+                    ConfigRefusal::new(
+                        CheckProblemCode::ValueOutOfBound,
+                        &subject,
+                        "relay poll interval is above bound",
+                    )
                 })?;
-                let every_micros = RelayPollEveryMicros::try_from(micros)
-                    .map_err(|refused| ConfigRefusal::new(&subject, refused.to_string()))?;
+                let every_micros = RelayPollEveryMicros::try_from(micros).map_err(|refused| {
+                    ConfigRefusal::new(
+                        CheckProblemCode::ValueOutOfBound,
+                        &subject,
+                        refused.to_string(),
+                    )
+                })?;
                 RelayWakeManifest::Poll { every_micros }
             }
         };
@@ -136,8 +158,13 @@ fn app_databases_manifest(
             },
         );
     }
-    AppDatabasesManifest::try_from(entries)
-        .map_err(|refused| ConfigRefusal::new("app_database", refused.to_string()))
+    AppDatabasesManifest::try_from(entries).map_err(|refused| {
+        ConfigRefusal::new(
+            CheckProblemCode::NameInvalid,
+            "app_database",
+            refused.to_string(),
+        )
+    })
 }
 
 fn recycle_settings(after_count: Option<u32>, above_memory: Option<u64>) -> RecycleSettings {
@@ -252,8 +279,13 @@ pub(crate) fn client_config_data(
 fn give_up_after_of(config: &Config) -> Result<horsies_core::client::GiveUpAfter, ConfigRefusal> {
     match config.give_up_after {
         None => Ok(horsies_core::client::GiveUpAfter::default()),
-        Some(bound) => horsies_core::client::GiveUpAfter::new(bound)
-            .map_err(|refused| ConfigRefusal::new("give_up_after", refused.to_string())),
+        Some(bound) => horsies_core::client::GiveUpAfter::new(bound).map_err(|refused| {
+            ConfigRefusal::new(
+                CheckProblemCode::ValueOutOfBound,
+                "give_up_after",
+                refused.to_string(),
+            )
+        }),
     }
 }
 
@@ -396,15 +428,17 @@ mod tests {
         let refused = refusal(&base().app_database(reports.clone()).app_database(reports));
         assert_eq!(refused.subject, "app_database.reports");
         assert!(refused.detail.contains("declared twice"));
+        assert_eq!(refused.code, CheckProblemCode::AppDatabaseNameRepeated);
     }
 
     #[test]
     fn a_relay_poll_below_a_microsecond_or_below_the_floor_is_refused() {
         let sub_micro = AppDatabase::new("reports", URL, RelayWake::Poll(Duration::new(1, 1_500)));
-        assert!(
-            refusal(&base().app_database(sub_micro))
-                .detail
-                .contains("below one microsecond")
+        let sub_micro_refusal = refusal(&base().app_database(sub_micro));
+        assert!(sub_micro_refusal.detail.contains("below one microsecond"));
+        assert_eq!(
+            sub_micro_refusal.code,
+            CheckProblemCode::DurationNotWholeMicroseconds
         );
         let whole_micros =
             AppDatabase::new("reports", URL, RelayWake::Poll(Duration::new(1, 1_500_000)));
