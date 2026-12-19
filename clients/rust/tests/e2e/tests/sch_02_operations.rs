@@ -216,7 +216,8 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
         matches!(code_name, ScheduleCreateOutcome::ScheduleNameTaken),
         "{code_name:?}"
     );
-    // The zero-interval create is the known Rust defect checked by the ignored test below; here the scenario goes on.
+    // The zero-interval create is checked by sch_02_a_zero_interval_data_schedule_is_not_created; here the scenario
+    // goes on.
     let _audit = wait_fires(&app, "audit", 2, &base_allowed()).await;
     let changed = app
         .schedules()
@@ -353,7 +354,6 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "Rust client defect: schedules().create with SchedulePattern::interval(Duration::ZERO) panics HorsiesDefect instead of returning NotCreated (ScheduleCreateInvalid has no code for the malformed pattern)"]
 async fn sch_02_a_zero_interval_data_schedule_is_not_created() {
     let mut scenario = Scenario::start(WORKER, "sch02z")
         .await
@@ -375,49 +375,6 @@ async fn sch_02_a_zero_interval_data_schedule_is_not_created() {
     assert!(
         matches!(zero, ScheduleCreateOutcome::NotCreated(_)),
         "{zero:?}"
-    );
-    app.close().await;
-    scenario.finish().expect("the scenario finishes clean");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn known_defect_the_zero_interval_data_schedule_create_panics() {
-    let mut scenario = Scenario::start(WORKER, "sch02d")
-        .await
-        .expect("the scenario starts");
-    let url = scenario.url.clone();
-    let mode = Mode::SharedAsync;
-    let selection = Selection::standard(Program::SchedOps, mode);
-    let worker = scenario
-        .workers
-        .start(selection, "w1", &[])
-        .expect("the worker starts");
-    let worker_pid = scenario.workers.pid(worker);
-    let app = producer(program::definitions(mode), &url).expect("the producer");
-    let _worker_id = live_worker_id(&app, worker_pid).await;
-    let spawned_url = url.clone();
-    let handle = tokio::spawn(async move {
-        let client = producer(program::definitions(mode), &spawned_url).expect("the producer");
-        let outcome = client
-            .schedules()
-            .create(audit_schedule(mode, "zero", Duration::ZERO), "scenario")
-            .await;
-        client.close().await;
-        outcome
-    });
-    let joined = handle.await;
-    assert!(joined.is_err(), "the zero-interval create did not panic");
-    let error = joined.expect_err("a panic");
-    let panic = error.into_panic();
-    let defect = match panic.downcast::<horsies::HorsiesDefect>() {
-        Ok(defect) => defect,
-        Err(other) => panic!("the panic payload is not a HorsiesDefect: {other:?}"),
-    };
-    assert_eq!(defect.subject, "refusal_map", "{defect}");
-    assert!(
-        defect.cause.contains("does not list"),
-        "the defect cause: {}",
-        defect.cause
     );
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");

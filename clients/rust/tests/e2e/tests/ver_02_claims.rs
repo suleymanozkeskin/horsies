@@ -138,7 +138,7 @@ async fn scenario(mode: Mode) {
     // build 2 reorders steps 2 and 3: replay_test names the three runs whose journals reach step 2, with the first
     // difference, and not R3, whose journal ends in step 1.
     match app_reordered.ops().replay_test(100).await {
-        Ok(ReplayAnswer::ReplayFoundProblems { groups }) => {
+        Ok(ReplayAnswer::ReplayFoundProblems { groups, .. }) => {
             assert_eq!(groups.len(), 1, "{groups:?}");
             let group = &groups[0];
             assert_eq!(group.workflow_name, "ver02_claim_flow", "{group:?}");
@@ -346,7 +346,7 @@ async fn scenario(mode: Mode) {
     // build 4 changes the input of assess: replay_test names R5, and its next wake-up quarantines it
     // STEP_INPUT_CHANGED. The operator cancels it.
     match app_changed.ops().replay_test(100).await {
-        Ok(ReplayAnswer::ReplayFoundProblems { groups }) => {
+        Ok(ReplayAnswer::ReplayFoundProblems { groups, .. }) => {
             assert_eq!(groups.len(), 1, "{groups:?}");
             let group = &groups[0];
             assert_eq!(group.total, 1, "{group:?}");

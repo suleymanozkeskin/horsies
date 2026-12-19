@@ -10,14 +10,12 @@ use horsies::{
     WorkflowRunId, WorkflowRunStateCode,
 };
 use horsies_e2e::harness::{
-    Scenario, live_worker_id, producer, try_wait_until, wait_for_workers, wait_until,
-    when_range_open,
+    Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,
 };
 use horsies_e2e::helpers::wait_for_end;
 use horsies_e2e::invariants::{
     self, StepAddress, body_key, completed_text, effect_set, workflow_id, PAGE_SIZE,
 };
-use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::programs::org_chart::{
     self as program, ChainRef, Depth, Done, Level, Walk, WalkRef, LAST_LEVEL, SHALLOW_START_LEVEL,
     TREE_DEPTH_LIMIT,
@@ -72,7 +70,6 @@ async fn no_open_workflow_run(app: &Client) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "DEFECT: the Rust client serializes and decodes a nested RunEndHookInput recursively; chain_22 overflows the default 2 MiB child runtime stack (the tree limit allows 33 hook levels). With RUST_MIN_STACK=33554432 the whole scenario passes."]
 async fn cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an_end_hook_chain_stops_there() {
     let mut scenario = Scenario::start(WORKER, "cmp07")
         .await
@@ -339,76 +336,6 @@ async fn cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an_end_h
     }
     invariants::check_body_starts(&url, &expected_starts).await;
     invariants::check_no_stuck_run(&app).await;
-    app.close().await;
-    scenario.finish().expect("no child process leaked");
-}
-
-/// Reproduction of the stack overflow: chain_22 (below the tree limit of 32) starts, and its child runtime overflows
-/// its stack while it decodes the nested `RunEndHookInput` of 22 levels.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn known_defect_the_nested_run_end_hook_input_overflows_the_child_stack_at_chain_22() {
-    let mut scenario = Scenario::start(WORKER, "cmp07rep")
-        .await
-        .expect("the scenario starts");
-    let url = scenario.url.clone();
-    let selection = Selection::standard(Program::OrgChart, MODE);
-    let w1 = scenario
-        .workers
-        .start(selection, "w1", &[])
-        .expect("the worker starts");
-    let w1_pid = scenario.workers.pid(w1);
-    let app = producer(program::definitions(MODE), &url).expect("the app");
-    let _worker = live_worker_id(&app, w1_pid).await;
-    wait_for_workers(&app, 1).await;
-    let started = when_range_open(async || {
-        app.start(program::chain_call(MODE, Level { level: 0 }))
-            .await
-    })
-    .await;
-    let first = match started {
-        StartOutcome::Started(started) => started.run,
-        other => panic!("the start of chain_0: {other:?}"),
-    };
-    let mut chain_runs: Vec<ChainRef> = vec![program::chain_ref(0, first.id().clone())];
-    for level in 1..=22 {
-        let previous = chain_runs.last().expect("a chain run").clone();
-        let hooked = wait_hook_runs(
-            &app,
-            &previous,
-            1,
-            &format!("the hook run of chain_{}", level - 1),
-        )
-        .await;
-        let id = hooked.into_iter().next().expect("one hook run");
-        chain_runs.push(program::chain_ref(level, id));
-    }
-    assert_eq!(chain_runs.len(), 23, "chain_22 did not start");
-    assert!(
-        TREE_DEPTH_LIMIT >= 22,
-        "chain_22 is below the tree depth limit"
-    );
-    let crashed = async || {
-        let tail = scenario.workers.get(w1).log_tail();
-        tail.contains("has overflowed its stack").then_some(())
-    };
-    wait_until(
-        crashed,
-        STEP_BOUND,
-        "the child stack overflow in the worker log",
-    )
-    .await;
-    let next_hook = try_wait_until(
-        async || match app.end_hooks(&chain_runs[22]).await {
-            Ok(EndHooksAnswer::Found(runs)) if runs.len() == 1 => Some(()),
-            _ => None,
-        },
-        Duration::from_secs(2),
-    )
-    .await;
-    assert!(
-        next_hook.is_none(),
-        "chain_23 started although chain_22 overflowed its stack"
-    );
     app.close().await;
     scenario.finish().expect("no child process leaked");
 }

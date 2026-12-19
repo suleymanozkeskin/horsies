@@ -16,7 +16,8 @@ use horsies::{
     BlockingTask, BlockingTaskSpec, Definitions, DurableFunction,
     DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall,
     GraphChildEndReason, GraphEnd, GraphRunRef, GraphSpec, HorsiesError,
-    NoError, NodeEndReason, NodeOutcomeValue, NodeValue, RunStop, Signal, StepError, Task,
+    NoError, NodeEndReason, NodeOutcome, NodeOutcomeValue, NodeValue, RunStop, Signal, StepError,
+    Task,
     TaskRunRef, TaskSpec, Worker, WorkflowContext, outcomes_of, values_of,
 };
 use serde::{Deserialize, Serialize};
@@ -207,14 +208,14 @@ pub fn report_of(summary: SummaryIn) -> BatchReport {
     let mut failed = Vec::new();
     for (order_id, outcome) in summary.order_ids.into_iter().zip(summary.outcomes) {
         match outcome.into_inner() {
-            Ok(_) => shipped.push(order_id),
-            Err(StepError::Failed(OrderError::PackFailed { .. })) => {
+            NodeOutcome::Completed(_) => shipped.push(order_id),
+            NodeOutcome::Failed(OrderError::PackFailed { .. }) => {
                 failed.push((order_id, PACK_FAILED.to_owned()));
             }
-            Err(StepError::Failed(OrderError::ApprovalExpired { .. })) => {
+            NodeOutcome::Failed(OrderError::ApprovalExpired { .. }) => {
                 failed.push((order_id, APPROVAL_EXPIRED.to_owned()));
             }
-            Err(StepError::NotCompleted(not_completed)) => {
+            NodeOutcome::NotCompleted(not_completed) => {
                 let code = match not_completed.reason {
                     NodeEndReason::SystemFailure(reason) => reason.code.text(),
                     NodeEndReason::Cancelled(reason) => reason.code.text(),
@@ -222,6 +223,9 @@ pub fn report_of(summary: SummaryIn) -> BatchReport {
                     NodeEndReason::NodeSkipped(_) => "NODE_SKIPPED",
                 };
                 failed.push((order_id, code.to_owned()));
+            }
+            NodeOutcome::NodeNotEnded(_) => {
+                failed.push((order_id, "NOT_ENDED".to_owned()));
             }
         }
     }

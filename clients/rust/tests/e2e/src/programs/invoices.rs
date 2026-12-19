@@ -2,8 +2,8 @@
 
 use horsies::{
     AllOf, Attempt, AttemptStop, Definitions, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphSpec, HorsiesError, NodeEndReason, NodeOutcomeValue, NodeValue, Reason, Retry,
-    StepError, Task, TaskSpec, Worker, outcomes_of, values_of,
+    GraphSpec, HorsiesError, NodeEndReason, NodeOutcome, NodeOutcomeValue, NodeValue, Reason, Retry,
+    Task, TaskSpec, Worker, outcomes_of, values_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -78,13 +78,14 @@ pub fn key_of(invoice_id: &str, label: &str) -> String {
     format!("{invoice_id}:{label}")
 }
 
-pub fn end_label<T>(outcome: Result<T, StepError<RateBusy, NodeEndReason>>) -> String {
+pub fn end_label<T>(outcome: NodeOutcome<T, RateBusy, NodeEndReason>) -> String {
     match outcome {
-        Ok(_) => "COMPLETED".to_owned(),
-        Err(StepError::Failed(RateBusy::RateBusy { .. })) => RATE_BUSY.to_owned(),
-        Err(StepError::NotCompleted(not_completed)) => {
+        NodeOutcome::Completed(_) => "COMPLETED".to_owned(),
+        NodeOutcome::Failed(RateBusy::RateBusy { .. }) => RATE_BUSY.to_owned(),
+        NodeOutcome::NotCompleted(not_completed) => {
             not_completed.reason.code().text().to_owned()
         }
+        NodeOutcome::NodeNotEnded(_) => "UNEXPECTED NodeNotEnded".to_owned(),
     }
 }
 
@@ -263,7 +264,7 @@ macro_rules! async_program {
                     apply("node", &key, &attempt).await;
                     let merge_completed = matches!(
                         value.merge_outcome.into_inner(),
-                        Ok(_)
+                        NodeOutcome::Completed(_)
                     );
                     Ok(ReviewReport {
                         invoice_id: value.invoice_id,

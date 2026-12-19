@@ -20,7 +20,7 @@ use horsies::{
     AllOf, Attempt, AttemptStop, DefinitionRef, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall,
     GraphEnd, GraphNodeEndReason, GraphRunRef, GraphSpec, HorsiesError, NoError, NodeEndReason,
-    NodeOutcomeValue, RunDeadline, RunStop, Signal, StepError, Task, TaskRunRef, TaskSpec, Worker,
+    NodeOutcome, NodeOutcomeValue, RunDeadline, RunStop, Signal, Task, TaskRunRef, TaskSpec, Worker,
     WorkflowContext, outcomes_of,
 };
 use serde::{Deserialize, Serialize};
@@ -97,12 +97,12 @@ fn describe_failure(code: &str) -> String {
 
 /// The end text that `Tally` carries for a graph child: the end kind and its exact code (`COMPLETED` has none).
 pub fn describe_graph_child(
-    outcome: Result<WorkDone, StepError<NoError, GraphNodeEndReason>>,
+    outcome: NodeOutcome<WorkDone, NoError, GraphNodeEndReason>,
 ) -> String {
     match outcome {
-        Ok(_) => "COMPLETED".to_owned(),
-        Err(StepError::Failed(never)) => match never {},
-        Err(StepError::NotCompleted(not_completed)) => match not_completed.reason {
+        NodeOutcome::Completed(_) => "COMPLETED".to_owned(),
+        NodeOutcome::Failed(never) => match never {},
+        NodeOutcome::NotCompleted(not_completed) => match not_completed.reason {
             GraphNodeEndReason::EndJoinNotMet(_) => describe_failure("EndJoinNotMet"),
             GraphNodeEndReason::SystemFailure(failure) => describe_failure(failure.code.text()),
             GraphNodeEndReason::Cancelled(cancelled) => {
@@ -115,17 +115,18 @@ pub fn describe_graph_child(
                 format!("OTHER NodeSkipped {}", skipped.node)
             }
         },
+        NodeOutcome::NodeNotEnded(not_ended) => format!("OTHER NodeNotEnded {}", not_ended.node),
     }
 }
 
 /// The end text for a durable child.
 pub fn describe_durable_child(
-    outcome: Result<WorkDone, StepError<NoError, NodeEndReason>>,
+    outcome: NodeOutcome<WorkDone, NoError, NodeEndReason>,
 ) -> String {
     match outcome {
-        Ok(_) => "COMPLETED".to_owned(),
-        Err(StepError::Failed(never)) => match never {},
-        Err(StepError::NotCompleted(not_completed)) => match not_completed.reason {
+        NodeOutcome::Completed(_) => "COMPLETED".to_owned(),
+        NodeOutcome::Failed(never) => match never {},
+        NodeOutcome::NotCompleted(not_completed) => match not_completed.reason {
             NodeEndReason::SystemFailure(failure) => describe_failure(failure.code.text()),
             NodeEndReason::Cancelled(cancelled) => format!("CANCELLED {}", cancelled.code.text()),
             NodeEndReason::DeadlinePassed(passed) => {
@@ -133,6 +134,7 @@ pub fn describe_durable_child(
             }
             NodeEndReason::NodeSkipped(skipped) => format!("OTHER NodeSkipped {}", skipped.node),
         },
+        NodeOutcome::NodeNotEnded(not_ended) => format!("OTHER NodeNotEnded {}", not_ended.node),
     }
 }
 

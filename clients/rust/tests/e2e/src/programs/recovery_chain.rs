@@ -10,7 +10,7 @@
 use horsies::{
     AllOf, Attempt, AttemptStop, Cap, Definitions, Execution, Graph, GraphBuilder, GraphCall,
     GraphEnd, GraphRunRef, GraphSpec, NoError, NodeEndReason, NodeOutcome, NodeOutcomeValue,
-    NodeValue, Queue, Reason, StepError, Task, TaskRunRef, TaskSpec, Worker,
+    NodeValue, Queue, Reason, Task, TaskRunRef, TaskSpec, Worker,
 };
 use serde::{Deserialize, Serialize};
 
@@ -86,12 +86,13 @@ pub struct Finished {
 
 fn outcome_code(outcome: NodeOutcome<Done, NoError, NodeEndReason>) -> String {
     match outcome {
-        Ok(_) => "Completed".to_owned(),
-        Err(StepError::Failed(never)) => match never {},
-        Err(StepError::NotCompleted(not_completed)) => match not_completed.reason {
+        NodeOutcome::Completed(_) => "Completed".to_owned(),
+        NodeOutcome::Failed(never) => match never {},
+        NodeOutcome::NotCompleted(not_completed) => match not_completed.reason {
             NodeEndReason::SystemFailure(_) => not_completed.reason.code().text().to_owned(),
             other => format!("{other:?}"),
         },
+        NodeOutcome::NodeNotEnded(_) => "NOT_ENDED".to_owned(),
     }
 }
 

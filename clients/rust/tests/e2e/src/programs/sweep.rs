@@ -7,7 +7,8 @@ use horsies::{
     AllOf, Attempt, AttemptStop, CallerConnection, CallerTransaction, DatabaseStepSpec,
     DatabaseStepTask, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall, GraphChildEndReason,
-    GraphEnd, GraphRunRef, GraphSpec, HorsiesError, NoError, NodeEndReason, NodeOutcomeValue,
+    GraphEnd, GraphRunRef, GraphSpec, HorsiesError, NoError, NodeEndReason, NodeOutcome,
+    NodeOutcomeValue,
     NodeValue, Reason, Retry, RunStop, Signal, StepError, Task, TaskRunRef, TaskSpec, Worker,
     WorkflowContext, outcomes_of, values_of,
 };
@@ -147,15 +148,18 @@ pub fn report_of(summary: SummaryIn) -> BatchReport {
     let mut failed = Vec::new();
     for (order_id, outcome) in summary.order_ids.into_iter().zip(summary.outcomes) {
         match outcome.into_inner() {
-            Ok(_) => shipped.push(order_id),
-            Err(StepError::Failed(OrderError::PackFailed { .. })) => {
+            NodeOutcome::Completed(_) => shipped.push(order_id),
+            NodeOutcome::Failed(OrderError::PackFailed { .. }) => {
                 failed.push((order_id, "PACK_FAILED".to_owned()));
             }
-            Err(StepError::Failed(OrderError::ApprovalExpired { .. })) => {
+            NodeOutcome::Failed(OrderError::ApprovalExpired { .. }) => {
                 failed.push((order_id, "APPROVAL_EXPIRED".to_owned()));
             }
-            Err(StepError::NotCompleted(not_completed)) => {
+            NodeOutcome::NotCompleted(not_completed) => {
                 failed.push((order_id, not_completed.reason.code().text().to_owned()));
+            }
+            NodeOutcome::NodeNotEnded(_) => {
+                failed.push((order_id, "NOT_ENDED".to_owned()));
             }
         }
     }

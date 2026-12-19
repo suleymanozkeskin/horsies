@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use horsies::{
     ChildStepEndReason, Client, DefinitionRef, DurableRunEndReason, GraphChildStepEndReason,
-    GraphRunEndReason, NodeEndFailure, NodeEndReason, Origin, RunEndKind, RunId, SignalDelivery,
+    GraphRunEndReason, NodeEndReason, Origin, RunEndKind, RunId, SignalDelivery,
     SignalOutcome, StartOutcome, StepError, StepFacts, WaitAnswer, WaitError, WorkflowRef,
     WorkflowRunId, WorkflowRunStatus,
 };
@@ -762,9 +762,8 @@ scenario_per_mode!(
     ]
 );
 
-/// The smallest reproduction of the defect: the node `first` of the any-of probe reads the outcome of the child
-/// `held`, which is open, as `NodeNotEnded`. The Rust client `NodeOutcomeValue` has no `not_ended` kind, so it refuses the
-/// stored input and `first` fails with `STORED_INPUT_UNREADABLE`.
+/// The node `first` of the any-of probe reads the outcome of the child `held`, which is open, as `NodeNotEnded`;
+/// `first` completes with the probe note that names `held` as NOT_ENDED.
 type ProbeRead = horsies::StepState<Result<Note, StepError<horsies::NoError, NodeEndReason>>>;
 
 async fn scenario_probe(mode: Mode) -> (Scenario, Client, program::AnyProbeRef, ProbeRead) {
@@ -812,7 +811,6 @@ async fn scenario_probe(mode: Mode) -> (Scenario, Client, program::AnyProbeRef, 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "Rust client NodeOutcomeValue decode has no kind `not_ended` (NodeNotEnded): a node behind an any-of join cannot read a member that has not ended (spec bug B12)"]
 async fn cmp_08_bug_a_node_behind_an_any_of_join_reads_a_member_that_has_not_ended() {
     let (scenario, app, root, first) = scenario_probe(Mode::Isolated).await;
     let expected = Note {
@@ -852,45 +850,4 @@ async fn cmp_08_bug_a_node_behind_an_any_of_join_reads_a_member_that_has_not_end
     }
     app.close().await;
     scenario.finish().expect("no child process leaked");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn known_defect_the_node_behind_an_any_of_join_cannot_read_an_open_member() {
-    let (scenario, app, _root, first) = scenario_probe(Mode::Isolated).await;
-    match first.outcome {
-        Some(Err(StepError::NotCompleted(not_completed))) => match not_completed.reason {
-            NodeEndReason::SystemFailure(failure) => {
-                assert_eq!(
-                    failure.code,
-                    NodeEndFailure::StoredInputUnreadable,
-                    "the failure of first: {failure:?}"
-                );
-                assert!(
-                    failure.detail.contains("not_ended"),
-                    "the failure detail does not name the unknown kind: {}",
-                    failure.detail
-                );
-            }
-            other => panic!("the failure reason of first: {other:?}"),
-        },
-        other => panic!("the node first completed or ended another way: {other:?}"),
-    }
-    app.close().await;
-    scenario.finish().expect("no child process leaked");
-}
-
-#[test]
-fn known_defect_the_not_ended_node_outcome_does_not_decode() {
-    type GraphChildOutcome =
-        horsies::NodeOutcomeValue<program::Built, horsies::NoError, horsies::GraphNodeEndReason>;
-    let text = r#"{"kind":"not_ended"}"#;
-    match serde_json::from_str::<GraphChildOutcome>(text) {
-        Ok(_) => panic!(
-            "the stored outcome of an open node decodes now: remove the #[ignore] of the any-of probe and the reproductions"
-        ),
-        Err(error) => assert!(
-            error.to_string().contains("unknown kind `not_ended`"),
-            "{error}"
-        ),
-    }
 }

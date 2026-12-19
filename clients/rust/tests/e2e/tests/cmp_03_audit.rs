@@ -1,22 +1,11 @@
 //! Scenario CMP-03 (composition): a graph whose child graphs and child durable functions end every way, read through
 //! every surface.
-//!
-//! Known defect of the Rust client (decode of a stored node outcome): the node `tally` takes the outcomes of the child
-//! runs as its input. The core writes the outcome of a child run that ended cancelled as `{"kind":"err",
-//! "code":"CANCELLED_BY_OPERATOR", "cancel_cause":"CANCELLED_BY_OPERATOR", ...}`; the client decodes an `err` outcome by
-//! its code in `error_codec::end_wire_of_err` (an end join, a deadline code, a failure code) and has no case for a cancel
-//! code, so the input of `tally` is refused (`STORED_INPUT_UNREADABLE`), `tally` never runs, and the audit ends
-//! `END_JOIN_NOT_MET`. The scenario is kept whole as `#[ignore]` tests (`..._whole_scenario_*`). The reproduction tests
-//! (`..._known_defect_*`) run the same scenario with the same checks on every child and assert the wrong end of the audit;
-//! they fail when the defect is fixed, and then the `#[ignore]` goes and the reproductions go.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    Client, CommandOutcome, Origin, Reason, ReasonCode, RunEndKind, RunId, RunningSteps,
-    StartOutcome, StepError, StepFacts, StepKind, WaitAnswer, WaitError, WorkflowCommandReason,
-    WorkflowRunId,
+    Client, CommandOutcome, Origin, Reason, RunEndKind, RunId, RunningSteps, StartOutcome,
+    StepError, StepFacts, StepKind, WaitAnswer, WaitError, WorkflowCommandReason, WorkflowRunId,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{open_step_of_kind, wait_for_end, wait_for_open_step};
@@ -29,7 +18,7 @@ use horsies_e2e::programs::audit::{
     GRAPH_CHILDREN, Tally,
 };
 use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::{scenario_per_mode, scenario_per_mode_ignored};
+use horsies_e2e::scenario_per_mode;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
@@ -283,29 +272,6 @@ fn child_of(name: &str, id: WorkflowRunId) -> Child {
     }
 }
 
-/// The tally attempt ended by horsies with `STORED_INPUT_UNREADABLE`, and its only attempt: the defect, pinned.
-async fn check_tally_input_unreadable(app: &Client, root: &program::AuditRef) {
-    let made = invariants::step_run_id(app, root, StepAddress::Node("tally")).await;
-    let id = match made {
-        Some(made) => invariants::task_id(made, "tally"),
-        None => panic!(
-            "the node tally made no run: {}",
-            describe_audit(app, root).await
-        ),
-    };
-    let attempts = invariants::attempts(app, &program::tally_task_ref(id)).await;
-    assert_eq!(attempts.len(), 1, "the attempts of tally: {attempts:?}");
-    match &attempts[0] {
-        horsies::AttemptFacts::Ended(ended) => match &ended.end {
-            horsies::AttemptEnd::EndedByHorsies { code, .. } => {
-                assert_eq!(*code, horsies::BuiltInCode::StoredInputUnreadable)
-            }
-            other => panic!("the attempt of tally ended {other:?}"),
-        },
-        other => panic!("the attempt of tally: {other}"),
-    }
-}
-
 /// The steps of the audit and the attempts of the tally, for the message of a failed audit.
 async fn describe_audit(app: &Client, root: &program::AuditRef) -> String {
     let mut notes = vec![horsies_e2e::helpers::describe_run(app, root).await];
@@ -326,24 +292,7 @@ async fn describe_audit(app: &Client, root: &program::AuditRef) -> String {
     notes.join("; ")
 }
 
-/// Whether the client defect above shows in this run of the scenario.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Defect {
-    /// The audit completes with the tally of the specification.
-    Absent,
-    /// The input of `tally` is unreadable: `tally` never runs, and the audit ends `END_JOIN_NOT_MET`.
-    TallyInputUnreadable,
-}
-
-async fn scenario_whole(mode: Mode) {
-    scenario(mode, Defect::Absent).await;
-}
-
-async fn scenario_known_defect(mode: Mode) {
-    scenario(mode, Defect::TallyInputUnreadable).await;
-}
-
-async fn scenario(mode: Mode, defect: Defect) {
+async fn scenario(mode: Mode) {
     let mut scenario = Scenario::start(WORKER, "cmp03")
         .await
         .expect("the scenario starts");
@@ -419,25 +368,12 @@ async fn scenario(mode: Mode, defect: Defect) {
     }
 
     let end = wait_for_end(&app, &root, END_BOUND).await;
-    match (defect, end) {
-        (Defect::Absent, Ok(tally)) => assert_eq!(tally, spec_tally(), "the tally of the audit"),
-        (Defect::Absent, Err(failure)) => {
+    match end {
+        Ok(tally) => assert_eq!(tally, spec_tally(), "the tally of the audit"),
+        Err(failure) => {
             panic!(
                 "the audit did not complete: {failure}; {}",
                 describe_audit(&app, &root).await
-            )
-        }
-        (Defect::TallyInputUnreadable, Err(WaitError::NotCompleted(not_completed))) => {
-            assert_eq!(
-                not_completed.reason.code(),
-                ReasonCode::EndJoinNotMet,
-                "the end of the audit with the defect"
-            );
-            check_tally_input_unreadable(&app, &root).await;
-        }
-        (Defect::TallyInputUnreadable, other) => {
-            panic!(
-                "the defect does not show any more (the audit read {other:?}): remove the #[ignore] of the whole scenario and these reproductions"
             )
         }
     }
@@ -534,25 +470,15 @@ async fn scenario(mode: Mode, defect: Defect) {
         );
     }
     fresh.close().await;
-    match defect {
-        Defect::Absent => {
-            assert_eq!(root_text, completed_text(&spec_tally()), "the audit");
-            invariants::check_workflow_end(&app, &root, RunEndKind::Completed, &root_text).await;
-            // effects_once: tally ran once; no other body wrote an effect.
-            invariants::check_effects_once(&url, &effect_set(&[("tally", &[AUDIT_ID])])).await;
-            invariants::check_body_starts(
-                &url,
-                &[(body_key("tally", AUDIT_ID), 1)].into_iter().collect(),
-            )
-            .await;
-        }
-        Defect::TallyInputUnreadable => {
-            invariants::check_workflow_end(&app, &root, RunEndKind::Failed, &root_text).await;
-            // The body of tally never started: no body wrote the ledger.
-            invariants::check_effects_once(&url, &effect_set(&[])).await;
-            invariants::check_body_starts(&url, &BTreeMap::new()).await;
-        }
-    }
+    assert_eq!(root_text, completed_text(&spec_tally()), "the audit");
+    invariants::check_workflow_end(&app, &root, RunEndKind::Completed, &root_text).await;
+    // effects_once: tally ran once; no other body wrote an effect.
+    invariants::check_effects_once(&url, &effect_set(&[("tally", &[AUDIT_ID])])).await;
+    invariants::check_body_starts(
+        &url,
+        &[(body_key("tally", AUDIT_ID), 1)].into_iter().collect(),
+    )
+    .await;
 
     // lineage and no_stuck_run: every child names its node as its origin.
     for (position, spec) in SPEC.iter().enumerate() {
@@ -588,26 +514,16 @@ async fn scenario(mode: Mode, defect: Defect) {
     scenario.finish().expect("no child process leaked");
 }
 
-scenario_per_mode_ignored!(
-    scenario_whole,
-    ignore = "DEFECT: the client cannot decode the stored outcome of a child run that ended cancelled (error_codec::end_wire_of_err has no cancel code), so the input of tally is unreadable; see the module comment",
+scenario_per_mode!(
+    scenario,
     [
         Isolated => cmp_03_audit_whole_scenario_graph_reads_every_end_of_child_graphs_and_child_durables_isolated,
         SharedAsync => cmp_03_audit_whole_scenario_graph_reads_every_end_of_child_graphs_and_child_durables_shared_async,
     ]
 );
 
-scenario_per_mode!(
-    scenario_known_defect,
-    [
-        Isolated => cmp_03_audit_known_defect_cancelled_child_makes_the_tally_input_unreadable_isolated,
-        SharedAsync => cmp_03_audit_known_defect_cancelled_child_makes_the_tally_input_unreadable_shared_async,
-    ]
-);
-
-// The smallest reproduction of the defect: the decode of the stored outcomes that the core writes for the children of
-// the audit. The outcomes that end by a failure code, a deadline code and an end join decode; the outcome of a child that
-// ended cancelled does not.
+// The decode of the stored outcomes that the core writes for the children of the audit: a success, a failure code, a
+// deadline code, an end join and a cancellation.
 
 type GraphChildOutcome =
     horsies::NodeOutcomeValue<program::WorkDone, horsies::NoError, horsies::GraphNodeEndReason>;
@@ -622,41 +538,25 @@ const STORED_FAILED_OUTCOME_RETURNED: &str = r#"{"kind":"err","code":"FAILED_OUT
 const STORED_CANCELLED: &str = r#"{"kind":"err","code":"CANCELLED_BY_OPERATOR","message":null,"data":null,"ended_at":"2026-12-19T08:22:19.278221Z","cancel_cause":"CANCELLED_BY_OPERATOR","deadline_cause":null}"#;
 
 #[test]
-fn the_stored_outcomes_of_a_child_run_that_ended_by_a_failure_a_deadline_or_an_end_join_decode() {
+fn the_stored_outcomes_of_a_child_run_that_ended_any_way_decode() {
     for text in [
         STORED_OK,
         STORED_END_JOIN,
         STORED_FAILED_BY_OPERATOR,
         STORED_DEADLINE,
+        STORED_CANCELLED,
     ] {
         if let Err(error) = serde_json::from_str::<GraphChildOutcome>(text) {
             panic!("{text}: {error}");
         }
     }
-    for text in [STORED_FAILED_OUTCOME_RETURNED, STORED_DEADLINE] {
+    for text in [
+        STORED_FAILED_OUTCOME_RETURNED,
+        STORED_DEADLINE,
+        STORED_CANCELLED,
+    ] {
         if let Err(error) = serde_json::from_str::<DurableChildOutcome>(text) {
             panic!("{text}: {error}");
-        }
-    }
-}
-
-#[test]
-fn known_defect_the_stored_outcome_of_a_child_run_that_ended_cancelled_does_not_decode() {
-    let graph = serde_json::from_str::<GraphChildOutcome>(STORED_CANCELLED)
-        .err()
-        .map(|error| error.to_string());
-    let durable = serde_json::from_str::<DurableChildOutcome>(STORED_CANCELLED)
-        .err()
-        .map(|error| error.to_string());
-    for refused in [graph, durable] {
-        match refused {
-            Some(message) => assert!(
-                message.contains("unknown step outcome error code `CANCELLED_BY_OPERATOR`"),
-                "{message}"
-            ),
-            None => panic!(
-                "the stored outcome of a cancelled child decodes now: remove the #[ignore] of the whole scenario and the reproductions"
-            ),
         }
     }
 }

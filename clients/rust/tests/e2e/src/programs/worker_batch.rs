@@ -14,7 +14,8 @@ use horsies::{
     BlockingTask, BlockingTaskSpec, DefinitionRef, Definitions, DurableFunction,
     DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall,
     GraphChildEndReason, GraphEnd, GraphRunRef, GraphSpec, HorsiesError, NoError, NodeEndReason,
-    NodeOutcomeValue, NodeValue, Reason, Retry, RunStop, Signal, StepError, Task, TaskRunRef,
+    NodeOutcome, NodeOutcomeValue, NodeValue, Reason, Retry, RunStop, Signal, StepError, Task,
+    TaskRunRef,
     TaskSpec, Worker, WorkflowContext, outcomes_of, values_of,
 };
 use serde::{Deserialize, Serialize};
@@ -173,16 +174,19 @@ pub fn report_of(summary: SummaryIn) -> BatchReport {
     let mut failed = Vec::new();
     for (order_id, outcome) in summary.order_ids.into_iter().zip(summary.outcomes) {
         match outcome.into_inner() {
-            Ok(_shipment) => shipped.push(order_id),
-            Err(StepError::Failed(error)) => {
+            NodeOutcome::Completed(_shipment) => shipped.push(order_id),
+            NodeOutcome::Failed(error) => {
                 let code = match error {
                     OrderError::PackFailed { .. } => "PACK_FAILED",
                     OrderError::ApprovalExpired { .. } => "APPROVAL_EXPIRED",
                 };
                 failed.push((order_id, code.to_owned()));
             }
-            Err(StepError::NotCompleted(not_completed)) => {
+            NodeOutcome::NotCompleted(not_completed) => {
                 failed.push((order_id, not_completed.reason.code().text().to_owned()));
+            }
+            NodeOutcome::NodeNotEnded(_) => {
+                failed.push((order_id, "NOT_ENDED".to_owned()));
             }
         }
     }

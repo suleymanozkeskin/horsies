@@ -20,7 +20,7 @@ use horsies_e2e::programs::digest::{
     self as program, CleanedUp, DigestIn, Digested, DIGEST_GATE, EMAILS,
 };
 use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::{scenario_per_mode_ignored};
+use horsies_e2e::scenario_per_mode;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const DAY: &str = "d1";
@@ -361,39 +361,11 @@ async fn scenario(mode: Mode) {
     );
 }
 
-scenario_per_mode_ignored!(
+scenario_per_mode!(
     scenario,
-    ignore = "Rust client defect: a client call in a task panics with a non-text HorsiesDefect payload; the core keeps `the panic payload is not text` and omits HorsiesDefect from the failure detail (Python detail names HorsiesDefect).",
     [
         Isolated => cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_a_replay_isolated,
         SharedAsync => cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_a_replay_shared_async,
         SharedThread => cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_a_replay_shared_thread,
     ]
 );
-
-async fn known_defect_detail_for_mode(mode: Mode) {
-    let detail = scenario_detail(mode).await;
-    assert!(
-        detail.contains("the panic payload is not text"),
-        "the aggregate failure detail changed: {detail}"
-    );
-    assert!(
-        !detail.contains("HorsiesDefect"),
-        "the aggregate failure detail names HorsiesDefect now: {detail}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn known_defect_the_wait_in_task_detail_is_not_text_isolated() {
-    known_defect_detail_for_mode(Mode::Isolated).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn known_defect_the_wait_in_task_detail_is_not_text_shared_async() {
-    known_defect_detail_for_mode(Mode::SharedAsync).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn known_defect_the_wait_in_task_detail_is_not_text_shared_thread() {
-    known_defect_detail_for_mode(Mode::SharedThread).await;
-}

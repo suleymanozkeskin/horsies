@@ -4,9 +4,8 @@
 use std::collections::BTreeMap;
 
 use horsies::{
-    AttemptEnd, AttemptFacts, BuiltInCode, Client, EndedBy, Origin, PageRequest, QuarantineReason,
-    RunEndKind, RunFilter, RunId, RunSummary, StartOutcome, StepError, StepKind, WorkflowRunEvent,
-    WorkflowRunStatus,
+    AttemptEnd, AttemptFacts, BuiltInCode, Client, EndedBy, Origin, PageRequest, RunEndKind,
+    RunFilter, RunId, RunSummary, StartOutcome, StepError, StepKind, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{check_attempts_match_ledger, wait_for_end, AttemptsOfBody};
@@ -20,7 +19,7 @@ use horsies_e2e::programs::ledger_posting::{
     POST_ENTRY_OPEN,
 };
 use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::scenario_per_mode_ignored;
+use horsies_e2e::{scenario_per_mode, scenario_per_mode_ignored};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const ENTRY: &str = "p1";
@@ -554,7 +553,7 @@ async fn tx_start_repro() {
 
 scenario_per_mode_ignored!(
     scenario,
-    ignore = "Rust client defect: a panic in a database step body is re-raised into its durable body (not turned into StepError UnhandledException), so bad_entry quarantines the run WORKFLOW_CODE_RAISED instead of the step ending UNHANDLED_EXCEPTION and the run completing.",
+    ignore = "Open defects outside the fixed database-step panic: the retried inline attempt is claimed before the previous attempt ends (core item 71) on isolated and shared async, and the shared thread blocking body reads attempt 1 on every attempt (BUG_THREAD_ATTEMPT_FACTS); the database-step panic defect is fixed.",
     [
         Isolated => dur_02_ledger_posting_through_inline_and_database_steps_survives_three_kills_isolated,
         SharedAsync => dur_02_ledger_posting_through_inline_and_database_steps_survives_three_kills_shared_async,
@@ -562,105 +561,23 @@ scenario_per_mode_ignored!(
     ]
 );
 
-scenario_per_mode_ignored!(
+scenario_per_mode!(
     retry_repro,
-    ignore = "Rust client defect: a panic in a database step body is re-raised into its durable body, so the run quarantines WORKFLOW_CODE_RAISED at bad_entry instead of completing after the retried steps.",
     [
         Isolated => dur_02_repro_inline_and_database_step_retries_follow_the_task_policy_isolated,
         SharedAsync => dur_02_repro_inline_and_database_step_retries_follow_the_task_policy_shared_async,
+    ]
+);
+
+scenario_per_mode_ignored!(
+    retry_repro,
+    ignore = "Open defect BUG_THREAD_ATTEMPT_FACTS: the blocking inline step body of the shared thread seat reads attempt 1 on every attempt, so the retry policy does not count attempts.",
+    [
         SharedThread => dur_02_repro_inline_and_database_step_retries_follow_the_task_policy_shared_thread,
     ]
 );
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "Rust client defect: a panic in a database step body is re-raised into its durable body, so the run quarantines WORKFLOW_CODE_RAISED at bad_entry instead of completing with the started reconcile."]
 async fn dur_02_repro_database_step_starts_a_workflow_in_its_transaction() {
     tx_start_repro().await;
-}
-
-async fn repro_quarantine(mode: Mode) {
-    let mut scenario = Scenario::start(WORKER, "dur02q")
-        .await
-        .expect("the scenario starts");
-    let url = scenario.url.clone();
-    program::install_rows(&url).await;
-    for gate in [GATE_SIGN, GATE_STAMP, GATE_POST_ENTRY] {
-        ledger::open_gate(&url, gate)
-            .await
-            .expect("a gate opens");
-    }
-    let selection = Selection::standard(Program::LedgerPosting, mode);
-    let worker = scenario
-        .workers
-        .start(selection, "w1", &[])
-        .expect("the worker starts");
-    let pid = scenario.workers.pid(worker);
-    let app = producer(program::definitions(mode), &url).expect("the app");
-    let _id = live_worker_id(&app, pid).await;
-    let started = when_range_open(async || {
-        app.start(program::post_ledger_call(
-            mode,
-            PostingRef {
-                entry_id: ENTRY.to_owned(),
-            },
-        ))
-        .await
-    })
-    .await;
-    let run = match started {
-        StartOutcome::Started(started) => started.run,
-        other => panic!("the start of post_ledger: {other:?}"),
-    };
-    let quarantined = wait_until(
-        async || match app.state(&run).await {
-            Ok(state) => match state.state {
-                WorkflowRunStatus::Quarantined(quarantined) => Some(quarantined),
-                WorkflowRunStatus::Ended(ended) => {
-                    panic!("the run ended instead of quarantining: {ended:?}")
-                }
-                _other => None,
-            },
-            Err(reason) => panic!("state of post_ledger: {reason}"),
-        },
-        RECOVERY_BOUND,
-        "post_ledger quarantined",
-    )
-    .await;
-    assert_eq!(
-        quarantined.quarantine.reason,
-        QuarantineReason::WorkflowCodeRaised
-    );
-    assert!(
-        quarantined
-            .quarantine
-            .detail
-            .contains("bad_entry raises on purpose"),
-        "the quarantine detail: {}",
-        quarantined.quarantine.detail
-    );
-    let steps = invariants::steps(&app, &run).await;
-    assert_eq!(steps.len(), 8, "the recorded steps: {steps:?}");
-    let db_numbers: Vec<u32> = steps
-        .iter()
-        .filter(|step| step.kind() == StepKind::DatabaseStep)
-        .map(|step| step.number())
-        .collect();
-    assert_eq!(db_numbers.len(), 3, "the database steps: {db_numbers:?}");
-    app.close().await;
-    scenario.finish().expect("no child process leaked");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn known_defect_a_panicking_database_step_quarantines_its_run_isolated() {
-    repro_quarantine(Mode::Isolated).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn known_defect_a_panicking_database_step_quarantines_its_run_shared_async() {
-    repro_quarantine(Mode::SharedAsync).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn known_defect_a_panicking_database_step_quarantines_its_run_shared_thread() {
-    repro_quarantine(Mode::SharedThread).await;
 }

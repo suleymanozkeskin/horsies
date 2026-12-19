@@ -19,9 +19,9 @@ use std::time::Duration;
 use horsies::{
     AllOf, AnyOf, Attempt, AttemptStop, DefinitionRef, Definitions, DurableFunction,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphNodeEndReason, GraphRunRef, GraphSpec, HorsiesError, NodeEndReason, NoError,
-    NodeOutcomeValue, QuorumOf, RunStop, Signal, StepError, Task, TaskRunRef, TaskSpec, Worker,
-    WorkflowContext, outcomes_of,
+    GraphNodeEndReason, GraphRunRef, GraphSpec, HorsiesError, NodeEndReason, NoError, NodeOutcome,
+    NodeOutcomeValue, QuorumOf, RunStop, Signal, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    outcomes_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -150,12 +150,12 @@ pub struct Go {
 pub const GO: Signal<Go, Infallible> = Signal::new("cmp08_go", 1);
 
 pub fn describe_graph_outcome(
-    outcome: Result<Built, StepError<NoError, GraphNodeEndReason>>,
+    outcome: NodeOutcome<Built, NoError, GraphNodeEndReason>,
 ) -> String {
     match outcome {
-        Ok(_) => "COMPLETED".to_owned(),
-        Err(StepError::Failed(never)) => match never {},
-        Err(StepError::NotCompleted(not_completed)) => match not_completed.reason {
+        NodeOutcome::Completed(_) => "COMPLETED".to_owned(),
+        NodeOutcome::Failed(never) => match never {},
+        NodeOutcome::NotCompleted(not_completed) => match not_completed.reason {
             GraphNodeEndReason::SystemFailure(reason) => {
                 format!("FAILED {}", reason.code.text())
             }
@@ -168,16 +168,17 @@ pub fn describe_graph_outcome(
             GraphNodeEndReason::EndJoinNotMet(_) => "FAILED EndJoinNotMet".to_owned(),
             GraphNodeEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
         },
+        NodeOutcome::NodeNotEnded(_) => "NOT_ENDED".to_owned(),
     }
 }
 
 pub fn describe_test_outcome(
-    outcome: Result<Tested, StepError<SuiteFailed, NodeEndReason>>,
+    outcome: NodeOutcome<Tested, SuiteFailed, NodeEndReason>,
 ) -> String {
     match outcome {
-        Ok(_) => "COMPLETED".to_owned(),
-        Err(StepError::Failed(_)) => "DECLARED TEST_FAILED".to_owned(),
-        Err(StepError::NotCompleted(not_completed)) => match not_completed.reason {
+        NodeOutcome::Completed(_) => "COMPLETED".to_owned(),
+        NodeOutcome::Failed(_) => "DECLARED TEST_FAILED".to_owned(),
+        NodeOutcome::NotCompleted(not_completed) => match not_completed.reason {
             NodeEndReason::SystemFailure(reason) => {
                 format!("FAILED {}", reason.code.text())
             }
@@ -187,16 +188,17 @@ pub fn describe_test_outcome(
             }
             NodeEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
         },
+        NodeOutcome::NodeNotEnded(_) => "NOT_ENDED".to_owned(),
     }
 }
 
 pub fn describe_lint_outcome(
-    outcome: Result<Linted, StepError<LintFailed, NodeEndReason>>,
+    outcome: NodeOutcome<Linted, LintFailed, NodeEndReason>,
 ) -> String {
     match outcome {
-        Ok(_) => "COMPLETED".to_owned(),
-        Err(StepError::Failed(_)) => "DECLARED LINT_FAILED".to_owned(),
-        Err(StepError::NotCompleted(not_completed)) => match not_completed.reason {
+        NodeOutcome::Completed(_) => "COMPLETED".to_owned(),
+        NodeOutcome::Failed(_) => "DECLARED LINT_FAILED".to_owned(),
+        NodeOutcome::NotCompleted(not_completed) => match not_completed.reason {
             NodeEndReason::SystemFailure(reason) => {
                 format!("FAILED {}", reason.code.text())
             }
@@ -206,6 +208,7 @@ pub fn describe_lint_outcome(
             }
             NodeEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
         },
+        NodeOutcome::NodeNotEnded(_) => "NOT_ENDED".to_owned(),
     }
 }
 

@@ -15,7 +15,8 @@ use horsies::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
     BlockingTask, BlockingTaskSpec, BuiltInCode, Definitions, DurableRunRef, Execution, FirstOf1,
     Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, HorsiesError, NoError,
-    NodeOutcomeValue, NodeValue, Retry, RunStop, Signal, Task, TaskRunRef, TaskSpec, Worker,
+    NodeOutcome, NodeOutcomeValue, NodeValue, Retry, RunStop, Signal, Task, TaskRunRef, TaskSpec,
+    Worker,
 };
 use serde::{Deserialize, Serialize};
 
@@ -256,7 +257,10 @@ impl Task for Summarize {
     async fn run(attempt: Attempt, input: SummaryIn) -> Result<Report, AttemptStop<NoError>> {
         start_only("summary", &input.dispatch_id, &attempt).await;
         apply("summary", &input.dispatch_id, &attempt).await;
-        let shipped = input.outcome.into_inner().is_ok();
+        let shipped = matches!(
+            input.outcome.into_inner(),
+            NodeOutcome::Completed(_)
+        );
         Ok(Report {
             dispatch_id: input.dispatch_id,
             shipped,

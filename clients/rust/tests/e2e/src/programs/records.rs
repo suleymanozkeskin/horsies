@@ -19,7 +19,7 @@ use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
 use horsies::{
     AllOf, Attempt, AttemptStop, Cluster, Definitions, DurableFunction, DurableFunctionSpec,
     DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec,
-    HorsiesError, NoError, NodeOutcomeValue, NodeValue, RunStop, SharedAsyncProcesses,
+    HorsiesError, NoError, NodeOutcome, NodeOutcomeValue, NodeValue, RunStop, SharedAsyncProcesses,
     SharedProcessSpec, StepError, Task, TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext,
     WorkflowPolicy,
 };
@@ -597,16 +597,20 @@ impl Task for Report {
     ) -> Result<ReportOut, AttemptStop<UnexpectedOutcome>> {
         begin(&attempt, "report").await;
         match value.rejection.into_inner() {
-            Err(StepError::Failed(rejected)) => Ok(ReportOut {
+            NodeOutcome::Failed(rejected) => Ok(ReportOut {
                 echoed: value.echoed.into_inner(),
                 rejection: rejected,
             }),
-            Ok(_) => Err(UnexpectedOutcome::Seen {
+            NodeOutcome::Completed(_) => Err(UnexpectedOutcome::Seen {
                 seen: "Cleared".to_owned(),
             }
             .into()),
-            Err(StepError::NotCompleted(_)) => Err(UnexpectedOutcome::Seen {
+            NodeOutcome::NotCompleted(_) => Err(UnexpectedOutcome::Seen {
                 seen: "NotCompleted".to_owned(),
+            }
+            .into()),
+            NodeOutcome::NodeNotEnded(_) => Err(UnexpectedOutcome::Seen {
+                seen: "NodeNotEnded".to_owned(),
             }
             .into()),
         }

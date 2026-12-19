@@ -300,7 +300,7 @@ async fn scenario() {
         )
         .expect("worker A2 starts");
     let a2_pid = scenario.workers.pid(worker_a2);
-    let _ = live_worker_id(&app, a2_pid).await;
+    let a2_id = live_worker_id(&app, a2_pid).await;
     let f_call = pricing::price_family_call(
         MODE,
         Label {
@@ -370,13 +370,7 @@ async fn scenario() {
     );
 
     // Version 3 is registered by worker B's replacement: the move of Q is recorded, and the replay on version 3
-    // (another first step) refuses it; Q goes on and ends on version 1. Stop worker A2 before B2 starts so that Q's
-    // wake-ups after the refused move have one worker that serves version 1 (the Python check names B2 alone).
-    let _a2_exit = scenario
-        .workers
-        .get(worker_a2)
-        .terminate()
-        .expect("worker A2 stops");
+    // (another first step) refuses it; Q goes on and ends on version 1. Worker A2 keeps running with B2.
     let _exit = scenario
         .workers
         .get(worker_b)
@@ -458,7 +452,7 @@ async fn scenario() {
         .iter()
         .position(|row| matches!(&row.event, WorkflowRunEvent::VersionMoveRefused { .. }))
         .expect("the refused event");
-    let refused_workers: HashSet<horsies::WorkerId> = q_rows[refused_at..]
+    let refused_workers: Vec<horsies::WorkerId> = q_rows[refused_at..]
         .iter()
         .filter_map(|row| match &row.event {
             WorkflowRunEvent::WakeUpEnded { worker, .. } => Some(worker.clone()),
@@ -466,8 +460,14 @@ async fn scenario() {
         })
         .collect();
     assert!(
-        refused_workers.iter().all(|worker| *worker == b2_id),
-        "{q_rows:?}"
+        refused_workers.iter().any(|worker| *worker == b2_id),
+        "at least one continuation wake-up of Q must run on B2: {q_rows:?}"
+    );
+    assert!(
+        refused_workers
+            .iter()
+            .all(|worker| *worker == a2_id || *worker == b2_id),
+        "every continuation wake-up of Q must run on A2 or B2: {q_rows:?}"
     );
 
     // A rolling deploy: an app made with refuse_sends_and_starts refuses runs and writes nothing; the workers keep

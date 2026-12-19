@@ -22,7 +22,7 @@ use horsies_e2e::programs::price_watch::{
     PERSIST_GATE, QUOTE, QUOTE_COUNT, STORED_VALUE_LIMIT_BYTES, WATCH,
 };
 use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::{scenario_per_mode, scenario_per_mode_ignored};
+use horsies_e2e::scenario_per_mode;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const SKU: &str = "s1";
@@ -442,24 +442,10 @@ scenario_per_mode!(
     ]
 );
 
-scenario_per_mode_ignored!(
+scenario_per_mode!(
     scenario_oversize_check,
-    ignore = "Rust client publish defect panics with a non-text payload: the quarantine detail says `panic payload is not text` and omits VALUE_TOO_LARGE and the stored-value limit (Python detail names both)",
     [
         Isolated => dur_04_oversized_publish_quarantines_isolated,
         SharedAsync => dur_04_oversized_publish_quarantines_shared_async,
     ]
 );
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn known_defect_the_oversize_publish_quarantine_detail_is_not_text() {
-    let detail = scenario_oversize(Mode::Isolated).await;
-    assert!(
-        detail.contains("panic payload is not text"),
-        "the quarantine detail of an oversize publish names the cause now: {detail}"
-    );
-    assert!(
-        !detail.contains("VALUE_TOO_LARGE"),
-        "the quarantine detail names VALUE_TOO_LARGE now: {detail}"
-    );
-}

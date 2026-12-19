@@ -23,7 +23,9 @@ pub fn event_type_name(event: &FeedEvent) -> &'static str {
 
 pub fn definitions(mode: Mode) -> Definitions {
     match mode {
-        Mode::SharedAsync => crate::programs::fulfilment::definitions(Mode::SharedAsync),
+        Mode::SharedAsync => crate::programs::fulfilment::definitions(
+            crate::programs::fulfilment::Plan::SharedAsync,
+        ),
         Mode::Isolated | Mode::SharedThread => {
             panic!("OBS-01 runs the shared async plan (shared_async only)")
         }

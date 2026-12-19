@@ -1,14 +1,10 @@
 //! Scenario GRF-02: join edge cases skip, fail and complete as the joins say.
 
 use std::collections::BTreeSet;
-use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::pin::Pin;
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use horsies::{
-    Client, DefinitionRef, GraphRunEndReason, HorsiesDefect, NodeEndDeadline, NodeEndReason,
+    Client, DefinitionRef, GraphRunEndReason, NodeEndDeadline, NodeEndReason,
     Reason, RunEndKind, StepError, StepFacts, StepKind, StepRun, StepState, TaskRunRef,
     WaitAnswer, WaitError,
 };
@@ -24,7 +20,7 @@ use horsies_e2e::programs::joins::{
     self as program, GraphChoice, GraphIn, GraphRunRef, Late, NodeIn, NodeOut, FAN_WIDTH,
 };
 use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::{scenario_per_mode, scenario_per_mode_ignored};
+use horsies_e2e::scenario_per_mode;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const LATE: &str = "L";
@@ -133,39 +129,8 @@ async fn check_node_skipped(
     assert!(matches!(state.facts, StepFacts::Skipped(_)), "{node}: {:?}", state.facts);
 }
 
-struct CatchUnwind<F: Future>(Pin<Box<F>>);
-
-impl<F: Future> Future for CatchUnwind<F> {
-    type Output = Result<F::Output, Box<dyn std::any::Any + Send>>;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        match catch_unwind(AssertUnwindSafe(|| this.0.as_mut().poll(cx))) {
-            Ok(Poll::Ready(value)) => Poll::Ready(Ok(value)),
-            Ok(Poll::Pending) => Poll::Pending,
-            Err(payload) => Poll::Ready(Err(payload)),
-        }
-    }
-}
-
-fn caught_text(payload: Box<dyn std::any::Any + Send>) -> String {
-    match payload.downcast::<HorsiesDefect>() {
-        Ok(defect) => defect.to_string(),
-        Err(payload) => format!("non-HorsiesDefect payload: {payload:?}"),
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LateCheck {
-    Spec,
-    KnownDefect,
-}
-
-async fn scenario(mode: Mode, late_check: LateCheck) {
-    let label = match late_check {
-        LateCheck::Spec => "grf02",
-        LateCheck::KnownDefect => "grf02kd",
-    };
+async fn scenario(mode: Mode) {
+    let label = "grf02";
     let mut scenario = Scenario::start(WORKER, label)
         .await
         .expect("the scenario starts");
@@ -189,57 +154,21 @@ async fn scenario(mode: Mode, late_check: LateCheck) {
         Some(Ok(NodeOut { node })) => assert_eq!(node, "blocker"),
         other => panic!("blocker: {other:?}"),
     }
-    match late_check {
-        LateCheck::Spec => {
-            let late = node_ok(&app, &late_run, "late", program::late_definition()).await;
-            match &late.outcome {
-                Some(Err(StepError::NotCompleted(not_completed))) => assert_eq!(
-                    not_completed.reason.code().text(),
-                    "DEADLINE_PASSED_BEFORE_ATTEMPT",
-                    "{:?}",
-                    not_completed.reason
-                ),
-                other => panic!("late: {other:?}"),
-            }
-            match &late.facts {
-                StepFacts::Ended(ended) => {
-                    assert!(matches!(ended.run, StepRun::StepHasRun(_)), "{ended:?}")
-                }
-                other => panic!("late facts: {other}"),
-            }
+    let late = node_ok(&app, &late_run, "late", program::late_definition()).await;
+    match &late.outcome {
+        Some(Err(StepError::NotCompleted(not_completed))) => assert_eq!(
+            not_completed.reason.code().text(),
+            "DEADLINE_PASSED_BEFORE_ATTEMPT",
+            "{:?}",
+            not_completed.reason
+        ),
+        other => panic!("late: {other:?}"),
+    }
+    match &late.facts {
+        StepFacts::Ended(ended) => {
+            assert!(matches!(ended.run, StepRun::StepHasRun(_)), "{ended:?}")
         }
-        LateCheck::KnownDefect => {
-            let steps = invariants::steps(&app, &late_run).await;
-            let late_facts = steps
-                .iter()
-                .find(|step| step.node() == Some("late"))
-                .unwrap_or_else(|| panic!("node late not listed: {steps:?}"));
-            match late_facts {
-                StepFacts::Ended(ended) => {
-                    assert_eq!(ended.end, RunEndKind::Failed, "late facts end changed: {ended:?}");
-                    assert!(matches!(ended.run, StepRun::StepHasRun(_)), "{ended:?}");
-                }
-                other => panic!("late facts: {other}"),
-            }
-            let read = CatchUnwind(Box::pin(app.step(
-                &late_run,
-                "late".to_owned(),
-                program::late_definition(),
-            )))
-            .await;
-            match read {
-                Ok(Ok(state)) => panic!("late node outcome no longer panics: {state:?}"),
-                Ok(Err(reason)) => panic!("late node outcome refused: {reason}"),
-                Err(payload) => {
-                    let text = caught_text(payload);
-                    assert!(
-                        text.contains("DEADLINE_PASSED_BEFORE_ATTEMPT")
-                            && text.contains("outside the code set NodeEndFailure"),
-                        "the late node read defect changed: {text}"
-                    );
-                }
-            }
-        }
+        other => panic!("late facts: {other}"),
     }
     let _exit = scenario
         .workers
@@ -455,28 +384,11 @@ async fn scenario(mode: Mode, late_check: LateCheck) {
     scenario.finish().expect("no child process leaked");
 }
 
-async fn scenario_spec(mode: Mode) {
-    scenario(mode, LateCheck::Spec).await;
-}
-
-scenario_per_mode_ignored!(
-    scenario_spec,
-    ignore = "Rust client defect: a node whose start-by deadline passes before an attempt has a task run end cause BuiltIn(DeadlinePassedBeforeAttempt); reading its node outcome panics with a HorsiesDefect (the end reason is outside the end reasons NodeEndReason) instead of NotCompleted(DeadlinePassed(DeadlinePassedBeforeAttempt)), and its step facts read end FAILED, not DEADLINE_PASSED (the Python BUG_NODE_DEADLINE xfail).",
+scenario_per_mode!(
+    scenario,
     [
         Isolated => grf_02_join_edge_cases_isolated,
         SharedAsync => grf_02_join_edge_cases_shared_async,
-    ]
-);
-
-async fn known_defect_scenario(mode: Mode) {
-    scenario(mode, LateCheck::KnownDefect).await;
-}
-
-scenario_per_mode!(
-    known_defect_scenario,
-    [
-        Isolated => known_defect_a_node_that_misses_its_start_by_time_panics_on_read_isolated,
-        SharedAsync => known_defect_a_node_that_misses_its_start_by_time_panics_on_read_shared_async,
     ]
 );
 
@@ -513,9 +425,8 @@ async fn repro_deadline(mode: Mode) {
     scenario.finish().expect("no child process leaked");
 }
 
-scenario_per_mode_ignored!(
+scenario_per_mode!(
     repro_deadline,
-    ignore = "Rust client defect: a node whose start-by deadline passes before an attempt has a task run end cause BuiltIn(DeadlinePassedBeforeAttempt); reading its node outcome panics with a HorsiesDefect instead of NotCompleted(DeadlinePassed(DeadlinePassedBeforeAttempt)), and its step facts read end FAILED, not DEADLINE_PASSED (the Python BUG_NODE_DEADLINE xfail).",
     [
         Isolated => grf_02_repro_a_node_that_misses_its_start_by_time_reads_deadline_passed_isolated,
         SharedAsync => grf_02_repro_a_node_that_misses_its_start_by_time_reads_deadline_passed_shared_async,

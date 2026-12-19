@@ -1,19 +1,25 @@
 //! Scenario OBS-03: the CMP-01 programme exports its attempt spans to a local collector, with no payload attribute;
-//! the full run, wake-up and step trace tree with child links is a strict xfail for the missing client spans.
+//! the full run, wake-up and step trace tree with child links is a strict xfail for the missing spans.
 //!
-//! GAPS in the Rust client:
-//! - the Rust client sends `trace: None` on every start and exposes no caller active-span or trace-context API, so a
-//!   run started under a caller span carries no `trace_id` and the collector spans are not in the trace of a caller
-//!   root span (the Python test asserts that equality);
+//! GAP in the core:
 //! - the core exports per-attempt task spans only: it creates no workflow-run, wake-up or step span, so the collected
 //!   spans do not form the catalog trace tree with child runs under their parent step (the Python original marks this
-//!   as a strict xfail with `BUG_NO_TRACE_TREE`).
+//!   as a strict xfail with `BUG_NO_TRACE_TREE`). The second test is ignored with that reason.
 //!
-//! Both tests are ignored with those reasons.
+//! The first test is active: the start runs under a caller active span and carries its trace id.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 
 use horsies::{Client, RunEndKind, SignalOutcome, StartOutcome, StepFacts, StepKind};
+use opentelemetry::propagation::text_map_propagator::FieldIter;
+use opentelemetry::propagation::{Extractor, Injector, TextMapPropagator};
+use opentelemetry::trace::{
+    SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState,
+};
+use opentelemetry::{Context as OtelContext, global};
 use horsies_e2e::harness::{
     Scenario, WorkerExit, producer, wait_for_workers, wait_until, when_range_open,
 };
@@ -33,6 +39,65 @@ use horsies_e2e::selection::{Build, Mode, Program, Selection};
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const APPROVER: &str = "obs03approver7f3a";
 const APPROVED_ORDERS: [&str; 2] = ["obs03order1", "obs03order2"];
+const CALLER_TRACE_ID_TEXT: &str = "0af7651916cd43dd8448eb211c80319c";
+const CALLER_TRACE_ID: u128 = 0x0af7_6519_16cd_43dd_8448_eb21_1c80_319c;
+const CALLER_SPAN_ID: u64 = 0xb7ad_6b71_6920_3331;
+
+#[derive(Debug)]
+struct TestPropagator;
+
+static FIELDS: [String; 0] = [];
+
+impl TextMapPropagator for TestPropagator {
+    fn inject_context(&self, cx: &OtelContext, injector: &mut dyn Injector) {
+        let span = cx.span().span_context().clone();
+        injector.set(
+            "traceparent",
+            format!("00-{}-{}-01", span.trace_id(), span.span_id()),
+        );
+    }
+
+    fn extract_with_context(&self, cx: &OtelContext, _extractor: &dyn Extractor) -> OtelContext {
+        cx.clone()
+    }
+
+    fn fields(&self) -> FieldIter<'_> {
+        FieldIter::new(&FIELDS)
+    }
+}
+
+fn caller_span() -> OtelContext {
+    let span_context = SpanContext::new(
+        TraceId::from(CALLER_TRACE_ID),
+        SpanId::from(CALLER_SPAN_ID),
+        TraceFlags::SAMPLED,
+        true,
+        TraceState::default(),
+    );
+    OtelContext::new().with_remote_span_context(span_context)
+}
+
+struct InCallerSpan<F> {
+    context: OtelContext,
+    inner: Pin<Box<F>>,
+}
+
+impl<F: Future> Future for InCallerSpan<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        let _current = this.context.clone().attach();
+        this.inner.as_mut().poll(cx)
+    }
+}
+
+fn in_caller_span<F: Future>(context: OtelContext, inner: F) -> InCallerSpan<F> {
+    InCallerSpan {
+        context,
+        inner: Box::pin(inner),
+    }
+}
 
 const EXPECTED_SPAN_COUNTS: [(&str, usize); 6] = [
     ("cmp01_price_batch", 2),
@@ -261,11 +326,15 @@ async fn run_scenario(scenario: Scenario) -> RunResult {
         .await
         .expect("open the pack gate");
     let batch_input = batch();
+    global::set_text_map_propagator(TestPropagator);
     let started = when_range_open(async || {
-        app.start(fulfilment::fulfil_batch_call(
-            fulfilment::plan_of_mode(Mode::SharedAsync),
-            batch_input.clone(),
-        ))
+        in_caller_span(
+            caller_span(),
+            app.start(fulfilment::fulfil_batch_call(
+                fulfilment::plan_of_mode(Mode::SharedAsync),
+                batch_input.clone(),
+            )),
+        )
         .await
     })
     .await;
@@ -402,7 +471,6 @@ fn hex_16(text: &str) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "the Rust client sends trace: None on every start and exposes no caller trace/active-span API; the run has no trace_id of a caller span (OBS-03 trace propagation gap)"]
 async fn obs_03_exports_attempt_spans_without_payloads() {
     let result = run_scenario(
         Scenario::start(WORKER, "obs03spans")
@@ -451,12 +519,12 @@ async fn obs_03_exports_attempt_spans_without_payloads() {
         );
     }
     check_no_payload_attributes(spans, &sentinels(&batch()));
-    // Python asserts that the run carries the trace id of the caller's active root span. The Rust client has no
-    // caller span API and sends no trace context; the check below documents the missing trace id.
+    // The run carries the trace id of the caller's active span.
     let state_trace_id = result.state_trace_id.as_deref().unwrap_or_else(|| {
         panic!("the root run has no trace id; the Rust client sent no trace of a caller span")
     });
     assert!(hex_32(state_trace_id), "{state_trace_id}");
+    assert_eq!(state_trace_id, CALLER_TRACE_ID_TEXT);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

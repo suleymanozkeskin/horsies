@@ -24,6 +24,7 @@ horsies-core = { path = "../../../../core" }
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 libc = "0.2"
+opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sysinfo = "0.40"
