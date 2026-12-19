@@ -2895,7 +2895,7 @@ mod tests {
         for (index, code) in BuiltInCode::ALL.iter().enumerate() {
             assert_eq!(position_in_all(*code), index);
         }
-        assert_eq!(BuiltInCode::ALL.len(), 28);
+        assert_eq!(BuiltInCode::ALL.len(), 25);
     }
 
     #[test]
