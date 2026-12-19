@@ -354,8 +354,38 @@ def _convert_step_kind_notice(kind: ev.StepKindNotice) -> StepKind:
             return StepKind.CHILD
         case 'SIGNAL_REPLY':
             return StepKind.REPLY
+        case 'INLINE_TASK':
+            return StepKind.INLINE_TASK
+        case 'SLEEP':
+            return StepKind.SLEEP
+        case 'SIGNAL_WAIT':
+            return StepKind.SIGNAL_WAIT
+        case 'RECORDED_COMMAND':
+            return StepKind.RECORDED_COMMAND
+        case 'PUBLISHED_VALUE':
+            return StepKind.PUBLISHED_VALUE
+        case 'RECORDED_VALUE':
+            return StepKind.RECORDED_VALUE
+        case 'RECORDED_READ':
+            return StepKind.RECORDED_READ
+        case 'SIGNAL_OR_START':
+            return StepKind.SIGNAL_OR_START
+        case 'WAIT_FOR_FIRST':
+            return StepKind.WAIT_FOR_FIRST
+        case 'WAIT_FOR_ALL':
+            return StepKind.WAIT_FOR_ALL
+        case 'STOP_STEPS':
+            return StepKind.STOP_STEPS
+        case 'SIGNAL':
+            return StepKind.SIGNAL
+        case 'JOIN':
+            return StepKind.JOIN
+        case 'SEND':
+            return StepKind.SEND
+        case 'START':
+            return StepKind.START
         case _:
-            return StepKind(kind)
+            assert_never(kind)
 
 
 def _convert_origin_notice(origin: ev.OriginNotice, *, is_task: bool) -> Origin:

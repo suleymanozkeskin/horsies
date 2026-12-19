@@ -318,15 +318,17 @@ def _origin_from_wf_state(run: Any) -> Origin:
     return _origin_from_wire(run.origin)
 
 
-# SAFETY: `raw` is the idempotency key of the answer: `None`, a decoded key with `text`, or an erased key; the `match` below accepts only those and treats every other value as erased.
+# SAFETY: `raw` is the idempotency key of the answer: `None`, a decoded key with `text`, or an erased key with `erased`; the `match` below accepts only those and raises a defect for every other value.
 def _decode_idempotency_key(raw: object, call: CallName) -> str | ValueErased | None:
     match raw:
         case None:
             return None
         case object(text=str() as text):
             return text
-        case _:
+        case object(erased=object()):
             return ValueErased(subject=ReasonSubject(call=call, target=None), detail='value erased by codec')
+        case _:
+            raise HorsiesDefect('wire.idempotency_key', f'core fact broken: the key of the run is none of absent, decoded or erased: {raw!r}')
 
 
 # SAFETY: `raw` is the quarantine record of a run in one of several answers, one generated class in each answer (`wire_ops`); the function reads only `id`, `reason`, `detail` and `since`, which all of them declare.

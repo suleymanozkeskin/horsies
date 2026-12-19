@@ -30,6 +30,30 @@ ALLOWED: dict[Key, str] = {
         'The subject is a text of the core. The arm turns it into a `StopCause` and raises a defect for a text that names no '
         'member.'
     ),
+    ('core/codec.py', 'kind', 'return _NOT_HANDLED'): (
+        'The subject is the `kind` member of a user dictionary that may be a graph outcome of the core. A dictionary of any '
+        'other kind is a user value: the arm answers "not a graph outcome" and the caller reads it as a value.'
+    ),
+    ('core/refusals.py', 'cls_name', 'return _decode_payload_refusal_part2(cls_name, payload, subject, detail)'): (
+        'The subject is the class name text of a core refusal. The match is split in two functions for its length; the second '
+        'raises `WireDecodeError` for a name that no arm holds.'
+    ),
+    ('core/refusals.py', 'cls_name', 'simple = _NO_PAYLOAD_CLASSES.get(cls_name)'): (
+        'The subject is the class name text of a core refusal. The arm looks the name up in the table of refusals with no '
+        'payload and hands every other name to `_decode_payload_refusal`, which raises `WireDecodeError` for an unknown name.'
+    ),
+    ('core/wire_reads.py', 'decode_fn(meta, values)', 'return AlreadyInTargetState()'): (
+        'The answers of the command verbs are generated classes of one shape: `...AnsApplied` has `applied_at` and '
+        '`...AnsAlreadyInTargetState` has no member. The arm is the second class.'
+    ),
+    ('core/worker/rerun_entry.py', 'entry', 'if not os.path.exists(path):\n    return NotRerunnableEntry(EntryNotRerunnable.SCRIPT_PATH_NOT_FOUND, path)'): (
+        'The subject is the first word of the command line of the worker, a text. After the named words (`""`, `-c`, `-`, '
+        '`-m`) every other text is a script path: the arm checks that the path exists.'
+    ),
+    ('core/zone_key.py', 'zone', 'return None'): (
+        'The subject is a value of any type that the caller gives as a time zone. `None` is the answer "this value has no IANA '
+        'name", and the caller refuses it (`str | None` is the declared result).'
+    ),
 }
 
 

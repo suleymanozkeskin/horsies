@@ -65,6 +65,7 @@ from horsies._reasons import (
     HorsiesDefect,
     InvalidCall,
     OutcomeUnknowable,
+    Reason,
     TransientError,
 )
 from horsies._runs import (
@@ -78,7 +79,14 @@ from horsies._runs import (
 from horsies.core.codec import extract_signal_reply_type
 from horsies.core.lost_calls import _parse_error
 from horsies.core.outcome_map import WriteVerb, caller_refusal, failed_write, maybe_written, not_read, not_written
-from horsies.core.refusals import KeyConflictWire, WireRefusal, decode_refusal
+from horsies.core.refusals import (
+    KeyConflictWire,
+    LostWriteWire,
+    NoV10ReasonWire,
+    ScheduleNameTakenWire,
+    WireRefusal,
+    decode_refusal,
+)
 from horsies.core.wire_sends import (
     _build_signal_obj,
     _signal_delivery_from_wire,
@@ -411,8 +419,10 @@ class HeldApply:
                 if self.verb not in _CONFLICT_VERBS:
                     raise HorsiesDefect('call_answer', f'the apply of {self.verb.value} answered a key conflict')
                 return KeyConflict(self.make_ref(conflict.existing._uuid))
-            case _:
+            case Reason() | ScheduleNameTakenWire() | LostWriteWire() | NoV10ReasonWire():
                 return failed_write(refusal, write_verb)
+            case _:
+                assert_never(refusal)
 
     def _maybe(self, write_verb: WriteVerb, unknowable: OutcomeUnknowable) -> Any:
         if self.verb in _RUNLESS_VERBS:
@@ -797,8 +807,10 @@ def decode_call_answer_reply(answered: bool, meta: bytes, values: bytes, call: D
         match refusal:
             case TransientError() | DeployError() | InvalidCall():
                 return not_read(refusal, CallName.CALL_ANSWER)
-            case _:
+            case Reason() | KeyConflictWire() | ScheduleNameTakenWire() | LostWriteWire() | NoV10ReasonWire():
                 return call._decoder.refused(refusal)
+            case _:
+                assert_never(refusal)
     ans = wo.decode_call_answer_answer(meta, values)
     match ans:
         case wo.CallAnswerAnsNotCommittedYet():
