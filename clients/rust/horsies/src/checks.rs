@@ -129,11 +129,7 @@ pub(crate) fn check_config(
     registry: &Registry,
     config: &Config,
 ) -> Result<CheckedClient, InvalidConfig> {
-    let cluster = config
-        .worker
-        .as_ref()
-        .map(|worker| worker.cluster.clone())
-        .unwrap_or_else(Cluster::new);
+    let cluster = config.cluster();
     let child_start = config
         .worker
         .as_ref()

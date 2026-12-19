@@ -1,11 +1,11 @@
 //! The definitions of the app as the core's declared definitions and code.
 //!
 //! `compile` is pure: it reads the registry and makes fresh declared definitions, fresh code parts (the bodies are made
-//! again for each call) and the problems that only this client can find. Every number crosses as this client declares
-//! it ([`DeclaredNumber`]); the core's `check_client` / `check_definitions` reads each number against its bound, owns
-//! every refusal of a task's options, and finds the rest.
+//! again for each call) and the problems that only this client can find. Every number and every length crosses as
+//! this client declares it ([`DeclaredNumber`]); the core's `check_client` / `check_definitions` reads each number
+//! against its bound, owns every refusal of a task's options and every repeated name, and finds the rest.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,11 +18,13 @@ use horsies_core::check::{
     DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
     DeclaredSignal, DeclaredStripes, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
     DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion, RetryCodeDeclaration,
+    schedule_pattern_text_problems,
 };
 use horsies_core::definitions::{
     DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
     DeclaredTaskOptions, ExecutionMode, RetentionFamily, RetryCodeScope, RunLimitBinding,
     RunLimitScope, RunLimitWhenFull, SegmentStepLimit, TaskOptionsSpec, WaitTarget, WorkflowForm,
+    parse_schedule_pattern,
 };
 use horsies_core::host::{
     AppCodeParts, DatabaseStepBody, GraphNodeKind, StoredValueOwner, StoredValueTypeCheck,
@@ -32,15 +34,19 @@ use horsies_core::refusal::RegisteredName;
 
 use crate::client::{ChildProcessStart, Cluster, ValueCodec};
 use crate::definitions::{Cap, ExecutionKind, OnStopRequest, Retention, WhenFull};
-use crate::reasons::CallName;
 use crate::registry::{
-    CallSpecs, CodeScheduleEntry, DatabaseStepEntry, EndHookTargetData, ExecutionData, Registry,
-    RetryData, RetryPolicy, RunLimitData, ScheduleTargetKind, ScopeData, TaskEntry, WaitTargetData,
-    WorkflowEntry, WorkflowKindEntry,
+    CallSpecs, CodeScheduleEntry, DatabaseStepEntry, EndHookTargetData, ExecutionData, PatternData,
+    Registry, RetryData, RetryPolicy, RunLimitData, ScheduleTargetKind, ScopeData,
+    StoredValueLimit, TaskEntry, WaitTargetData, WorkflowEntry, WorkflowKindEntry,
 };
 
-/// Unit factor: the seconds of one day.
-const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
+/// Unit factor: the nanoseconds of one day (86,400 seconds of 10^9 nanoseconds).
+const NANOS_PER_DAY: u128 = 86_400 * 1_000_000_000;
+
+/// The digits after the decimal point of a length of days that is not whole. 10^14 is the first power of ten above
+/// `NANOS_PER_DAY`, so a length with a part of one nanosecond or more beyond its whole days has a digit that is not
+/// zero, and its text is never the text of a whole number.
+const DAY_FRACTION_DIGITS: u32 = 14;
 
 /// The type check of each stored value of the app, by its owner.
 type ValueTypes = BTreeMap<StoredValueOwner, Arc<dyn StoredValueTypeCheck>>;
@@ -59,10 +65,10 @@ pub(crate) struct Compiled {
     pub(crate) definitions: DeclaredDefinitions,
     pub(crate) parts: AppCodeParts,
     pub(crate) blueprints: Vec<BuiltBlueprint>,
-    /// The problems with a code of the core that this client finds in what the core does not receive: a length with a
-    /// part below one microsecond (the core receives whole microseconds), a queue or a run limit declared twice with
-    /// different settings (the core receives one of them), a schedule option that the schedule's target refuses. They
-    /// are listed beside the problems of the core.
+    /// The problems with a code of the core that this client finds in what the core does not receive: a schedule
+    /// pattern that the core's pattern parse refuses (the core receives the schedules whose pattern it reads), and a
+    /// list of check inputs of a graph above its maximum (the core receives the blueprints). They are listed beside the
+    /// problems of the core.
     pub(crate) refusals: Vec<CheckProblem>,
     /// The problems that only this client finds.
     pub(crate) client_problems: Vec<ClientCheckProblem>,
@@ -100,44 +106,24 @@ fn declared_version(version: u16) -> DeclaredNumber {
     DeclaredNumber::Whole(i64::from(version))
 }
 
-/// The length `duration` of the field `field` of `subject` as a declared number of whole microseconds
-/// (`Duration::as_micros`). The core receives whole microseconds, so it cannot see a part below one microsecond: that
-/// part is `DURATION_NOT_WHOLE_MICROSECONDS` in `problems`, and the check reads the whole microseconds against the
-/// bound of the field.
-fn declared_micros(
-    subject: &str,
-    field: &str,
-    duration: Duration,
-    problems: &mut Vec<CheckProblem>,
-) -> DeclaredNumber {
-    if !duration.subsec_nanos().is_multiple_of(1_000) {
-        problems.push(problem(
-            CoreCheckCode::DurationNotWholeMicroseconds,
-            subject,
-            format!("{field} has a part below one microsecond"),
-        ));
-    }
-    declared_whole(duration.as_micros())
-}
-
-/// A retention window of the cluster as a declared number of days. A length of whole days is that number; any other
-/// length is not a whole number of days, written as `<days> day(s) and <rest>`, which the check refuses with
-/// `VALUE_OUT_OF_BOUND` (the bound of a window is whole days). Pure.
+/// A record window of the cluster as a declared number of days. A length of whole days is that number; any other
+/// length is `NotWhole` with its decimal number of days: at most `DAY_FRACTION_DIGITS` digits after the point (the
+/// digits past them are cut) and no trailing zero, so the check refuses it with `DURATION_NOT_WHOLE_DAYS`. Pure.
 fn declared_days(duration: Duration) -> DeclaredNumber {
-    let whole_days = duration.as_secs() / SECONDS_PER_DAY;
-    let rest = Duration::new(
-        duration.as_secs() % SECONDS_PER_DAY,
-        duration.subsec_nanos(),
-    );
-    let days = match whole_days {
-        1 => "1 day".to_owned(),
-        count => format!("{count} days"),
-    };
-    match rest.is_zero() {
-        true => declared_whole(u128::from(whole_days)),
-        false => DeclaredNumber::NotWhole {
-            text: format!("{days} and {rest:?}"),
-        },
+    let nanos = duration.as_nanos();
+    let whole_days = nanos / NANOS_PER_DAY;
+    let rest = nanos % NANOS_PER_DAY;
+    match rest {
+        0 => declared_whole(whole_days),
+        rest => {
+            // `rest` is below NANOS_PER_DAY (below 2^47), so `rest * 10^14` is below 2^94 and fits u128; it is at
+            // least one nanosecond, so `fraction` is at least 1.
+            let fraction = rest * 10_u128.pow(DAY_FRACTION_DIGITS) / NANOS_PER_DAY;
+            let digits = format!("{fraction:0width$}", width = DAY_FRACTION_DIGITS as usize);
+            DeclaredNumber::NotWhole {
+                text: format!("{whole_days}.{}", digits.trim_end_matches('0')),
+            }
+        }
     }
 }
 
@@ -168,12 +154,9 @@ fn retry_codes_of(retry: &RetryData) -> Vec<RetryCodeDeclaration> {
     declared.chain(built_in).collect()
 }
 
-/// The retry policy of a task as declared: its codes, attempts, jitter and waits as given.
-fn declared_retry(
-    subject: &str,
-    retry: &RetryData,
-    problems: &mut Vec<CheckProblem>,
-) -> DeclaredTaskRetry {
+/// The retry policy of a task as declared: its codes, attempts, jitter and waits as given, each wait in microseconds
+/// (`DeclaredNumber::microseconds_of`).
+fn declared_retry(retry: &RetryData) -> DeclaredTaskRetry {
     let (max_attempts, jitter_pct, backoff) = match &retry.policy {
         RetryPolicy::NoRetry => return DeclaredTaskRetry::NoRetry,
         RetryPolicy::Fixed {
@@ -184,12 +167,7 @@ fn declared_retry(
             *max_attempts,
             *jitter_pct,
             DeclaredBackoff::Fixed {
-                intervals_micros: vec![declared_micros(
-                    subject,
-                    "the retry delay",
-                    *delay,
-                    problems,
-                )],
+                intervals_micros: vec![DeclaredNumber::microseconds_of(*delay)],
             },
         ),
         RetryPolicy::Exponential {
@@ -201,12 +179,9 @@ fn declared_retry(
             *max_attempts,
             *jitter_pct,
             DeclaredBackoff::Exponential {
-                base_micros: declared_micros(subject, "the retry base", *base, problems),
-                max_delay: DeclaredMaxDelayMicros::AtMost(declared_micros(
-                    subject,
-                    "the retry max delay",
+                base_micros: DeclaredNumber::microseconds_of(*base),
+                max_delay: DeclaredMaxDelayMicros::AtMost(DeclaredNumber::microseconds_of(
                     *max_delay,
-                    problems,
                 )),
             },
         ),
@@ -219,13 +194,10 @@ fn declared_retry(
     }
 }
 
-/// The cancel grace of a queued task as declared. An isolated task whose body is left to answer a stop request names
-/// none: the worker does not end it after a grace.
-fn declared_cancel_grace(
-    subject: &str,
-    execution: &ExecutionData,
-    problems: &mut Vec<CheckProblem>,
-) -> DeclaredCancelGrace {
+/// The cancel grace of a queued task as declared, in microseconds. An isolated task whose body is left to answer a
+/// stop request names none: the worker does not end it after a grace. A grace on a blocking task of a shared child
+/// process is sent as declared: the core refuses it (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
+fn declared_cancel_grace(execution: &ExecutionData) -> DeclaredCancelGrace {
     match (
         execution.kind,
         execution.on_stop_request,
@@ -234,17 +206,13 @@ fn declared_cancel_grace(
         (ExecutionKind::Isolated, OnStopRequest::LeaveToBody, _) | (_, _, None) => {
             DeclaredCancelGrace::NotSet
         }
-        (_, _, Some(grace)) => DeclaredCancelGrace::Microseconds(declared_micros(
-            subject,
-            "the cancel grace",
-            grace,
-            problems,
-        )),
+        (_, _, Some(grace)) => {
+            DeclaredCancelGrace::Microseconds(DeclaredNumber::microseconds_of(grace))
+        }
     }
 }
 
-fn declared_task(entry: &TaskEntry, problems: &mut Vec<CheckProblem>) -> DeclaredTask {
-    let subject = format!("task {}", entry.name);
+fn declared_task(entry: &TaskEntry) -> DeclaredTask {
     let spec = &entry.spec;
     DeclaredTask {
         name: entry.name.to_owned(),
@@ -252,47 +220,26 @@ fn declared_task(entry: &TaskEntry, problems: &mut Vec<CheckProblem>) -> Declare
             queue_name: spec.execution.queue.name().to_owned(),
             execution_mode: execution_mode_of(spec.execution.kind),
             run_limit: spec.run_limit.as_ref().map(binding_of),
-            cancel_grace: declared_cancel_grace(&subject, &spec.execution, problems),
+            cancel_grace: declared_cancel_grace(&spec.execution),
         },
-        timeout_micros: declared_micros(&subject, "the timeout", spec.timeout, problems),
-        retry: declared_retry(&subject, &spec.retry, problems),
+        timeout_micros: DeclaredNumber::microseconds_of(spec.timeout),
+        retry: declared_retry(&spec.retry),
         declared_error_codes: owned_texts(entry.error_codes),
         published_value_names: owned_texts(&spec.published),
     }
 }
 
-fn declared_database_step(
-    entry: &DatabaseStepEntry,
-    problems: &mut Vec<CheckProblem>,
-) -> DeclaredTask {
-    let subject = format!("task {}", entry.name);
+fn declared_database_step(entry: &DatabaseStepEntry) -> DeclaredTask {
     DeclaredTask {
         name: entry.name.to_owned(),
         placement: DeclaredTaskPlacement::DatabaseStep,
-        timeout_micros: declared_micros(&subject, "the timeout", entry.spec.timeout, problems),
+        timeout_micros: DeclaredNumber::microseconds_of(entry.spec.timeout),
         retry: match &entry.spec.retry {
             None => DeclaredTaskRetry::NoRetry,
-            Some(retry) => declared_retry(&subject, retry, problems),
+            Some(retry) => declared_retry(retry),
         },
         declared_error_codes: owned_texts(entry.error_codes),
         published_value_names: Vec::new(),
-    }
-}
-
-/// `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`: a cancel grace on a blocking body of a shared child process, which runs on
-/// a thread seat that cannot be cancelled. The core leaves this rule to the client, which sees the body.
-fn cancel_grace_problem(entry: &TaskEntry) -> Option<ClientCheckProblem> {
-    match (entry.spec.execution.kind, entry.spec.execution.cancel_grace) {
-        (ExecutionKind::SharedThread, Some(_grace)) => Some(ClientCheckProblem::new(
-            ClientCheckCode::CancelGraceOnBlockingSharedTask,
-            CheckSubject::Task {
-                name: entry.name.to_owned(),
-            },
-            "a blocking body on a shared child process runs on a thread seat, which cannot be cancelled: a \
-             cancel grace is for an async body or an isolated task",
-        )),
-        (ExecutionKind::SharedThread, None)
-        | (ExecutionKind::SharedAsync | ExecutionKind::Isolated, _) => None,
     }
 }
 
@@ -439,13 +386,10 @@ fn binding_of(limit: &RunLimitData) -> RunLimitBinding {
     }
 }
 
-/// Adds the run limit `limit` to `seen` once by its name. The same name with other settings is
-/// `RUN_LIMIT_DEFINITION_CONFLICT`: the core receives one declaration of each name and cannot see the other.
-fn collect_run_limit(
-    limit: &RunLimitData,
-    seen: &mut Vec<DeclaredRunLimit>,
-    problems: &mut Vec<CheckProblem>,
-) {
+/// Adds the declaration of the run limit `limit` to `seen` when `seen` does not hold the same declaration: each distinct
+/// declaration is listed once. Two declarations of one name with different settings are two entries, and the core
+/// reports the repeated name (`RUN_LIMIT_NAME_REPEATED`).
+fn collect_run_limit(limit: &RunLimitData, seen: &mut Vec<DeclaredRunLimit>) {
     let (scope, key_field) = scope_of(&limit.scope);
     let declaration = DeclaredRunLimit {
         name: limit.name.to_owned(),
@@ -458,14 +402,8 @@ fn collect_run_limit(
         key_field,
         scope,
     };
-    match seen.iter().find(|entry| entry.name == declaration.name) {
-        Some(existing) if existing != &declaration => problems.push(problem(
-            CoreCheckCode::RunLimitDefinitionConflict,
-            limit.name,
-            "two definitions declare the same run limit name with different settings",
-        )),
-        Some(_same) => {}
-        None => seen.push(declaration),
+    if !seen.contains(&declaration) {
+        seen.push(declaration);
     }
 }
 
@@ -477,37 +415,28 @@ fn push_unique_error_codes(error_codes: &mut Vec<String>, codes: &[&'static str]
     }
 }
 
-/// `QUEUE_NAME_REPEATED` for a queue name that two definitions declare with different settings: the core receives one
-/// queue of each name (the first one) and cannot see the other. The bounds of a priority and a cap are the core's.
-fn check_queues(registry: &Registry, problems: &mut Vec<CheckProblem>) {
-    let mut seen: BTreeMap<&'static str, (u8, Option<u32>)> = BTreeMap::new();
-    let mut check_one = |queue: crate::definitions::Queue| {
-        let name = queue.name();
-        let settings = (queue.priority(), queue.cap_limit());
-        match seen.get(name) {
-            Some(&(prev_prio, prev_cap)) if (prev_prio, prev_cap) != settings => {
-                let (priority, cap) = settings;
-                problems.push(problem(
-                    CoreCheckCode::QueueNameRepeated,
-                    &format!("queue {name}"),
-                    format!(
-                        "queue `{name}` is declared with conflicting settings \
-                         (priority {prev_prio} / cap {prev_cap:?} vs priority {priority} / cap {cap:?})"
-                    ),
-                ));
-            }
-            Some(_same) => {}
-            None => {
-                seen.insert(name, settings);
-            }
+/// The queues of the definitions as declared, in the order of their first use: each distinct declaration once. Two
+/// declarations of one name with different settings are two entries, and the core reports the repeated name
+/// (`QUEUE_NAME_REPEATED`). Pure.
+fn declared_queues(registry: &Registry) -> Vec<DeclaredQueue> {
+    let mut queues: Vec<DeclaredQueue> = Vec::new();
+    let used = registry
+        .tasks
+        .iter()
+        .map(|entry| entry.spec.execution.queue)
+        .chain(
+            registry
+                .workflows
+                .iter()
+                .map(|entry| entry.execution().queue),
+        );
+    for queue in used {
+        let declared = declared_queue(&queue);
+        if !queues.contains(&declared) {
+            queues.push(declared);
         }
-    };
-    for entry in &registry.tasks {
-        check_one(entry.spec.execution.queue);
     }
-    for entry in &registry.workflows {
-        check_one(entry.execution().queue);
-    }
+    queues
 }
 
 /// A queue of the definitions as declared: its priority and its cap as given.
@@ -648,87 +577,53 @@ struct WorkflowOutputs<'a> {
     client_problems: &'a mut Vec<ClientCheckProblem>,
 }
 
-/// `SIGNAL_NAME_REPEATED` and `PUBLISHED_VALUE_NAME_REPEATED` for a name that one version declares twice.
-fn version_name_problems(entry: &WorkflowEntry, owner: &str, problems: &mut Vec<CheckProblem>) {
-    let mut version_signals: HashSet<&'static str> = HashSet::new();
-    for signal in entry.signals() {
-        if !version_signals.insert(signal.name) {
-            problems.push(problem(
-                CoreCheckCode::SignalNameRepeated,
-                owner,
-                format!("signal `{}` is declared twice on this version", signal.name),
-            ));
-        }
-    }
-    let mut version_published: HashSet<&'static str> = HashSet::new();
-    for name in entry.published() {
-        if !version_published.insert(*name) {
-            problems.push(problem(
-                CoreCheckCode::PublishedValueNameRepeated,
-                owner,
-                format!("published value `{name}` is declared twice on this version"),
-            ));
-        }
-    }
-}
-
-/// The signals and published values of `entry` in the declaration of its workflow (one declaration per name): the
-/// first version of a name gives the declaration, a later version is merged into it. A form or a signal buffer limit
-/// that differs from another version's is a problem: the core receives the merged declaration and cannot see it.
+/// Merges the version `entry` into the declaration of its workflow (one declaration per name, with the form of its
+/// first version), in the order of the definitions:
+/// - `signals`: each distinct pair of a signal name and a buffer limit once. A name with two limits is two entries,
+///   and the core reports `SIGNAL_BUFFER_LIMIT_CONFLICT`.
+/// - `published_value_names`: a name of the version is appended until the list holds it as many times as the version
+///   lists it. A version that lists a name twice leaves it twice, and the core reports `PUBLISHED_VALUE_NAME_REPEATED`;
+///   two versions that list it once leave it once.
+///
+/// The version's own signal list is sent as declared (the core reports `SIGNAL_NAME_REPEATED` for a name listed twice
+/// on it), and a version whose form is not the workflow's form is the core's `WORKFLOW_FORM_MISMATCH`. This function
+/// reports no problem.
 fn merge_workflow(
     workflows: &mut Vec<DeclaredWorkflow>,
     entry: &WorkflowEntry,
     form: WorkflowForm,
-    owner: &str,
-    problems: &mut Vec<CheckProblem>,
 ) {
-    let Some(workflow) = workflows.iter_mut().find(|wf| wf.name == entry.name) else {
-        workflows.push(DeclaredWorkflow {
-            name: entry.name.to_owned(),
-            form,
-            signals: entry
-                .signals()
-                .iter()
-                .map(|signal| DeclaredSignal {
-                    name: signal.name.to_owned(),
-                    buffer_limit: DeclaredNumber::from(signal.buffer_limit),
-                })
-                .collect(),
-            published_value_names: owned_texts(entry.published()),
-        });
-        return;
+    let position = match workflows.iter().position(|wf| wf.name == entry.name) {
+        Some(position) => position,
+        None => {
+            workflows.push(DeclaredWorkflow {
+                name: entry.name.to_owned(),
+                form,
+                signals: Vec::new(),
+                published_value_names: Vec::new(),
+            });
+            workflows.len() - 1
+        }
     };
-    if workflow.form != form {
-        problems.push(problem(
-            CoreCheckCode::WorkflowFormMismatch,
-            entry.name,
-            "both a durable function and a graph are declared under this workflow name",
-        ));
-    }
+    let workflow = &mut workflows[position];
     for signal in entry.signals() {
-        let buffer_limit = DeclaredNumber::from(signal.buffer_limit);
-        match workflow.signals.iter().find(|s| s.name == signal.name) {
-            Some(existing) if existing.buffer_limit != buffer_limit => problems.push(problem(
-                CoreCheckCode::SignalBufferLimitConflict,
-                owner,
-                format!(
-                    "signal `{}` has buffer_limit {} here and {} on another version",
-                    signal.name, buffer_limit, existing.buffer_limit
-                ),
-            )),
-            Some(_same) => {}
-            None => workflow.signals.push(DeclaredSignal {
-                name: signal.name.to_owned(),
-                buffer_limit,
-            }),
+        let declared = DeclaredSignal {
+            name: signal.name.to_owned(),
+            buffer_limit: DeclaredNumber::from(signal.buffer_limit),
+        };
+        if !workflow.signals.contains(&declared) {
+            workflow.signals.push(declared);
         }
     }
-    for name in entry.published() {
-        if !workflow
+    let version_names = entry.published();
+    for name in version_names {
+        let in_version = version_names.iter().filter(|other| *other == name).count();
+        let in_workflow = workflow
             .published_value_names
             .iter()
-            .any(|seen| seen == name)
-        {
+            .filter(|other| other.as_str() == *name)
+            .count();
+        if in_workflow < in_version {
             workflow.published_value_names.push((*name).to_owned());
         }
     }
@@ -951,12 +846,10 @@ fn compile_workflows(
             WorkflowKindEntry::Durable { .. } => WorkflowForm::DurableFunction,
             WorkflowKindEntry::Graph { .. } => WorkflowForm::Graph,
         };
-        let owner = format!("workflow {} version {}", entry.name, entry.version);
         if let Some(limit) = entry.run_limit() {
-            collect_run_limit(limit, out.run_limits, out.problems);
+            collect_run_limit(limit, out.run_limits);
         }
-        version_name_problems(entry, &owner, out.problems);
-        merge_workflow(&mut workflows, entry, form, &owner, out.problems);
+        merge_workflow(&mut workflows, entry, form);
         let (body, step_definitions) = version_body(registry, entry, out);
         workflow_versions.push(declared_workflow_version(entry, body, step_definitions));
     }
@@ -967,13 +860,11 @@ fn compile_workflows(
 // Schedules, retention classes and the cluster
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The target of a schedule as declared. A workflow target that sets a deadline or a priority is a problem: the
-/// declared target of a workflow has no place for them.
+/// The target of a schedule as declared. A workflow target has no place for a deadline or a priority: an option of
+/// the schedule that its target does not take is a problem of this client (`schedule_option_problem`).
 fn declared_schedule_target(
     entry: &CodeScheduleEntry,
     registry: &Registry,
-    subject: &str,
-    problems: &mut Vec<CheckProblem>,
 ) -> DeclaredScheduleTarget {
     match entry.target.kind {
         ScheduleTargetKind::Task => {
@@ -989,20 +880,6 @@ fn declared_schedule_target(
             }
         }
         ScheduleTargetKind::Workflow => {
-            if entry.deadline_after.is_some() {
-                problems.push(problem(
-                    CoreCheckCode::ValueOutOfBound,
-                    subject,
-                    "deadline_after is refused on workflow schedule targets",
-                ));
-            }
-            if entry.priority.is_some() {
-                problems.push(problem(
-                    CoreCheckCode::ValueOutOfBound,
-                    subject,
-                    "priority is refused on workflow schedule targets",
-                ));
-            }
             let Some(version) = entry.target.workflow_version else {
                 crate::link::defect(
                     format!("schedule {}", entry.name),
@@ -1027,25 +904,92 @@ fn declared_schedule_target(
     }
 }
 
+/// `SCHEDULE_OPTION_NOT_FOR_TARGET`: one problem for the schedule `entry` that names an option that its target does
+/// not take, naming every such option: an option of the target call (a schedule takes none), and `deadline_after` or
+/// `priority` of the schedule on a workflow target. None when it names no such option. Pure.
+fn schedule_option_problem(entry: &CodeScheduleEntry) -> Option<ClientCheckProblem> {
+    let schedule_options: Vec<&'static str> = match entry.target.kind {
+        ScheduleTargetKind::Task => Vec::new(),
+        ScheduleTargetKind::Workflow => [
+            entry.deadline_after.map(|_| "deadline_after"),
+            entry.priority.map(|_| "priority"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+    };
+    let call_options = &entry.target.forbidden_options;
+    let parts: Vec<String> = [
+        (!call_options.is_empty()).then(|| {
+            format!(
+                "the target call sets {}, which a schedule does not take",
+                call_options.join(", ")
+            )
+        }),
+        (!schedule_options.is_empty()).then(|| {
+            format!(
+                "the schedule sets {}, which a workflow target does not take",
+                schedule_options.join(", ")
+            )
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    match parts.is_empty() {
+        true => None,
+        false => Some(ClientCheckProblem::new(
+            ClientCheckCode::ScheduleOptionNotForTarget,
+            CheckSubject::Schedule {
+                name: entry.name.clone(),
+            },
+            &parts.join("; "),
+        )),
+    }
+}
+
+/// The pattern of the schedule `entry` as the core reads it, or none with its problems in `problems`: a text that the
+/// core's pattern parse refuses gives the core's code of its cause (`CRON_EXPRESSION_MALFORMED`,
+/// `DURATION_NOT_WHOLE_SECONDS` or `VALUE_OUT_OF_BOUND`, `schedule_pattern_text_problems`), and values that make no
+/// pattern (an hour above 23) are `VALUE_OUT_OF_BOUND`.
+fn schedule_pattern(
+    entry: &CodeScheduleEntry,
+    problems: &mut Vec<CheckProblem>,
+) -> Option<horsies_core::definitions::SchedulePattern> {
+    match &entry.pattern {
+        PatternData::Document(text) => match parse_schedule_pattern(text) {
+            Ok(pattern) => Some(pattern),
+            Err(_refused) => {
+                problems.extend(schedule_pattern_text_problems([(
+                    entry.name.clone(),
+                    text.clone(),
+                )]));
+                None
+            }
+        },
+        PatternData::Invalid(reason) => {
+            problems.push(problem(
+                CoreCheckCode::ValueOutOfBound,
+                &format!("schedule {}", entry.name),
+                format!("the pattern values make no pattern: {reason}"),
+            ));
+            None
+        }
+    }
+}
+
+/// The declared schedule of `entry`, or none when its input does not encode or its pattern is refused. Every problem
+/// of the schedule is listed: an option that its target does not take, an input that does not encode, a refused
+/// pattern.
 fn compile_code_schedule(
     entry: &CodeScheduleEntry,
     registry: &Registry,
     problems: &mut Vec<CheckProblem>,
     client_problems: &mut Vec<ClientCheckProblem>,
 ) -> Option<DeclaredCodeSchedule> {
-    let subject = format!("schedule {}", entry.name);
-    if !entry.target.forbidden_options.is_empty() {
-        problems.push(problem(
-            CoreCheckCode::ValueOutOfBound,
-            &subject,
-            format!(
-                "schedule target call sets option(s) refused on schedules: {}",
-                entry.target.forbidden_options.join(", ")
-            ),
-        ));
-    }
+    client_problems.extend(schedule_option_problem(entry));
     let input = match &entry.target.input {
-        Ok(bytes) => bytes.clone(),
+        Ok(bytes) => Some(bytes.clone()),
         Err(cause) => {
             client_problems.push(ClientCheckProblem::new(
                 ClientCheckCode::ScheduleInputDoesNotFit,
@@ -1054,23 +998,16 @@ fn compile_code_schedule(
                 },
                 &format!("schedule input does not encode as JSON: {cause}"),
             ));
-            return None;
+            None
         }
     };
-    let pattern = match entry.pattern.parse_core(CallName::Parse) {
-        Ok(pattern) => pattern,
-        Err(invalid) => {
-            problems.push(problem(
-                CoreCheckCode::ValueOutOfBound,
-                &subject,
-                format!("invalid schedule pattern: {}", invalid.detail),
-            ));
-            return None;
-        }
+    let pattern = schedule_pattern(entry, problems);
+    let (Some(input), Some(pattern)) = (input, pattern) else {
+        return None;
     };
     Some(DeclaredCodeSchedule {
         name: entry.name.to_owned(),
-        target: declared_schedule_target(entry, registry, &subject, problems),
+        target: declared_schedule_target(entry, registry),
         pattern,
         time_zone: entry.timezone.name().to_owned(),
         catch_up: DeclaredNumber::from(entry.catch_up),
@@ -1142,12 +1079,10 @@ struct DeclaredTasks {
     db_step_option_texts: HashMap<&'static str, String>,
 }
 
-fn declared_tasks(
-    registry: &Registry,
-    run_limits: &mut Vec<DeclaredRunLimit>,
-    problems: &mut Vec<CheckProblem>,
-    client_problems: &mut Vec<ClientCheckProblem>,
-) -> DeclaredTasks {
+/// The declared tasks of `registry` (its queued tasks, then its database step tasks), with each distinct run limit
+/// declaration of the queued tasks added to `run_limits`. A repeated task name keeps the stored options text of its
+/// first declaration; the core reports the repeat (`TASK_NAME_REPEATED`).
+fn declared_tasks(registry: &Registry, run_limits: &mut Vec<DeclaredRunLimit>) -> DeclaredTasks {
     let mut declared = DeclaredTasks {
         tasks: Vec::new(),
         error_codes: Vec::new(),
@@ -1156,35 +1091,54 @@ fn declared_tasks(
     };
     for entry in &registry.tasks {
         if let Some(limit) = &entry.spec.run_limit {
-            collect_run_limit(limit, run_limits, problems);
+            collect_run_limit(limit, run_limits);
         }
-        client_problems.extend(cancel_grace_problem(entry));
         push_unique_error_codes(&mut declared.error_codes, entry.error_codes);
-        let task = declared_task(entry, problems);
+        let task = declared_task(entry);
         if let Some(text) = step_options_text(&task) {
-            declared.task_option_texts.insert(entry.name, text);
+            let _first_kept = declared.task_option_texts.entry(entry.name).or_insert(text);
         }
         declared.tasks.push(task);
     }
     for entry in &registry.database_steps {
         push_unique_error_codes(&mut declared.error_codes, entry.error_codes);
-        let task = declared_database_step(entry, problems);
+        let task = declared_database_step(entry);
         if let Some(text) = step_options_text(&task) {
-            declared.db_step_option_texts.insert(entry.name, text);
+            let _first_kept = declared
+                .db_step_option_texts
+                .entry(entry.name)
+                .or_insert(text);
         }
         declared.tasks.push(task);
     }
     declared
 }
 
-/// The bodies of the queued tasks and the database step tasks, and their value types. A second body of one name is
-/// not registered: the core reports the repeated name from the declared tasks (`TASK_NAME_REPEATED`), and this client
-/// reports it too.
+/// Adds the input and outcome type checks of the task `name` to `value_types`, unless they hold the types of a task of
+/// that name already: the first declaration of a repeated name keeps its types.
+fn register_task_value_types(
+    value_types: &mut ValueTypes,
+    name: &RegisteredName,
+    input: &Arc<dyn StoredValueTypeCheck>,
+    outcome: &Arc<dyn StoredValueTypeCheck>,
+) {
+    let _first_kept = value_types
+        .entry(StoredValueOwner::TaskInput(name.clone()))
+        .or_insert_with(|| Arc::clone(input));
+    let _first_kept = value_types
+        .entry(StoredValueOwner::TaskOutcome(name.clone()))
+        .or_insert_with(|| Arc::clone(outcome));
+}
+
+/// The bodies of the queued tasks and the database step tasks, and their value types. The code registry takes the
+/// body of the first declaration of each name that it takes; this function reports no problem:
+/// - a repeated name keeps the first body (the core reports `TASK_NAME_REPEATED` from the declared tasks);
+/// - a name that the registry refuses (an empty name, or a database step task name that is not a registered name) has
+///   no body and no value types (the core reports `NAME_INVALID`, and asks no body for it).
 fn task_bodies(
     registry: &Registry,
     specs: &Arc<CallSpecs>,
     value_types: &mut ValueTypes,
-    problems: &mut Vec<CheckProblem>,
 ) -> (
     TaskRegistry,
     BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>>,
@@ -1192,66 +1146,63 @@ fn task_bodies(
     let mut registered = TaskRegistry::new();
     let mut database_steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>> = BTreeMap::new();
     for entry in &registry.tasks {
-        if registered
-            .register(entry.name, (entry.body)(Arc::clone(specs)))
-            .is_err()
-        {
-            problems.push(problem(
-                CoreCheckCode::TaskNameRepeated,
-                entry.name,
-                "the task name is defined twice",
-            ));
+        if registered.contains(entry.name) {
+            continue;
         }
-        if let Ok(reg_name) = RegisteredName::new(entry.name.to_owned()) {
-            value_types.insert(
-                StoredValueOwner::TaskInput(reg_name.clone()),
-                Arc::clone(&entry.input_type_check),
-            );
-            value_types.insert(
-                StoredValueOwner::TaskOutcome(reg_name),
-                Arc::clone(&entry.outcome_type_check),
+        // An empty name is refused, and nothing is registered under it.
+        let Ok(()) = registered.register(entry.name, (entry.body)(Arc::clone(specs))) else {
+            continue;
+        };
+        if let Ok(name) = RegisteredName::new(entry.name.to_owned()) {
+            register_task_value_types(
+                value_types,
+                &name,
+                &entry.input_type_check,
+                &entry.outcome_type_check,
             );
         }
     }
     for entry in &registry.database_steps {
-        if let Ok(reg_name) = RegisteredName::new(entry.name.to_owned()) {
-            if database_steps
-                .insert(reg_name.clone(), (entry.body)(Arc::clone(specs)))
-                .is_some()
-            {
-                problems.push(problem(
-                    CoreCheckCode::TaskNameRepeated,
-                    entry.name,
-                    "the database step task name is defined twice",
-                ));
-            }
-            value_types.insert(
-                StoredValueOwner::TaskInput(reg_name.clone()),
-                Arc::clone(&entry.input_type_check),
-            );
-            value_types.insert(
-                StoredValueOwner::TaskOutcome(reg_name),
-                Arc::clone(&entry.outcome_type_check),
-            );
+        let Ok(name) = RegisteredName::new(entry.name.to_owned()) else {
+            continue;
+        };
+        if database_steps.contains_key(&name) {
+            continue;
         }
+        let _absent = database_steps.insert(name.clone(), (entry.body)(Arc::clone(specs)));
+        register_task_value_types(
+            value_types,
+            &name,
+            &entry.input_type_check,
+            &entry.outcome_type_check,
+        );
     }
     (registered, database_steps)
 }
 
+/// The stored value limit of `cluster` as the bodies of an app read it. A declared limit that does not fit `usize` is
+/// `StoredValueLimit::AboveUsize`: it is above `STORED_VALUE_MAXIMUM`, which the check refuses, so no body of the app
+/// runs with it. Pure.
+pub(crate) fn stored_value_limit_of(cluster: &Cluster) -> StoredValueLimit {
+    match usize::try_from(cluster.stored_value_limit_bytes) {
+        Ok(bytes) => StoredValueLimit::Bytes(bytes),
+        Err(_above_usize) => StoredValueLimit::AboveUsize {
+            declared_bytes: cluster.stored_value_limit_bytes,
+        },
+    }
+}
+
 /// The call specs that the bodies of the app read: the stored options texts of the steps and the stored value limit of
-/// the cluster. A limit that does not fit `usize` (a target narrower than 64 bits) is above `STORED_VALUE_MAXIMUM`,
-/// which the check refuses, so no body of this app runs and the limit of the specs is that maximum.
+/// the cluster (`stored_value_limit_of`).
 fn call_specs_of(
     registry: &Registry,
     declared: &DeclaredTasks,
     cluster: &Cluster,
 ) -> Arc<CallSpecs> {
-    let stored_value_limit = usize::try_from(cluster.stored_value_limit_bytes)
-        .unwrap_or(horsies_core::values::STORED_VALUE_MAXIMUM);
     Arc::new(registry.call_specs_with(
         &declared.task_option_texts,
         &declared.db_step_option_texts,
-        stored_value_limit,
+        stored_value_limit_of(cluster),
     ))
 }
 
@@ -1268,16 +1219,10 @@ pub(crate) fn compile(
     let mut run_limits: Vec<DeclaredRunLimit> = Vec::new();
     let mut value_types: ValueTypes = BTreeMap::new();
 
-    check_queues(registry, &mut problems);
-    let mut declared = declared_tasks(
-        registry,
-        &mut run_limits,
-        &mut problems,
-        &mut client_problems,
-    );
+    let mut declared = declared_tasks(registry, &mut run_limits);
     let specs = call_specs_of(registry, &declared, cluster);
     let core_codec = crate::bodies::core_codec_of(codec);
-    let (tasks, database_steps) = task_bodies(registry, &specs, &mut value_types, &mut problems);
+    let (tasks, database_steps) = task_bodies(registry, &specs, &mut value_types);
 
     let mut outputs = WorkflowOutputs {
         specs: &specs,
@@ -1306,7 +1251,7 @@ pub(crate) fn compile(
         .collect();
 
     let definitions = DeclaredDefinitions {
-        queues: registry.queues().iter().map(declared_queue).collect(),
+        queues: declared_queues(registry),
         retention_classes: retention_classes(registry, &code_schedules),
         error_codes: declared.error_codes,
         run_limits,
@@ -1337,73 +1282,52 @@ pub(crate) fn compile(
 mod tests {
     use super::*;
 
-    /// A length with a part below one millisecond keeps every microsecond, and a part below one microsecond is a check
-    /// problem with its own code.
-    #[test]
-    fn a_length_is_whole_microseconds() {
-        let mut problems = Vec::new();
-        assert_eq!(
-            declared_micros(
-                "t",
-                "the timeout",
-                Duration::from_micros(1_000_500),
-                &mut problems
-            ),
-            DeclaredNumber::Whole(1_000_500)
-        );
-        assert!(problems.is_empty(), "{problems:?}");
+    const DAY: Duration = Duration::from_secs(86_400);
 
-        declared_micros("t", "the timeout", Duration::new(1, 1_500), &mut problems);
-        assert_eq!(problems.len(), 1);
-        assert_eq!(
-            problems[0].code,
-            CoreCheckCode::DurationNotWholeMicroseconds
-        );
-    }
-
-    /// A length above 64 bits of microseconds crosses as its decimal text, with no problem of this client: the check
-    /// reads it against the bound of its field.
+    /// A window of whole days crosses as its days.
     #[test]
-    fn a_length_above_64_bits_of_microseconds_crosses_as_its_decimal_text() {
-        let mut problems = Vec::new();
-        let declared = declared_micros(
-            "t",
-            "the timeout",
-            Duration::from_secs(u64::MAX),
-            &mut problems,
-        );
-        assert_eq!(
-            declared,
-            DeclaredNumber::WholeOutside64Bits {
-                text: (u128::from(u64::MAX) * 1_000_000).to_string()
-            }
-        );
-        assert!(problems.is_empty(), "{problems:?}");
-    }
-
-    /// A window of whole days crosses as its days; any other length crosses as a number that is not whole, which the
-    /// check refuses.
-    #[test]
-    fn a_cluster_window_crosses_as_its_days() {
-        const DAY: Duration = Duration::from_secs(SECONDS_PER_DAY);
+    fn a_cluster_window_of_whole_days_crosses_as_its_days() {
         assert_eq!(declared_days(7 * DAY), DeclaredNumber::Whole(7));
-        assert_eq!(
-            declared_days(7 * DAY + Duration::from_secs(3_600)),
-            DeclaredNumber::NotWhole {
-                text: "7 days and 3600s".to_owned()
+        assert_eq!(declared_days(DAY), DeclaredNumber::Whole(1));
+    }
+
+    /// Any other window crosses as its decimal number of days, a text that `f64::from_str` reads and that is not the
+    /// text of a whole number: the check refuses it with `DURATION_NOT_WHOLE_DAYS`. The expected texts are the
+    /// lengths divided by 86,400 seconds: 36 h = 1.5 days; 7 days + 1 h = 7 + 1/24 = 7.041666...; 1 day + 1.5 s =
+    /// 1 + 1.5/86,400 = 1.0000173611...; 1 ns = 1/86,400,000,000,000 = 0.0000000000000115..., cut at 14 digits.
+    #[test]
+    fn a_cluster_window_that_is_not_whole_days_crosses_as_its_decimal_days() {
+        let cases = [
+            (Duration::from_secs(36 * 60 * 60), "1.5"),
+            (7 * DAY + Duration::from_secs(3_600), "7.04166666666666"),
+            (DAY + Duration::from_millis(1_500), "1.00001736111111"),
+            (Duration::from_nanos(1), "0.00000000000001"),
+        ];
+        for (duration, text) in cases {
+            assert_eq!(
+                declared_days(duration),
+                DeclaredNumber::NotWhole {
+                    text: text.to_owned()
+                },
+                "{duration:?}"
+            );
+            let read: f64 = text.parse().expect("a decimal number text");
+            assert!(read > 0.0 && read.is_finite(), "{text}");
+        }
+    }
+
+    /// The largest length crosses without an overflow: its whole days fit 64 bits, and its rest is a fraction.
+    #[test]
+    fn the_largest_window_crosses_as_its_decimal_days() {
+        let declared = declared_days(Duration::MAX);
+        let whole_days = u128::from(u64::MAX) / 86_400;
+        match declared {
+            DeclaredNumber::NotWhole { text } => {
+                assert!(text.starts_with(&format!("{whole_days}.")), "{text}");
             }
-        );
-        assert_eq!(
-            declared_days(DAY + Duration::from_millis(1_500)),
-            DeclaredNumber::NotWhole {
-                text: "1 day and 1.5s".to_owned()
+            other @ (DeclaredNumber::Whole(_) | DeclaredNumber::WholeOutside64Bits { .. }) => {
+                panic!("expected a number of days that is not whole, got {other:?}")
             }
-        );
-        assert_eq!(
-            declared_days(Duration::from_nanos(1)),
-            DeclaredNumber::NotWhole {
-                text: "0 days and 1ns".to_owned()
-            }
-        );
+        }
     }
 }

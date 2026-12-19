@@ -1264,7 +1264,10 @@ fn definitions_refuse_invalid_retry_policies_hooks_limits_and_schedules() {
             )),
     )
     .expect_err("invalid cron must fail");
-    assert!(has_code(&err, CheckProblemCode::ValueOutOfBound), "{err:?}");
+    assert!(
+        has_code(&err, CheckProblemCode::CronExpressionMalformed),
+        "{err:?}"
+    );
 
     // Database step task alone passes check
     horsies::check(&Definitions::new().database_step_task::<DbStepTask>())
@@ -1593,8 +1596,14 @@ fn seat_and_cancel_grace_rules_are_refused() {
 
 #[test]
 fn a_cancel_grace_on_a_blocking_shared_task_is_refused_with_its_own_code() {
-    // (c) a cancel grace on a blocking shared task: one problem, at create and at check.
-    let expected = vec![CheckProblemCode::CancelGraceOnBlockingSharedTask];
+    // (c) a cancel grace on a blocking shared task: one problem of the core, at create and at check.
+    let expected = vec![(
+        CheckProblemCode::CancelGraceOnBlockingSharedTask,
+        "task blocking_shared_with_grace".to_owned(),
+        "`cancel_grace_micros` is 2000000; a blocking task of the shared mode runs on a thread seat, which cannot \
+         be cancelled, and takes no cancel grace"
+            .to_owned(),
+    )];
     let err = Client::create(
         Definitions::new().blocking_task::<BlockingSharedWithGraceTask>(),
         Config::new(Database::new(UNUSED_DB)).worker(Worker::new("shared-thread").shared_thread(
@@ -1606,24 +1615,26 @@ fn a_cancel_grace_on_a_blocking_shared_task_is_refused_with_its_own_code() {
         )),
     )
     .expect_err("a thread seat cannot be cancelled");
-    let codes: Vec<CheckProblemCode> = err.problems.iter().map(|problem| problem.code).collect();
-    assert_eq!(codes, expected, "{err:?}");
+    assert_eq!(listed(&err), expected, "{err:?}");
     let err = horsies::check(&Definitions::new().blocking_task::<BlockingSharedWithGraceTask>())
         .expect_err("a thread seat cannot be cancelled");
-    let codes: Vec<CheckProblemCode> = err.problems.iter().map(|problem| problem.code).collect();
-    assert_eq!(codes, expected, "{err:?}");
+    assert_eq!(listed(&err), expected, "{err:?}");
 }
 
 #[test]
-#[ignore = "known bug: the core's check refuses cancel_grace(Duration::ZERO) of an isolated task with one ValueOutOfBound (`cancel_grace_micros` is 0; the bound is 1..=9223372036854775807), not with DurationNotAboveZero"]
 fn a_zero_cancel_grace_of_an_isolated_task_is_refused_with_its_own_code() {
     let err = Client::create(
         Definitions::new().task::<ZeroGraceTask>(),
         isolated_only_worker(),
     )
     .expect_err("a zero cancel grace must fail");
-    assert!(
-        has_code(&err, CheckProblemCode::DurationNotAboveZero),
+    assert_eq!(
+        listed(&err),
+        vec![(
+            CheckProblemCode::DurationNotAboveZero,
+            "task zero_grace".to_owned(),
+            "`cancel_grace_micros` is 0; a duration is above zero".to_owned(),
+        )],
         "{err:?}"
     );
 }
@@ -1970,15 +1981,14 @@ fn a_cluster_number_outside_its_bound_is_one_core_problem_at_create() {
                 "1..=2147483647",
             ),
         ),
-        // The spec: a window is whole days, 1..1,825.
+        // The spec: a window is whole days, 1..1,825; 36 hours is 1.5 days.
         (
             Cluster::new().repeat_records(Duration::from_secs(36 * 60 * 60)),
-            one_out_of_bound(
-                "cluster settings",
-                "request_record_days",
-                "1 day and 43200s",
-                "1..=1825",
-            ),
+            vec![(
+                CheckProblemCode::DurationNotWholeDays,
+                "cluster settings".to_owned(),
+                "`request_record_days` is 1.5; a duration is a whole number of days".to_owned(),
+            )],
         ),
     ];
     for (cluster, expected) in cases {
@@ -2027,4 +2037,446 @@ fn a_segment_limit_outside_its_bound_is_one_core_problem_at_check_and_create() {
     );
     assert_eq!(at_check, expected, "check");
     assert_eq!(at_create, expected, "create");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// One cause, one code: the core's check owns every repeated name, the workflow merge, every duration and every
+// schedule pattern; this client sends each declaration as given and reports none of these problems itself. The
+// expected problems are the core's: its codes (spec `api/v10/model/catalog.toml`), its subjects and its texts
+// (`core/src/check/rules/names.rs`, `parse.rs`, `parse_task.rs`, `core/src/worker/scheduler/calculator.rs`), in the
+// order of the catalog, then subject.
+// ---------------------------------------------------------------------------------------------------------------------
+
+fn repeated(code: CheckProblemCode, subject: &str, name: &str) -> Listed {
+    (
+        code,
+        subject.to_owned(),
+        format!("`{name}` is declared more than once"),
+    )
+}
+
+/// The problems of `definitions` at `horsies::check` and at `Client::create` are both `expected`.
+fn refused_with(definitions: fn() -> Definitions, expected: &[Listed]) {
+    let (at_check, at_create) = refused_at_check_and_create(definitions);
+    assert_eq!(at_check, expected, "check");
+    assert_eq!(at_create, expected, "create");
+}
+
+fn durable_and_graph_under_one_name() -> Definitions {
+    Definitions::new()
+        .task::<HighQueueTask>()
+        .durable_function::<SimpleDurableV1>()
+        .graph::<SimpleDurableAsGraph>()
+}
+
+fn form_mismatch_of_version_2() -> Listed {
+    (
+        CheckProblemCode::WorkflowFormMismatch,
+        "workflow simple_durable version 2".to_owned(),
+        "the workflow is a DurableFunction and the version is a Graph".to_owned(),
+    )
+}
+
+#[test]
+fn a_workflow_name_under_two_forms_is_one_workflow_form_mismatch_of_the_core() {
+    let (at_check, at_create) = refused_at_check_and_create(durable_and_graph_under_one_name);
+    for listed in [at_check, at_create] {
+        let mismatches: Vec<&Listed> = listed
+            .iter()
+            .filter(|(code, _, _)| *code == CheckProblemCode::WorkflowFormMismatch)
+            .collect();
+        assert_eq!(
+            mismatches,
+            vec![&form_mismatch_of_version_2()],
+            "{listed:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "known bug of the core: `implementation_problems` (core/src/check/rules/references.rs) looks up the body of a version by the form of its workflow, so a graph version of a durable function also gets IMPLEMENTATION_NOT_LISTED beside WORKFLOW_FORM_MISMATCH"]
+fn a_workflow_name_under_two_forms_is_one_core_problem() {
+    refused_with(
+        durable_and_graph_under_one_name,
+        &[form_mismatch_of_version_2()],
+    );
+}
+
+#[test]
+fn a_signal_with_two_buffer_limits_on_two_versions_is_one_core_conflict() {
+    refused_with(
+        || {
+            Definitions::new()
+                .durable_function::<SimpleDurableV1>()
+                .durable_function::<SimpleDurableV2ConflictSignal>()
+        },
+        &[(
+            CheckProblemCode::SignalBufferLimitConflict,
+            "workflow simple_durable".to_owned(),
+            "signal `ping` is declared with the buffer limits [8, 16]".to_owned(),
+        )],
+    );
+}
+
+#[test]
+fn a_signal_and_a_published_name_listed_twice_on_one_version_are_each_one_core_problem() {
+    refused_with(
+        || Definitions::new().durable_function::<DupSignalAndPubWf>(),
+        &[
+            repeated(
+                CheckProblemCode::SignalNameRepeated,
+                "workflow dup_signal_and_pub version 1",
+                "ping",
+            ),
+            repeated(
+                CheckProblemCode::PublishedValueNameRepeated,
+                "workflow dup_signal_and_pub",
+                "stage",
+            ),
+        ],
+    );
+}
+
+/// Version 2 of `simple_durable` with the signal and the published value of version 1, each listed once.
+struct SimpleDurableV2SameSignalAndValue;
+impl DurableFunction for SimpleDurableV2SameSignalAndValue {
+    const NAME: &'static str = "simple_durable";
+    const VERSION: u16 = 2;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(60)),
+        )
+        .queue(Q_DEFAULT)
+        .retention(Retention::days(7))
+        .signal(SIG_PING)
+        .publish(PUB_STAGE)
+    }
+    async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
+        Ok(())
+    }
+}
+
+#[test]
+fn two_versions_that_each_list_a_signal_and_a_published_name_once_pass() {
+    horsies::check(
+        &Definitions::new()
+            .durable_function::<SimpleDurableV1>()
+            .durable_function::<SimpleDurableV2SameSignalAndValue>(),
+    )
+    .expect("one signal limit and one published name over two versions");
+}
+
+#[test]
+fn a_task_declared_twice_is_one_core_problem() {
+    refused_with(
+        || {
+            Definitions::new()
+                .task::<GoodTask>()
+                .task::<GoodTaskDupName>()
+        },
+        &[repeated(
+            CheckProblemCode::TaskNameRepeated,
+            "tasks",
+            "good_task",
+        )],
+    );
+}
+
+struct DbStepTaskDupName;
+impl DatabaseStepTask for DbStepTaskDupName {
+    const NAME: &'static str = "db_step_task";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DatabaseStepSpec<Self> {
+        DatabaseStepSpec::new(Duration::from_secs(5))
+    }
+    async fn run(_tx: &mut CallerTransaction<'_>, _input: ()) -> Result<(), NoError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_database_step_task_declared_twice_is_one_core_problem() {
+    refused_with(
+        || {
+            // A queued task gives the worker of `create` a queue to serve.
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .database_step_task::<DbStepTask>()
+                .database_step_task::<DbStepTaskDupName>()
+        },
+        &[repeated(
+            CheckProblemCode::TaskNameRepeated,
+            "tasks",
+            "db_step_task",
+        )],
+    );
+}
+
+// A task whose name is empty: the registry of bodies refuses the name and registers nothing under it.
+isolated_task!(
+    EmptyNameTask,
+    "",
+    Duration::from_secs(30),
+    Retry::none(),
+    Retention::days(7)
+);
+
+#[test]
+fn a_task_with_an_empty_name_is_one_name_problem_of_the_core() {
+    refused_with(
+        || Definitions::new().task::<EmptyNameTask>(),
+        &[(
+            CheckProblemCode::NameInvalid,
+            "task ".to_owned(),
+            "a name is 1 to 255 bytes; the name `` has 0 bytes".to_owned(),
+        )],
+    );
+}
+
+// A second task on the queue `default` of `Q_DEFAULT`, with the same settings.
+isolated_task!(
+    SecondDefaultQueueTask,
+    "second_default_queue",
+    Duration::from_secs(30),
+    Retry::none(),
+    Retention::days(7)
+);
+
+#[test]
+fn a_queue_declared_with_two_settings_is_one_core_problem_and_the_same_settings_pass() {
+    refused_with(
+        || {
+            Definitions::new()
+                .task::<GoodTask>()
+                .task::<ConflictPrioTask>()
+        },
+        &[repeated(
+            CheckProblemCode::QueueNameRepeated,
+            "queues",
+            "default",
+        )],
+    );
+    horsies::check(
+        &Definitions::new()
+            .task::<GoodTask>()
+            .task::<SecondDefaultQueueTask>(),
+    )
+    .expect("one queue declared twice with the same settings is one queue");
+}
+
+const SHARED_LIMIT_OF_TWO: RunLimit = RunLimit::new("shared_limit", 2, WhenFull::Refuse);
+const SHARED_LIMIT_OF_THREE: RunLimit = RunLimit::new("shared_limit", 3, WhenFull::Refuse);
+
+macro_rules! limited_task {
+    ($name:ident, $text:literal, $limit:expr) => {
+        struct $name;
+        impl Task for $name {
+            const NAME: &'static str = $text;
+            type Input = ();
+            type Output = ();
+            type Error = NoError;
+            fn spec() -> TaskSpec<Self> {
+                TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+                    .queue(Q_DEFAULT)
+                    .retry(Retry::none())
+                    .retention(Retention::days(7))
+                    .run_limit($limit)
+            }
+            async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
+                Ok(())
+            }
+        }
+    };
+}
+
+limited_task!(LimitOfTwoTask, "limit_of_two", SHARED_LIMIT_OF_TWO);
+limited_task!(
+    SecondLimitOfTwoTask,
+    "second_limit_of_two",
+    SHARED_LIMIT_OF_TWO
+);
+limited_task!(LimitOfThreeTask, "limit_of_three", SHARED_LIMIT_OF_THREE);
+
+#[test]
+fn a_run_limit_declared_with_two_settings_is_one_core_problem_and_the_same_settings_pass() {
+    refused_with(
+        || {
+            Definitions::new()
+                .task::<LimitOfTwoTask>()
+                .task::<LimitOfThreeTask>()
+        },
+        &[repeated(
+            CheckProblemCode::RunLimitNameRepeated,
+            "run limits",
+            "shared_limit",
+        )],
+    );
+    horsies::check(
+        &Definitions::new()
+            .task::<LimitOfTwoTask>()
+            .task::<SecondLimitOfTwoTask>(),
+    )
+    .expect("one run limit declared twice with the same settings is one run limit");
+}
+
+fn schedule_of(name: &'static str, pattern: SchedulePattern) -> Definitions {
+    Definitions::new()
+        .task::<HighQueueTask>()
+        .schedule(Schedule::new(
+            name,
+            HighQueueTask::call(()),
+            pattern,
+            Tz::UTC,
+            1,
+        ))
+}
+
+#[test]
+fn a_refused_schedule_pattern_is_the_core_code_of_its_cause() {
+    refused_with(
+        || schedule_of("bad_cron", SchedulePattern::cron("not a cron")),
+        &[(
+            CheckProblemCode::CronExpressionMalformed,
+            "schedule bad_cron".to_owned(),
+            "invalid schedule pattern: expected 5 whitespace-separated cron fields, got 3"
+                .to_owned(),
+        )],
+    );
+    refused_with(
+        || {
+            schedule_of(
+                "fraction_interval",
+                SchedulePattern::interval(Duration::from_millis(1_500)),
+            )
+        },
+        &[(
+            CheckProblemCode::DurationNotWholeSeconds,
+            "schedule fraction_interval".to_owned(),
+            "invalid schedule pattern: IntervalSchedule every 'PT1.5S' has a fraction: give whole seconds"
+                .to_owned(),
+        )],
+    );
+}
+
+#[test]
+fn a_schedule_option_that_its_target_does_not_take_is_one_problem_per_schedule() {
+    let definitions = || {
+        Definitions::new()
+            .task::<HighQueueTask>()
+            .durable_function::<SimpleDurableV1>()
+            .schedule(Schedule::new(
+                "task_call_option",
+                HighQueueTask::call(()).priority(3),
+                SchedulePattern::interval(Duration::from_secs(60)),
+                Tz::UTC,
+                1,
+            ))
+            .schedule(
+                Schedule::new(
+                    "workflow_options",
+                    SimpleDurableV1::call(()),
+                    SchedulePattern::interval(Duration::from_secs(60)),
+                    Tz::UTC,
+                    1,
+                )
+                .deadline_after(Duration::from_secs(60))
+                .priority(2),
+            )
+    };
+    let (at_check, at_create) = refused_at_check_and_create(definitions);
+    for listed in [at_check, at_create] {
+        let codes_and_subjects: Vec<(CheckProblemCode, String)> = listed
+            .iter()
+            .map(|(code, subject, _detail)| (*code, subject.clone()))
+            .collect();
+        assert_eq!(
+            codes_and_subjects,
+            vec![
+                (
+                    CheckProblemCode::ScheduleOptionNotForTarget,
+                    "schedule task_call_option".to_owned(),
+                ),
+                (
+                    CheckProblemCode::ScheduleOptionNotForTarget,
+                    "schedule workflow_options".to_owned(),
+                ),
+            ],
+            "{listed:?}"
+        );
+        assert!(listed[0].2.contains("priority"), "{listed:?}");
+        assert!(
+            listed[1].2.contains("deadline_after") && listed[1].2.contains("priority"),
+            "{listed:?}"
+        );
+    }
+}
+
+// A timeout, a retry wait and a cancel grace with a part below one microsecond: the core receives each as the decimal
+// number of its microseconds (three digits of nanoseconds).
+isolated_task!(
+    SubMicrosecondTimeoutTask,
+    "sub_microsecond_timeout",
+    Duration::new(30, 500),
+    Retry::none(),
+    Retention::days(7)
+);
+isolated_task!(
+    SubMicrosecondRetryWaitTask,
+    "sub_microsecond_retry_wait",
+    Duration::from_secs(30),
+    Retry::fixed(3, Duration::new(1, 1)).on(WorkErr::TRANSIENT),
+    Retention::days(7)
+);
+isolated_grace_task!(
+    SubMicrosecondGraceTask,
+    "sub_microsecond_grace",
+    Duration::new(2, 7)
+);
+
+fn not_whole_microseconds(subject: &str, field: &str, number: &str) -> Vec<Listed> {
+    vec![(
+        CheckProblemCode::DurationNotWholeMicroseconds,
+        subject.to_owned(),
+        format!("`{field}` is {number}; a duration is a whole number of microseconds"),
+    )]
+}
+
+#[test]
+fn a_duration_with_a_part_below_a_microsecond_is_one_core_problem() {
+    let cases: [RefusedCase; 3] = [
+        (
+            || Definitions::new().task::<SubMicrosecondTimeoutTask>(),
+            not_whole_microseconds(
+                "task sub_microsecond_timeout",
+                "timeout_micros",
+                "30000000.500",
+            ),
+        ),
+        (
+            || Definitions::new().task::<SubMicrosecondRetryWaitTask>(),
+            not_whole_microseconds(
+                "task sub_microsecond_retry_wait",
+                "interval_micros",
+                "1000000.001",
+            ),
+        ),
+        (
+            || Definitions::new().task::<SubMicrosecondGraceTask>(),
+            not_whole_microseconds(
+                "task sub_microsecond_grace",
+                "cancel_grace_micros",
+                "2000000.007",
+            ),
+        ),
+    ];
+    for (definitions, expected) in cases {
+        refused_with(definitions, &expected);
+    }
 }

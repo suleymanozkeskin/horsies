@@ -228,6 +228,7 @@ pub enum InvalidCallCode {
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
     DurationNotWholeMicroseconds,
+    CallerTransactionNotOpen,
 }
 
 code_text!(

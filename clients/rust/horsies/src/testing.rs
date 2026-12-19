@@ -189,7 +189,8 @@ impl TestRuntime {
         definitions: Definitions,
         settings: TestSettings,
     ) -> Result<TestRuntime, TestRuntimeReason> {
-        let compiled = crate::compile::compile(definitions.registry(), &Cluster::new(), None, None);
+        let cluster = Cluster::new();
+        let compiled = crate::compile::compile(definitions.registry(), &cluster, None, None);
         if !compiled.refusals.is_empty() {
             return Err(TestRuntimeReason::InvalidConfig(
                 crate::checks::invalid_config_of(
@@ -225,7 +226,7 @@ impl TestRuntime {
         )
         .with_give_up_after(settings.give_up_after);
         let registry = Arc::new(definitions.into_registry());
-        let specs = registry.call_specs();
+        let specs = registry.call_specs(crate::compile::stored_value_limit_of(&cluster));
         let app = Client::over_test_runtime(link, registry, Arc::clone(&specs));
         Ok(TestRuntime {
             app,
