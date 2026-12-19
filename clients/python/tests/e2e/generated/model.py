@@ -481,8 +481,8 @@ class WorkExpectation:
     """How many attempts of the task run a stop request reached while they ran (0 or 1): such an attempt may not have started
     its body."""
     may_not_exist: bool = False
-    """Whether the task run may be absent: only a step that a cancel race may have kept from being made. Any other task run
-    that the model starts exists, whatever its attempts and its effect."""
+    """Whether the task run may be absent: only a step that a cancel race may have kept from being made. A task run that the
+    model gives at least one attempt (`attempts_min`) exists, whatever its effect."""
 
 
 @dataclass(frozen=True, slots=True)

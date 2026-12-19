@@ -314,7 +314,7 @@ def model_end(expectation: Expectation, observation: JsonObject) -> list[Finding
     for path, work in expectation.works.items():
         seen = works.get(path)
         if seen is None:
-            if not work.may_not_exist:
+            if work.attempts_min > 0 and not work.may_not_exist:
                 found.append(Finding('model_end', path, view_json(work.view), 'no such task run', work.start_window))
             continue
         if _object(seen)['view'].get('class') != 'unreadable' and _loosen(_object(seen)['view']) != _loosen(view_json(work.view)):
@@ -726,8 +726,8 @@ def _consumer_groups(consumed: Iterable[tuple[str, object]]) -> dict[str, list[i
 def choice_allowed(refusal: ChoiceRefused | None, expectation: Expectation | None, observation: JsonObject) -> list[Finding]:
     """Each choice read from the run is in the model's allowed set, and the model guessed no choice that the observation could
     show (design 2.3: the model never guesses these). A pick with several options that no surface gave is defaulted by the
-    model; that is accepted only for the `cancel_race` of a step or run that the observation does not hold (a step that a
-    cancel kept from being made has no end to read)."""
+    model; that is accepted only when the run or task run that the pick names is not in the observation (a step that a cancel
+    or a graph ending kept from being made has nothing to read)."""
     if refusal is not None:
         return [Finding('choice_allowed', refusal.subject, 'an allowed choice', refusal.cause, None)]
     if expectation is None:
@@ -737,8 +737,8 @@ def choice_allowed(refusal: ChoiceRefused | None, expectation: Expectation | Non
     for point in expectation.choice_points:
         if not isinstance(point, PickChoice) or not point.defaulted:
             continue
-        kind, _, subject = point.key.partition(':')
-        if kind == 'cancel_race' and subject not in held:
+        subject = point.key.split(':')[1]
+        if subject not in held:
             continue
         found.append(Finding('choice_allowed', point.key, 'a choice read from the observation', f'defaulted to {point.taken}', None))
     return found
