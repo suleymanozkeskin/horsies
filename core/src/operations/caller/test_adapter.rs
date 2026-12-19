@@ -17,7 +17,7 @@
 
 use chrono::{DateTime, Utc};
 use tokio_postgres::types::ToSql;
-use tokio_postgres::{Client, Row};
+use tokio_postgres::{Client, Column, Row, Statement};
 use uuid::Uuid;
 
 use crate::core::history::rerun::{
@@ -65,6 +65,19 @@ impl TestCallerTransaction {
     /// The connection, for the reads of a test.
     pub(crate) fn client(&self) -> &Client {
         &self.client
+    }
+
+    /// `statement` prepared on the connection, after the check that it
+    /// declares every column of its row in order
+    /// ([`assert_declared_columns`]).
+    async fn prepared(&self, statement: &CallerStatement) -> Result<Statement, TestDriverError> {
+        let prepared = self
+            .client
+            .prepare(statement.sql())
+            .await
+            .map_err(TestDriverError)?;
+        assert_declared_columns(&prepared, statement);
+        Ok(prepared)
     }
 }
 
@@ -137,6 +150,27 @@ fn column_value(row: &Row, column: &CallerColumn) -> Result<StatementValue, Test
     Ok(value.unwrap_or(StatementValue::Null(column.value_type)))
 }
 
+/// Asserts that `statement` declares every column of its prepared form
+/// `prepared`, in the order of the row. The driver adapters of the clients
+/// read a row by position, so a declaration that leaves a column out, adds
+/// one or moves one makes them refuse the row or read a column as another;
+/// this adapter reads by name and would hide it. A mismatch is a defect of
+/// the core's statement.
+fn assert_declared_columns(prepared: &Statement, statement: &CallerStatement) {
+    let returned: Vec<&str> = prepared.columns().iter().map(Column::name).collect();
+    let declared: Vec<&str> = statement
+        .columns()
+        .iter()
+        .map(|column| column.name)
+        .collect();
+    assert_eq!(
+        returned,
+        declared,
+        "the caller statement `{}` declares other columns than its row has, in order",
+        statement.name()
+    );
+}
+
 fn caller_row(row: &Row, statement: &CallerStatement) -> Result<CallerRow, TestDriverError> {
     let mut values = Vec::with_capacity(statement.columns().len());
     for column in statement.columns() {
@@ -168,17 +202,19 @@ impl CallerTransaction for TestCallerTransaction {
                 Ok(CallerResult::Affected(affected))
             }
             RowShape::One => {
+                let prepared = self.prepared(statement).await?;
                 let row = self
                     .client
-                    .query_one(statement.sql(), &references)
+                    .query_one(&prepared, &references)
                     .await
                     .map_err(TestDriverError)?;
                 Ok(CallerResult::One(caller_row(&row, statement)?))
             }
             RowShape::AtMost(bound) => {
+                let prepared = self.prepared(statement).await?;
                 let rows = self
                     .client
-                    .query(statement.sql(), &references)
+                    .query(&prepared, &references)
                     .await
                     .map_err(TestDriverError)?;
                 let mut decoded = Vec::with_capacity(rows.len());
