@@ -14,6 +14,7 @@ import os
 import secrets
 import time
 import urllib.error
+from datetime import timedelta
 from typing import Any, Final
 
 import psycopg
@@ -28,7 +29,9 @@ from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import db_uuid_of, wait_task_detail
 from faults.tier1.harness.report import RowRecord
 from faults.tier2.harness.verdicts import (
+    L13DataDiskObservation,
     L13Observation,
+    decide_l13_data_disk_verdict,
     decide_l13_disk_full_verdict,
 )
 from faults.tier2.tests.conftest import (
@@ -62,6 +65,13 @@ WAIT_STOP_EXTRA_S: Final = 20.0
 RECOVERY_TIMEOUT_S: Final = 60.0
 TASK_TIMEOUT_S: Final = 45.0
 PROBE_POLL_S: Final = 0.2
+DATA_FULL_SERVICE: Final = 'pg-data-full'
+DATA_FULL_UPSTREAM: Final = 'pg-data-full:5432'
+DEFAULT_DATA_FULL_DIRECT_DB_URL: Final = (
+    'postgresql://horsies:horsies@pg-data-full:5432/horsies_faults?application_name=fault_data_full_admin'
+)
+DATA_BALLAST_PATH: Final = '/var/lib/postgresql/data/oc6_data_ballast'
+DATA_BALLAST_RESERVE_KB: Final = 128
 
 _OPERATIONAL_ERRORS: Final[tuple[type[BaseException], ...]] = (
     TimeoutError,
@@ -76,6 +86,30 @@ _OPERATIONAL_ERRORS: Final[tuple[type[BaseException], ...]] = (
 
 def instance_db_uuid(run: object) -> str:
     return db_uuid_of(run)
+
+
+def _task_run_count(db_url: str) -> int:
+    with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
+        with conn.cursor() as cur:
+            cur.execute('SELECT COUNT(*)::int FROM horsies.horsies_task_runs')
+            row = cur.fetchone()
+    return int(row[0]) if row is not None and row[0] is not None else 0
+
+
+def _data_free_kb(env: Tier2FaultEnv) -> int:
+    rc, out = env.docker.exec_run(
+        DATA_FULL_SERVICE,
+        ['sh', '-c', 'df --output=avail -k /var/lib/postgresql/data | tail -1'],
+    )
+    if rc != 0:
+        raise RuntimeError(f'df data dir failed rc={rc}: {out!r}')
+    return int(out.strip().splitlines()[-1])
+
+
+def _remove_file_on(env: Tier2FaultEnv, service: str, path: str) -> None:
+    rc, out = env.docker.exec_run(service, ['rm', '-f', path])
+    if rc != 0:
+        raise RuntimeError(f'rm -f {path} on {service} failed rc={rc}: {out!r}')
 
 
 def _wal_free_kb(env: Tier2FaultEnv) -> int:
@@ -178,6 +212,116 @@ async def _wait_container_stopped(
     return False, state.exit_code
 
 
+async def _run_data_disk_subrow(
+    tier2_env: Tier2FaultEnv,
+    *,
+    run_id: str,
+) -> tuple[L13DataDiskObservation, int, list[str]]:
+    started = time.monotonic()
+    data_db_url = os.environ.get('FAULT_DATA_FULL_DIRECT_DB_URL', DEFAULT_DATA_FULL_DIRECT_DB_URL)
+    setup_error: str | None = None
+    post_fault_error: str | None = None
+    cleanup_errors: list[str] = []
+    full_proven = False
+    free_kb_before = 0
+    send_deploy_disk_full = False
+    send_error_code: str | None = None
+    task_runs_unchanged = False
+    injected = False
+    try:
+        try:
+            for svc in ('worker', 'reaper'):
+                await asyncio.to_thread(tier2_env.docker.ensure_stopped, svc)
+            await asyncio.to_thread(tier2_env.docker.ensure_running_fresh, DATA_FULL_SERVICE)
+            await asyncio.to_thread(wait_postgres, data_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
+            repointed = await asyncio.to_thread(
+                tier2_env.repoint_proxies,
+                CLIENT_PROXIES,
+                upstream=DATA_FULL_UPSTREAM,
+                enabled=True,
+            )
+            if not repointed:
+                raise RuntimeError('Failed to repoint client proxies to pg-data-full')
+            tier2_env.active_direct_db_url = data_db_url
+            await tier2_env.start_worker_ready()
+            tier2_env.stop_service_recorded(
+                'worker',
+                running_expectation=ExitExpectation.CLEAN_STOP,
+                spontaneous_expectation=ExitExpectation.CLEAN_OR_FAIL_CLOSED,
+            )
+            rc, out = await asyncio.to_thread(
+                tier2_env.docker.exec_run,
+                DATA_FULL_SERVICE,
+                [
+                    'sh',
+                    '-c',
+                    'avail=$(df --output=avail -k /var/lib/postgresql/data | tail -1); '
+                    f'dd if=/dev/zero of={DATA_BALLAST_PATH} bs=1024 '
+                    f'count=$((avail - {DATA_BALLAST_RESERVE_KB})) status=none',
+                ],
+            )
+            if rc != 0:
+                raise RuntimeError(f'Data ballast write failed rc={rc}: {out!r}')
+            free_kb_before = await asyncio.to_thread(_data_free_kb, tier2_env)
+            full_proven = free_kb_before <= 4096
+        except _OPERATIONAL_ERRORS as exc:
+            setup_error = f'data-disk setup: {type(exc).__name__}: {exc}'
+        if setup_error is None:
+            injected = True
+            try:
+                count_before = await asyncio.to_thread(_task_run_count, data_db_url)
+                label = secrets.token_hex(SEND_PAYLOAD_CHARS // 2)
+                outcome = await app.send(instance.fault_echo, {'label': label})
+                match outcome:
+                    case horsies.NotSent(reason=horsies.DeployError(code=code)):
+                        send_error_code = f'DeployError:{code.value}'
+                        send_deploy_disk_full = str(code.value) == 'DATABASE_SERVER_DISK_FULL'
+                    case horsies.NotSent(reason=horsies.TransientError(code=code)):
+                        send_error_code = f'TransientError:{code.value}'
+                    case horsies.Sent(run=run):
+                        send_error_code = f'SENT:{instance_db_uuid(run)}'
+                    case horsies.MaybeSent(reason=reason):
+                        send_error_code = f'MaybeSent:{type(reason).__name__}'
+                    case other:
+                        send_error_code = type(other).__name__
+                count_after = await asyncio.to_thread(_task_run_count, data_db_url)
+                task_runs_unchanged = count_before == count_after
+            except _OPERATIONAL_ERRORS as exc:
+                if injected:
+                    post_fault_error = f'data-disk fault: {type(exc).__name__}: {exc}'
+    finally:
+        try:
+            state = await asyncio.to_thread(tier2_env.docker.inspect, DATA_FULL_SERVICE)
+            if state.running:
+                await asyncio.to_thread(_remove_file_on, tier2_env, DATA_FULL_SERVICE, DATA_BALLAST_PATH)
+        except (OSError, RuntimeError, psycopg.Error) as exc:
+            cleanup_errors.append(f'remove data ballast: {type(exc).__name__}: {exc}')
+        try:
+            await asyncio.to_thread(tier2_env.docker.ensure_stopped, DATA_FULL_SERVICE)
+        except CLEANUP_OPERATIONAL_ERRORS as exc:
+            cleanup_errors.append(f'stop {DATA_FULL_SERVICE}: {type(exc).__name__}: {exc}')
+        try:
+            await asyncio.to_thread(
+                tier2_env.repoint_proxies,
+                CLIENT_PROXIES,
+                upstream=PRIMARY_UPSTREAM,
+                enabled=True,
+            )
+        except CLEANUP_OPERATIONAL_ERRORS as exc:
+            cleanup_errors.append(f'repoint proxies to primary: {type(exc).__name__}: {exc}')
+        tier2_env.active_direct_db_url = tier2_env.primary_direct_db_url
+    obs = L13DataDiskObservation(
+        data_tmpfs_full_proven=full_proven,
+        data_free_kb_before_fault=free_kb_before,
+        send_deploy_disk_full=send_deploy_disk_full,
+        send_error_code=send_error_code,
+        task_runs_unchanged=task_runs_unchanged,
+        setup_failed=setup_error is not None,
+        post_fault_error=None if setup_error is not None else (setup_error or post_fault_error),
+    )
+    return obs, round(time.monotonic() - started, 2), cleanup_errors
+
+
 @pytest.mark.fault_row('L13')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
@@ -196,6 +340,14 @@ async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
     wal_free_kb_before_fault = 0
     send_deploy_disk_full = False
     send_error_code: str | None = None
+    send_outcome_accepted = False
+    repeat_resolved_exact_once = False
+    repeat_run_count_delta = 0
+    producer_fault_key: str | None = None
+    fault_label: str | None = None
+    fault_maybe_run_id: str | None = None
+    resolved_run: Any = None
+    task_runs_before_loop = 0
     worker_self_stopped = False
     worker_exit_code: int | None = None
     reaper_self_stopped = False
@@ -303,13 +455,23 @@ async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
                 await asyncio.to_thread(tier2_env.docker.pause, 'worker')
                 await asyncio.to_thread(tier2_env.docker.pause, 'reaper')
                 try:
+                    task_runs_before_loop = await asyncio.to_thread(_task_run_count, wal_db_url)
                     for attempt in range(SEND_ATTEMPTS_MAX):
                         payload_label = secrets.token_hex(SEND_PAYLOAD_CHARS // 2)
-                        outcome = await app.send(instance.fault_echo, {'label': payload_label})
+                        send_key = f'{run_id}_send_{attempt}'
+                        outcome = await app.send_keyed(
+                            instance.fault_echo,
+                            {'label': payload_label},
+                            key=horsies.Once(send_key, keep=timedelta(seconds=180)),
+                        )
                         match outcome:
                             case horsies.NotSent(reason=horsies.DeployError(code=code)):
                                 send_error_code = f'DeployError:{code.value}'
                                 send_deploy_disk_full = str(code.value) == 'DATABASE_SERVER_DISK_FULL'
+                                if send_deploy_disk_full:
+                                    send_outcome_accepted = True
+                                    producer_fault_key = send_key
+                                    fault_label = payload_label
                                 break
                             case horsies.NotSent(reason=horsies.TransientError(code=code)):
                                 send_error_code = f'TransientError:{code.value}'
@@ -317,11 +479,15 @@ async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
                                 send_error_code = f'SENT:{attempt}'
                                 sent_handles.append(run)
                                 expected_task_ids.append(instance_db_uuid(run))
-                            case horsies.MaybeSent(reason=reason):
+                            case horsies.MaybeSent(reason=reason, run=run):
                                 send_error_code = (
                                     f'MaybeSent:{type(reason).__name__}:'
                                     f'{getattr(getattr(reason, "code", None), "value", None)}'
                                 )
+                                send_outcome_accepted = True
+                                producer_fault_key = send_key
+                                fault_label = payload_label
+                                fault_maybe_run_id = instance_db_uuid(run) if run is not None else None
                                 break
                             case other:
                                 send_error_code = type(other).__name__
@@ -379,9 +545,50 @@ async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
                     ):
                         committed_after_exact_count += 1
 
+                if postgres_recovered and send_outcome_accepted and producer_fault_key is not None and fault_label is not None:
+                    repeat_outcome = await app.send_keyed(
+                        instance.fault_echo,
+                        {'label': fault_label},
+                        key=horsies.Once(producer_fault_key, keep=timedelta(seconds=180)),
+                    )
+                    if isinstance(repeat_outcome, horsies.Sent):
+                        resolved_run = repeat_outcome.run
+                        resolved_id = instance_db_uuid(resolved_run)
+                        expected_task_ids.append(resolved_id)
+                        repeat_same = (
+                            (not repeat_outcome.already_sent)
+                            or (fault_maybe_run_id is not None and resolved_id == fault_maybe_run_id)
+                        )
+                        repeat_second = await app.send_keyed(
+                            instance.fault_echo,
+                            {'label': fault_label},
+                            key=horsies.Once(producer_fault_key, keep=timedelta(seconds=180)),
+                        )
+                        repeat_again = (
+                            isinstance(repeat_second, horsies.Sent)
+                            and repeat_second.already_sent is True
+                            and instance_db_uuid(repeat_second.run) == resolved_id
+                        )
+                        count_after_repeat = await asyncio.to_thread(_task_run_count, wal_db_url)
+                        repeat_run_count_delta = count_after_repeat - (
+                            task_runs_before_loop + len(sent_handles)
+                        )
+                        repeat_resolved_exact_once = (
+                            repeat_same and repeat_again and repeat_run_count_delta == 1
+                        )
+
                 if postgres_recovered:
                     await tier2_env.start_worker_ready()
                     await tier2_env.start_reaper_ready()
+                    if resolved_run is not None and fault_label is not None:
+                        detail = await wait_task_detail(app, resolved_run, timeout_s=TASK_TIMEOUT_S)
+                        waited = await app.wait(resolved_run, max_wait=timedelta(seconds=1))
+                        repeat_resolved_exact_once = (
+                            repeat_resolved_exact_once
+                            and detail.task_row.status == 'COMPLETED'
+                            and isinstance(waited, horsies.Completed)
+                            and waited.value == fault_label
+                        )
                     for run in sent_handles:
                         try:
                             await wait_task_detail(app, run, timeout_s=TASK_TIMEOUT_S)
@@ -417,11 +624,39 @@ async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
         except (psycopg.Error, OSError, RuntimeError) as exc:
             cleanup_errors.append(f'reclaim WAL space: {type(exc).__name__}: {exc}')
 
+    sub_obs, sub_duration_s, sub_cleanup = await _run_data_disk_subrow(tier2_env, run_id=run_id)
+    tier2_env.active_direct_db_url = wal_db_url
+    cleanup_errors.extend(sub_cleanup)
+    sub_dec = decide_l13_data_disk_verdict(sub_obs)
+    sub_record = RowRecord(
+        row='L13-data-disk',
+        fault='data directory tmpfs full under load',
+        invariant='Sends return NotSent(DeployError(DATABASE_SERVER_DISK_FULL))',
+        clients='Python',
+        precondition='Linux Docker host; PostgreSQL 16 with the data directory on a small tmpfs',
+        verdict=sub_dec.verdict,
+        calibrated=(timing.name == 'default-bounds'),
+        summary=f'{sub_dec.verdict.value} ({sub_dec.reason}): {sub_dec.fault_proof or sub_obs.setup_failed or sub_obs.post_fault_error or ""}',
+        duration_s=sub_duration_s,
+        invariants_ok=True,
+        fault_proof=sub_dec.fault_proof,
+        metrics={
+            'profile': timing.name,
+            'cell_error': sub_obs.post_fault_error,
+            'cleanup_errors': sub_cleanup,
+            'send_error_code': sub_obs.send_error_code,
+            'data_free_kb_before_fault': sub_obs.data_free_kb_before_fault,
+        },
+    )
+
     obs = L13Observation(
         wal_tmpfs_full_proven=wal_tmpfs_full_proven,
         wal_free_kb_before_fault=wal_free_kb_before_fault,
         send_deploy_disk_full=send_deploy_disk_full,
         send_error_code=send_error_code,
+        send_outcome_accepted=send_outcome_accepted,
+        repeat_resolved_exact_once=repeat_resolved_exact_once,
+        repeat_run_count_delta=repeat_run_count_delta,
         worker_self_stopped=worker_self_stopped,
         worker_exit_code=worker_exit_code,
         reaper_self_stopped=reaper_self_stopped,
@@ -463,10 +698,11 @@ async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
     try:
         if setup_failed:
             tier2_env.reporter.record(record)
+            tier2_env.reporter.record(sub_record)
             tier2_env.reporter.flush()
         else:
             await tier2_env.verify_and_record_many(
-                (record,),
+                (record, sub_record),
                 log_prefix='L13',
                 expected_task_ids=expected_task_ids,
                 extra_violations=cleanup_errors,

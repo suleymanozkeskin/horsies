@@ -151,6 +151,33 @@ services:
     networks:
       - fault_net
 
+  pg-data-full:
+    image: docker.io/library/postgres:16@sha256:da8cf245a60506e50a0a8cbb0f39c559ca622d92490605b67fcadc74ca1ea8e4
+    restart: "no"
+    environment:
+      POSTGRES_USER: horsies
+      POSTGRES_PASSWORD: horsies
+      POSTGRES_DB: horsies_faults
+    command:
+      - postgres
+      - -c
+      - max_connections=200
+      - -c
+      - fsync=on
+      - -c
+      - synchronous_commit=on
+      - -c
+      - log_min_messages=warning
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U horsies -d horsies_faults"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    tmpfs:
+      - /var/lib/postgresql/data:size=96m,mode=0700,uid=999,gid=999
+    networks:
+      - fault_net
+
   pg-faketime:
     build:
       context: ./postgres

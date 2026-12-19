@@ -2929,6 +2929,9 @@ class L13Observation:
     wal_free_kb_before_fault: int
     send_deploy_disk_full: bool
     send_error_code: str | None
+    send_outcome_accepted: bool
+    repeat_resolved_exact_once: bool
+    repeat_run_count_delta: int
     worker_self_stopped: bool
     worker_exit_code: int | None
     reaper_self_stopped: bool
@@ -2958,7 +2961,9 @@ def decide_l13_disk_full_verdict(obs: L13Observation) -> Tier2VerdictDecision:
         )
     proof = (
         f'wal_free_kb={obs.wal_free_kb_before_fault}, '
-        f'send_code={obs.send_error_code}(disk_full={obs.send_deploy_disk_full}), '
+        f'send_code={obs.send_error_code}(disk_full={obs.send_deploy_disk_full},'
+        f'accepted={obs.send_outcome_accepted}), '
+        f'repeat_exact_once={obs.repeat_resolved_exact_once}(run_delta={obs.repeat_run_count_delta}), '
         f'worker_stopped={obs.worker_self_stopped}(exit={obs.worker_exit_code}), '
         f'reaper_stopped={obs.reaper_self_stopped}(exit={obs.reaper_exit_code}), '
         f'space_restored={obs.space_restored}, pg_recovered={obs.postgres_recovered}, '
@@ -2969,8 +2974,9 @@ def decide_l13_disk_full_verdict(obs: L13Observation) -> Tier2VerdictDecision:
     reaper_exit_ok = obs.reaper_exit_code is not None and obs.reaper_exit_code in range(0, 6)
     product_ok = (
         obs.wal_free_kb_before_fault <= 1024 * 1024 * 1024
-        and obs.send_deploy_disk_full
-        and obs.send_error_code == 'DATABASE_SERVER_DISK_FULL'
+        and obs.send_outcome_accepted
+        and obs.repeat_resolved_exact_once
+        and obs.repeat_run_count_delta == 1
         and obs.worker_self_stopped
         and documented_exit
         and obs.reaper_self_stopped
@@ -2980,6 +2986,57 @@ def decide_l13_disk_full_verdict(obs: L13Observation) -> Tier2VerdictDecision:
         and obs.committed_before_count > 0
         and obs.committed_after_exact_count == obs.committed_before_count
         and obs.followup_completed_exact
+    )
+    if product_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L13DataDiskObservation:
+    """Observables for the L13 data-directory tmpfs sub-row."""
+
+    data_tmpfs_full_proven: bool
+    data_free_kb_before_fault: int
+    send_deploy_disk_full: bool
+    send_error_code: str | None
+    task_runs_unchanged: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l13_data_disk_verdict(obs: L13DataDiskObservation) -> Tier2VerdictDecision:
+    """Decide L13 data-disk sub-row: a full data tmpfs returns NotSent(DeployError(DATABASE_SERVER_DISK_FULL))."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.data_tmpfs_full_proven:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRE_WORKLOAD_NOT_READY.value,
+        )
+    proof = (
+        f'data_free_kb={obs.data_free_kb_before_fault}, '
+        f'send_code={obs.send_error_code}(disk_full={obs.send_deploy_disk_full}), '
+        f'task_runs_unchanged={obs.task_runs_unchanged}'
+    )
+    product_ok = (
+        obs.data_free_kb_before_fault <= 4096
+        and obs.send_deploy_disk_full
+        and obs.send_error_code == 'DeployError:DATABASE_SERVER_DISK_FULL'
+        and obs.task_runs_unchanged
     )
     if product_ok:
         return Tier2VerdictDecision(
@@ -3208,6 +3265,9 @@ class L8Observation:
     producer_plus_600_code: str
     producer_minus_600_kind: str
     producer_minus_600_code: str
+    producer_over_bound_no_write: bool
+    producer_plus_60_exact: bool
+    producer_minus_60_exact: bool
     key_window_db_clock_ok: bool
     relative_deadline_delta_s: float | None
     absolute_deadline_delta_s: float | None
@@ -3227,8 +3287,8 @@ def decide_l8_clock_skew_verdict(obs: L8Observation) -> Tier2VerdictDecision:
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
         )
-    plus_accepted = obs.producer_plus_600_kind == 'Sent'
-    minus_accepted = obs.producer_minus_600_kind == 'Sent'
+    plus_rejected = obs.producer_plus_600_kind == 'NotSent' and obs.producer_plus_600_code == 'CLIENT_CLOCK_SKEW_TOO_LARGE'
+    minus_rejected = obs.producer_minus_600_kind == 'NotSent' and obs.producer_minus_600_code == 'CLIENT_CLOCK_SKEW_TOO_LARGE'
     proof = (
         f'worker_skews={obs.worker_skews_s}, workers_alive={obs.workers_alive}, '
         f'beats_advanced={obs.beats_advanced}, leases_held_attempt1={obs.leases_held_attempt1_exact}, '
@@ -3237,8 +3297,11 @@ def decide_l8_clock_skew_verdict(obs: L8Observation) -> Tier2VerdictDecision:
         f'schedules_db_clock={obs.schedules_fired_on_db_clock}'
         f'(dups={obs.schedule_duplicate_slots}/{obs.schedule_duplicate_ids},'
         f'mismatch={obs.schedule_mismatched_ids},failed_pending={obs.schedule_failed_or_pending}), '
-        f'producer_plus600={obs.producer_plus_600_kind}:{obs.producer_plus_600_code}, '
-        f'producer_minus600={obs.producer_minus_600_kind}:{obs.producer_minus_600_code}, '
+        f'producer_plus600={obs.producer_plus_600_kind}:{obs.producer_plus_600_code}(rejected={plus_rejected}), '
+        f'producer_minus600={obs.producer_minus_600_kind}:{obs.producer_minus_600_code}(rejected={minus_rejected}), '
+        f'producer_over_bound_no_write={obs.producer_over_bound_no_write}, '
+        f'producer_plus60_exact={obs.producer_plus_60_exact}, '
+        f'producer_minus60_exact={obs.producer_minus_60_exact}, '
         f'key_window_db_clock={obs.key_window_db_clock_ok}, '
         f'relative_deadline_delta={obs.relative_deadline_delta_s}s, '
         f'absolute_deadline_delta={obs.absolute_deadline_delta_s}s '
@@ -3255,8 +3318,11 @@ def decide_l8_clock_skew_verdict(obs: L8Observation) -> Tier2VerdictDecision:
         and obs.schedule_duplicate_ids == 0
         and obs.schedule_mismatched_ids == 0
         and obs.schedule_failed_or_pending == 0
-        and plus_accepted
-        and minus_accepted
+        and plus_rejected
+        and minus_rejected
+        and obs.producer_over_bound_no_write
+        and obs.producer_plus_60_exact
+        and obs.producer_minus_60_exact
         and obs.key_window_db_clock_ok
         and obs.relative_deadline_unaffected
         and obs.absolute_deadline_drift_matches_skew

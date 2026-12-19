@@ -64,6 +64,7 @@ WORKER_SKEW_S: Final = -600
 WORKER_POS_SKEW_S: Final = 600
 PRODUCER_DEADLINE_SKEW_S: Final = 240
 PRODUCER_TEN_MINUTE_SKEW_S: Final = 600
+PRODUCER_IN_BOUND_SKEW_S: Final = 60
 KEY_KEEP_S: Final = 30
 RELATIVE_DEADLINE_S: Final = 10
 ABSOLUTE_DEADLINE_S: Final = 10
@@ -183,6 +184,18 @@ def _schema_ready(db_url: str) -> bool:
             )
             row = cur.fetchone()
             return bool(row is not None and row[0])
+
+
+def _task_run_count(db_url: str) -> int:
+    with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                'SELECT COUNT(*)::int FROM horsies.horsies_task_runs t '
+                'JOIN horsies.horsies_task_names n ON n.task_name_id = t.task_name_id '
+                "WHERE n.name = 'fault_echo'",
+            )
+            row = cur.fetchone()
+    return int(row[0]) if row is not None and row[0] is not None else 0
 
 
 def _live_workers(db_url: str, *, hostname: str, booted_after: datetime) -> list[tuple[int, int, bool]]:
@@ -333,6 +346,9 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
     producer_plus_600_code = ''
     producer_minus_600_kind = ''
     producer_minus_600_code = ''
+    producer_over_bound_no_write = False
+    producer_plus_60_exact = False
+    producer_minus_60_exact = False
     key_window_db_clock_ok = False
     relative_deadline_delta_s: float | None = None
     absolute_deadline_delta_s: float | None = None
@@ -530,6 +546,7 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
             for row in (*latest_rows, *catchup_rows):
                 expected_task_ids.append(row.task_id)
 
+            task_runs_before_over_bound = await asyncio.to_thread(_task_run_count, faketime_db_url)
             plus_result = await _skew_send(
                 PRODUCER_TEN_MINUTE_SKEW_S,
                 {'action': 'send', 'label': f'{run_id}_plus600'},
@@ -542,11 +559,29 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
             )
             producer_minus_600_kind = str(minus_result.get('kind', ''))
             producer_minus_600_code = str(minus_result.get('code', minus_result.get('reason', '')))
-            for result in (plus_result, minus_result):
-                if result.get('kind') == 'Sent' and isinstance(result.get('task_id'), str):
+            task_runs_after_over_bound = await asyncio.to_thread(_task_run_count, faketime_db_url)
+            producer_over_bound_no_write = task_runs_after_over_bound == task_runs_before_over_bound
+
+            for sign, offset in (('plus', PRODUCER_IN_BOUND_SKEW_S), ('minus', -PRODUCER_IN_BOUND_SKEW_S)):
+                label = f'{run_id}_{sign}60'
+                result = await _skew_send(
+                    offset,
+                    {'action': 'send', 'label': label, 'wait': True},
+                )
+                exact = (
+                    result.get('kind') == 'Sent'
+                    and result.get('detail_status') == 'COMPLETED'
+                    and result.get('result') == label
+                    and isinstance(result.get('task_id'), str)
+                )
+                if exact:
                     result_id = str(result['task_id'])
                     expected_task_ids.append(result_id)
                     await wait_task_detail(app, result_id, timeout_s=TASK_TIMEOUT_S)
+                if sign == 'plus':
+                    producer_plus_60_exact = exact
+                else:
+                    producer_minus_60_exact = exact
 
             key = f'{run_id}_key'
             keyed_first = await _skew_send(
@@ -661,6 +696,9 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
         producer_plus_600_code=producer_plus_600_code,
         producer_minus_600_kind=producer_minus_600_kind,
         producer_minus_600_code=producer_minus_600_code,
+        producer_over_bound_no_write=producer_over_bound_no_write,
+        producer_plus_60_exact=producer_plus_60_exact,
+        producer_minus_60_exact=producer_minus_60_exact,
         key_window_db_clock_ok=key_window_db_clock_ok,
         relative_deadline_delta_s=relative_deadline_delta_s,
         absolute_deadline_delta_s=absolute_deadline_delta_s,
@@ -690,6 +728,9 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
             'cleanup_errors': cleanup_errors,
             'producer_plus_600': f'{producer_plus_600_kind}:{producer_plus_600_code}',
             'producer_minus_600': f'{producer_minus_600_kind}:{producer_minus_600_code}',
+            'producer_plus_60_exact': producer_plus_60_exact,
+            'producer_minus_60_exact': producer_minus_60_exact,
+            'producer_over_bound_no_write': producer_over_bound_no_write,
             'relative_deadline_delta_s': relative_deadline_delta_s,
             'absolute_deadline_delta_s': absolute_deadline_delta_s,
         },
