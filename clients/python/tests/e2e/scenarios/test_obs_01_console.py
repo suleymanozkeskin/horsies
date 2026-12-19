@@ -4,6 +4,7 @@ two notice handlers, every list filter, and ids that no run has."""
 
 from __future__ import annotations
 
+import dataclasses
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any, Final
@@ -54,6 +55,37 @@ async def read_all(app: horsies.AsyncHorsies, name: str, after: horsies.FeedPosi
         after = window.last_position
 
 
+PAYLOAD_TEXTS: Final = ('b1', 'ops')
+"""Texts of the payloads of the program (the batch id `b1` and the approver `ops` of `test_composition`); no feed event may
+hold one."""
+EVENT_DEPTH_BOUND: Final = 8
+"""Engine tuning: the deepest nesting of an event value that `carries_text` walks (an event nests a run, an origin and
+its run id, about three levels); a deeper value fails the walk loud instead of growing without end."""
+
+
+def carries_text(value: object, texts: tuple[str, ...], depth: int) -> bool:
+    """Whether a text or a whole number of `value` holds one of `texts`. Typed ids and positions (`to_text`) are skipped:
+    their text is random and may hold any two letters. Walks dataclass fields, sequences and mappings."""
+    assert depth >= 0, f'the event nests deeper than {EVENT_DEPTH_BOUND} levels: {value!r}'
+    match value:
+        case str():
+            return any(text in value for text in texts)
+        case bool() | float() | datetime() | timedelta() | None:
+            return False
+        case int():
+            return any(text in str(value) for text in texts)
+        case _ if hasattr(value, 'to_text'):
+            return False
+        case list() | tuple():
+            return any(carries_text(item, texts, depth - 1) for item in value)
+        case dict():
+            return any(carries_text(item, texts, depth - 1) for item in value.values())
+        case _ if dataclasses.is_dataclass(value):
+            return any(carries_text(getattr(value, f.name), texts, depth - 1) for f in dataclasses.fields(value))
+        case _:
+            raise AssertionError(f'an event value of a type that the walk does not read: {type(value).__name__}')
+
+
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_absent_ids(
@@ -101,8 +133,7 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         runs_in_feed = check_one_start_and_one_end_per_run(whole)
         assert len(runs_in_feed) == 7 + 17, f'{len(runs_in_feed)} runs in the feed'
         for e in whole:
-            text = repr(e.event)
-            assert 'b1' not in text and 'ops' not in text, f'an event carries a payload: {text}'
+            assert not carries_text(e.event, PAYLOAD_TEXTS, EVENT_DEPTH_BOUND), f'an event carries a payload: {e.event!r}'
 
         # Notices: the handler that raises did not stop the handler that records, and the worker went on. Each run that
         # the worker ended has its ended event in the notices, and no notice is an event that the feed lacks.
