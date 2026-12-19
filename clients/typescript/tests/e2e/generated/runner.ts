@@ -14,11 +14,12 @@ import { parseCase } from "./case.ts";
 import { observationText } from "./observe.ts";
 import { runCase } from "./run_case.ts";
 
-/** The Python worktree with the generated program layer (read-only: case selection and the checker). */
-const DEFAULT_PYTHON_ROOT = "/Users/suleyman/Desktop/Personal-Projects/task-lib/artifacts/wt-0.9.0-e2e-gen";
+/** The repository of this file, which holds the Python generated program layer (read-only: case selection and the
+ * checker). */
+const DEFAULT_PYTHON_ROOT = path.resolve(import.meta.dirname, "../../../../..");
 
-/** The train 2 Python venv: the interpreter of the Python checker. */
-const DEFAULT_PYTHON = "/Users/suleyman/Desktop/Personal-Projects/task-lib/artifacts/wt-0.9.0-train2/clients/python/.venv/bin/python";
+/** The interpreter of the Python checker: the virtual environment of the Python client of this repository. */
+const DEFAULT_PYTHON = path.join(DEFAULT_PYTHON_ROOT, "clients/python/.venv/bin/python");
 
 const BRIDGE_FILE = path.join(import.meta.dirname, "generated_runner_bridge.py");
 const TS_CORPUS_DIR = path.join(import.meta.dirname, "corpus");
