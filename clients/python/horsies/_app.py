@@ -534,11 +534,11 @@ class InvalidConfig(_RetryAfterCallChange):
     __slots__ = ('_problems',)
 
     def __init__(self, *, problems: tuple[ConfigProblem, *tuple[ConfigProblem, ...]], call: CallName) -> None:
-        first = problems[0]
+        listed = '; '.join(f'{problem.code} {problem.subject.text}' for problem in problems)
         super().__init__(
             code=ReasonCode.INVALID_CONFIG,
             subject=ReasonSubject(call=call, target=None),
-            detail=f'{len(problems)} problem(s) in the configuration or the definitions; the first: {first.detail}',
+            detail=f'{len(problems)} problem(s) in the configuration or the definitions: {listed}',
         )
         self._problems = problems
 

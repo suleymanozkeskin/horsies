@@ -216,6 +216,22 @@ def test_path_read_text_in_a_durable_body_gives_durable_body_reads_file() -> Non
     assert horsies.CheckProblemCode.DURABLE_BODY_READS_FILE in checked
 
 
+def test_invalid_config_text_lists_every_problem_code_and_subject() -> None:
+    definitions = horsies.Definitions(
+        tasks=(_task(''),),
+        workflows=(_async_workflow('py6_detail_version', version=0),),
+    )
+    result = horsies.check(definitions)
+    assert isinstance(result, horsies.Err), result
+    assert isinstance(result.error, horsies.InvalidConfig), result.error
+    detail = result.error.detail
+    assert detail is not None
+    assert detail.startswith('2 problem(s) in the configuration or the definitions: ')
+    assert 'NAME_INVALID' in detail and 'task ' in detail
+    assert 'VALUE_OUT_OF_BOUND' in detail and 'workflow py6_detail_version version 0' in detail
+    assert 'a name is 1 to 255 bytes' not in detail
+
+
 def test_a_def_body_on_an_isolated_workflow_is_allowed_by_the_core_body_kind_rule() -> None:
     @horsies.durable_function(
         'py6_isolated_def',
