@@ -362,9 +362,43 @@ async fn scenario(mode: Mode) {
     }
 
     // Deterministic kill place: the step of a1 and the nodes of l1 and l2 stand at their gates, a4 waits for its
-    // signal, the parent waits for all eight children.
+    // signal, the parent waits for all eight children, and a3's first attempt has ended with UNHANDLED_EXCEPTION so
+    // its retry is recorded before the kill. A kill before that end would lose the attempt with the worker, and the
+    // policy retries only UNHANDLED_EXCEPTION, not an attempt lost with a worker.
     wait_body_keys(&url, "settle", &["a1"], 1).await;
     wait_body_keys(&url, "ledger", &["l1", "l2"], 1).await;
+    let a3_ref = match &children["a3"] {
+        Child::Durable(run) => run.clone(),
+        Child::Graph(_) => panic!("a3 is no graph child"),
+    };
+    let flaky_run = child_run(
+        &app,
+        &a3_ref,
+        StepAddress::Number(1),
+        "the run of the step of a3",
+    )
+    .await;
+    let flaky_task = program::flaky_task_ref(task_id(flaky_run, "a3 step"));
+    let a3_end_recorded = async || {
+        let attempts = invariants::attempts(&app, &flaky_task).await;
+        attempts
+            .iter()
+            .any(|attempt| match attempt {
+                AttemptFacts::Ended(ended) => matches!(
+                    &ended.end,
+                    AttemptEnd::EndedByHorsies { code, .. }
+                        if *code == BuiltInCode::UnhandledException
+                ),
+                _ => false,
+            })
+            .then_some(())
+    };
+    wait_until(
+        a3_end_recorded,
+        STEP_BOUND,
+        "the first attempt of the step of a3 ended with UNHANDLED_EXCEPTION",
+    )
+    .await;
     let a4_ref = match &children["a4"] {
         Child::Durable(run) => run.clone(),
         Child::Graph(_) => panic!("a4 is no graph child"),
@@ -529,18 +563,6 @@ async fn scenario(mode: Mode) {
     );
     assert_eq!(lost, 1, "the step of a1 lost {lost} attempts");
 
-    let a3_ref = match &children["a3"] {
-        Child::Durable(run) => run.clone(),
-        Child::Graph(_) => panic!("a3 is no graph child"),
-    };
-    let flaky_run = child_run(
-        &app,
-        &a3_ref,
-        StepAddress::Number(1),
-        "the run of the step of a3",
-    )
-    .await;
-    let flaky_task = program::flaky_task_ref(task_id(flaky_run, "a3 step"));
     let flaky_attempts = invariants::attempts(&app, &flaky_task).await;
     assert_eq!(flaky_attempts.len(), 2, "{flaky_attempts:?}");
     for attempt in &flaky_attempts {
