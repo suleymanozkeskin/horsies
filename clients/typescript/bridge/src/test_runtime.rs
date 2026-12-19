@@ -449,6 +449,7 @@ pub fn create_test_runtime<'env>(
     callbacks: Option<NativeHostCallbacks<'env>>,
     url: String,
     wake_up_crash_limit: Option<u32>,
+    give_up_after_micros: Option<f64>,
 ) -> napi::Result<Object<'env>> {
     let parsed = (|| -> Result<TestRuntimeInputs, NativeThrown> {
         let defect = |rule: String| NativeThrown::ClientDefect {
@@ -478,6 +479,11 @@ pub fn create_test_runtime<'env>(
                 let mut builder = TestRuntime::create(inputs, &url);
                 if let Some(limit) = wake_up_crash_limit {
                     builder = builder.wake_up_crash_limit(limit);
+                }
+                if let Some(micros) = give_up_after_micros {
+                    builder = builder.give_up_after(
+                        horsies_core::client::GiveUpAfter::from_micros(micros as u64),
+                    );
                 }
                 let result = Box::pin(std::future::IntoFuture::into_future(builder)).await;
                 convert_create_outcome(result)

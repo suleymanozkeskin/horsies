@@ -21,7 +21,7 @@ import {
   program,
   type Catalogue,
   type CatalogueIn,
-  type OutcomeShape,
+  type StepOutcomeSummary,
   type Program,
 } from "./programs/failures.ts";
 
@@ -162,7 +162,7 @@ async function checkSteps(
 
     assert.equal(found.value.facts.state, "ENDED", `${name}: ${JSON.stringify(found.value.facts)}`);
     assert.equal(
-      describeOutcome(found.value.outcome as unknown as OutcomeShape),
+      describeOutcome(found.value.outcome as unknown as StepOutcomeSummary),
       expectedEnd(name),
       `${name}: ${JSON.stringify(found.value.outcome)}`,
     );

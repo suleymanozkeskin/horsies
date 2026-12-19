@@ -18,7 +18,6 @@ import {
   Go,
   VERSIONS_VARIABLE,
   program,
-  type Label,
 } from "./programs/pricing.ts";
 
 const END_BOUND = H.Duration.seconds(60);

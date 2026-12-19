@@ -465,31 +465,36 @@ export async function withScenario<T>(label: string, body: (scenario: Scenario) 
 
     const logFolder = mkdtempSync(path.join(tmpdir(), `horsies-e2e-${label}-`));
     const workers = new Workers(url, logFolder);
-    let failed = false;
+    let outcome: { readonly kind: "OK"; readonly value: T } | { readonly kind: "FAILED"; readonly error: unknown };
 
     try {
-      return await body({ url, workers });
+      outcome = { kind: "OK", value: await body({ url, workers }) };
     } catch (error) {
-      failed = true;
       console.error(workers.tails());
-      throw error;
-    } finally {
-      let problems: string[] = [];
-
-      try {
-        problems = await workers.close();
-      } finally {
-        rmSync(logFolder, { recursive: true, force: true });
-      }
-
-      if (problems.length > 0) {
-        console.error(problems.join("\n"));
-
-        if (!failed) {
-          throw new Error(problems.join("; "));
-        }
-      }
+      outcome = { kind: "FAILED", error };
     }
+
+    let problems: string[] = [];
+
+    try {
+      problems = await workers.close();
+    } finally {
+      rmSync(logFolder, { recursive: true, force: true });
+    }
+
+    if (problems.length > 0) {
+      console.error(problems.join("\n"));
+    }
+
+    if (outcome.kind === "FAILED") {
+      throw outcome.error;
+    }
+
+    if (problems.length > 0) {
+      throw new Error(problems.join("; "));
+    }
+
+    return outcome.value;
   });
 }
 

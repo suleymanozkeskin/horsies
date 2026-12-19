@@ -37,7 +37,7 @@ const END_OF: Record<string, readonly [H.CancelCause, H.StateChangeCause]> = {
   JA: ["END_REQUEST_ACCEPTED_BY_CODE", "ENDING_BY_CODE_AFTER_END_REQUEST"],
 };
 
-async function startWorkflow<T>(
+async function startWorkflow(
   app: H.Horsies,
   workflow: H.DurableFunctionDefinition<any, any, any>,
   input: unknown,

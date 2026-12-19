@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
+import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as helpersL from "./helpers_l.ts";
 import * as harness from "./harness.ts";
@@ -29,7 +30,7 @@ describe("product bugs of CTL-05 and HOK-01", () => {
         await harness.waitForWorkers(app, 1);
         const run = await helpersL.driveClaimThree(app, prog, url, true);
 
-        await helpersL.waitEnd(app, run);
+        await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
         const events = await invariants.history(app, run);
 
         assert.ok(
@@ -63,9 +64,9 @@ describe("product bugs of CTL-05 and HOK-01", () => {
         ]);
 
         const [endC1, endC2, endC3] = await Promise.all([
-          helpersL.waitEnd(app, c1),
-          helpersL.waitEnd(app, c2),
-          helpersL.waitEnd(app, c3),
+          helpers.waitForEnd(app, c1, { bound: harness.STEP_BOUND }),
+          helpers.waitForEnd(app, c2, { bound: harness.STEP_BOUND }),
+          helpers.waitForEnd(app, c3, { bound: harness.STEP_BOUND }),
         ]);
 
         assert.equal(

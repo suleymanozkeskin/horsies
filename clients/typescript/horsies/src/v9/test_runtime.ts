@@ -40,7 +40,7 @@ import { parseWithAcorn } from "../check/acorn_parser.ts";
 import { serializeDefinitions } from "./serialize.ts";
 import { thrownEndText } from "./body_end.ts";
 import { LOOP_MARKS_OFF } from "./loop_marks.ts";
-import { DurationNotWholeMicroseconds, durationToMicros, encodingDurations } from "./units.ts";
+import { DurationNotWholeMicroseconds, durationToMicros, encodingDurations, wholeMicrosOrRefusal } from "./units.ts";
 import { microsToDate } from "./wire_convert.ts";
 import type {
   Attempt,
@@ -381,12 +381,34 @@ function buildTestRuntimeInstance(
 export const TestRuntime: TestRuntimeApi = Object.freeze({
   async create(
     definitions: Definitions,
-    options: { readonly url: string; readonly wakeUpCrashLimit?: number | undefined },
+    options: {
+      readonly url: string;
+      readonly wakeUpCrashLimit?: number | undefined;
+      readonly giveUpAfter?: Duration | undefined;
+    },
   ): Promise<Ok<TestRuntimeType> | Err<InvalidConfig | TestCreateFaults>> {
     const refusedSchedules = firstScheduleProblems(definitions);
 
     if (refusedSchedules !== undefined) {
       return makeErr(invalidConfig(refusedSchedules, "TEST_RUNTIME"), undefined, "TestRuntime.create");
+    }
+
+    const giveUpAfterMicros =
+      options.giveUpAfter === undefined ? null : wholeMicrosOrRefusal(options.giveUpAfter, "giveUpAfter");
+
+    if (giveUpAfterMicros instanceof DurationNotWholeMicroseconds) {
+      return makeErr(invalidConfigOfFractionalDuration(giveUpAfterMicros.message, "TEST_RUNTIME"), undefined, "TestRuntime.create");
+    }
+
+    if (giveUpAfterMicros !== null && giveUpAfterMicros < 0) {
+      const problem: ConfigProblem = {
+        severity: "PROBLEM",
+        code: "VALUE_OUT_OF_BOUND",
+        subject: checkSubject("giveUpAfter"),
+        detail: `giveUpAfter of ${String(giveUpAfterMicros)} microseconds is below zero`,
+      };
+
+      return makeErr(invalidConfig([problem], "TEST_RUNTIME"), undefined, "TestRuntime.create");
     }
 
     const serialized = encodingDurations(() => serializeDefinitions(definitions, { parseProgram: parseWithAcorn }));
@@ -406,6 +428,7 @@ export const TestRuntime: TestRuntimeApi = Object.freeze({
         callbacks,
         options.url,
         crashLimit,
+        giveUpAfterMicros,
       ),
     );
 

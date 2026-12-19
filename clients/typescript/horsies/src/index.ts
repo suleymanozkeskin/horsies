@@ -296,8 +296,6 @@ export type {
   KeyedSendBatchOutcome,
   KeyedSendItem,
   KeyedSendOptions,
-  AppKeyedSendOptions,
-  AppSendOptions,
   KeyedSendOutcome,
   KeyedStartBatchOutcome,
   KeyedStartItem,

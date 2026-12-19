@@ -8,7 +8,6 @@ import { CHILD_MODE_FLAG } from "./child_flag.ts";
 import { readChildProcessState } from "./child_process_state.ts";
 import { workerEntryOf, type ProcessCommand } from "./worker_entry.ts";
 import { firstSendOptionRefusal } from "./send_option_checks.ts";
-import { callGiveUpMicros, withCallGiveUp } from "./call_give_up.ts";
 import { runLimitWireOf } from "./run_limit_key.ts";
 import { whileRunning } from "./detached_failures.ts";
 import { scheduleProblems } from "./schedule_checks.ts";
@@ -335,8 +334,7 @@ import type {
   InvalidCallCode,
   KeyedSendBatchOutcome,
   KeyedSendItem,
-  AppKeyedSendOptions,
-  AppSendOptions,
+  KeyedSendOptions,
   QuarantineId,
   KeyedSendOutcome,
   KeyedStartItem,
@@ -345,6 +343,7 @@ import type {
   RunningSteps,
   SendBatchOutcome,
   SendItem,
+  SendOptions,
   SendOutcome,
   SignalOrStartOptions,
   StartItem,
@@ -2697,7 +2696,7 @@ export function createHorsiesApp(
   const writeTask = async <I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: I,
-    sendOptions: AppSendOptions | AppKeyedSendOptions | undefined,
+    sendOptions: SendOptions | KeyedSendOptions | undefined,
     key: Once | undefined,
   ): Promise<object> => {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
@@ -2731,23 +2730,6 @@ export function createHorsiesApp(
 
     if (optionRefusal !== undefined) {
       return notWritten(spec, optionRefusal.code, "SEND", optionRefusal.message, optionRefusal.field);
-    }
-
-    const giveUpMicros = callGiveUpMicros(sendOptions?.giveUpAfter);
-
-    if (typeof giveUpMicros === "object") {
-      switch (giveUpMicros.kind) {
-        case "NOT_WHOLE_MICROSECONDS":
-          return notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "SEND", giveUpMicros.refusal, "giveUpAfter");
-        case "NEGATIVE":
-          return notWritten(
-            spec,
-            "DURATION_OUT_OF_RANGE",
-            "SEND",
-            `giveUpAfter of ${String(giveUpMicros.micros)} microseconds is below zero`,
-            "giveUpAfter",
-          );
-      }
     }
 
     let inputBytes: Uint8Array;
@@ -2787,7 +2769,7 @@ export function createHorsiesApp(
       return notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "SEND", encoded, encoded.field);
     }
 
-    const call = giveUpMicros === undefined ? encoded : withCallGiveUp(encoded, giveUpMicros);
+    const call = encoded;
 
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
@@ -3418,7 +3400,7 @@ export function createHorsiesApp(
     async send<I, O, E>(
       task: TaskDefinition<I, O, E>,
       input: NoInfer<I>,
-      sendOptions?: AppSendOptions,
+      sendOptions?: SendOptions,
     ) {
       // SAFETY: the result is the exact `SendOutcome` of the call; the engine builds it from the reply.
       return (await writeTask(task, input, sendOptions, undefined)) as SendOutcome<TaskRunRef<I, O, E>>;
@@ -3427,7 +3409,7 @@ export function createHorsiesApp(
     async sendKeyed<I, O, E>(
       task: TaskDefinition<I, O, E>,
       input: NoInfer<I>,
-      sendOptions: AppKeyedSendOptions,
+      sendOptions: KeyedSendOptions,
     ) {
       // SAFETY: the result is the exact `KeyedSendOutcome` of the call; the engine builds it from the reply.
       return (await writeTask(task, input, sendOptions, sendOptions.key)) as KeyedSendOutcome<TaskRunRef<I, O, E>>;

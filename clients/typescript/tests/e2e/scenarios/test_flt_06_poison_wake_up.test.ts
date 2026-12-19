@@ -11,7 +11,7 @@ import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import * as mix from "./mix.ts";
-import { MODES, WAKE_UP_CRASH_LIMIT, type Mode } from "./programs/common.ts";
+import { MODES, WAKE_UP_CRASH_LIMIT } from "./programs/common.ts";
 import { NEIGHBOUR_GATE, NEIGHBOUR_LABEL, POISON_LABEL, program } from "./programs/poison_wake_up.ts";
 
 const SIGKILL_NUMBER = 9;

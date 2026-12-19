@@ -1,6 +1,7 @@
 // Shared reads and waits of the ported scenarios (the Python helpers_a and helpers_e pieces that they call).
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 
 import * as H from "../../../horsies/src/index.ts";
 
@@ -14,6 +15,19 @@ import {
 } from "./harness.ts";
 
 export { RECOVERY_BOUND, STEP_BOUND } from "./harness.ts";
+
+/** True while the process `pid` exists and is not a zombie. */
+export function processAlive(pid: number): boolean {
+  const listing = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+
+  if (listing.status !== 0) {
+    return false;
+  }
+
+  const stat = listing.stdout.trim();
+
+  return stat.length > 0 && !stat.startsWith("Z");
+}
 
 export async function childRun<T>(
   app: H.Horsies,

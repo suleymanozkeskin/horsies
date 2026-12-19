@@ -5,6 +5,7 @@ import { describe, test } from "bun:test";
 
 import * as H from "../../../horsies/src/index.ts";
 
+import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as helpersL from "./helpers_l.ts";
 import * as harness from "./harness.ts";
@@ -118,10 +119,10 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
           }
 
           const g2 = startedG2.run;
-          const endG1 = await helpersL.waitEnd(app, g1);
+          const endG1 = await helpers.waitForEnd(app, g1, { bound: harness.STEP_BOUND });
 
           assert.deepEqual(endG1, { kind: "COMPLETED", value: { orderId: "g1" } }, JSON.stringify(endG1));
-          const endG2 = await helpersL.waitEnd(app, g2);
+          const endG2 = await helpers.waitForEnd(app, g2, { bound: harness.STEP_BOUND });
           const g2Read = endG2 as { readonly kind: string; readonly reason?: { readonly kind?: string } };
 
           assert.equal(g2Read.kind, "NOT_COMPLETED", JSON.stringify(endG2));
@@ -164,7 +165,7 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
           const released = await app.signal(o1, Release, { reason: "paid" }, { matchKey: "o1" });
 
           assert.equal(released.kind, "SIGNALED", JSON.stringify(released));
-          const endO1 = await helpersL.waitEnd(app, o1);
+          const endO1 = await helpers.waitForEnd(app, o1, { bound: harness.STEP_BOUND });
 
           assert.deepEqual(endO1, { kind: "COMPLETED", value: { orderId: "o1" } }, JSON.stringify(endO1));
 
@@ -202,7 +203,7 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
           });
 
           assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
-          const endO2 = await helpersL.waitEnd(app, o2);
+          const endO2 = await helpers.waitForEnd(app, o2, { bound: harness.STEP_BOUND });
           const o2Read = endO2 as { readonly kind: string; readonly reason?: { readonly kind?: string } };
 
           assert.equal(o2Read.kind, "NOT_COMPLETED", JSON.stringify(endO2));
@@ -212,28 +213,40 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
           // Every hook run except slow_hook ends before the kill.
           for (const [orderId, runs] of Object.entries(orderHooks)) {
             const hookId = hookRunAt(runs, 0, `${orderId} order hook`);
-            const audited = await helpersL.waitEnd(app, prog.auditTrail.ref(hookId as H.WorkflowRunId));
+
+            const audited = await helpers.waitForEnd(app, prog.auditTrail.ref(hookId as H.WorkflowRunId), {
+              bound: harness.STEP_BOUND,
+            });
 
             assert.deepEqual(audited, { kind: "COMPLETED", value: { orderId } }, `${orderId}: ${JSON.stringify(audited)}`);
           }
 
           for (const runs of Object.values(graphHooks)) {
             const hookId = hookRunAt(runs, 0, "graph hook");
-            const done = await helpersL.waitEnd(app, prog.notifyGraphEnd.ref(hookId as H.TaskRunId));
+
+            const done = await helpers.waitForEnd(app, prog.notifyGraphEnd.ref(hookId as H.TaskRunId), {
+              bound: harness.STEP_BOUND,
+            });
 
             assert.deepEqual(done, { kind: "COMPLETED", value: { hook: "graph_end" } }, JSON.stringify(done));
           }
 
           for (const runs of Object.values(chargeHooks)) {
             const hookId = hookRunAt(runs, 0, "charge hook");
-            const done = await helpersL.waitEnd(app, prog.notifyCharge.ref(hookId as H.TaskRunId));
+
+            const done = await helpers.waitForEnd(app, prog.notifyCharge.ref(hookId as H.TaskRunId), {
+              bound: harness.STEP_BOUND,
+            });
 
             assert.deepEqual(done, { kind: "COMPLETED", value: { hook: "charge" } }, JSON.stringify(done));
           }
 
           for (const runs of Object.values(labelHooks)) {
             const hookId = hookRunAt(runs, 0, "label hook");
-            const failed = await helpersL.waitEnd(app, prog.notifyLabel.ref(hookId as H.TaskRunId));
+
+            const failed = await helpers.waitForEnd(app, prog.notifyLabel.ref(hookId as H.TaskRunId), {
+              bound: harness.STEP_BOUND,
+            });
 
             const failedRead = failed as {
               readonly kind: string;
@@ -254,7 +267,7 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
 
           const slowId = hookRunAt(orderHooks["o1"] ?? [], 1, "o1 slow hook");
           const slow = prog.slowHook.ref(slowId as H.TaskRunId);
-          const slowEnd = await helpersL.waitEnd(app, slow, { bound: harness.RECOVERY_BOUND });
+          const slowEnd = await helpers.waitForEnd(app, slow, { bound: harness.RECOVERY_BOUND });
 
           assert.deepEqual(slowEnd, { kind: "COMPLETED", value: { hook: "slow" } }, JSON.stringify(slowEnd));
 

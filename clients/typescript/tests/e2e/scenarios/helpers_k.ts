@@ -12,30 +12,6 @@ export { STEP_BOUND } from "./harness.ts";
 
 const ZERO_WAIT = H.Duration.microseconds(0);
 
-/** The outcome of a run that must end within `bound`; a run that stays open fails with its state. */
-export async function waitEnd(
-  app: H.Horsies,
-  run: invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef,
-  options: { readonly bound: H.Duration },
-): Promise<unknown> {
-  const outcome = await invariants.waitWorkflow(app, run, options.bound);
-
-  if (outcome.kind !== "STILL_OPEN") {
-    return outcome;
-  }
-
-  const readState = app.state as unknown as (
-    run: invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef,
-  ) => Promise<{ readonly kind: string; readonly value?: unknown }>;
-
-  const state = await readState.call(app, run);
-  const boundSeconds = harness.durationMs(options.bound) / 1000;
-
-  assert.fail(
-    `run ${run.id.toText()} did not end within ${String(boundSeconds)} s: ${JSON.stringify(outcome)}; state ${JSON.stringify(state)}`,
-  );
-}
-
 /** outcome_everywhere for a task run: `app.wait` matches and `app.state` reads the end. */
 export async function checkTaskEndReads(
   app: H.Horsies,
@@ -90,17 +66,3 @@ export async function waitState(
   );
 }
 
-/** True when the process `pid` exists (a signal 0 gave no ESRCH). */
-export function processAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-
-    return true;
-  } catch (error) {
-    if ((error as { readonly code?: string }).code === "ESRCH") {
-      return false;
-    }
-
-    throw error;
-  }
-}

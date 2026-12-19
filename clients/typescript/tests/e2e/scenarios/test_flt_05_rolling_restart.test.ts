@@ -12,7 +12,7 @@ import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import * as mix from "./mix.ts";
-import { MODES, type Mode } from "./programs/common.ts";
+import { MODES } from "./programs/common.ts";
 import {
   DRAIN_KEY,
   HELD_KEYS,

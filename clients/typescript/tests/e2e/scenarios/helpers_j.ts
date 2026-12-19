@@ -1,12 +1,12 @@
 // Shared helpers of the scenarios MOD-01 to MOD-06 (a file of its own: the other scenario groups do not meet in it).
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 
 import * as H from "../../../horsies/src/index.ts";
 
 import * as harness from "./harness.ts";
+import { processAlive } from "./helpers.ts";
 import { MODES, type Mode } from "./programs/common.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
@@ -28,19 +28,6 @@ export const SNAPSHOT_BOUND = H.Duration.milliseconds((harness.WORKER_BOOT_BOUND
 /** The starts of `body` for `key`, oldest first. */
 export async function startsOf(url: string, body: string, key: string): Promise<ledger.BodyStart[]> {
   return (await ledger.bodyStarts(url, body)).filter((start) => start.key === key);
-}
-
-/** True while the process `pid` exists and is not a zombie. */
-export function processAlive(pid: number): boolean {
-  const listing = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
-
-  if (listing.status !== 0) {
-    return false;
-  }
-
-  const stat = listing.stdout.trim();
-
-  return stat.length > 0 && !stat.startsWith("Z");
 }
 
 export async function waitProcessGone(pid: number, options: { readonly what: string }): Promise<void> {

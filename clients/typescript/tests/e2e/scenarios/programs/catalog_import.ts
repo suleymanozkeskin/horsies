@@ -15,7 +15,6 @@
 import {
   AllOf,
   Definitions,
-  Duration,
   Retry,
   defineDurableFunction,
   defineGraph,
@@ -28,7 +27,6 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type GraphDefinition,
-  type TaskDefinition,
 } from "../../../../horsies/src/index.ts";
 
 import * as ledger from "../ledger.ts";

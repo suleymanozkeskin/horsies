@@ -10,7 +10,7 @@ import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
-import { MODES, type Mode } from "./programs/common.ts";
+import { MODES } from "./programs/common.ts";
 import { gateName } from "./programs/gated.ts";
 import {
   CHILD_STEP_NUMBER,

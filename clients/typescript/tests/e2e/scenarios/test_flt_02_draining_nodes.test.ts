@@ -11,7 +11,7 @@ import * as helpersI from "./helpers_i.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as mix from "./mix.ts";
-import { MODES, type Mode } from "./programs/common.ts";
+import { MODES } from "./programs/common.ts";
 import { DEFAULT_LABEL, RETRIED_LABEL, program } from "./programs/draining_nodes.ts";
 
 function isCancelledByOperator(outcome: unknown): boolean {

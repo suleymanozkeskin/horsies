@@ -180,11 +180,8 @@ export function program(mode: Mode): Program {
     signatures.push({ input, output: doneSchema });
   }
 
-  const chains: DurableFunctionDefinition<unknown, Done, never>[] = new Array<
-    DurableFunctionDefinition<unknown, Done, never>
-  >(CHAIN_DEFINITIONS);
-
-  const chainBodies: WorkflowImplementation[] = new Array<WorkflowImplementation>(CHAIN_DEFINITIONS);
+  const chains: DurableFunctionDefinition<unknown, Done, never>[] = [];
+  const chainBodies: WorkflowImplementation[] = [];
 
   for (let level = CHAIN_DEFINITIONS - 1; level >= 0; level -= 1) {
     const signature = signatures[level];
@@ -193,7 +190,7 @@ export function program(mode: Mode): Program {
       throw new Error(`missing chain signature for level ${String(level)}`);
     }
 
-    const hookTarget = level + 1 < CHAIN_DEFINITIONS ? chains[level + 1] : undefined;
+    const hookTarget = chains[chains.length - 1];
 
     const definition = defineDurableFunction({
       name: `cmp07_chain_${String(level)}`,
@@ -220,9 +217,12 @@ export function program(mode: Mode): Program {
       throw new Error(`chain_${String(level)}: stamp ended ${JSON.stringify(stamped)}`);
     });
 
-    chains[level] = definition;
-    chainBodies[level] = body;
+    chains.push(definition);
+    chainBodies.push(body);
   }
+
+  chains.reverse();
+  chainBodies.reverse();
 
   const definitions = Definitions({
     tasks: [visit.body, stamp.body],

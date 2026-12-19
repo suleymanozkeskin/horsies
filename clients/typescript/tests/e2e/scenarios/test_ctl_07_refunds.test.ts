@@ -8,7 +8,6 @@ import * as H from "../../../horsies/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
-import * as helpersK from "./helpers_k.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
@@ -69,7 +68,7 @@ async function runSources(
 
     runs.task = task;
     assert.deepEqual(
-      await helpersK.waitEnd(app, task, { bound: harness.STEP_BOUND }),
+      await helpers.waitForEnd(app, task, { bound: harness.STEP_BOUND }),
       { kind: "REFUND_DECLINED", label: TASK },
     );
 
@@ -261,13 +260,13 @@ describe("CTL-07 the refund desk", () => {
         const rerun1 = rerunOk(await app.rerun(taskSource, { reason: "refund again" }));
 
         assert.deepEqual(
-          await helpersK.waitEnd(app, rerun1, { bound: harness.STEP_BOUND }),
+          await helpers.waitForEnd(app, rerun1, { bound: harness.STEP_BOUND }),
           { kind: "REFUND_DECLINED", label: TASK },
         );
         const rerun2 = rerunOk(await app.rerun(rerun1, { reason: "refund once more" }));
 
         assert.deepEqual(
-          await helpersK.waitEnd(app, rerun2, { bound: harness.STEP_BOUND }),
+          await helpers.waitForEnd(app, rerun2, { bound: harness.STEP_BOUND }),
           { kind: "COMPLETED", value: { label: TASK } },
         );
         await invariants.checkOrigin(app, rerun2, { kind: "RERUN_OF", source: rerun1.id });

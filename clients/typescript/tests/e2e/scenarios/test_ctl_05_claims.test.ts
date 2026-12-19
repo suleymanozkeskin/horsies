@@ -14,6 +14,7 @@ import { describe, test } from "bun:test";
 
 import * as H from "../../../horsies/src/index.ts";
 
+import * as helpers from "./helpers.ts";
 import * as helpersL from "./helpers_l.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
@@ -71,10 +72,10 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
             helpersL.driveClaimThree(app, prog, url),
           ]);
 
-          const endC1 = await helpersL.waitEnd(app, c1);
+          const endC1 = await helpers.waitForEnd(app, c1, { bound: harness.STEP_BOUND });
 
-          await helpersL.waitEnd(app, c2);
-          await helpersL.waitEnd(app, c3);
+          await helpers.waitForEnd(app, c2, { bound: harness.STEP_BOUND });
+          await helpers.waitForEnd(app, c3, { bound: harness.STEP_BOUND });
           // The verify bodies of C2 and C3 were stopped with their parents: opening their gates now applies nothing.
           await ledger.openGate(url, gateName("verify", "C2"));
           await ledger.openGate(url, gateName("verify", "C3"));

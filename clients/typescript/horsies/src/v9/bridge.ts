@@ -508,6 +508,7 @@ export interface BridgeAddon {
     callbacks: NativeHostCallbacks | null,
     url: string,
     wakeUpCrashLimit?: number | null,
+    giveUpAfterMicros?: number | null,
   ): Promise<NativeEnvelope<NativeTestRuntimeCreateOutcome>>;
   createWebHandler(
     client: NativeCoreClient,

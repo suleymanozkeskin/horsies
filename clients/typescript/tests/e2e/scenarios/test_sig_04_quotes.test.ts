@@ -24,7 +24,7 @@ const TWO = "k22";
 const UNASKED = "k333";
 const FULL = "k4444";
 
-async function startWorkflow<T>(
+async function startWorkflow(
   app: H.Horsies,
   workflow: H.DurableFunctionDefinition<any, any, any>,
   input: unknown,

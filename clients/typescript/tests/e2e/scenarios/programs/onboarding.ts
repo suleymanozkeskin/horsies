@@ -485,7 +485,7 @@ export function program(mode: Mode): Program {
   return result;
 }
 
-export function workerProfile(mode: Mode): WorkerProfileOptions {
+export function workerProfile(_mode: Mode): WorkerProfileOptions {
   return {
     isolated: ISOLATED_PROCESSES,
     sharedSeats: SEATS_PER_SHARED_PROCESS,

@@ -241,12 +241,12 @@ export const FxQuoteBusy = defineError("FX_QUOTE_BUSY", h.object({ entryId: h.st
 export const EntryRejected = defineError("ENTRY_REJECTED", h.object({ entryId: h.string() }));
 export const FlakyEntry = defineError("FLAKY_ENTRY", h.object({ entryId: h.string() }));
 
-export interface OutcomeShape {
+export interface StepOutcomeSummary {
   readonly kind: string;
   readonly reason?: { readonly kind?: string; readonly code?: string } | undefined;
 }
 
-export function describe(outcome: OutcomeShape, completedName: string): string {
+export function describe(outcome: StepOutcomeSummary, completedName: string): string {
   /** The text of a step outcome that `Posted` carries. */
   if (outcome.kind === "COMPLETED") {
     return `COMPLETED ${completedName}`;

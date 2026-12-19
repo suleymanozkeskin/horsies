@@ -43,7 +43,7 @@ function isOperatorCancel(outcome: unknown): boolean {
 }
 
 async function waitCancelled(app: H.Horsies, run: invariants.AnyTaskRunRef, subject: string): Promise<void> {
-  await helpersK.waitEnd(app, run, { bound: harness.STEP_BOUND });
+  await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
   await helpersK.checkTaskEndReads(app, run, "CANCELLED", isOperatorCancel, { subject });
 }
 
@@ -180,7 +180,7 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
               `killed before its grace: ${String(elapsedSeconds)} s, grace ${String(KILL_GRACE.microseconds / 1_000_000)} s`,
             );
             assert.equal(
-              helpersK.processAlive(killedStart.pid),
+              helpers.processAlive(killedStart.pid),
               false,
               `the child process ${String(killedStart.pid)} of hold_killed still runs`,
             );
@@ -192,7 +192,7 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
               what: "the run of hold_left",
             });
 
-            const leftEnd = await helpersK.waitEnd(app, leftRef, { bound: harness.STEP_BOUND });
+            const leftEnd = await helpers.waitForEnd(app, leftRef, { bound: harness.STEP_BOUND });
 
             assert.deepEqual(leftEnd, { kind: "COMPLETED", value: { stage: "hold_left", label: CASE } });
           }
@@ -321,7 +321,7 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
         }
 
         assert.equal(
-          helpersK.processAlive(leftStart.pid),
+          helpers.processAlive(leftStart.pid),
           true,
           `the child process ${String(leftStart.pid)} of hold_left was killed`,
         );

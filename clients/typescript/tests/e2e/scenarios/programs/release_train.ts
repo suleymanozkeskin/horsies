@@ -34,7 +34,6 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type GraphDefinition,
-  type NodeOutcome,
   type TaskDefinition,
 } from "../../../../horsies/src/index.ts";
 

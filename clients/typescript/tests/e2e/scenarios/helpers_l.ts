@@ -51,14 +51,6 @@ export async function waitStep(
   );
 }
 
-export async function waitEnd(
-  app: H.Horsies,
-  run: invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef,
-  options: { readonly bound?: H.Duration } = {},
-): Promise<invariants.WaitLike> {
-  return await invariants.waitWorkflow(app, run, options.bound ?? harness.STEP_BOUND);
-}
-
 export async function waitStatePausedOperator(
   app: H.Horsies,
   run: invariants.AnyWorkflowRunRef,
@@ -272,71 +264,4 @@ export async function driveClaimThree(
   return run;
 }
 
-export interface ExpectedAttemptRun {
-  readonly body: string;
-  readonly key: string;
-  readonly run: invariants.AnyTaskRunRef;
-}
 
-function countStart(starts: Map<string, Map<string, number>>, body: string, key: string): void {
-  const byKey = starts.get(body) ?? new Map<string, number>();
-
-  byKey.set(key, (byKey.get(key) ?? 0) + 1);
-  starts.set(body, byKey);
-}
-
-function countOf(starts: Map<string, Map<string, number>>, body: string, key: string): number {
-  return starts.get(body)?.get(key) ?? 0;
-}
-
-export async function checkAttemptsMatchLedger(
-  app: H.Horsies,
-  url: string,
-  runs: readonly ExpectedAttemptRun[],
-  effectOfBody?: ReadonlyMap<string, string>,
-): Promise<void> {
-  /** history_matches_effects, for task steps: for each `(body, key)` the attempts that `app.attempts` reads are as
-   * many as the body starts of the ledger, and the completed attempts are as many as the effects of the body (the
-   * effect has the name of the body unless `effectOfBody` names another). */
-  const effects = new Map<string, Set<string>>();
-
-  for (const effect of await ledger.effects(url)) {
-    const keys = effects.get(effect.effect) ?? new Set<string>();
-
-    keys.add(effect.key);
-    effects.set(effect.effect, keys);
-  }
-
-  const starts = new Map<string, Map<string, number>>();
-
-  for (const start of await ledger.bodyStarts(url)) {
-    countStart(starts, start.body, start.key);
-  }
-
-  for (const item of runs) {
-    const facts = await invariants.attempts(app, item.run);
-
-    invariants.checkAttemptSequence(facts, { subject: `${item.body} ${item.key}` });
-
-    const bodyStarts = countOf(starts, item.body, item.key);
-
-    assert.equal(
-      facts.length,
-      bodyStarts,
-      `${item.body} ${item.key}: ${String(facts.length)} attempts, ${String(bodyStarts)} body starts`,
-    );
-
-    const completed = facts.filter(
-      (attempt) => attempt.kind === "ENDED" && attempt.end.kind === "ATTEMPT_COMPLETED",
-    ).length;
-
-    const effect = effectOfBody?.get(item.body) ?? item.body;
-    const applied = effects.get(effect)?.has(item.key) === true ? 1 : 0;
-
-    assert.equal(
-      completed,
-      applied,
-      `${item.body} ${item.key}: ${String(completed)} completed attempts, ${String(applied)} effects applied`,
-    );
-  }
-}

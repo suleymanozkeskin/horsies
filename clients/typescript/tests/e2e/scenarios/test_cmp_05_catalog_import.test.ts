@@ -21,7 +21,6 @@ import {
   type Normalized,
   type Rebuilt,
   type Report,
-  type Sharded,
 } from "./programs/catalog_import.ts";
 
 const END_BOUND = H.Duration.seconds(120);
@@ -82,10 +81,6 @@ function childOf(
   assert.ok(child !== undefined, `missing child ${name}`);
 
   return child;
-}
-
-function sortedIds(ids: Iterable<string>): string[] {
-  return [...ids].sort();
 }
 
 describe("CMP-05 children quarantined by a deploy bug hold their parents until a bulk unblock", () => {

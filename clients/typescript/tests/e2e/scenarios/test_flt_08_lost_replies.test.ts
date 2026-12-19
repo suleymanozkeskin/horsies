@@ -21,6 +21,7 @@ async function withTestRuntime<T>(
   prog: Program,
   url: string,
   body: (rt: H.TestRuntime) => Promise<T>,
+  options: { readonly giveUpAfter?: H.Duration } = {},
 ): Promise<T> {
   const previous = process.env["DATABASE_URL"];
 
@@ -29,7 +30,7 @@ async function withTestRuntime<T>(
   let runtime: H.TestRuntime | undefined;
 
   try {
-    const created = await H.TestRuntime.create(prog.definitions, { url });
+    const created = await H.TestRuntime.create(prog.definitions, { url, ...options });
 
     assert.equal(created.kind, "OK", JSON.stringify(created));
 
@@ -483,25 +484,33 @@ describe("FLT-08 lost replies", () => {
     });
   }, 120_000);
 
-  // The send names its own bound (`AppSendOptions.giveUpAfter`, 2 s, as Python's `give_up_after`): the Maybe outcome
-  // comes when that bound passes, not at the 5 s bound of the app.
+  // The app is created with the client setting `giveUpAfter` of 2 s: the Maybe outcome comes when that bound passes,
+  // not at the 5 s default of the client.
   test("flt_08_repro_a_reply_lost_until_give_up_gives_the_maybe_outcome", async () => {
     const prog = program();
 
     await harness.withScenario("flt08_give_up", async ({ url }) => {
-      await withTestRuntime(prog, url, async (rt) => {
-        rt.loseReplyUntilGiveUp("SEND");
-        const began = performance.now();
-        const lost = await rt.app.send(prog.echo, { label: "until-give-up" }, { giveUpAfter: H.Duration.seconds(2) });
-        const elapsedMs = performance.now() - began;
+      await withTestRuntime(
+        prog,
+        url,
+        async (rt) => {
+          rt.loseReplyUntilGiveUp("SEND");
 
-        assert.equal(lost.kind, "MAYBE_SENT", JSON.stringify(lost));
-        assert.equal(lost.reason?.kind, "LOST_REPLY", JSON.stringify(lost));
-        assert.ok(
-          elapsedMs < 3_000,
-          `send honored giveUpAfter=2s only after ${String(Math.round(elapsedMs))} ms`,
-        );
-      });
+          const began = performance.now();
+
+          const lost = await rt.app.send(prog.echo, { label: "until-give-up" });
+
+          const elapsedMs = performance.now() - began;
+
+          assert.equal(lost.kind, "MAYBE_SENT", JSON.stringify(lost));
+          assert.equal(lost.reason?.kind, "LOST_REPLY", JSON.stringify(lost));
+          assert.ok(
+            elapsedMs < 3_000,
+            `send honored giveUpAfter=2s only after ${String(Math.round(elapsedMs))} ms`,
+          );
+        },
+        { giveUpAfter: H.Duration.seconds(2) },
+      );
     });
   }, 120_000);
 

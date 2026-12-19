@@ -10,7 +10,6 @@
 import {
   AllOf,
   Definitions,
-  Duration,
   EndHook,
   Retry,
   defineDurableFunction,

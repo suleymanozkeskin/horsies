@@ -10,7 +10,6 @@ import * as helpersH from "./helpers_h.ts";
 import * as helpersJ from "./helpers_j.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
-import * as mix from "./mix.ts";
 import { MODES, type Mode } from "./programs/common.ts";
 import { napKey, program } from "./programs/long_inline.ts";
 import type { LongIn, LongReport, Napped } from "./programs/long_inline.ts";

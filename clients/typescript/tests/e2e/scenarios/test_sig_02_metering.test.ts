@@ -60,14 +60,6 @@ function runIds(items: readonly H.RunSummary[]): { toText(): string }[] {
   return items.map((item) => item.run);
 }
 
-function stepRunIdOf(step: H.StepFacts): H.TaskRunId | undefined {
-  if (step.state !== "ENDED" || step.run.kind !== "RUN") {
-    return undefined;
-  }
-
-  return step.run.run as H.TaskRunId;
-}
-
 describe("SIG-02 signal_or_start keeps one run per customer on both forms", () => {
   for (const mode of MODES) {
     test(`sig_02_signal_or_start_keeps_one_run_per_customer_on_both_forms [${mode}]`, async () => {

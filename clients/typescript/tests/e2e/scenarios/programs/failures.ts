@@ -93,12 +93,12 @@ export interface Catalogue {
   /** One text per step of `CatalogueIn.names`, in order. */
 }
 
-export interface OutcomeShape {
+export interface StepOutcomeSummary {
   readonly kind: string;
   readonly reason?: { readonly kind?: string; readonly code?: string } | undefined;
 }
 
-export function describe(outcome: OutcomeShape): string {
+export function describe(outcome: StepOutcomeSummary): string {
   /** The text of a step end: COMPLETED, the code of a declared error, or the code of the failed reason. */
   if (outcome.kind === "COMPLETED") {
     return "COMPLETED";
@@ -369,47 +369,47 @@ export function program(mode: Mode): Program {
 
       switch (name) {
         case "raises": {
-          ends.push(describe(await ctx.runStep(raises, input) as unknown as OutcomeShape));
+          ends.push(describe(await ctx.runStep(raises, input) as unknown as StepOutcomeSummary));
           break;
         }
 
         case "wrong_type": {
-          ends.push(describe(await ctx.runStep(wrongType, input) as unknown as OutcomeShape));
+          ends.push(describe(await ctx.runStep(wrongType, input) as unknown as StepOutcomeSummary));
           break;
         }
 
         case "unencodable": {
-          ends.push(describe(await ctx.runStep(unencodable, input) as unknown as OutcomeShape));
+          ends.push(describe(await ctx.runStep(unencodable, input) as unknown as StepOutcomeSummary));
           break;
         }
 
         case "returns_none": {
-          ends.push(describe(await ctx.runStep(returnsNone, input) as unknown as OutcomeShape));
+          ends.push(describe(await ctx.runStep(returnsNone, input) as unknown as StepOutcomeSummary));
           break;
         }
 
         case "times_out": {
-          ends.push(describe(await ctx.runStep(timesOut, input) as unknown as OutcomeShape));
+          ends.push(describe(await ctx.runStep(timesOut, input) as unknown as StepOutcomeSummary));
           break;
         }
 
         case "too_large": {
-          ends.push(describe(await ctx.runStep(tooLarge, input) as unknown as OutcomeShape));
+          ends.push(describe(await ctx.runStep(tooLarge, input) as unknown as StepOutcomeSummary));
           break;
         }
 
         case "drops_refusal": {
-          ends.push(describe(await ctx.runStep(dropsRefusal, input) as unknown as OutcomeShape));
+          ends.push(describe(await ctx.runStep(dropsRefusal, input) as unknown as StepOutcomeSummary));
           break;
         }
 
         case "returns_refusal": {
-          ends.push(describe(await ctx.runStep(returnsRefusal, input) as unknown as OutcomeShape));
+          ends.push(describe(await ctx.runStep(returnsRefusal, input) as unknown as StepOutcomeSummary));
           break;
         }
 
         case "exhausts": {
-          ends.push(describe(await ctx.runStep(exhausts, input) as unknown as OutcomeShape));
+          ends.push(describe(await ctx.runStep(exhausts, input) as unknown as StepOutcomeSummary));
           break;
         }
 
@@ -418,7 +418,7 @@ export function program(mode: Mode): Program {
             deadline: Deadline.everyAttempt({ startBy: BLOCKED_DEADLINE }),
           });
 
-          ends.push(describe(outcome as unknown as OutcomeShape));
+          ends.push(describe(outcome as unknown as StepOutcomeSummary));
           break;
         }
 

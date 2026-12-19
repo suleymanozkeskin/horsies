@@ -129,11 +129,8 @@ function collectSourceFiles(dir: string, extensions: readonly string[]): string[
   return found;
 }
 
-/** Type names that the client exports beyond the frozen d.ts. `AppSendOptions` and `AppKeyedSendOptions`: the options of
- * a send of the app and of `attempt.app` with the bound of the call (`giveUpAfter`, the per-call `give_up_after` of
- * the model that Python has; lead decision of 2026-12-17). A send in a transaction, an outbox or a durable body takes
- * no bound, so the frozen `SendOptions` stays without it. */
-const LEAD_DECISION_EXTRA_NAMES: readonly RegExp[] = [/^AppSendOptions$/u, /^AppKeyedSendOptions$/u];
+/** Type names that the client exports beyond the frozen d.ts: none. */
+const LEAD_DECISION_EXTRA_NAMES: readonly RegExp[] = [];
 
 /** Runs tsc on a probe file that imports every name from the client index; returns the exit code and the output. */
 function typeCheckImportOfNames(names: readonly string[]): { readonly status: number | null; readonly output: string } {

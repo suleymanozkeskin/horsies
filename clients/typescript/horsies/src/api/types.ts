@@ -3861,17 +3861,6 @@ export interface SendOptions {
 export interface KeyedSendOptions extends Omit<SendOptions, "key"> {
   readonly key: Once;
 }
-/** The options of a send of the app or of `attempt.app` (`WriteCalls`): the options of a send and the bound of this
- * call. `giveUpAfter`: how long this call repeats a lost write and retries a passing fault (whole microseconds; zero:
- * one try). Absent: the `giveUpAfter` of the app. A send inside a transaction or a durable body has no bound of its
- * own. */
-export interface AppSendOptions extends SendOptions {
-  readonly giveUpAfter?: Duration | undefined;
-}
-/** The options of a keyed send of the app or of `attempt.app`, with the bound of this call (`AppSendOptions`). */
-export interface AppKeyedSendOptions extends KeyedSendOptions {
-  readonly giveUpAfter?: Duration | undefined;
-}
 /** The options of a start. A key makes a keyed call: use `startKeyed`. */
 export interface StartOptions {
   /** > 0. Absent: the deadline of the version. */
@@ -3915,13 +3904,13 @@ export interface WriteCalls {
   send<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: AppSendOptions,
+    options?: SendOptions,
   ): Promise<SendOutcome<TaskRunRef<I, O, E>>>;
   /** Sends a task run with a key: `KEY_CONFLICT` is one more outcome, and a lost reply is repaired by the same call. */
   sendKeyed<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options: AppKeyedSendOptions,
+    options: KeyedSendOptions,
   ): Promise<KeyedSendOutcome<TaskRunRef<I, O, E>>>;
   /** Sends every item in one transaction, or none (1 to 1,000 items). An item has no key. */
   sendBatch<I, O, E>(
@@ -5430,11 +5419,15 @@ export interface TestRuntime {
 export type TestRuntimeApi = {
   /** Makes a fresh horsies schema in the test database at `url` and registers `definitions` on a worker in this
    * process: it needs no worker profile and runs every execution kind. `wakeUpCrashLimit`: 1 to 1,000, default 3.
-   * Refuses a database with a production schema (`TEST_DATABASE_IS_PRODUCTION`) and one that another live runtime
-   * holds (`TEST_DATABASE_IN_USE`). */
+   * `giveUpAfter` (> 0, default 5 s): the bound of the app's calls. Refuses a database with a production schema
+   * (`TEST_DATABASE_IS_PRODUCTION`) and one that another live runtime holds (`TEST_DATABASE_IN_USE`). */
   create(
     definitions: Definitions,
-    options: { readonly url: string; readonly wakeUpCrashLimit?: number | undefined },
+    options: {
+      readonly url: string;
+      readonly wakeUpCrashLimit?: number | undefined;
+      readonly giveUpAfter?: Duration | undefined;
+    },
   ): Promise<Ok<TestRuntime> | Err<InvalidConfig | TestCreateFaults>>;
 };
 

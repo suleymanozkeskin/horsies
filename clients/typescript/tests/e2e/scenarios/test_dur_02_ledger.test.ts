@@ -12,7 +12,6 @@ import * as H from "../../../horsies/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
-import * as helpersL from "./helpers_l.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
@@ -224,7 +223,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
             ["stamp", prog.stamp],
           ]);
 
-          const taskRuns: helpersL.ExpectedAttemptRun[] = [];
+          const taskRuns: helpers.ExpectedAttemptRun[] = [];
           const attempts = new Map<string, H.AttemptFacts[]>();
 
           for (let index = 0; index < INLINE_DEFINITIONS.length; index += 1) {
@@ -312,7 +311,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
 
             if (found.kind === "FOUND") {
               assert.equal(
-                lp.describe(found.value.outcome as unknown as lp.OutcomeShape, COMPLETED_NAMES[name] ?? name),
+                lp.describe(found.value.outcome as unknown as lp.StepOutcomeSummary, COMPLETED_NAMES[name] ?? name),
                 stepOutcomes[name],
                 `${name}: ${JSON.stringify(found.value.outcome)}`,
               );
@@ -431,7 +430,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
 
           // compute_fee and quote_fx apply the effects `fee` and `fx` (the program's names); the Python test calls its
           // check with no map and never reaches it (its strict xfail BUG_RETRY stops it before).
-          await helpersL.checkAttemptsMatchLedger(app, url, taskRuns, new Map([["compute_fee", "fee"], ["quote_fx", "fx"]]));
+          await helpers.checkAttemptsMatchLedger(app, url, taskRuns, new Map([["compute_fee", "fee"], ["quote_fx", "fx"]]));
 
           // The two kills each ended one wake-up of the run, with WORKER_LOST on the killed worker and valid times.
           const events = await invariants.history(app, run);
@@ -647,7 +646,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
 
             if (found.kind === "FOUND") {
               assert.equal(
-                lp.describe(found.value.outcome as unknown as lp.OutcomeShape, completedNames[name] ?? name),
+                lp.describe(found.value.outcome as unknown as lp.StepOutcomeSummary, completedNames[name] ?? name),
                 dbOutcomes[name],
                 `${name}: ${JSON.stringify(found.value.outcome)}`,
               );

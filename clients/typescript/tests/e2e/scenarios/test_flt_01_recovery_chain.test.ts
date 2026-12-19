@@ -17,7 +17,6 @@ import {
   program,
   type AfterOut,
   type Finished,
-  type StepOut,
 } from "./programs/recovery_chain.ts";
 
 const CHAIN = "chain-1";

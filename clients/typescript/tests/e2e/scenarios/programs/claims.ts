@@ -8,7 +8,6 @@
 
 import {
   Definitions,
-  Duration,
   Retry,
   defineDurableFunction,
   defineTask,
