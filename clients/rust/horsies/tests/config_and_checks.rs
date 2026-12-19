@@ -1592,9 +1592,9 @@ fn seat_and_cancel_grace_rules_are_refused() {
 }
 
 #[test]
-#[ignore = "known bug: Client::create refuses a cancel grace on a blocking shared task with ValueOutOfBound (detail GraceNotTaken) and a second problem DefinitionReferencedNotListed, not with CancelGraceOnBlockingSharedTask"]
 fn a_cancel_grace_on_a_blocking_shared_task_is_refused_with_its_own_code() {
-    // (c) a cancel grace on a blocking shared task.
+    // (c) a cancel grace on a blocking shared task: one problem, at create and at check.
+    let expected = vec![CheckProblemCode::CancelGraceOnBlockingSharedTask];
     let err = Client::create(
         Definitions::new().blocking_task::<BlockingSharedWithGraceTask>(),
         Config::new(Database::new(UNUSED_DB)).worker(Worker::new("shared-thread").shared_thread(
@@ -1606,14 +1606,16 @@ fn a_cancel_grace_on_a_blocking_shared_task_is_refused_with_its_own_code() {
         )),
     )
     .expect_err("a thread seat cannot be cancelled");
-    assert!(
-        has_code(&err, CheckProblemCode::CancelGraceOnBlockingSharedTask),
-        "{err:?}"
-    );
+    let codes: Vec<CheckProblemCode> = err.problems.iter().map(|problem| problem.code).collect();
+    assert_eq!(codes, expected, "{err:?}");
+    let err = horsies::check(&Definitions::new().blocking_task::<BlockingSharedWithGraceTask>())
+        .expect_err("a thread seat cannot be cancelled");
+    let codes: Vec<CheckProblemCode> = err.problems.iter().map(|problem| problem.code).collect();
+    assert_eq!(codes, expected, "{err:?}");
 }
 
 #[test]
-#[ignore = "known bug: Client::create refuses cancel_grace(Duration::ZERO) of an isolated task with ValueOutOfBound (detail GraceOutOfRange) and the follow-on problems DefinitionReferencedNotListed and DefinitionNotListed, not with DurationNotAboveZero"]
+#[ignore = "known bug: the core's check refuses cancel_grace(Duration::ZERO) of an isolated task with one ValueOutOfBound (`cancel_grace_micros` is 0; the bound is 1..=9223372036854775807), not with DurationNotAboveZero"]
 fn a_zero_cancel_grace_of_an_isolated_task_is_refused_with_its_own_code() {
     let err = Client::create(
         Definitions::new().task::<ZeroGraceTask>(),
@@ -1636,7 +1638,7 @@ fn the_smallest_cancel_grace_of_an_isolated_task_is_accepted() {
 }
 
 #[test]
-#[ignore = "known bug: Client::create refuses cancel_grace(i64::MAX ms) with ValueOutOfBound (\"the cancel grace is above 64 bits of microseconds\"); the cancel grace has no maximum below i64::MAX ms"]
+#[ignore = "known bug: the core's check refuses cancel_grace(i64::MAX ms) with one ValueOutOfBound (the bound of `cancel_grace_micros` is 1..=9223372036854775807 microseconds); the spec names no maximum"]
 fn the_largest_cancel_grace_of_an_isolated_task_is_accepted() {
     Client::create(
         Definitions::new().task::<LargestGraceTask>(),
@@ -1677,4 +1679,314 @@ fn a_declared_error_code_that_is_a_built_in_code_is_refused_by_check() {
         has_code(&err, CheckProblemCode::ErrorCodeReserved),
         "{err:?}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Declared numbers: the core's check owns the bound of every number, and a number outside it is one problem with the
+// core's text. The bounds are the spec's (`api/v10/model/definitions.toml`); the text is the check's form
+// "`<field>` is <number>; the bound is <minimum>..=<maximum>".
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// One problem as the test compares it: its code, its subject and its detail.
+type Listed = (CheckProblemCode, String, String);
+
+/// Definitions that the check refuses, with the problems that it lists.
+type RefusedCase = (fn() -> Definitions, Vec<Listed>);
+
+fn listed(err: &horsies::InvalidConfig) -> Vec<Listed> {
+    err.problems
+        .iter()
+        .map(|problem| {
+            (
+                problem.code,
+                problem.subject.text.clone(),
+                problem.detail.clone(),
+            )
+        })
+        .collect()
+}
+
+/// The one `VALUE_OUT_OF_BOUND` problem of the check for `field` of `subject`.
+fn one_out_of_bound(subject: &str, field: &str, number: &str, bound: &str) -> Vec<Listed> {
+    vec![(
+        CheckProblemCode::ValueOutOfBound,
+        subject.to_owned(),
+        format!("`{field}` is {number}; the bound is {bound}"),
+    )]
+}
+
+/// A worker with a seat for every task mode and a workflow policy, so `create` reaches the check of the definitions.
+fn worker_with_every_seat() -> Config {
+    Config::new(Database::new(UNUSED_DB)).worker(
+        Worker::new("every-seat")
+            .isolated(IsolatedProcesses::new(1))
+            .shared_async(SharedAsyncProcesses::new(SharedProcessSpec {
+                count: 1,
+                seats_per_process: 2,
+                max_drain_time: Duration::from_secs(5),
+            }))
+            .workflows(WorkflowPolicy::new(3)),
+    )
+}
+
+/// The problems of `definitions` at `horsies::check` and at `Client::create` with a worker.
+fn refused_at_check_and_create(definitions: fn() -> Definitions) -> (Vec<Listed>, Vec<Listed>) {
+    let at_check = horsies::check(&definitions()).expect_err("the check refuses the definitions");
+    let at_create = Client::create(definitions(), worker_with_every_seat())
+        .expect_err("create refuses the definitions");
+    (listed(&at_check), listed(&at_create))
+}
+
+macro_rules! isolated_task {
+    ($name:ident, $text:literal, $timeout:expr, $retry:expr, $retention:expr) => {
+        struct $name;
+        impl Task for $name {
+            const NAME: &'static str = $text;
+            type Input = ();
+            type Output = ();
+            type Error = WorkErr;
+            fn spec() -> TaskSpec<Self> {
+                TaskSpec::new(Execution::Isolated, $timeout)
+                    .queue(Q_DEFAULT)
+                    .retry($retry)
+                    .retention($retention)
+            }
+            async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<WorkErr>> {
+                Ok(())
+            }
+        }
+    };
+}
+
+/// A run limit above the signed 32-bit range; the spec bounds `initial_max_open` to 1..10,000.
+const LIMIT_ABOVE_32_BITS: RunLimit =
+    RunLimit::new("limit_above_32_bits", 3_000_000_000, WhenFull::Refuse);
+
+struct LimitAbove32BitsTask;
+impl Task for LimitAbove32BitsTask {
+    const NAME: &'static str = "limit_above_32_bits_task";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(Q_DEFAULT)
+            .retry(Retry::none())
+            .retention(Retention::days(7))
+            .run_limit(LIMIT_ABOVE_32_BITS)
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
+        Ok(())
+    }
+}
+
+/// A workflow version above 32,767 (the spec's bound of a version is 1..32,767).
+struct VersionAbove16BitsWf;
+impl DurableFunction for VersionAbove16BitsWf {
+    const NAME: &'static str = "version_above_16_bits";
+    const VERSION: u16 = 40_000;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(60)),
+        )
+        .queue(Q_DEFAULT)
+        .retention(Retention::days(7))
+    }
+    async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
+        Ok(())
+    }
+}
+
+// A retention above 18,250 days (the spec's bound of a retention is 1..18,250 days).
+isolated_task!(
+    RetentionAboveBoundTask,
+    "retention_above_bound",
+    Duration::from_secs(30),
+    Retry::none(),
+    Retention::days(20_000)
+);
+
+#[test]
+fn a_declared_number_outside_its_bound_is_one_core_problem_at_check_and_create() {
+    let cases: [RefusedCase; 3] = [
+        (
+            || Definitions::new().task::<LimitAbove32BitsTask>(),
+            one_out_of_bound(
+                "run limit limit_above_32_bits",
+                "initial_max_open",
+                "3000000000",
+                "1..=10000",
+            ),
+        ),
+        (
+            || Definitions::new().durable_function::<VersionAbove16BitsWf>(),
+            one_out_of_bound(
+                "workflow version_above_16_bits version 40000",
+                "version",
+                "40000",
+                "1..=32767",
+            ),
+        ),
+        (
+            || Definitions::new().task::<RetentionAboveBoundTask>(),
+            one_out_of_bound("retention classes", "retention days", "20000", "1..=18250"),
+        ),
+    ];
+    for (definitions, expected) in cases {
+        let (at_check, at_create) = refused_at_check_and_create(definitions);
+        assert_eq!(at_check, expected, "check");
+        assert_eq!(at_create, expected, "create");
+    }
+}
+
+// A retry wait below 1 second (the spec: each wait at least 1 s).
+isolated_task!(
+    ShortRetryWaitTask,
+    "short_retry_wait",
+    Duration::from_secs(30),
+    Retry::fixed(3, Duration::from_millis(500)).on(WorkErr::TRANSIENT),
+    Retention::days(7)
+);
+// A jitter above 100 percent (the spec: 0 to 100).
+isolated_task!(
+    JitterAboveHundredTask,
+    "jitter_above_hundred",
+    Duration::from_secs(30),
+    Retry::fixed(3, Duration::from_secs(1))
+        .on(WorkErr::TRANSIENT)
+        .jitter_pct(101),
+    Retention::days(7)
+);
+// A jitter above the 8 bits that store it.
+isolated_task!(
+    JitterAboveEightBitsTask,
+    "jitter_above_eight_bits",
+    Duration::from_secs(30),
+    Retry::fixed(3, Duration::from_secs(1))
+        .on(WorkErr::TRANSIENT)
+        .jitter_pct(300),
+    Retention::days(7)
+);
+// A timeout of 50 days (the spec: 1 s..49.7 days).
+isolated_task!(
+    TimeoutAboveBoundTask,
+    "timeout_above_bound",
+    Duration::from_secs(50 * 24 * 60 * 60),
+    Retry::none(),
+    Retention::days(7)
+);
+
+#[test]
+fn a_task_option_outside_its_bound_is_one_core_problem_at_check_and_create() {
+    let cases: [RefusedCase; 4] = [
+        (
+            || Definitions::new().task::<ShortRetryWaitTask>(),
+            one_out_of_bound(
+                "task short_retry_wait",
+                "interval_micros",
+                "500000",
+                "1000000..=9223372036854775807",
+            ),
+        ),
+        (
+            || Definitions::new().task::<JitterAboveHundredTask>(),
+            one_out_of_bound(
+                "task jitter_above_hundred",
+                "jitter_percent",
+                "101",
+                "0..=100",
+            ),
+        ),
+        (
+            || Definitions::new().task::<JitterAboveEightBitsTask>(),
+            one_out_of_bound(
+                "task jitter_above_eight_bits",
+                "jitter_percent",
+                "300",
+                "0..=100",
+            ),
+        ),
+        (
+            || Definitions::new().task::<TimeoutAboveBoundTask>(),
+            one_out_of_bound(
+                "task timeout_above_bound",
+                "timeout_micros",
+                "4320000000000",
+                "1000000..=4294967295000",
+            ),
+        ),
+    ];
+    for (definitions, expected) in cases {
+        let (at_check, at_create) = refused_at_check_and_create(definitions);
+        assert_eq!(at_check, expected, "check");
+        assert_eq!(at_create, expected, "create");
+    }
+}
+
+#[test]
+fn a_queue_number_outside_its_bound_is_one_problem_with_a_worker() {
+    let cases: [RefusedCase; 3] = [
+        (
+            || Definitions::new().task::<ZeroPrioTask>(),
+            one_out_of_bound("queue zero_prio", "priority", "0", "1..=100"),
+        ),
+        (
+            || Definitions::new().task::<OverPrioTask>(),
+            one_out_of_bound("queue over_prio", "priority", "101", "1..=100"),
+        ),
+        (
+            || Definitions::new().task::<ZeroCapTask>(),
+            one_out_of_bound("queue zero_cap", "cap", "0", "1..=2147483647"),
+        ),
+    ];
+    for (definitions, expected) in cases {
+        let (at_check, at_create) = refused_at_check_and_create(definitions);
+        assert_eq!(at_check, expected, "check");
+        assert_eq!(at_create, expected, "create");
+    }
+}
+
+#[test]
+fn a_cluster_number_outside_its_bound_is_one_core_problem_at_create() {
+    let with_cluster = |cluster: Cluster| {
+        Config::new(Database::new(UNUSED_DB)).worker(
+            Worker::new("cluster")
+                .isolated(IsolatedProcesses::new(1))
+                .cluster(cluster),
+        )
+    };
+    let cases: [(Cluster, Vec<Listed>); 2] = [
+        (
+            Cluster::new().cluster_cap(Cap::AtMost(3_000_000_000)),
+            one_out_of_bound(
+                "cluster settings",
+                "cluster_cap",
+                "3000000000",
+                "1..=2147483647",
+            ),
+        ),
+        // The spec: a window is whole days, 1..1,825.
+        (
+            Cluster::new().repeat_records(Duration::from_secs(36 * 60 * 60)),
+            one_out_of_bound(
+                "cluster settings",
+                "request_record_days",
+                "1 day and 43200s",
+                "1..=1825",
+            ),
+        ),
+    ];
+    for (cluster, expected) in cases {
+        let err = Client::create(
+            Definitions::new().task::<HighQueueTask>(),
+            with_cluster(cluster),
+        )
+        .expect_err("create refuses the cluster settings");
+        assert_eq!(listed(&err), expected);
+    }
 }

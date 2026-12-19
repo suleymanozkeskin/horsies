@@ -6,17 +6,16 @@ use horsies_core::client::{
     AppDatabaseManifest, AppDatabasesManifest, ChildLaunchSettings, ChildProcessStartSettings,
     ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat as CoreLogFormat,
     MetricsPort, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu as CoreParentCpu,
-    PreloadSettings, ProcessExit, QueueCapSettings, QueueSettings, RecycleAboveMemory,
-    RecycleAfterCount, RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings,
-    SendsAndStarts, SessionConnection, SharedProcessSettings, SharedProcessesSettings,
-    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
+    PreloadSettings, ProcessExit, RecycleAboveMemory, RecycleAfterCount, RecycleSettings,
+    RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection,
+    SharedProcessSettings, SharedProcessesSettings, TelemetrySettings, WorkerChoice,
+    WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::core_database_url;
 use horsies_core::worker_manifest::{ChildProgram, WorkerLogLevel};
 
 use crate::client::{AppDatabase, Config, Database, LogFormat, ParentCpu, RelayWake, Worker};
-use crate::registry::Registry;
 
 /// Why a config value is refused: the text that names the field and the cause.
 #[derive(Debug, Clone)]
@@ -154,26 +153,16 @@ fn recycle_settings(after_count: Option<u32>, above_memory: Option<u64>) -> Recy
     }
 }
 
-fn worker_settings(worker: &Worker, registry: &Registry, child: &ChildCommand) -> WorkerSettings {
-    let queues = registry
-        .queues()
-        .iter()
-        .map(|queue| QueueSettings {
-            name: queue.name().to_owned(),
-            priority: u32::from(queue.priority()),
-            cap: match queue.cap_limit() {
-                None => QueueCapSettings::Unlimited,
-                Some(limit) => QueueCapSettings::AtMost(limit),
-            },
-        })
-        .collect();
+/// The settings of `worker`, whose child processes start as `child`. The worker serves every queue of the definitions:
+/// the core reads them from the definitions, so the settings hold no copy.
+fn worker_settings(worker: &Worker, child: &ChildCommand) -> WorkerSettings {
     let launch = ChildLaunchSettings {
         command: child.clone(),
         program: ChildProgram::Host,
         preload: PreloadSettings::NoPreload,
         log_level: WorkerLogLevel::Info,
     };
-    let mut settings = WorkerSettings::with_defaults(worker.name.clone(), queues, launch);
+    let mut settings = WorkerSettings::with_defaults(worker.name.clone(), launch);
     settings.isolated = match &worker.isolated {
         None => IsolatedProcessesSettings::NoProcesses,
         Some(group) => IsolatedProcessesSettings::Processes {
@@ -230,13 +219,12 @@ fn worker_settings(worker: &Worker, registry: &Registry, child: &ChildCommand) -
 /// The core config of `config`. `codec` is the codec of the app (the value codec, or plain values).
 pub(crate) fn client_config_data(
     config: &Config,
-    registry: &Registry,
     codec: AppCodec,
     child: &ChildCommand,
 ) -> Result<ClientConfigData, ConfigRefusal> {
     let worker = match &config.worker {
         None => WorkerChoice::NoWorker,
-        Some(worker) => WorkerChoice::Worker(Box::new(worker_settings(worker, registry, child))),
+        Some(worker) => WorkerChoice::Worker(Box::new(worker_settings(worker, child))),
     };
     let scheduler = match &config.scheduler {
         None => SchedulerSettings::NoScheduler,
@@ -271,18 +259,13 @@ fn give_up_after_of(config: &Config) -> Result<horsies_core::client::GiveUpAfter
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::time::Duration;
-
-    use horsies_core::host::RegisteredTask;
 
     use super::*;
     use crate::client::{
         ChildProcessStart, IsolatedProcesses, Scheduler, SharedAsyncProcesses, SharedProcessSpec,
         Telemetry, WorkflowPolicy,
     };
-    use crate::definitions::{ExecutionKind, OnStopRequest, Queue, Retention};
-    use crate::registry::{ExecutionData, RetryData, RetryPolicy, TaskEntry, TaskSpecData};
 
     const URL: &str = "postgresql://postgres@127.0.0.1:55433/unused_config_data_test";
 
@@ -294,7 +277,7 @@ mod tests {
     }
 
     fn convert(config: &Config) -> Result<ClientConfigData, ConfigRefusal> {
-        client_config_data(config, &Registry::new(), AppCodec::PlainValues, &child())
+        client_config_data(config, AppCodec::PlainValues, &child())
     }
 
     fn accepted(config: &Config) -> ClientConfigData {
@@ -310,40 +293,6 @@ mod tests {
 
     fn base() -> Config {
         Config::new(Database::new(URL))
-    }
-
-    fn registry_with_queues(queues: &[Queue]) -> Registry {
-        let mut registry = Registry::new();
-        for (index, queue) in queues.iter().enumerate() {
-            registry.tasks.push(TaskEntry {
-                name: ["first", "second", "third"][index],
-                blocking: false,
-                spec: TaskSpecData {
-                    execution: ExecutionData {
-                        queue: *queue,
-                        kind: ExecutionKind::SharedAsync,
-                        cancel_grace: Some(Duration::from_secs(5)),
-                        on_stop_request: OnStopRequest::KillAfterGrace,
-                    },
-                    timeout: Duration::from_secs(30),
-                    retry: RetryData {
-                        policy: RetryPolicy::NoRetry,
-                        on_errors: Vec::new(),
-                        on_built_in: Vec::new(),
-                    },
-                    retention: Retention::days(7),
-                    published: Vec::new(),
-                    run_limit: None,
-                },
-                error_codes: &[],
-                body: Arc::new(|_specs| -> RegisteredTask {
-                    unimplemented!("a body is not run in this test")
-                }),
-                input_type_check: crate::bodies::json_type_check::<String>(),
-                outcome_type_check: crate::bodies::json_type_check::<String>(),
-            });
-        }
-        registry
     }
 
     #[test]
@@ -529,25 +478,13 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_gives_its_groups_its_queues_and_its_settings() {
-        let registry = registry_with_queues(&[
-            Queue::new("fast", 1),
-            Queue::new("slow", 9).cap(crate::definitions::Cap::AtMost(4)),
-        ]);
+    fn a_worker_gives_its_groups_and_its_settings() {
         let config = base().worker(full_worker());
-        let data = client_config_data(&config, &registry, AppCodec::PlainValues, &child())
-            .expect("converts");
+        let data = client_config_data(&config, AppCodec::PlainValues, &child()).expect("converts");
         let WorkerChoice::Worker(worker) = data.worker else {
             panic!("expected a worker")
         };
         assert_eq!(worker.name, "worker-a");
-        assert_eq!(worker.queues.len(), 2);
-        assert_eq!(
-            (worker.queues[0].name.as_str(), worker.queues[0].priority),
-            ("fast", 1)
-        );
-        assert!(matches!(worker.queues[0].cap, QueueCapSettings::Unlimited));
-        assert!(matches!(worker.queues[1].cap, QueueCapSettings::AtMost(4)));
         assert!(matches!(
             worker.isolated,
             IsolatedProcessesSettings::Processes {
@@ -589,8 +526,7 @@ mod tests {
     #[test]
     fn a_worker_with_no_group_has_no_processes() {
         let config = base().worker(Worker::new("bare"));
-        let data = client_config_data(&config, &Registry::new(), AppCodec::PlainValues, &child())
-            .expect("converts");
+        let data = client_config_data(&config, AppCodec::PlainValues, &child()).expect("converts");
         let WorkerChoice::Worker(worker) = data.worker else {
             panic!("expected a worker")
         };
