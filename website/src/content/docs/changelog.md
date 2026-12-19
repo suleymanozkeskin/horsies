@@ -11,6 +11,195 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 horsies is pre-1.0: breaking changes may land in minor or patch releases, and
 there is no migration contract between pre-1.0 versions.
 
+## 0.9.0 — DRAFT, not released
+
+> Draft. The entries of `[Unreleased]` below are the detailed list of this
+> release; they fold into this section when the release is cut.
+
+0.9.0 runs graphs and durable functions on one engine, with one run model, in
+the Python, TypeScript and Rust clients. A task runs in one of three
+execution modes. Every call gives its outcome as a value: a call does not
+raise. The release is breaking in all three clients and starts on a new
+schema. The wheel, the crates and the npm packages carry one version.
+Read the migration steps of each breaking change before you upgrade a 0.8
+deployment.
+
+### The model
+
+- **One engine, two workflow forms.** A graph is a DAG of tasks and child
+  workflows that a builder makes from the input of a run. A durable function
+  is code that calls steps, waits for signals and sleeps; a replay rebuilds
+  its state from the record. Both are runs with the same states, the same
+  reads, the same commands and the same limits. A graph can run a durable
+  function as a node, and a durable function can run a graph as a child.
+  Nesting goes both ways, to depth 32. `check` refuses a run that waits for
+  a run of the same definition in a cycle.
+- **Three execution modes.** `Execution.SHARED` with an `async` body is an
+  async seat of a shared child process. `Execution.SHARED` with a blocking
+  body is a thread seat. `Execution.ISOLATED` is a child process of its own.
+  The TypeScript client runs `"SHARED_ASYNC"` and `"ISOLATED"`. Python and
+  Rust run all three. A shared child that dies without a known culprit has
+  each attempt that ran in it run again alone in an isolated child.
+- **Outcomes are facts.** A write gives one of three facts: it happened
+  (`Sent`, `Started`, `Signaled`, `Rerun`), it did not happen and nothing
+  will be written (`NotSent`), or it may have happened because the reply was
+  lost (`MaybeSent`). A `Maybe...` outcome is repaired, never repeated
+  blind. A reason has a closed code and a `retry` value that says what must
+  change before a second try can work. A keyed call that lost its reply is
+  the same call again (`SAME_CALL_AGAIN`); an unkeyed one is repaired only
+  by a repeat with the same run id (`ONLY_AS_REPEAT`).
+- **Declared errors.** A task declares its expected failures as error types
+  with a code (Python `horsies.Error` with `code=`, TypeScript
+  `defineError`, Rust `#[derive(HorsiesError)]`). A task body returns
+  `Ok(value)` or `Err(declared_error)`. A body that never looks at a failed
+  outcome of a call ends as failed; `ignore(outcome)` is the one deliberate
+  discard.
+- **One registry.** `Definitions` lists every task, workflow and code
+  schedule. The same `Definitions` value builds the sender and the worker.
+  `horsies check` validates it with no database; `horsies check --live`
+  adds the checks against the database (for example
+  `SYNCHRONOUS_REPLICATION_OFF`).
+- **The test runtime.** `TestRuntime` runs tasks, graphs and durable
+  functions in the test process, on a real PostgreSQL test database, with a
+  clock that the test moves. It runs retries, timers, signals, child runs,
+  lost workers and lost replies without a worker process.
+
+### Breaking changes and their migration
+
+- **A new schema; no upgrade from 0.8.** Every 0.9.0 object lives in the
+  PostgreSQL schema `horsies`. The core installs it into an empty database or
+  an empty schema, and refuses a target that holds horsies objects of
+  another build. There is no migration of 0.8 data. Migration: provision a
+  new database, let the 0.8 runs end or cancel them, then start the 0.9.0
+  workers on the new database.
+- **Results instead of raises, in every client.** A call returns an
+  outcome. It does not raise for an expected failure, so a `try` around a
+  horsies call catches nothing. Only a defect of the program raises
+  `HorsiesDefect`, with subject and cause. Migration:
+  replace each `try` or `.catch` around a horsies call with a match on the
+  outcome (`Sent`, `NotSent`, `MaybeSent`, `Ok`, `Err`). The TypeScript lint
+  rule `horsies/no-dropped-result` and the Python and Rust type checkers
+  flag a dropped outcome.
+- **One registry and `create`.** The app is built from `Definitions` with
+  `AsyncHorsies.create`, `Horsies.create` (Python), `Horsies.create`
+  (TypeScript) or `Client::create` (Rust). `create` does no I/O. It checks
+  the settings and the definitions and gives `Ok(app)` or
+  `Err(InvalidConfig)` with every problem at once. A refusal that a 0.8
+  deployment met at the first call or at worker start now comes at
+  `create`. Migration: list every task, workflow and schedule in
+  `Definitions`, build the app with `create`, and handle `InvalidConfig`.
+  A definition that another one uses (a step, a child, an end hook, a
+  schedule target) must be listed.
+- **TypeScript: `h.date()` is removed; new value kinds.** `h.instant()`
+  replaces it and reads and writes an `Instant` with microseconds
+  (`Instant.fromDate(date)`, `instant.toDate()`). The stored form is
+  `YYYY-MM-DDTHH:MM:SS[.ffffff]Z`. New kinds: `h.int64()` (`bigint`),
+  `h.plainDate()`, `h.plainTime()`, `h.plainDateTime()`, `h.bytes()`
+  (`Uint8Array`, base64), `h.uuid()`, `h.decimal()` (the exact text),
+  `h.json()`, `h.map(value)` (a `ReadonlyMap`, entry order kept) and
+  `h.intEnumOf([...])`. Migration: replace `h.date()` with `h.instant()` and
+  convert at the boundary with `Instant.fromDate` and `toDate()`. A
+  `Date` is not accepted by `h.instant()`.
+- **Stored values are read strictly, in every client.** `h.int()` refuses
+  `7.0` and `1e2` (the core refuses a float for an integer). A repeated key
+  in stored JSON is refused when the value is read; before, the last one
+  won. A value that does not fit its declared type is refused at the call
+  (`INPUT_REFUSED`, `VALUE_DOES_NOT_FIT`). A task whose stored input cannot
+  be read ends with `STORED_INPUT_UNREADABLE`. Migration: send the exact
+  type that the task declares. Add a field to a stored type with a default
+  (Python, Rust) or with `h.optional` (TypeScript). Never rename a stored
+  field, a task name, a signal name or a declared error code.
+- **TypeScript: no thread seat.** `"SHARED_THREAD"` is not available: a
+  TypeScript body is always `async`. `check` refuses it
+  (`EXECUTION_MODE_BODY_KIND_MISMATCH`). Migration: use `"SHARED_ASYNC"` for
+  a body that does not block the event loop, or `"ISOLATED"` for one that
+  does.
+- **Exit codes of `horsies worker`.** The exit code names the cause. The
+  list of causes is `WorkerExitCode`: 0 stopped
+  after a signal or a drain request, 1 configuration or definition check
+  failed, 2 no worker profile configured, 3 incompatible schema,
+  registration or permissions, 4 database unreachable at startup, 5 the
+  worker stopped itself before its lease expired. The TypeScript command
+  exits 0 stopped, 2 configuration missing, 3 deployment, 4 transient and 1
+  for any other refusal. Migration: a supervisor that restarts on every
+  non-zero code should treat 2 and 3 as "do not restart until the
+  configuration or the schema changes".
+- **Python and TypeScript: a child process re-runs the command line of its
+  worker.** A worker child starts with the same interpreter, runtime flags, script and
+  arguments as the worker, plus the child marker. `serve()` refuses an entry
+  that cannot be re-run (`WORKER_ENTRY_NOT_RERUNNABLE`), for example
+  `python -c`, a script from standard input or an interactive interpreter.
+  Migration: start the worker from a script file, a module or the
+  `horsies worker` command.
+- **Names.** Task, graph and durable-function definitions use the
+  decorators and builders of the new model (`@horsies.task`,
+  `@horsies.graph`, `@horsies.durable_function` in Python; `defineTask`,
+  `defineError` and the `h` schemas in TypeScript; the `Task`,
+  `DurableFunction` and `Graph` traits in Rust). The 0.8 workflow specs and
+  read errors are replaced by graphs and outcomes. Migration: the
+  docs have the pages of the three clients, and each client ships agent
+  skill files with a working example for every call.
+
+### Added
+
+- **Caller transactions.** `app.transaction(connection)` joins a send,
+  a start, a signal and the other writes to the transaction that the caller
+  owns on the horsies database. The writes take effect with the caller's
+  commit (`SentOnCommit`) or not at all (`NotSent` with
+  `CallerTransactionFailed`). A caller transaction gives no `Maybe...`
+  outcome.
+- **The outbox for a separate application database.** `AppDatabase(name,
+  url=..., relay_wake=...)` names a database that is not the horsies
+  database. A caller transaction on it writes one outbox row, and a worker
+  relays the row in order after the commit. `relay_wake` is required:
+  `listen_on_database_url()`, `listen_on_session_url(url)` or `poll(every)`
+  with `every` at least 100 ms. A worker refuses to start with a LISTEN on a
+  URL that goes through a transaction pooler.
+- **Durable functions.** Steps, child runs, parallel steps, signals with
+  replies, sleep (`ctx.sleep(until)` holds no worker seat), published
+  values, versions and patches, end hooks and crash points. A durable
+  function and a graph share the commands: start, wait, cancel, rerun,
+  signal and keyed send.
+- **Keyed sends and starts.** A send or a start with a key gives one run for
+  the key. A second call with the same key gives the same run.
+- **Run limits.** `RunLimit(name, initial_max_open=, when_full=WAIT|REFUSE,
+  place_reuse_delay=)` limits the open runs of a key. A run that waits for a
+  place is visible in the reads and the feed.
+- **Monitoring and operations.** Reads of one run and its attempts, run
+  lists, the event feed, queue and limit control, worker health, quarantine
+  of a workflow run that cannot go on, the web UI (`app.ops.web_ui(...)`,
+  mountable, with `allow_commands=False` for a read-only UI), Prometheus
+  metrics, OTLP traces and JSON logs.
+- **`value_codec`.** A `ValueCodec` with `encode` and `decode` encrypts or
+  compresses stored values. A value whose key was destroyed reads as
+  `ValueErased`.
+- **Commands of the TypeScript and Python packages.** `horsies --version`,
+  `horsies skills install --target DIR [--force]` (copies the agent skill
+  folder to `DIR/horsies/`) and `horsies get-docs [--output DIR] [--ref
+  main]` (fetches the docs of the release). The TypeScript commands start no
+  native addon.
+- **Agent skill files for the three clients.** Each client ships the skill
+  folder `horsies` with five files. The Python and TypeScript skill examples
+  are type-checked and run on the test runtime by a test.
+- **`horsies check` for each client.** Python and TypeScript read
+  definitions from a module (`horsies check <module>`); Rust calls
+  `horsies::check(&definitions)`. The check scans each durable body for
+  calls that a replay cannot repeat.
+
+### Fixed
+
+- **A TypeScript child process keeps the runtime flags of the worker**
+  (`execArgv`).
+- **The TypeScript command `horsies worker <module>` starts its children.**
+  A child finds the module of the command in the arguments that come before
+  the child marker.
+- **Stored JSON reads exactly.** The TypeScript reader no longer rounds an
+  integer above 2^53, reads `7.0` as `7`, or moves integer-like object keys
+  first; it follows the core.
+- **A graph node input is written by the schema of the node** in the
+  TypeScript client. Before, a static member that is an instant or a
+  `bigint` was written without its schema.
+
 ## Unreleased
 
 - **Breaking: three span attributes are renamed, in every client.** The span
