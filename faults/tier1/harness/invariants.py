@@ -14,11 +14,22 @@ The checker reads the redesigned v5.7 fact tables through schema-qualified SQL a
    REFUSE limit holds at most ``max_open`` places and writes zero waiter rows.
 7. Feed density: ``horsies_feed_events`` positions are dense from ``max(1, dropped_below)`` to
    ``next_position - 1`` and each writing transaction owns one contiguous block.
+8. Durable wake-ups: a durable function run that is active or ending has a queued wake-up, an open wait, or an
+   open task or child step that will wake it. Paused and quarantined runs are stopped and keep their frontier.
+9. Durable waits: every durable sleep, wait or stop-steps step is resolved with no open wait, answer or change-waiter
+   rows, or is open with an open wait row and a reason that resolves it (a timer, an open work member or a change
+   waiter).
+10. Durable segments: segment numbers are contiguous from the NEW_SEGMENT wake-ups, every step carries a segment
+    without gaps, a sealed segment's steps are ended before the next segment begins, and the run has carried input
+    state.
+11. Child ownership: each child run names one parent step of kind 4 that names it, and an ended parent leaves no open
+    child whose recorded policy is CANCEL.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
@@ -43,6 +54,24 @@ FAIL_CLOSED_EXIT_CODES: Final[frozenset[int]] = frozenset({1, 2, 3, 4, 5})
 DOCUMENTED_WORKER_EXIT_CODES: Final[frozenset[int]] = frozenset({0, 1, 2, 3, 4, 5})
 SIGKILL_EXIT_CODE: Final = 137
 BOOT_REFUSED_EXIT_CODE: Final = 1
+
+# Durable function run state codes (horsies_workflow_runs.state): ended are 7..10.
+DURABLE_ACTIVE_ENDING_STATES: Final[tuple[int, ...]] = (1, 4)
+DURABLE_ENDED_STATES: Final[tuple[int, ...]] = (7, 8, 9, 10)
+DURABLE_WAIT_STEP_KINDS: Final[tuple[int, ...]] = (5, 13, 14, 15)
+DURABLE_WORK_STEP_KINDS: Final[tuple[int, ...]] = (1, 2, 3, 4)
+STEP_ENDED_STATE_MINIMUM: Final = 4
+NEW_SEGMENT_WAKE_UP_ENDED_HOW: Final = 6
+CHILD_STEP_KIND: Final = 4
+WAIT_ANSWER_KINDS: Final[tuple[int, ...]] = (13, 14)
+
+
+class ChildEndPolicy(str, Enum):
+    """Closed policy of a child workflow when its parent run ends."""
+
+    CANCEL = 'CANCEL'
+    KEEP_RUNNING = 'KEEP_RUNNING'
+    UNKNOWN = 'UNKNOWN'
 
 
 class HarnessCheckError(RuntimeError):
@@ -106,6 +135,85 @@ class FeedDensityFacts:
     xact_group_count: int
 
 
+@dataclass(frozen=True, slots=True)
+class DurableWakeRow:
+    run_id: str
+    state: int
+    has_wake_up_queue: bool
+    has_open_wait: bool
+    has_open_work_step: bool
+
+
+@dataclass(frozen=True, slots=True)
+class DurableWaitStepRow:
+    run_id: str
+    step_seq: int
+    kind: int
+    state: int
+    has_due_at: bool
+    open_wait_kind: int | None
+    has_outcome_row: bool
+    unended_work_member_count: int
+    wait_answer_count: int
+    change_waiter_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class DurableOrphanOpenWaitRow:
+    run_id: str
+    step_seq: int
+    kind: int
+
+
+@dataclass(frozen=True, slots=True)
+class DurableSegmentRunRow:
+    run_id: str
+    segment: int
+    segment_first_seq: int
+    input_length: int
+    new_segment_wake_up_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class DurableSegmentStepRow:
+    run_id: str
+    step_seq: int
+    segment: int | None
+    state: int
+
+
+@dataclass(frozen=True, slots=True)
+class ChildOwnershipRow:
+    child_run_id: str
+    parent_run_id: str | None
+    parent_step_seq: int
+    child_state: int
+    parent_state: int | None
+    parent_step_kind: int | None
+    parent_step_names_child: bool
+    policy: ChildEndPolicy
+
+
+@dataclass(frozen=True, slots=True)
+class ChildStepReferenceRow:
+    parent_run_id: str
+    step_seq: int
+    child_run_id: str
+    child_parent_run_id: str | None
+    child_parent_step_seq: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class DurableInvariantFacts:
+    wake_rows: tuple[DurableWakeRow, ...]
+    wait_steps: tuple[DurableWaitStepRow, ...]
+    orphan_open_waits: tuple[DurableOrphanOpenWaitRow, ...]
+    segment_runs: tuple[DurableSegmentRunRow, ...]
+    segment_steps: tuple[DurableSegmentStepRow, ...]
+    child_rows: tuple[ChildOwnershipRow, ...]
+    child_step_references: tuple[ChildStepReferenceRow, ...]
+
+
 @dataclass(slots=True)
 class InvariantReport:
     checked_task_count: int = 0
@@ -115,6 +223,9 @@ class InvariantReport:
     checked_keyed_send_count: int = 0
     checked_schedule_count: int = 0
     checked_feed_event_count: int = 0
+    checked_durable_run_count: int = 0
+    checked_durable_wait_count: int = 0
+    checked_child_run_count: int = 0
     violations: list[str] = field(default_factory=list)
 
     @property
@@ -346,6 +457,267 @@ def evaluate_inv7_feed_density(facts: FeedDensityFacts) -> list[str]:
     return violations
 
 
+def durable_child_policy_from_static_input(raw: bytes | None) -> ChildEndPolicy:
+    """Decode the durable child step's HDS1 policy byte. Pure."""
+    if raw is None or len(raw) < 5 or raw[:4] != b'HDS1':
+        return ChildEndPolicy.UNKNOWN
+    match raw[4]:
+        case 0:
+            return ChildEndPolicy.CANCEL
+        case 1:
+            return ChildEndPolicy.KEEP_RUNNING
+        case _:
+            return ChildEndPolicy.UNKNOWN
+
+
+def graph_child_policy_from_shape_nodes(raw_nodes: bytes | None, step_seq: int) -> ChildEndPolicy:
+    """Decode one graph child node's when_parent_ends from the shape JSON. Pure."""
+    if raw_nodes is None:
+        return ChildEndPolicy.UNKNOWN
+    try:
+        nodes = json.loads(raw_nodes.decode('utf-8'))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return ChildEndPolicy.UNKNOWN
+    if not isinstance(nodes, list):
+        return ChildEndPolicy.UNKNOWN
+    for node in nodes:
+        if not isinstance(node, dict) or node.get('step_seq') != step_seq:
+            continue
+        kind = node.get('kind')
+        if not isinstance(kind, dict) or 'ChildWorkflow' not in kind:
+            return ChildEndPolicy.UNKNOWN
+        spec = kind['ChildWorkflow']
+        if not isinstance(spec, dict):
+            return ChildEndPolicy.UNKNOWN
+        match spec.get('when_parent_ends'):
+            case 'Cancel':
+                return ChildEndPolicy.CANCEL
+            case 'KeepRunning':
+                return ChildEndPolicy.KEEP_RUNNING
+            case _:
+                return ChildEndPolicy.UNKNOWN
+    return ChildEndPolicy.UNKNOWN
+
+
+def evaluate_inv8_durable_wake_ups(rows: Sequence[DurableWakeRow]) -> list[str]:
+    """Pure evaluator for INV-8 durable wake-up reachability."""
+    violations: list[str] = []
+    for row in rows:
+        if row.state not in DURABLE_ACTIVE_ENDING_STATES:
+            continue
+        if not (row.has_wake_up_queue or row.has_open_wait or row.has_open_work_step):
+            violations.append(
+                f'INV-8 durable run {row.run_id} (state={row.state}) has no queued wake-up, '
+                'open wait or open work step',
+            )
+    return violations
+
+
+def evaluate_inv9_durable_waits(
+    steps: Sequence[DurableWaitStepRow],
+    orphan_open_waits: Sequence[DurableOrphanOpenWaitRow],
+) -> list[str]:
+    """Pure evaluator for INV-9 resolved or rescuable durable waits."""
+    violations: list[str] = []
+    for step in steps:
+        label = f'{step.run_id}:{step.step_seq}'
+        if step.state < STEP_ENDED_STATE_MINIMUM:
+            if step.open_wait_kind is None:
+                violations.append(
+                    f'INV-9 open durable wait step {label} (kind={step.kind}) has no open wait row',
+                )
+            elif step.open_wait_kind != step.kind:
+                violations.append(
+                    f'INV-9 open durable wait step {label} (kind={step.kind}) has open wait row '
+                    f'kind={step.open_wait_kind}',
+                )
+            has_reason = (
+                step.has_due_at
+                or step.unended_work_member_count > 0
+                or step.change_waiter_count > 0
+            )
+            if not has_reason:
+                violations.append(
+                    f'INV-9 open durable wait step {label} (kind={step.kind}) has no due time, '
+                    'open work member or change waiter',
+                )
+            continue
+        if step.open_wait_kind is not None:
+            violations.append(
+                f'INV-9 resolved durable wait step {label} still has an open wait row',
+            )
+        if step.wait_answer_count > 0:
+            violations.append(
+                f'INV-9 resolved durable wait step {label} still has {step.wait_answer_count} '
+                'wait answer rows',
+            )
+        if step.change_waiter_count > 0:
+            violations.append(
+                f'INV-9 resolved durable wait step {label} still has {step.change_waiter_count} '
+                'change waiter rows',
+            )
+        if (
+            step.kind in WAIT_ANSWER_KINDS
+            and step.state == STEP_ENDED_STATE_MINIMUM
+            and not step.has_outcome_row
+        ):
+            violations.append(
+                f'INV-9 resolved durable wait step {label} (kind={step.kind}) has no outcome row',
+            )
+    for orphan in orphan_open_waits:
+        violations.append(
+            f'INV-9 open wait row for durable run {orphan.run_id} step {orphan.step_seq} '
+            f'(kind={orphan.kind}) has no matching wait step',
+        )
+    return violations
+
+
+def evaluate_inv10_segments(
+    runs: Sequence[DurableSegmentRunRow],
+    steps: Sequence[DurableSegmentStepRow],
+) -> list[str]:
+    """Pure evaluator for INV-10 durable segment continuity."""
+    violations: list[str] = []
+    steps_by_run: dict[str, list[DurableSegmentStepRow]] = {}
+    for step in steps:
+        steps_by_run.setdefault(step.run_id, []).append(step)
+    for run in runs:
+        if run.segment < 1:
+            violations.append(
+                f'INV-10 durable run {run.run_id} has invalid segment={run.segment}',
+            )
+        expected_wake_ups = max(run.segment - 1, 0)
+        if run.new_segment_wake_up_count != expected_wake_ups:
+            violations.append(
+                f'INV-10 durable run {run.run_id} has segment={run.segment} but '
+                f'{run.new_segment_wake_up_count} NEW_SEGMENT wake-ups '
+                f'(expected {expected_wake_ups})',
+            )
+        if run.input_length <= 0:
+            violations.append(
+                f'INV-10 durable run {run.run_id} has no carried input state',
+            )
+        if run.segment_first_seq < 0:
+            violations.append(
+                f'INV-10 durable run {run.run_id} has invalid segment_first_seq={run.segment_first_seq}',
+            )
+        run_steps = sorted(steps_by_run.get(run.run_id, ()), key=lambda step: step.step_seq)
+        previous_segment: int | None = None
+        for step in run_steps:
+            label = f'{run.run_id}:{step.step_seq}'
+            if (
+                step.segment is None
+                or step.segment < 1
+                or step.segment > max(run.segment, 1)
+            ):
+                violations.append(
+                    f'INV-10 durable step {label} has segment={step.segment} outside 1..{run.segment}',
+                )
+                continue
+            if previous_segment is not None and step.segment < previous_segment:
+                violations.append(
+                    f'INV-10 durable step {label} segment={step.segment} decreases after '
+                    f'segment={previous_segment}',
+                )
+            previous_segment = step.segment
+            sealed = step.segment < run.segment
+            if sealed and step.state < STEP_ENDED_STATE_MINIMUM:
+                violations.append(
+                    f'INV-10 sealed segment step {label} (segment={step.segment}) is still open '
+                    f'(state={step.state})',
+                )
+            if sealed and step.step_seq > run.segment_first_seq:
+                violations.append(
+                    f'INV-10 sealed segment step {label} (segment={step.segment}) lies after '
+                    f'segment_first_seq={run.segment_first_seq}',
+                )
+            if not sealed and step.step_seq <= run.segment_first_seq:
+                violations.append(
+                    f'INV-10 current segment step {label} begins at or before '
+                    f'segment_first_seq={run.segment_first_seq}',
+                )
+        prior_steps = [
+            step
+            for step in run_steps
+            if step.segment is not None and 1 <= step.segment < run.segment
+        ]
+        if prior_steps:
+            prior_last_seq = max(step.step_seq for step in prior_steps)
+            if prior_last_seq != run.segment_first_seq:
+                violations.append(
+                    f'INV-10 durable run {run.run_id} prior steps end at step {prior_last_seq} '
+                    f'but segment_first_seq={run.segment_first_seq}',
+                )
+        elif run.segment_first_seq != 0:
+            violations.append(
+                f'INV-10 durable run {run.run_id} has no prior steps but '
+                f'segment_first_seq={run.segment_first_seq} (expected 0)',
+            )
+    return violations
+
+
+def evaluate_inv11_child_ownership(
+    children: Sequence[ChildOwnershipRow],
+    step_references: Sequence[ChildStepReferenceRow],
+) -> list[str]:
+    """Pure evaluator for INV-11 child run ownership and parent end policy."""
+    violations: list[str] = []
+    for child in children:
+        if child.parent_run_id is None or child.parent_state is None:
+            violations.append(
+                f'INV-11 child run {child.child_run_id} names missing parent run '
+                f'{child.parent_run_id}',
+            )
+            continue
+        if child.parent_step_kind is None:
+            violations.append(
+                f'INV-11 child run {child.child_run_id} has no parent step '
+                f'{child.parent_run_id}:{child.parent_step_seq}',
+            )
+            continue
+        if child.parent_step_kind != CHILD_STEP_KIND:
+            violations.append(
+                f'INV-11 child run {child.child_run_id} parent step '
+                f'{child.parent_run_id}:{child.parent_step_seq} has kind '
+                f'{child.parent_step_kind} (expected {CHILD_STEP_KIND})',
+            )
+        if not child.parent_step_names_child:
+            violations.append(
+                f'INV-11 child run {child.child_run_id} parent step '
+                f'{child.parent_run_id}:{child.parent_step_seq} does not name it',
+            )
+        if child.policy is ChildEndPolicy.UNKNOWN:
+            violations.append(
+                f'INV-11 child run {child.child_run_id} parent step '
+                f'{child.parent_run_id}:{child.parent_step_seq} has unreadable child end policy',
+            )
+        if (
+            child.parent_state in DURABLE_ENDED_STATES
+            and child.policy is ChildEndPolicy.CANCEL
+            and child.child_state not in DURABLE_ENDED_STATES
+        ):
+            violations.append(
+                f'INV-11 ended parent run {child.parent_run_id} left child run '
+                f'{child.child_run_id} open (state={child.child_state}, policy=CANCEL)',
+            )
+    for ref in step_references:
+        if ref.child_parent_run_id is None or ref.child_parent_step_seq is None:
+            violations.append(
+                f'INV-11 parent step {ref.parent_run_id}:{ref.step_seq} names child run '
+                f'{ref.child_run_id} that does not exist',
+            )
+        elif (
+            ref.child_parent_run_id != ref.parent_run_id
+            or ref.child_parent_step_seq != ref.step_seq
+        ):
+            violations.append(
+                f'INV-11 parent step {ref.parent_run_id}:{ref.step_seq} names child run '
+                f'{ref.child_run_id} whose parent is {ref.child_parent_run_id}:'
+                f'{ref.child_parent_step_seq}',
+            )
+    return violations
+
+
 def _read_task_attempt_rows(cur: psycopg.Cursor[Any]) -> list[TaskAttemptRow]:
     cur.execute(
         """
@@ -481,6 +853,318 @@ def _read_inv7_facts(cur: psycopg.Cursor[Any]) -> FeedDensityFacts:
         distinct_xact_count=int(distinct_row['distinct_xacts']),
         xact_group_count=int(group_row['groups']),
     )
+
+
+def _read_inv8_facts(cur: psycopg.Cursor[Any]) -> list[DurableWakeRow]:
+    cur.execute(
+        """
+        SELECT w.id::text AS run_id,
+               w.state,
+               EXISTS (
+                   SELECT 1 FROM horsies.horsies_wake_up_queue q
+                   WHERE q.workflow_run_id = w.id
+               ) AS has_wake_up_queue,
+               EXISTS (
+                   SELECT 1 FROM horsies.horsies_workflow_run_open_waits ow
+                   WHERE ow.workflow_run_id = w.id
+               ) AS has_open_wait,
+               EXISTS (
+                   SELECT 1 FROM horsies.horsies_workflow_run_steps s
+                   WHERE s.workflow_run_id = w.id
+                     AND s.retention_class_id = w.retention_class_id
+                     AND s.state < 4
+                     AND s.kind = ANY(%s)
+               ) AS has_open_work_step
+        FROM horsies.horsies_workflow_runs w
+        WHERE w.form = 2
+        ORDER BY w.id
+        """,
+        (list(DURABLE_WORK_STEP_KINDS),),
+    )
+    return [
+        DurableWakeRow(
+            run_id=str(row['run_id']),
+            state=int(row['state']),
+            has_wake_up_queue=bool(row['has_wake_up_queue']),
+            has_open_wait=bool(row['has_open_wait']),
+            has_open_work_step=bool(row['has_open_work_step']),
+        )
+        for row in cur.fetchall()
+    ]
+
+
+def _read_inv9_facts(
+    cur: psycopg.Cursor[Any],
+) -> tuple[list[DurableWaitStepRow], list[DurableOrphanOpenWaitRow]]:
+    cur.execute(
+        """
+        SELECT w.id::text AS run_id,
+               s.step_seq,
+               s.kind,
+               s.state,
+               (s.due_at IS NOT NULL) AS has_due_at,
+               ow.kind AS open_wait_kind,
+               EXISTS (
+                   SELECT 1 FROM horsies.horsies_workflow_run_step_outcomes o
+                   WHERE o.workflow_run_id = s.workflow_run_id
+                     AND o.step_seq = s.step_seq
+                     AND o.retention_class_id = s.retention_class_id
+               ) AS has_outcome_row,
+               (
+                   SELECT COUNT(*)::int
+                   FROM unnest(COALESCE(s.wait_member_step_seqs, ARRAY[]::integer[])) AS member(seq)
+                   JOIN horsies.horsies_workflow_run_steps ms
+                     ON ms.workflow_run_id = s.workflow_run_id
+                    AND ms.retention_class_id = s.retention_class_id
+                    AND ms.step_seq = member.seq
+                   WHERE ms.state < 4
+               ) AS unended_work_member_count,
+               (
+                   SELECT COUNT(*)::int
+                   FROM horsies.horsies_workflow_run_wait_answers wa
+                   WHERE wa.workflow_run_id = s.workflow_run_id
+                     AND wa.step_seq = s.step_seq
+               ) AS wait_answer_count,
+               (
+                   SELECT COUNT(*)::int
+                   FROM horsies.horsies_run_change_waiters cw
+                   WHERE cw.waiter_run_id = s.workflow_run_id
+                     AND cw.waiter_step_seq = s.step_seq
+               ) AS change_waiter_count
+        FROM horsies.horsies_workflow_runs w
+        JOIN horsies.horsies_workflow_run_steps s
+          ON s.workflow_run_id = w.id
+         AND s.retention_class_id = w.retention_class_id
+        LEFT JOIN horsies.horsies_workflow_run_open_waits ow
+          ON ow.workflow_run_id = s.workflow_run_id
+         AND ow.step_seq = s.step_seq
+        WHERE w.form = 2
+          AND s.kind = ANY(%s)
+        ORDER BY w.id, s.step_seq
+        """,
+        (list(DURABLE_WAIT_STEP_KINDS),),
+    )
+    wait_steps = [
+        DurableWaitStepRow(
+            run_id=str(row['run_id']),
+            step_seq=int(row['step_seq']),
+            kind=int(row['kind']),
+            state=int(row['state']),
+            has_due_at=bool(row['has_due_at']),
+            open_wait_kind=int(row['open_wait_kind']) if row['open_wait_kind'] is not None else None,
+            has_outcome_row=bool(row['has_outcome_row']),
+            unended_work_member_count=int(row['unended_work_member_count']),
+            wait_answer_count=int(row['wait_answer_count']),
+            change_waiter_count=int(row['change_waiter_count']),
+        )
+        for row in cur.fetchall()
+    ]
+    cur.execute(
+        """
+        SELECT ow.workflow_run_id::text AS run_id, ow.step_seq, ow.kind
+        FROM horsies.horsies_workflow_run_open_waits ow
+        JOIN horsies.horsies_workflow_runs w ON w.id = ow.workflow_run_id
+        LEFT JOIN horsies.horsies_workflow_run_steps s
+          ON s.workflow_run_id = ow.workflow_run_id
+         AND s.retention_class_id = w.retention_class_id
+         AND s.step_seq = ow.step_seq
+        WHERE w.form = 2
+          AND (s.step_seq IS NULL OR s.kind <> ow.kind)
+        ORDER BY ow.workflow_run_id, ow.step_seq
+        """,
+    )
+    orphan_open_waits = [
+        DurableOrphanOpenWaitRow(
+            run_id=str(row['run_id']),
+            step_seq=int(row['step_seq']),
+            kind=int(row['kind']),
+        )
+        for row in cur.fetchall()
+    ]
+    return wait_steps, orphan_open_waits
+
+
+def _read_inv10_facts(
+    cur: psycopg.Cursor[Any],
+) -> tuple[list[DurableSegmentRunRow], list[DurableSegmentStepRow]]:
+    cur.execute(
+        """
+        SELECT w.id::text AS run_id,
+               COALESCE(w.segment, 0)::int AS segment,
+               COALESCE(w.segment_first_seq, 0)::int AS segment_first_seq,
+               COALESCE(octet_length(w.input), 0)::int AS input_length,
+               (
+                   SELECT COUNT(*)::int
+                   FROM horsies.horsies_workflow_run_wake_ups wu
+                   WHERE wu.workflow_run_id = w.id
+                     AND wu.ended_how = %s
+               ) AS new_segment_wake_up_count
+        FROM horsies.horsies_workflow_runs w
+        WHERE w.form = 2
+        ORDER BY w.id
+        """,
+        (NEW_SEGMENT_WAKE_UP_ENDED_HOW,),
+    )
+    runs = [
+        DurableSegmentRunRow(
+            run_id=str(row['run_id']),
+            segment=int(row['segment']),
+            segment_first_seq=int(row['segment_first_seq']),
+            input_length=int(row['input_length']),
+            new_segment_wake_up_count=int(row['new_segment_wake_up_count']),
+        )
+        for row in cur.fetchall()
+    ]
+    cur.execute(
+        """
+        SELECT w.id::text AS run_id, s.step_seq, s.segment, s.state
+        FROM horsies.horsies_workflow_runs w
+        JOIN horsies.horsies_workflow_run_steps s
+          ON s.workflow_run_id = w.id
+         AND s.retention_class_id = w.retention_class_id
+        WHERE w.form = 2
+        ORDER BY w.id, s.step_seq
+        """,
+    )
+    steps = [
+        DurableSegmentStepRow(
+            run_id=str(row['run_id']),
+            step_seq=int(row['step_seq']),
+            segment=int(row['segment']) if row['segment'] is not None else None,
+            state=int(row['state']),
+        )
+        for row in cur.fetchall()
+    ]
+    return runs, steps
+
+
+def _read_inv11_facts(
+    cur: psycopg.Cursor[Any],
+) -> tuple[list[ChildOwnershipRow], list[ChildStepReferenceRow]]:
+    cur.execute(
+        """
+        SELECT c.id::text AS child_run_id,
+               c.parent_workflow_run_id::text AS parent_run_id,
+               c.parent_step_seq,
+               c.state AS child_state,
+               pw.state AS parent_state,
+               pw.form AS parent_form,
+               s.kind AS parent_step_kind,
+               (s.child_workflow_run_id IS NOT DISTINCT FROM c.id) AS parent_step_names_child,
+               s.static_input,
+               sh.nodes AS shape_nodes
+        FROM horsies.horsies_workflow_runs c
+        LEFT JOIN horsies.horsies_workflow_runs pw ON pw.id = c.parent_workflow_run_id
+        LEFT JOIN horsies.horsies_workflow_run_steps s
+          ON s.workflow_run_id = c.parent_workflow_run_id
+         AND s.retention_class_id = pw.retention_class_id
+         AND s.step_seq = c.parent_step_seq
+        LEFT JOIN horsies.horsies_graph_shapes sh ON sh.shape_id = pw.shape_id
+        WHERE c.parent_workflow_run_id IS NOT NULL
+        ORDER BY c.id
+        """,
+    )
+    child_rows: list[ChildOwnershipRow] = []
+    for row in cur.fetchall():
+        parent_step_kind = (
+            int(row['parent_step_kind']) if row['parent_step_kind'] is not None else None
+        )
+        parent_form = int(row['parent_form']) if row['parent_form'] is not None else None
+        parent_step_seq = int(row['parent_step_seq'])
+        static_input = row['static_input']
+        shape_nodes = row['shape_nodes']
+        match (parent_step_kind, parent_form):
+            case (None, _):
+                policy = ChildEndPolicy.UNKNOWN
+            case (_, 2):
+                policy = durable_child_policy_from_static_input(
+                    bytes(static_input) if static_input is not None else None,
+                )
+            case (_, 1):
+                policy = graph_child_policy_from_shape_nodes(
+                    bytes(shape_nodes) if shape_nodes is not None else None,
+                    parent_step_seq,
+                )
+            case _:
+                policy = ChildEndPolicy.UNKNOWN
+        child_rows.append(
+            ChildOwnershipRow(
+                child_run_id=str(row['child_run_id']),
+                parent_run_id=(
+                    str(row['parent_run_id']) if row['parent_run_id'] is not None else None
+                ),
+                parent_step_seq=parent_step_seq,
+                child_state=int(row['child_state']),
+                parent_state=(
+                    int(row['parent_state']) if row['parent_state'] is not None else None
+                ),
+                parent_step_kind=parent_step_kind,
+                parent_step_names_child=bool(row['parent_step_names_child']),
+                policy=policy,
+            ),
+        )
+    cur.execute(
+        """
+        SELECT s.workflow_run_id::text AS parent_run_id,
+               s.step_seq,
+               s.child_workflow_run_id::text AS child_run_id,
+               c.parent_workflow_run_id::text AS child_parent_run_id,
+               c.parent_step_seq AS child_parent_step_seq
+        FROM horsies.horsies_workflow_run_steps s
+        JOIN horsies.horsies_workflow_runs w
+          ON w.id = s.workflow_run_id
+         AND w.retention_class_id = s.retention_class_id
+        LEFT JOIN horsies.horsies_workflow_runs c ON c.id = s.child_workflow_run_id
+        WHERE s.kind = 4
+          AND s.child_workflow_run_id IS NOT NULL
+        ORDER BY s.workflow_run_id, s.step_seq
+        """,
+    )
+    step_references = [
+        ChildStepReferenceRow(
+            parent_run_id=str(row['parent_run_id']),
+            step_seq=int(row['step_seq']),
+            child_run_id=str(row['child_run_id']),
+            child_parent_run_id=(
+                str(row['child_parent_run_id'])
+                if row['child_parent_run_id'] is not None
+                else None
+            ),
+            child_parent_step_seq=(
+                int(row['child_parent_step_seq'])
+                if row['child_parent_step_seq'] is not None
+                else None
+            ),
+        )
+        for row in cur.fetchall()
+    ]
+    return child_rows, step_references
+
+
+def _read_durable_invariant_facts(cur: psycopg.Cursor[Any]) -> DurableInvariantFacts:
+    wake_rows = _read_inv8_facts(cur)
+    wait_steps, orphan_open_waits = _read_inv9_facts(cur)
+    segment_runs, segment_steps = _read_inv10_facts(cur)
+    child_rows, child_step_references = _read_inv11_facts(cur)
+    return DurableInvariantFacts(
+        wake_rows=tuple(wake_rows),
+        wait_steps=tuple(wait_steps),
+        orphan_open_waits=tuple(orphan_open_waits),
+        segment_runs=tuple(segment_runs),
+        segment_steps=tuple(segment_steps),
+        child_rows=tuple(child_rows),
+        child_step_references=tuple(child_step_references),
+    )
+
+
+def evaluate_durable_invariants(facts: DurableInvariantFacts) -> list[str]:
+    """Run the INV-8 to INV-11 pure evaluators over the read durable facts."""
+    violations: list[str] = []
+    violations.extend(evaluate_inv8_durable_wake_ups(facts.wake_rows))
+    violations.extend(evaluate_inv9_durable_waits(facts.wait_steps, facts.orphan_open_waits))
+    violations.extend(evaluate_inv10_segments(facts.segment_runs, facts.segment_steps))
+    violations.extend(evaluate_inv11_child_ownership(facts.child_rows, facts.child_step_references))
+    return violations
 
 
 async def check_all_invariants(
@@ -686,6 +1370,12 @@ async def check_all_invariants(
             feed_facts = _read_inv7_facts(cur)
             report.checked_feed_event_count = feed_facts.position_count
             report.violations.extend(evaluate_inv7_feed_density(feed_facts))
+
+            durable_facts = _read_durable_invariant_facts(cur)
+            report.checked_durable_run_count = len(durable_facts.wake_rows)
+            report.checked_durable_wait_count = len(durable_facts.wait_steps)
+            report.checked_child_run_count = len(durable_facts.child_rows)
+            report.violations.extend(evaluate_durable_invariants(durable_facts))
 
     report.checked_worker_exit_count = len(worker_exits)
     report.violations.extend(check_worker_exits(worker_exits))
