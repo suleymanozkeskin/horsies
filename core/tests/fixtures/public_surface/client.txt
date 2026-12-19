@@ -13,6 +13,7 @@ mod give_up
 mod guards
 mod serve
 mod worker_settings
+use APP_DATABASE_NAME_MAX_BYTES
 use AnyAnswer
 use AppDatabaseManifest
 use AppDatabaseName

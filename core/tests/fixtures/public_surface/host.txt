@@ -296,8 +296,10 @@ use WorkflowStartTrace
 use WorkflowVersionNumber
 use child_command
 use child_mode
+use child_runtime_shape
 use current_attempt
 use current_run
+use default_child_runtime_shape
 use in_host_callback
 use parse_graph_blueprint_data
 use run_bounded_host_callback
