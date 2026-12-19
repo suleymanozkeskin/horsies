@@ -20,10 +20,39 @@ import { program as quotesProgram, workerName as quotesWorkerName, workerProfile
 import { program as releaseTrainProgram, workerName as releaseTrainWorkerName, workerProfile as releaseTrainWorkerProfile } from "./programs/release_train.ts";
 import { program as repricingProgram, workerName as repricingWorkerName, workerProfile as repricingWorkerProfile } from "./programs/repricing.ts";
 import { program as ticketsProgram, workerName as ticketsWorkerName, workerProfile as ticketsWorkerProfile } from "./programs/tickets.ts";
+import { BUILD_VARIABLE as CLAIM_FLOW_BUILD_VARIABLE, program as claimFlowProgram, workerName as claimFlowWorkerName, workerProfile as claimFlowWorkerProfile } from "./programs/claim_flow.ts";
+import { installNoticeHandlers } from "./programs/console.ts";
+import { BUILD_VARIABLE as DEPLOY_CHECK_BUILD_VARIABLE, PERMIT_BUILD as DEPLOY_CHECK_PERMIT_BUILD, SHARED_WORKER_BUILD as DEPLOY_CHECK_SHARED_WORKER_BUILD, URL_VARIABLE as DEPLOY_CHECK_URL_VARIABLE, program as deployCheckProgram, registrarWorker as deployCheckRegistrarWorker, sharedAsyncWorker as deployCheckSharedAsyncWorker } from "./programs/deploy_check.ts";
+import { program as fulfilmentProgram, uniform as fulfilmentUniform, workerProfile as fulfilmentWorkerProfile } from "./programs/fulfilment.ts";
+import { BUILD_VARIABLE as LOANS_BUILD_VARIABLE, program as loansProgram, workerName as loansWorkerName, workerProfile as loansWorkerProfile } from "./programs/loans.ts";
+import { BUILD_VARIABLE as MONTHLY_REPORT_BUILD_VARIABLE, program as monthlyReportProgram, workerName as monthlyReportWorkerName, workerProfile as monthlyReportWorkerProfile } from "./programs/monthly_report.ts";
+import { program as orgChartProgram, workerName as orgChartWorkerName, workerProfile as orgChartWorkerProfile } from "./programs/org_chart.ts";
+import { VERSIONS_VARIABLE as PRICING_VERSIONS_VARIABLE, program as pricingProgram, workerName as pricingWorkerName, workerProfile as pricingWorkerProfile } from "./programs/pricing.ts";
 
 interface Built {
   readonly definitions: Definitions;
-  readonly worker: Worker;
+  readonly worker?: Worker;
+  readonly setup?: (app: Horsies) => void;
+}
+
+function integerEnvironment(name: string): number {
+  const raw = process.env[name];
+
+  if (raw === undefined || !/^\d+$/u.test(raw)) {
+    throw new Error(`${name} must be an integer, got ${JSON.stringify(raw)}`);
+  }
+
+  return Number.parseInt(raw, 10);
+}
+
+function versionsEnvironment(name: string): number[] {
+  const raw = process.env[name];
+
+  if (raw === undefined) {
+    throw new Error(`${name} is not set in this process`);
+  }
+
+  return raw.split(",").map((part) => Number.parseInt(part, 10));
 }
 
 function parseLocator(locator: string): { readonly name: string; readonly mode: Mode } {
@@ -41,6 +70,7 @@ function build(locator: string): Built {
   let definitions: Definitions;
   let profile: WorkerProfileOptions;
   let workerName: string;
+  let setup: ((app: Horsies) => void) | undefined;
 
   switch (name) {
     case "onboarding": {
@@ -163,24 +193,100 @@ function build(locator: string): Built {
       workerName = ordersWorkerName(mode);
       break;
     }
+    case "loans": {
+      const prog = loansProgram(mode, integerEnvironment(LOANS_BUILD_VARIABLE));
+
+      definitions = prog.definitions;
+      profile = loansWorkerProfile(mode);
+      workerName = loansWorkerName(mode);
+      break;
+    }
+    case "claim_flow": {
+      const prog = claimFlowProgram(mode, integerEnvironment(CLAIM_FLOW_BUILD_VARIABLE));
+
+      definitions = prog.definitions;
+      profile = claimFlowWorkerProfile(mode);
+      workerName = claimFlowWorkerName(mode);
+      break;
+    }
+    case "pricing": {
+      const prog = pricingProgram(mode, versionsEnvironment(PRICING_VERSIONS_VARIABLE));
+
+      definitions = prog.definitions;
+      profile = pricingWorkerProfile(mode);
+      workerName = pricingWorkerName(mode);
+      break;
+    }
+    case "monthly_report": {
+      const prog = monthlyReportProgram(mode, integerEnvironment(MONTHLY_REPORT_BUILD_VARIABLE));
+
+      definitions = prog.definitions;
+      profile = monthlyReportWorkerProfile(mode);
+      workerName = monthlyReportWorkerName(mode);
+      break;
+    }
+    case "org_chart": {
+      const prog = orgChartProgram(mode);
+
+      definitions = prog.definitions;
+      profile = orgChartWorkerProfile(mode);
+      workerName = orgChartWorkerName(mode);
+      break;
+    }
+    case "console": {
+      const prog = fulfilmentProgram(fulfilmentUniform("shared_async"));
+
+      definitions = prog.definitions;
+      profile = fulfilmentWorkerProfile("shared_async");
+      workerName = "obs01";
+      setup = installNoticeHandlers;
+      break;
+    }
+    case "deploy_check": {
+      const build = integerEnvironment(DEPLOY_CHECK_BUILD_VARIABLE);
+      const prog = deployCheckProgram(build);
+
+      return {
+        definitions: prog.definitions,
+        ...(build === DEPLOY_CHECK_SHARED_WORKER_BUILD ? { worker: deployCheckSharedAsyncWorker("obs02") } : {}),
+      };
+    }
+    case "deploy_check_registrar": {
+      const prog = deployCheckProgram(DEPLOY_CHECK_PERMIT_BUILD);
+
+      return { definitions: prog.definitions, worker: deployCheckRegistrarWorker() };
+    }
     default:
       throw new Error(`no scenario program ${JSON.stringify(name)}`);
   }
 
-  return { definitions, worker: mixedWorker(workerName, profile) };
+  return {
+    definitions,
+    worker: mixedWorker(workerName, profile),
+    ...(setup === undefined ? {} : { setup }),
+  };
 }
 
-const built = build(process.env["HORSIES_SCENARIO_APP"] ?? "");
+const locator = process.env["HORSIES_SCENARIO_APP"] ?? "";
+const built = build(locator);
 
 export const definitions = built.definitions;
 
+const scenarioName = locator.split(":")[0];
+const databaseUrl = scenarioName === "deploy_check"
+  ? (process.env[DEPLOY_CHECK_URL_VARIABLE] ?? "")
+  : (process.env["DATABASE_URL"] ?? "");
 const created = Horsies.create(definitions, {
-  database: { url: process.env["DATABASE_URL"] ?? "" },
-  worker: built.worker,
+  database: { url: databaseUrl },
+  ...(built.worker === undefined ? {} : { worker: built.worker }),
 });
 
 if (created.kind !== "OK") {
   throw new Error(`scenario worker app refused: ${JSON.stringify(created.error.problems)}`);
+}
+
+if (built.setup !== undefined) {
+  built.setup(created.value);
 }
 
 export const app = created.value;

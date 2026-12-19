@@ -1,0 +1,719 @@
+// Scenario OBS-01: an operations console reads one composed program through a feed reader that stops and resumes,
+// two notice handlers, every list filter, and ids that no run has.
+// TypeScript finding: ctx.runChild of a child graph that ends EndJoinNotMet returns a NOT_COMPLETED outcome whose
+// reason is SystemFailure with code END_JOIN_NOT_MET, not the EndJoinNotMet reason that GraphChildOutcome declares
+// and Python returns. The fulfilment order o3 therefore returns the child NOT_COMPLETED outcome, which the client
+// encodes as RAISED (HorsiesFailedOutcome), and the order is quarantined instead of ending FAILED PACK_FAILED; the
+// batch root then waits for the child that cannot end. Smallest reproduction: test_ts_bug_child_graph_end_join.test.ts.
+// The scenario test stays faithful (test.failing) until the client fixes it.
+
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { test } from "bun:test";
+
+import * as H from "../../../horsies/src/index.ts";
+import { getAddon, unwrapSync } from "../../../horsies/src/v9/bridge.ts";
+
+import * as helpers from "./helpers.ts";
+import * as helpersH from "./helpers_h.ts";
+import * as harness from "./harness.ts";
+import * as invariants from "./invariants.ts";
+import * as ledger from "./ledger.ts";
+import { NOTICES_VARIABLE } from "./programs/console.ts";
+import {
+  Approved,
+  PACK_GATE,
+  PACK_FAILED,
+  program,
+  uniform,
+  type Batch,
+  type BatchReport,
+  type Order,
+  type OrderError,
+  type PackItemIn,
+  type Shipment,
+} from "./programs/fulfilment.ts";
+
+const PLAN = uniform("shared_async");
+const END_BOUND = H.Duration.seconds(90);
+const READER_LAG = H.Duration.minutes(10);
+/** The `maxLag` of the registered readers: far above the scenario (the API minimum is one minute). */
+const FEED_WAIT = H.Duration.milliseconds(500);
+const EXTRA_ORDER: Order = { orderId: "o4", items: ["x", "y"], damagedItem: "y" };
+const PAGE = 7;
+const PAGES_BEFORE_STOP = 3;
+const ENDED_EVENTS = new Set(["TASK_RUN_ENDED_EVENT", "WORKFLOW_RUN_ENDED_EVENT"]);
+const BATCH: Batch = {
+  batchId: "b1",
+  orders: [
+    { orderId: "o1", items: ["a", "b", "c"], damagedItem: undefined },
+    { orderId: "o2", items: ["d", "e"], damagedItem: undefined },
+    { orderId: "o3", items: ["f", "g", "h"], damagedItem: "g" },
+  ],
+};
+
+function expectedReport(batch: Batch): BatchReport {
+  const shipped = batch.orders.filter((order) => order.damagedItem === undefined).map((order) => order.orderId);
+  const failed = batch.orders
+    .filter((order) => order.damagedItem !== undefined)
+    .map((order) => [order.orderId, PACK_FAILED] as const);
+
+  return { batchId: batch.batchId, shipped, failed };
+}
+
+function expectedEffects(batch: Batch): Record<string, Set<string>> {
+  const sound = batch.orders.filter((order) => order.damagedItem === undefined);
+
+  return {
+    price: new Set([batch.batchId]),
+    reserve: new Set(batch.orders.map((order) => order.orderId)),
+    pack: new Set(batch.orders.flatMap((order) => order.items.filter((item) => item !== order.damagedItem).map((item) => `${order.orderId}:${item}`))),
+    seal: new Set(sound.map((order) => order.orderId)),
+    ship: new Set(sound.map((order) => order.orderId)),
+    summary: new Set([batch.batchId]),
+  };
+}
+
+async function orderRuns(
+  app: H.Horsies,
+  prog: ReturnType<typeof program>,
+  root: H.GraphRunRef<Batch, BatchReport>,
+): Promise<Map<string, H.DurableRunRef<{ readonly order: Order; readonly prices: { readonly batchId: string; readonly unitCents: number } }, Shipment, OrderError>>> {
+  const found = new Map<string, H.DurableRunRef<{ readonly order: Order; readonly prices: { readonly batchId: string; readonly unitCents: number } }, Shipment, OrderError>>();
+
+  for (const order of BATCH.orders) {
+    const node = `order_${order.orderId}`;
+    const runId = await helpersH.waitUntil(
+      async () => await invariants.stepRunId(app, root, node, prog.fulfilOrder),
+      { bound: helpersH.STEP_BOUND, what: `the run of node ${node}` },
+    );
+
+    found.set(order.orderId, prog.fulfilOrder.ref(runId as H.WorkflowRunId));
+  }
+
+  return found;
+}
+
+async function signalOrder(
+  app: H.Horsies,
+  run: H.DurableRunRef<{ readonly order: Order; readonly prices: { readonly batchId: string; readonly unitCents: number } }, Shipment, OrderError>,
+  orderId: string,
+): Promise<void> {
+  const sent = await app.signal(run, Approved, { approver: "ops" }, { matchKey: orderId });
+
+  assert.equal(sent.kind, "SIGNALED", `signal to ${orderId}: ${JSON.stringify(sent)}`);
+}
+
+async function waitOpen(app: H.Horsies, run: H.DurableRunRef<any, any, any>): Promise<boolean> {
+  return (await invariants.steps(app, run)).some(
+    (step) =>
+      step.kind === "WAIT_FOR_FIRST" &&
+      (step.state === "PENDING" || step.state === "READY" || step.state === "STARTED"),
+  );
+}
+
+async function packTaskRuns(
+  app: H.Horsies,
+  prog: ReturnType<typeof program>,
+  orders: ReadonlyMap<string, H.DurableRunRef<any, any, any>>,
+): Promise<Map<string, H.TaskRunRef<any, any, any>>> {
+  const runs = new Map<string, H.TaskRunRef<any, any, any>>();
+
+  for (const order of BATCH.orders) {
+    const orderRun = helpersH.must(orders.get(order.orderId), `missing order run ${order.orderId}`);
+    const graphId = await invariants.stepRunId(app, orderRun, 2, prog.packOrder);
+
+    assert.ok(graphId !== undefined, `${order.orderId} made no child graph`);
+
+    if (graphId === undefined) {
+      throw new Error(`${order.orderId} made no child graph`);
+    }
+
+    const graph = prog.packOrder.ref(graphId as H.WorkflowRunId);
+
+    for (const item of order.items) {
+      const taskId = await invariants.stepRunId(app, graph, `pack_${item}`, prog.packItem);
+
+      assert.ok(taskId !== undefined, `pack_${item} of ${order.orderId} made no run`);
+
+      if (taskId === undefined) {
+        throw new Error(`pack_${item} of ${order.orderId} made no run`);
+      }
+
+      runs.set(`${order.orderId}:${item}`, prog.packItem.ref(taskId as H.TaskRunId));
+    }
+  }
+
+  return runs;
+}
+
+async function readAll(app: H.Horsies, name: string, after: H.FeedPosition): Promise<H.EventAtPosition<H.FeedEvent>[]> {
+  const events: H.EventAtPosition<H.FeedEvent>[] = [];
+  let position = after;
+
+  for (;;) {
+    const window = await app.feed.read(name, { after: position, maxWait: FEED_WAIT });
+
+    if (window.kind === "FEED_EMPTY") {
+      return events;
+    }
+
+    assert.equal(window.kind, "FEED_WINDOW", JSON.stringify(window));
+
+    if (window.kind !== "FEED_WINDOW") {
+      throw new Error(JSON.stringify(window));
+    }
+
+    events.push(...window.events);
+    position = window.lastPosition;
+  }
+}
+
+async function readInPages(app: H.Horsies, name: string, start: H.FeedPosition): Promise<H.EventAtPosition<H.FeedEvent>[]> {
+  const events: H.EventAtPosition<H.FeedEvent>[] = [];
+  let position = start;
+  let pages = 0;
+
+  for (;;) {
+    const window = await app.feed.read(name, { after: position, maxWait: FEED_WAIT });
+
+    if (window.kind === "FEED_EMPTY") {
+      return events;
+    }
+
+    assert.equal(window.kind, "FEED_WINDOW", JSON.stringify(window));
+
+    if (window.kind !== "FEED_WINDOW") {
+      throw new Error(JSON.stringify(window));
+    }
+
+    const page = [...window.events].slice(0, PAGE);
+
+    assert.ok(page.length > 0, "a feed window had no events");
+    events.push(...page);
+    position = helpersH.must(page[page.length - 1], "missing last event of a feed page").position;
+    pages += 1;
+
+    if (pages === PAGES_BEFORE_STOP) {
+      const saved = position.toText();
+      const parsed = H.FeedPosition.parse(saved);
+
+      assert.equal(parsed.kind, "OK", JSON.stringify(parsed));
+
+      if (parsed.kind !== "OK") {
+        throw new Error(JSON.stringify(parsed));
+      }
+
+      position = parsed.value;
+      assert.equal(position.toText(), saved);
+    }
+  }
+}
+
+function canonicalEvent(value: unknown): unknown {
+  if (value instanceof Date) {
+    return { $date: value.toISOString() };
+  }
+
+  if (typeof value === "bigint") {
+    return { $bigint: value.toString() };
+  }
+
+  if (Array.isArray(value)) {
+    return value.map(canonicalEvent);
+  }
+
+  if (value !== null && typeof value === "object") {
+    if (typeof (value as { readonly toText?: unknown }).toText === "function") {
+      return (value as { toText(): string }).toText();
+    }
+
+    const output: Record<string, unknown> = {};
+
+    for (const key of Object.keys(value).sort()) {
+      const member = (value as Record<string, unknown>)[key];
+
+      if (member !== undefined) {
+        output[key] = canonicalEvent(member);
+      }
+    }
+
+    return output;
+  }
+
+  return value;
+}
+
+function eventText(event: H.FeedEvent): string {
+  return JSON.stringify(canonicalEvent(event));
+}
+
+function positionsDense(events: readonly H.EventAtPosition<H.FeedEvent>[]): void {
+  const groups = new Map<string, { readonly kind: string; readonly index: number }[]>();
+  const addon = getAddon();
+
+  for (const item of events) {
+    const parsed = unwrapSync("parseFeedPosition", () => addon.parseFeedPosition(item.position.toText()));
+
+    assert.equal(parsed.ok, true, `unreadable feed position ${item.position.toText()}`);
+    assert.ok(typeof parsed.kind === "string", `feed position without kind: ${item.position.toText()}`);
+    assert.ok(parsed.group !== null && parsed.group !== undefined, `feed position without group: ${item.position.toText()}`);
+    assert.ok(parsed.index !== null && parsed.index !== undefined, `feed position without index: ${item.position.toText()}`);
+    const group = String(parsed.group);
+    const list = groups.get(group) ?? [];
+
+    list.push({ kind: parsed.kind ?? "", index: parsed.index ?? -1 });
+    groups.set(group, list);
+  }
+
+  const groupNumbers = [...groups.keys()].map((value) => Number(value)).sort((left, right) => left - right);
+
+  assert.deepEqual(groupNumbers, Array.from({ length: groups.size }, (_, index) => index + 1));
+
+  for (const [group, positions] of groups) {
+    const kinds = positions.map((position) => position.kind);
+    const last = kinds[kinds.length - 1];
+
+    assert.equal(last, "END_OF_GROUP", `group ${group}: ${JSON.stringify(kinds)}`);
+    assert.ok(kinds.slice(0, -1).every((kind) => kind === "EVENT"), `group ${group}: ${JSON.stringify(kinds)}`);
+    assert.deepEqual(
+      positions.slice(0, -1).map((position) => position.index),
+      Array.from({ length: positions.length - 1 }, (_, index) => index),
+      `group ${group}`,
+    );
+  }
+}
+
+function oneStartAndOneEndPerRun(events: readonly H.EventAtPosition<H.FeedEvent>[]): Set<string> {
+  const starts = new Map<string, number>();
+  const ends = new Map<string, number>();
+
+  for (const [index, item] of events.entries()) {
+    const event = item.event as { readonly kind: string; readonly run?: { toText(): string } };
+    const run = event.run;
+
+    if (event.kind === "TASK_RUN_SENT_EVENT" || event.kind === "WORKFLOW_RUN_STARTED_EVENT") {
+      assert.ok(run !== undefined, `start event without run: ${JSON.stringify(event)}`);
+      const key = `${event.kind.startsWith("TASK_") ? "task" : "workflow"}:${helpersH.must(run, "start event without run").toText()}`;
+
+      assert.ok(!starts.has(key), `${key} started twice`);
+      starts.set(key, index);
+    } else if (event.kind === "TASK_RUN_ENDED_EVENT" || event.kind === "WORKFLOW_RUN_ENDED_EVENT") {
+      assert.ok(run !== undefined, `end event without run: ${JSON.stringify(event)}`);
+      const key = `${event.kind.startsWith("TASK_") ? "task" : "workflow"}:${helpersH.must(run, "end event without run").toText()}`;
+
+      assert.ok(!ends.has(key), `${key} ended twice`);
+      ends.set(key, index);
+    }
+  }
+
+  assert.deepEqual([...starts.keys()].sort(), [...ends.keys()].sort());
+
+  for (const [key, startAt] of starts) {
+    const endAt = helpersH.must(ends.get(key), `missing end of ${key}`);
+
+    assert.ok(startAt < endAt, `${key} ended before it started in the feed`);
+  }
+
+  return new Set(starts.keys());
+}
+
+function noticeCounts(noticesPath: string): Map<string, number> {
+  const counted = new Map<string, number>();
+
+  for (const line of readFileSync(noticesPath, "utf8").split("\n")) {
+    if (line.length === 0) {
+      continue;
+    }
+
+    const separator = line.indexOf(" ");
+    const kind = separator < 0 ? line : line.slice(0, separator);
+    const run = separator < 0 ? "-" : line.slice(separator + 1);
+
+    if (run !== "-") {
+      const key = `${kind}\u0000${run}`;
+
+      counted.set(key, (counted.get(key) ?? 0) + 1);
+    }
+  }
+
+  return counted;
+}
+
+function uuid7BornAt(born: Date): string {
+  const raw = Buffer.alloc(16);
+
+  raw.writeUIntBE(born.getTime(), 0, 6);
+  randomBytes(10).copy(raw, 6);
+  raw[6] = ((raw[6] ?? 0) & 0x0f) | 0x70;
+  raw[8] = ((raw[8] ?? 0) & 0x3f) | 0x80;
+  const hex = raw.toString("hex");
+
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function formattedUuid(kind: "workflow" | "task", uuid: string): string {
+  const addon = getAddon();
+  const result = kind === "workflow"
+    ? unwrapSync("formatWorkflowRunId", () => addon.formatWorkflowRunId(uuid))
+    : unwrapSync("formatTaskRunId", () => addon.formatTaskRunId(uuid));
+  const value = result.value;
+
+  assert.ok(value !== undefined && value !== null && value.length > 0, JSON.stringify(result));
+
+  return helpersH.must(value, `no formatted ${kind} id`);
+}
+
+function unknownWorkflowRunRef(born?: Date): H.GraphRunRef<any, any> {
+  const when = born ?? new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+  const parsed = H.WorkflowRunId.parse(formattedUuid("workflow", uuid7BornAt(when)));
+
+  assert.equal(parsed.kind, "OK", JSON.stringify(parsed));
+
+  if (parsed.kind !== "OK") {
+    throw new Error(JSON.stringify(parsed));
+  }
+
+  return H.GraphRunRef.ofId(parsed.value);
+}
+
+function unknownTaskRunRef(born: Date): H.TaskRunRef<any, any, any> {
+  const parsed = H.TaskRunId.parse(formattedUuid("task", uuid7BornAt(born)));
+
+  assert.equal(parsed.kind, "OK", JSON.stringify(parsed));
+
+  if (parsed.kind !== "OK") {
+    throw new Error(JSON.stringify(parsed));
+  }
+
+  return H.TaskRunRef.ofId(parsed.value);
+}
+
+test.failing("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_absent_ids", async () => {
+  await harness.withScenario("obs01_console", async ({ url, workers }) => {
+    const prog = program(PLAN);
+    const noticesPath = path.join(workers.logFolder, "notices.txt");
+
+    writeFileSync(noticesPath, "", "utf8");
+    workers.start("console:shared_async", { name: "w1", env: { [NOTICES_VARIABLE]: noticesPath } });
+
+    await harness.openApp(prog.definitions, url, async (app) => {
+      const worker = helpersH.must(workers.started[0], "missing worker");
+      await helpersH.liveWorkerId(app, worker.pid);
+
+      const starts = new Map<string, H.FeedPosition>();
+
+      for (const name of ["paged", "whole"]) {
+        const registered = await app.feed.register(name, { start: "NOW", maxLag: READER_LAG });
+
+        assert.equal(registered.kind, "READER_REGISTERED", JSON.stringify(registered));
+
+        if (registered.kind !== "READER_REGISTERED") {
+          throw new Error(JSON.stringify(registered));
+        }
+
+        starts.set(name, registered.position);
+      }
+
+      const root = await helpersH.startWorkflow(app, prog.fulfilBatch, BATCH);
+      const orders = await orderRuns(app, prog, root);
+
+      await signalOrder(app, helpersH.must(orders.get("o2"), "missing o2"), "o2");
+      await ledger.openGate(url, PACK_GATE);
+      await helpersH.waitUntil(
+        async () => ((await waitOpen(app, helpersH.must(orders.get("o1"), "missing o1"))) ? true : undefined),
+        { bound: END_BOUND, what: "o1 waiting for its approval" },
+      );
+      await signalOrder(app, helpersH.must(orders.get("o1"), "missing o1"), "o1");
+      const end = await helpersH.waitForEnd(app, root, { bound: END_BOUND });
+
+      assert.deepEqual(end, { kind: "COMPLETED", value: expectedReport(BATCH) }, JSON.stringify(end));
+      await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
+      const packs = await packTaskRuns(app, prog, orders);
+
+      // The feed: a reader that takes pages of seven events, stops after a saved position, and resumes from the saved
+      // text reads the same events at the same positions as a reader that reads the whole feed at once.
+      const whole = await readAll(app, "whole", helpersH.must(starts.get("whole"), "missing whole start"));
+      const paged = await readInPages(app, "paged", helpersH.must(starts.get("paged"), "missing paged start"));
+
+      assert.deepEqual(
+        paged.map((item) => [item.position.toText(), eventText(item.event)]),
+        whole.map((item) => [item.position.toText(), eventText(item.event)]),
+        "the paged reader differs from the whole read",
+      );
+      positionsDense(whole);
+      const runsInFeed = oneStartAndOneEndPerRun(whole);
+
+      assert.equal(runsInFeed.size, 7 + 17, `${String(runsInFeed.size)} runs in the feed`);
+      let eventsWithoutPayload = 0;
+
+      for (const item of whole) {
+        const text = eventText(item.event);
+
+        assert.ok(!text.includes("b1") && !text.includes("ops"), `an event carries a payload: ${text}`);
+        eventsWithoutPayload += 1;
+      }
+
+      assert.equal(eventsWithoutPayload, whole.length);
+
+      // Notices: the handler that raises did not stop the handler that records, and the worker went on. Each run that
+      // the worker ended has its ended event in the notices, and no notice is an event that the feed lacks.
+      const feedEvents = new Map<string, number>();
+
+      for (const item of whole) {
+        const event = item.event as { readonly kind: string; readonly run?: { toText(): string } };
+
+        if (event.run !== undefined) {
+          const key = `${event.kind}\u0000${event.run.toText()}`;
+
+          feedEvents.set(key, (feedEvents.get(key) ?? 0) + 1);
+        }
+      }
+
+      const endedInFeed = new Set(
+        [...feedEvents.keys()].filter((key) => ENDED_EVENTS.has(key.split("\u0000")[0] ?? "")),
+      );
+
+      await helpersH.waitUntil(
+        async () => {
+          const noticed = noticeCounts(noticesPath);
+          const endedNoticed = new Set(
+            [...noticed.keys()].filter((key) => ENDED_EVENTS.has(key.split("\u0000")[0] ?? "")),
+          );
+
+          return endedNoticed.size === endedInFeed.size && [...endedNoticed].every((key) => endedInFeed.has(key))
+            ? true
+            : undefined;
+        },
+        { bound: END_BOUND, what: "the ended events of every run in the notices" },
+      );
+
+      const noticed = noticeCounts(noticesPath);
+
+      for (const [key, count] of noticed) {
+        assert.ok(count <= (feedEvents.get(key) ?? 0), `notices that the feed does not hold: ${key} (${String(count)})`);
+      }
+
+      // Two more runs that the caller makes: a task that fails with its declared error, and an order that fails
+      // PACK_FAILED. Both are top-level runs; the failed runs of the batch are children and steps.
+      const sent = await app.send(prog.packItem, { orderId: "t1", item: "z", damaged: true } satisfies PackItemIn);
+
+      assert.equal(sent.kind, "SENT", JSON.stringify(sent));
+
+      if (sent.kind !== "SENT") {
+        throw new Error(JSON.stringify(sent));
+      }
+
+      const topTask = sent.run;
+      const topOrder = await helpersH.startWorkflow(app, prog.fulfilOrder, {
+        order: EXTRA_ORDER,
+        prices: { batchId: "b1", unitCents: 100 },
+      });
+
+      assert.deepEqual(await helpersH.waitForEnd(app, topTask, { bound: END_BOUND }), { kind: "ITEM_DAMAGED", item: "z" });
+      assert.deepEqual(await helpersH.waitForEnd(app, topOrder, { bound: END_BOUND }), { kind: PACK_FAILED, orderId: EXTRA_ORDER.orderId });
+      const topGraphId = await invariants.stepRunId(app, topOrder, 2, prog.packOrder);
+
+      assert.ok(topGraphId !== undefined, "top order made no child graph");
+
+      if (topGraphId === undefined) {
+        throw new Error("top order made no child graph");
+      }
+
+      const topGraph = prog.packOrder.ref(topGraphId as H.WorkflowRunId);
+
+      // list_runs: every filter, from the scenario's own runs.
+      const packGraphs = new Map<string, H.GraphRunRef<any, any>>();
+
+      for (const orderId of orders.keys()) {
+        const order = helpersH.must(orders.get(orderId), `missing order ${orderId}`);
+        const graphId = await invariants.stepRunId(app, order, 2, prog.packOrder);
+
+        assert.ok(graphId !== undefined, `order ${orderId} made no child graph`);
+
+        if (graphId === undefined) {
+          throw new Error(`order ${orderId} made no child graph`);
+        }
+
+        packGraphs.set(orderId, prog.packOrder.ref(graphId as H.WorkflowRunId));
+      }
+
+      const workflowIds: H.WorkflowRunId[] = [
+        root.id,
+        ...[...orders.values()].map((run) => run.id),
+        ...[...packGraphs.values()].map((run) => run.id),
+        topOrder.id,
+        topGraph.id,
+      ];
+      const damaged = helpersH.must(packs.get("o3:g"), "missing damaged pack o3:g");
+
+      const listed = async (filter: H.RunFilter, pageSize: number = invariants.PAGE_SIZE): Promise<H.RunSummary[]> => {
+        const rows: H.RunSummary[] = [];
+        let after: H.PageCursor | undefined;
+
+        for (let page = 0; page < invariants.PAGE_BOUND; page += 1) {
+          const found = await app.ops.listRuns(filter, {
+            pageSize,
+            ...(after === undefined ? {} : { after }),
+          });
+
+          assert.equal(found.kind, "FOUND", JSON.stringify(found));
+
+          if (found.kind !== "FOUND") {
+            throw new Error(JSON.stringify(found));
+          }
+
+          rows.push(...found.value.items);
+          after = found.value.nextPage;
+
+          if (after === undefined) {
+            return rows;
+          }
+        }
+
+        assert.fail("more pages than the bound");
+      };
+
+      const workflowIdOf = (row: H.RunSummary): H.WorkflowRunId => {
+        assert.equal(row.kind, "WORKFLOW", JSON.stringify(row));
+
+        if (row.kind !== "WORKFLOW") {
+          throw new Error(JSON.stringify(row));
+        }
+
+        return row.run;
+      };
+      const taskIdOf = (row: H.RunSummary): H.TaskRunId => {
+        assert.equal(row.kind, "TASK", JSON.stringify(row));
+
+        if (row.kind !== "TASK") {
+          throw new Error(JSON.stringify(row));
+        }
+
+        return row.run;
+      };
+      const every = await listed(H.RunFilter.workflowRuns(), 2);
+
+      assert.equal(every.length, workflowIds.length, JSON.stringify(every));
+      assert.ok(
+        helpersH.sameIdSet(every.map(workflowIdOf), workflowIds),
+        JSON.stringify(every.map((row) => row.run.toText())),
+      );
+
+      const byEnd = new Map<H.RunEndKind, H.WorkflowRunId[]>([
+        ["COMPLETED", [root.id, helpersH.must(orders.get("o1"), "missing o1").id, helpersH.must(orders.get("o2"), "missing o2").id, helpersH.must(packGraphs.get("o1"), "missing o1 graph").id, helpersH.must(packGraphs.get("o2"), "missing o2 graph").id]],
+        ["FAILED", [helpersH.must(orders.get("o3"), "missing o3").id, helpersH.must(packGraphs.get("o3"), "missing o3 graph").id, topOrder.id, topGraph.id]],
+        ["CANCELLED", []],
+      ]);
+
+      for (const [kind, expected] of byEnd) {
+        const rows = await listed(H.RunFilter.workflowRuns({ end: kind }));
+
+        assert.ok(helpersH.sameIdSet(rows.map(workflowIdOf), expected), `${kind}: ${JSON.stringify(rows)}`);
+      }
+
+      for (const state of ["ACTIVE", "PAUSED", "QUARANTINED"] as const) {
+        assert.deepEqual(await listed(H.RunFilter.workflowRuns({ state })), [], state);
+      }
+
+      for (const [definition, expected] of [
+        [prog.fulfilOrder, [...[...orders.values()].map((run) => run.id), topOrder.id]],
+        [prog.packOrder, [...[...packGraphs.values()].map((run) => run.id), topGraph.id]],
+        [prog.fulfilBatch, [root.id]],
+      ] as const) {
+        const rows = await listed(H.RunFilter.workflowRuns({ workflow: definition as never }));
+
+        assert.ok(helpersH.sameIdSet(rows.map(workflowIdOf), expected), JSON.stringify(rows));
+      }
+
+      // The not-completed lists hold the runs that an operator can rerun: top-level runs. A failed child run and a failed
+      // step task are not in them, and they are in the lists by end.
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.notCompletedWorkflowRuns())).map(workflowIdOf), [topOrder.id]));
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.notCompletedTaskRuns())).map(taskIdOf), [topTask.id]));
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.notCompletedTaskRuns({ task: prog.packItem }))).map(taskIdOf), [topTask.id]));
+      assert.deepEqual(await listed(H.RunFilter.notCompletedTaskRuns({ task: "cmp01_seal_box" })), []);
+      assert.ok(!(await listed(H.RunFilter.notCompletedTaskRuns())).map(taskIdOf).some((id) => helpersH.sameId(id, damaged.id)));
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.taskRuns())).map(taskIdOf), [topTask.id]));
+      assert.deepEqual(await listed(H.RunFilter.liveTaskRuns()), []);
+      assert.deepEqual(await listed(H.RunFilter.quarantined()), []);
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.childrenOf(root))).map(workflowIdOf), [...orders.values()].map((run) => run.id)));
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.childrenOf(helpersH.must(orders.get("o1"), "missing o1")))).map(workflowIdOf), [helpersH.must(packGraphs.get("o1"), "missing o1 graph").id]));
+      assert.deepEqual(await listed(H.RunFilter.childrenOf(helpersH.must(packGraphs.get("o1"), "missing o1 graph"))), []);
+
+      // steps_of lists the task runs of the steps, in step order: the nodes `price` and `report` of the batch (its other
+      // nodes are child runs), the three packs of o3 (its seal was skipped), and the reserve and the ship of o1.
+      const stepsOfRoot = await listed(H.RunFilter.stepsOf(root));
+
+      assert.deepEqual(stepsOfRoot.map((row) => row.name), ["cmp01_price_batch", "cmp01_summarize"], JSON.stringify(stepsOfRoot));
+      const stepsOfO3Graph = await listed(H.RunFilter.stepsOf(helpersH.must(packGraphs.get("o3"), "missing o3 graph")));
+
+      assert.ok(
+        helpersH.sameIdSet(
+          stepsOfO3Graph.map(taskIdOf),
+          ["f", "g", "h"].map((item) => helpersH.must(packs.get(`o3:${item}`), `missing pack o3:${item}`).id),
+        ),
+        JSON.stringify(stepsOfO3Graph),
+      );
+
+      const stepsOfO1 = await listed(H.RunFilter.stepsOf(helpersH.must(orders.get("o1"), "missing o1")));
+
+      assert.deepEqual(stepsOfO1.map((row) => row.name), ["cmp01_reserve_stock", "cmp01_ship_order"], JSON.stringify(stepsOfO1));
+      assert.deepEqual(await listed(H.RunFilter.rerunsOf(root)), []);
+
+      // Ids that no run has: every read answers RunNotFound, never a retry.
+      const absentGraph = unknownWorkflowRunRef();
+      const absentTask = unknownTaskRunRef(new Date(Date.now() - 2 * 24 * 60 * 60 * 1000));
+      const reads = new Map<string, unknown>();
+
+      reads.set("graph state", await app.state(absentGraph));
+      reads.set("graph steps", await app.steps(absentGraph, { pageSize: 3 }));
+      reads.set("graph step", await app.step(absentGraph, "first", prog.priceBatch));
+      reads.set("graph history", await app.history(absentGraph, { pageSize: 3 }));
+      reads.set("graph input", await app.input(absentGraph));
+      reads.set("graph wait", await app.wait(absentGraph, { maxWait: H.Duration.seconds(1) }));
+      reads.set("workflow run of id", await app.workflowRun(absentGraph.id));
+      reads.set("task state", await app.state(absentTask));
+      reads.set("task attempts", await app.attempts(absentTask));
+      reads.set("task input", await app.input(absentTask));
+      reads.set("task wait", await app.wait(absentTask, { maxWait: H.Duration.seconds(1) }));
+
+      for (const [name, outcome] of reads) {
+        const value = outcome as { readonly kind?: string; readonly reason?: { readonly kind?: string; readonly retry?: string } };
+
+        assert.equal(value.kind, "NOT_READ", `${name}: ${JSON.stringify(outcome)}`);
+        assert.equal(value.reason?.kind, "RUN_NOT_FOUND", `${name}: ${JSON.stringify(outcome)}`);
+        assert.equal(value.reason?.retry, "NEVER", name);
+      }
+
+      // The readers go away: the first removal removes, the second finds none, and a read of a removed reader is refused.
+      for (const name of ["paged", "whole"]) {
+        const removed = await app.feed.unregister(name);
+
+        assert.equal(removed.kind, "READER_REMOVED", `${name}: ${JSON.stringify(removed)}`);
+        const again = await app.feed.unregister(name);
+
+        assert.equal(again.kind, "READER_ALREADY_ABSENT", `${name}: ${JSON.stringify(again)}`);
+        const gone = await app.feed.read(name, {
+          after: helpersH.must(starts.get(name), `missing ${name} start`),
+          maxWait: FEED_WAIT,
+        });
+
+        assert.equal(gone.kind, "NOT_READ", `${name}: ${JSON.stringify(gone)}`);
+
+        if (gone.kind === "NOT_READ") {
+          assert.equal(gone.reason.kind, "FEED_READER_NOT_REGISTERED", `${name}: ${JSON.stringify(gone)}`);
+        }
+      }
+
+      // outcome_everywhere (the program) and the effects of the program, once each.
+      const effects = expectedEffects(BATCH);
+
+      effects["reserve"]?.add(EXTRA_ORDER.orderId);
+      effects["pack"]?.add(`${EXTRA_ORDER.orderId}:x`);
+      await invariants.checkEffectsOnce(url, effects);
+      await invariants.checkNoStuckRun(app);
+    });
+  });
+}, 360_000);

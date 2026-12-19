@@ -1,0 +1,474 @@
+// Scenario VER-02: an unsafe deploy of a claims flow. `replayTest` names the runs that a reorder breaks, they
+// quarantine, a fixed build and the operator's unblock restore them, a changed step input quarantines too, and a run
+// that stays quarantined reaches its deadline.
+// TypeScript finding: ReplayFoundProblems has no `report` field (no tested/notTested/couldNotTest counts), while
+// the Python result has one. The scenario test stays faithful (test.failing) until the client result carries the
+// report. Smallest reproduction: test_ts_bug_replay_report.test.ts.
+
+import assert from "node:assert/strict";
+import { describe, test } from "bun:test";
+
+import * as H from "../../../horsies/src/index.ts";
+
+import * as helpers from "./helpers.ts";
+import * as helpersH from "./helpers_h.ts";
+import * as harness from "./harness.ts";
+import * as invariants from "./invariants.ts";
+import {
+  BUILD_VARIABLE,
+  CHANGED_INPUT_BUILD,
+  Decision,
+  FIRST_BUILD,
+  FIXED_BUILD,
+  INTAKE_QUEUE_NAME,
+  REORDERED_BUILD,
+  program,
+  type Claim,
+  type Paid,
+} from "./programs/claim_flow.ts";
+
+const MODES = ["isolated", "shared_async"] as const;
+const END_BOUND = H.Duration.seconds(60);
+const DEADLINE_OF_R4 = H.Duration.seconds(30);
+/** The deadline of R4: above the time from its start to its quarantine by build 2, so that it is quarantined first and
+ * reaches the deadline after. */
+const R1 = "R1";
+const R2 = "R2";
+const R3 = "R3";
+const R4 = "R4";
+const R5 = "R5";
+const PAST_BOTH_STEPS = [R1, R2, R4] as const;
+
+describe("VER-02 a reorder quarantines the runs past it and a fixed build and an unblock restore them", () => {
+  for (const mode of MODES) {
+    test.failing(`ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_and_an_unblock_restores_them [${mode}]`, async () => {
+      await harness.withScenario("ver02_claims", async ({ url, workers: manager }) => {
+        const builds = new Map<number, ReturnType<typeof program>>();
+
+        for (const build of [FIRST_BUILD, REORDERED_BUILD, FIXED_BUILD, CHANGED_INPUT_BUILD]) {
+          builds.set(build, program(mode, build));
+        }
+
+        const first = helpersH.must(builds.get(FIRST_BUILD), "missing first build");
+        const reordered = helpersH.must(builds.get(REORDERED_BUILD), "missing reordered build");
+        const changed = helpersH.must(builds.get(CHANGED_INPUT_BUILD), "missing changed-input build");
+        const locator = `claim_flow:${mode}`;
+        const worker = (name: string, build: number): harness.WorkerProcess =>
+          manager.start(locator, { name, env: { [BUILD_VARIABLE]: String(build) } });
+
+        await harness.openApp(first.definitions, url, async (app) => {
+          await harness.openApp(reordered.definitions, url, async (appReordered) => {
+            await harness.openApp(changed.definitions, url, async (appChanged) => {
+              const w1 = worker("build1", FIRST_BUILD);
+              const build1Id = await helpersH.liveWorkerId(app, w1.pid);
+              const runs = new Map<string, H.DurableRunRef<Claim, Paid, never>>();
+
+              for (const claim of [R1, R2]) {
+                runs.set(claim, await helpersH.startWorkflow(app, first.claimFlow, { claimId: claim }));
+              }
+
+              runs.set(
+                R4,
+                await helpersH.startWorkflow(app, first.claimFlow, { claimId: R4 }, { deadline: DEADLINE_OF_R4 }),
+              );
+
+              for (const claim of PAST_BOTH_STEPS) {
+                await helpersH.waitSuspendedIn(app, helpersH.must(runs.get(claim), `missing ${claim}`), "WAIT_FOR_FIRST", {
+                  what: `${claim} waiting for its decision`,
+                });
+              }
+
+              // R3 stops in front of intake: its step is a task run that waits on the paused intake queue.
+              const paused = await app.queues.pause(INTAKE_QUEUE_NAME, { reason: "hold R3 in front of intake" });
+
+              assert.equal(paused.kind, "APPLIED", JSON.stringify(paused));
+              runs.set(R3, await helpersH.startWorkflow(app, first.claimFlow, { claimId: R3 }));
+              await helpersH.waitSuspendedIn(app, helpersH.must(runs.get(R3), `missing ${R3}`), "TASK", {
+                what: "R3 waiting for its intake step",
+              });
+              await helpersH.waitBodyKeys(url, "review", new Set(PAST_BOTH_STEPS));
+
+              // build 2 reorders steps 2 and 3: replayTest names the three runs whose journals reach step 2, with the
+              // first difference, and not R3, whose journal ends in step 1.
+              const replay = await appReordered.ops.replayTest({ maxRuns: 100 });
+
+              assert.equal(replay.kind, "REPLAY_FOUND_PROBLEMS", JSON.stringify(replay));
+
+              if (replay.kind !== "REPLAY_FOUND_PROBLEMS") {
+                throw new Error(`replayTest found no problem: ${JSON.stringify(replay)}`);
+              }
+
+              assert.equal(replay.groups.length, 1, JSON.stringify(replay.groups));
+              const group = helpersH.must(replay.groups[0], "missing replay group");
+
+              assert.equal(group.workflowName, "ver02_claim_flow", JSON.stringify(group));
+              assert.equal(group.workflowVersion, 1, JSON.stringify(group));
+              assert.equal(group.total, 3, JSON.stringify(group));
+              assert.ok(
+                helpersH.sameIdSet(
+                  group.runs,
+                  PAST_BOTH_STEPS.map((claim) => helpersH.must(runs.get(claim), `missing ${claim}`).id),
+                ),
+                JSON.stringify(group.runs.map((run) => run.toText())),
+              );
+              assert.ok(group.firstDifference.includes("step 2"), group.firstDifference);
+              assert.ok(group.firstDifference.includes("ver02_assess"), group.firstDifference);
+              assert.ok(group.firstDifference.includes("ver02_review"), group.firstDifference);
+
+              await w1.terminate();
+              const w2 = worker("build2", REORDERED_BUILD);
+              const build2Id = await helpersH.liveWorkerId(app, w2.pid);
+
+              // A suspended run replays when something wakes it: the decision of the adjuster does. Build 2 replays the
+              // three runs and quarantines each at step 2; the decisions stay buffered.
+              for (const claim of PAST_BOTH_STEPS) {
+                const sent = await app.signal(
+                  helpersH.must(runs.get(claim), `missing ${claim}`),
+                  Decision,
+                  { adjuster: `adjuster-${claim}` },
+                  { matchKey: claim },
+                );
+
+                assert.equal(sent.kind, "SIGNALED", `${claim}: ${JSON.stringify(sent)}`);
+              }
+
+              const quarantines = new Map<string, H.Quarantine>();
+
+              for (const claim of PAST_BOTH_STEPS) {
+                const quarantine = await helpersH.waitQuarantined(
+                  app,
+                  helpersH.must(runs.get(claim), `missing ${claim}`),
+                  { what: `${claim} quarantined by build 2` },
+                );
+
+                assert.equal(quarantine.reason, "JOURNAL_MISMATCH", JSON.stringify(quarantine));
+                assert.ok(quarantine.detail.includes("step 2"), JSON.stringify(quarantine));
+                quarantines.set(claim, quarantine);
+              }
+
+              assert.equal(
+                await helpersH.quarantineOf(app, helpersH.must(runs.get(R3), `missing ${R3}`)),
+                undefined,
+                "R3 was quarantined",
+              );
+
+              const firstDetail = helpersH.must(quarantines.get(R1), "missing R1 quarantine").detail;
+
+              for (const claim of PAST_BOTH_STEPS) {
+                assert.equal(helpersH.must(quarantines.get(claim), `missing ${claim} quarantine`).detail, firstDetail);
+              }
+
+              // deadline_where while_quarantined: R4 stays quarantined until its deadline passes and ends DEADLINE_PASSED.
+              await checkDeadlineEnd(app, helpersH.must(runs.get(R4), `missing ${R4}`));
+
+              // build 3 is the fix: the order of build 1. The operator unblocks R1 and R2 with their current quarantine
+              // ids; their buffered decisions complete them. A second unblock with the same id is refused.
+              await w2.terminate();
+              const w3 = worker("build3", FIXED_BUILD);
+              const build3Id = await helpersH.liveWorkerId(app, w3.pid);
+
+              for (const claim of [R1, R2]) {
+                const run = helpersH.must(runs.get(claim), `missing ${claim}`);
+                const quarantine = helpersH.must(quarantines.get(claim), `missing ${claim} quarantine`);
+                const unblocked = await app.unblock(run, {
+                  quarantine: quarantine.id,
+                  reason: `build 3 fixes the order: ${claim}`,
+                });
+
+                assert.equal(unblocked.kind, "APPLIED", `${claim}: ${JSON.stringify(unblocked)}`);
+                const again = await app.unblock(run, {
+                  quarantine: quarantine.id,
+                  reason: `again ${claim}`,
+                });
+
+                assert.equal(again.kind, "NOT_APPLIED", `${claim}: ${JSON.stringify(again)}`);
+
+                if (again.kind === "NOT_APPLIED") {
+                  const reasonKind = (again.reason as { readonly kind: string }).kind;
+
+                  assert.ok(
+                    reasonKind === "NOT_QUARANTINED" || reasonKind === "RUN_ALREADY_ENDED",
+                    `${claim}: ${JSON.stringify(again)}`,
+                  );
+                }
+              }
+
+              // R3 goes on: the intake queue opens, and R3 runs its whole journal on build 3.
+              const resumed = await app.queues.resume(INTAKE_QUEUE_NAME, { reason: "R3 may run" });
+
+              assert.equal(resumed.kind, "APPLIED", JSON.stringify(resumed));
+              runs.set(R5, await helpersH.startWorkflow(app, first.claimFlow, { claimId: R5 }));
+
+              for (const claim of [R1, R2]) {
+                const end = await helpersH.waitForEnd(app, helpersH.must(runs.get(claim), `missing ${claim}`), {
+                  bound: END_BOUND,
+                });
+
+                assert.deepEqual(
+                  end,
+                  { kind: "COMPLETED", value: { claimId: claim, adjuster: `adjuster-${claim}` } },
+                  `${claim}: ${JSON.stringify(end)}`,
+                );
+              }
+
+              await helpersH.waitSuspendedIn(app, helpersH.must(runs.get(R5), `missing ${R5}`), "WAIT_FOR_FIRST", {
+                what: "R5 waiting for its decision on build 3",
+              });
+              await helpersH.waitSuspendedIn(app, helpersH.must(runs.get(R3), `missing ${R3}`), "WAIT_FOR_FIRST", {
+                what: "R3 waiting for its decision",
+              });
+              const sentR3 = await app.signal(
+                helpersH.must(runs.get(R3), `missing ${R3}`),
+                Decision,
+                { adjuster: `adjuster-${R3}` },
+                { matchKey: R3 },
+              );
+
+              assert.equal(sentR3.kind, "SIGNALED", JSON.stringify(sentR3));
+              const endR3 = await helpersH.waitForEnd(app, helpersH.must(runs.get(R3), `missing ${R3}`), {
+                bound: END_BOUND,
+              });
+
+              assert.deepEqual(
+                endR3,
+                { kind: "COMPLETED", value: { claimId: R3, adjuster: `adjuster-${R3}` } },
+                JSON.stringify(endR3),
+              );
+
+              // build 4 changes the input of assess: replayTest names R5, and its next wake-up quarantines it
+              // STEP_INPUT_CHANGED. The operator cancels it.
+              const changedReplay = await appChanged.ops.replayTest({ maxRuns: 100 });
+
+              assert.equal(changedReplay.kind, "REPLAY_FOUND_PROBLEMS", JSON.stringify(changedReplay));
+
+              if (changedReplay.kind !== "REPLAY_FOUND_PROBLEMS") {
+                throw new Error(`changed-input replayTest found no problem: ${JSON.stringify(changedReplay)}`);
+              }
+
+              assert.equal(changedReplay.groups.length, 1, JSON.stringify(changedReplay.groups));
+              const changedGroup = helpersH.must(changedReplay.groups[0], "missing changed replay group");
+
+              assert.ok(
+                helpersH.sameIdSet(changedGroup.runs, [helpersH.must(runs.get(R5), `missing ${R5}`).id]),
+                JSON.stringify(changedGroup.runs.map((run) => run.toText())),
+              );
+              assert.equal(changedGroup.total, 1, JSON.stringify(changedGroup));
+
+              await w3.terminate();
+              const w4 = worker("build4", CHANGED_INPUT_BUILD);
+              const build4Id = await helpersH.liveWorkerId(app, w4.pid);
+              const sentR5 = await app.signal(
+                helpersH.must(runs.get(R5), `missing ${R5}`),
+                Decision,
+                { adjuster: `adjuster-${R5}` },
+                { matchKey: R5 },
+              );
+
+              assert.equal(sentR5.kind, "SIGNALED", JSON.stringify(sentR5));
+              const r5Quarantine = await helpersH.waitQuarantined(
+                app,
+                helpersH.must(runs.get(R5), `missing ${R5}`),
+                { what: "R5 quarantined by build 4" },
+              );
+
+              assert.equal(r5Quarantine.reason, "STEP_INPUT_CHANGED", JSON.stringify(r5Quarantine));
+              const r5Run = helpersH.must(runs.get(R5), `missing ${R5}`);
+              const cancelled = await app.cancel(r5Run, {
+                runningSteps: "STOP_RUNNING_STEPS",
+                reason: "the input changed",
+              });
+
+              assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
+
+              const r5End = await helpersH.waitForEnd(app, r5Run, { bound: END_BOUND });
+
+              assert.equal(r5End.kind, "NOT_COMPLETED", JSON.stringify(r5End));
+              await invariants.checkWorkflowNotCompleted(app, r5Run, "CANCELLED", "CANCELLED", "CANCELLED_BY_OPERATOR");
+
+              // outcome_everywhere.
+              const ends: [invariants.AnyWorkflowRunRef, unknown][] = [];
+
+              for (const claim of [R1, R2, R3]) {
+                const run = helpersH.must(runs.get(claim), `missing ${claim}`);
+                const end = await invariants.waitWorkflow(app, run, H.Duration.microseconds(0));
+
+                assert.deepEqual(
+                  end,
+                  { kind: "COMPLETED", value: { claimId: claim, adjuster: `adjuster-${claim}` } },
+                  `${claim}: ${JSON.stringify(end)}`,
+                );
+                await invariants.checkWorkflowEnd(app, run, "COMPLETED", end);
+                ends.push([run, end]);
+              }
+
+              await helpers.checkFreshAppReads(first.definitions, url, ends);
+
+              // history: R1 and R2 quarantined once (JOURNAL_MISMATCH), no step record until the unblock, then unblocked
+              // once; R3 never quarantined; R4 quarantined once and ended by its deadline; R5 quarantined by the changed
+              // input.
+              for (const claim of [R1, R2]) {
+                const run = helpersH.must(runs.get(claim), `missing ${claim}`);
+                const quarantine = helpersH.must(quarantines.get(claim), `missing ${claim} quarantine`);
+                const events = await invariants.history(app, run);
+                const held = invariants.eventsOf(events, "WORKFLOW_RUN_QUARANTINED_EVENT");
+
+                assert.equal(held.length, 1, `${claim}: ${JSON.stringify(held)}`);
+                const onlyHeld = helpersH.must(held[0], `missing quarantine event of ${claim}`);
+
+                assert.equal(onlyHeld.reason, "JOURNAL_MISMATCH", `${claim}: ${JSON.stringify(onlyHeld)}`);
+                assert.ok(helpersH.sameId(onlyHeld.quarantineId, quarantine.id), `${claim}: quarantine id differs`);
+
+                const between = await helpersH.eventsBetweenQuarantineAndUnblock(app, run, quarantine.id);
+
+                assert.ok(
+                  !between.some((event) => event.kind === "STEP_RECORDED_EVENT"),
+                  `${claim}: a step record stood between quarantine and unblock`,
+                );
+
+                const causes = await invariants.stateCauses(app, run);
+
+                assert.equal(causes.filter((cause) => cause === "UNBLOCKED_BY_OPERATOR").length, 1, `${claim}: ${JSON.stringify(causes)}`);
+                await invariants.checkSignalsOnce(app, run, ["DELIVERED"]);
+              }
+
+              const r3Events = await invariants.history(app, helpersH.must(runs.get(R3), `missing ${R3}`));
+
+              assert.deepEqual(invariants.eventsOf(r3Events, "WORKFLOW_RUN_QUARANTINED_EVENT"), []);
+              assert.ok(
+                !(await invariants.stateCauses(app, helpersH.must(runs.get(R3), `missing ${R3}`))).includes("UNBLOCKED_BY_OPERATOR"),
+                "R3 was unblocked",
+              );
+
+              const r4Held = invariants.eventsOf(
+                await invariants.history(app, helpersH.must(runs.get(R4), `missing ${R4}`)),
+                "WORKFLOW_RUN_QUARANTINED_EVENT",
+              );
+
+              assert.deepEqual(r4Held.map((event) => event.reason), ["JOURNAL_MISMATCH"]);
+              const r5Held = invariants.eventsOf(
+                await invariants.history(app, helpersH.must(runs.get(R5), `missing ${R5}`)),
+                "WORKFLOW_RUN_QUARANTINED_EVENT",
+              );
+
+              assert.deepEqual(r5Held.map((event) => event.reason), ["STEP_INPUT_CHANGED"]);
+
+              // The wake-ups: build 2 quarantined R1, build 3 replayed it after the unblock, build 4 quarantined R5.
+              for (const claim of [R1, R2]) {
+                const events = await invariants.history(app, helpersH.must(runs.get(claim), `missing ${claim}`));
+                const workersOn = invariants.eventsOf(events, "WAKE_UP_ENDED_EVENT").map((event) => event.worker);
+                const last = workersOn[workersOn.length - 1];
+
+                assert.ok(last !== undefined, `${claim}: no wake-up`);
+                assert.ok(helpersH.sameId(last, build3Id), `${claim}: last wake-up is not build 3`);
+                assert.ok(workersOn.some((worker) => helpersH.sameId(worker, build2Id)), `${claim}: no build 2 wake-up`);
+                assert.ok(workersOn.some((worker) => helpersH.sameId(worker, build1Id)), `${claim}: no build 1 wake-up`);
+              }
+
+              const r5Workers = invariants.eventsOf(
+                await invariants.history(app, helpersH.must(runs.get(R5), `missing ${R5}`)),
+                "WAKE_UP_ENDED_EVENT",
+              ).map((event) => event.worker);
+              const r5Last = r5Workers[r5Workers.length - 1];
+
+              assert.ok(r5Last !== undefined, "R5: no wake-up");
+              assert.ok(helpersH.sameId(r5Last, build4Id), "R5: last wake-up is not build 4");
+
+              // effects_once, bodies_bounded: every step body of every run ran once; the quarantined runs ran no body
+              // again.
+              const claims = [R1, R2, R3, R4, R5];
+
+              await invariants.checkEffectsOnce(url, {
+                intake: new Set(claims),
+                assess: new Set(claims),
+                review: new Set(claims),
+                pay: new Set([R1, R2, R3]),
+              });
+              const starts: helpersH.ExpectedBodyStart[] = [];
+
+              for (const body of ["intake", "assess", "review"]) {
+                for (const claim of claims) {
+                  starts.push({ body, key: claim, count: 1 });
+                }
+              }
+
+              for (const claim of [R1, R2, R3]) {
+                starts.push({ body: "pay", key: claim, count: 1 });
+              }
+
+              await helpersH.checkBodyStarts(url, starts);
+              await checkAttemptsOfEveryStep(app, url, first, runs);
+              await invariants.checkNoStuckRun(app);
+
+              const replayReport = (replay as unknown as {
+                readonly report?: {
+                  readonly tested: number;
+                  readonly notTested: number;
+                  readonly couldNotTest: readonly unknown[];
+                };
+              }).report;
+
+              assert.ok(replayReport !== undefined, "ReplayFoundProblems has no report");
+
+              if (replayReport === undefined) {
+                throw new Error("ReplayFoundProblems has no report");
+              }
+
+              assert.equal(replayReport.tested, 4, JSON.stringify(replayReport));
+              assert.equal(replayReport.notTested, 0, JSON.stringify(replayReport));
+              assert.deepEqual(replayReport.couldNotTest, [], JSON.stringify(replayReport));
+            });
+          });
+        });
+      });
+    }, 360_000);
+  }
+});
+
+async function checkDeadlineEnd(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<void> {
+  const waited = await helpersH.waitForEnd(app, run, { bound: END_BOUND });
+
+  assert.equal(waited.kind, "NOT_COMPLETED", JSON.stringify(waited));
+  await invariants.checkWorkflowNotCompleted(
+    app,
+    run,
+    "DEADLINE_PASSED",
+    "DEADLINE_PASSED",
+    "WORKFLOW_RUN_DEADLINE_PASSED",
+  );
+}
+
+async function checkAttemptsOfEveryStep(
+  app: H.Horsies,
+  url: string,
+  first: ReturnType<typeof program>,
+  runs: ReadonlyMap<string, H.DurableRunRef<Claim, Paid, never>>,
+): Promise<void> {
+  const attempts: helpersH.ExpectedAttemptRun[] = [];
+  const numbers = new Map<string, number>([
+    ["intake", 1],
+    ["assess", 2],
+    ["review", 3],
+  ]);
+  const definitions = new Map<string, H.TaskDefinition<any, any, never>>([
+    ["intake", first.intake],
+    ["assess", first.assess],
+    ["review", first.review],
+  ]);
+
+  for (const [claim, run] of runs) {
+    for (const [body, number] of numbers) {
+      const definition = helpersH.must(definitions.get(body), `missing definition of ${body}`);
+      const refs = await helpersH.taskRunRefs(app, run, definition, [number]);
+
+      attempts.push({ body, key: claim, run: helpersH.must(refs[0], `step ${String(number)} of ${claim} made no run`) });
+    }
+
+    if (claim === R1 || claim === R2 || claim === R3) {
+      const refs = await helpersH.taskRunRefs(app, run, first.pay, [5]);
+
+      attempts.push({ body: "pay", key: claim, run: helpersH.must(refs[0], `pay step of ${claim} made no run`) });
+    }
+  }
+
+  await helpersH.checkAttemptsMatchLedger(app, url, attempts);
+}
