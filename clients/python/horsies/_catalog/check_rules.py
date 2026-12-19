@@ -225,9 +225,9 @@ CHECK_RULES: Final[tuple[CheckRule, ...]] = (
         floors='NO_FLOOR_LIST',
     ),
     CheckRule(
-        code=CheckProblemCode.CANCEL_GRACE_ON_BLOCKING_SHARED_TASK,
-        text='A blocking task of the shared mode declares a cancel grace; a thread seat cannot be cancelled.',
-        replacement='declare the cancel grace on an async body or an isolated task, or remove it',
+        code=CheckProblemCode.SCHEDULE_OPTION_NOT_FOR_TARGET,
+        text='A schedule names an option that its target does not take: an option of the target call, or a task-only option on a workflow target.',
+        replacement='set the priority, the deadline and the retention on the schedule, and the priority and the deadline only for a task target',
         floors='NO_FLOOR_LIST',
     ),
 )

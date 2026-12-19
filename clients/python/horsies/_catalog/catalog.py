@@ -1291,6 +1291,18 @@ class CheckProblemCode(Enum):
     NODE_VALUE_OF_NODE_WITHOUT_VALUE = 'NODE_VALUE_OF_NODE_WITHOUT_VALUE'
     """A node input reads the value (`node.value()` or `values_of(...)`) of a node that gives no value (a sleep or a join)."""
 
+    RETRY_WAIT_COUNT_MISMATCH = 'RETRY_WAIT_COUNT_MISMATCH'
+    """A fixed retry policy lists no wait, or a number of waits that is neither 1 nor its number of retries (its attempts minus 1)."""
+
+    DURATION_NOT_WHOLE_DAYS = 'DURATION_NOT_WHOLE_DAYS'
+    """A duration in days is not a whole number of days (a window of the cluster settings)."""
+
+    SCHEDULE_OPTION_NOT_FOR_TARGET = 'SCHEDULE_OPTION_NOT_FOR_TARGET'
+    """A schedule names an option that its target does not take: an option of the target call (a schedule takes none), or a task-only option (`priority`, `deadline_after`) on a workflow target."""
+
+    COMMAND_NOT_UTF8 = 'COMMAND_NOT_UTF8'
+    """A part of the launch or the preload command of the worker is not UTF-8 text."""
+
 
 class ClientFamily(Enum):
     """The client library that installed a database."""
