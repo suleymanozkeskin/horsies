@@ -1,0 +1,609 @@
+//! Scenario VER-02: an unsafe deploy of a claims flow. `replay_test` names the runs that a reorder breaks, they
+//! quarantine, a fixed build and the operator's unblock restore them, a changed step input quarantines too, and a run
+//! that stays quarantined reaches its deadline.
+
+use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
+
+use horsies::{
+    CommandOutcome, Quarantine, QuarantineReason, ReasonCode, ReplayAnswer, RunDeadline,
+    RunEndKind, RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, StateChangeCause,
+    StepKind, UnblockReason, WaitAnswer, WaitError, WorkerId, WorkflowRunEvent,
+};
+use horsies_e2e::harness::{Scenario, live_worker_id, producer, when_range_open};
+use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_body_keys};
+use horsies_e2e::invariants::{self, body_key, completed_text, effect_set};
+use horsies_e2e::obs_ver_helpers::{
+    check_fresh_app_reads, events_between_quarantine_and_unblock, quarantine_of, task_run_refs,
+    wait_quarantined, wait_suspended_in,
+};
+use horsies_e2e::programs::claim_flow::{
+    self, Claim, ClaimRunRef, DECISION, Decision, INTAKE_QUEUE_NAME, Paid,
+};
+use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Build, Mode, Program, Selection};
+
+const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
+const END_BOUND: Duration = Duration::from_secs(60);
+const DEADLINE_OF_R4: Duration = Duration::from_secs(30);
+const R1: &str = "R1";
+const R2: &str = "R2";
+const R3: &str = "R3";
+const R4: &str = "R4";
+const R5: &str = "R5";
+const PAST_BOTH_STEPS: [&str; 3] = [R1, R2, R4];
+
+async fn scenario(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "ver02")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let app = producer(claim_flow::definitions(mode, Build::ClaimFirst), &url)
+        .expect("the first producer");
+    let app_reordered = producer(claim_flow::definitions(mode, Build::ClaimReordered), &url)
+        .expect("the reordered producer");
+    let app_changed = producer(
+        claim_flow::definitions(mode, Build::ClaimChangedInput),
+        &url,
+    )
+    .expect("the changed-input producer");
+    let w1 = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::ClaimFlow,
+                mode,
+                build: Build::ClaimFirst,
+            },
+            "build1",
+            &[],
+        )
+        .expect("the build1 worker starts");
+    let w1_pid = scenario.workers.pid(w1);
+    let build1_id = live_worker_id(&app, w1_pid).await;
+    let mut runs: BTreeMap<&'static str, ClaimRunRef> = BTreeMap::new();
+    for claim in [R1, R2] {
+        let call = claim_flow::claim_flow_call(
+            mode,
+            Build::ClaimFirst,
+            Claim {
+                claim_id: claim.to_owned(),
+            },
+        );
+        let started = when_range_open(async || app.start(call.clone()).await).await;
+        let started = match started {
+            StartOutcome::Started(started) => started,
+            other => panic!("start claim {claim}: {other:?}"),
+        };
+        let _previous = runs.insert(claim, started.run);
+    }
+    let r4_call = claim_flow::claim_flow_call(
+        mode,
+        Build::ClaimFirst,
+        Claim {
+            claim_id: R4.to_owned(),
+        },
+    )
+    .deadline(RunDeadline::After(DEADLINE_OF_R4));
+    let started = when_range_open(async || app.start(r4_call.clone()).await).await;
+    let started = match started {
+        StartOutcome::Started(started) => started,
+        other => panic!("start claim R4: {other:?}"),
+    };
+    let _previous = runs.insert(R4, started.run);
+    for claim in PAST_BOTH_STEPS {
+        let run = runs.get(claim).expect("claim run");
+        wait_suspended_in(
+            &app,
+            run,
+            StepKind::WaitForFirst,
+            &format!("{claim} waiting for its decision"),
+        )
+        .await;
+    }
+
+    // R3 stops in front of intake: its step is a task run that waits on the paused intake queue.
+    let paused = app
+        .queues()
+        .pause(INTAKE_QUEUE_NAME, "hold R3 in front of intake")
+        .await;
+    assert!(
+        matches!(&paused, CommandOutcome::Applied { .. }),
+        "{paused:?}"
+    );
+    let r3_call = claim_flow::claim_flow_call(
+        mode,
+        Build::ClaimFirst,
+        Claim {
+            claim_id: R3.to_owned(),
+        },
+    );
+    let started = when_range_open(async || app.start(r3_call.clone()).await).await;
+    let started = match started {
+        StartOutcome::Started(started) => started,
+        other => panic!("start claim R3: {other:?}"),
+    };
+    let _previous = runs.insert(R3, started.run);
+    let r3_run = runs.get(R3).expect("R3 run");
+    wait_suspended_in(
+        &app,
+        r3_run,
+        StepKind::Task,
+        "R3 waiting for its intake step",
+    )
+    .await;
+
+    wait_body_keys(&url, "review", &[R1, R2, R4], 1).await;
+
+    // build 2 reorders steps 2 and 3: replay_test names the three runs whose journals reach step 2, with the first
+    // difference, and not R3, whose journal ends in step 1.
+    match app_reordered.ops().replay_test(100).await {
+        Ok(ReplayAnswer::ReplayFoundProblems { groups }) => {
+            assert_eq!(groups.len(), 1, "{groups:?}");
+            let group = &groups[0];
+            assert_eq!(group.workflow_name, "ver02_claim_flow", "{group:?}");
+            assert_eq!(group.workflow_version, 1, "{group:?}");
+            assert_eq!(group.total, 3, "{group:?}");
+            let group_runs: HashSet<_> = group.runs.iter().cloned().collect();
+            let expected: HashSet<_> = PAST_BOTH_STEPS
+                .iter()
+                .map(|claim| runs[*claim].id().clone())
+                .collect();
+            assert_eq!(group_runs, expected, "{group:?}");
+            for needle in ["step 2", "ver02_assess", "ver02_review"] {
+                assert!(
+                    group.first_difference.contains(needle),
+                    "{}",
+                    group.first_difference
+                );
+            }
+            // GAP: the Rust `ReplayFoundProblems` variant carries only `groups`; the Python report facts
+            // (`report.tested == 4`, `report.not_tested == 0`, `report.could_not_test == ()`) are not exposed here.
+        }
+        other => panic!("replay_test of the reordered build: {other:?}"),
+    }
+
+    let _exit = scenario.workers.get(w1).terminate().expect("build 1 stops");
+    let w2 = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::ClaimFlow,
+                mode,
+                build: Build::ClaimReordered,
+            },
+            "build2",
+            &[],
+        )
+        .expect("the build2 worker starts");
+    let w2_pid = scenario.workers.pid(w2);
+    let build2_id = live_worker_id(&app, w2_pid).await;
+    // A suspended run replays when something wakes it: the decision of the adjuster does. Build 2 replays the three
+    // runs and quarantines each at step 2; the decisions stay buffered.
+    for claim in PAST_BOTH_STEPS {
+        let run = runs.get(claim).expect("claim run");
+        let sent = app
+            .signal(
+                run,
+                DECISION
+                    .with(Decision {
+                        adjuster: format!("adjuster-{claim}"),
+                    })
+                    .match_key(claim),
+            )
+            .await;
+        match sent {
+            SignalOutcome::Signaled(_) => {}
+            other => panic!("signal to {claim}: {other:?}"),
+        }
+    }
+    let mut quarantines: BTreeMap<&'static str, Quarantine> = BTreeMap::new();
+    for claim in PAST_BOTH_STEPS {
+        let run = runs.get(claim).expect("claim run");
+        let quarantine =
+            wait_quarantined(&app, run, &format!("{claim} quarantined by build 2")).await;
+        assert_eq!(
+            quarantine.reason,
+            QuarantineReason::JournalMismatch,
+            "{claim}: {quarantine:?}"
+        );
+        assert!(
+            quarantine.detail.contains("step 2"),
+            "{claim}: {}",
+            quarantine.detail
+        );
+        let _previous = quarantines.insert(claim, quarantine);
+    }
+    assert!(
+        quarantine_of(&app, runs.get(R3).expect("R3 run"))
+            .await
+            .is_none()
+    );
+    let r1_detail = quarantines[R1].detail.clone();
+    for claim in PAST_BOTH_STEPS {
+        assert_eq!(quarantines[claim].detail, r1_detail, "{claim}");
+    }
+
+    // deadline_where while_quarantined: R4 stays quarantined until its deadline passes and ends DEADLINE_PASSED.
+    match app.wait(runs.get(R4).expect("R4 run"), END_BOUND).await {
+        Err(WaitError::NotCompleted(_)) => {}
+        other => panic!("R4 wait: {other:?}"),
+    }
+    invariants::check_workflow_not_completed(
+        &app,
+        runs.get(R4).expect("R4 run"),
+        RunEndKind::DeadlinePassed,
+        ReasonCode::WorkflowRunDeadlinePassed,
+    )
+    .await;
+
+    // build 3 is the fix: the order of build 1. The operator unblocks R1 and R2 with their current quarantine ids;
+    // their buffered decisions complete them. A second unblock with the same id is refused.
+    let _exit = scenario.workers.get(w2).terminate().expect("build 2 stops");
+    let w3 = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::ClaimFlow,
+                mode,
+                build: Build::ClaimFixed,
+            },
+            "build3",
+            &[],
+        )
+        .expect("the build3 worker starts");
+    let w3_pid = scenario.workers.pid(w3);
+    let build3_id = live_worker_id(&app, w3_pid).await;
+    for claim in [R1, R2] {
+        let run = runs.get(claim).expect("claim run");
+        let unblocked = app
+            .unblock(
+                run,
+                &quarantines[claim].id,
+                &format!("build 3 fixes the order: {claim}"),
+            )
+            .await;
+        assert!(
+            matches!(&unblocked, CommandOutcome::Applied { .. }),
+            "{claim}: {unblocked:?}"
+        );
+        let again = app
+            .unblock(run, &quarantines[claim].id, &format!("again {claim}"))
+            .await;
+        match again {
+            CommandOutcome::NotApplied(
+                UnblockReason::NotQuarantined(_) | UnblockReason::RunAlreadyEnded(_),
+            ) => {}
+            other => panic!("{claim} second unblock: {other:?}"),
+        }
+    }
+    // R3 goes on: the intake queue opens, and R3 runs its whole journal on build 3.
+    let resumed = app.queues().resume(INTAKE_QUEUE_NAME, "R3 may run").await;
+    assert!(
+        matches!(&resumed, CommandOutcome::Applied { .. }),
+        "{resumed:?}"
+    );
+    let r5_call = claim_flow::claim_flow_call(
+        mode,
+        Build::ClaimFirst,
+        Claim {
+            claim_id: R5.to_owned(),
+        },
+    );
+    let started = when_range_open(async || app.start(r5_call.clone()).await).await;
+    let started = match started {
+        StartOutcome::Started(started) => started,
+        other => panic!("start claim R5: {other:?}"),
+    };
+    let _previous = runs.insert(R5, started.run);
+    for claim in [R1, R2] {
+        let expected = Paid {
+            claim_id: claim.to_owned(),
+            adjuster: format!("adjuster-{claim}"),
+        };
+        match app
+            .wait(runs.get(claim).expect("claim run"), END_BOUND)
+            .await
+        {
+            Ok(WaitAnswer::Completed(value)) => assert_eq!(value, expected, "{claim}"),
+            other => panic!("{claim} ended with {other:?}"),
+        }
+    }
+    wait_suspended_in(
+        &app,
+        runs.get(R5).expect("R5 run"),
+        StepKind::WaitForFirst,
+        "R5 waiting for its decision on build 3",
+    )
+    .await;
+    wait_suspended_in(
+        &app,
+        runs.get(R3).expect("R3 run"),
+        StepKind::WaitForFirst,
+        "R3 waiting for its decision",
+    )
+    .await;
+    let sent = app
+        .signal(
+            runs.get(R3).expect("R3 run"),
+            DECISION
+                .with(Decision {
+                    adjuster: format!("adjuster-{}", R3),
+                })
+                .match_key(R3),
+        )
+        .await;
+    assert!(matches!(&sent, SignalOutcome::Signaled(_)), "{sent:?}");
+    let r3_expected = Paid {
+        claim_id: R3.to_owned(),
+        adjuster: format!("adjuster-{}", R3),
+    };
+    match app.wait(runs.get(R3).expect("R3 run"), END_BOUND).await {
+        Ok(WaitAnswer::Completed(value)) => assert_eq!(value, r3_expected),
+        other => panic!("R3 ended with {other:?}"),
+    }
+
+    // build 4 changes the input of assess: replay_test names R5, and its next wake-up quarantines it
+    // STEP_INPUT_CHANGED. The operator cancels it.
+    match app_changed.ops().replay_test(100).await {
+        Ok(ReplayAnswer::ReplayFoundProblems { groups }) => {
+            assert_eq!(groups.len(), 1, "{groups:?}");
+            let group = &groups[0];
+            assert_eq!(group.total, 1, "{group:?}");
+            assert_eq!(
+                group.runs.iter().cloned().collect::<HashSet<_>>(),
+                HashSet::from([runs[R5].id().clone()]),
+                "{group:?}"
+            );
+        }
+        other => panic!("replay_test of the changed-input build: {other:?}"),
+    }
+    let _exit = scenario.workers.get(w3).terminate().expect("build 3 stops");
+    let w4 = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::ClaimFlow,
+                mode,
+                build: Build::ClaimChangedInput,
+            },
+            "build4",
+            &[],
+        )
+        .expect("the build4 worker starts");
+    let w4_pid = scenario.workers.pid(w4);
+    let build4_id = live_worker_id(&app, w4_pid).await;
+    let sent = app
+        .signal(
+            runs.get(R5).expect("R5 run"),
+            DECISION
+                .with(Decision {
+                    adjuster: format!("adjuster-{}", R5),
+                })
+                .match_key(R5),
+        )
+        .await;
+    assert!(matches!(&sent, SignalOutcome::Signaled(_)), "{sent:?}");
+    let r5_quarantine = wait_quarantined(
+        &app,
+        runs.get(R5).expect("R5 run"),
+        "R5 quarantined by build 4",
+    )
+    .await;
+    assert_eq!(
+        r5_quarantine.reason,
+        QuarantineReason::StepInputChanged,
+        "{r5_quarantine:?}"
+    );
+    let cancelled = app
+        .cancel(
+            runs.get(R5).expect("R5 run"),
+            RunningSteps::StopRunningSteps,
+            "the input changed",
+        )
+        .await;
+    assert!(
+        matches!(&cancelled, CommandOutcome::Applied { .. }),
+        "{cancelled:?}"
+    );
+    match app.wait(runs.get(R5).expect("R5 run"), END_BOUND).await {
+        Err(WaitError::NotCompleted(_)) => {}
+        other => panic!("R5 wait after cancel: {other:?}"),
+    }
+    invariants::check_workflow_not_completed(
+        &app,
+        runs.get(R5).expect("R5 run"),
+        RunEndKind::Cancelled,
+        ReasonCode::CancelledByOperator,
+    )
+    .await;
+
+    // outcome_everywhere.
+    let mut ends: Vec<(ClaimRunRef, String)> = Vec::new();
+    for claim in [R1, R2, R3] {
+        let run = runs.get(claim).expect("claim run");
+        let expected = Paid {
+            claim_id: claim.to_owned(),
+            adjuster: format!("adjuster-{claim}"),
+        };
+        match app.wait(run, Duration::ZERO).await {
+            Ok(WaitAnswer::Completed(value)) => assert_eq!(value, expected, "{claim}"),
+            other => panic!("{claim} read {other:?}"),
+        }
+        let text = completed_text(&expected);
+        invariants::check_workflow_end(&app, run, RunEndKind::Completed, &text).await;
+        ends.push((run.clone(), text));
+    }
+    check_fresh_app_reads(
+        claim_flow::definitions(mode, Build::ClaimFirst),
+        &url,
+        &ends,
+    )
+    .await;
+
+    // history: R1 and R2 quarantined once (JOURNAL_MISMATCH), no step record until the unblock, then unblocked once;
+    // R3 never quarantined; R4 quarantined once and ended by its deadline; R5 quarantined by the changed input.
+    for claim in [R1, R2] {
+        let run = runs.get(claim).expect("claim run");
+        let rows = invariants::history(&app, run).await;
+        let events: Vec<WorkflowRunEvent> = rows.iter().map(|row| row.event.clone()).collect();
+        let held: Vec<(QuarantineReason, horsies::QuarantineId)> = events
+            .iter()
+            .filter_map(|event| match event {
+                WorkflowRunEvent::Quarantined {
+                    reason,
+                    quarantine_id,
+                    ..
+                } => Some((*reason, (*quarantine_id).clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            held,
+            vec![(
+                QuarantineReason::JournalMismatch,
+                quarantines[claim].id.clone()
+            )],
+            "{claim}: {held:?}"
+        );
+        let between =
+            events_between_quarantine_and_unblock(&app, run, &quarantines[claim].id).await;
+        assert!(
+            !between
+                .iter()
+                .any(|event| matches!(&event, WorkflowRunEvent::StepRecorded { .. })),
+            "{claim}: {between:?}"
+        );
+        let causes = invariants::state_causes(&app, run).await;
+        assert_eq!(
+            causes
+                .iter()
+                .filter(|cause| **cause == StateChangeCause::UnblockedByOperator)
+                .count(),
+            1,
+            "{claim}: {causes:?}"
+        );
+        invariants::check_signals_once(&app, run, &[SignalDelivery::Delivered]).await;
+    }
+    let r3_events = invariants::history(&app, runs.get(R3).expect("R3 run")).await;
+    assert!(
+        !r3_events
+            .iter()
+            .any(|row| matches!(&row.event, WorkflowRunEvent::Quarantined { .. })),
+        "R3 is quarantined"
+    );
+    assert!(
+        !invariants::state_causes(&app, runs.get(R3).expect("R3 run"))
+            .await
+            .contains(&StateChangeCause::UnblockedByOperator),
+        "R3 is unblocked"
+    );
+    let r4_held: Vec<QuarantineReason> = invariants::history(&app, runs.get(R4).expect("R4 run"))
+        .await
+        .into_iter()
+        .filter_map(|row| match row.event {
+            WorkflowRunEvent::Quarantined { reason, .. } => Some(reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(r4_held, vec![QuarantineReason::JournalMismatch]);
+    let r5_held: Vec<QuarantineReason> = invariants::history(&app, runs.get(R5).expect("R5 run"))
+        .await
+        .into_iter()
+        .filter_map(|row| match row.event {
+            WorkflowRunEvent::Quarantined { reason, .. } => Some(reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(r5_held, vec![QuarantineReason::StepInputChanged]);
+
+    // The wake-ups: build 2 quarantined R1, build 3 replayed it after the unblock, build 4 quarantined R5.
+    for claim in [R1, R2] {
+        let workers: Vec<WorkerId> = invariants::history(&app, runs.get(claim).expect("claim run"))
+            .await
+            .into_iter()
+            .filter_map(|row| match row.event {
+                WorkflowRunEvent::WakeUpEnded { worker, .. } => Some(worker),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(workers.last(), Some(&build3_id), "{claim}: {workers:?}");
+        assert!(
+            workers.contains(&build2_id) && workers.contains(&build1_id),
+            "{claim}: {workers:?}"
+        );
+    }
+    let r5_workers: Vec<WorkerId> = invariants::history(&app, runs.get(R5).expect("R5 run"))
+        .await
+        .into_iter()
+        .filter_map(|row| match row.event {
+            WorkflowRunEvent::WakeUpEnded { worker, .. } => Some(worker),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(r5_workers.last(), Some(&build4_id), "{r5_workers:?}");
+
+    // effects_once, bodies_bounded: every step body of every run ran once; the quarantined runs ran no body again.
+    let claims = [R1, R2, R3, R4, R5];
+    let paid_claims = [R1, R2, R3];
+    invariants::check_effects_once(
+        &url,
+        &effect_set(&[
+            ("intake", &claims),
+            ("assess", &claims),
+            ("review", &claims),
+            ("pay", &paid_claims),
+        ]),
+    )
+    .await;
+    let mut starts: BTreeMap<invariants::BodyKey, usize> = BTreeMap::new();
+    for body in ["intake", "assess", "review"] {
+        for claim in claims {
+            let _ = starts.insert(body_key(body, claim), 1);
+        }
+    }
+    for claim in paid_claims {
+        let _ = starts.insert(body_key("pay", claim), 1);
+    }
+    invariants::check_body_starts(&url, &starts).await;
+
+    // history_matches_effects: each task step of each run has as many attempts as body starts, completed once.
+    let mut bodies: Vec<AttemptsOfBody> = Vec::new();
+    for claim in claims {
+        let run = runs.get(claim).expect("claim run");
+        let intake = task_run_refs(&app, run, &[1], claim_flow::intake_ref).await;
+        let assess = task_run_refs(&app, run, &[2], claim_flow::assess_ref).await;
+        let review = task_run_refs(&app, run, &[3], claim_flow::review_ref).await;
+        bodies.push(AttemptsOfBody {
+            label: body_key("intake", claim),
+            attempts: invariants::attempts(&app, &intake[0]).await,
+        });
+        bodies.push(AttemptsOfBody {
+            label: body_key("assess", claim),
+            attempts: invariants::attempts(&app, &assess[0]).await,
+        });
+        bodies.push(AttemptsOfBody {
+            label: body_key("review", claim),
+            attempts: invariants::attempts(&app, &review[0]).await,
+        });
+        if paid_claims.contains(&claim) {
+            let pay = task_run_refs(&app, run, &[5], claim_flow::pay_ref).await;
+            bodies.push(AttemptsOfBody {
+                label: body_key("pay", claim),
+                attempts: invariants::attempts(&app, &pay[0]).await,
+            });
+        }
+    }
+    check_attempts_match_ledger(&url, &bodies, &[]).await;
+    invariants::check_no_stuck_run(&app).await;
+
+    app.close().await;
+    app_reordered.close().await;
+    app_changed.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+scenario_per_mode!(
+    scenario,
+    [Isolated => ver_02_isolated, SharedAsync => ver_02_shared_async]
+);

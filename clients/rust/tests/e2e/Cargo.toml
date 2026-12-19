@@ -20,6 +20,7 @@ path = "src/bin/e2e_worker.rs"
 horsies = { path = "../../horsies", features = ["tokio-postgres"] }
 # The scratch databases of the scenarios (one database per scenario, dropped with its value).
 horsies-program-test-support = { path = "../program-support" }
+horsies-core = { path = "../../../../core" }
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }

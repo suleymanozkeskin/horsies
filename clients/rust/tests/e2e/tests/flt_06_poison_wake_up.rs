@@ -1,0 +1,316 @@
+//! Scenario FLT-06: a wake-up that kills its own child process until the crash limit quarantines its run.
+
+use std::collections::BTreeMap;
+
+use horsies::{
+    ChildProcessExitKind, Client, CommandOutcome, Quarantine, QuarantineId, QuarantineReason,
+    Reason, ReasonCode, RunEndKind, StateChangeCause, WaitError, WakeUpEndCode, WorkerId,
+    WorkflowRunEvent, WorkflowRunStatus,
+};
+use horsies_e2e::flt_helpers::{check_fresh_read, start_run, wait_body_starts};
+use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
+use horsies_e2e::helpers::wait_for_end;
+use horsies_e2e::invariants::{self, Waited, body_key, completed_text, effect_set};
+use horsies_e2e::ledger;
+use horsies_e2e::liveness::STEP_BOUND;
+use horsies_e2e::programs::poison_wake_up::{
+    self as program, Done, Label, NEIGHBOUR_GATE, NEIGHBOUR_LABEL, POISON_LABEL, RunRef,
+};
+use horsies_e2e::scenario_per_mode;
+use horsies_e2e::selection::{Mode, Program, Selection};
+
+const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
+const SIGKILL_NUMBER: i32 = 9;
+const WAKE_UP_CRASH_LIMIT: usize = 3;
+const CERTAIN_CULPRIT: WakeUpEndCode = WakeUpEndCode::CrashedAloneInFreshChildProcess;
+const SHARED_CHILD_LOSS: WakeUpEndCode = WakeUpEndCode::LostWithSharedChildProcess;
+const REUSED_CHILD_LOSS: WakeUpEndCode = WakeUpEndCode::LostInReusedChildProcess;
+
+fn is_uncertain(code: WakeUpEndCode) -> bool {
+    code == SHARED_CHILD_LOSS || code == REUSED_CHILD_LOSS
+}
+
+#[derive(Clone, Debug)]
+struct Wake {
+    ended_how: WakeUpEndCode,
+    worker: WorkerId,
+    exit_kind: Option<ChildProcessExitKind>,
+    exit_value: Option<i32>,
+}
+
+async fn quarantine_of(app: &Client, run: &RunRef) -> Option<Quarantine> {
+    let state = match app.state(run).await {
+        Ok(state) => state,
+        Err(reason) => panic!("state of {}: {reason}", run.id()),
+    };
+    match state.state {
+        WorkflowRunStatus::Quarantined(quarantined) => Some(quarantined.quarantine),
+        _ => None,
+    }
+}
+
+async fn wake_ups(app: &Client, run: &RunRef) -> Vec<Wake> {
+    invariants::history(app, run)
+        .await
+        .into_iter()
+        .filter_map(|row| match row.event {
+            WorkflowRunEvent::WakeUpEnded {
+                ended_how,
+                worker,
+                exit_kind,
+                exit_value,
+                ..
+            } => Some(Wake {
+                ended_how,
+                worker,
+                exit_kind,
+                exit_value,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+fn waited_cancelled_by_operator(waited: &Waited<RunRef>) -> bool {
+    match waited {
+        Err(WaitError::NotCompleted(not_completed)) => {
+            Reason::code(&not_completed.reason) == ReasonCode::CancelledByOperator
+        }
+        Ok(_) | Err(WaitError::Failed(_)) | Err(WaitError::NotRead(_)) => false,
+    }
+}
+
+async fn scenario(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "flt06")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let selection = Selection::standard(Program::PoisonWakeUp, mode);
+    let worker = scenario
+        .workers
+        .start(selection, "w1", &[])
+        .expect("the worker starts");
+    let app = producer(program::definitions(mode), &url).expect("the producer");
+    let worker_id = live_worker_id(&app, scenario.workers.pid(worker)).await;
+
+    let neighbour = start_run(&app, || {
+        program::neighbour_call(
+            mode,
+            Label {
+                label: NEIGHBOUR_LABEL.to_owned(),
+            },
+        )
+    })
+    .await;
+    let _starts = wait_body_starts(&url, "neighbour", NEIGHBOUR_LABEL, 1).await;
+    let poison = start_run(&app, || {
+        program::poison_call(
+            mode,
+            Label {
+                label: POISON_LABEL.to_owned(),
+            },
+        )
+    })
+    .await;
+    let held = wait_until(
+        async || quarantine_of(&app, &poison).await,
+        STEP_BOUND,
+        "the poison run quarantined",
+    )
+    .await;
+    assert_eq!(
+        held.reason,
+        QuarantineReason::WakeUpCrashLimitReached,
+        "{held:?}"
+    );
+
+    let poison_events = invariants::history(&app, &poison).await;
+    let poison_wake_ups = wake_ups(&app, &poison).await;
+    let ends: Vec<WakeUpEndCode> = poison_wake_ups.iter().map(|wake| wake.ended_how).collect();
+    let counted = ends.iter().filter(|code| **code == CERTAIN_CULPRIT).count();
+    assert_eq!(counted, WAKE_UP_CRASH_LIMIT, "wake-up ends {ends:?}");
+    assert!(
+        ends.iter()
+            .all(|code| *code == CERTAIN_CULPRIT || is_uncertain(*code)),
+        "wake-up ends {ends:?}"
+    );
+    for pair in ends.windows(2) {
+        assert!(
+            !is_uncertain(pair[0]) || pair[1] == CERTAIN_CULPRIT,
+            "the wake-up after an uncertain loss does not run alone in a fresh child: {ends:?}"
+        );
+    }
+    assert_eq!(*ends.last().expect("a wake-up ended"), CERTAIN_CULPRIT);
+    for wake in &poison_wake_ups {
+        assert_eq!(wake.worker, worker_id, "{wake:?}");
+        assert_eq!(
+            wake.exit_kind,
+            Some(ChildProcessExitKind::OsSignal),
+            "{wake:?}"
+        );
+        assert_eq!(wake.exit_value, Some(SIGKILL_NUMBER), "{wake:?}");
+    }
+    let quarantines: Vec<(QuarantineReason, QuarantineId)> = poison_events
+        .into_iter()
+        .filter_map(|row| match row.event {
+            WorkflowRunEvent::Quarantined {
+                reason,
+                quarantine_id,
+                ..
+            } => Some((reason, quarantine_id)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(quarantines, vec![(held.reason, held.id.clone())]);
+    if mode == Mode::Isolated {
+        assert!(
+            !ends.iter().any(|code| is_uncertain(*code)),
+            "wake-up ends {ends:?}"
+        );
+    }
+    assert!(
+        scenario.workers.get(worker).alive().expect("poll worker"),
+        "the worker died with the poison child process"
+    );
+
+    assert!(
+        quarantine_of(&app, &neighbour).await.is_none(),
+        "the neighbour was quarantined"
+    );
+    let neighbour_wake_ups = wake_ups(&app, &neighbour).await;
+    let neighbour_ends: Vec<WakeUpEndCode> = neighbour_wake_ups
+        .iter()
+        .map(|wake| wake.ended_how)
+        .collect();
+    match mode {
+        Mode::Isolated => {
+            assert!(
+                !neighbour_ends.contains(&SHARED_CHILD_LOSS),
+                "an isolated neighbour lost a wake-up: {neighbour_ends:?}"
+            );
+            let starts = invariants::ledger_starts(&url, Some("neighbour")).await;
+            assert_eq!(starts.len(), 1, "neighbour starts {starts:?}");
+            assert_eq!(
+                neighbour_ends
+                    .iter()
+                    .filter(|code| **code == WakeUpEndCode::WorkerLost)
+                    .count(),
+                0
+            );
+        }
+        Mode::SharedAsync | Mode::SharedThread => {
+            assert_eq!(
+                neighbour_ends
+                    .iter()
+                    .filter(|code| **code == SHARED_CHILD_LOSS)
+                    .count(),
+                1,
+                "the neighbour shared the poison child: {neighbour_ends:?}"
+            );
+        }
+    }
+    assert!(
+        !neighbour_ends.contains(&CERTAIN_CULPRIT),
+        "the neighbour was blamed: {neighbour_ends:?}"
+    );
+    let expected_neighbour_starts = if mode == Mode::Isolated { 1 } else { 2 };
+    let _starts = wait_body_starts(
+        &url,
+        "neighbour",
+        NEIGHBOUR_LABEL,
+        expected_neighbour_starts,
+    )
+    .await;
+    ledger::open_gate(&url, NEIGHBOUR_GATE)
+        .await
+        .expect("the gate opens");
+    let neighbour_end = match wait_for_end(&app, &neighbour, STEP_BOUND).await {
+        Ok(end) => end,
+        Err(failure) => panic!("the neighbour did not complete: {failure}"),
+    };
+    let expected_neighbour = Done {
+        label: NEIGHBOUR_LABEL.to_owned(),
+    };
+    assert_eq!(neighbour_end, expected_neighbour, "the neighbour value");
+    let neighbour_text = completed_text(&expected_neighbour);
+    invariants::check_workflow_end(&app, &neighbour, RunEndKind::Completed, &neighbour_text).await;
+
+    match app
+        .cancel(
+            &poison,
+            horsies::RunningSteps::StopRunningSteps,
+            "flt06: cancel the poison run",
+        )
+        .await
+    {
+        CommandOutcome::Applied { .. } => {}
+        other => panic!("cancel of poison: {other:?}"),
+    }
+    let poison_end = wait_for_end(&app, &poison, STEP_BOUND).await;
+    match &poison_end {
+        Err(WaitError::NotCompleted(not_completed)) => assert_eq!(
+            Reason::code(&not_completed.reason),
+            ReasonCode::CancelledByOperator,
+            "{not_completed:?}"
+        ),
+        other => panic!("the poison run ended {other:?}"),
+    }
+    let _waited = invariants::check_end_reads(
+        &app,
+        &poison,
+        RunEndKind::Cancelled,
+        waited_cancelled_by_operator,
+        "poison",
+    )
+    .await;
+    let causes = invariants::state_causes(&app, &poison).await;
+    assert!(
+        causes.contains(&StateChangeCause::EndingByOperatorCancel),
+        "state causes: {causes:?}"
+    );
+
+    let expected_effects = effect_set(&[
+        ("neighbour", &[NEIGHBOUR_LABEL]),
+        ("finish", &[NEIGHBOUR_LABEL]),
+    ]);
+    invariants::check_effects_once(&url, &expected_effects).await;
+    let mut expected_starts: BTreeMap<invariants::BodyKey, usize> = BTreeMap::new();
+    let _previous = expected_starts.insert(
+        body_key("neighbour", NEIGHBOUR_LABEL),
+        expected_neighbour_starts,
+    );
+    let _previous = expected_starts.insert(body_key("finish", NEIGHBOUR_LABEL), 1);
+    let _previous = expected_starts.insert(body_key("poison", POISON_LABEL), poison_wake_ups.len());
+    invariants::check_body_starts(&url, &expected_starts).await;
+    let poison_starts: Vec<_> = invariants::ledger_starts(&url, Some("poison"))
+        .await
+        .into_iter()
+        .filter(|start| start.key == POISON_LABEL)
+        .collect();
+    assert_eq!(
+        poison_starts.len(),
+        poison_wake_ups.len(),
+        "{poison_starts:?}"
+    );
+    invariants::check_no_stuck_run(&app).await;
+    let poison_text = invariants::read_text(&app, &poison).await;
+    check_fresh_read(
+        program::definitions(mode),
+        &url,
+        &neighbour,
+        &neighbour_text,
+    )
+    .await;
+    check_fresh_read(program::definitions(mode), &url, &poison, &poison_text).await;
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+scenario_per_mode!(
+    scenario,
+    [
+        Isolated => flt_06_isolated,
+        SharedAsync => flt_06_shared_async,
+        SharedThread => flt_06_shared_thread
+    ]
+);
