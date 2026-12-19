@@ -17,8 +17,8 @@ use serde_json::{json, Value};
 
 use super::tests::{
     app_call, app_call_within, definitions, end_outcome, failing_stand_in, idle, runtime_on,
-    runtime_with, send_echo, start_flow, ECHO, PARENT_FLOW, PUBLISHED_VALUE, SHORT_GIVE_UP_MICROS,
-    SLEEP_LENGTH,
+    runtime_with, send_echo, start_flow, ECHO, GRAPH_FLOW, PARENT_FLOW, PUBLISHED_VALUE,
+    SHORT_GIVE_UP_MICROS, SLEEP_LENGTH,
 };
 use super::*;
 use crate::broker::output_chunks::{read_output_chunks, OutputChunkData, ReadOutputOutcome};
@@ -471,6 +471,62 @@ async fn create_answers_its_v9_refusals() {
         panic!("a failed check is InvalidConfig");
     };
     assert!(!invalid.problems.problems().is_empty());
+}
+
+/// The definitions of the test app with the graph workflow listed a second
+/// time, as a durable function, before the graph: one name under two forms,
+/// and the durable form has no body.
+fn definitions_with_a_name_under_two_forms() -> TestRuntimeInputs {
+    use crate::broker::registries::{WorkflowDeclaration, WorkflowForm};
+    let mut inputs = definitions();
+    inputs.definitions.workflows.insert(
+        0,
+        WorkflowDeclaration {
+            name: GRAPH_FLOW.to_owned(),
+            form: WorkflowForm::DurableFunction,
+            signals: Vec::new(),
+            published_value_names: Vec::new(),
+        },
+    );
+    inputs
+}
+
+/// `create` of a workflow name listed under two forms answers the refusal of
+/// the check (`InvalidConfig` with the codes of the check); it never reaches
+/// the body check, whose missing body is a defect. No database is opened.
+#[tokio::test]
+async fn create_of_a_name_under_two_forms_answers_the_refusal_of_the_check() {
+    let url = "postgresql://postgres@127.0.0.1:55433/horsies_ccc_never_opened";
+    let checked = checked_inputs_of(
+        definitions_with_a_name_under_two_forms(),
+        url,
+        &StandIns::new(),
+    );
+    let Err(TestRuntimeError::InvalidConfig(of_check)) = checked else {
+        panic!("the check refuses a name under two forms");
+    };
+    use crate::check::CheckProblemCode;
+    let codes_of = |invalid: &crate::check::InvalidConfig| -> Vec<CheckProblemCode> {
+        invalid
+            .problems
+            .problems()
+            .iter()
+            .map(|problem| problem.code)
+            .collect()
+    };
+    assert!(
+        codes_of(&of_check).contains(&CheckProblemCode::WorkflowFormMismatch),
+        "{:?}",
+        codes_of(&of_check)
+    );
+    let Err(error) = TestRuntime::create(definitions_with_a_name_under_two_forms(), url).await
+    else {
+        panic!("create refuses a name under two forms");
+    };
+    let CreateRefusal::InvalidConfig(of_create) = error.into_refusal() else {
+        panic!("create answers the refusal of the check");
+    };
+    assert_eq!(codes_of(&of_create), codes_of(&of_check));
 }
 
 /// A step failure that the database may clear is a transient refusal; one that

@@ -37,73 +37,60 @@ pub(crate) enum BlueprintProblemRoute {
 }
 
 /// The route of one structural problem of a blueprint. Pure.
+///
+/// A step number that is no node of the graph, or that names the node itself
+/// (a cycle), comes only from a node of another builder run: the builder of
+/// each client refuses such a node (`NODE_OF_ANOTHER_BUILDER`) before the core
+/// sees it, and a node can only name a node that the builder made before it.
+/// So those, and the shapes that no builder writes, are client defects.
 pub(crate) fn route_of(problem: &GraphValidationProblem) -> BlueprintProblemRoute {
     use BlueprintProblemRoute::{ClientDefect, Code};
+    use CheckProblemCode as C;
+    use GraphValidationProblem as P;
     match problem {
-        GraphValidationProblem::GraphTooManyNodes { .. } => {
-            Code(CheckProblemCode::GraphTooManyNodes)
-        }
-        GraphValidationProblem::BuilderDataRefused { refused, .. } => match refused {
-            GraphBlueprintDataRefused::TextTooLong { .. } => Code(CheckProblemCode::GraphTooLarge),
+        P::GraphTooManyNodes { .. } => Code(C::GraphTooManyNodes),
+        P::BuilderDataRefused { refused, .. } => match refused {
+            GraphBlueprintDataRefused::TextTooLong { .. } => Code(C::GraphTooLarge),
             GraphBlueprintDataRefused::FieldRefused { .. } => ClientDefect,
         },
-        GraphValidationProblem::InvalidNodeId { .. } => Code(CheckProblemCode::NodeIdInvalid),
-        GraphValidationProblem::DuplicateNodeId { .. } => Code(CheckProblemCode::NodeIdRepeated),
-        GraphValidationProblem::QuorumNotAboveZero { .. } => {
-            Code(CheckProblemCode::QuorumNotAboveZero)
+        P::InvalidNodeId { .. } => Code(C::NodeIdInvalid),
+        P::DuplicateNodeId { .. } => Code(C::NodeIdRepeated),
+        P::QuorumNotAboveZero { .. } => Code(C::QuorumNotAboveZero),
+        P::QuorumAboveMemberCount { .. } => Code(C::QuorumAboveDependencyCount),
+        P::ValueBindingNotDependency { .. } | P::OutcomeBindingNotDependency { .. } => {
+            Code(C::NodeInputNotADependency)
         }
-        GraphValidationProblem::QuorumAboveMemberCount { .. } => {
-            Code(CheckProblemCode::QuorumAboveDependencyCount)
+        P::ValueBindingNotGuaranteedSucceeded { .. } => Code(C::NodeValueNotRequiredByWaitsFor),
+        P::ValueBindingOfNodeWithoutValue { .. } => Code(C::NodeValueOfNodeWithoutValue),
+        P::EmptyJoin { .. } => Code(C::GraphJoinWithoutMembers),
+        P::DuplicateDependency { .. } | P::EndJoinMemberRepeated { .. } => {
+            Code(C::GraphJoinMemberRepeated)
         }
-        GraphValidationProblem::ValueBindingNotDependency { .. }
-        | GraphValidationProblem::OutcomeBindingNotDependency { .. } => {
-            Code(CheckProblemCode::NodeInputNotADependency)
+        P::OutputNodeHasNoValue { .. } => Code(C::OutputNodeHasNoValue),
+        P::InvalidMaxAttempts { .. } | P::InvalidPriority { .. } | P::InvalidDeadline { .. } => {
+            Code(C::ValueOutOfBound)
         }
-        GraphValidationProblem::ValueBindingNotGuaranteedSucceeded { .. } => {
-            Code(CheckProblemCode::NodeValueNotRequiredByWaitsFor)
-        }
-        GraphValidationProblem::InvalidMaxAttempts { .. }
-        | GraphValidationProblem::InvalidPriority { .. }
-        | GraphValidationProblem::InvalidDeadline { .. } => Code(CheckProblemCode::ValueOutOfBound),
-        GraphValidationProblem::JoinTreeTooDeep { .. } => {
-            Code(CheckProblemCode::GraphJoinTreeTooDeep)
-        }
-        GraphValidationProblem::JoinTreeTooLarge { .. } => {
-            Code(CheckProblemCode::GraphJoinTreeTooLarge)
-        }
-        GraphValidationProblem::TimerDurationNotPositive { .. } => {
-            Code(CheckProblemCode::DurationNotAboveZero)
-        }
-        GraphValidationProblem::SignalWaitEndRequestForbidden { .. } => {
-            Code(CheckProblemCode::GraphSignalWaitOfEndRequest)
-        }
-        GraphValidationProblem::RunLimitFieldIsNodeReference { .. } => {
-            Code(CheckProblemCode::RunLimitKeyIsNodeReference)
-        }
-        GraphValidationProblem::OutputNodeNotRequiredByEndJoin { .. } => {
-            Code(CheckProblemCode::OutputNodeNotRequiredByEndJoin)
-        }
-        GraphValidationProblem::SinkNodeNotInEndJoin { .. } => {
-            Code(CheckProblemCode::SinkNodeNotInEndJoin)
-        }
-        GraphValidationProblem::NodeDefinitionNotInDefinitions { .. } => {
-            Code(CheckProblemCode::NodeDefinitionNotInDefinitions)
-        }
-        GraphValidationProblem::InvalidEndHooks { refusal, .. } => end_hook_route(refusal),
-        GraphValidationProblem::CheckInputsEmpty
-        | GraphValidationProblem::GraphEmpty
-        | GraphValidationProblem::InvalidStepSeq { .. }
-        | GraphValidationProblem::DependencyNotFound { .. }
-        | GraphValidationProblem::DuplicateDependency { .. }
-        | GraphValidationProblem::GraphCycleDetected
-        | GraphValidationProblem::EmptyJoin { .. }
-        | GraphValidationProblem::DuplicateInputField { .. }
-        | GraphValidationProblem::EndJoinMemberInvalid { .. }
-        | GraphValidationProblem::OutputNodeInvalid { .. }
-        | GraphValidationProblem::ValueBindingOfNodeWithoutValue { .. }
-        | GraphValidationProblem::SignalWaitNameEmpty { .. }
-        | GraphValidationProblem::InvalidStaticInput { .. }
-        | GraphValidationProblem::BuilderRaised { .. } => ClientDefect,
+        P::JoinTreeTooDeep { .. } => Code(C::GraphJoinTreeTooDeep),
+        P::JoinTreeTooLarge { .. } => Code(C::GraphJoinTreeTooLarge),
+        P::TimerDurationNotPositive { .. } => Code(C::DurationNotAboveZero),
+        P::SignalWaitEndRequestForbidden { .. } => Code(C::GraphSignalWaitOfEndRequest),
+        P::RunLimitFieldIsNodeReference { .. } => Code(C::RunLimitKeyIsNodeReference),
+        P::OutputNodeNotRequiredByEndJoin { .. } => Code(C::OutputNodeNotRequiredByEndJoin),
+        P::SinkNodeNotInEndJoin { .. } => Code(C::SinkNodeNotInEndJoin),
+        P::NodeDefinitionNotInDefinitions { .. } => Code(C::NodeDefinitionNotInDefinitions),
+        P::InvalidEndHooks { refusal, .. } => end_hook_route(refusal),
+        P::DependencyNotFound { .. }
+        | P::EndJoinMemberNotFound { .. }
+        | P::OutputNodeNotFound { .. }
+        | P::BindingSourceNotFound { .. }
+        | P::GraphCycleDetected
+        | P::CheckInputsEmpty
+        | P::GraphEmpty
+        | P::InvalidStepSeq { .. }
+        | P::DuplicateInputField { .. }
+        | P::SignalWaitNameEmpty { .. }
+        | P::InvalidStaticInput { .. }
+        | P::BuilderRaised { .. } => ClientDefect,
     }
 }
 
@@ -132,8 +119,8 @@ fn end_hook_route(refusal: &EndHookDeclarationRefusal) -> BlueprintProblemRoute 
 /// # Panics
 ///
 /// When a blueprint has a structural problem that no builder of a client can
-/// make (a dependency on a missing node, a cycle, a repeated dependency). The
-/// client binding that built it has a defect.
+/// make (a step number that is no node of the graph, a cycle, step numbers
+/// that are not dense). The client binding that built it has a defect.
 pub(crate) fn blueprint_problems(
     defs: &AppDefinitions,
     blueprints: &[BuiltBlueprint],

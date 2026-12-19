@@ -55,8 +55,14 @@ pub enum RetryCodeDeclaration {
 pub enum RetryDeclaration {
     /// The first failed attempt ends the run.
     NoRetry,
-    /// These failures start a new attempt.
-    RetryOn { codes: Vec<RetryCodeDeclaration> },
+    /// These failures start a new attempt, up to `max_attempts` attempts.
+    RetryOn {
+        codes: Vec<RetryCodeDeclaration>,
+        /// The attempts as the client declares them (the first attempt and
+        /// its retries), never coerced: the check refuses a count outside
+        /// 2 to 32,767 (`VALUE_OUT_OF_BOUND`).
+        max_attempts: i64,
+    },
 }
 
 /// The facts of one task that the rules about retry, timeout and inline steps

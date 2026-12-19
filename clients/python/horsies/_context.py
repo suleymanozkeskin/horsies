@@ -560,28 +560,35 @@ class Join:
 
 @final
 class AllOf(Join):
+    """At least one member: the type refuses an empty join. A join built with no member anyway is the check problem
+    `GRAPH_JOIN_WITHOUT_MEMBERS`."""
+
     __slots__ = ()
 
-    def __init__(self, *members: JoinMember) -> None:
+    def __init__(self, *members: *tuple[JoinMember, *tuple[JoinMember, ...]]) -> None:
         super().__init__(members)
 
 
 @final
 class AnyOf(Join):
+    """At least one member: the type refuses an empty join. A join built with no member anyway is the check problem
+    `GRAPH_JOIN_WITHOUT_MEMBERS`."""
+
     __slots__ = ()
 
-    def __init__(self, *members: JoinMember) -> None:
+    def __init__(self, *members: *tuple[JoinMember, *tuple[JoinMember, ...]]) -> None:
         super().__init__(members)
 
 
 @final
 class QuorumOf(Join):
-    """Holds when at least `min_completed` members hold (completed nodes, `.ended()` nodes, or nested joins)."""
+    """Holds when at least `min_completed` members hold (completed nodes, `.ended()` nodes, or nested joins). At least
+    one member, as `AllOf`."""
 
     __slots__ = ('_min_completed',)
     _min_completed: int
 
-    def __init__(self, min_completed: int, *members: JoinMember) -> None:
+    def __init__(self, min_completed: int, *members: *tuple[JoinMember, *tuple[JoinMember, ...]]) -> None:
         super().__init__(members)
         self._min_completed = min_completed
 

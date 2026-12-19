@@ -3126,17 +3126,21 @@ fn classify_failed_step(
     data: Option<DecodedValue>,
     error_code_id: i32,
 ) -> Result<WorkflowStepOutcomeRead, WorkflowReadError> {
-    if let Some(built_in) = BuiltInCode::from_str_code(&code) {
-        return Ok(WorkflowStepOutcomeRead::SystemFailure {
-            code: StepFailureCode::BuiltIn(built_in),
-            message,
-        });
-    }
+    // The cancel and deadline causes come first: the three
+    // `DEADLINE_PASSED_*` codes of a task deadline are also members of
+    // `BuiltInCode`, and `DeadlineCause` owns them (a passed deadline is no
+    // system failure; `BuiltInCode::is_retryable` refuses them too).
     if let Some(cause) = CancelCause::from_str_code(&code) {
         return Ok(WorkflowStepOutcomeRead::Cancelled { cause });
     }
     if let Some(cause) = DeadlineCause::from_str_code(&code) {
         return Ok(WorkflowStepOutcomeRead::DeadlinePassed { cause });
+    }
+    if let Some(built_in) = BuiltInCode::from_str_code(&code) {
+        return Ok(WorkflowStepOutcomeRead::SystemFailure {
+            code: StepFailureCode::BuiltIn(built_in),
+            message,
+        });
     }
     match WorkflowFailureCause::from_str_code(&code) {
         Some(WorkflowFailureCause::EndJoinNotMet) => match data {
@@ -3863,6 +3867,60 @@ fn decode_workflow_list_entry(row: &Row) -> Result<WorkflowListEntry, WorkflowRe
         deadline: column(row, &LIST_WORKFLOW_RUNS, "deadline").map_err(BrokerError::from)?,
         ended_at: column(row, &LIST_WORKFLOW_RUNS, "ended_at").map_err(BrokerError::from)?,
     })
+}
+
+#[cfg(test)]
+mod classify_tests {
+    use super::*;
+
+    fn classified(code: &str) -> WorkflowStepOutcomeRead {
+        let shape = |cause: String| -> WorkflowReadError {
+            panic!("a failed step with the code {code} is a row shape error: {cause}")
+        };
+        classify_failed_step(&shape, code.to_owned(), None, None, 0)
+            .unwrap_or_else(|_| panic!("the code {code} classifies"))
+    }
+
+    /// A task deadline code is in `BuiltInCode` and in `DeadlineCause`;
+    /// `DeadlineCause` owns it: the step reads `DeadlinePassed` and its end
+    /// is `DEADLINE_PASSED`, never a system failure.
+    #[test]
+    fn every_deadline_cause_classifies_as_a_passed_deadline_and_not_as_a_system_failure() {
+        for cause in DeadlineCause::ALL {
+            let outcome = classified(cause.as_str());
+            assert_eq!(
+                outcome,
+                WorkflowStepOutcomeRead::DeadlinePassed { cause },
+                "{cause:?}"
+            );
+            assert_eq!(
+                step_end_kind(WorkflowStepState::Failed, Some(&outcome)),
+                Some(RunEndKind::DeadlinePassed)
+            );
+        }
+    }
+
+    #[test]
+    fn every_cancel_cause_classifies_as_a_cancel() {
+        for cause in CancelCause::ALL {
+            assert_eq!(
+                classified(cause.as_str()),
+                WorkflowStepOutcomeRead::Cancelled { cause },
+                "{cause:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_built_in_code_of_no_other_list_classifies_as_a_system_failure() {
+        assert_eq!(
+            classified("TASK_TIMEOUT"),
+            WorkflowStepOutcomeRead::SystemFailure {
+                code: StepFailureCode::BuiltIn(BuiltInCode::TaskTimeout),
+                message: None,
+            }
+        );
+    }
 }
 
 #[cfg(test)]

@@ -101,6 +101,16 @@ function retryCodeStrings(retry: RetryInternal<AnyErrorDefinition>): {
   return { strings, checks };
 }
 
+/** The retry policy of a task for the check: its codes and its attempts as declared (the core refuses a count outside
+ * 2 to 32,767). `null` for no retry. */
+function retryCheckOf(retry: RetryInternal<AnyErrorDefinition> | undefined): unknown {
+  if (retry === undefined || retry._kind === "NONE") {
+    return null;
+  }
+
+  return { codes: retryCodeStrings(retry).checks, max_attempts: retry._maxAttempts };
+}
+
 function serializeRetry(retry: RetryInternal<AnyErrorDefinition> | undefined): unknown {
   if (retry === undefined || retry._kind === "NONE") {
     return null;
@@ -111,7 +121,7 @@ function serializeRetry(retry: RetryInternal<AnyErrorDefinition> | undefined): u
   if (retry._kind === "FIXED") {
     return {
       kind: "FIXED",
-      max_retries: retry._maxRetries,
+      max_attempts: retry._maxAttempts,
       jitter_pct: retry._jitterPct,
       retry_for: strings,
       intervals_us: (retry._intervals ?? []).map((interval) => durationToMicros(interval, "retry.intervals")),
@@ -122,7 +132,7 @@ function serializeRetry(retry: RetryInternal<AnyErrorDefinition> | undefined): u
 
   return {
     kind: "EXPONENTIAL",
-    max_retries: retry._maxRetries,
+    max_attempts: retry._maxAttempts,
     jitter_pct: retry._jitterPct,
     retry_for: strings,
     intervals_us: null,
@@ -148,14 +158,14 @@ export function storedStepOptionsText(
   const policy =
     retry._kind === "FIXED"
       ? {
-          max_retries: retry._maxRetries,
+          max_retries: retry._maxAttempts - 1,
           intervals_micros: (retry._intervals ?? []).map((interval) => durationToMicros(interval, "retry.intervals")),
           backoff_strategy: "fixed",
           jitter_percent: retry._jitterPct,
           retry_for: strings,
         }
       : {
-          max_retries: retry._maxRetries,
+          max_retries: retry._maxAttempts - 1,
           intervals_micros: [retry._base !== undefined ? durationToMicros(retry._base, "retry.base") : RETRY_DELAY_FALLBACK_MICROSECONDS],
           backoff_strategy: "exponential",
           jitter_percent: retry._jitterPct,
@@ -368,13 +378,11 @@ export function serializeDefinitions(
         published_value_names: def._published.map((p) => p.name),
       });
 
-      const retryCheck = def._retry._kind === "NONE" ? null : retryCodeStrings(def._retry).checks;
-
       taskChecksDto.push({
         task_name: def.name,
         timeout_us: durationToMicros(def._timeout, "timeout"),
         declared_error_codes: declaredErrors,
-        retry_codes: retryCheck,
+        retry: retryCheckOf(def._retry),
       });
 
       valueTypeOwners.push(
@@ -408,16 +416,11 @@ export function serializeDefinitions(
       published_value_names: [],
     });
 
-    const retryCheck =
-      def._retry === undefined || def._retry._kind === "NONE"
-        ? null
-        : retryCodeStrings(def._retry).checks;
-
     taskChecksDto.push({
       task_name: def.name,
       timeout_us: durationToMicros(def._timeout, "timeout"),
       declared_error_codes: declaredErrors,
-      retry_codes: retryCheck,
+      retry: retryCheckOf(def._retry),
     });
   }
 

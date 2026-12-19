@@ -88,13 +88,16 @@ def _retention_dict(ret: Retention) -> BridgeDict:
     return {'kind': 'PERIOD', 'days': ret._days}
 
 
-def _retry_check_entries(retry: Retry | None) -> list[dict[str, str]] | None:
+def _retry_check(retry: Retry | None) -> dict[str, object] | None:
+    """The retry policy of a task for the check: its codes and its attempts as declared (the core refuses a count outside
+    2 to 32,767). `None` for no retry."""
     if retry is None or retry._kind == 'NONE':
         return None
-    return [
+    codes = [
         {'kind': 'BUILT_IN' if isinstance(item, BuiltInCode) else 'DECLARED', 'code': retry_entry_code(item)}
         for item in retry._on
     ]
+    return {'codes': codes, 'max_attempts': retry._max_attempts}
 
 
 def _run_limit_binding(rl: RunLimit | KeyedRunLimit | None) -> dict[str, str] | None:
@@ -246,7 +249,7 @@ def compile_app_definitions(
                     'task_name': t.name,
                     'timeout_us': td_us(t._timeout),
                     'declared_error_codes': decl_codes,
-                    'retry_codes': _retry_check_entries(t._retry),
+                    'retry': _retry_check(t._retry),
                 }
             )
         elif isinstance(t, DatabaseStepTask):
@@ -267,7 +270,7 @@ def compile_app_definitions(
                     'task_name': t.name,
                     'timeout_us': td_us(t._timeout),
                     'declared_error_codes': decl_codes,
-                    'retry_codes': _retry_check_entries(t._retry),
+                    'retry': _retry_check(t._retry),
                 }
             )
 

@@ -18,6 +18,7 @@ use crate::check::{
     CheckProblemCode, RetryCodeDeclaration, RetryDeclaration, TaskCheckDeclaration,
     CHECK_INPUT_LIST_MAXIMUM,
 };
+use crate::core::task::options::retries_of_attempts;
 use crate::worker::from_manifest::AppDefinitions;
 
 /// The text of a retry code, for a message. Pure.
@@ -40,7 +41,7 @@ fn input_problems(defs: &AppDefinitions, checks: &[TaskCheckDeclaration], found:
                 "the client gave the retry facts of a task that the definitions do not list",
             );
         }
-        if let RetryDeclaration::RetryOn { codes } = &check.retry {
+        if let RetryDeclaration::RetryOn { codes, .. } = &check.retry {
             if codes.len() > CHECK_INPUT_LIST_MAXIMUM {
                 found.add(
                     CheckProblemCode::DefinitionListAboveMaximum,
@@ -56,11 +57,13 @@ fn input_problems(defs: &AppDefinitions, checks: &[TaskCheckDeclaration], found:
 }
 
 /// `RETRY_POLICY_HAS_NO_CODES`, `RETRY_CODE_NAMED_TWICE`,
-/// `RETRY_CODE_NOT_DECLARED_BY_TASK` and
-/// `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`.
+/// `RETRY_CODE_NOT_DECLARED_BY_TASK`,
+/// `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` and `VALUE_OUT_OF_BOUND` for the
+/// attempts of a policy.
 ///
 /// A policy that retries names at least one code (`Retry.none()` is the form
-/// of no retry).
+/// of no retry) and declares 2 to 32,767 attempts
+/// ([`retries_of_attempts`]).
 ///
 /// A retry code is named once. It is a retryable built-in code or an error
 /// code that this task declares. A policy that retries the crash of the own
@@ -72,10 +75,21 @@ pub(crate) fn retry_code_problems(
 ) {
     input_problems(defs, checks, found);
     for check in checks {
-        let RetryDeclaration::RetryOn { codes } = &check.retry else {
+        let RetryDeclaration::RetryOn {
+            codes,
+            max_attempts,
+        } = &check.retry
+        else {
             continue;
         };
         let owner = format!("task {}", check.task_name);
+        if let Err(refused) = retries_of_attempts(*max_attempts) {
+            found.add(
+                CheckProblemCode::ValueOutOfBound,
+                &owner,
+                &refused.to_string(),
+            );
+        }
         if codes.is_empty() {
             found.add(
                 CheckProblemCode::RetryPolicyHasNoCodes,

@@ -932,40 +932,68 @@ struct PyCoroStart {
 
 #[pymethods]
 impl PyCoroStart {
+    /// Start the coroutine. A panic of the start (a defect of the factory
+    /// that builds the coroutine) is caught and answered on the reply slot
+    /// as the defect, with its subject and cause: it never unwinds into the
+    /// loop, where the awaiting core call would wait forever.
     fn __call__(&self, py: Python<'_>) -> PyResult<()> {
+        if let Err(payload) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.start(py)))
+        {
+            let defect = crate::defect::panic_to_defect(
+                payload,
+                horsies_core::refusal::CoreComponent::HostCallback,
+            );
+            finish_coro_err(
+                &self.reply,
+                format!(
+                    "HorsiesDefect: {}: {}",
+                    defect.subject.text(),
+                    defect.cause.text()
+                ),
+            );
+        }
+        Ok(())
+    }
+}
+
+impl PyCoroStart {
+    /// The body of [`PyCoroStart::__call__`]: every failure is answered on
+    /// the reply slot.
+    fn start(&self, py: Python<'_>) {
         let Some(make) = self
             .make_coro
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
         else {
-            return Ok(());
+            return;
         };
         let coro = match make(py) {
             Ok(c) => c,
             Err(err) => {
                 finish_coro_err(&self.reply, format_py_err(py, &err));
-                return Ok(());
+                return;
             }
         };
         let ctx_mod = match py.import("contextvars") {
             Ok(m) => m,
             Err(err) => {
                 finish_coro_err(&self.reply, format_py_err(py, &err));
-                return Ok(());
+                return;
             }
         };
         let fresh_ctx = match ctx_mod.call_method0("copy_context") {
             Ok(c) => c,
             Err(err) => {
                 finish_coro_err(&self.reply, format_py_err(py, &err));
-                return Ok(());
+                return;
             }
         };
         let kwargs = PyDict::new(py);
         if let Err(err) = kwargs.set_item("context", fresh_ctx) {
             finish_coro_err(&self.reply, format_py_err(py, &err));
-            return Ok(());
+            return;
         }
         let task = match self
             .event_loop
@@ -975,7 +1003,7 @@ impl PyCoroStart {
             Ok(t) => t,
             Err(err) => {
                 finish_coro_err(&self.reply, format_py_err(py, &err));
-                return Ok(());
+                return;
             }
         };
         *self
@@ -988,7 +1016,6 @@ impl PyCoroStart {
         if let Err(err) = task.call_method1("add_done_callback", (done,)) {
             finish_coro_err(&self.reply, format_py_err(py, &err));
         }
-        Ok(())
     }
 }
 
@@ -1058,6 +1085,9 @@ where
             .map_err(|e| format_py_err(py, &e))?;
         Ok(Some(ev_copy))
     });
+    // The callbacks hold the only senders from here: when one of them ends
+    // without an answer, the sender is dropped and the wait below ends.
+    drop(reply);
     match scheduled {
         Some(Ok(Some(ev_loop))) => {
             cancel_guard.event_loop = Some(ev_loop);

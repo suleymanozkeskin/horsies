@@ -88,9 +88,10 @@ pub fn parse_task_checks(list: &Bound<'_, PyList>) -> PyResult<Vec<TaskCheckDecl
         let d = item
             .cast::<PyDict>()
             .map_err(|_| PyValueError::new_err("task_check entry must be dict"))?;
-        let retry = match opt_list(d, "retry_codes")? {
+        let retry = match opt_dict(d, "retry")? {
             None => RetryDeclaration::NoRetry,
-            Some(codes_list) => {
+            Some(policy) => {
+                let codes_list = req_list(&policy, "codes")?;
                 let mut codes = Vec::with_capacity(codes_list.len());
                 for c in codes_list.iter() {
                     let cd = c
@@ -98,7 +99,10 @@ pub fn parse_task_checks(list: &Bound<'_, PyList>) -> PyResult<Vec<TaskCheckDecl
                         .map_err(|_| PyValueError::new_err("retry_code entry must be dict"))?;
                     codes.push(parse_retry_code_decl(cd)?);
                 }
-                RetryDeclaration::RetryOn { codes }
+                RetryDeclaration::RetryOn {
+                    codes,
+                    max_attempts: req_i64(&policy, "max_attempts")?,
+                }
             }
         };
         out.push(TaskCheckDeclaration {
@@ -463,7 +467,7 @@ fn parse_declared_retry(dict: Option<&Bound<'_, PyDict>>) -> PyResult<DeclaredRe
     };
     let retry_for = extract_str_list(&req_list(d, "retry_for")?)?;
     let jitter_percent = req_u8(d, "jitter_pct")?;
-    let max_retries = req_u32(d, "max_retries")?;
+    let max_attempts = req_i64(d, "max_attempts")?;
     match req_str(d, "kind")?.as_str() {
         "FIXED" => {
             let list = req_list(d, "intervals_us")?;
@@ -473,7 +477,7 @@ fn parse_declared_retry(dict: Option<&Bound<'_, PyDict>>) -> PyResult<DeclaredRe
             }
             Ok(DeclaredRetry::Fixed {
                 intervals,
-                max_retries,
+                max_attempts,
                 jitter_percent,
                 retry_for,
             })
@@ -485,7 +489,7 @@ fn parse_declared_retry(dict: Option<&Bound<'_, PyDict>>) -> PyResult<DeclaredRe
             };
             Ok(DeclaredRetry::Exponential {
                 base: micros_duration(req_u64(d, "base_us")?),
-                max_retries,
+                max_attempts,
                 jitter_percent,
                 max_delay,
                 retry_for,

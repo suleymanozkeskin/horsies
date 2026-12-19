@@ -325,14 +325,14 @@ def test_compile_app_definitions_microsecond_retry() -> None:
     assert by_name['fixed_retry']['retry'] == {
         'kind': 'FIXED',
         'intervals_us': [1_250_000],
-        'max_retries': 3,
+        'max_attempts': 4,
         'jitter_pct': 10,
         'retry_for': ['TEMP_FAIL'],
     }
     assert by_name['exp_retry']['retry'] == {
         'kind': 'EXPONENTIAL',
         'base_us': 1_500_000,
-        'max_retries': 4,
+        'max_attempts': 5,
         'jitter_pct': 25,
         'max_delay_us': 20_500_000,
         'retry_for': ['TEMP_FAIL'],

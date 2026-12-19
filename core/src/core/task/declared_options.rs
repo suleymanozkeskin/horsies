@@ -26,8 +26,8 @@ use super::error::{
 };
 use super::execution::{ExecutionMode, GraceUse, TimeoutUse};
 use super::options::{
-    check_cancel_grace_micros, DatabaseStepOptions, RetryPolicy, RetryPolicyError, TaskOptions,
-    DEFAULT_CANCEL_GRACE_MICROS, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
+    check_cancel_grace_micros, retries_of_attempts, DatabaseStepOptions, RetryPolicy,
+    RetryPolicyError, TaskOptions, DEFAULT_CANCEL_GRACE_MICROS, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
 };
 
 /// Validate `max_attempts` against `horsies_task_runs_max_attempts_range` (`1..=32,767`).
@@ -69,18 +69,23 @@ pub enum DeclaredMaxDelay {
 pub enum DeclaredRetry {
     /// The task does not retry.
     NoRetry,
-    /// One wait per retry (or one constant wait repeated for `max_retries`),
+    /// One wait per retry (or one constant wait repeated for each retry),
     /// each at least 1 second (whole microseconds).
     Fixed {
         intervals: Vec<Duration>,
-        max_retries: u32,
+        /// The attempts as the client declares them (the first attempt and
+        /// its retries); the check refuses a count outside
+        /// [`super::options::RETRY_POLICY_ATTEMPTS_MINIMUM`] to
+        /// [`super::options::RETRY_POLICY_ATTEMPTS_MAXIMUM`].
+        max_attempts: i64,
         jitter_percent: u8,
         retry_for: Vec<String>,
     },
     /// A base wait (at least 1 second, whole microseconds) that doubles with each retry.
     Exponential {
         base: Duration,
-        max_retries: u32,
+        /// The attempts as the client declares them, as for `Fixed`.
+        max_attempts: i64,
         jitter_percent: u8,
         max_delay: DeclaredMaxDelay,
         retry_for: Vec<String>,
@@ -261,21 +266,25 @@ fn checked_retry(
         DeclaredRetry::NoRetry => return Ok(CheckedRetry::NoRetry),
         DeclaredRetry::Fixed {
             intervals,
-            max_retries,
+            max_attempts,
             jitter_percent,
             retry_for,
         } => (
-            RetryPolicy::fixed(intervals.clone(), *max_retries, *jitter_percent),
+            retries_of_attempts(*max_attempts).and_then(|max_retries| {
+                RetryPolicy::fixed(intervals.clone(), max_retries, *jitter_percent)
+            }),
             retry_for,
         ),
         DeclaredRetry::Exponential {
             base,
-            max_retries,
+            max_attempts,
             jitter_percent,
             max_delay,
             retry_for,
         } => (
-            exponential_policy(*base, *max_retries, *jitter_percent, *max_delay),
+            retries_of_attempts(*max_attempts).and_then(|max_retries| {
+                exponential_policy(*base, max_retries, *jitter_percent, *max_delay)
+            }),
             retry_for,
         ),
     };
@@ -437,7 +446,7 @@ mod tests {
     fn fixed_retry(codes: &[&str]) -> DeclaredRetry {
         DeclaredRetry::Fixed {
             intervals: vec![Duration::from_secs(60)],
-            max_retries: 1,
+            max_attempts: 2,
             jitter_percent: 25,
             retry_for: codes.iter().map(|code| (*code).to_owned()).collect(),
         }
@@ -462,7 +471,7 @@ mod tests {
                     Duration::from_secs(300),
                     Duration::from_secs(900),
                 ],
-                max_retries: 3,
+                max_attempts: 4,
                 jitter_percent: 25,
                 retry_for: vec!["TASK_TIMEOUT".to_owned(), "CARD_DECLINED".to_owned()],
             },
@@ -482,7 +491,7 @@ mod tests {
         let options = accepted(DeclaredTaskOptions {
             retry: DeclaredRetry::Exponential {
                 base: Duration::from_millis(1_500),
-                max_retries: 5,
+                max_attempts: 6,
                 jitter_percent: 15,
                 max_delay: DeclaredMaxDelay::Duration(Duration::from_secs(2 * 86_400)),
                 retry_for: vec!["WORKER_CRASHED".to_owned()],
@@ -520,11 +529,11 @@ mod tests {
 
     #[test]
     fn a_retry_policy_that_breaks_a_rule_is_hrs_102() {
-        let over_max = crate::core::task::options::MAX_RETRIES + 1;
+        let over_max = crate::core::task::options::RETRY_POLICY_ATTEMPTS_MAXIMUM + 1;
         let refusals = refusals_of(DeclaredTaskOptions {
             retry: DeclaredRetry::Exponential {
                 base: Duration::from_secs(30),
-                max_retries: over_max,
+                max_attempts: over_max,
                 jitter_percent: 25,
                 max_delay: DeclaredMaxDelay::NoCap,
                 retry_for: vec!["WORKER_CRASHED".to_owned()],
@@ -534,7 +543,7 @@ mod tests {
         assert!(matches!(
             refusals.as_slice(),
             [DeclaredOptionRefusal::RetryPolicy(
-                RetryPolicyError::MaxRetriesOutOfRange(n)
+                RetryPolicyError::MaxAttemptsOutOfRange(n)
             )] if *n == over_max
         ));
         assert_eq!(
@@ -545,7 +554,7 @@ mod tests {
         let accepted_max = accepted(DeclaredTaskOptions {
             retry: DeclaredRetry::Exponential {
                 base: Duration::from_secs(30),
-                max_retries: crate::core::task::options::MAX_RETRIES,
+                max_attempts: crate::core::task::options::RETRY_POLICY_ATTEMPTS_MAXIMUM,
                 jitter_percent: 25,
                 max_delay: DeclaredMaxDelay::Duration(Duration::from_secs(600)),
                 retry_for: vec!["WORKER_CRASHED".to_owned()],
@@ -559,11 +568,52 @@ mod tests {
     }
 
     #[test]
+    fn the_declared_attempts_are_two_to_32767_and_the_retries_are_one_fewer() {
+        use crate::core::task::options::{MAX_RETRIES, RETRY_POLICY_ATTEMPTS_MAXIMUM};
+        let with_attempts = |max_attempts: i64| DeclaredTaskOptions {
+            retry: DeclaredRetry::Fixed {
+                intervals: vec![Duration::from_secs(60)],
+                max_attempts,
+                jitter_percent: 0,
+                retry_for: vec!["WORKER_CRASHED".to_owned()],
+            },
+            ..declared()
+        };
+        for refused in [
+            i64::MIN,
+            -5,
+            0,
+            1,
+            RETRY_POLICY_ATTEMPTS_MAXIMUM + 1,
+            40_000,
+            i64::MAX,
+        ] {
+            let refusals = refusals_of(with_attempts(refused));
+            assert!(
+                matches!(
+                    refusals.as_slice(),
+                    [DeclaredOptionRefusal::RetryPolicy(
+                        RetryPolicyError::MaxAttemptsOutOfRange(n)
+                    )] if *n == refused
+                ),
+                "{refused}: {refusals:?}"
+            );
+        }
+        for (attempts, retries) in [(2, 1), (RETRY_POLICY_ATTEMPTS_MAXIMUM, MAX_RETRIES)] {
+            let options = accepted(with_attempts(attempts));
+            assert_eq!(
+                options.retry_policy.map(|policy| policy.max_retries),
+                Some(retries)
+            );
+        }
+    }
+
+    #[test]
     fn a_max_delay_of_zero_is_hrs_102() {
         let refusals = refusals_of(DeclaredTaskOptions {
             retry: DeclaredRetry::Exponential {
                 base: Duration::from_secs(30),
-                max_retries: 3,
+                max_attempts: 4,
                 jitter_percent: 25,
                 max_delay: DeclaredMaxDelay::Duration(Duration::ZERO),
                 retry_for: vec!["WORKER_CRASHED".to_owned()],
@@ -756,7 +806,7 @@ mod tests {
             timeout_micros: 1,
             retry: DeclaredRetry::Fixed {
                 intervals: vec![Duration::from_secs(60)],
-                max_retries: 1,
+                max_attempts: 2,
                 jitter_percent: 0,
                 retry_for: Vec::new(),
             },
@@ -809,7 +859,7 @@ mod tests {
                 cancel_grace_micros: DeclaredMicroseconds::Set(1_000_000),
                 retry: DeclaredRetry::Fixed {
                     intervals: vec![Duration::ZERO],
-                    max_retries: 1,
+                    max_attempts: 2,
                     jitter_percent: 25,
                     retry_for: vec!["lower_case".to_owned()],
                 },

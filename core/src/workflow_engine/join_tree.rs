@@ -334,10 +334,12 @@ fn validate_end_level(
     for member in &tree.members {
         match member {
             GraphJoinMember::Step(edge) => {
-                if !node_by_seq.contains_key(&edge.from_step_seq)
-                    || !seen_here.insert(edge.from_step_seq)
-                {
-                    problems.push(GraphValidationProblem::EndJoinMemberInvalid {
+                if !node_by_seq.contains_key(&edge.from_step_seq) {
+                    problems.push(GraphValidationProblem::EndJoinMemberNotFound {
+                        member_step_seq: edge.from_step_seq,
+                    });
+                } else if !seen_here.insert(edge.from_step_seq) {
+                    problems.push(GraphValidationProblem::EndJoinMemberRepeated {
                         member_step_seq: edge.from_step_seq,
                     });
                 } else {

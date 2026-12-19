@@ -939,12 +939,56 @@ fn retry_check(
         task_name: task.to_owned(),
         timeout: Duration::from_secs(30),
         declared_error_codes: declared.iter().map(|code| (*code).to_owned()).collect(),
-        retry: RetryDeclaration::RetryOn { codes },
+        retry: RetryDeclaration::RetryOn {
+            codes,
+            max_attempts: 3,
+        },
     }
 }
 
 fn declared(code: &str) -> RetryCodeDeclaration {
     RetryCodeDeclaration::Declared(code.to_owned())
+}
+
+/// The problems of the clean fixture whose one task declares a retry policy
+/// of `max_attempts` attempts.
+fn attempts_problems(max_attempts: i64) -> Vec<CheckProblemCode> {
+    let mut fixture = Fixture::clean();
+    fixture.task_checks = vec![TaskCheckDeclaration {
+        task_name: "t.a".to_owned(),
+        timeout: Duration::from_secs(30),
+        declared_error_codes: vec!["MY_ERROR".to_owned()],
+        retry: RetryDeclaration::RetryOn {
+            codes: vec![declared("MY_ERROR")],
+            max_attempts,
+        },
+    }];
+    fixture.problems()
+}
+
+#[test]
+fn retry_attempts_outside_2_to_32767_are_value_out_of_bound() {
+    use crate::core::task::options::{
+        RETRY_POLICY_ATTEMPTS_MAXIMUM, RETRY_POLICY_ATTEMPTS_MINIMUM,
+    };
+    for refused in [
+        i64::MIN,
+        -5,
+        0,
+        RETRY_POLICY_ATTEMPTS_MINIMUM - 1,
+        RETRY_POLICY_ATTEMPTS_MAXIMUM + 1,
+        40_000,
+        i64::MAX,
+    ] {
+        assert_eq!(
+            attempts_problems(refused),
+            vec![CheckProblemCode::ValueOutOfBound],
+            "{refused}"
+        );
+    }
+    for accepted in [RETRY_POLICY_ATTEMPTS_MINIMUM, RETRY_POLICY_ATTEMPTS_MAXIMUM] {
+        assert_eq!(attempts_problems(accepted), Vec::new(), "{accepted}");
+    }
 }
 
 rule_case!(
@@ -1490,6 +1534,143 @@ fn a_quorum_of_zero_is_not_the_above_dependency_count_code() {
     assert!(!fixture
         .problems()
         .contains(&CheckProblemCode::QuorumAboveDependencyCount));
+}
+
+// --- graph blueprints that a builder makes: each cause has its own code ---
+
+/// The check problems of the clean fixture with `blueprint`.
+fn blueprint_problems_of(blueprint: GraphBlueprint) -> Vec<CheckProblemCode> {
+    let mut fixture = Fixture::clean();
+    set_blueprint(&mut fixture, blueprint);
+    fixture.problems()
+}
+
+fn one_second_sleep(seq: i32, id: &str, dependencies: Vec<GraphEdge>) -> GraphNodeSpec {
+    GraphNodeSpec::sleep(
+        seq,
+        id,
+        GraphTimerTarget::after_duration(Duration::from_secs(1)),
+        dependencies,
+    )
+}
+
+#[test]
+fn an_end_join_without_members_is_graph_join_without_members() {
+    let found = blueprint_problems_of(bp(
+        vec![node(1, "a", vec![])],
+        GraphEndRule::all_of(None, vec![]),
+    ));
+    assert_eq!(found, vec![CheckProblemCode::GraphJoinWithoutMembers]);
+}
+
+#[test]
+fn a_join_node_without_members_is_graph_join_without_members() {
+    let empty_join = GraphNodeSpec::join(
+        2,
+        "j",
+        crate::workflow_engine::graph_runtime::GraphJoinRule::AllOf,
+        vec![],
+    );
+    let found = blueprint_problems_of(bp(vec![node(1, "a", vec![]), empty_join], both_end()));
+    assert_eq!(found, vec![CheckProblemCode::GraphJoinWithoutMembers]);
+}
+
+#[test]
+fn a_dependency_named_twice_is_graph_join_member_repeated() {
+    let twice = node(
+        2,
+        "b",
+        vec![GraphEdge::succeeded(1), GraphEdge::succeeded(1)],
+    );
+    let found = blueprint_problems_of(bp(
+        vec![node(1, "a", vec![]), twice],
+        GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+    ));
+    assert_eq!(found, vec![CheckProblemCode::GraphJoinMemberRepeated]);
+}
+
+#[test]
+fn an_end_join_member_named_twice_is_graph_join_member_repeated() {
+    let found = blueprint_problems_of(bp(
+        vec![node(1, "a", vec![])],
+        GraphEndRule::all_of(
+            Some(1),
+            vec![GraphEdge::succeeded(1), GraphEdge::succeeded(1)],
+        ),
+    ));
+    assert_eq!(found, vec![CheckProblemCode::GraphJoinMemberRepeated]);
+}
+
+#[test]
+fn an_output_node_without_a_value_is_output_node_has_no_value() {
+    let found = blueprint_problems_of(bp(
+        vec![node(1, "a", vec![]), one_second_sleep(2, "s", vec![])],
+        GraphEndRule::all_of(
+            Some(2),
+            vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
+        ),
+    ));
+    assert_eq!(found, vec![CheckProblemCode::OutputNodeHasNoValue]);
+}
+
+#[test]
+fn a_value_of_a_node_without_a_value_is_node_value_of_node_without_value() {
+    let found = blueprint_problems_of(bp(
+        vec![
+            one_second_sleep(1, "s", vec![]),
+            value_reader(vec![GraphEdge::succeeded(1)]),
+        ],
+        GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+    ));
+    assert_eq!(found, vec![CheckProblemCode::NodeValueOfNodeWithoutValue]);
+}
+
+#[test]
+fn a_step_number_that_is_no_node_of_the_graph_is_a_defect_of_the_client() {
+    let not_found = [
+        GraphValidationProblem::DependencyNotFound {
+            step_seq: 1,
+            dep_step_seq: 9,
+        },
+        GraphValidationProblem::EndJoinMemberNotFound { member_step_seq: 9 },
+        GraphValidationProblem::OutputNodeNotFound { output_step_seq: 9 },
+        GraphValidationProblem::BindingSourceNotFound {
+            step_seq: 1,
+            field: "x".to_owned(),
+            source_step_seq: 9,
+        },
+    ];
+    for problem in &not_found {
+        assert_eq!(
+            crate::check::rules::route_of(problem),
+            crate::check::rules::BlueprintProblemRoute::ClientDefect,
+            "{problem:?}"
+        );
+    }
+}
+
+#[test]
+fn a_binding_of_a_step_number_that_is_no_node_is_binding_source_not_found() {
+    let mut reader = value_reader(vec![GraphEdge::succeeded(1)]);
+    if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut reader.kind {
+        spec.input_bindings = vec![NodeInputBinding::NodeValue {
+            field: "x".to_owned(),
+            source_step_seq: 9,
+        }];
+    }
+    let problems = crate::workflow_engine::graph_runtime::validate_graph_blueprint(&bp(
+        vec![node(1, "a", vec![]), reader],
+        GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+    ))
+    .expect_err("a binding of step 9 is refused");
+    assert_eq!(
+        problems,
+        vec![GraphValidationProblem::BindingSourceNotFound {
+            step_seq: 2,
+            field: "x".to_owned(),
+            source_step_seq: 9,
+        }]
+    );
 }
 
 rule_case!(

@@ -815,6 +815,15 @@ pub enum CheckProblemCode {
     CronExpressionMalformed,
     /// A duration is not a whole number of seconds (the interval of a schedule).
     DurationNotWholeSeconds,
+    /// A join of a graph has no member (a join node with no `waits_for`, or an empty join in a `waits_for`, a nested
+    /// join or the end join).
+    GraphJoinWithoutMembers,
+    /// One level of a join of a graph (a `waits_for` or the end join) names the same node twice.
+    GraphJoinMemberRepeated,
+    /// The output of the end of a graph is a node that gives no value (a sleep or a join).
+    OutputNodeHasNoValue,
+    /// A node input reads the value of a node that gives no value (a sleep or a join).
+    NodeValueOfNodeWithoutValue,
 }
 
 impl CheckProblemCode {

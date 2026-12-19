@@ -384,13 +384,16 @@ core/src/core/task/execution.rs	13	MIN_CANCEL_GRACE_MICROS	i64	1	no
 core/src/core/task/execution.rs	17	MAX_CANCEL_GRACE_MICROS	i64	i64::MAX	no
 core/src/core/task/options.rs	11	DEFAULT_CANCEL_GRACE_MICROS	u64	1_000_000	yes
 core/src/core/task/options.rs	37	MAX_RETRIES	u32	32_766	no
-core/src/core/task/options.rs	40	MIN_MAX_ATTEMPTS	i16	1	no
-core/src/core/task/options.rs	43	MAX_MAX_ATTEMPTS	i16	32_767	no
-core/src/core/task/options.rs	46	DEFAULT_FIXED_JITTER_PERCENT	u8	0	no
-core/src/core/task/options.rs	49	MIN_RETRY_INTERVAL_MICROS	u64	1_000_000	yes
-core/src/core/task/options.rs	52	MAX_RETRY_DURATION_MICROS	u64	i64::MAX as u64	no
-core/src/core/task/options.rs	55	MAX_JITTER_PERCENT	u8	100	no
-core/src/core/task/options.rs	58	NANOS_PER_MICRO	u32	1_000	no
+core/src/core/task/options.rs	41	MIN_RETRIES	u32	1	no
+core/src/core/task/options.rs	45	RETRY_POLICY_ATTEMPTS_MINIMUM	i64	MIN_RETRIES as i64 + 1	yes
+core/src/core/task/options.rs	49	RETRY_POLICY_ATTEMPTS_MAXIMUM	i64	MAX_RETRIES as i64 + 1	yes
+core/src/core/task/options.rs	65	MIN_MAX_ATTEMPTS	i16	1	no
+core/src/core/task/options.rs	68	MAX_MAX_ATTEMPTS	i16	32_767	no
+core/src/core/task/options.rs	71	DEFAULT_FIXED_JITTER_PERCENT	u8	0	no
+core/src/core/task/options.rs	74	MIN_RETRY_INTERVAL_MICROS	u64	1_000_000	yes
+core/src/core/task/options.rs	77	MAX_RETRY_DURATION_MICROS	u64	i64::MAX as u64	no
+core/src/core/task/options.rs	80	MAX_JITTER_PERCENT	u8	100	no
+core/src/core/task/options.rs	83	NANOS_PER_MICRO	u32	1_000	no
 core/src/core/task/result_blocks.rs	21	RESULT_BLOCK_BYTES	usize	1 << 20	no
 core/src/core/task/result_blocks.rs	77	MIN_STORED_SIZE	u64	2 * 1024 * 1024	no
 core/src/core/value_codec.rs	27	VALUE_CODEC_HEADER_LENGTH	usize	1	no
@@ -870,7 +873,7 @@ core/src/workflow_engine/stored_input.rs	35	FIRST_SEGMENT	i32	1	no
 clients/rust/horsies/src/caller_adapter.rs	180	HEX	&[u8; 16]	b"0123456789abcdef"	no
 clients/rust/horsies/src/child.rs	21	CHILD_REFUSED_EXIT_CODE	i32	2	no
 clients/rust/horsies/src/client.rs	155	DAY	Duration	Duration::from_secs(24 * 60 * 60)	no
-clients/rust/horsies/src/compile.rs	962	DAY	u64	24 * 60 * 60	no
+clients/rust/horsies/src/compile.rs	983	DAY	u64	24 * 60 * 60	no
 clients/rust/horsies/src/definitions.rs	2136	DEFAULT_CANCEL_GRACE	Duration	Duration::from_secs(5)	yes
 clients/rust/horsies/src/definitions.rs	2139	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
 clients/rust/horsies/src/error_codec.rs	698	END_HOOK_INPUT_VERSION	u8	2	no
@@ -883,9 +886,9 @@ clients/rust/macros/src/lib.rs	22	CODE_BYTES_MAXIMUM	usize	64	no
 clients/rust/macros/src/workflow.rs	11	NESTING_BOUND	usize	128	yes
 clients/python/bridge/src/bridge/blocking.rs	28	SIGNAL_CHECK_SLICE	Duration	Duration::from_millis(100)	no
 clients/python/bridge/src/bridge/blocking.rs	34	BLOCKING_CALL_BOUND	Duration	Duration::from_secs(30 * 60)	no
-clients/python/bridge/src/bridge/completion_queue.rs	45	MAX_CALLS_IN_FLIGHT_PER_LOOP	usize	65_536	no
-clients/python/bridge/src/bridge/completion_queue.rs	49	MAX_DRAIN_BATCH	usize	4_096	no
-clients/python/bridge/src/bridge/completion_queue.rs	53	WAKE_READ_BYTES	usize	64	no
+clients/python/bridge/src/bridge/completion_queue.rs	48	MAX_CALLS_IN_FLIGHT_PER_LOOP	usize	65_536	no
+clients/python/bridge/src/bridge/completion_queue.rs	52	MAX_DRAIN_BATCH	usize	4_096	no
+clients/python/bridge/src/bridge/completion_queue.rs	56	WAKE_READ_BYTES	usize	64	no
 clients/python/bridge/src/encode/blocks.rs	10	BLOCK_BYTES	usize	1 << 20	no
 clients/python/bridge/src/encode/text.rs	15	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
 clients/python/bridge/src/encode/text.rs	117	HEX	&[u8; 16]	b"0123456789abcdef"	no

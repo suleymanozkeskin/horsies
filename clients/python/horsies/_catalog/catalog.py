@@ -1279,6 +1279,18 @@ class CheckProblemCode(Enum):
     DURATION_NOT_WHOLE_SECONDS = 'DURATION_NOT_WHOLE_SECONDS'
     """A duration is not a whole number of seconds (the interval of a schedule fires at whole seconds)."""
 
+    GRAPH_JOIN_WITHOUT_MEMBERS = 'GRAPH_JOIN_WITHOUT_MEMBERS'
+    """A join of a graph has no member: a join node with no `waits_for`, or a join (in a `waits_for`, a nested join or `g.end(completes_when=...)`) with an empty member list."""
+
+    GRAPH_JOIN_MEMBER_REPEATED = 'GRAPH_JOIN_MEMBER_REPEATED'
+    """One level of a join of a graph (a `waits_for` or `g.end(completes_when=...)`) names the same node twice."""
+
+    OUTPUT_NODE_HAS_NO_VALUE = 'OUTPUT_NODE_HAS_NO_VALUE'
+    """`g.end(output=...)` names a node that gives no value (a sleep or a join)."""
+
+    NODE_VALUE_OF_NODE_WITHOUT_VALUE = 'NODE_VALUE_OF_NODE_WITHOUT_VALUE'
+    """A node input reads the value (`node.value()` or `values_of(...)`) of a node that gives no value (a sleep or a join)."""
+
 
 class ClientFamily(Enum):
     """The client library that installed a database."""

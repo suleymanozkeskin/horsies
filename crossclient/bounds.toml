@@ -627,9 +627,9 @@ kind = "CALLER_CAP"
 status = "reasoned"
 reason = "The fewest attempts of a retry policy: the first attempt and one more; `Retry.none()` is no policy."
 no_limit = "none: a policy of one attempt is `Retry.none()`, so a smaller count is refused as `VALUE_OUT_OF_BOUND`."
-reason_source = "the docstring of `RETRY_ATTEMPTS_MINIMUM` (`Retry.none()` is the policy of one attempt)"
+reason_source = "core/src/core/task/options.rs `RETRY_POLICY_ATTEMPTS_MINIMUM` (the first attempt and `MIN_RETRIES` retries; `Retry.none()` is the policy of one attempt)"
 uses = [
-  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "RETRY_ATTEMPTS_MINIMUM", expr = "2" },
+  { language = "core", file = "core/src/core/task/options.rs", name = "RETRY_POLICY_ATTEMPTS_MINIMUM", expr = "MIN_RETRIES as i64 + 1" },
 ]
 
 [[bound]]
@@ -641,8 +641,8 @@ status = "reasoned"
 reason = "The most attempts of a retry policy: the core stores the attempt count as a signed 16-bit integer."
 reason_source = "core/src/core/defaults.rs `MAX_ATTEMPTS_MAX`; the `max_attempts: i16` columns of the broker"
 uses = [
-  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "RETRY_ATTEMPTS_MAXIMUM", expr = "32_767" },
   { language = "core", file = "core/src/core/defaults.rs", name = "MAX_ATTEMPTS_MAX", expr = "32_767" },
+  { language = "core", file = "core/src/core/task/options.rs", name = "RETRY_POLICY_ATTEMPTS_MAXIMUM", expr = "MAX_RETRIES as i64 + 1" },
 ]
 
 [[bound]]

@@ -140,7 +140,9 @@ pub struct RunLimitBindingDto {
 #[derive(Debug, Deserialize)]
 pub struct RetryDto {
     pub kind: String,
-    pub max_retries: u32,
+    /// The attempts as the client declares them; the core refuses a count
+    /// outside 2 to 32,767.
+    pub max_attempts: i64,
     pub jitter_pct: u8,
     pub retry_for: Vec<String>,
     pub intervals_us: Option<Vec<u64>>,
@@ -273,7 +275,16 @@ pub struct TaskCheckDto {
     pub task_name: String,
     pub timeout_us: u64,
     pub declared_error_codes: Vec<String>,
-    pub retry_codes: Option<Vec<RetryCodeDto>>,
+    /// The retry policy for the check: absent for no retry.
+    pub retry: Option<RetryCheckDto>,
+}
+
+/// The retry policy of a task for the check: its codes and its attempts as
+/// declared.
+#[derive(Debug, Deserialize)]
+pub struct RetryCheckDto {
+    pub codes: Vec<RetryCodeDto>,
+    pub max_attempts: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -578,7 +589,7 @@ fn convert_declared_retry(dto: Option<RetryDto>) -> Result<DeclaredRetry, String
                 .collect();
             Ok(DeclaredRetry::Fixed {
                 intervals,
-                max_retries: d.max_retries,
+                max_attempts: d.max_attempts,
                 jitter_percent: d.jitter_pct,
                 retry_for: d.retry_for,
             })
@@ -594,7 +605,7 @@ fn convert_declared_retry(dto: Option<RetryDto>) -> Result<DeclaredRetry, String
             };
             Ok(DeclaredRetry::Exponential {
                 base,
-                max_retries: d.max_retries,
+                max_attempts: d.max_attempts,
                 jitter_percent: d.jitter_pct,
                 max_delay,
                 retry_for: d.retry_for,
@@ -751,14 +762,18 @@ fn convert_cluster_settings(dto: ClusterSettingsDto) -> ClusterSettingsDeclarati
 }
 
 fn convert_task_check(dto: TaskCheckDto) -> Result<TaskCheckDeclaration, String> {
-    let retry = match dto.retry_codes {
+    let retry = match dto.retry {
         None => RetryDeclaration::NoRetry,
-        Some(list) => {
-            let codes = list
+        Some(policy) => {
+            let codes = policy
+                .codes
                 .into_iter()
                 .map(convert_retry_code)
                 .collect::<Result<Vec<_>, _>>()?;
-            RetryDeclaration::RetryOn { codes }
+            RetryDeclaration::RetryOn {
+                codes,
+                max_attempts: policy.max_attempts,
+            }
         }
     };
     Ok(TaskCheckDeclaration {

@@ -36,6 +36,31 @@ pub fn check_cancel_grace_micros(micros: u64) -> Result<u64, CancelGraceOutOfRan
 /// The largest `max_retries` of a retry policy (`smallint` storage ceiling minus 1 initial attempt).
 pub const MAX_RETRIES: u32 = 32_766;
 
+/// The fewest `max_retries` of a retry policy: a policy retries at least
+/// once (`Retry.none()` is the form of no retry).
+pub const MIN_RETRIES: u32 = 1;
+
+/// The fewest attempts that a retry policy declares: the first attempt and
+/// [`MIN_RETRIES`] retries.
+pub const RETRY_POLICY_ATTEMPTS_MINIMUM: i64 = MIN_RETRIES as i64 + 1;
+
+/// The most attempts that a retry policy declares: the first attempt and
+/// [`MAX_RETRIES`] retries (the `smallint` ceiling of a stored attempt count).
+pub const RETRY_POLICY_ATTEMPTS_MAXIMUM: i64 = MAX_RETRIES as i64 + 1;
+
+/// The retries of a retry policy that declares `max_attempts` attempts (the
+/// first attempt and its retries), as a client declares the count. Pure.
+///
+/// Errors: [`RetryPolicyError::MaxAttemptsOutOfRange`] outside
+/// [`RETRY_POLICY_ATTEMPTS_MINIMUM`] to [`RETRY_POLICY_ATTEMPTS_MAXIMUM`].
+pub fn retries_of_attempts(max_attempts: i64) -> Result<u32, RetryPolicyError> {
+    match (RETRY_POLICY_ATTEMPTS_MINIMUM..=RETRY_POLICY_ATTEMPTS_MAXIMUM).contains(&max_attempts) {
+        true => u32::try_from(max_attempts - 1)
+            .map_err(|_| RetryPolicyError::MaxAttemptsOutOfRange(max_attempts)),
+        false => Err(RetryPolicyError::MaxAttemptsOutOfRange(max_attempts)),
+    }
+}
+
 /// Minimum `max_attempts` stored on `horsies_task_runs.max_attempts` (`Retry.none()` = 1).
 pub const MIN_MAX_ATTEMPTS: i16 = 1;
 
@@ -108,8 +133,13 @@ pub struct RetryPolicy {
 /// Validation error for [`RetryPolicy`] construction.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RetryPolicyError {
-    #[error("max_retries must be between 1 and {MAX_RETRIES}, got {0}")]
+    #[error("max_retries must be between {MIN_RETRIES} and {MAX_RETRIES}, got {0}")]
     MaxRetriesOutOfRange(u32),
+
+    #[error(
+        "max_attempts is {0}; it is {RETRY_POLICY_ATTEMPTS_MINIMUM} to {RETRY_POLICY_ATTEMPTS_MAXIMUM} (the first attempt and its retries)"
+    )]
+    MaxAttemptsOutOfRange(i64),
 
     #[error("intervals_micros must not be empty")]
     EmptyIntervals,
@@ -149,7 +179,7 @@ impl RetryPolicy {
         max_retries: u32,
         jitter_percent: u8,
     ) -> Result<Self, RetryPolicyError> {
-        if max_retries == 0 || max_retries > MAX_RETRIES {
+        if !(MIN_RETRIES..=MAX_RETRIES).contains(&max_retries) {
             return Err(RetryPolicyError::MaxRetriesOutOfRange(max_retries));
         }
         if intervals.is_empty() {
@@ -212,7 +242,7 @@ impl RetryPolicy {
         if base_micros < MIN_RETRY_INTERVAL_MICROS {
             return Err(RetryPolicyError::IntervalBelowMinimum(base_micros));
         }
-        if max_retries == 0 || max_retries > MAX_RETRIES {
+        if !(MIN_RETRIES..=MAX_RETRIES).contains(&max_retries) {
             return Err(RetryPolicyError::MaxRetriesOutOfRange(max_retries));
         }
         if jitter_percent > MAX_JITTER_PERCENT {
@@ -245,7 +275,7 @@ impl RetryPolicy {
 
     /// Validate internal consistency (used after deserialization).
     pub fn validate(&self) -> Result<(), RetryPolicyError> {
-        if self.max_retries == 0 || self.max_retries > MAX_RETRIES {
+        if !(MIN_RETRIES..=MAX_RETRIES).contains(&self.max_retries) {
             return Err(RetryPolicyError::MaxRetriesOutOfRange(self.max_retries));
         }
         if self.intervals_micros.is_empty() {

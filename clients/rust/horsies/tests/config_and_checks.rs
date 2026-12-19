@@ -592,6 +592,155 @@ impl Graph for BadGraphQuorumZero {
     }
 }
 
+macro_rules! bad_graph {
+    ($name:ident, $text:literal, |$g:ident| $build:block) => {
+        struct $name;
+        impl Graph for $name {
+            const NAME: &'static str = $text;
+            const VERSION: u16 = 1;
+            const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+            type Input = ();
+            type Output = ();
+            fn spec() -> GraphSpec<Self> {
+                GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ())
+                    .queue(Q_DEFAULT)
+                    .retention(Retention::days(7))
+            }
+            fn build($g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> $build
+        }
+    };
+}
+
+bad_graph!(BadGraphEmptyEndJoin, "bad_graph_empty_end_join", |g| {
+    let a = g.task("a", HighQueueTask::call(()));
+    g.end(&a, AllOf::new())
+});
+
+bad_graph!(BadGraphEmptyJoinNode, "bad_graph_empty_join_node", |g| {
+    let a = g.task("a", HighQueueTask::call(()));
+    let empty = g.join("j", AllOf::new());
+    g.end(&a, AllOf::new().completed(&a).completed(&empty))
+});
+
+bad_graph!(BadGraphDependencyTwice, "bad_graph_dependency_twice", |g| {
+    let a = g.task("a", HighQueueTask::call(()));
+    let b = g.task_after(
+        "b",
+        HighQueueTask::call(()),
+        AllOf::new().completed(&a).completed(&a),
+    );
+    g.end(&b, AllOf::new().completed(&b))
+});
+
+bad_graph!(BadGraphEndMemberTwice, "bad_graph_end_member_twice", |g| {
+    let a = g.task("a", HighQueueTask::call(()));
+    g.end(&a, AllOf::new().completed(&a).completed(&a))
+});
+
+struct OneAttemptRetryTask;
+impl Task for OneAttemptRetryTask {
+    const NAME: &'static str = "one_attempt_retry_task";
+    type Input = ();
+    type Output = ();
+    type Error = WorkErr;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(Q_DEFAULT)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::fixed(1, Duration::from_secs(1)).on(WorkErr::TRANSIENT))
+            .retention(Retention::days(7))
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<WorkErr>> {
+        Ok(())
+    }
+}
+
+struct OverMostAttemptsRetryTask;
+impl Task for OverMostAttemptsRetryTask {
+    const NAME: &'static str = "over_most_attempts_retry_task";
+    type Input = ();
+    type Output = ();
+    type Error = WorkErr;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(Q_DEFAULT)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::fixed(32_768, Duration::from_secs(1)).on(WorkErr::TRANSIENT))
+            .retention(Retention::days(7))
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<WorkErr>> {
+        Ok(())
+    }
+}
+
+/// The codes and subjects of a refused check, in their order.
+fn codes_and_subjects(err: &horsies::InvalidConfig) -> Vec<(CheckProblemCode, String)> {
+    err.problems
+        .iter()
+        .map(|problem| (problem.code, problem.subject.text.clone()))
+        .collect()
+}
+
+#[test]
+fn each_blueprint_mistake_of_the_builder_has_its_own_code() {
+    let cases: [(Definitions, CheckProblemCode); 4] = [
+        (
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .graph::<BadGraphEmptyEndJoin>(),
+            CheckProblemCode::GraphJoinWithoutMembers,
+        ),
+        (
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .graph::<BadGraphEmptyJoinNode>(),
+            CheckProblemCode::GraphJoinWithoutMembers,
+        ),
+        (
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .graph::<BadGraphDependencyTwice>(),
+            CheckProblemCode::GraphJoinMemberRepeated,
+        ),
+        (
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .graph::<BadGraphEndMemberTwice>(),
+            CheckProblemCode::GraphJoinMemberRepeated,
+        ),
+    ];
+    for (definitions, code) in cases {
+        let err = horsies::check(&definitions).expect_err("the mistake is refused");
+        let codes: Vec<CheckProblemCode> =
+            err.problems.iter().map(|problem| problem.code).collect();
+        assert_eq!(codes, vec![code], "{err:?}");
+    }
+}
+
+#[test]
+fn a_retry_policy_outside_2_to_32767_attempts_is_value_out_of_bound_once() {
+    let err = horsies::check(&Definitions::new().task::<OneAttemptRetryTask>())
+        .expect_err("one attempt is refused");
+    assert_eq!(
+        codes_and_subjects(&err),
+        vec![(
+            CheckProblemCode::ValueOutOfBound,
+            "task one_attempt_retry_task".to_owned()
+        )],
+        "{err:?}"
+    );
+    let err = horsies::check(&Definitions::new().task::<OverMostAttemptsRetryTask>())
+        .expect_err("32,768 attempts are refused");
+    assert_eq!(
+        codes_and_subjects(&err),
+        vec![(
+            CheckProblemCode::ValueOutOfBound,
+            "task over_most_attempts_retry_task".to_owned()
+        )],
+        "{err:?}"
+    );
+}
+
 struct BadGraphQuorumTooHigh;
 impl Graph for BadGraphQuorumTooHigh {
     const NAME: &'static str = "bad_graph_quorum_too_high";

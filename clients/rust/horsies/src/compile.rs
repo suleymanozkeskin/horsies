@@ -100,7 +100,7 @@ fn declared_retry(retry: &RetryData) -> DeclaredRetry {
             jitter_pct,
         } => DeclaredRetry::Fixed {
             intervals: vec![*delay],
-            max_retries: max_attempts.saturating_sub(1),
+            max_attempts: i64::from(*max_attempts),
             jitter_percent: crate::link::narrowed::<_, u8>("compile.rs", *jitter_pct),
             retry_for: retry_texts(retry),
         },
@@ -111,7 +111,7 @@ fn declared_retry(retry: &RetryData) -> DeclaredRetry {
             jitter_pct,
         } => DeclaredRetry::Exponential {
             base: *base,
-            max_retries: max_attempts.saturating_sub(1),
+            max_attempts: i64::from(*max_attempts),
             jitter_percent: crate::link::narrowed::<_, u8>("compile.rs", *jitter_pct),
             max_delay: DeclaredMaxDelay::Duration(*max_delay),
             retry_for: retry_texts(retry),
@@ -119,10 +119,28 @@ fn declared_retry(retry: &RetryData) -> DeclaredRetry {
     }
 }
 
+/// The retry of the options of a task. A policy whose attempt count is out of
+/// its bound is left out of the options: the core check names that cause from
+/// the task check (`VALUE_OUT_OF_BOUND`, `retries_of_attempts`) and refuses the
+/// program, so these options are never registered, and the cause is named
+/// once.
+fn options_retry(retry: &RetryData) -> DeclaredRetry {
+    let max_attempts = match retry.policy {
+        RetryPolicy::NoRetry => return DeclaredRetry::NoRetry,
+        RetryPolicy::Fixed { max_attempts, .. } | RetryPolicy::Exponential { max_attempts, .. } => {
+            max_attempts
+        }
+    };
+    match horsies_core::definitions::retries_of_attempts(i64::from(max_attempts)) {
+        Ok(_retries) => declared_retry(retry),
+        Err(_named_by_the_check) => DeclaredRetry::NoRetry,
+    }
+}
+
 fn retry_declaration(retry: &RetryData) -> RetryDeclaration {
     match retry.policy {
         RetryPolicy::NoRetry => RetryDeclaration::NoRetry,
-        RetryPolicy::Fixed { .. } | RetryPolicy::Exponential { .. } => {
+        RetryPolicy::Fixed { max_attempts, .. } | RetryPolicy::Exponential { max_attempts, .. } => {
             let mut codes: Vec<RetryCodeDeclaration> = retry
                 .on_errors
                 .iter()
@@ -133,7 +151,10 @@ fn retry_declaration(retry: &RetryData) -> RetryDeclaration {
                     crate::mirror::built_in_code_to_core(*code),
                 ));
             }
-            RetryDeclaration::RetryOn { codes }
+            RetryDeclaration::RetryOn {
+                codes,
+                max_attempts: i64::from(max_attempts),
+            }
         }
     }
 }
@@ -258,7 +279,7 @@ fn task_declaration(
         execution: execution_mode,
         timeout_micros: DeclaredMicroseconds::Set(timeout),
         cancel_grace_micros: cancel_grace,
-        retry: declared_retry(&spec.retry),
+        retry: options_retry(&spec.retry),
         retry_codes: RetryCodeScope::Declared(allowed_retry_codes),
     };
     let options = match TaskOptionsSpec::of_declared(options) {
@@ -299,7 +320,7 @@ fn database_step_declaration(
         .spec
         .retry
         .as_ref()
-        .map_or(DeclaredRetry::NoRetry, declared_retry);
+        .map_or(DeclaredRetry::NoRetry, options_retry);
     let mut allowed_retry_codes: Vec<String> = entry
         .error_codes
         .iter()

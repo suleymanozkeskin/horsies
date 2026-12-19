@@ -21,19 +21,13 @@ from horsies.core.codec import declared_error_classes
 
 if TYPE_CHECKING:
     from horsies._app import ConfigProblem
-    from horsies._definitions import DatabaseStepTask, Definitions, Queue, Retry, Task
+    from horsies._definitions import DatabaseStepTask, Definitions, Queue, Task
 
 TIMEOUT_MINIMUM: Final[timedelta] = timedelta(seconds=1)
 """The least task timeout (the API model: `1 s..49.7 days`)."""
 
 TIMEOUT_MAXIMUM: Final[timedelta] = timedelta(milliseconds=4_294_967_295)
 """The most task timeout: the core stores it as a 32-bit count of milliseconds (about 49.7 days)."""
-
-RETRY_ATTEMPTS_MINIMUM: Final[int] = 2
-"""The least attempt count of a retry policy: the first attempt and one more. `Retry.none()` is no policy."""
-
-RETRY_ATTEMPTS_MAXIMUM: Final[int] = 32_767
-"""The most attempt count of a retry policy: the core stores it as a signed 16-bit count."""
 
 QUEUE_PRIORITY_MINIMUM: Final[int] = 1
 QUEUE_PRIORITY_MAXIMUM: Final[int] = 100
@@ -75,17 +69,6 @@ def _timeout_problems(subject: str, timeout: timedelta) -> list[ConfigProblem]:
     if TIMEOUT_MINIMUM <= timeout <= TIMEOUT_MAXIMUM:
         return []
     return [_out_of_bound(subject, f'timeout is {timeout}; it is {TIMEOUT_MINIMUM} to {TIMEOUT_MAXIMUM}')]
-
-
-def _retry_problems(subject: str, retry: Retry) -> list[ConfigProblem]:
-    if retry._kind == 'NONE' or RETRY_ATTEMPTS_MINIMUM <= retry._max_attempts <= RETRY_ATTEMPTS_MAXIMUM:
-        return []
-    return [
-        _out_of_bound(
-            subject,
-            f'max_attempts is {retry._max_attempts}; it is {RETRY_ATTEMPTS_MINIMUM} to {RETRY_ATTEMPTS_MAXIMUM}',
-        )
-    ]
 
 
 def _queue_priority_problems(queue: Queue) -> list[ConfigProblem]:
@@ -133,7 +116,6 @@ def _task_problems(task: Task[object, object, object]) -> list[ConfigProblem]:
     subject = f'task {task.name}'
     problems = _name_problems(subject, task.name)
     problems.extend(_timeout_problems(subject, task._timeout))
-    problems.extend(_retry_problems(subject, task._retry))
     problems.extend(_error_code_problems(subject, task._err_type))
     grace = task._execution._cancel_grace
     if grace is not None and grace <= timedelta(0):
@@ -146,8 +128,6 @@ def _database_step_problems(step: DatabaseStepTask[object, object, object]) -> l
     problems = _name_problems(subject, step.name)
     problems.extend(_timeout_problems(subject, step._timeout))
     problems.extend(_error_code_problems(subject, step._err_type))
-    if step._retry is not None:
-        problems.extend(_retry_problems(subject, step._retry))
     return problems
 
 

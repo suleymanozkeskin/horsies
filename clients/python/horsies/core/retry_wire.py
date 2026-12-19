@@ -19,10 +19,11 @@ def td_us(td: timedelta) -> int:
 
 
 def retry_dict(retry: Retry | None) -> dict[str, object] | None:
+    """The manifest entry of a retry policy: the attempts as declared (the core refuses a count outside 2 to 32,767 and
+    stores one fewer retries). `None` for no retry."""
     if retry is None or retry._kind == 'NONE':
         return None
     codes = retry_code_strings(retry)
-    max_retries = max(1, retry._max_attempts - 1)
     if retry._kind == 'FIXED':
         if retry._delay is None:
             raise HorsiesDefect('compile.retry', 'a FIXED retry policy has no delay; Retry.fixed always sets it')
@@ -30,7 +31,7 @@ def retry_dict(retry: Retry | None) -> dict[str, object] | None:
         return {
             'kind': 'FIXED',
             'intervals_us': [delay_us],
-            'max_retries': max_retries,
+            'max_attempts': retry._max_attempts,
             'jitter_pct': retry._jitter_pct,
             'retry_for': codes,
         }
@@ -41,7 +42,7 @@ def retry_dict(retry: Retry | None) -> dict[str, object] | None:
     return {
         'kind': 'EXPONENTIAL',
         'base_us': base_us,
-        'max_retries': max_retries,
+        'max_attempts': retry._max_attempts,
         'jitter_pct': retry._jitter_pct,
         'max_delay_us': max_delay_us,
         'retry_for': codes,
@@ -67,6 +68,15 @@ def retry_code_strings(retry: Retry) -> list[str]:
     return [retry_entry_code(item) for item in retry._on]
 
 
+def _retries_of(policy: dict[str, object]) -> int:
+    """The retries of a manifest policy: one fewer than its attempts. The check of the core refused a count outside 2 to
+    32,767 before a step runs."""
+    attempts = policy['max_attempts']
+    if not isinstance(attempts, int):
+        raise HorsiesDefect('stored_step_options', f'the manifest policy has the attempts {attempts!r}; it is an int')
+    return attempts - 1
+
+
 def stored_step_options(retry: Retry | None, timeout: timedelta | None) -> str | None:
     """The stored `task_options` text that the core reads for the retry of an inline or database step: `retry_policy`
     and `timeout_micros` (the keys of a stored options text; the core reads only `retry_policy` here). `None` when the
@@ -77,7 +87,7 @@ def stored_step_options(retry: Retry | None, timeout: timedelta | None) -> str |
     match policy['kind']:
         case 'FIXED':
             stored_policy: dict[str, object] = {
-                'max_retries': policy['max_retries'],
+                'max_retries': _retries_of(policy),
                 'intervals_micros': policy['intervals_us'],
                 'backoff_strategy': 'fixed',
                 'jitter_percent': policy['jitter_pct'],
@@ -85,7 +95,7 @@ def stored_step_options(retry: Retry | None, timeout: timedelta | None) -> str |
             }
         case 'EXPONENTIAL':
             stored_policy = {
-                'max_retries': policy['max_retries'],
+                'max_retries': _retries_of(policy),
                 'intervals_micros': [policy['base_us']],
                 'backoff_strategy': 'exponential',
                 'jitter_percent': policy['jitter_pct'],

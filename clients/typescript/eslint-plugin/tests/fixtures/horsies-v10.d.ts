@@ -4411,10 +4411,12 @@ export interface Join {
   readonly [brand]: "Join";
 }
 export type JoinMember = Node | Ended | Join;
-export declare function AllOf(members: readonly JoinMember[]): Join;
-export declare function AnyOf(members: readonly JoinMember[]): Join;
+/** The members of a join: at least one. A join built with none anyway is the check problem `GRAPH_JOIN_WITHOUT_MEMBERS`. */
+export type JoinMembers = readonly [JoinMember, ...JoinMember[]];
+export declare function AllOf(members: JoinMembers): Join;
+export declare function AnyOf(members: JoinMembers): Join;
 /** Holds when at least `minCompleted` members hold. */
-export declare function QuorumOf(minCompleted: number, members: readonly JoinMember[]): Join;
+export declare function QuorumOf(minCompleted: number, members: JoinMembers): Join;
 
 /** The node-end reasons of a task node and of a durable child node. */
 type GraphNodeEndReason = NodeEndReason | NodeSkipped | EndJoinNotMet;
@@ -4862,7 +4864,11 @@ export type CheckProblemCode =
   | "WORKER_HAS_NO_SEAT_FOR_TASK_MODE"
   | "TIME_ZONE_UNKNOWN"
   | "CRON_EXPRESSION_MALFORMED"
-  | "DURATION_NOT_WHOLE_SECONDS";
+  | "DURATION_NOT_WHOLE_SECONDS"
+  | "GRAPH_JOIN_WITHOUT_MEMBERS"
+  | "GRAPH_JOIN_MEMBER_REPEATED"
+  | "OUTPUT_NODE_HAS_NO_VALUE"
+  | "NODE_VALUE_OF_NODE_WITHOUT_VALUE";
 
 /** What a problem or a finding of `Horsies.create`, `check` or `ops.checkLive` is about (a task, a workflow version, a
  * schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`,

@@ -1,0 +1,108 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportPrivateUsage=false
+"""The blueprint mistakes that the Python builder can make and that `horsies.check` names with their own code: an empty
+join, a join that names a node twice, an output node or a node value of a node that gives no value, and a node of an
+earlier builder run (each was a panic of the core, `HorsiesDefect: the core panicked`)."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+import horsies
+from horsies import AllOf, GraphBuilder, GraphEnd, values_of
+from tests.unit.test_graph_builder import _ListIn, _StepIn, _g_step, _g_sum
+from tests.unit.test_pt_graph_check import _check, _graph, _problems
+
+SLEEP: timedelta = timedelta(seconds=1)
+
+
+def _codes(result: Any) -> list[str]:
+    return [code for code, _subject, _detail in _problems(result)]
+
+
+def test_a_join_node_without_members_is_graph_join_without_members() -> None:
+    def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        a = g.task('a', _g_step, data)
+        empty = g.join('j', AllOf())  # pyright: ignore[reportCallIssue] -- the empty join that the type refuses
+        return g.end(output=a, completes_when=AllOf(a, empty))
+
+    assert _codes(_check(_graph('ccc_empty_join_node', build))) == ['GRAPH_JOIN_WITHOUT_MEMBERS']
+
+
+def test_an_end_join_without_members_is_graph_join_without_members() -> None:
+    def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        a = g.task('a', _g_step, data)
+        members: list[Any] = []
+        return g.end(output=a, completes_when=AllOf(*members))
+
+    assert _codes(_check(_graph('ccc_empty_end_join', build))) == ['GRAPH_JOIN_WITHOUT_MEMBERS']
+
+
+def test_a_dependency_named_twice_is_graph_join_member_repeated() -> None:
+    def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        a = g.task('a', _g_step, data)
+        b = g.task('b', _g_step, data, waits_for=AllOf(a, a))
+        return g.end(output=b, completes_when=AllOf(b))
+
+    assert _codes(_check(_graph('ccc_dependency_twice', build))) == ['GRAPH_JOIN_MEMBER_REPEATED']
+
+
+def test_an_end_join_member_named_twice_is_graph_join_member_repeated() -> None:
+    def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        a = g.task('a', _g_step, data)
+        return g.end(output=a, completes_when=AllOf(a, a))
+
+    assert _codes(_check(_graph('ccc_end_member_twice', build))) == ['GRAPH_JOIN_MEMBER_REPEATED']
+
+
+def test_an_output_node_without_a_value_is_output_node_has_no_value() -> None:
+    def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        a = g.task('a', _g_step, data)
+        pause = g.sleep('s', SLEEP, waits_for=AllOf(a))
+        return g.end(output=pause, completes_when=AllOf(pause))  # pyright: ignore[reportArgumentType,reportReturnType] -- a sleep as the output
+
+    assert _codes(_check(_graph('ccc_output_sleep', build))) == ['OUTPUT_NODE_HAS_NO_VALUE']
+
+
+def test_a_node_value_of_a_node_without_a_value_is_node_value_of_node_without_value() -> None:
+    def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        a = g.task('a', _g_step, data)
+        pause = g.sleep('s', SLEEP, waits_for=AllOf(a))
+        reader = g.task('r', _g_sum, _ListIn(items=values_of([pause])), waits_for=AllOf(pause))  # pyright: ignore[reportArgumentType] -- the value of a sleep
+        return g.end(output=reader, completes_when=AllOf(reader))
+
+    assert _codes(_check(_graph('ccc_value_of_sleep', build))) == ['NODE_VALUE_OF_NODE_WITHOUT_VALUE']
+
+
+def test_a_node_of_an_earlier_builder_run_in_waits_for_is_node_of_another_builder() -> None:
+    """The state of the earlier run is freed before the next run starts: its `id()` may be the id of the next state, so
+    the identity of a run is a counter."""
+    donated: list[Any] = []
+
+    def donor(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        node = g.task('n', _g_step, data)
+        donated.append(node)
+        return g.end(output=node, completes_when=AllOf(node))
+
+    def thief(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        node = g.task('m', _g_step, data, waits_for=AllOf(donated[0]))
+        return g.end(output=node, completes_when=AllOf(node))
+
+    result = _check(_graph('ccc_donor', donor), _graph('ccc_thief', thief))
+    assert _codes(result) == ['NODE_OF_ANOTHER_BUILDER'], result
+
+
+def test_the_identity_of_a_builder_run_is_never_the_identity_of_an_earlier_run() -> None:
+    from horsies.core.graph import GraphBuildState
+
+    seen = {GraphBuildState().builder_id for _ in range(1_000)}
+    assert len(seen) == 1_000
+
+
+def test_a_join_of_one_member_passes() -> None:
+    def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        a = g.task('a', _g_step, data)
+        return g.end(output=a, completes_when=AllOf(a))
+
+    result = _check(_graph('ccc_one_member', build))
+    assert isinstance(result, horsies.Ok), result

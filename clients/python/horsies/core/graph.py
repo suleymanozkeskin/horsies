@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import json
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
@@ -36,6 +37,10 @@ if TYPE_CHECKING:
     )
 
 _EPOCH: Final[datetime] = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+_BUILDER_IDS: Final[itertools.count[int]] = itertools.count(1)
+"""The identity of each builder run in this process. `id()` of a run's state is not an identity: CPython gives the id of
+a freed state to the next state, so a node of an earlier run would pass as a node of the new run."""
 
 
 def _timedelta_to_micros(td: timedelta) -> int:
@@ -170,7 +175,7 @@ class GraphBuildState:
     final_end: BridgeDict | None
 
     def __init__(self, *, origin: Origin | None = None, root_origin: Origin | None = None) -> None:
-        self.builder_id = id(self)
+        self.builder_id = next(_BUILDER_IDS)
         self.origin = origin if origin is not None else SentByCaller()
         self.root_origin = root_origin if root_origin is not None else SentByCaller()
         self.nodes = []

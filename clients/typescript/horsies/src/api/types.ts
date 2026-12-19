@@ -4289,6 +4289,8 @@ export interface Join {
   readonly [brand]: "Join";
 }
 export type JoinMember = Node | Ended | Join;
+/** The members of a join: at least one. A join built with none anyway is the check problem `GRAPH_JOIN_WITHOUT_MEMBERS`. */
+export type JoinMembers = readonly [JoinMember, ...JoinMember[]];
 
 /** The node-end reasons of a task node and of a durable child node. */
 export type GraphNodeEndReason = NodeEndReason | NodeSkipped | EndJoinNotMet;
@@ -4641,6 +4643,10 @@ export type CheckProblemCode =
   | "TIME_ZONE_UNKNOWN"
   | "CRON_EXPRESSION_MALFORMED"
   | "DURATION_NOT_WHOLE_SECONDS"
+  | "GRAPH_JOIN_WITHOUT_MEMBERS"
+  | "GRAPH_JOIN_MEMBER_REPEATED"
+  | "OUTPUT_NODE_HAS_NO_VALUE"
+  | "NODE_VALUE_OF_NODE_WITHOUT_VALUE"
   | "WORKER_SERVES_NO_QUEUE"
   | "WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT"
   | "SELF_STOP_NOT_ABOVE_BEAT_INTERVAL"
@@ -7258,14 +7264,14 @@ export type DefinitionsApi = {
 }): Definitions;
 };
 export type AllOfApi = {
-  (members: readonly JoinMember[]): Join;
+  (members: JoinMembers): Join;
 };
 export type AnyOfApi = {
-  (members: readonly JoinMember[]): Join;
+  (members: JoinMembers): Join;
 };
 export type QuorumOfApi = {
   /** Holds when at least `minCompleted` members hold. */
-  (minCompleted: number, members: readonly JoinMember[]): Join;
+  (minCompleted: number, members: JoinMembers): Join;
 };
 export type outcomesOfApi = {
   /** A stand-in for the outcomes of `nodes`, in order, only for a field of the input of another node. */

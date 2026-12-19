@@ -146,15 +146,18 @@ function makeJoin(rule: JoinRuleJson, members: readonly JoinMember[]): Join {
   return Object.freeze(join);
 }
 
-export function AllOf(members: readonly JoinMember[]): Join {
+/** The members of a join: at least one. A join built with none anyway is the check problem `GRAPH_JOIN_WITHOUT_MEMBERS`. */
+export type JoinMembers = readonly [JoinMember, ...JoinMember[]];
+
+export function AllOf(members: JoinMembers): Join {
   return makeJoin("ALL_OF", members);
 }
 
-export function AnyOf(members: readonly JoinMember[]): Join {
+export function AnyOf(members: JoinMembers): Join {
   return makeJoin("ANY_OF", members);
 }
 
-export function QuorumOf(minCompleted: number, members: readonly JoinMember[]): Join {
+export function QuorumOf(minCompleted: number, members: JoinMembers): Join {
   return makeJoin({ QUORUM_OF: { min_met: minCompleted } }, members);
 }
 
