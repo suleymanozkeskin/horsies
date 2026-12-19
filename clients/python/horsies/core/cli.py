@@ -16,10 +16,11 @@ from horsies._app import AsyncHorsies, CheckPassed, ConfigProblem, InvalidConfig
 from horsies._blocking import Horsies
 from horsies._definitions import Definitions
 from horsies._outcomes import Err, LiveCheckFoundProblems, LiveCheckOutcome, LiveCheckPassed, NotChecked, Ok
-from horsies._reasons import DeployError, InvalidCall, TransientError
+from horsies._reasons import DeployError, HorsiesDefect, InvalidCall, TransientError
 from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
 from horsies.core.compile import compile_database_config
 from horsies.core.settings import publish_app_locator
+from horsies.core.wire_fields import required_field
 from horsies.core.worker import load_app_object
 from horsies.core.docs_fetcher import (
     DEFAULT_OUTPUT_DIR,
@@ -187,7 +188,7 @@ def _cmd_installation_reset(locator: str, current_text: str) -> int:
         return EXIT_USAGE_INVALID
     db_cfg = compile_database_config(obj._database)
     out = _core.reset_installation_blocking(db_cfg, current_uuid, False)
-    kind = str(out.get('kind', 'FAILED'))
+    kind = str(required_field(out, 'kind', 'cli.installation_reset'))
     match kind:
         case 'RESET':
             sys.stdout.write(f"installation reset: {out.get('previous')} -> {out.get('current')}\n")
@@ -199,11 +200,13 @@ def _cmd_installation_reset(locator: str, current_text: str) -> int:
             sys.stderr.write(f'installation reset refused: {kind}\n')
             return EXIT_REFUSED
         case 'OUTCOME_UNKNOWN':
-            sys.stderr.write(f"installation reset outcome unknown: {out.get('message', '')}\n")
+            sys.stderr.write(f"installation reset outcome unknown: {required_field(out, 'message', 'cli.installation_reset')}\n")
+            return EXIT_TRANSIENT
+        case 'FAILED':
+            sys.stderr.write(f"installation reset failed: {required_field(out, 'message', 'cli.installation_reset')}\n")
             return EXIT_TRANSIENT
         case _:
-            sys.stderr.write(f"installation reset failed: {out.get('message', '')}\n")
-            return EXIT_TRANSIENT
+            raise HorsiesDefect('cli.installation_reset', f'the core named the reset outcome {kind!r}')
 
 
 def _cmd_skills_install(target: str, *, force: bool) -> int:

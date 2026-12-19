@@ -57,6 +57,14 @@ class TestReadBlocks:
         [block] = _blocks('<!-- check: alone -->\n```python\nx = 1\n```\n')
         assert block.mode is BlockMode.ALONE
 
+    def test_run_marker_with_a_name_is_chained(self) -> None:
+        [block] = _blocks('<!-- check: run run_example -->\n```python\nx = 1\n```\n')
+        assert block.mode is BlockMode.CHAINED
+
+    def test_run_marker_without_a_name_is_unknown(self) -> None:
+        [error] = _errors('<!-- check: run -->\n```python\nx = 1\n```\n')
+        assert isinstance(error, UnknownMarker)
+
     @pytest.mark.parametrize(
         ('kind', 'mode'),
         [

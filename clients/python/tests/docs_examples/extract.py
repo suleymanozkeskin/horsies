@@ -10,6 +10,8 @@ Markers. A marker is a comment on the line directly above the opening fence:
 
 - No marker: the block is chained.
 - ``check: alone``: the block is written to its own file and sees no other block.
+- ``check: run NAME``: the block is chained, as with no marker. The name is the function that
+  ``tests/skill_examples.py`` runs; this check only type-checks the block.
 - ``check: skip KIND -- reason``: the block is not written. The kind and the
   reason are required. The kind says why the block is not checked:
 
@@ -220,6 +222,8 @@ def _parse_marker(
     match parsed.group('kind'):
         case 'alone' if skip_kind is None:
             return Ok(BlockMode.ALONE)
+        case 'run' if skip_kind is not None and not reason:
+            return Ok(BlockMode.CHAINED)
         case 'skip' if skip_kind is None:
             return Err(SkipWithoutKind(page=page, line=line))
         case 'skip' if not reason:

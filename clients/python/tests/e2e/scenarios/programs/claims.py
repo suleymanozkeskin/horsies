@@ -145,7 +145,7 @@ def program() -> Program:
     async def blocker(attempt: horsies.AsyncAttempt, value: BlockIn) -> horsies.TaskResult[Blocked]:
         await ledger.record_start_async('block', value.claim_id, facts_of(attempt))
         if attempt.number == 1:
-            time.sleep(value.seconds)  # blocks the event loop of the shared child on purpose
+            time.sleep(value.seconds)  # blocks the event loop of the shared child on purpose  # noqa: ASYNC251 -- the program under test blocks the loop on purpose
         await ledger.apply_effect_async('block', value.claim_id, facts_of(attempt))
         return horsies.Ok(Blocked(claim_id=value.claim_id))
 

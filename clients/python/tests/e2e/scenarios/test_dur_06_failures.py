@@ -2,9 +2,9 @@
 """Scenario DUR-06 (durable): every built-in end of a step body reaches the durable body typed, and none leaves a run
 running.
 
-The failing steps that run today are one run of the durable (`test_dur_06_...`); the four that the Python client ends
-with another code (a wrong return type, an unencodable return value, a returned None, a result over the limit) are one run each, in a strict
-xfail test beside it, because a wrong return type also quarantines the run that reads it.
+The failing steps are one run of the durable (`test_dur_06_...`); the four that end with a type failure (a wrong return
+type, an unencodable return value, a returned None, a result over the limit) are one run each, in a test beside it,
+because a wrong return type also quarantines the run that reads it.
 """
 
 from __future__ import annotations
@@ -66,16 +66,6 @@ def expected_end(name: str, mode: Mode) -> str:
     return EXPECTED_ENDS[name]
 
 
-BUG_TYPES: Final = (
-    'BUG (known, tests/integration/test_task_fundamentals.py and test_dat_01): a return value of the wrong type is '
-    'stored and the run completes, so the durable body that reads it raises CodecError and the run is quarantined; an '
-    'unencodable return value and a returned None end the attempt UNHANDLED_EXCEPTION, not RETURN_TYPE_MISMATCH and '
-    'RETURN_NOT_A_TASK_RESULT (clients/python/horsies/core: the encode of the task result and the check of its type); '
-    'a result over the registered stored-value limit completes instead of RESULT_TOO_LARGE (core boot.rs end-batch '
-    'options use the engine maximum).'
-)
-
-
 async def run_names(
     app: horsies.AsyncHorsies, prog: Program, names: tuple[str, ...], *, bound: Any
 ) -> tuple[Any, Any]:
@@ -134,7 +124,6 @@ async def test_dur_06_every_built_in_end_of_a_step_body_reaches_the_durable_body
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODE_PARAMS)
-@pytest.mark.xfail(strict=True, reason=BUG_TYPES)
 async def test_dur_06_type_failures_of_a_return_value_reach_the_durable_body_typed(
     scenario: Scenario, mode: Mode
 ) -> None:

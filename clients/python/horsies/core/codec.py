@@ -1137,9 +1137,13 @@ def _decode_step_end_hook_input(
     end_kind = _step_end_kind_from_hook(step_state, end_cause)
     ended_at = _required_hook_instant(d, 'StepEndHookInput')
     if step_state == 'RELEASED':
-        # SAFETY: the `isinstance(d.get('work'), dict)` of this line; the key read next is checked with `isinstance`.
-        work_dict = cast('dict[str, object]', d.get('work')) if isinstance(d.get('work'), dict) else {}
-        child_id_str = work_dict.get('id')
+        work = d.get('work')
+        if not isinstance(work, dict):
+            raise HorsiesDefect(
+                'StepEndHookInput', "core fact missing: the hook input of a RELEASED step carries no 'work' member"
+            )
+        # SAFETY: `isinstance(work, dict)` above; the key read next is checked with `isinstance`.
+        child_id_str = cast('dict[str, object]', work).get('id')
         if not isinstance(child_id_str, str):
             raise HorsiesDefect(
                 'StepEndHookInput',
@@ -1177,7 +1181,7 @@ def _decode_step_end_hook_input(
     )
 
 
-# SAFETY: `end_cause` is a part of parsed JSON: the function reads it only after `isinstance(end_cause, dict)` and falls back to `StepEndKind.FAILED`.
+# SAFETY: `end_cause` is a part of parsed JSON: the function reads it only after `isinstance(end_cause, dict)`. A failed step ends as `DEADLINE_PASSED` when its cause is a deadline, else as `FAILED`; a step state that is none of the four of the core is a defect.
 def _step_end_kind_from_hook(step_state: str, end_cause: object) -> StepEndKind:
     match step_state:
         case 'SUCCEEDED':
@@ -1186,11 +1190,13 @@ def _step_end_kind_from_hook(step_state: str, end_cause: object) -> StepEndKind:
             return StepEndKind.CANCELLED
         case 'RELEASED':
             return StepEndKind.CHILD_RELEASED
-        case _:
+        case 'FAILED':
             # SAFETY: `isinstance(end_cause, dict)` of this line; the only key read is `kind`.
             if isinstance(end_cause, dict) and cast('dict[str, object]', end_cause).get('kind') == 'DEADLINE':
                 return StepEndKind.DEADLINE_PASSED
             return StepEndKind.FAILED
+        case _:
+            raise HorsiesDefect('hook_step_end_kind', f'the step state {step_state!r} is none of the four step states of an end hook')
 
 
 # SAFETY: `end_cause` and `outcome` are parts of parsed JSON read only after an `isinstance(..., dict)` check, and `out_tp` and `err_tp` are type expressions.
@@ -1217,8 +1223,10 @@ def _decode_hook_end_value(
             return Ok(cancelled_end(_parse_cancel_cause(_hook_text_fact(cause_dict, 'code', 'end_cause')), ended_at))
         case 'DEADLINE_PASSED':
             return Ok(deadline_passed_end(_parse_deadline_cause(_hook_text_fact(cause_dict, 'code', 'end_cause')), ended_at))
-        case _:
+        case 'FAILED':
             return _decode_failed_hook_end(cause_dict, out_dict, ended_at, err_tp)
+        case _:
+            raise HorsiesDefect('hook_end_value', f'the end kind {end_kind_str!r} is none of the four end kinds of a run')
 
 
 # SAFETY: the dicts are JSON objects from the core read with `.get` and checked with `isinstance`, and `err_tp` is a type expression.
