@@ -1,6 +1,7 @@
 // Runtime `h.*` schema system: validation, canonical JSON serialization/deserialization,
 // stored-value codec header handling (0x00 plain / 0x01 encoded), and StoredValueTypeCheck.
 
+import { CancelCause as CANCEL_CAUSES, DeadlineCause as DEADLINE_CAUSES } from "../_catalog/catalog.ts";
 import { makeDeclaredError, makeOutcome } from "../api/outcomes.ts";
 import type { OutcomeLedger } from "../api/outcomes.ts";
 import { makeWorkflowRunIdFromWire, makeWorkflowRunRef, UTF8_DECODER, UTF8_ENCODER } from "./ids.ts";
@@ -764,6 +765,32 @@ export function completed<T>(value: T): Completed<T> {
   return makeOutcome("COMPLETED", { value }, undefined, "completed");
 }
 
+const CANCEL_CAUSE_CODES: ReadonlySet<string> = new Set(Object.values(CANCEL_CAUSES));
+const DEADLINE_CAUSE_CODES: ReadonlySet<string> = new Set(Object.values(DEADLINE_CAUSES));
+
+/** The end that the code of a failed step names, classified as the core classifies its causes (the Python client's
+ * `decode_error_outcome`): a cancel cause, a deadline cause, an unmet end join, or a system failure (a built-in code
+ * or `FAILED_BY_OPERATOR` / `FAILED_BY_RUN`). Pure. */
+type StepEndCause =
+  | { readonly kind: "CANCELLED"; readonly cause: CancelCause }
+  | { readonly kind: "DEADLINE_PASSED"; readonly cause: DeadlineCause }
+  | { readonly kind: "END_JOIN_NOT_MET" }
+  | { readonly kind: "SYSTEM_FAILURE" };
+
+function stepEndCauseOf(code: string): StepEndCause {
+  if (CANCEL_CAUSE_CODES.has(code)) {
+    // SAFETY: the set holds the values of `CancelCause` only.
+    return { kind: "CANCELLED", cause: code as CancelCause };
+  }
+
+  if (DEADLINE_CAUSE_CODES.has(code)) {
+    // SAFETY: the set holds the values of `DeadlineCause` only.
+    return { kind: "DEADLINE_PASSED", cause: code as DeadlineCause };
+  }
+
+  return code === "END_JOIN_NOT_MET" ? { kind: "END_JOIN_NOT_MET" } : { kind: "SYSTEM_FAILURE" };
+}
+
 /**
  * Revive a declared error, or a built-in failure, from its wire representation. A declared error is a flat object
  * (`kind` is its code). Any other code gives `NOT_COMPLETED` with a `SYSTEM_FAILURE` of that code that ended at
@@ -803,8 +830,40 @@ export function reviveDeclaredOrSystemError(
     throw new HorsiesDefect("reviveDeclaredOrSystemError", `core gave no ended_at for the failure ${code} (${message})`);
   }
 
-  // SAFETY: the core writes only catalog codes for a failure that is not declared.
-  return schemaOk(notCompleted(endReason("SYSTEM_FAILURE", code as BuiltInCode | WorkflowFailureCause, message, endedAt, call), ledger));
+  return reviveCoreEnd(code, message, rawData, endedAt, call, ledger);
+}
+
+/** `NOT_COMPLETED` of an end that the core wrote with `code`, by the cause lists of the core (`stepEndCauseOf`): a
+ * cancel cause, a deadline cause, an unmet end join (read from its stored detail `rawData`), or a system failure. */
+function reviveCoreEnd(
+  code: string,
+  message: string | undefined,
+  rawData: unknown,
+  endedAt: Date,
+  call: CallName,
+  ledger: OutcomeLedger | undefined,
+): SchemaResult<unknown> {
+  const cause = stepEndCauseOf(code);
+
+  switch (cause.kind) {
+    case "CANCELLED":
+      return schemaOk(notCompleted(endReason("CANCELLED", cause.cause, "the step was cancelled", endedAt, call), ledger));
+    case "DEADLINE_PASSED":
+      return schemaOk(notCompleted(endReason("DEADLINE_PASSED", cause.cause, "the deadline passed", endedAt, call), ledger));
+    case "END_JOIN_NOT_MET": {
+      // The core always stores the detail of an unmet end join (`EndJoinNotMetDetail`): data that does not hold it does
+      // not fit, and the caller names the defect.
+      const unmet = endJoinNotMetOfDetail(rawData, endedAt);
+
+      return unmet === undefined
+        ? doesNotFit("EndJoinNotMet", "the stored detail of an unmet end join")
+        : schemaOk(notCompleted(unmet, ledger));
+    }
+
+    case "SYSTEM_FAILURE":
+      // SAFETY: the core writes only catalog codes for a failure that is not declared.
+      return schemaOk(notCompleted(endReason("SYSTEM_FAILURE", code as BuiltInCode | WorkflowFailureCause, message, endedAt, call), ledger));
+  }
 }
 
 /** Ended facts of a failed or cancelled step, as the core gives them (each can be absent). */
@@ -847,7 +906,7 @@ export function reviveCancelledStep(
 
 /**
  * Revive a failed step from its error and ended facts. A declared error is
- * returned as declared. A cancel or deadline cause makes it `CANCELLED` or
+ * returned as declared. A cancel or deadline cause, in the ended facts or as the code, makes it `CANCELLED` or
  * `DEADLINE_PASSED`. A child graph whose end join did not hold (`END_JOIN_NOT_MET`) is `NOT_COMPLETED` with the
  * `EndJoinNotMet` reason, read from the detail that the core stores with it (the Python client reads the same
  * detail). Any other code is a `SYSTEM_FAILURE`; it needs `endedAt`.
@@ -869,20 +928,7 @@ export function reviveFailedStep(
     return schemaOk(reviveCancelledStep(site, facts, ledger));
   }
 
-  if (code === "END_JOIN_NOT_MET") {
-    // The core always stores the detail of an unmet end join (`EndJoinNotMetDetail`): data that does not hold it does
-    // not fit, and the caller names the defect.
-    const unmet = endJoinNotMetOfDetail(rawData, requireEndedAt(site, "a child graph whose end join did not hold", facts));
-
-    return unmet === undefined
-      ? doesNotFit("EndJoinNotMet", "the stored detail of an unmet end join")
-      : schemaOk(notCompleted(unmet, ledger));
-  }
-
-  // SAFETY: the core writes only catalog codes for a failure that is not declared.
-  const failure = endReason("SYSTEM_FAILURE", code as BuiltInCode | WorkflowFailureCause, message, requireEndedAt(site, `a failed step (${code})`, facts));
-
-  return schemaOk(notCompleted(failure, ledger));
+  return reviveCoreEnd(code, message, rawData, requireEndedAt(site, `a failed step (${code})`, facts), "STEP", ledger);
 }
 
 function parseDateOpt(raw: unknown): Date {
