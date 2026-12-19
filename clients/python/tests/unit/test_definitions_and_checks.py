@@ -432,10 +432,11 @@ def test_check_flags_end_hook_mismatch_and_unlisted_target() -> None:
 
 
 def test_check_flags_one_run_limit_shared_with_two_scopes() -> None:
-    """Sharing one `RunLimit` with conflicting scopes is two declarations of one name (`RUN_LIMIT_NAME_REPEATED`) whose
-    scope a binding does not fit (`RUN_LIMIT_SCOPE_INVALID`). The end hook target binds the limit per creating run, which
-    no input field keys: it is no `RUN_LIMIT_KEY_ON_END_HOOK_TARGET` (the client listed only the first, input-keyed
-    declaration before, and the core read the hook target as keyed by it)."""
+    """Sharing one `RunLimit` with conflicting scopes is two declarations of one name: one `RUN_LIMIT_NAME_REPEATED`, and
+    no binding is compared with one of the two declarations (no `RUN_LIMIT_SCOPE_INVALID`; core test
+    `a_run_limit_declared_twice_with_two_scopes_is_one_run_limit_name_repeated`). The end hook target binds the limit per
+    creating run, which no input field keys: it is no `RUN_LIMIT_KEY_ON_END_HOOK_TARGET` (the client listed only the first,
+    input-keyed declaration before, and the core read the hook target as keyed by it)."""
     shared_limit = RunLimit('shared_lim', initial_max_open=2, when_full=WhenFull.WAIT)
 
     @horsies.task(
@@ -478,9 +479,7 @@ def test_check_flags_one_run_limit_shared_with_two_scopes() -> None:
     assert isinstance(res, Err), res
     assert isinstance(res.error, InvalidConfig)
     codes = {p.code for p in res.error.problems}
-    assert CheckProblemCode.RUN_LIMIT_NAME_REPEATED in codes
-    assert CheckProblemCode.RUN_LIMIT_SCOPE_INVALID in codes
-    assert CheckProblemCode.RUN_LIMIT_KEY_ON_END_HOOK_TARGET not in codes
+    assert codes == {CheckProblemCode.RUN_LIMIT_NAME_REPEATED}, res.error.problems
 
 
 def test_check_flags_an_end_hook_target_with_a_run_limit_keyed_by_an_input_field() -> None:
