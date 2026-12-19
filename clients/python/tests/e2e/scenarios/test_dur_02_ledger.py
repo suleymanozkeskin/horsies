@@ -95,10 +95,6 @@ def check_attempt_end(attempt: Any, expected_code: str | None, subject: str) -> 
     assert attempt.end.error.code == expected_code, f'{subject}: {attempt}'
 
 
-BUG_TX_START: Final = (
-    'BUG: tx.start in a database step raises HorsiesDefect "core fact missing: the answer of a held call carries no '
-    'pre-assigned run id" (clients/python/horsies/core/wire_sends.py decode_start_in_caller_reply).'
-)
 BUG_THREAD_ATTEMPT_FACTS: Final = (
     'BUG: the blocking inline step body of the shared thread seat reads attempt 1, max_attempts 1, fencing token 1 and no '
     'worker on every attempt (clients/python/bridge/src/attempt.rs meta_from_fence, CallOrigin::InlineStep arm): the '
@@ -111,7 +107,45 @@ RETRY_MODE_PARAMS: Final = [
     for mode in Mode
 ]
 """The modes of a test whose inline bodies count their attempts (compute_fee completes on its third attempt)."""
-XFAIL_TX_START: Final = pytest.mark.xfail(strict=True, reason=BUG_TX_START)
+BUG_LOST_INLINE_ATTEMPT_ENDED_AFTER_RETRY_CLAIM: Final = (
+    'BUG: the inline step stamp, whose attempt 1 was lost with the killed worker w2, reads attempt 2 claimed 14 to 36 ms '
+    'before attempt 1 ended: the end of a lost inline step attempt is written after the wake-up that retries it claimed '
+    'the retry. invariants.check_attempt_sequence (no_overlap, README rule 5) rejects it. Smallest reproduction: this '
+    'test (a worker killed while an inline step that retries on the loss codes stands at its gate).'
+)
+BUG_DB_STEP_START_ORIGIN: Final = (
+    'BUG: the durable function reconcile that the database step post_entry starts in its transaction (tx.start) reads '
+    'origin SentByCaller(); the API gives SentByRun(run, step) of the step that made it (api/v10 _runs.pyi SentByRun: a '
+    'workflow run made as a step, child, or recorded send/start, step 1-based when from a step). Every check before the '
+    'origin read holds.'
+)
+INLINE_PART_MODE_PARAMS: Final = [
+    pytest.param(
+        mode,
+        id=mode.value,
+        marks=pytest.mark.xfail(
+            strict=True,
+            reason=BUG_THREAD_ATTEMPT_FACTS if mode is Mode.SHARED_THREAD else BUG_LOST_INLINE_ATTEMPT_ENDED_AFTER_RETRY_CLAIM,
+        ),
+    )
+    for mode in Mode
+]
+DB_PART_MODE_PARAMS: Final = [
+    pytest.param(
+        mode,
+        id=mode.value,
+        marks=pytest.mark.xfail(
+            strict=True,
+            reason=(
+                f'{BUG_THREAD_ATTEMPT_FACTS} (compute_fee and quote_fx end with their declared errors, so the end '
+                f'value differs first); then {BUG_DB_STEP_START_ORIGIN}'
+            )
+            if mode is Mode.SHARED_THREAD
+            else BUG_DB_STEP_START_ORIGIN,
+        ),
+    )
+    for mode in Mode
+]
 INLINE_DEFINITIONS: Final = ('compute_fee', 'quote_fx', 'check_limits', 'sign', 'stamp')
 DB_PART_POSTED: Final = dataclasses.replace(EXPECTED_POSTED, sign='COMPLETED Signed')
 """Part two opens the gates of sign and stamp before the run: sign completes on its only attempt."""
@@ -122,12 +156,12 @@ DB_PART_BODY_STARTS: Final = {**EXPECTED_BODY_STARTS, ('stamp', ENTRY): 1}
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.parametrize('mode', RETRY_MODE_PARAMS)
+@pytest.mark.parametrize('mode', INLINE_PART_MODE_PARAMS)
 async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worker_kills(
     scenario: Scenario, mode: Mode
 ) -> None:
     """Part one of DUR-02: the inline steps, their retry policies and the first two kills. The database-step part is
-    test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transaction (only BUG_TX_START)."""
+    test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transaction."""
     prog = lp.program(mode)
     locator = LOCATOR.format(mode=mode.value)
     w1 = scenario.workers.start(locator, name='w1')
@@ -271,12 +305,11 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.parametrize('mode', MODE_PARAMS)
-@XFAIL_TX_START
+@pytest.mark.parametrize('mode', DB_PART_MODE_PARAMS)
 async def test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transaction(
     scenario: Scenario, mode: Mode
 ) -> None:
-    """Part two of DUR-02 (only BUG_TX_START): the database steps and the kill inside the open transaction of
+    """Part two of DUR-02: the database steps and the kill inside the open transaction of
     post_entry. The inline retry part is test_dur_02_inline_steps_follow_their_retry_policies_through_two_worker_kills."""
     prog = lp.program(mode)
     lp.install_rows(scenario.url)
@@ -406,7 +439,8 @@ async def test_dur_02_repro_inline_and_database_step_retries_follow_the_task_pol
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_dur_02_repro_database_step_starts_a_workflow_in_its_transaction(scenario: Scenario) -> None:
-    """Smallest reproduction of BUG_TX_START: no kill. post_entry sends a task and starts reconcile in its step
+    """Regression test of a start in a database step transaction (`tx.start` once raised HorsiesDefect "the answer of
+    a held call carries no pre-assigned run id"): no kill. post_entry sends a task and starts reconcile in its step
     transaction and must complete; exactly one reconcile run must exist afterwards."""
     prog = lp.program(Mode.SHARED_ASYNC)
     lp.install_rows(scenario.url)
