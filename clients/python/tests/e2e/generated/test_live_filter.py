@@ -10,6 +10,7 @@ from tests.e2e.generated.case import (
     AllOf,
     ArrivalMember,
     CancelRun,
+    ReturnErr,
     Case,
     Durable,
     Event,
@@ -109,6 +110,16 @@ def test_a_wait_that_only_its_time_limit_ends_is_not_live() -> None:
     verdict = not_live(case_of(body))
     assert verdict.reason == 'timer_decides_a_wait'
     assert verdict.detail == 'r'
+
+
+def test_a_wait_that_its_time_limit_ends_is_not_live_although_the_run_returns_a_declared_error_whatever_the_wait_gave() -> None:
+    # seed 511: the run ends FAILED ERR_B in the model before the cancel of window 3; a live run has no clock jump, so the
+    # cancel reaches a run that still waits. The wait's word is not in any result, only the model's record of the deadline.
+    body = (WaitFirst((ArrivalMember('A', 'GenNote', None),), 2),)
+    program = Durable('r', 1, body, ReturnErr('ERR_B'))  # type: ignore[arg-type]
+    case = Case(GEN_VERSION, '00000000000001ff', 'live', 'shared_async', program, (Event(3, CancelRun('r', 'LET_RUNNING_STEPS_FINISH')),), ())  # type: ignore[arg-type]
+    verdict = not_live(case)
+    assert (verdict.reason, verdict.detail) == ('timer_decides_a_wait', 'r')
 
 
 def test_a_run_that_the_model_leaves_open_is_not_live() -> None:

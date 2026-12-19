@@ -131,7 +131,10 @@ def _strings(value: object) -> Iterable[str]:
 
 
 def _timer_decides(expectation: Expectation) -> str | None:
-    """The path of a run or task run whose model result holds a timer's word, if any."""
+    """The path of a run where a deadline answered a wait (the model records it, whatever the run then returns), or of a run
+    or task run whose model result holds a timer's word, if any."""
+    if expectation.timer_decided:
+        return min(expectation.timer_decided)
     results: list[tuple[str, object]] = [(path, end_json(run.end)) for path, run in expectation.runs.items()]
     results.extend((path, view_json(work.view)) for path, work in expectation.works.items())
     for path, result in sorted(results, key=lambda item: item[0]):
@@ -254,11 +257,11 @@ def plan_live(case: Case) -> LiveVerdict:
     assert not isinstance(expectation, ChoiceRefused), (
         f'seed {case.seed}: the model refused a case with no choices: {expectation.subject}: {expectation.cause}'
     )
+    if expectation.open_runs:
+        return NotLive('run_left_open', ', '.join(sorted(expectation.open_runs)))
     timed = _timer_decides(expectation)
     if timed is not None:
         return NotLive('timer_decides_a_wait', timed)
-    if expectation.open_runs:
-        return NotLive('run_left_open', ', '.join(sorted(expectation.open_runs)))
     logged = _statement_that_sends_or_starts(case)
     if logged is not None:
         return NotLive('sent_or_started_run_log', logged)

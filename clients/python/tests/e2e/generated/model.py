@@ -506,6 +506,8 @@ class Expectation:
     choice_points: tuple[ChoicePoint, ...]
     assumptions: frozenset[str]
     open_runs: frozenset[str]
+    timer_decided: frozenset[str]
+    """The paths of runs where a deadline (`until`) answered a wait: a live run has no clock jump, so such a run cannot be judged live."""
 
     def effects_required(self) -> frozenset[tuple[str, str]]:
         """The ledger effects that must exist."""
@@ -896,6 +898,7 @@ class _World:
         self.assumptions: set[str] = set()
         self.facts: dict[int, _Fact] = {}
         self.cancel_queue: list[_CancelStep | _CancelRun] = []
+        self.timer_decided: set[str] = set()
         self.snapshots: list[_Snapshot] = []
         self.node_inputs: list[_NodeInput] = []
         self.next_group = 0
@@ -1479,6 +1482,7 @@ class _World:
         delivered = [c for c in block.consumers.values() if c.delivered_event is not None]
         match winner:
             case 'TIME_REACHED':
+                self.timer_decided.add(run.path)
                 for consumer in delivered:
                     self.demote_delivery(run, consumer)
             case label if label in block.consumers:
@@ -1875,6 +1879,7 @@ class _World:
                 state.value = self.event_payload(consumer.delivered_event)
                 state.has_value = True
             case _:
+                self.timer_decided.add(run.path)
                 state.view = ViewSystem(SIGNAL_TIMEOUT_CODE)
                 if consumer.delivered_event is not None:
                     self.demote_delivery(run, consumer)
@@ -2062,6 +2067,7 @@ class _World:
             choice_points=tuple(self.choice_points),
             assumptions=frozenset(self.assumptions),
             open_runs=frozenset(open_runs),
+            timer_decided=frozenset(self.timer_decided),
         )
 
     def published_of(self, run: _Run, end: RunEnd) -> PublishedExpectation:
