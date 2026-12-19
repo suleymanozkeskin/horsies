@@ -35,10 +35,12 @@ use crate::client::{
     AttemptAppFacts, AttemptHandle, CallForm, CallGiveUp, CallerTransaction, ClientCore,
     ConnectWait, Connected, GiveUpAfter, IdClock,
 };
+use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::failure::lift_refusal;
 use crate::operations::list::{caller_operation_of, client_operation_of, OPERATION_SCHEMAS};
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::wire::families::caller;
+use crate::operations::wire::families::caller::database::resolve_database;
 use crate::operations::wire::operation::{
     BuildContext, BuildFailure, ReachedFrom, WireAnswer, WireCallKind, WireCallerOperation,
     WireOperation,
@@ -394,16 +396,24 @@ async fn build_caller_operation<O: WireCallerOperation>(
     form: CallForm,
 ) -> Result<O, Refusal> {
     let target = O::target_of(&request);
-    let connected = core
-        .connected_for_wire(
+    let (checked, ids) = core.wire_facts();
+    let needs_connection = match resolve_database(checked, O::caller_database(&request)) {
+        Ok(resolved) => matches!(resolved.database, CallerDatabase::Horsies),
+        Err(_) => false,
+    };
+    let connected = if needs_connection {
+        core.connected_for_wire(
             O::CALL,
             target,
             O::REFUSALS,
             form,
             ConnectWait::ForConnectBound,
         )
-        .await?;
-    let (checked, ids) = core.wire_facts();
+        .await?
+    } else {
+        let _subject = core.guarded_subject(O::CALL, target, form)?;
+        std::sync::Arc::new(core.detached_connected())
+    };
     let context = BuildContext {
         connected: &connected,
         checked,

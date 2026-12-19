@@ -100,6 +100,16 @@ pub(super) async fn apply_held_signal_command(
     let Ok(command) = decode_held_signal_payload(apply.kind, payload) else {
         return refused(&CallRefusedAtApply::PayloadMalformed);
     };
+    apply_signal_command(tx, apply, command).await
+}
+
+/// Applies one decoded held signal command (the payload of the held row, or
+/// the command that the relay resolved from an outbox row's names).
+pub(super) async fn apply_signal_command(
+    tx: &mut Transaction<'_>,
+    apply: &HeldSignalApply<'_>,
+    command: HeldSignalCommand,
+) -> Result<InnerTxApplyResult, RelayError> {
     let call = match plain_call(apply.codec, apply.command_id, command) {
         Ok(call) => call,
         Err(refusal) => return refused(&refusal),

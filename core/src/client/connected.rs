@@ -130,6 +130,9 @@ pub(crate) enum ConnectedScope {
         pools: Arc<OpenPools>,
         log: StatementLog,
     },
+    /// No horsies connection: an outbox call before any connect touches only
+    /// the app database through the caller's transaction. Holds the app codec.
+    Detached,
 }
 
 /// The listener that a waiting operation subscribes on.
@@ -205,7 +208,9 @@ impl Connected {
                 }
                 Err(_pools_closed) => Ok(()),
             },
-            ConnectedScope::WakeUpChild { .. } | ConnectedScope::WorkerParent { .. } => Ok(()),
+            ConnectedScope::WakeUpChild { .. }
+            | ConnectedScope::WorkerParent { .. }
+            | ConnectedScope::Detached => Ok(()),
         }
     }
 
@@ -224,6 +229,7 @@ impl Connected {
             ConnectedScope::Client(connection) => connection.core().pools(),
             ConnectedScope::WakeUpChild { pools, .. }
             | ConnectedScope::WorkerParent { pools, .. } => Ok(Arc::clone(pools)),
+            ConnectedScope::Detached => unreachable!("an outbox call has no horsies pools"),
         }
     }
 
@@ -237,6 +243,7 @@ impl Connected {
             ConnectedScope::Client(connection) => connection.core().watch_commit(transaction),
             ConnectedScope::WakeUpChild { pools, .. }
             | ConnectedScope::WorkerParent { pools, .. } => NoticePump::watch(pools, transaction),
+            ConnectedScope::Detached => unreachable!("an outbox call owes no notice"),
         }
     }
 
@@ -247,6 +254,7 @@ impl Connected {
             ConnectedScope::WakeUpChild { log, .. } | ConnectedScope::WorkerParent { log, .. } => {
                 *log
             }
+            ConnectedScope::Detached => StatementLog::Off,
         }
     }
 
@@ -254,9 +262,9 @@ impl Connected {
     pub(crate) fn listener(&self) -> ListenerAccess<'_> {
         match &self.scope {
             ConnectedScope::Client(connection) => ListenerAccess::Listener(connection.listener()),
-            ConnectedScope::WakeUpChild { .. } | ConnectedScope::WorkerParent { .. } => {
-                ListenerAccess::NoListener
-            }
+            ConnectedScope::WakeUpChild { .. }
+            | ConnectedScope::WorkerParent { .. }
+            | ConnectedScope::Detached => ListenerAccess::NoListener,
         }
     }
 
@@ -293,10 +301,16 @@ impl Connected {
             ConnectedScope::Client(connection) => {
                 OwnPoolsClosed::Closed(connection.core().close().await)
             }
-            ConnectedScope::WakeUpChild { .. } | ConnectedScope::WorkerParent { .. } => {
-                OwnPoolsClosed::NoneOwned
-            }
+            ConnectedScope::WakeUpChild { .. }
+            | ConnectedScope::WorkerParent { .. }
+            | ConnectedScope::Detached => OwnPoolsClosed::NoneOwned,
         }
+    }
+
+    /// A scope with no horsies connection: an outbox call uses the caller's
+    /// connection only and the app codec `codec`.
+    pub(crate) fn detached(codec: Arc<dyn ValueCodec>, name_capacity: usize) -> Connected {
+        Connected::new(ConnectedScope::Detached, codec, name_capacity)
     }
 }
 

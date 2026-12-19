@@ -20,6 +20,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{
     ensure_route_priorities_for_items, ensure_route_priorities_in_tx, SendMode,
 };
+use crate::broker::outbox::call_names::OutboxRow;
 use crate::broker::outbox::task_caller::{
     outbox_send, outbox_send_batch, send_batch_in_caller, send_in_caller,
 };
@@ -34,6 +35,7 @@ use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::task_send::refusals::{
     SEND_BATCH_IN_CALLER_REFUSALS, SEND_IN_CALLER_REFUSALS,
 };
+use crate::operations::caller::workflow_start::answer::held_failure;
 use crate::operations::sends::task_send::{SendTask, SendTaskBatch};
 use crate::operations::{
     sealed, CallName, CallSite, CallerOperation, LostReplyRepair, OperationFuture, StatementAccess,
@@ -86,8 +88,15 @@ pub enum CallerBatchAnswer {
 
 /// One task send in the caller's transaction.
 #[derive(Debug, Clone)]
+enum SendSource {
+    Prepared(Box<SendTask>),
+    Outbox(Box<OutboxRow>),
+}
+
+/// One task send in the caller's transaction.
+#[derive(Debug, Clone)]
 pub struct SendTaskInCaller {
-    send: SendTask,
+    source: SendSource,
     database: CallerDatabase,
     app_database: AppDatabaseName,
 }
@@ -102,9 +111,31 @@ impl SendTaskInCaller {
         app_database: AppDatabaseName,
     ) -> Self {
         Self {
-            send,
+            source: SendSource::Prepared(Box::new(send)),
             database,
             app_database,
+        }
+    }
+
+    /// The outbox call `row` in the caller's transaction on `database`.
+    pub(crate) fn new_outbox(
+        row: OutboxRow,
+        database: CallerDatabase,
+        app_database: AppDatabaseName,
+    ) -> Self {
+        Self {
+            source: SendSource::Outbox(Box::new(row)),
+            database,
+            app_database,
+        }
+    }
+
+    fn send(&self) -> &SendTask {
+        match &self.source {
+            SendSource::Prepared(send) => send,
+            SendSource::Outbox(_) => {
+                panic!("SendTaskInCaller: an outbox call has no prepared send")
+            }
         }
     }
 
@@ -117,7 +148,7 @@ impl SendTaskInCaller {
         deadline: WorkDeadline,
     ) -> Result<CallerCommit<CallerSendAnswer>, crate::refusal::Failure> {
         let site = caller_site(CallName::Send);
-        let item = self.send.prepared();
+        let item = self.send().prepared();
         if item.once.is_none() {
             let _ = ensure_route_priorities_in_tx(tx, log, std::slice::from_ref(item), deadline)
                 .await
@@ -125,7 +156,7 @@ impl SendTaskInCaller {
         }
         let mut own = crate::core::history::rerun::caller::OwnTransaction::new(tx, deadline);
         let mut run = CallerRun::new(&mut own);
-        send_in_caller(&mut run, self.app_database, item, SendMode::Fresh)
+        send_in_caller(&mut run, self.app_database.clone(), item, SendMode::Fresh)
             .await
             .map(|commit| commit.map(CallerSendAnswer::Horsies))
             .map_err(|error| error.failure(&site))
@@ -140,7 +171,16 @@ impl CallerOperation for SendTaskInCaller {
     type Answer = CallerSendAnswer;
 
     fn target(&self) -> SubjectTarget {
-        SubjectTarget::Run(RunId::Task(self.send.task_run_id()))
+        match &self.source {
+            SendSource::Prepared(send) => SubjectTarget::Run(RunId::Task(send.task_run_id())),
+            SendSource::Outbox(row) => {
+                SubjectTarget::Run(RunId::Task(crate::refusal::TaskRunId::new(row.command_id)))
+            }
+        }
+    }
+
+    fn is_outbox_call(&self) -> bool {
+        matches!(self.database, CallerDatabase::App(_))
     }
 
     /// Writes the send inline (unkeyed, same database), holds it (keyed, same
@@ -154,10 +194,10 @@ impl CallerOperation for SendTaskInCaller {
         Box::pin(async move {
             let prelude = prelude_site(CallName::Send);
             let site = caller_site(CallName::Send);
-            let item = self.send.prepared();
             let mut run = CallerRun::new(caller);
-            match &self.database {
-                CallerDatabase::Horsies => {
+            match (&self.database, &self.source) {
+                (CallerDatabase::Horsies, SendSource::Prepared(send)) => {
+                    let item = send.prepared();
                     if item.once.is_none() {
                         let pools = on.open_pools().map_err(|error| error.failure(&prelude))?;
                         ensure_route_priorities_for_items(
@@ -173,10 +213,22 @@ impl CallerOperation for SendTaskInCaller {
                         .map(|commit| commit.map(CallerSendAnswer::Horsies))
                         .map_err(|error| error.failure(&site))
                 }
-                CallerDatabase::App(outbox) => outbox_send(&mut run, outbox, item)
+                (CallerDatabase::App(_), SendSource::Outbox(row)) => (**row)
+                    .clone()
+                    .write(&mut run)
                     .await
                     .map(|call| queued(CallerSendAnswer::Queued { call }))
-                    .map_err(|error| error.failure(&site)),
+                    .map_err(|error| held_failure(error, &site)),
+                (CallerDatabase::App(outbox), SendSource::Prepared(send)) => {
+                    let item = send.prepared();
+                    outbox_send(&mut run, outbox, item)
+                        .await
+                        .map(|call| queued(CallerSendAnswer::Queued { call }))
+                        .map_err(|error| error.failure(&site))
+                }
+                (CallerDatabase::Horsies, SendSource::Outbox(_)) => {
+                    panic!("SendTaskInCaller: an outbox call is on an app database")
+                }
             }
         })
     }
@@ -184,8 +236,15 @@ impl CallerOperation for SendTaskInCaller {
 
 /// One task send batch in the caller's transaction.
 #[derive(Debug, Clone)]
+enum BatchSource {
+    Prepared(Box<SendTaskBatch>),
+    Outbox(Box<OutboxRow>),
+}
+
+/// One task send batch in the caller's transaction.
+#[derive(Debug, Clone)]
 pub struct SendTaskBatchInCaller {
-    batch: SendTaskBatch,
+    source: BatchSource,
     database: CallerDatabase,
     app_database: AppDatabaseName,
 }
@@ -198,9 +257,31 @@ impl SendTaskBatchInCaller {
         app_database: AppDatabaseName,
     ) -> Self {
         Self {
-            batch,
+            source: BatchSource::Prepared(Box::new(batch)),
             database,
             app_database,
+        }
+    }
+
+    /// The outbox call `row` in the caller's transaction on `database`.
+    pub(crate) fn new_outbox(
+        row: OutboxRow,
+        database: CallerDatabase,
+        app_database: AppDatabaseName,
+    ) -> Self {
+        Self {
+            source: BatchSource::Outbox(Box::new(row)),
+            database,
+            app_database,
+        }
+    }
+
+    fn batch(&self) -> &SendTaskBatch {
+        match &self.source {
+            BatchSource::Prepared(batch) => batch,
+            BatchSource::Outbox(_) => {
+                panic!("SendTaskBatchInCaller: an outbox call has no prepared batch")
+            }
         }
     }
 
@@ -213,7 +294,7 @@ impl SendTaskBatchInCaller {
         deadline: WorkDeadline,
     ) -> Result<CallerCommit<CallerBatchAnswer>, crate::refusal::Failure> {
         let site = caller_site(CallName::SendBatch);
-        let batch = self.batch.prepared();
+        let batch = self.batch().prepared();
         if batch.items.iter().all(|item| item.once.is_none()) {
             let _ = ensure_route_priorities_in_tx(tx, log, &batch.items, deadline)
                 .await
@@ -221,10 +302,16 @@ impl SendTaskBatchInCaller {
         }
         let mut own = crate::core::history::rerun::caller::OwnTransaction::new(tx, deadline);
         let mut run = CallerRun::new(&mut own);
-        send_batch_in_caller(&mut run, self.app_database, batch, None, SendMode::Fresh)
-            .await
-            .map(|commit| commit.map(CallerBatchAnswer::Horsies))
-            .map_err(|error| error.failure(&site))
+        send_batch_in_caller(
+            &mut run,
+            self.app_database.clone(),
+            batch,
+            None,
+            SendMode::Fresh,
+        )
+        .await
+        .map(|commit| commit.map(CallerBatchAnswer::Horsies))
+        .map_err(|error| error.failure(&site))
     }
 }
 
@@ -239,6 +326,10 @@ impl CallerOperation for SendTaskBatchInCaller {
         SubjectTarget::NoTarget
     }
 
+    fn is_outbox_call(&self) -> bool {
+        matches!(self.database, CallerDatabase::App(_))
+    }
+
     /// As [`SendTaskInCaller::apply`], for the whole batch: inline when every
     /// item is unkeyed, held as one command when any item is keyed.
     fn apply<'a, T: CallerTransaction>(
@@ -249,10 +340,10 @@ impl CallerOperation for SendTaskBatchInCaller {
         Box::pin(async move {
             let prelude = prelude_site(CallName::SendBatch);
             let site = caller_site(CallName::SendBatch);
-            let batch = self.batch.prepared();
             let mut run = CallerRun::new(caller);
-            match &self.database {
-                CallerDatabase::Horsies => {
+            match (&self.database, &self.source) {
+                (CallerDatabase::Horsies, BatchSource::Prepared(batch)) => {
+                    let batch = batch.prepared();
                     if batch.items.iter().all(|item| item.once.is_none()) {
                         let pools = on.open_pools().map_err(|error| error.failure(&prelude))?;
                         ensure_route_priorities_for_items(
@@ -274,10 +365,22 @@ impl CallerOperation for SendTaskBatchInCaller {
                     .map(|commit| commit.map(CallerBatchAnswer::Horsies))
                     .map_err(|error| error.failure(&site))
                 }
-                CallerDatabase::App(outbox) => outbox_send_batch(&mut run, outbox, batch, None)
+                (CallerDatabase::App(_), BatchSource::Outbox(row)) => (**row)
+                    .clone()
+                    .write(&mut run)
                     .await
                     .map(|call| queued(CallerBatchAnswer::Queued { call }))
-                    .map_err(|error| error.failure(&site)),
+                    .map_err(|error| held_failure(error, &site)),
+                (CallerDatabase::App(outbox), BatchSource::Prepared(batch)) => {
+                    let batch = batch.prepared();
+                    outbox_send_batch(&mut run, outbox, batch, None)
+                        .await
+                        .map(|call| queued(CallerBatchAnswer::Queued { call }))
+                        .map_err(|error| error.failure(&site))
+                }
+                (CallerDatabase::Horsies, BatchSource::Outbox(_)) => {
+                    panic!("SendTaskBatchInCaller: an outbox call is on an app database")
+                }
             }
         })
     }

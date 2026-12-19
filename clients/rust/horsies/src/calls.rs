@@ -1133,14 +1133,14 @@ pub(crate) async fn run_rerun(
     use horsies_core::operations::sends::workflow_start::RerunWorkflowRun;
     match source {
         RunId::Task(id) => {
-            let request = wire::rerun_task_request(id, key, reason).map_err(Ok)?;
+            let request = wire::rerun_task_request(id, key, reason, None).map_err(Ok)?;
             match client.shared.link.run::<RerunTaskRun>(request).await {
                 Ok(answer) => Ok(RerunFacts::Task(answer)),
                 Err(refusal) => Err(Err(refusal)),
             }
         }
         RunId::Workflow(id) => {
-            let request = wire::rerun_workflow_request(id, key, reason).map_err(Ok)?;
+            let request = wire::rerun_workflow_request(id, key, reason, None).map_err(Ok)?;
             match client.shared.link.run::<RerunWorkflowRun>(request).await {
                 Ok(answer) => Ok(RerunFacts::Workflow(answer.answer)),
                 Err(refusal) => Err(Err(refusal)),

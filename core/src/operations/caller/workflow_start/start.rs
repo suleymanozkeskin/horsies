@@ -16,6 +16,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::outbox::call_names::OutboxRow;
 use crate::broker::outbox::{
     batch_keying, encode_start_batch_payload, encode_start_payload, hold_starts_in_caller,
     run_entries_of, write_outbox_row_in_caller, CallerCommandKind, DeferredCallRecord,
@@ -86,8 +87,14 @@ async fn write_held<T: CallerTransaction>(
 /// `CallerTransaction::start`, `start_keyed` and the `OutboxTransaction`
 /// forms).
 #[derive(Debug, Clone)]
+enum StartSource {
+    Prepared(PreparedWorkflowStart),
+    Outbox(OutboxRow),
+}
+
+#[derive(Debug, Clone)]
 pub struct StartWorkflowInCaller {
-    prepared: PreparedWorkflowStart,
+    source: StartSource,
     definition: RunDefinition,
     database: CallerDatabase,
     main_database: AppDatabaseName,
@@ -103,7 +110,22 @@ impl StartWorkflowInCaller {
         main_database: AppDatabaseName,
     ) -> Self {
         Self {
-            prepared,
+            source: StartSource::Prepared(prepared),
+            definition,
+            database,
+            main_database,
+        }
+    }
+
+    /// The outbox call `row` in a transaction on `database`.
+    pub(crate) fn new_outbox(
+        row: OutboxRow,
+        definition: RunDefinition,
+        database: CallerDatabase,
+        main_database: AppDatabaseName,
+    ) -> Self {
+        Self {
+            source: StartSource::Outbox(row),
             definition,
             database,
             main_database,
@@ -115,12 +137,25 @@ impl StartWorkflowInCaller {
         caller: &mut T,
     ) -> Result<CallerCommit<HeldCallAnswer>, crate::refusal::Failure> {
         let site = transaction_site(Self::CALL);
-        let payload = encode_start_payload(&self.prepared).map_err(|error| error.failure(&site))?;
+        let prepared = match self.source {
+            StartSource::Prepared(prepared) => prepared,
+            StartSource::Outbox(row) => {
+                let mut run = CallerRun::new(caller);
+                return row
+                    .write(&mut run)
+                    .await
+                    .map(|call| {
+                        CallerCommit::new(HeldCallAnswer::AppOutbox { call }, OwedAtCommit::Nothing)
+                    })
+                    .map_err(|error| held_failure(error, &site));
+            }
+        };
+        let payload = encode_start_payload(&prepared).map_err(|error| error.failure(&site))?;
         let held = HeldWrite {
-            command_id: self.prepared.workflow_run_id,
+            command_id: prepared.workflow_run_id,
             verb: DeferredVerb::of(
                 CallerCommandKind::WorkflowStart,
-                Keying::of_once(&self.prepared.once),
+                Keying::of_once(&prepared.once),
             ),
             payload: &payload,
             definition: self.definition.clone(),
@@ -130,14 +165,9 @@ impl StartWorkflowInCaller {
             main_database: &self.main_database,
         };
         let mut run = CallerRun::new(caller);
-        write_held(
-            &mut run,
-            &target,
-            &held,
-            std::slice::from_ref(&self.prepared),
-        )
-        .await
-        .map_err(|error| held_failure(error, &site))
+        write_held(&mut run, &target, &held, std::slice::from_ref(&prepared))
+            .await
+            .map_err(|error| held_failure(error, &site))
     }
 }
 
@@ -154,9 +184,15 @@ impl CallerOperation for StartWorkflowInCaller {
     type Answer = HeldCallAnswer;
 
     fn target(&self) -> SubjectTarget {
-        SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(
-            self.prepared.workflow_run_id,
-        )))
+        let run_id = match &self.source {
+            StartSource::Prepared(prepared) => prepared.workflow_run_id,
+            StartSource::Outbox(row) => row.command_id,
+        };
+        SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(run_id)))
+    }
+
+    fn is_outbox_call(&self) -> bool {
+        matches!(self.database, CallerDatabase::App(_))
     }
 
     fn apply<'a, T: CallerTransaction>(
@@ -171,8 +207,14 @@ impl CallerOperation for StartWorkflowInCaller {
 /// A start of 1 to 1,000 root workflow runs, all or none, in the caller's
 /// transaction (v9: `transaction.start_batch`).
 #[derive(Debug, Clone)]
+enum StartBatchSource {
+    Prepared(PreparedWorkflowStartBatch),
+    Outbox(OutboxRow),
+}
+
+#[derive(Debug, Clone)]
 pub struct StartWorkflowBatchInCaller {
-    prepared: PreparedWorkflowStartBatch,
+    source: StartBatchSource,
     definition: RunDefinition,
     database: CallerDatabase,
     main_database: AppDatabaseName,
@@ -187,7 +229,22 @@ impl StartWorkflowBatchInCaller {
         main_database: AppDatabaseName,
     ) -> Self {
         Self {
-            prepared,
+            source: StartBatchSource::Prepared(prepared),
+            definition,
+            database,
+            main_database,
+        }
+    }
+
+    /// The outbox call `row` in a transaction on `database`.
+    pub(crate) fn new_outbox(
+        row: OutboxRow,
+        definition: RunDefinition,
+        database: CallerDatabase,
+        main_database: AppDatabaseName,
+    ) -> Self {
+        Self {
+            source: StartBatchSource::Outbox(row),
             definition,
             database,
             main_database,
@@ -199,13 +256,26 @@ impl StartWorkflowBatchInCaller {
         caller: &mut T,
     ) -> Result<CallerCommit<HeldCallAnswer>, crate::refusal::Failure> {
         let site = transaction_site(Self::CALL);
+        let prepared = match self.source {
+            StartBatchSource::Prepared(prepared) => prepared,
+            StartBatchSource::Outbox(row) => {
+                let mut run = CallerRun::new(caller);
+                return row
+                    .write(&mut run)
+                    .await
+                    .map(|call| {
+                        CallerCommit::new(HeldCallAnswer::AppOutbox { call }, OwedAtCommit::Nothing)
+                    })
+                    .map_err(|error| held_failure(error, &site));
+            }
+        };
         let payload =
-            encode_start_batch_payload(&self.prepared).map_err(|error| error.failure(&site))?;
+            encode_start_batch_payload(&prepared).map_err(|error| error.failure(&site))?;
         let held = HeldWrite {
-            command_id: self.command_id(),
+            command_id: Self::command_id(&prepared),
             verb: DeferredVerb::of(
                 CallerCommandKind::WorkflowStartBatch,
-                batch_keying(&self.prepared.items),
+                batch_keying(&prepared.items),
             ),
             payload: &payload,
             definition: self.definition.clone(),
@@ -215,14 +285,14 @@ impl StartWorkflowBatchInCaller {
             main_database: &self.main_database,
         };
         let mut run = CallerRun::new(caller);
-        write_held(&mut run, &target, &held, &self.prepared.items)
+        write_held(&mut run, &target, &held, &prepared.items)
             .await
             .map_err(|error| held_failure(error, &site))
     }
 
     /// The id of the held row: the run id of the first item.
-    fn command_id(&self) -> Uuid {
-        self.prepared
+    fn command_id(prepared: &PreparedWorkflowStartBatch) -> Uuid {
+        prepared
             .items
             .first()
             .map_or_else(Uuid::nil, |item| item.workflow_run_id)
@@ -247,6 +317,10 @@ impl CallerOperation for StartWorkflowBatchInCaller {
 
     fn target(&self) -> SubjectTarget {
         SubjectTarget::NoTarget
+    }
+
+    fn is_outbox_call(&self) -> bool {
+        matches!(self.database, CallerDatabase::App(_))
     }
 
     fn apply<'a, T: CallerTransaction>(

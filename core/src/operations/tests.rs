@@ -410,6 +410,10 @@ impl CallerOperation for ScriptedCallerOp {
         SubjectTarget::NoTarget
     }
 
+    fn is_outbox_call(&self) -> bool {
+        false
+    }
+
     fn apply<'a, T: CallerTransaction>(
         self,
         _on: &'a Connected,

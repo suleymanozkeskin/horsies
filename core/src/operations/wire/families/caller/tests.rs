@@ -22,8 +22,8 @@ use crate::core::config::app_databases::{AppDatabaseName, AppDatabasesManifest};
 use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations::sends::workflow_start::fixture::{failed_run, DURABLE, GRAPH};
 use crate::operations::wire::families::sends::test_support::{
-    call, call_in, class_code_field, client_on, client_with, failed_task_run, key, run_of, slot,
-    task, task_item, task_runs_of, whole, workflow_item,
+    call, call_in, class_code_field, client_on, client_with_definitions, failed_task_run, key,
+    outbox_definitions, run_of, slot, task, task_item, task_runs_of, whole, workflow_item,
 };
 use crate::operations::wire::test_support::{answered, refused};
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -155,7 +155,7 @@ async fn a_wire_send_on_a_declared_app_database_is_queued_in_its_outbox() {
         },
     }))
     .expect("the manifest reads");
-    let client = client_with(fixture.pool.url(), manifest);
+    let client = client_with_definitions(fixture.pool.url(), manifest, outbox_definitions());
     let input = b"{\"q\":1}";
     let args = json!({
         "database": { "kind": "app", "name": "billing_app" },

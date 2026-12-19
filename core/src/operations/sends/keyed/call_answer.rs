@@ -470,6 +470,11 @@ fn classify(kind: CallerCommandKind, refusal: CallRefusedAtApply) -> Stored {
         CallRefusedAtApply::RerunSourceNotEnded { .. } => {
             ready(RefusalKind::RerunRefusedSourceNotEnded)
         }
+        CallRefusedAtApply::RerunSourceIsChild {
+            root_workflow_run_id,
+        } => ready(RefusalKind::RerunSourceIsChild {
+            root: WorkflowRunId::new(root_workflow_run_id),
+        }),
         CallRefusedAtApply::RunNotFound { .. } => ready(RefusalKind::RunNotFound),
         CallRefusedAtApply::RunDroppedByRetention { .. } => {
             ready(RefusalKind::RunDroppedByRetention)

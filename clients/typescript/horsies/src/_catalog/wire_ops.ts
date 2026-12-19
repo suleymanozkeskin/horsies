@@ -1003,6 +1003,7 @@ export interface RerunTaskRunReq {
   readonly key?: RerunTaskRunReqKey | null | undefined;
   readonly trace?: RerunTaskRunReqTrace | null | undefined;
   readonly run?: string | null | undefined;
+  readonly task?: string | null | undefined;
 }
 
 export interface RerunTaskRunAnsEnqueuedLimitUnlimited {
@@ -1544,12 +1545,31 @@ export interface RerunWorkflowRunReqTrace {
   readonly carrier: Uint8Array;
 }
 
+export interface RerunWorkflowRunReqWorkflowFormGraph {
+  readonly kind: "graph";
+}
+
+export interface RerunWorkflowRunReqWorkflowFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type RerunWorkflowRunReqWorkflowForm =
+  | RerunWorkflowRunReqWorkflowFormGraph
+  | RerunWorkflowRunReqWorkflowFormDurableFunction;
+
+export interface RerunWorkflowRunReqWorkflow {
+  readonly name: string;
+  readonly version: number;
+  readonly form: RerunWorkflowRunReqWorkflowForm;
+}
+
 export interface RerunWorkflowRunReq {
   readonly source: string;
   readonly reason: string;
   readonly key?: RerunWorkflowRunReqKey | null | undefined;
   readonly trace?: RerunWorkflowRunReqTrace | null | undefined;
   readonly run?: string | null | undefined;
+  readonly workflow?: RerunWorkflowRunReqWorkflow | null | undefined;
 }
 
 export interface RerunWorkflowRunAnsAnswerStartedLimitUnlimited {
@@ -3743,6 +3763,7 @@ export interface RerunTaskRunInCallerReqCall {
   readonly key?: RerunTaskRunInCallerReqCallKey | null | undefined;
   readonly trace?: RerunTaskRunInCallerReqCallTrace | null | undefined;
   readonly run?: string | null | undefined;
+  readonly task?: string | null | undefined;
 }
 
 export interface RerunTaskRunInCallerReq {
@@ -5258,12 +5279,31 @@ export interface RerunWorkflowRunInCallerReqCallTrace {
   readonly carrier: Uint8Array;
 }
 
+export interface RerunWorkflowRunInCallerReqCallWorkflowFormGraph {
+  readonly kind: "graph";
+}
+
+export interface RerunWorkflowRunInCallerReqCallWorkflowFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type RerunWorkflowRunInCallerReqCallWorkflowForm =
+  | RerunWorkflowRunInCallerReqCallWorkflowFormGraph
+  | RerunWorkflowRunInCallerReqCallWorkflowFormDurableFunction;
+
+export interface RerunWorkflowRunInCallerReqCallWorkflow {
+  readonly name: string;
+  readonly version: number;
+  readonly form: RerunWorkflowRunInCallerReqCallWorkflowForm;
+}
+
 export interface RerunWorkflowRunInCallerReqCall {
   readonly source: string;
   readonly reason: string;
   readonly key?: RerunWorkflowRunInCallerReqCallKey | null | undefined;
   readonly trace?: RerunWorkflowRunInCallerReqCallTrace | null | undefined;
   readonly run?: string | null | undefined;
+  readonly workflow?: RerunWorkflowRunInCallerReqCallWorkflow | null | undefined;
 }
 
 export interface RerunWorkflowRunInCallerReq {
@@ -12886,6 +12926,11 @@ function encRerunTaskRunReq(val: RerunTaskRunReq, enc: WireEncoder): Record<stri
     obj["run"] = vRun;
   }
 
+  if (val.task !== undefined && val.task !== null) {
+    const vTask = val.task;
+    obj["task"] = vTask;
+  }
+
   return obj;
 }
 
@@ -14252,6 +14297,32 @@ function encRerunWorkflowRunReqTrace(val: RerunWorkflowRunReqTrace, enc: WireEnc
   return obj;
 }
 
+function encRerunWorkflowRunReqWorkflowFormGraph(_val: RerunWorkflowRunReqWorkflowFormGraph, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encRerunWorkflowRunReqWorkflowFormDurableFunction(_val: RerunWorkflowRunReqWorkflowFormDurableFunction, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encRerunWorkflowRunReqWorkflowForm(val: RerunWorkflowRunReqWorkflowForm, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "graph":
+      return { kind: "graph", ...encRerunWorkflowRunReqWorkflowFormGraph(val, enc) };
+    case "durable_function":
+      return { kind: "durable_function", ...encRerunWorkflowRunReqWorkflowFormDurableFunction(val, enc) };
+  }
+}
+
+function encRerunWorkflowRunReqWorkflow(val: RerunWorkflowRunReqWorkflow, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["name"] = val.name;
+  obj["version"] = val.version;
+  obj["form"] = encRerunWorkflowRunReqWorkflowForm(val.form, enc);
+
+  return obj;
+}
+
 function encRerunWorkflowRunReq(val: RerunWorkflowRunReq, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["source"] = val.source;
@@ -14270,6 +14341,11 @@ function encRerunWorkflowRunReq(val: RerunWorkflowRunReq, enc: WireEncoder): Rec
   if (val.run !== undefined && val.run !== null) {
     const vRun = val.run;
     obj["run"] = vRun;
+  }
+
+  if (val.workflow !== undefined && val.workflow !== null) {
+    const vWorkflow = val.workflow;
+    obj["workflow"] = encRerunWorkflowRunReqWorkflow(vWorkflow, enc);
   }
 
   return obj;
@@ -20398,6 +20474,11 @@ function encRerunTaskRunInCallerReqCall(val: RerunTaskRunInCallerReqCall, enc: W
     obj["run"] = vRun;
   }
 
+  if (val.task !== undefined && val.task !== null) {
+    const vTask = val.task;
+    obj["task"] = vTask;
+  }
+
   return obj;
 }
 
@@ -24104,6 +24185,32 @@ function encRerunWorkflowRunInCallerReqCallTrace(val: RerunWorkflowRunInCallerRe
   return obj;
 }
 
+function encRerunWorkflowRunInCallerReqCallWorkflowFormGraph(_val: RerunWorkflowRunInCallerReqCallWorkflowFormGraph, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encRerunWorkflowRunInCallerReqCallWorkflowFormDurableFunction(_val: RerunWorkflowRunInCallerReqCallWorkflowFormDurableFunction, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encRerunWorkflowRunInCallerReqCallWorkflowForm(val: RerunWorkflowRunInCallerReqCallWorkflowForm, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "graph":
+      return { kind: "graph", ...encRerunWorkflowRunInCallerReqCallWorkflowFormGraph(val, enc) };
+    case "durable_function":
+      return { kind: "durable_function", ...encRerunWorkflowRunInCallerReqCallWorkflowFormDurableFunction(val, enc) };
+  }
+}
+
+function encRerunWorkflowRunInCallerReqCallWorkflow(val: RerunWorkflowRunInCallerReqCallWorkflow, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["name"] = val.name;
+  obj["version"] = val.version;
+  obj["form"] = encRerunWorkflowRunInCallerReqCallWorkflowForm(val.form, enc);
+
+  return obj;
+}
+
 function encRerunWorkflowRunInCallerReqCall(val: RerunWorkflowRunInCallerReqCall, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["source"] = val.source;
@@ -24122,6 +24229,11 @@ function encRerunWorkflowRunInCallerReqCall(val: RerunWorkflowRunInCallerReqCall
   if (val.run !== undefined && val.run !== null) {
     const vRun = val.run;
     obj["run"] = vRun;
+  }
+
+  if (val.workflow !== undefined && val.workflow !== null) {
+    const vWorkflow = val.workflow;
+    obj["workflow"] = encRerunWorkflowRunInCallerReqCallWorkflow(vWorkflow, enc);
   }
 
   return obj;

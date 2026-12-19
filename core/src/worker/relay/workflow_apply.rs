@@ -62,12 +62,23 @@ pub(super) async fn apply_held_workflow_command(
     let Ok(command) = decode_held_workflow_payload(kind, payload) else {
         return refused(&CallRefusedAtApply::PayloadMalformed);
     };
+    apply_held_workflow_items(tx, log, kind, command.items(), deadline).await
+}
+
+/// Applies prepared workflow start items of `kind` (the decoded held command,
+/// or the items that the relay resolved from an outbox row's names).
+pub(super) async fn apply_held_workflow_items(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    kind: HeldWorkflowKind,
+    items: &[crate::workflow_engine::start::PreparedWorkflowStart],
+    deadline: WorkDeadline,
+) -> Result<InnerTxApplyResult, RelayError> {
     log.log_script(&SAVEPOINT_RELAY_APPLY);
     tx.run_script(&SAVEPOINT_RELAY_APPLY, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let applied =
-        apply_start_items_on_tx(tx, log, command.items(), StartMode::Repeat, deadline).await;
+    let applied = apply_start_items_on_tx(tx, log, items, StartMode::Repeat, deadline).await;
     match applied {
         Ok(applied) => {
             release_savepoint(tx, log, deadline).await?;
@@ -106,6 +117,17 @@ pub(super) async fn apply_held_workflow_rerun(
     let Ok(command) = decode_workflow_rerun_payload(payload) else {
         return refused(&CallRefusedAtApply::PayloadMalformed);
     };
+    apply_workflow_rerun_command(tx, log, &command, deadline).await
+}
+
+/// Applies one prepared workflow rerun command (the decoded held command, or
+/// the command that the relay resolved from an outbox row's names).
+pub(super) async fn apply_workflow_rerun_command(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    command: &crate::broker::outbox::WorkflowRerunCommand,
+    deadline: WorkDeadline,
+) -> Result<InnerTxApplyResult, RelayError> {
     let lineage = StartLineage::RerunOf {
         rerun_of_workflow_run_id: command.source.workflow_run_id,
         rerun_root_workflow_run_id: command.rerun_root_workflow_run_id,
@@ -127,7 +149,7 @@ pub(super) async fn apply_held_workflow_rerun(
                     command.start.workflow_run_id
                 );
             };
-            let (answer_code, answer_detail) = encode_workflow_rerun_answer(&command, outcome);
+            let (answer_code, answer_detail) = encode_workflow_rerun_answer(command, outcome);
             Ok(InnerTxApplyResult::Applied {
                 answer_code,
                 answer_detail,

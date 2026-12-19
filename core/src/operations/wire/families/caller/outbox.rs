@@ -1,0 +1,865 @@
+//! The builds of the outbox calls of a caller transaction on a separate app
+//! database: pure, with no horsies database read. The call checks only what it
+//! can know alone (the app's definitions, sizes, times and the batch bound)
+//! and writes a row that holds names, the encoded input and the pre-assigned
+//! run id. The relay resolves the names when it applies the row.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use uuid::Uuid;
+
+use crate::broker::outbox::call_names::{
+    encode_outbox_signal_or_start, encode_outbox_start, encode_outbox_start_batch,
+    encode_outbox_task_rerun, encode_outbox_task_send, encode_outbox_task_send_batch,
+    encode_outbox_workflow_rerun, unclassed_entries, unclassed_entry, OutboxOnce, OutboxRetention,
+    OutboxRow, OutboxSignalOrStart, OutboxStartItem, OutboxTaskItem, OutboxTaskRerun,
+    OutboxWorkflowRerun,
+};
+use crate::broker::outbox::{
+    declared_signal_of, encode_held_values, encode_outbox_signal_payload, AppOutbox,
+    CallerCommandKind, DeferredVerb, Keying, OutboxError, PayloadBound, RunDefinition,
+};
+use crate::broker::registries::{
+    QueueDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind,
+    RunLimitDeclaration, TaskDeclaration, TaskPlacement, WorkflowForm,
+};
+use crate::catalog::{DeployCode, InvalidCallCode};
+use crate::core::defaults::{KEY_TEXT_STORED_MAXIMUM, OPERATOR_REASON_MAXIMUM};
+use crate::core::history::enqueue::{
+    DeclaredRunLimit, PreparedTaskSend, SendValidationError, TaskSendBatch, TaskSendItem,
+    TaskSendTrace,
+};
+use crate::core::history::identity::key_horizon::KeyKeepWindow;
+use crate::core::history::identity::uuid7::{is_client_uuid7, mint_workflow_id};
+use crate::core::history::rerun::steps::TaskRerunRequest;
+use crate::core::history::rerun::{TaskRerunError, WorkflowRerunError};
+use crate::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodecError,
+};
+use crate::operations::caller::workflow_start::{
+    StartWorkflowBatchInCaller, StartWorkflowInCaller,
+};
+use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
+use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
+use crate::operations::wire::families::caller::{contract_of, SignalOrStartWorkflowInCaller};
+use crate::operations::wire::families::sends::build::{
+    signal_keys, task_trace, workflow_trace, CallContract,
+};
+use crate::operations::wire::families::sends::requests::{
+    RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest,
+    SignalOrStartWorkflowRequest, SignalWorkflowRequest, StartWorkflowBatchRequest,
+    StartWorkflowRequest, TaskItem, WorkflowItem, WorkflowTarget,
+};
+use crate::operations::wire::families::sends::resolve::build_site;
+use crate::operations::wire::families::sends::resolve::{
+    max_attempts_of_options, send_config, start_config, stored_value_limit,
+};
+use crate::operations::wire::families::sends::values::RetentionWire;
+use crate::operations::wire::operation::{BuildContext, BuildFailure};
+use crate::operations::CallName;
+use crate::refusal::{CallField, Failure, Refusal, RefusalKind, RefusalOf, RunId, SubjectTarget};
+use crate::worker::from_manifest::AppDefinitions;
+use crate::workflow_engine::signals::{SignalSendRequest, SignalSender};
+use crate::workflow_engine::start::{
+    prepare_workflow_start, PreparedWorkflowStart, WorkflowStartItem, WorkflowStartValidationError,
+};
+
+fn to_i16(value: i64) -> i16 {
+    i16::try_from(value).unwrap_or_else(|_| {
+        crate::refusal::HorsiesDefect {
+            subject: crate::refusal::DefectSubject::Component(
+                crate::refusal::CoreComponent::Dispatch,
+            ),
+            cause: crate::refusal::DefectCause::ContractBroken {
+                what: crate::refusal::ContractDefect::ConstantOutsideItsBound,
+            },
+        }
+        .raise()
+    })
+}
+
+fn invalid_name(field: CallField, detail: &str) -> Failure {
+    Failure::refused(
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::NameInvalid,
+            field,
+        },
+        detail,
+    )
+}
+
+fn task_declaration<'a>(
+    defs: &'a AppDefinitions,
+    name: &str,
+) -> Result<&'a TaskDeclaration, Failure> {
+    let Some(task) = defs.tasks.iter().find(|task| task.name == name) else {
+        return Err(invalid_name(
+            CallField::Task,
+            "task is not in this app's definitions",
+        ));
+    };
+    if matches!(task.placement, TaskPlacement::DatabaseStep) {
+        return Err(invalid_name(CallField::Task, "task is not a queued task"));
+    }
+    Ok(task)
+}
+
+fn queue_declaration<'a>(
+    defs: &'a AppDefinitions,
+    name: &str,
+    field: CallField,
+) -> Result<&'a QueueDeclaration, Failure> {
+    defs.queues
+        .iter()
+        .find(|queue| queue.name == name)
+        .ok_or_else(|| invalid_name(field, "queue is not in this app's definitions"))
+}
+
+fn retention_of(retention: RetentionWire) -> OutboxRetention {
+    match retention {
+        RetentionWire::Days(days) => OutboxRetention::Days(days.0),
+        RetentionWire::Forever => OutboxRetention::Forever,
+    }
+}
+
+fn check_retention(
+    defs: &AppDefinitions,
+    family: RetentionFamily,
+    retention: OutboxRetention,
+    field: CallField,
+) -> Result<(), Failure> {
+    let kind = match retention {
+        OutboxRetention::Days(days) => RetentionKind::Period { days },
+        OutboxRetention::Forever => RetentionKind::Forever,
+    };
+    let wanted = RetentionClassDeclaration { family, kind };
+    defs.retention_classes
+        .contains(&wanted)
+        .then_some(())
+        .ok_or_else(|| invalid_name(field, "retention is not in this app's definitions"))
+}
+
+fn check_run_limit(
+    defs: &AppDefinitions,
+    limit: Option<&DeclaredRunLimit>,
+    field: CallField,
+) -> Result<(), Failure> {
+    let Some(limit) = limit else {
+        return Ok(());
+    };
+    let found: Option<&RunLimitDeclaration> = defs
+        .run_limits
+        .iter()
+        .find(|declared: &&RunLimitDeclaration| declared.name == limit.limit_name);
+    match found {
+        Some(declared) if declared.scope == limit.scope => Ok(()),
+        _ => Err(invalid_name(
+            field,
+            "run limit is not in this app's definitions",
+        )),
+    }
+}
+
+fn workflow_form_of(
+    defs: &AppDefinitions,
+    target: &WorkflowTarget,
+) -> Result<WorkflowForm, Failure> {
+    let Some(workflow) = defs
+        .workflows
+        .iter()
+        .find(|workflow| workflow.name == target.name.as_str())
+    else {
+        return Err(invalid_name(
+            CallField::Workflow,
+            "workflow is not in this app's definitions",
+        ));
+    };
+    if workflow.form != target.form {
+        return Err(invalid_name(
+            CallField::Workflow,
+            "workflow form differs from this app's definitions",
+        ));
+    }
+    let version = to_i16(target.version.0);
+    let Some(declared) = defs.workflow_versions.iter().find(|declared| {
+        declared.workflow_name == target.name.as_str() && declared.version == version
+    }) else {
+        return Err(invalid_name(
+            CallField::Workflow,
+            "workflow version is not in this app's definitions",
+        ));
+    };
+    let _queue = queue_declaration(defs, &declared.wake_up_queue, CallField::Workflow)?;
+    Ok(workflow.form)
+}
+
+fn check_signal(
+    defs: &AppDefinitions,
+    workflow_name: &str,
+    signal_name: &str,
+) -> Result<(), Failure> {
+    let Some(workflow) = defs
+        .workflows
+        .iter()
+        .find(|workflow| workflow.name == workflow_name)
+    else {
+        return Err(invalid_name(
+            CallField::Workflow,
+            "workflow is not in this app's definitions",
+        ));
+    };
+    if !workflow
+        .signals
+        .iter()
+        .any(|signal| signal.name == signal_name)
+    {
+        return Err(Failure::refused(
+            RefusalKind::InvalidCall {
+                code: InvalidCallCode::SignalNotDeclared,
+                field: CallField::Payload,
+            },
+            "signal is not in this app's definitions",
+        ));
+    }
+    Ok(())
+}
+
+fn task_priority(
+    defs: &AppDefinitions,
+    task: &TaskDeclaration,
+    queue_override: Option<&str>,
+    priority: Option<i16>,
+) -> Result<i16, Failure> {
+    if let Some(priority) = priority {
+        return Ok(priority);
+    }
+    let Some(queue) = queue_override else {
+        let Some(queue) = task.queue_name() else {
+            return Err(invalid_name(CallField::Task, "task is not a queued task"));
+        };
+        return Ok(queue_declaration(defs, queue, CallField::Task)?.priority);
+    };
+    Ok(queue_declaration(defs, queue, CallField::Task)?.priority)
+}
+
+fn raw_task_item(
+    defs: &AppDefinitions,
+    task_name: &str,
+    item: &TaskItem,
+    trace: Option<&TaskSendTrace>,
+    context: &BuildContext<'_>,
+) -> Result<TaskSendItem, Failure> {
+    let task = task_declaration(defs, task_name)?;
+    let Some(default_queue) = task.queue_name() else {
+        return Err(invalid_name(CallField::Task, "task is not a queued task"));
+    };
+    let _default = queue_declaration(defs, default_queue, CallField::Task)?;
+    let queue_override = item.queue.as_ref().map(|queue| queue.0.clone());
+    if let Some(queue) = queue_override.as_deref() {
+        let _queue = queue_declaration(defs, queue, CallField::Task)?;
+    }
+    let retention = retention_of(item.retention);
+    check_retention(defs, RetentionFamily::Task, retention, CallField::Retention)?;
+    let declared_run_limit = item
+        .run_limit
+        .as_ref()
+        .map(|limit| limit.declared(context.creating_run));
+    check_run_limit(defs, declared_run_limit.as_ref(), CallField::Task)?;
+    let priority = task_priority(
+        defs,
+        task,
+        queue_override.as_deref(),
+        item.priority.map(|priority| to_i16(priority.0)),
+    )?;
+    let max_attempts = max_attempts_of_options(&task.options.encoded)?;
+    Ok(TaskSendItem {
+        task_run_id: item.run.map(|run| run.uuid()),
+        task_name: task_name.to_owned(),
+        queue_override,
+        priority,
+        max_attempts,
+        retention_class_id: 1,
+        plain_input: item.input.0.clone(),
+        due: item.due.0,
+        deadline: item.deadline.map(|deadline| deadline.0),
+        once: item.key.as_ref().map(|key| key.0.clone()),
+        declared_run_limit,
+        trace: trace.cloned(),
+        sent_at: item.sent_at,
+    })
+}
+
+fn outbox_task_item(
+    prepared: &PreparedTaskSend,
+    item: &TaskItem,
+    trace: Option<&TaskSendTrace>,
+) -> OutboxTaskItem {
+    let once = prepared.once.as_ref().map(|once| OutboxOnce {
+        key_digest: Some(once.key_digest),
+        encoded_text: once.encoded_key_text.clone(),
+        keep_micros: once.keep_micros,
+    });
+    OutboxTaskItem {
+        task_run_id: prepared.task_run_id,
+        task_name: prepared.task_name.clone(),
+        queue_override: item.queue.as_ref().map(|queue| queue.0.clone()),
+        priority: item.priority.map(|priority| to_i16(priority.0)),
+        retention: retention_of(item.retention),
+        encoded_input: prepared.encoded_input.clone(),
+        sent_at: prepared.sent_at,
+        due: prepared.due,
+        deadline: prepared.deadline,
+        once,
+        declared_run_limit: prepared.declared_run_limit.clone(),
+        trace: trace.cloned(),
+    }
+}
+
+fn prepare_task_refusal(error: Refusal) -> BuildFailure {
+    BuildFailure::Refused(error)
+}
+
+/// The outbox call of a task send.
+pub(crate) fn send(
+    request: &SendTaskRequest,
+    context: &BuildContext<'_>,
+    outbox: &AppOutbox,
+) -> Result<OutboxRow, BuildFailure> {
+    let defs = context.checked.definitions();
+    let trace: Option<TaskSendTrace> = request.trace.as_ref().map(task_trace);
+    let raw = raw_task_item(
+        defs,
+        request.task.name.as_str(),
+        &request.item,
+        trace.as_ref(),
+        context,
+    )?;
+    let config = send_config(context);
+    let send = SendTask::prepare(&raw, &config).map_err(prepare_task_refusal)?;
+    let prepared = send.prepared();
+    let item = outbox_task_item(prepared, &request.item, trace.as_ref());
+    let payload = encode_outbox_task_send(&item)
+        .map_err(|error| BuildFailure::Failed(error.failure(&build_site(CallName::Send))))?;
+    let keying = Keying::of_once(&prepared.once);
+    let definition = RunDefinition::Task {
+        task_name: item.task_name.clone(),
+    };
+    Ok(OutboxRow {
+        outbox: outbox.clone(),
+        command_id: item.task_run_id,
+        verb: DeferredVerb::of(CallerCommandKind::TaskSend, keying),
+        payload,
+        definition,
+        run_entries: unclassed_entry(item.task_run_id),
+    })
+}
+
+/// The outbox call of a task send batch.
+pub(crate) fn send_batch(
+    request: &SendTaskBatchRequest,
+    context: &BuildContext<'_>,
+    outbox: &AppOutbox,
+) -> Result<OutboxRow, BuildFailure> {
+    let defs = context.checked.definitions();
+    let trace: Option<TaskSendTrace> = request.trace.as_ref().map(task_trace);
+    let mut raw_items = Vec::with_capacity(request.items.0.len());
+    for item in &request.items.0 {
+        raw_items.push(raw_task_item(
+            defs,
+            request.task.name.as_str(),
+            item,
+            trace.as_ref(),
+            context,
+        )?);
+    }
+    let config = send_config(context);
+    let batch = SendTaskBatch::prepare(&TaskSendBatch::new(raw_items), &config)
+        .map_err(prepare_task_refusal)?;
+    let prepared = batch.prepared();
+    let items: Vec<OutboxTaskItem> = prepared
+        .items
+        .iter()
+        .zip(request.items.0.iter())
+        .map(|(prepared, item)| outbox_task_item(prepared, item, trace.as_ref()))
+        .collect();
+    let payload = encode_outbox_task_send_batch(&items)
+        .map_err(|error| BuildFailure::Failed(error.failure(&build_site(CallName::SendBatch))))?;
+    let command_id = items
+        .first()
+        .map_or_else(Uuid::nil, |item| item.task_run_id);
+    let run_ids: Vec<Uuid> = items.iter().map(|item| item.task_run_id).collect();
+    let keying = Keying::of_any(items.iter().map(|item| Keying::of_once(&item.once)));
+    Ok(OutboxRow {
+        outbox: outbox.clone(),
+        command_id,
+        verb: DeferredVerb::of(CallerCommandKind::TaskSendBatch, keying),
+        payload,
+        definition: RunDefinition::Task {
+            task_name: request.task.name.as_str().to_owned(),
+        },
+        run_entries: unclassed_entries(&run_ids),
+    })
+}
+
+fn prepare_start(
+    target: &WorkflowTarget,
+    item: &WorkflowItem,
+    trace: Option<&crate::workflow_engine::start::WorkflowStartTrace>,
+    context: &BuildContext<'_>,
+    contract: CallContract,
+) -> Result<PreparedWorkflowStart, BuildFailure> {
+    let defs = context.checked.definitions();
+    let _form = workflow_form_of(defs, target)?;
+    let retention = retention_of(item.retention);
+    check_retention(
+        defs,
+        RetentionFamily::Workflow,
+        retention,
+        CallField::Retention,
+    )?;
+    let declared_run_limit = item
+        .run_limit
+        .as_ref()
+        .map(|limit| limit.declared(context.creating_run));
+    check_run_limit(defs, declared_run_limit.as_ref(), CallField::Workflow)?;
+    let raw = WorkflowStartItem {
+        workflow_run_id: item.run.map(|run| run.uuid()),
+        workflow_name: target.name.as_str().to_owned(),
+        version: Some(to_i16(target.version.0)),
+        priority_override: item.priority.map(|priority| to_i16(priority.0)),
+        retention_class_id: 1,
+        plain_input: item.input.0.clone(),
+        due: item.due.of_workflow(),
+        deadline: item.deadline.0,
+        once: item.key.as_ref().map(|key| key.0.clone()),
+        declared_run_limit,
+        trace: trace.cloned(),
+        started_at: item.started_at,
+    };
+    let config = start_config(context);
+    prepare_workflow_start(&raw, &config).map_err(|error| {
+        contract.refused(
+            SubjectTarget::NoTarget,
+            error.failure(&build_site(contract.call)),
+        )
+    })
+}
+
+fn outbox_start_item(
+    prepared: &PreparedWorkflowStart,
+    item: &WorkflowItem,
+    trace: Option<&crate::workflow_engine::start::WorkflowStartTrace>,
+) -> OutboxStartItem {
+    let once = prepared.once.as_ref().map(|once| OutboxOnce {
+        key_digest: Some(once.key_digest),
+        encoded_text: once.encoded_key_text.clone(),
+        keep_micros: once.keep_micros,
+    });
+    OutboxStartItem {
+        workflow_run_id: prepared.workflow_run_id,
+        workflow_name: prepared.workflow_name.clone(),
+        version: prepared.version.unwrap_or(0),
+        priority_override: item.priority.map(|priority| to_i16(priority.0)),
+        retention: retention_of(item.retention),
+        encoded_input: prepared.encoded_input.clone(),
+        started_at: prepared.started_at,
+        due: prepared.due,
+        deadline: prepared.deadline,
+        once,
+        declared_run_limit: prepared.declared_run_limit.clone(),
+        trace: trace.cloned(),
+    }
+}
+
+/// The outbox call of a workflow start.
+pub(crate) fn start(
+    request: &StartWorkflowRequest,
+    context: &BuildContext<'_>,
+    outbox: &AppOutbox,
+) -> Result<OutboxRow, BuildFailure> {
+    let trace = request.trace.as_ref().map(workflow_trace);
+    let contract = contract_of::<StartWorkflowInCaller>();
+    let prepared = prepare_start(
+        &request.workflow,
+        &request.item,
+        trace.as_ref(),
+        context,
+        contract,
+    )?;
+    let item = outbox_start_item(&prepared, &request.item, trace.as_ref());
+    let payload = encode_outbox_start(&item)
+        .map_err(|error| BuildFailure::Failed(error.failure(&build_site(CallName::Start))))?;
+    let keying = Keying::of_once(&prepared.once);
+    Ok(OutboxRow {
+        outbox: outbox.clone(),
+        command_id: item.workflow_run_id,
+        verb: DeferredVerb::of(CallerCommandKind::WorkflowStart, keying),
+        payload,
+        definition: RunDefinition::Workflow {
+            workflow_name: item.workflow_name.clone(),
+            version: item.version,
+            form: request.workflow.form,
+        },
+        run_entries: unclassed_entry(item.workflow_run_id),
+    })
+}
+
+/// The outbox call of a workflow start batch.
+pub(crate) fn start_batch(
+    request: &StartWorkflowBatchRequest,
+    context: &BuildContext<'_>,
+    outbox: &AppOutbox,
+) -> Result<OutboxRow, BuildFailure> {
+    let trace = request.trace.as_ref().map(workflow_trace);
+    let contract = contract_of::<StartWorkflowBatchInCaller>();
+    let mut items = Vec::with_capacity(request.items.0.len());
+    for item in &request.items.0 {
+        let prepared_item =
+            prepare_start(&request.workflow, item, trace.as_ref(), context, contract)?;
+        items.push(outbox_start_item(&prepared_item, item, trace.as_ref()));
+    }
+    if items.is_empty() {
+        return Err(contract.refused(
+            SubjectTarget::NoTarget,
+            WorkflowStartValidationError::BatchEmpty.failure(&build_site(CallName::StartBatch)),
+        ));
+    }
+    if items.len() > crate::core::defaults::BATCH_ITEM_MAXIMUM {
+        return Err(contract.refused(
+            SubjectTarget::NoTarget,
+            WorkflowStartValidationError::BatchOverMaximum {
+                count: items.len(),
+                maximum: crate::core::defaults::BATCH_ITEM_MAXIMUM,
+            }
+            .failure(&build_site(CallName::StartBatch)),
+        ));
+    }
+    let payload = encode_outbox_start_batch(&items)
+        .map_err(|error| BuildFailure::Failed(error.failure(&build_site(CallName::StartBatch))))?;
+    let command_id = items
+        .first()
+        .map_or_else(Uuid::nil, |item| item.workflow_run_id);
+    let run_ids: Vec<Uuid> = items.iter().map(|item| item.workflow_run_id).collect();
+    let keying = Keying::of_any(items.iter().map(|item| Keying::of_once(&item.once)));
+    let version = to_i16(request.workflow.version.0);
+    Ok(OutboxRow {
+        outbox: outbox.clone(),
+        command_id,
+        verb: DeferredVerb::of(CallerCommandKind::WorkflowStartBatch, keying),
+        payload,
+        definition: RunDefinition::Workflow {
+            workflow_name: request.workflow.name.as_str().to_owned(),
+            version,
+            form: request.workflow.form,
+        },
+        run_entries: unclassed_entries(&run_ids),
+    })
+}
+
+fn key_failure(error: &ValueCodecError, call: CallName) -> Failure {
+    match error {
+        ValueCodecError::KeyTextTooLong { actual, .. } => SendValidationError::InvalidKey {
+            actual_bytes: *actual,
+        }
+        .failure(&build_site(call)),
+        ValueCodecError::StoredSizeExceeded { .. }
+        | ValueCodecError::RecordedValueTooLarge { .. }
+        | ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecMissingForEncodedValue { .. }
+        | ValueCodecError::MalformedHeader { .. }
+        | ValueCodecError::Erased(_) => Failure::refused(
+            RefusalKind::Deploy(DeployCode::ValueCodecRefused),
+            &error.to_string(),
+        ),
+    }
+}
+
+fn encode_rerun_key(
+    context: &BuildContext<'_>,
+    command_id: Uuid,
+    once: &crate::core::task::SendOnce,
+    call: CallName,
+) -> Result<OutboxOnce, BuildFailure> {
+    let keep = KeyKeepWindow::from_send_once(once).map_err(|_| {
+        BuildFailure::Failed(
+            SendValidationError::KeyWindowOutOfRange {
+                keep_micros: once.keep_micros.unwrap_or(u64::MAX),
+            }
+            .failure(&build_site(call)),
+        )
+    })?;
+    let ctx = CodecContext::new(CodecRole::KeyText, CodecRoot::HeldCall(command_id));
+    let encoded_text = encode_stored_bytes(
+        Some(context.connected.codec().as_ref()),
+        once.key.as_bytes(),
+        &ctx,
+        Some(KEY_TEXT_STORED_MAXIMUM),
+    )
+    .map_err(|error| BuildFailure::Failed(key_failure(&error, call)))?;
+    Ok(OutboxOnce {
+        key_digest: None,
+        encoded_text,
+        keep_micros: keep.micros_as_i64(),
+    })
+}
+
+/// The outbox call of a task rerun.
+pub(crate) fn task_rerun(
+    request: &RerunTaskRunRequest,
+    context: &BuildContext<'_>,
+    outbox: &AppOutbox,
+) -> Result<OutboxRow, BuildFailure> {
+    let defs = context.checked.definitions();
+    let source_name = request
+        .task
+        .as_ref()
+        .map(|name| name.as_str().to_owned())
+        .unwrap_or_default();
+    if let Some(name) = request.task.as_ref() {
+        let _task = task_declaration(defs, name.as_str())?;
+    }
+    let mut rerun = TaskRerunRequest::new(request.source.uuid(), 1, request.reason.0.clone());
+    rerun.command_id = request.run.map(|run| run.uuid());
+    rerun.once = request.key.as_ref().map(|key| key.0.clone());
+    rerun.trace =
+        request
+            .trace
+            .as_ref()
+            .map(|trace| crate::core::history::enqueue::TaskSendTrace {
+                trace_id: trace.trace_id,
+                trace_carrier: trace.carrier.clone(),
+            });
+    let op = RerunTaskRun::prepare(rerun, source_name.clone()).map_err(BuildFailure::Refused)?;
+    let new_id = op.new_run().uuid();
+    let once = op
+        .request()
+        .once
+        .as_ref()
+        .map(|once| encode_rerun_key(context, new_id, once, CallName::Rerun))
+        .transpose()?;
+    let trace = op.request().trace.clone();
+    let payload_struct = OutboxTaskRerun {
+        new_task_run_id: new_id,
+        source_task_run_id: request.source.uuid(),
+        operator_reason: request.reason.0.clone(),
+        key: once.clone(),
+        trace,
+        source_task_name: source_name.clone(),
+    };
+    let payload = encode_outbox_task_rerun(&payload_struct)
+        .map_err(|error| BuildFailure::Failed(error.failure(&build_site(CallName::Rerun))))?;
+    let keying = Keying::of_once(&once);
+    Ok(OutboxRow {
+        outbox: outbox.clone(),
+        command_id: new_id,
+        verb: DeferredVerb::of(CallerCommandKind::TaskRerun, keying),
+        payload,
+        definition: RunDefinition::Task {
+            task_name: source_name,
+        },
+        run_entries: unclassed_entry(new_id),
+    })
+}
+
+/// The outbox call of a workflow rerun.
+pub(crate) fn workflow_rerun(
+    request: &RerunWorkflowRunRequest,
+    context: &BuildContext<'_>,
+    outbox: &AppOutbox,
+) -> Result<OutboxRow, BuildFailure> {
+    let defs = context.checked.definitions();
+    let Some(target) = request.workflow.as_ref() else {
+        return Err(Failure::refused(
+            RefusalKind::InvalidCall {
+                code: InvalidCallCode::NameInvalid,
+                field: CallField::Workflow,
+            },
+            "workflow rerun names no source workflow definition",
+        )
+        .into());
+    };
+    let form = workflow_form_of(defs, target)?;
+    let reason_bytes = request.reason.0.len();
+    if !(1..=OPERATOR_REASON_MAXIMUM).contains(&reason_bytes) {
+        return Err(BuildFailure::Failed(
+            WorkflowRerunError::ReasonLength {
+                bytes: reason_bytes,
+            }
+            .failure(&build_site(CallName::Rerun)),
+        ));
+    }
+    let command_id = match request.run.map(|run| run.uuid()) {
+        Some(id) if is_client_uuid7(id) => id,
+        Some(id) => {
+            return Err(BuildFailure::Failed(
+                WorkflowRerunError::CommandIdNotUuid7 { command_id: id }
+                    .failure(&build_site(CallName::Rerun)),
+            ))
+        }
+        None => mint_workflow_id().map_err(|error| {
+            BuildFailure::Failed(
+                SendValidationError::IdGenerationFailed(error)
+                    .failure(&build_site(CallName::Rerun)),
+            )
+        })?,
+    };
+    let once = request
+        .key
+        .as_ref()
+        .map(|key| encode_rerun_key(context, command_id, &key.0, CallName::Rerun))
+        .transpose()?;
+    let trace = request.trace.as_ref().map(workflow_trace);
+    let version = to_i16(target.version.0);
+    let payload_struct = OutboxWorkflowRerun {
+        new_workflow_run_id: command_id,
+        source_workflow_run_id: request.source.uuid(),
+        operator_reason: request.reason.0.clone(),
+        key: once.clone(),
+        trace,
+        workflow_name: target.name.as_str().to_owned(),
+        version,
+        form,
+    };
+    let payload = encode_outbox_workflow_rerun(&payload_struct)
+        .map_err(|error| BuildFailure::Failed(error.failure(&build_site(CallName::Rerun))))?;
+    let keying = Keying::of_once(&once);
+    Ok(OutboxRow {
+        outbox: outbox.clone(),
+        command_id,
+        verb: DeferredVerb::of(CallerCommandKind::WorkflowRerun, keying),
+        payload,
+        definition: RunDefinition::Workflow {
+            workflow_name: target.name.as_str().to_owned(),
+            version,
+            form,
+        },
+        run_entries: unclassed_entry(command_id),
+    })
+}
+
+/// The outbox call of a signal.
+pub(crate) fn signal(
+    request: &SignalWorkflowRequest,
+    context: &BuildContext<'_>,
+    outbox: &AppOutbox,
+) -> Result<OutboxRow, BuildFailure> {
+    check_signal(
+        context.checked.definitions(),
+        request.workflow.as_str(),
+        request.signal.name.0.as_str(),
+    )?;
+    let command_id = match request.request {
+        Some(id) => id,
+        None => mint_workflow_id().map_err(|error| {
+            BuildFailure::Failed(
+                SendValidationError::IdGenerationFailed(error)
+                    .failure(&build_site(CallName::Signal)),
+            )
+        })?,
+    };
+    let (match_key, dedup) = signal_keys(&request.signal);
+    let operation = SignalWorkflow::prepare(SignalSendRequest {
+        target: crate::broker::workflow_reads::WorkflowRunLocation {
+            workflow_run_id: request.run.uuid(),
+            retention_class_id: 0,
+        },
+        expected_workflow_name: request.workflow.as_str().to_owned(),
+        signal_name: request.signal.name.0.clone(),
+        payload: request.signal.payload.0.clone(),
+        match_key,
+        dedup,
+        request_id: command_id,
+    })
+    .map_err(BuildFailure::Refused)?;
+    let signal = operation.into_prepared();
+    let bound = PayloadBound::Registered {
+        limit_bytes: stored_value_limit(context.checked),
+    };
+    let values = encode_held_values(
+        Some(context.connected.codec().as_ref()),
+        &signal,
+        command_id,
+        bound,
+    )
+    .map_err(|error| BuildFailure::Failed(error.failure(&build_site(CallName::Signal))))?;
+    let (_, workflow_name) = declared_signal_of(&signal);
+    let payload = encode_outbox_signal_payload(request.run.uuid(), workflow_name, &values)
+        .map_err(|error| {
+            BuildFailure::Failed(OutboxError::from(error).failure(&build_site(CallName::Signal)))
+        })?;
+    Ok(OutboxRow {
+        outbox: outbox.clone(),
+        command_id,
+        verb: DeferredVerb::Signal,
+        payload,
+        definition: RunDefinition::SignalTarget,
+        run_entries: unclassed_entry(command_id),
+    })
+}
+
+/// The outbox call of a signal-or-start.
+pub(crate) fn signal_or_start(
+    request: &SignalOrStartWorkflowRequest,
+    context: &BuildContext<'_>,
+    outbox: &AppOutbox,
+) -> Result<OutboxRow, BuildFailure> {
+    check_signal(
+        context.checked.definitions(),
+        request.workflow.name.as_str(),
+        request.signal.name.0.as_str(),
+    )?;
+    let trace = request.trace.as_ref().map(workflow_trace);
+    let contract = contract_of::<SignalOrStartWorkflowInCaller>();
+    let prepared_start = prepare_start(
+        &request.workflow,
+        &request.item,
+        trace.as_ref(),
+        context,
+        contract,
+    )?;
+    let start_item = outbox_start_item(&prepared_start, &request.item, trace.as_ref());
+    let (match_key, dedup) = signal_keys(&request.signal);
+    let call = crate::workflow_engine::signals::SignalOrStartRequest {
+        start: prepared_start.clone(),
+        signal_name: request.signal.name.0.clone(),
+        payload: request.signal.payload.0.clone(),
+        match_key,
+        dedup,
+    };
+    let prepared = SignalOrStartWorkflow::prepared_of(call).map_err(BuildFailure::Refused)?;
+    let bound = PayloadBound::Registered {
+        limit_bytes: stored_value_limit(context.checked),
+    };
+    let command_id = start_item.workflow_run_id;
+    let values = encode_held_values(
+        Some(context.connected.codec().as_ref()),
+        &prepared.signal,
+        command_id,
+        bound,
+    )
+    .map_err(|error| BuildFailure::Failed(error.failure(&build_site(CallName::SignalOrStart))))?;
+    let payload = encode_outbox_signal_or_start(&OutboxSignalOrStart {
+        start: start_item.clone(),
+        values,
+    })
+    .map_err(|error| BuildFailure::Failed(error.failure(&build_site(CallName::SignalOrStart))))?;
+    Ok(OutboxRow {
+        outbox: outbox.clone(),
+        command_id,
+        verb: DeferredVerb::SignalOrStart,
+        payload,
+        definition: RunDefinition::Workflow {
+            workflow_name: start_item.workflow_name.clone(),
+            version: start_item.version,
+            form: request.workflow.form,
+        },
+        run_entries: unclassed_entry(command_id),
+    })
+}

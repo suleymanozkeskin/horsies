@@ -88,6 +88,9 @@ use crate::operations::CallName;
 use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
 
 mod app_databases;
+mod outbox_names;
+#[cfg(test)]
+mod outbox_names_tests;
 mod pass;
 #[cfg(test)]
 mod relay_lock_tests;
@@ -439,8 +442,114 @@ const fn apply_path_of(kind: CallerCommandKind) -> ApplyPath {
     }
 }
 
+async fn refused_result(refusal: &CallRefusedAtApply) -> Result<InnerTxApplyResult, RelayError> {
+    let (answer_code, answer_detail) = encode_refused_answer(refusal)?;
+    Ok(InnerTxApplyResult::Refused {
+        answer_code,
+        answer_detail,
+    })
+}
+
+async fn apply_outbox_names_command(
+    tx: &mut Transaction<'_>,
+    pool: &CorePool,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    command_id: Uuid,
+    kind: CallerCommandKind,
+    payload: &[u8],
+    deadline: WorkDeadline,
+) -> Result<InnerTxApplyResult, RelayError> {
+    let resolved = match outbox_names::resolve_outbox_call(
+        tx, pool, log, codec, command_id, kind, payload, deadline,
+    )
+    .await
+    {
+        Ok(resolved) => resolved,
+        Err(outbox_names::ResolveError::Refused(refusal)) => return refused_result(&refusal).await,
+        Err(outbox_names::ResolveError::Database(error)) => return Err(RelayError::Broker(error)),
+    };
+    match resolved {
+        outbox_names::ResolvedOutbox::TaskSend(item) => {
+            apply_task_command_decoded(
+                tx,
+                log,
+                kind,
+                DecodedCallerCommand::TaskSend(item),
+                deadline,
+            )
+            .await
+        }
+        outbox_names::ResolvedOutbox::TaskSendBatch(batch) => {
+            apply_task_command_decoded(
+                tx,
+                log,
+                kind,
+                DecodedCallerCommand::TaskSendBatch(batch),
+                deadline,
+            )
+            .await
+        }
+        outbox_names::ResolvedOutbox::TaskRerun(rerun) => {
+            apply_task_command_decoded(
+                tx,
+                log,
+                kind,
+                DecodedCallerCommand::TaskRerun(Box::new(rerun)),
+                deadline,
+            )
+            .await
+        }
+        outbox_names::ResolvedOutbox::Start(item) => {
+            workflow_apply::apply_held_workflow_items(
+                tx,
+                log,
+                HeldWorkflowKind::Start,
+                std::slice::from_ref(&*item),
+                deadline,
+            )
+            .await
+        }
+        outbox_names::ResolvedOutbox::StartBatch(batch) => {
+            workflow_apply::apply_held_workflow_items(
+                tx,
+                log,
+                HeldWorkflowKind::StartBatch,
+                &batch.items,
+                deadline,
+            )
+            .await
+        }
+        outbox_names::ResolvedOutbox::WorkflowRerun(command) => {
+            workflow_apply::apply_workflow_rerun_command(tx, log, &command, deadline).await
+        }
+        outbox_names::ResolvedOutbox::Signal(command) => {
+            let apply = signal_apply::HeldSignalApply {
+                log,
+                codec,
+                command_id,
+                kind: HeldSignalKind::Signal,
+                deadline,
+            };
+            signal_apply::apply_signal_command(tx, &apply, command).await
+        }
+        outbox_names::ResolvedOutbox::SignalOrStart { start, values } => {
+            let apply = signal_apply::HeldSignalApply {
+                log,
+                codec,
+                command_id,
+                kind: HeldSignalKind::SignalOrStart,
+                deadline,
+            };
+            let command = crate::broker::outbox::HeldSignalCommand::SignalOrStart { start, values };
+            signal_apply::apply_signal_command(tx, &apply, command).await
+        }
+    }
+}
+
 async fn apply_command_inside_locked_tx(
     tx: &mut Transaction<'_>,
+    pool: &CorePool,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
     command_id: Uuid,
@@ -449,21 +558,24 @@ async fn apply_command_inside_locked_tx(
     deadline: WorkDeadline,
 ) -> Result<InnerTxApplyResult, RelayError> {
     let Some(kind) = CallerCommandKind::from_db_code(kind_raw) else {
-        let (answer_code, answer_detail) =
-            encode_refused_answer(&CallRefusedAtApply::PayloadMalformed)?;
-        return Ok(InnerTxApplyResult::Refused {
-            answer_code,
-            answer_detail,
-        });
+        return refused_result(&CallRefusedAtApply::PayloadMalformed).await;
     };
     let Some(payload_bytes) = payload else {
-        let (answer_code, answer_detail) =
-            encode_refused_answer(&CallRefusedAtApply::PayloadMalformed)?;
-        return Ok(InnerTxApplyResult::Refused {
-            answer_code,
-            answer_detail,
-        });
+        return refused_result(&CallRefusedAtApply::PayloadMalformed).await;
     };
+    if payload_bytes.first() == Some(&2) {
+        return apply_outbox_names_command(
+            tx,
+            pool,
+            log,
+            codec,
+            command_id,
+            kind,
+            payload_bytes,
+            deadline,
+        )
+        .await;
+    }
     match apply_path_of(kind) {
         ApplyPath::HeldSignal(signal_kind) => {
             let apply = signal_apply::HeldSignalApply {
@@ -493,14 +605,18 @@ async fn apply_command_inside_locked_tx(
     }
 
     let Ok(decoded) = decode_caller_command_payload(kind, payload_bytes) else {
-        let (answer_code, answer_detail) =
-            encode_refused_answer(&CallRefusedAtApply::PayloadMalformed)?;
-        return Ok(InnerTxApplyResult::Refused {
-            answer_code,
-            answer_detail,
-        });
+        return refused_result(&CallRefusedAtApply::PayloadMalformed).await;
     };
+    apply_task_command_decoded(tx, log, kind, decoded, deadline).await
+}
 
+async fn apply_task_command_decoded(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    kind: CallerCommandKind,
+    decoded: DecodedCallerCommand,
+    deadline: WorkDeadline,
+) -> Result<InnerTxApplyResult, RelayError> {
     log.log_script(&SAVEPOINT_RELAY_APPLY);
     tx.run_script(&SAVEPOINT_RELAY_APPLY, deadline)
         .await

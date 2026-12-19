@@ -1,0 +1,494 @@
+//! The relay's resolution of version 2 outbox rows: names on the horsies
+//! database, an unknown name as an apply refusal read with `call_answer`, and
+//! the source or target of a rerun or signal read at the relay.
+
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::broker::core_rows::StatementLog;
+use crate::broker::outbox::{
+    call_answer_outbox, ensure_app_outbox_schema, AppOutbox, AppliedCommandOutcome,
+    CallAnswerOutcome, CallRefusedAtApply, DeferredCallRecord,
+};
+use crate::broker::pools::session_core_pool_for_test_url;
+use crate::broker::registries::{test_durable_body, WorkflowForm, WorkflowVersionBody};
+use crate::catalog::DeployCode;
+use crate::core::config::app_databases::{AppDatabaseName, AppDatabasesManifest};
+use crate::core::defaults::RELAY_BATCH;
+use crate::db::CorePool;
+use crate::operations::caller::test_adapter::TestCallerTransaction;
+use crate::operations::sends::workflow_start::fixture::{failed_run, DURABLE};
+use crate::operations::wire::families::sends::test_support::{
+    call_in, client_with_definitions, failed_task_run, key, outbox_definitions, slot, task,
+    task_item, whole, workflow_item,
+};
+use crate::operations::wire::test_support::answered;
+use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::test_support::TestDatabase;
+use crate::worker::relay::{fetch_app_outbox_page, relay_app_outbox, PassPosition};
+use crate::workflow_engine::port_tests::support::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+
+const APP_DATABASE: &str = "orders_app";
+const UNREACHABLE_HORSIES: &str = "postgresql://postgres@127.0.0.1:1/horsies_unreachable_for_tests";
+
+struct AppOutboxFixture {
+    db: TestDatabase,
+    pool: CorePool,
+    outbox: AppOutbox,
+    manifest: AppDatabasesManifest,
+}
+
+impl AppOutboxFixture {
+    async fn new() -> Self {
+        let db = TestDatabase::create_empty().await;
+        let pool = session_core_pool_for_test_url(db.url(), 4);
+        let name = AppDatabaseName::parse(APP_DATABASE).expect("a database name");
+        let outbox = AppOutbox::in_public_schema_without_notice(name);
+        ensure_app_outbox_schema(&pool, &outbox, StatementLog::Off)
+            .await
+            .expect("install the outbox");
+        let manifest: AppDatabasesManifest = serde_json::from_value(json!({
+            APP_DATABASE: {
+                "kind": "SEPARATE",
+                "database_url": db.url(),
+                "schema": "public",
+                "relay_wake": { "kind": "POLL", "every_micros": 100_000 },
+            },
+        }))
+        .expect("the manifest reads");
+        Self {
+            db,
+            pool,
+            outbox,
+            manifest,
+        }
+    }
+
+    async fn call_wire(
+        &self,
+        client: &crate::client::ClientCore,
+        op: &str,
+        call: Value,
+        values: &[u8],
+    ) -> (DeferredCallRecord, Value) {
+        let args = json!({
+            "database": { "kind": "app", "name": APP_DATABASE },
+            "call": call,
+        });
+        let mut caller = TestCallerTransaction::begin(self.db.url()).await;
+        let (answer, _) = answered(call_in(client, op, args, values, &mut caller).await);
+        let text = answer["call"]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a deferred call record: {answer}"));
+        let record = DeferredCallRecord::parse(text).expect("the call record parses");
+        caller.commit().await;
+        (record, answer)
+    }
+
+    async fn row_count(&self) -> usize {
+        fetch_app_outbox_page(
+            &self.pool,
+            &self.outbox,
+            StatementLog::Off,
+            PassPosition::Start,
+            RELAY_BATCH,
+        )
+        .await
+        .expect("read the outbox")
+        .into_rows()
+        .len()
+    }
+
+    async fn close(self) {
+        self.pool.close();
+        self.db.drop().await;
+    }
+}
+
+fn durable_definitions() -> crate::worker::from_manifest::AppDefinitions {
+    let mut defs = outbox_definitions();
+    for workflow in &mut defs.workflows {
+        workflow.name = DURABLE.to_owned();
+        workflow.form = WorkflowForm::DurableFunction;
+        workflow.signals = vec![crate::broker::registries::SignalDeclaration {
+            name: "approval".to_owned(),
+            buffer_limit: 4,
+        }];
+    }
+    for version in &mut defs.workflow_versions {
+        version.workflow_name = DURABLE.to_owned();
+        version.body = test_durable_body();
+        version.signals = vec!["approval".to_owned()];
+    }
+    defs
+}
+
+fn durable_target() -> Value {
+    json!({ "name": DURABLE, "version": 1, "form": { "kind": "durable_function" } })
+}
+
+#[tokio::test]
+async fn a_version_2_outbox_send_of_an_unknown_task_is_refused_at_apply_and_read_with_call_answer()
+{
+    let fx = TaskSendFixture::new().await;
+    let app = AppOutboxFixture::new().await;
+    let mut defs = outbox_definitions();
+    defs.tasks[0].name = "ghost_task".to_owned();
+    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let input = b"{\"ghost\":1}";
+    let call = json!({
+        "task": task("ghost_task"),
+        "item": task_item(whole(input)),
+    });
+    let (record, answer) = app
+        .call_wire(&client, "send_task_in_caller", call, input)
+        .await;
+    assert_eq!(answer["kind"], "queued", "{answer}");
+    assert_eq!(app.row_count().await, 1, "the call wrote one outbox row");
+    assert_eq!(
+        call_answer_outbox(&fx.core, &app.pool, StatementLog::Off, &app.outbox, &record)
+            .await
+            .expect("call_answer before the relay"),
+        CallAnswerOutcome::NotYetApplied,
+        "the row is kept until its answer is recorded"
+    );
+    let report = relay_app_outbox(
+        &fx.core,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay applies the row");
+    assert_eq!((report.applied, report.refused), (0, 1));
+    assert_eq!(app.row_count().await, 0, "the row leaves after its answer");
+    assert_eq!(
+        call_answer_outbox(&fx.core, &app.pool, StatementLog::Off, &app.outbox, &record)
+            .await
+            .expect("call_answer after the relay"),
+        CallAnswerOutcome::RefusedAtApply(CallRefusedAtApply::DeployRefused {
+            item_index: 0,
+            code: DeployCode::TaskNotRegistered,
+        })
+    );
+    app.close().await;
+}
+
+#[tokio::test]
+async fn version_2_outbox_task_send_batch_and_rerun_resolve_names_and_apply() {
+    let fx = TaskSendFixture::new().await;
+    let app = AppOutboxFixture::new().await;
+    let client = client_with_definitions(
+        UNREACHABLE_HORSIES,
+        app.manifest.clone(),
+        outbox_definitions(),
+    );
+    let input = b"{\"n\":1}";
+    let send = json!({
+        "task": task("plain_task"),
+        "item": task_item(whole(input)),
+    });
+    let (send_record, send_answer) = app
+        .call_wire(&client, "send_task_in_caller", send, input)
+        .await;
+    assert_eq!(send_answer["kind"], "queued", "{send_answer}");
+    assert_eq!(app.row_count().await, 1);
+
+    let values = b"{}[]";
+    let mut first = task_item(slot(0, 2));
+    first["key"] = key("batch-key");
+    let second = task_item(slot(2, 2));
+    let batch = json!({
+        "task": task("plain_task"),
+        "items": [first, second],
+    });
+    let (batch_record, batch_answer) = app
+        .call_wire(&client, "send_task_batch_in_caller", batch, values)
+        .await;
+    assert_eq!(batch_answer["kind"], "queued", "{batch_answer}");
+    let batch_ids: Vec<Uuid> = batch_answer["runs"]
+        .as_array()
+        .expect("the pre-assigned runs")
+        .iter()
+        .map(|run| {
+            run.as_str()
+                .and_then(|text| text.parse().ok())
+                .or_else(|| run["run"].as_str().and_then(|text| text.parse().ok()))
+                .expect("a run id")
+        })
+        .collect();
+    assert_eq!(batch_ids.len(), 2, "{batch_answer}");
+
+    let source = failed_task_run(&fx).await;
+    let rerun = json!({
+        "source": source.to_string(),
+        "reason": "again",
+        "task": "plain_task",
+    });
+    let (rerun_record, rerun_answer) = app
+        .call_wire(&client, "rerun_task_run_in_caller", rerun, &[])
+        .await;
+    assert_eq!(rerun_answer["kind"], "queued", "{rerun_answer}");
+    assert_eq!(app.row_count().await, 3);
+
+    let report = relay_app_outbox(
+        &fx.core,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay applies the rows");
+    assert_eq!((report.applied, report.refused), (3, 0));
+    assert_eq!(app.row_count().await, 0);
+    assert_eq!(
+        call_answer_outbox(
+            &fx.core,
+            &app.pool,
+            StatementLog::Off,
+            &app.outbox,
+            &send_record
+        )
+        .await
+        .expect("call_answer send"),
+        CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskSent {
+            task_run_id: send_record.command_id,
+        })
+    );
+    assert_eq!(
+        call_answer_outbox(
+            &fx.core,
+            &app.pool,
+            StatementLog::Off,
+            &app.outbox,
+            &batch_record
+        )
+        .await
+        .expect("call_answer batch"),
+        CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskBatchApplied {
+            item_count: 2,
+            sent_count: 2,
+            replayed_count: 0,
+            items: vec![
+                crate::broker::outbox::BatchAppliedItem {
+                    task_run_id: batch_ids[0],
+                    replayed: false,
+                },
+                crate::broker::outbox::BatchAppliedItem {
+                    task_run_id: batch_ids[1],
+                    replayed: false,
+                },
+            ],
+        })
+    );
+    assert_eq!(
+        call_answer_outbox(
+            &fx.core,
+            &app.pool,
+            StatementLog::Off,
+            &app.outbox,
+            &rerun_record
+        )
+        .await
+        .expect("call_answer rerun"),
+        CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskRerunApplied {
+            new_task_run_id: rerun_record.command_id,
+            source_task_run_id: source,
+            rerun_root_task_run_id: source,
+        })
+    );
+    app.close().await;
+}
+
+#[tokio::test]
+async fn version_2_outbox_start_signal_and_signal_or_start_resolve_names_and_apply() {
+    let durable = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph(DURABLE)
+    }
+    .with_signal("approval", 4);
+    let h = GraphTestHarness::new(HarnessConfig::default().with_workflow(durable)).await;
+    let app = AppOutboxFixture::new().await;
+    let client = client_with_definitions(
+        UNREACHABLE_HORSIES,
+        app.manifest.clone(),
+        durable_definitions(),
+    );
+    let input = b"{}";
+    let start = json!({
+        "workflow": durable_target(),
+        "item": workflow_item(whole(input)),
+    });
+    let (start_record, start_answer) = app
+        .call_wire(&client, "start_workflow_in_caller", start, input)
+        .await;
+    assert_eq!(start_answer["kind"], "app_outbox", "{start_answer}");
+    let started_id = start_record.command_id;
+    let report = relay_app_outbox(
+        &h.pool,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay applies the start");
+    assert_eq!((report.applied, report.refused), (1, 0));
+    assert_eq!(
+        call_answer_outbox(
+            &h.pool,
+            &app.pool,
+            StatementLog::Off,
+            &app.outbox,
+            &start_record
+        )
+        .await
+        .expect("call_answer start"),
+        CallAnswerOutcome::Applied(AppliedCommandOutcome::WorkflowStarted {
+            workflow_run_id: started_id,
+        })
+    );
+
+    let payload = b"\"yes\"";
+    let signal = json!({
+        "run": started_id.to_string(),
+        "workflow": DURABLE,
+        "signal": { "name": "approval", "payload": whole(payload) },
+    });
+    let (signal_record, signal_answer) = app
+        .call_wire(&client, "signal_workflow_in_caller", signal, payload)
+        .await;
+    assert_eq!(signal_answer["kind"], "outboxed", "{signal_answer}");
+    let report = relay_app_outbox(
+        &h.pool,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay applies the signal");
+    assert_eq!((report.applied, report.refused), (1, 0));
+    let signal_state = call_answer_outbox(
+        &h.pool,
+        &app.pool,
+        StatementLog::Off,
+        &app.outbox,
+        &signal_record,
+    )
+    .await
+    .expect("call_answer signal");
+    assert!(
+        matches!(
+            signal_state,
+            CallAnswerOutcome::Applied(AppliedCommandOutcome::SignalSent { .. })
+        ),
+        "{signal_state:?}"
+    );
+
+    let values = b"{}\"go\"";
+    let mut sos_item = workflow_item(slot(0, 2));
+    sos_item["key"] = key("sos-key");
+    let sos = json!({
+        "workflow": durable_target(),
+        "item": sos_item,
+        "signal": { "name": "approval", "payload": slot(2, 4) },
+    });
+    let (sos_record, sos_answer) = app
+        .call_wire(&client, "signal_or_start_workflow_in_caller", sos, values)
+        .await;
+    assert_eq!(sos_answer["kind"], "app_outbox", "{sos_answer}");
+    let report = relay_app_outbox(
+        &h.pool,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay applies the signal-or-start");
+    assert_eq!((report.applied, report.refused), (1, 0));
+    let sos_state = call_answer_outbox(
+        &h.pool,
+        &app.pool,
+        StatementLog::Off,
+        &app.outbox,
+        &sos_record,
+    )
+    .await
+    .expect("call_answer signal-or-start");
+    assert!(
+        matches!(
+            sos_state,
+            CallAnswerOutcome::Applied(
+                AppliedCommandOutcome::RunStartedWithSignal { .. }
+                    | AppliedCommandOutcome::SignaledOpenRun { .. }
+            )
+        ),
+        "{sos_state:?}"
+    );
+    app.close().await;
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_version_2_outbox_workflow_rerun_resolves_its_source_and_applies() {
+    let h = crate::operations::sends::workflow_start::fixture::harness().await;
+    let app = AppOutboxFixture::new().await;
+    let mut defs = durable_definitions();
+    for workflow in &mut defs.workflows {
+        workflow.signals.clear();
+    }
+    for version in &mut defs.workflow_versions {
+        version.signals.clear();
+    }
+    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let source = failed_run(&h).await;
+    let rerun = json!({
+        "source": source.to_string(),
+        "reason": "again",
+        "workflow": durable_target(),
+    });
+    let (record, answer) = app
+        .call_wire(&client, "rerun_workflow_run_in_caller", rerun, &[])
+        .await;
+    assert_eq!(answer["kind"], "deferred", "{answer}");
+    let report = relay_app_outbox(
+        &h.pool,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay applies the workflow rerun");
+    assert_eq!((report.applied, report.refused), (1, 0));
+    assert_eq!(
+        call_answer_outbox(&h.pool, &app.pool, StatementLog::Off, &app.outbox, &record)
+            .await
+            .expect("call_answer workflow rerun"),
+        CallAnswerOutcome::Applied(AppliedCommandOutcome::WorkflowRerunApplied {
+            workflow_run_id: record.command_id,
+            rerun_of_workflow_run_id: source,
+            rerun_root_workflow_run_id: source,
+        })
+    );
+    app.close().await;
+    h.teardown().await;
+}

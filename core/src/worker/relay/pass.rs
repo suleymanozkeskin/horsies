@@ -352,6 +352,7 @@ async fn relay_next_held_command(
     let command_id = command.cursor.last_read.command_id;
     let applied = apply_command_inside_locked_tx(
         &mut tx,
+        pool,
         inputs.log,
         inputs.codec,
         command_id,
@@ -876,6 +877,7 @@ pub(crate) async fn apply_outbox_row_to_horsies(
     let payload = Some(row.payload.as_slice());
     let applied = apply_command_inside_locked_tx(
         &mut tx,
+        horsies_pool,
         log,
         codec,
         row.command_id,

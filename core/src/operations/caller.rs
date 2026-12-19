@@ -63,6 +63,10 @@ pub trait CallerOperation: sealed::Sealed + Send + Sized + 'static {
     /// The run or the registered name that a refusal names.
     fn target(&self) -> SubjectTarget;
 
+    /// Whether the call writes an outbox row of a separate app database and
+    /// never connects to the horsies database.
+    fn is_outbox_call(&self) -> bool;
+
     /// Runs the call: its autocommit steps on the client's own pool, then its
     /// statements on `caller`. It never commits and never rolls back
     /// `caller`. The answer comes with what `caller` owes at its commit:

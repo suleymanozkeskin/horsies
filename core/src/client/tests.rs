@@ -265,9 +265,9 @@ async fn a_client_scope_has_its_listener_its_pools_and_its_token() {
         ConnectedScope::Client(connection) => {
             let _closed = connection.core().close().await;
         }
-        ConnectedScope::WakeUpChild { .. } | ConnectedScope::WorkerParent { .. } => {
-            panic!("a client scope")
-        }
+        ConnectedScope::WakeUpChild { .. }
+        | ConnectedScope::WorkerParent { .. }
+        | ConnectedScope::Detached => panic!("a client scope"),
     }
 }
 

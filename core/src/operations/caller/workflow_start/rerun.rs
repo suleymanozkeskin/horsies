@@ -15,8 +15,10 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::outbox::call_names::OutboxRow;
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::history::rerun::caller::OwedAtCommit;
 use crate::core::history::rerun::{
     prepare_workflow_rerun_in_caller, write_workflow_rerun_in_caller, CallerCommit,
     CallerRerunWriteError, CallerTransaction, CallerWorkflowRerunOutcome, WorkflowRerunRequest,
@@ -36,10 +38,21 @@ use crate::workflow_engine::start_statement::inline::InlineStartError;
 /// transaction (v9: `transaction.rerun` and `transaction.rerun_keyed` of a
 /// workflow run, and the `OutboxTransaction` forms).
 #[derive(Debug, Clone)]
+enum RerunWorkflowSource {
+    Prepared {
+        request: WorkflowRerunRequest,
+        database: CallerDatabase,
+        main_database: AppDatabaseName,
+    },
+    Outbox {
+        row: OutboxRow,
+        source_workflow_run_id: uuid::Uuid,
+    },
+}
+
+#[derive(Debug, Clone)]
 pub struct RerunWorkflowRunInCaller {
-    request: WorkflowRerunRequest,
-    database: CallerDatabase,
-    main_database: AppDatabaseName,
+    source: RerunWorkflowSource,
 }
 
 impl RerunWorkflowRunInCaller {
@@ -51,9 +64,27 @@ impl RerunWorkflowRunInCaller {
         main_database: AppDatabaseName,
     ) -> Self {
         Self {
-            request,
-            database,
-            main_database,
+            source: RerunWorkflowSource::Prepared {
+                request,
+                database,
+                main_database,
+            },
+        }
+    }
+
+    /// The outbox call `row` in a transaction on `database`.
+    pub(crate) fn new_outbox(
+        row: OutboxRow,
+        source_workflow_run_id: uuid::Uuid,
+        database: CallerDatabase,
+        main_database: AppDatabaseName,
+    ) -> Self {
+        let _ = (database, main_database);
+        Self {
+            source: RerunWorkflowSource::Outbox {
+                row,
+                source_workflow_run_id,
+            },
         }
     }
 
@@ -64,26 +95,47 @@ impl RerunWorkflowRunInCaller {
         codec: &dyn crate::core::value_codec::ValueCodec,
         caller: &mut T,
     ) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, crate::refusal::Failure> {
+        let site = transaction_site(Self::CALL);
+        let (request, database, main_database) = match self.source {
+            RerunWorkflowSource::Prepared {
+                request,
+                database,
+                main_database,
+            } => (request, database, main_database),
+            RerunWorkflowSource::Outbox { row, .. } => {
+                let mut run = CallerRun::new(caller);
+                return row
+                    .write(&mut run)
+                    .await
+                    .map(|call| {
+                        CallerCommit::new(
+                            CallerWorkflowRerunOutcome::Deferred { call },
+                            OwedAtCommit::Nothing,
+                        )
+                    })
+                    .map_err(|error| held_failure(error, &site));
+            }
+        };
         let prelude = prelude_site();
         let (command, definition) =
-            prepare_workflow_rerun_in_caller(pool, log, Some(codec), &self.request, &self.database)
+            prepare_workflow_rerun_in_caller(pool, log, Some(codec), &request, &database)
                 .await
                 .map_err(|error| error.failure(&prelude))?;
-        let app_database = match &self.database {
-            CallerDatabase::Horsies => self.main_database.clone(),
+        let app_database = match &database {
+            CallerDatabase::Horsies => main_database,
             CallerDatabase::App(outbox) => outbox.database().clone(),
         };
         let mut run = CallerRun::new(caller);
         write_workflow_rerun_in_caller(
             &mut run,
             app_database,
-            &self.database,
-            &self.request.key,
+            &database,
+            &request.key,
             &command,
             &definition,
         )
         .await
-        .map_err(|error| write_failure(error, &transaction_site(Self::CALL)))
+        .map_err(|error| write_failure(error, &site))
     }
 }
 
@@ -131,9 +183,23 @@ impl CallerOperation for RerunWorkflowRunInCaller {
     type Answer = CallerWorkflowRerunOutcome;
 
     fn target(&self) -> SubjectTarget {
-        SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(
-            self.request.source.workflow_run_id,
-        )))
+        let source_id = match &self.source {
+            RerunWorkflowSource::Prepared { request, .. } => request.source.workflow_run_id,
+            RerunWorkflowSource::Outbox {
+                source_workflow_run_id,
+                ..
+            } => *source_workflow_run_id,
+        };
+        SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(source_id)))
+    }
+
+    fn is_outbox_call(&self) -> bool {
+        match &self.source {
+            RerunWorkflowSource::Prepared { database, .. } => {
+                matches!(database, CallerDatabase::App(_))
+            }
+            RerunWorkflowSource::Outbox { .. } => true,
+        }
     }
 
     fn apply<'a, T: CallerTransaction>(
@@ -142,6 +208,23 @@ impl CallerOperation for RerunWorkflowRunInCaller {
         caller: &'a mut T,
     ) -> OperationFuture<'a, CallerCommit<Self::Answer>> {
         Box::pin(async move {
+            if matches!(self.source, RerunWorkflowSource::Outbox { .. }) {
+                let site = transaction_site(Self::CALL);
+                let RerunWorkflowSource::Outbox { row, .. } = self.source else {
+                    unreachable!("an outbox rerun was matched above")
+                };
+                let mut run = CallerRun::new(caller);
+                return row
+                    .write(&mut run)
+                    .await
+                    .map(|call| {
+                        CallerCommit::new(
+                            CallerWorkflowRerunOutcome::Deferred { call },
+                            OwedAtCommit::Nothing,
+                        )
+                    })
+                    .map_err(|error| held_failure(error, &site));
+            }
             let prelude = prelude_site();
             let pools = on.open_pools().map_err(|error| error.failure(&prelude))?;
             self.apply_with_pool(

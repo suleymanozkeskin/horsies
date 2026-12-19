@@ -323,6 +323,16 @@ pub trait RunRef:
     /// The outcome of this run as a step of a workflow run, as `app.step` reads it.
     type StepOutcome;
     fn id(&self) -> &Self::Id;
+    /// The source task name of a task rerun, when the ref names it.
+    fn rerun_task_name(&self) -> Option<&str> {
+        None
+    }
+    /// The source definition of a workflow rerun, when the ref names it.
+    fn rerun_workflow_target(
+        &self,
+    ) -> Option<(&str, u16, horsies_core::definitions::WorkflowForm)> {
+        None
+    }
 }
 
 /// A workflow run ref: a durable-function run or a graph run. Signals, `pause`, `resume`, `unblock`, `fail`, the
@@ -686,6 +696,9 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredErr
     fn id(&self) -> &TaskRunId {
         &self.id
     }
+    fn rerun_task_name(&self) -> Option<&str> {
+        (!self.task_name.is_empty()).then_some(self.task_name.as_str())
+    }
 }
 
 impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredError + 'static> RunRef
@@ -713,6 +726,15 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredErr
     fn id(&self) -> &WorkflowRunId {
         &self.id
     }
+    fn rerun_workflow_target(
+        &self,
+    ) -> Option<(&str, u16, horsies_core::definitions::WorkflowForm)> {
+        (!self.workflow_name.is_empty()).then_some((
+            self.workflow_name.as_str(),
+            self.workflow_version,
+            horsies_core::definitions::WorkflowForm::DurableFunction,
+        ))
+    }
 }
 
 impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static> RunRef for GraphRunRef<In, T> {
@@ -737,6 +759,15 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static> RunRef for G
     type StepOutcome = Result<T, StepError<NoError, GraphChildStepEndReason>>;
     fn id(&self) -> &WorkflowRunId {
         &self.id
+    }
+    fn rerun_workflow_target(
+        &self,
+    ) -> Option<(&str, u16, horsies_core::definitions::WorkflowForm)> {
+        (!self.workflow_name.is_empty()).then_some((
+            self.workflow_name.as_str(),
+            self.workflow_version,
+            horsies_core::definitions::WorkflowForm::Graph,
+        ))
     }
 }
 

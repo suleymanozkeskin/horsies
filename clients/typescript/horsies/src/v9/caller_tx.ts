@@ -857,7 +857,9 @@ const NOT_OPEN_REPLY: NativeWireReply = { answered: false, meta: NOT_OPEN_META, 
 
 /** The part of a wire call record that every answer holds: its text and the runs that it pre-assigned. */
 interface WireCallFacts extends WireHeldCall {
-  readonly runs: ReadonlyArray<{ readonly kind: string; readonly run?: string | undefined }>;
+  readonly runs: ReadonlyArray<
+    { readonly kind: string; readonly run?: string | undefined; readonly call?: string | undefined }
+  >;
 }
 
 /** What the runs of a call of the task `name` are runs of. */
@@ -879,11 +881,15 @@ const RUNS_OF_SIGNAL_TARGET: HeldRunsOf = { kind: "SIGNAL_TARGET" };
 /** The pre-assigned run ids of a held call, in call order. A run that the core did not pre-assign is a defect. */
 function preAssignedRuns(call: WireCallFacts, subject: string): readonly string[] {
   return call.runs.map((item) => {
-    if (item.kind !== "in_class" || item.run === undefined) {
-      throw new HorsiesDefect(subject, "the core pre-assigned no run to this call");
+    if (item.kind === "in_class" && item.run !== undefined) {
+      return item.run;
     }
 
-    return item.run;
+    if (item.kind === "not_yet_found" && item.call !== undefined) {
+      return item.call;
+    }
+
+    throw new HorsiesDefect(subject, "the core pre-assigned no run to this call");
   });
 }
 
@@ -1400,7 +1406,18 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       const reply = await this.#dispatch(
         encodeRerunWorkflowRunInCaller({
           database: this.#database,
-          call: { source: workflowRunIdToUuid(source.id), reason: options.reason, key: encodedKey, trace: null, run: null },
+          call: {
+            source: workflowRunIdToUuid(source.id),
+            reason: options.reason,
+            key: encodedKey,
+            trace: null,
+            run: null,
+            workflow: {
+              name: source.workflowName,
+              version: source.workflowVersion,
+              form: source.form === "GRAPH" ? { kind: "graph" } : { kind: "durable_function" },
+            },
+          },
         }),
       );
 
@@ -1448,7 +1465,14 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     const reply = await this.#dispatch(
       encodeRerunTaskRunInCaller({
         database: this.#database,
-        call: { source: taskRunIdToUuid(source.id), reason: options.reason, key: encodedKey, trace: null, run: null },
+        call: {
+          source: taskRunIdToUuid(source.id),
+          reason: options.reason,
+          key: encodedKey,
+          trace: null,
+          run: null,
+          task: source.taskName === "" ? null : source.taskName,
+        },
       }),
     );
 
