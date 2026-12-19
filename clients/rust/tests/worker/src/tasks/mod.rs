@@ -28,6 +28,7 @@ pub fn definitions(instance: Instance) -> Definitions {
         Instance::CustomQueues => custom_definitions(),
         Instance::RecoveryQueues => recovery_queue_definitions(),
         Instance::Scheduler => add_scheduler_definitions(default_definitions()),
+        Instance::QueuePriorityOutOfBound => Definitions::new().task::<custom::PriorityZeroTask>(),
         Instance::Default
         | Instance::ClusterCap
         | Instance::Recovery

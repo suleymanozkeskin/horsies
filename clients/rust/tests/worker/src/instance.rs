@@ -34,6 +34,9 @@ pub const NORMAL_QUEUE: Queue = Queue::new("normal", 50).cap(Cap::AtMost(10));
 pub const LOW_QUEUE: Queue = Queue::new("low", 100).cap(Cap::AtMost(20));
 pub const RECOVERY_DEFAULT_QUEUE: Queue = Queue::new("default", 1).cap(Cap::AtMost(5));
 pub const RECOVERY_QUEUE: Queue = Queue::new("recovery", 1).cap(Cap::AtMost(1));
+/// A queue whose priority is outside the bound of a priority (1 to 100): the check refuses
+/// [`Instance::QueuePriorityOutOfBound`].
+pub const PRIORITY_ZERO_QUEUE: Queue = Queue::new("priority_zero", 0);
 
 /// How long a stopping worker of a test profile waits for its tasks.
 pub const TEST_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -56,10 +59,12 @@ pub enum Instance {
     RecoveryQueues,
     Scheduler,
     Handlers,
+    /// Definitions that `create` refuses: a task on [`PRIORITY_ZERO_QUEUE`].
+    QueuePriorityOutOfBound,
 }
 
 impl Instance {
-    pub const ALL: [Instance; 8] = [
+    pub const ALL: [Instance; 9] = [
         Instance::Default,
         Instance::CustomQueues,
         Instance::ClusterCap,
@@ -68,6 +73,7 @@ impl Instance {
         Instance::RecoveryQueues,
         Instance::Scheduler,
         Instance::Handlers,
+        Instance::QueuePriorityOutOfBound,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -80,6 +86,7 @@ impl Instance {
             Self::RecoveryQueues => "recovery_queues",
             Self::Scheduler => "scheduler",
             Self::Handlers => "handlers",
+            Self::QueuePriorityOutOfBound => "queue_priority_out_of_bound",
         }
     }
 
@@ -131,7 +138,11 @@ impl Instance {
                     .beat_interval(Duration::from_secs(1))
                     .self_stop_after(Duration::from_secs(6));
             }
-            Self::Default | Self::CustomQueues | Self::Scheduler | Self::Handlers => {}
+            Self::Default
+            | Self::CustomQueues
+            | Self::Scheduler
+            | Self::Handlers
+            | Self::QueuePriorityOutOfBound => {}
         }
         Config::new(Self::base_database(connection)).worker(worker)
     }

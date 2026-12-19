@@ -2,6 +2,7 @@
 //! soft-cap prefetch, and worker crash recovery on live v0.9 workers.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::time::Duration;
 
 use horsies::{
@@ -9,11 +10,14 @@ use horsies::{
     QueueStateCode, Task, TaskRunEndFailure, TaskRunOpenCode, TaskRunQueue, TaskRunRef,
     TaskRunStatus, Timestamp, WaitAnswer, WaitError,
 };
+use horsies_test_support::process::TestProcess;
 use horsies_test_support::{poll, rows};
 use horsies_test_worker::harness::{
-    Must, Suite, failed, succeeded, system_failure, wait_claimed, wait_running,
+    Must, READY_LIMIT, Suite, failed, succeeded, system_failure, wait_claimed, wait_running,
 };
-use horsies_test_worker::instance::{CLUSTER_WIDE_CAP, HIGH_QUEUE, Instance, LOW_QUEUE, Profile};
+use horsies_test_worker::instance::{
+    CLUSTER_WIDE_CAP, HIGH_QUEUE, INSTANCE_ENV, Instance, LOW_QUEUE, Profile,
+};
 use horsies_test_worker::tasks::basic::{
     DurationInput, Idempotent, Pid, PidInput, Slow, SlowIdempotent, SlowRetriedOnLoss,
     SlowTokenInput, Stamp, TokenInput,
@@ -102,6 +106,68 @@ async fn test_custom_queues_run_and_pause_resume_works() {
         succeeded(&suite.app, &slow.run, RESULT_WAIT).await,
         "slept_200"
     );
+}
+
+/// A worker whose definitions put a task on a queue of priority 0 exits at `Client::create` with one problem: the
+/// check's `VALUE_OUT_OF_BOUND` of the queue's priority (the worker serves the queues of the definitions, so its
+/// settings hold no second copy to refuse). The refusal comes before any write, and the same database then serves a
+/// worker whose definitions pass the check.
+#[tokio::test]
+#[serial]
+async fn test_a_queue_priority_outside_its_bound_refuses_the_worker_with_one_problem() {
+    let suite = Suite::start(BIN, Instance::CustomQueues).await;
+    let refused_env: Vec<(&'static str, String)> = suite
+        .process_env()
+        .into_iter()
+        .map(|(name, value)| match name {
+            INSTANCE_ENV => (name, Instance::QueuePriorityOutOfBound.name().to_owned()),
+            _ => (name, value),
+        })
+        .collect();
+    let mut refused = TestProcess::spawn(
+        "worker of a refused queue",
+        Path::new(BIN),
+        ["worker", "--profile", Profile::Isolated1.name()],
+        &refused_env,
+    );
+    let status = match refused.wait_exit_with_output(READY_LIMIT).await {
+        Some(status) => status,
+        None => panic!(
+            "the refused worker did not exit within {READY_LIMIT:?}\n{}",
+            refused.report()
+        ),
+    };
+    assert_eq!(status.code(), Some(1), "{}", refused.report());
+    assert_eq!(
+        refused.log_count("VALUE_OUT_OF_BOUND"),
+        1,
+        "{}",
+        refused.report()
+    );
+    assert!(
+        refused.logs_contain(
+            "invalid horsies config (1 item(s)); VALUE_OUT_OF_BOUND [queue priority_zero]: \
+             `priority` is 0; the bound is 1..=100"
+        ),
+        "{}",
+        refused.report()
+    );
+
+    let horsies_schemas: i64 = suite
+        .client()
+        .await
+        .query_one(
+            "SELECT count(*) FROM pg_namespace WHERE nspname = 'horsies'",
+            &[],
+        )
+        .await
+        .must("count the horsies schema")
+        .get(0);
+    assert_eq!(horsies_schemas, 0, "the refused worker wrote nothing");
+
+    let _worker = suite.worker(Profile::Isolated1).await;
+    let sent = suite.app.send(HighTask::call(())).await.must("send high");
+    assert_eq!(succeeded(&suite.app, &sent.run, RESULT_WAIT).await, "high");
 }
 
 #[tokio::test]
