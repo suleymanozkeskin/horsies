@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import Final, cast
+from collections.abc import Awaitable, Callable, MutableMapping, Sequence
+from typing import Any, Final, cast
 from urllib.parse import quote
 
 import horsies._core as _core
@@ -12,8 +12,9 @@ from horsies._reasons import HorsiesDefect
 _INTENT_HEADER_LOWER: Final[bytes] = b'x-horsies-intent'
 _CONTENT_TYPE_LOWER: Final[bytes] = b'content-type'
 
-# SAFETY: an ASGI message is a dict with `str` keys whose value kinds depend on the message type; each read below narrows the value with an isinstance check.
-type _AsgiMessage = Mapping[str, object]
+# SAFETY: an ASGI message is the `MutableMapping[str, Any]` of the ASGI spec, the type that FastAPI and Starlette give a
+# mounted app (a narrower type does not mount, see tests/typing/test_driver_connections.py); each read narrows the value.
+type _AsgiMessage = MutableMapping[str, Any]  # kein-slop: ignore[no-unsafe-dict-values] -- the ASGI spec types the message values as Any
 
 
 def _extract_header(headers: Sequence[tuple[bytes, bytes]], key: bytes) -> str | None:

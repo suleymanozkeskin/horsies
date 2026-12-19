@@ -839,6 +839,8 @@ core/src/workflow_engine/hooks/run_end.rs	337	ENDING_CAUSE_MISSING_SQLSTATE	&str
 core/src/workflow_engine/hooks/start.rs	41	DEADLINE_BEFORE_EVERY_ATTEMPT	i16	2	no
 core/src/workflow_engine/hooks/start.rs	43	LIMIT_SUBJECT_TASK_RUN	i16	1	no
 core/src/workflow_engine/hooks/start.rs	44	LIMIT_SUBJECT_WORKFLOW_RUN	i16	2	no
+core/src/workflow_engine/hooks/start.rs	470	ORIGIN_STEP_END_HOOK	i16	5	no
+core/src/workflow_engine/hooks/start.rs	474	ORIGIN_RUN_END_HOOK	i16	6	no
 core/src/workflow_engine/hooks/target_ids.rs	51	HOOK_TARGET_CACHE_ENTRIES	usize	4_096	no
 core/src/workflow_engine/hooks/target_ids.rs	57	HOOK_TARGET_ROWS_MAXIMUM	i64	100_000	no
 core/src/workflow_engine/lifecycle/record.rs	26	OPERATOR_COMMAND_SWEEP_MARK	i16	2	no

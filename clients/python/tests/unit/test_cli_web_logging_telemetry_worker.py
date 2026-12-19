@@ -704,6 +704,6 @@ async def test_caller_tx_generic_async_and_blocking_runners() -> None:
 
 def test_cli_usage_errors_exit_with_usage_invalid_never_2_or_4() -> None:
     """An unknown option or a missing argument ends with 64 (`USAGE_INVALID`), not 2 (`WORKER_CONFIG_MISSING`) or 4."""
-    assert cli_mod.EXIT_BAD_ARGS == 64
+    assert cli_mod.EXIT_USAGE_INVALID == 64
     assert cli_mod.main(['worker', '--no-such-option', 'm:a']) == 64
     assert cli_mod.main(['worker']) == 64
