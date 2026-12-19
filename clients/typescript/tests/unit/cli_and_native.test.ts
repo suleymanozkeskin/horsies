@@ -127,10 +127,10 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
     assert.match(res.stderr, /Usage:/);
   });
 
-  it("exits 2 when module path is missing", () => {
+  it("exits 64 (USAGE_INVALID, EX_USAGE of sysexits.h) when the module path is missing", () => {
     const missingModule = runCli(["check"]);
 
-    assert.equal(missingModule.status, 2);
+    assert.equal(missingModule.status, 64);
     assert.match(missingModule.stderr, /Usage:/);
   });
 
@@ -205,7 +205,8 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
 
       const unknownCmdRes = runCli(["bogus", validMod]);
 
-      assert.equal(unknownCmdRes.status, 2);
+      // A command that does not exist is a command line called wrong: USAGE_INVALID (64).
+      assert.equal(unknownCmdRes.status, 64);
       assert.match(unknownCmdRes.stderr, /Usage:/);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
