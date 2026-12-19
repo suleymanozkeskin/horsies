@@ -157,6 +157,11 @@ async def let_finish_run(app: horsies.AsyncHorsies, prog: pipeline.Program, url:
     await wait_state(
         app, tree.root, horsies.WorkflowRunOpen(code=horsies.WorkflowRunStateCode.ENDING), f'{label}: ENDING while steps run'
     )
+    for child, stage in ((tree.transform, 'transform'), (tree.normalize, 'normalize'), (tree.load, 'load')):
+        await wait_state(
+            app, child, horsies.WorkflowRunOpen(code=horsies.WorkflowRunStateCode.ENDING),
+            f'{label}: {stage} ENDING by parent before its gate opens',
+        )
     open_stage_gates(url, label)
     await wait_end(app, tree.root)
     return tree

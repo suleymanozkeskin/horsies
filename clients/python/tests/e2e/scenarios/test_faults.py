@@ -88,8 +88,6 @@ BUG_DATABASE_STEP_CRASH: Final = (
 )
 
 APPROVER: Final = 'ops'
-MAX_EXTRA_ATTEMPTS_PER_CRASH: Final = 1
-"""The catalog entry: at most one extra attempt per crash point, with a loss code."""
 
 BATCH: Final = Batch(
     batch_id='b1',
@@ -182,11 +180,14 @@ async def task_runs_of(app: horsies.AsyncHorsies, prog: Program, root: Any) -> d
     return runs
 
 
-async def count_lost_attempts(app: horsies.AsyncHorsies, runs: dict[str, Any]) -> int:
+async def count_lost_attempts(
+    app: horsies.AsyncHorsies, runs: dict[str, Any]
+) -> tuple[int, dict[str, set[int]]]:
     """history_matches_effects: every attempt before the last of a run ended by a loss code (or is the declared
     pricing error of attempt 1); the last attempt completed (or is the damaged item's declared error). Gives the
-    number of attempts that a loss ended."""
+    number of attempts that a loss ended and the lost attempt numbers by `<body>:<key>`."""
     lost = 0
+    lost_by_label: dict[str, set[int]] = {}
     for label, run in runs.items():
         facts = await inv.attempts(app, run)
         assert all(isinstance(a, horsies.AttemptEnded) for a in facts), f'{label}: {facts}'
@@ -197,12 +198,13 @@ async def count_lost_attempts(app: horsies.AsyncHorsies, runs: dict[str, Any]) -
             else:
                 assert isinstance(end, horsies.AttemptEndedByHorsies) and end.code in LOSS_CODES, f'{label}: {attempt}'
                 lost += 1
+                lost_by_label.setdefault(label, set()).add(attempt.number)
         last = facts[-1].end
         if label == 'pack:o3:g':
             assert isinstance(last, horsies.AttemptFailed), f'{label}: {facts[-1]}'
         else:
             assert isinstance(last, horsies.AttemptCompleted), f'{label}: {facts[-1]}'
-    return lost
+    return lost, lost_by_label
 
 
 def db_rows(url: str) -> dict[str, int]:
@@ -290,21 +292,24 @@ async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_th
         replaced = await live_worker_ids(rt.app) != workers_before
         assert replaced == effect.worker_replaced, f'{point.name}: worker replaced {replaced}, expected {effect.worker_replaced}'
 
-        # effects_once, bodies_bounded: the specified effects once; only the attempt that the crash ended may repeat.
-        repeats = inv.check_effects_once_after_crash(scenario.url, EXPECTED_EFFECTS, max_repeats=MAX_EXTRA_ATTEMPTS_PER_CRASH)
+        # history_matches_effects: the attempts that a loss ended.
+        runs = await task_runs_of(rt.app, prog, root)
+        lost, lost_by_label = await count_lost_attempts(rt.app, runs)
+        assert lost == effect.lost_attempts, f'{point.name}: {lost} lost attempts, expected {effect.lost_attempts}'
+
+        # effects_once, bodies_bounded: the specified effects once; each repeated effect and each extra body start
+        # belongs to a lost attempt of its own key.
+        repeats = inv.check_effects_once_after_crash(scenario.url, EXPECTED_EFFECTS, lost_by_label=lost_by_label)
         extra = inv.check_body_starts_after_crash(
-            scenario.url, NORMAL_STARTS, max_extra=MAX_EXTRA_ATTEMPTS_PER_CRASH + effect.extra_database_steps,
+            scenario.url, NORMAL_STARTS, lost_by_label=lost_by_label,
             may_start_fewer=frozenset({('price', 'b1')}),
         )
         db_extra = sum(count - 1 for count in Counter(s.key for s in ledger.body_starts(scenario.url, 'dbstep')).values())
         assert db_extra == effect.extra_database_steps, f'{point.name}: {db_extra} extra database step starts'
         assert repeats <= extra, f'{repeats} repeated effects but {extra} extra body starts'
-
-        # history_matches_effects: the attempts that a loss ended, and the wake-ups that WORKER_LOST ended.
-        runs = await task_runs_of(rt.app, prog, root)
-        lost = await count_lost_attempts(rt.app, runs)
-        assert lost == effect.lost_attempts, f'{point.name}: {lost} lost attempts, expected {effect.lost_attempts}'
         assert extra - db_extra <= lost, f'{extra - db_extra} extra task body starts but {lost} lost attempts'
+
+        # The wake-ups that WORKER_LOST ended.
         lost_wake_ups = 0
         for run in await workflow_runs_of(rt.app, prog, root):
             wake_ups = inv.events_of(await inv.history(rt.app, run), horsies.WakeUpEndedEvent)
