@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RunLimitScope;
+use crate::core::history::enqueue::RunLimitKeying;
 use crate::core::history::identity::keys::{creating_run_limit_key_digest, whole_limit_key_digest};
 
 /// The run limit columns of a target's registry row, as the read gives them:
@@ -118,6 +119,42 @@ impl<'a> TargetRunLimit<'a> {
                 key_field,
             },
         }
+    }
+}
+
+/// The run limit that a target registers, owned: the limit id, the name and
+/// how the limit keys its runs, read once from the target's registry row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RegisteredRunLimit {
+    pub(crate) run_limit_id: i32,
+    pub(crate) limit_name: String,
+    pub(crate) keying: RunLimitKeying,
+}
+
+impl RegisteredRunLimit {
+    /// The run limit of the target `subject` from its registry columns, or
+    /// `None` for a target that names no limit. Pure.
+    ///
+    /// Errors: as [`TargetRunLimit::of_columns`].
+    pub(crate) fn of_columns(
+        subject: &str,
+        columns: RegisteredLimitColumns<'_>,
+    ) -> Result<Option<Self>, BrokerError> {
+        let Some(target) = TargetRunLimit::of_columns(subject, columns)? else {
+            return Ok(None);
+        };
+        let keying = match target.keying {
+            LimitKeying::WholeLimit => RunLimitKeying::WholeLimit,
+            LimitKeying::CreatingRun => RunLimitKeying::CreatingRun,
+            LimitKeying::InputField { key_field } => RunLimitKeying::InputField {
+                key_field: key_field.to_owned(),
+            },
+        };
+        Ok(Some(Self {
+            run_limit_id: target.run_limit_id,
+            limit_name: target.limit_name.to_owned(),
+            keying,
+        }))
     }
 }
 

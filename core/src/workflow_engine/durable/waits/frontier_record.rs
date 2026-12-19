@@ -26,7 +26,7 @@ use crate::workflow_engine::change_waiters::{
     register_change_waiter_in_tx, ChangeWaiterRegistration, SeenToken, WatchedFact, WorkflowRunFact,
 };
 use crate::workflow_engine::durable::frontier::{
-    load_durable_run_row_in, read_clock_and_limit_in, DurableContext, DurableRunRow,
+    load_durable_run_row_in, DurableContext, DurableRunRow,
 };
 use crate::workflow_engine::durable::journal_state::StoredChangeAnswer;
 use crate::workflow_engine::durable::observed_definitions::{
@@ -52,6 +52,7 @@ use crate::workflow_engine::durable::{
     DurableBodyError, DurableReplayOp, DurableStepKind, DurableStepOutcome, DurableStepState,
     DurableSuspendReason, DurableSuspendSignal,
 };
+use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
 use crate::workflow_engine::signals::matching::{match_signals, read_matching_inputs_in_tx};
 use crate::workflow_engine::signals::{
@@ -296,7 +297,7 @@ impl DurableContext {
         let run = self
             .fence_with_targets(tx, &plan.workflow_targets(), deadline)
             .await?;
-        let (db_now, _) = read_clock_and_limit_in(tx, self.log, deadline).await?;
+        let (db_now, _) = read_clock_and_stored_value_limit_in(tx, self.log, deadline).await?;
         for member in &plan.members {
             self.require_member_observed_in(tx, member, step_seq, deadline)
                 .await?;

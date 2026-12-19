@@ -44,7 +44,7 @@ use crate::broker::workflow_reads::{
 };
 use crate::catalog::{WorkflowOrigin, WorkflowRunState};
 use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
-use crate::core::history::enqueue::DeclaredRunLimit;
+use crate::core::history::enqueue::{DeclaredRunLimit, RunLimitKeying};
 use crate::core::history::identity::fingerprint::workflow_rerun_request_digest;
 use crate::core::history::identity::keys::no_creating_run_limit_key_digest;
 use crate::core::history::identity::uuid7::is_client_uuid7;
@@ -263,20 +263,21 @@ impl RerunSource {
 /// key of its source: a whole-limit and an input-field limit keep the key of
 /// the source; a per-creating-run limit counts the issuer of the rerun, which
 /// is no run, so the rerun is created by no run. Pure.
-fn rerun_limit_key(scope: RunLimitScope, source_key: Uuid) -> Uuid {
-    match scope {
-        RunLimitScope::WholeLimit | RunLimitScope::InputField => source_key,
-        RunLimitScope::CreatingRun => no_creating_run_limit_key_digest(),
+fn rerun_limit_key(keying: &RunLimitKeying, source_key: Uuid) -> Uuid {
+    match keying {
+        RunLimitKeying::WholeLimit | RunLimitKeying::InputField { .. } => source_key,
+        RunLimitKeying::CreatingRun => no_creating_run_limit_key_digest(),
     }
 }
 
-/// The run limit place of the source: its limit and key.
+/// The run limit place of the source: its limit, how the limit keys its runs,
+/// and its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SourceRunLimit {
     Unlimited,
     Limited {
         limit_name: String,
-        scope: RunLimitScope,
+        keying: RunLimitKeying,
         limit_key_digest: Uuid,
     },
 }
@@ -439,7 +440,8 @@ async fn read_source_row_in(
     let sql = format!(
         "SELECT w.origin, w.state, w.root_workflow_run_id, w.rerun_root_workflow_run_id, \
                 w.input, w.segment, w.limit_key_digest, wv.version, wf.name AS workflow_name, \
-                rl.name AS run_limit_name, wv.run_limit_scope, sn.name AS schedule_name \
+                rl.name AS run_limit_name, wv.run_limit_scope, rl.key_field AS run_limit_key_field, \
+                sn.name AS schedule_name \
          FROM horsies.{run_leaf} w \
          JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
          JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
@@ -471,10 +473,35 @@ fn source_value<'row, T: tokio_postgres::types::FromSql<'row>>(
     })
 }
 
+/// How the run limit `limit_name` of the source of run `run` keys its runs,
+/// from the stored scope and key field. Pure.
+///
+/// Panics (a defect: the row breaks its CHECKs): a scope that is not a scope,
+/// or an input-field limit with no key field
+/// (`horsies_run_limits_scope_matches_key_field`).
+fn source_keying(
+    run: Uuid,
+    limit_name: &str,
+    scope: i16,
+    key_field: Option<String>,
+) -> RunLimitKeying {
+    let scope = RunLimitScope::from_i16(scope)
+        .unwrap_or_else(|cause| panic!("workflow run {run}: run limit scope: {cause}"));
+    match (scope, key_field) {
+        (RunLimitScope::WholeLimit, _) => RunLimitKeying::WholeLimit,
+        (RunLimitScope::CreatingRun, _) => RunLimitKeying::CreatingRun,
+        (RunLimitScope::InputField, Some(key_field)) => RunLimitKeying::InputField { key_field },
+        (RunLimitScope::InputField, None) => panic!(
+            "workflow run {run}: the input-field run limit {limit_name:?} stores no key field"
+        ),
+    }
+}
+
 /// Decodes the source row.
 ///
 /// Panics (a defect: the row breaks its CHECKs): an unknown origin or state,
-/// a run limit name with no scope or key, or a scope that is not a scope.
+/// a run limit name with no scope or key, a scope that is not a scope, or an
+/// input-field limit with no key field.
 fn decode_source(row: &Row, location: WorkflowRunLocation) -> Result<RerunSource, RowDecodeError> {
     let run = location.workflow_run_id;
     let origin_code: i16 = source_value(row, "origin")?;
@@ -482,12 +509,12 @@ fn decode_source(row: &Row, location: WorkflowRunLocation) -> Result<RerunSource
     let limit_name: Option<String> = source_value(row, "run_limit_name")?;
     let scope: Option<i16> = source_value(row, "run_limit_scope")?;
     let key: Option<Uuid> = source_value(row, "limit_key_digest")?;
+    let key_field: Option<String> = source_value(row, "run_limit_key_field")?;
     let run_limit = match (limit_name, scope, key) {
         (None, None, None) => SourceRunLimit::Unlimited,
         (Some(limit_name), Some(scope), Some(limit_key_digest)) => SourceRunLimit::Limited {
+            keying: source_keying(run, &limit_name, scope, key_field),
             limit_name,
-            scope: RunLimitScope::from_i16(scope)
-                .unwrap_or_else(|cause| panic!("workflow run {run}: run limit scope: {cause}")),
             limit_key_digest,
         },
         (name, scope, key) => panic!(
@@ -569,12 +596,12 @@ fn prepare_rerun_start(
         SourceRunLimit::Unlimited => None,
         SourceRunLimit::Limited {
             limit_name,
-            scope,
+            keying,
             limit_key_digest,
         } => Some(DeclaredRunLimit {
             limit_name: limit_name.clone(),
-            scope: *scope,
-            limit_key_digest: rerun_limit_key(*scope, *limit_key_digest),
+            keying: keying.clone(),
+            limit_key_digest: rerun_limit_key(keying, *limit_key_digest),
         }),
     };
     let item = WorkflowStartItem {

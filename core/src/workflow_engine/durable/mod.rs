@@ -55,6 +55,8 @@ pub mod segments;
 #[cfg(test)]
 mod semantics_tests;
 #[cfg(test)]
+mod started_step_tests;
+#[cfg(test)]
 mod step_change_tests;
 pub(crate) mod step_deadline;
 pub(crate) mod step_definitions;
@@ -662,6 +664,12 @@ pub enum DurableTurnOutcome {
     Yield {
         steps_recorded: i32,
     },
+    /// The body asked for a new segment while a pause command had moved the
+    /// run to paused: nothing of the segment is written, and the engine
+    /// yielded the wake-up.
+    RunPausedAtNewSegment {
+        steps_recorded: i32,
+    },
     Completed {
         steps_recorded: i32,
     },
@@ -700,6 +708,9 @@ pub enum DurableTurnOutcome {
         steps_recorded: i32,
     },
     LostClaim,
+    /// The end of the run found it ended before, in another state than the
+    /// end of this wake-up: nothing of this end is written.
+    RunEndedInAnotherState,
     /// The release of the wake-up found its entry gone.
     WakeUpAbsent,
     /// The release of the wake-up found the run ended: it deleted the

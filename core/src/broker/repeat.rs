@@ -43,7 +43,7 @@ use crate::core::defaults::{
 use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::enqueue::{
-    DeclaredRunLimit, PreparedOnceKey, PreparedTaskSend, PreparedTaskSendBatch,
+    DeclaredRunLimit, PreparedOnceKey, PreparedTaskSend, PreparedTaskSendBatch, RunLimitKeying,
     SendValidationError, TaskSendDeadline, TaskSendDue, TaskSendTrace,
 };
 use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
@@ -996,15 +996,7 @@ pub(crate) fn write_prepared_workflow_start(
             }
         }
     }
-    match &item.declared_run_limit {
-        None => buf.push(0),
-        Some(limit) => {
-            buf.push(1);
-            write_len_prefixed(buf, limit.limit_name.as_bytes())?;
-            buf.extend_from_slice(&limit.scope.as_i16().to_be_bytes());
-            buf.extend_from_slice(limit.limit_key_digest.as_bytes());
-        }
-    }
+    write_declared_limit(buf, item.declared_run_limit.as_ref())?;
     match &item.trace {
         None => buf.push(0),
         Some(trace) => {
@@ -1096,36 +1088,7 @@ pub(crate) fn read_prepared_workflow_start(
             });
         }
     };
-    let declared_run_limit = match reader.read_u8()? {
-        0 => None,
-        1 => {
-            let limit_name = reader.read_string()?;
-            let scope_code = reader.read_i16()?;
-            let scope = match scope_code {
-                1 => RunLimitScope::WholeLimit,
-                2 => RunLimitScope::InputField,
-                3 => RunLimitScope::CreatingRun,
-                _ => {
-                    return Err(TextFormError::Malformed {
-                        expected: TextFormKind::OutcomeUnknown,
-                        reason: "invalid run limit scope code",
-                    });
-                }
-            };
-            let limit_key_digest = reader.read_uuid()?;
-            Some(DeclaredRunLimit {
-                limit_name,
-                scope,
-                limit_key_digest,
-            })
-        }
-        _ => {
-            return Err(TextFormError::Malformed {
-                expected: TextFormKind::OutcomeUnknown,
-                reason: "invalid declared_run_limit tag",
-            });
-        }
-    };
+    let declared_run_limit = read_declared_limit(reader)?;
     let trace = match reader.read_u8()? {
         0 => None,
         1 => {
@@ -1247,7 +1210,8 @@ pub(crate) fn write_deadline(buf: &mut Vec<u8>, deadline: Option<TaskSendDeadlin
     }
 }
 
-/// Writes a declared run limit: a presence byte and its fields.
+/// Writes a declared run limit: a presence byte, the limit name, the scope
+/// code, the key field of an input-field limit, and the key digest.
 pub(crate) fn write_declared_limit(
     buf: &mut Vec<u8>,
     declared: Option<&DeclaredRunLimit>,
@@ -1257,7 +1221,13 @@ pub(crate) fn write_declared_limit(
         Some(limit) => {
             buf.push(1);
             write_len_prefixed(buf, limit.limit_name.as_bytes())?;
-            buf.extend_from_slice(&limit.scope.as_i16().to_be_bytes());
+            buf.extend_from_slice(&limit.keying.scope().as_i16().to_be_bytes());
+            match &limit.keying {
+                RunLimitKeying::InputField { key_field } => {
+                    write_len_prefixed(buf, key_field.as_bytes())?;
+                }
+                RunLimitKeying::WholeLimit | RunLimitKeying::CreatingRun => {}
+            }
             buf.extend_from_slice(limit.limit_key_digest.as_bytes());
         }
     }
@@ -1455,16 +1425,18 @@ pub(crate) fn read_declared_limit(
         0 => Ok(None),
         1 => {
             let limit_name = reader.read_string()?;
-            let scope = match reader.read_i16()? {
-                1 => RunLimitScope::WholeLimit,
-                2 => RunLimitScope::InputField,
-                3 => RunLimitScope::CreatingRun,
+            let keying = match reader.read_i16()? {
+                1 => RunLimitKeying::WholeLimit,
+                2 => RunLimitKeying::InputField {
+                    key_field: reader.read_string()?,
+                },
+                3 => RunLimitKeying::CreatingRun,
                 _ => return Err(malformed("invalid run limit scope code")),
             };
             let limit_key_digest = reader.read_uuid()?;
             Ok(Some(DeclaredRunLimit {
                 limit_name,
-                scope,
+                keying,
                 limit_key_digest,
             }))
         }
@@ -3198,6 +3170,33 @@ mod tests {
     use crate::core::task::SendOnce;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
+
+    #[test]
+    fn an_input_field_limit_keeps_its_key_field_through_the_outcome_unknown_text_form() {
+        let mut item =
+            TaskSendItem::new("wait_per_field_task", 1, br#"{"tenant":"acme"}"#.to_vec());
+        item.declared_run_limit = Some(DeclaredRunLimit::input_field(
+            "wait_per_field",
+            "tenant",
+            br#""acme""#,
+        ));
+        let prep = prepare_task_send(&item, &PrepareSendConfig::default()).unwrap();
+        let text = OutcomeUnknownTaskSend { send: prep.clone() }
+            .to_text()
+            .unwrap();
+        let parsed = OutcomeUnknownTaskSend::parse(&text).unwrap();
+        assert_eq!(
+            parsed
+                .send
+                .declared_run_limit
+                .as_ref()
+                .map(|limit| &limit.keying),
+            Some(&RunLimitKeying::InputField {
+                key_field: "tenant".to_owned()
+            })
+        );
+        assert_eq!(parsed.send, prep);
+    }
 
     #[test]
     fn all_nine_opaque_text_forms_round_trip_and_enforce_pre_decode_caps_and_errors() {

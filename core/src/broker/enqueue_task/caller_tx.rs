@@ -45,6 +45,7 @@ use crate::db::{ParameterType, TypedStatement};
 use crate::operations::caller::call_error::CallerCallError;
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::values::{at_most_batch, column, param, param_opt, read, read_opt};
+use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
 
 /// The origin of a task run that a rerun creates.
 const ORIGIN_RERUN: i16 = 3;
@@ -75,6 +76,7 @@ static TASK_COLUMNS: &[CallerColumn] = &[
     column("run_limit_id", CallerType::Int4),
     column("run_limit_scope", CallerType::Int2),
     column("run_limit_name", CallerType::Text),
+    column("run_limit_key_field", CallerType::Text),
 ];
 static QUEUE_COLUMNS: &[CallerColumn] = &[
     column("name", CallerType::Text),
@@ -380,6 +382,18 @@ async fn load_task_map<T: CallerTransaction>(
     let mut map = HashMap::with_capacity(rows.rows().len());
     for row in rows.rows() {
         let name: String = read(row, &statement, "name")?;
+        let run_limit_name: Option<String> = read_opt(row, &statement, "run_limit_name")?;
+        let run_limit_key_field: Option<String> = read_opt(row, &statement, "run_limit_key_field")?;
+        let run_limit = RegisteredRunLimit::of_columns(
+            &format!("task {name:?}"),
+            RegisteredLimitColumns {
+                run_limit_id: read_opt(row, &statement, "run_limit_id")?,
+                scope: read_opt(row, &statement, "run_limit_scope")?,
+                name: run_limit_name.as_deref(),
+                key_field: run_limit_key_field.as_deref(),
+            },
+        )
+        .map_err(SendTaskError::from)?;
         map.insert(
             name,
             RegisteredTaskMeta {
@@ -388,9 +402,7 @@ async fn load_task_map<T: CallerTransaction>(
                 queue_id: read_opt(row, &statement, "queue_id")?,
                 execution_mode: read_opt(row, &statement, "execution_mode")?,
                 options_id: read(row, &statement, "options_id")?,
-                run_limit_id: read_opt(row, &statement, "run_limit_id")?,
-                run_limit_scope: read_opt(row, &statement, "run_limit_scope")?,
-                run_limit_name: read_opt(row, &statement, "run_limit_name")?,
+                run_limit,
             },
         );
     }

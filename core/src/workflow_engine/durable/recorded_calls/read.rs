@@ -41,13 +41,14 @@ use crate::workflow_engine::change_waiters::{
     read_change_fact_in_tx, ChangeMemberRefusal, MemberFactRead, SeenToken, TaskRunLocation,
     WatchedFact, WorkflowRunFact,
 };
-use crate::workflow_engine::durable::frontier::{read_clock_and_limit_in, DurableContext};
+use crate::workflow_engine::durable::frontier::DurableContext;
 use crate::workflow_engine::durable::journal_state::{StoredObservedFact, StoredRecordedRead};
 use crate::workflow_engine::durable::observed_definitions::{
     require_observed_in, ObservedDefinition,
 };
 use crate::workflow_engine::durable::replay::{compute_durable_input_digest, ReplayDecision};
 use crate::workflow_engine::durable::{DurableBodyError, DurableStepKind};
+use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
 use crate::workflow_engine::signals::target_run::{
     read_target_run_facts_in, workflow_run_leaves_in, RunRowLock,
@@ -277,7 +278,7 @@ impl DurableContext {
         let _run = self
             .fence_with_run_locks(&mut tx, &shared, deadline)
             .await?;
-        let (db_now, _) = read_clock_and_limit_in(&mut tx, self.log, deadline).await?;
+        let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
         require_observed_in(
             &mut tx,
             self.log,

@@ -370,3 +370,81 @@ async fn an_unbuilt_child_that_a_parent_cancel_ends_takes_the_policy_of_the_canc
 
     h.teardown().await;
 }
+
+/// A started child step whose row names no child run (a defect: the start
+/// of a child step writes its child run with its state) is a row shape error
+/// of the step read when the parent's ending meets it, never a step that the
+/// ending skips: the ending once skipped it, so no cancel reached the child
+/// and the parent's open step never closed (its ending waited forever).
+#[tokio::test]
+async fn an_ending_parent_whose_started_child_step_names_no_child_fails_loud() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.slow", |_| TaskHandlerOutcome::LeaveRunning);
+    h.register_builder("wf.child", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "child_work",
+                GraphTaskNodeSpec::new("t.slow"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::child(
+                1,
+                "ch",
+                GraphChildNodeSpec::new("wf.child"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    let root_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 40).await;
+    let erased =
+        h.db.client()
+            .execute(
+                "UPDATE horsies.horsies_workflow_run_steps SET child_workflow_run_id = NULL \
+             WHERE workflow_run_id = $1 AND kind = 4 AND state = 3",
+                &[&root_id],
+            )
+            .await
+            .expect("erase the child of the started child step");
+    assert_eq!(erased, 1, "the child step of the root is started");
+    h.command_applies(
+        root_id,
+        WorkflowRunCommandAction::Cancel {
+            running_steps: EndingTaskPolicy::IncludeRunning,
+        },
+    )
+    .await;
+
+    let begun = h.begin_next_wake_up_of("wf.main").await;
+    let turn = Box::pin(execute_graph_wake_up(
+        &h.pool,
+        StatementLog::Off,
+        None,
+        &begun,
+        &h.builders,
+        h.wake_up_options.clone(),
+        None,
+    ))
+    .await;
+
+    assert!(
+        matches!(
+            &turn,
+            Err(crate::broker::error::BrokerError::RowDecode(
+                crate::broker::core_rows::RowDecodeError::Shape {
+                    statement: "graph_steps_load_all_steps",
+                    ..
+                }
+            ))
+        ),
+        "{turn:?}"
+    );
+    h.teardown().await;
+}

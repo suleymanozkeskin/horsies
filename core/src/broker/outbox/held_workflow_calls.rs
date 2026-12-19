@@ -51,7 +51,7 @@ use crate::broker::repeat::{
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, COMMAND_ANSWER_DETAIL_MAXIMUM, MAX_CLIENT_CLOCK_SKEW_SECS,
-    RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYLOAD, STORED_VALUE_MAXIMUM,
+    RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYLOAD,
 };
 use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
 use crate::core::history::rerun::caller::CallerTransactionId;
@@ -62,6 +62,7 @@ use crate::core::history::rerun::{
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::operations::caller::runner::{CallerRun, CallerTxError};
 use crate::operations::caller::values::{read, read_opt};
+use crate::workflow_engine::engine_clock::stored_value_limit_bytes;
 use crate::workflow_engine::start::{
     PreparedWorkflowStart, PreparedWorkflowStartBatch, WorkflowStartValidationError,
 };
@@ -597,7 +598,7 @@ pub(super) async fn admit_and_hold_starts(
 /// The registered stored value limit, at the database clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StoredValueLimit {
-    /// The limit of `horsies_cluster_settings`, bounded by `STORED_VALUE_MAXIMUM`.
+    /// The limit of `horsies_cluster_settings` (its CHECK bounds it).
     Registered { limit_bytes: usize },
     /// No cluster settings row: no value can be checked.
     NotRegistered,
@@ -617,10 +618,10 @@ pub(super) async fn read_clock_and_limit(
         column(&row, &READ_CLOCK_AND_LIMIT, "db_now").map_err(BrokerError::from)?;
     let limit: Option<i64> =
         column(&row, &READ_CLOCK_AND_LIMIT, "stored_value_limit").map_err(BrokerError::from)?;
-    let maximum = usize::try_from(STORED_VALUE_MAXIMUM).unwrap_or(usize::MAX);
     let limit = match limit {
         Some(limit) => StoredValueLimit::Registered {
-            limit_bytes: usize::try_from(limit).unwrap_or(maximum).min(maximum),
+            limit_bytes: stored_value_limit_bytes(READ_CLOCK_AND_LIMIT.name(), limit)
+                .map_err(BrokerError::from)?,
         },
         None => StoredValueLimit::NotRegistered,
     };

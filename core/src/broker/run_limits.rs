@@ -1465,6 +1465,62 @@ mod tests {
         assert_eq!(facts_end.active_keys, 0);
     }
 
+    /// A send that declares the input-field limit `wait_per_field` (registered
+    /// with the key field `tenant`) under another key field makes a key that
+    /// `limits.list_runs` cannot name: it is refused, and nothing is written.
+    #[tokio::test]
+    async fn a_send_that_declares_another_key_field_than_the_registered_one_is_refused() {
+        let fx = TaskSendFixture::new().await;
+        let cfg = PrepareSendConfig::default();
+        let mut item = TaskSendItem::new(
+            "wait_per_field_task",
+            fx.period_14d_class,
+            br#"{"tenant":"acme","org":"acme"}"#.to_vec(),
+        );
+        item.declared_run_limit = Some(DeclaredRunLimit::input_field(
+            "wait_per_field",
+            "org",
+            br#""acme""#,
+        ));
+        let prepared = prepare_task_send(&item, &cfg).unwrap();
+        let refused = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prepared,
+            SendMode::Fresh,
+        )
+        .await;
+        assert!(
+            matches!(
+                refused,
+                Err(SendTaskError::RunLimitOfDefinitionDiffers { item_index: 0, .. })
+            ),
+            "{refused:?}"
+        );
+        let run_count: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+        assert_eq!(run_count, 0, "a refused send writes no run");
+
+        item.declared_run_limit = Some(DeclaredRunLimit::input_field(
+            "wait_per_field",
+            "tenant",
+            br#""acme""#,
+        ));
+        let prepared = prepare_task_send(&item, &cfg).unwrap();
+        assert!(send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prepared,
+            SendMode::Fresh,
+        )
+        .await
+        .is_ok());
+    }
+
     #[tokio::test]
     async fn refuse_limit_full_returns_error_and_writes_zero_rows() {
         let fx = TaskSendFixture::new().await;

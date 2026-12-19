@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_in, query_on, StatementLog,
+    checkout_batch, column, first_row, query_in, query_on, RowDecodeError, StatementLog,
 };
 use crate::broker::history_reads::read_task_run_detail;
 use crate::broker::ops::database_time::read_database_time;
@@ -32,7 +32,9 @@ use crate::broker::workflow_reads::{
 use crate::catalog::DeployCode;
 use crate::check::CheckedClient;
 use crate::client::{Connected, IdClock, SendsAndStarts};
-use crate::core::history::enqueue::{DeclaredRunLimit, PrepareSendConfig, SendValidationError};
+use crate::core::history::enqueue::{
+    DeclaredRunLimit, PrepareSendConfig, RunLimitKeying, SendValidationError,
+};
 use crate::core::history::identity::uuid7::{mint_task_id_at, mint_workflow_id, Uuid7Error};
 use crate::core::history::reads::TaskReadOutcome;
 use crate::core::history::rerun::TaskRerunError;
@@ -271,7 +273,7 @@ pub(crate) struct TaskRerunSource {
 /// The name and the scope of a run limit.
 static RUN_LIMIT_BINDING: TypedStatement = TypedStatement::new(
     "wire_task_rerun_run_limit",
-    "SELECT name, scope FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
+    "SELECT name, scope, key_field FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
     &[ParameterType::Int4],
 );
 
@@ -330,7 +332,14 @@ pub(crate) async fn task_rerun_source(
                 column(&row, &RUN_LIMIT_BINDING, "name").map_err(|error| error.failure(&site))?;
             let scope: i16 =
                 column(&row, &RUN_LIMIT_BINDING, "scope").map_err(|error| error.failure(&site))?;
-            Some(rerun_limit_of(name, scope, run.limit_key_digest, &site)?)
+            let key_field: Option<String> = column(&row, &RUN_LIMIT_BINDING, "key_field")
+                .map_err(|error| error.failure(&site))?;
+            let binding = LimitBinding {
+                name,
+                scope,
+                key_field,
+            };
+            Some(rerun_limit_of(binding, run.limit_key_digest, &site)?)
         }
     };
     Ok(TaskRerunSource {
@@ -371,26 +380,54 @@ pub(crate) async fn rerun_limit_in(
         column(&row, &RUN_LIMIT_BINDING, "name").map_err(|error| error.failure(site))?;
     let scope: i16 =
         column(&row, &RUN_LIMIT_BINDING, "scope").map_err(|error| error.failure(site))?;
-    rerun_limit_of(name, scope, source_key, site).map(Some)
+    let key_field: Option<String> =
+        column(&row, &RUN_LIMIT_BINDING, "key_field").map_err(|error| error.failure(site))?;
+    let binding = LimitBinding {
+        name,
+        scope,
+        key_field,
+    };
+    rerun_limit_of(binding, source_key, site).map(Some)
 }
 
-/// The run limit that a rerun declares, from the binding of its source.
-fn rerun_limit_of(
+/// One row of [`RUN_LIMIT_BINDING`]: the registered limit of a rerun's source.
+struct LimitBinding {
     name: String,
     scope: i16,
+    key_field: Option<String>,
+}
+
+/// The run limit that a rerun declares, from the binding of its source: the
+/// limit's name and keying (an input-field limit with the key field that the
+/// limit stores), and the key of the source run.
+fn rerun_limit_of(
+    binding: LimitBinding,
     source_key: Option<Uuid>,
     site: &CallSite,
 ) -> Result<DeclaredRunLimit, Failure> {
+    let LimitBinding {
+        name,
+        scope,
+        key_field,
+    } = binding;
     let scope = RunLimitScope::from_i16(scope).map_err(|error| error.failure(site))?;
-    match (scope, source_key) {
-        (RunLimitScope::WholeLimit, _) => Ok(DeclaredRunLimit::whole(name)),
-        (RunLimitScope::CreatingRun, _) => Ok(DeclaredRunLimit::creating_run(name, None)),
-        (RunLimitScope::InputField, Some(limit_key_digest)) => Ok(DeclaredRunLimit {
-            limit_name: name,
-            scope,
-            limit_key_digest,
-        }),
-        (RunLimitScope::InputField, None) => Err(Failure::refused(
+    match (scope, key_field, source_key) {
+        (RunLimitScope::WholeLimit, _, _) => Ok(DeclaredRunLimit::whole(name)),
+        (RunLimitScope::CreatingRun, _, _) => Ok(DeclaredRunLimit::creating_run(name, None)),
+        (RunLimitScope::InputField, Some(key_field), Some(limit_key_digest)) => {
+            Ok(DeclaredRunLimit {
+                limit_name: name,
+                keying: RunLimitKeying::InputField { key_field },
+                limit_key_digest,
+            })
+        }
+        // CHECK `horsies_run_limits_scope_matches_key_field`.
+        (RunLimitScope::InputField, None, _) => Err(RowDecodeError::Shape {
+            statement: RUN_LIMIT_BINDING.name(),
+            reason: format!("the input-field run limit {name:?} stores no key field"),
+        }
+        .failure(site)),
+        (RunLimitScope::InputField, Some(_), None) => Err(Failure::refused(
             RefusalKind::Deploy(DeployCode::RunValueUnreadable),
             "the source of a rerun holds no key of its input-field run limit",
         )),

@@ -39,6 +39,7 @@ use crate::core::value_codec::{
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, StatementFailure, TypedStatement, WorkDeadline,
 };
+use crate::workflow_engine::durable::frontier::{held_run_state, HeldRunState};
 use crate::workflow_engine::durable::replay::ReplayMismatch;
 use crate::workflow_engine::durable::{insert_durable_workflow_event_in, DurableWorkflowEvent};
 use crate::workflow_engine::quarantine::{
@@ -159,6 +160,13 @@ pub enum SegmentTransitionOutcome {
     QuarantinedVersionNotRegistered { requested_version: i16 },
     /// Wake-up claim generation fence was lost before committing.
     LostClaim,
+    /// The wake-up holds its claim, and a pause command moved the run to
+    /// paused while its body ran: nothing of the segment is written.
+    RunPaused,
+    /// The wake-up holds its claim, and a command (an operator's cancel or
+    /// fail) moved the run into its ending while its body ran: nothing of the
+    /// segment is written; the ending keeps its first end.
+    RunInItsEnding,
     /// The release of the wake-up found its entry gone.
     WakeUpAbsent,
     /// The release of the wake-up found the run ended.
@@ -278,6 +286,8 @@ pub(crate) async fn commit_new_segment(
         // run or its entry gone): nothing of the segment is kept.
         Ok(
             res @ (SegmentTransitionOutcome::LostClaim
+            | SegmentTransitionOutcome::RunPaused
+            | SegmentTransitionOutcome::RunInItsEnding
             | SegmentTransitionOutcome::WakeUpAbsent
             | SegmentTransitionOutcome::RunEndedAtRelease
             | SegmentTransitionOutcome::RunAbsent),
@@ -362,8 +372,10 @@ async fn commit_new_segment_in_tx(
     {
         return Ok(SegmentTransitionOutcome::LostClaim);
     }
-    if state != 1 {
-        return Ok(SegmentTransitionOutcome::LostClaim);
+    match held_run_state(req.workflow_run_id, req.claim_generation, state)? {
+        HeldRunState::Active => {}
+        HeldRunState::Paused => return Ok(SegmentTransitionOutcome::RunPaused),
+        HeldRunState::Ending => return Ok(SegmentTransitionOutcome::RunInItsEnding),
     }
 
     // 2. Refuse if ANY step, child, or open wait remains open in this segment.

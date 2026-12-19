@@ -1474,7 +1474,7 @@ mod tests {
     };
     use crate::catalog::{QuarantineReason, SeatEndCode, WorkflowRunState};
     use crate::core::history::commands::CoverageOptions;
-    use crate::core::history::enqueue::DeclaredRunLimit;
+    use crate::core::history::enqueue::{DeclaredRunLimit, RunLimitKeying};
     use crate::core::history::identity::uuid7::mint_task_id;
     use crate::db::{RefusalCause, StatementFailure};
     use crate::test_support::{raised_server_error, TestDatabase};
@@ -3063,7 +3063,7 @@ mod tests {
         let _ = fx.wait_limit_id;
         let limit = DeclaredRunLimit {
             limit_name: "wu.wait_one".to_owned(),
-            scope: RunLimitScope::WholeLimit,
+            keying: RunLimitKeying::WholeLimit,
             limit_key_digest: Uuid::nil(),
         };
 

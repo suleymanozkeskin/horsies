@@ -26,10 +26,10 @@ use crate::catalog::WorkflowRunState;
 use crate::core::defaults::MATCH_KEY_STORED_MAXIMUM;
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
-    STORED_VALUE_MAXIMUM,
 };
 use crate::db::{ParameterType, PooledConnection, Transaction, TypedStatement, WorkDeadline};
 use crate::refusal::RegisteredName;
+use crate::workflow_engine::engine_clock::stored_value_limit_bytes;
 use crate::workflow_engine::signals::matching::{
     match_signals, read_matching_inputs_in_tx, UnconsumedSignal,
 };
@@ -420,9 +420,8 @@ async fn encode_signal(
     let Some(limit) = limit else {
         return Err(SignalSendError::ClusterSettingsNotRegistered);
     };
-    let limit_bytes = usize::try_from(limit)
-        .unwrap_or(STORED_VALUE_MAXIMUM)
-        .min(STORED_VALUE_MAXIMUM);
+    let limit_bytes = stored_value_limit_bytes(READ_CLOCK_AND_STORED_LIMIT.name(), limit)
+        .map_err(BrokerError::from)?;
     let root = CodecRoot::workflow_run(facts.root_workflow_run_id);
     let payload = match encode_value(
         codec,

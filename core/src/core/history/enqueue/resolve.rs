@@ -26,6 +26,7 @@ use crate::core::history::enqueue::{
     PreparedTaskSend, SendValidationError, TaskSendDeadline, TaskSendDue,
 };
 use crate::core::history::identity::uuid7::uuid7_birth_at;
+use crate::workflow_engine::limit_keying::RegisteredRunLimit;
 
 /// The registration of a task name, as `horsies_task_names` holds it.
 pub(crate) struct RegisteredTaskMeta {
@@ -34,9 +35,8 @@ pub(crate) struct RegisteredTaskMeta {
     pub(crate) queue_id: Option<i16>,
     pub(crate) execution_mode: Option<i16>,
     pub(crate) options_id: i32,
-    pub(crate) run_limit_id: Option<i32>,
-    pub(crate) run_limit_scope: Option<i16>,
-    pub(crate) run_limit_name: Option<String>,
+    /// The run limit that the task registers.
+    pub(crate) run_limit: Option<RegisteredRunLimit>,
 }
 
 /// The due time and the deadline of one item.
@@ -365,29 +365,25 @@ pub(crate) fn bind_registrations(
         };
 
         // Verify caller's declared run limit against registered task row.
-        let (resolved_limit_id, resolved_limit_name, resolved_limit_key) = match (
-            &item.declared_run_limit,
-            meta.run_limit_id,
-            meta.run_limit_scope,
-            &meta.run_limit_name,
-        ) {
-            (None, None, None, None) => (None, None, None),
-            (Some(decl), Some(reg_id), Some(reg_scope), Some(reg_name))
-                if decl.limit_name == *reg_name && decl.scope.as_i16() == reg_scope =>
-            {
-                (
-                    Some(reg_id),
-                    Some(reg_name.clone()),
-                    Some(decl.limit_key_digest),
-                )
-            }
-            _ => {
-                return Err(SendTaskError::RunLimitOfDefinitionDiffers {
-                    item_index: idx,
-                    task_name: item.task_name.clone(),
-                });
-            }
-        };
+        let (resolved_limit_id, resolved_limit_name, resolved_limit_key) =
+            match (&item.declared_run_limit, &meta.run_limit) {
+                (None, None) => (None, None, None),
+                (Some(decl), Some(registered))
+                    if decl.binds(&registered.limit_name, &registered.keying) =>
+                {
+                    (
+                        Some(registered.run_limit_id),
+                        Some(registered.limit_name.clone()),
+                        Some(decl.limit_key_digest),
+                    )
+                }
+                _ => {
+                    return Err(SendTaskError::RunLimitOfDefinitionDiffers {
+                        item_index: idx,
+                        task_name: item.task_name.clone(),
+                    });
+                }
+            };
 
         let effective_queue_id = match &item.queue_override {
             None => default_queue_id,

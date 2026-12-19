@@ -22,9 +22,9 @@ use uuid::Uuid;
 
 use super::insert::{insert_statements, owe_notices_statement};
 use super::resolve::{
-    closed_range_refusal, period_entries, range_assignments, resolve_items, resolve_timings,
-    stored_limit_of, ClassKinds, PeriodEntries, PreparedInsertRow, RangeAssignments,
-    RegisteredVersionMeta, ResolvedWorkflowItem, VersionRow,
+    closed_range_refusal, period_entries, range_assignments, registered_limit_of, resolve_items,
+    resolve_timings, stored_limit_of, ClassKinds, PeriodEntries, PreparedInsertRow,
+    RangeAssignments, RegisteredVersionMeta, ResolvedWorkflowItem, VersionRow,
 };
 use super::{
     is_unique_violation, read_run_limit_max_open, AppliedStartBatch, StartLimitDisposition,
@@ -45,6 +45,7 @@ use crate::broker::run_limits::{arrive_due_state7_for_key, arrive_due_state7_wak
 use crate::core::defaults::{LOCK_NS_LIMIT_KEY, LOCK_NS_ROOT_START_ID};
 use crate::core::history::rerun::{CallerTransaction, OwnTransactionError};
 use crate::db::{Transaction, WorkDeadline};
+use crate::workflow_engine::limit_keying::RegisteredLimitColumns;
 use crate::workflow_engine::start::{PreparedWorkflowStart, WorkflowStartValidationError};
 
 /// Applies root starts inside an open engine transaction; `lineage` names who
@@ -347,6 +348,19 @@ fn version_row(row: &tokio_postgres::Row) -> Result<VersionRow, StartWorkflowErr
         .unwrap_or_else(|cause| {
             panic!("workflow version {workflow_version_id}: {cause}, outside its CHECK")
         });
+    let run_limit_name: Option<String> =
+        column(row, statement, "run_limit_name").map_err(broker)?;
+    let run_limit_key_field: Option<String> =
+        column(row, statement, "run_limit_key_field").map_err(broker)?;
+    let run_limit = registered_limit_of(
+        workflow_version_id,
+        RegisteredLimitColumns {
+            run_limit_id: column(row, statement, "run_limit_id").map_err(broker)?,
+            scope: column(row, statement, "run_limit_scope").map_err(broker)?,
+            name: run_limit_name.as_deref(),
+            key_field: run_limit_key_field.as_deref(),
+        },
+    )?;
     Ok(VersionRow {
         workflow_name,
         meta: RegisteredVersionMeta {
@@ -354,9 +368,7 @@ fn version_row(row: &tokio_postgres::Row) -> Result<VersionRow, StartWorkflowErr
             version: column(row, statement, "version").map_err(broker)?,
             form,
             wake_up_priority: column(row, statement, "wake_up_priority").map_err(broker)?,
-            run_limit_id: column(row, statement, "run_limit_id").map_err(broker)?,
-            run_limit_scope: column(row, statement, "run_limit_scope").map_err(broker)?,
-            run_limit_name: column(row, statement, "run_limit_name").map_err(broker)?,
+            run_limit,
             route_id: column(row, statement, "route_id").map_err(broker)?,
             run_deadline,
         },
@@ -725,14 +737,12 @@ impl EngineRun {
                 // The version row names the limit of every limited workflow
                 // (foreign key to `horsies_run_limits`, whose name is NOT NULL).
                 let Some(limit_name) = meta.run_limit_name.clone() else {
-                    return Err(broker(BrokerError::RowDecode(RowDecodeError::Shape {
-                        statement: statement.name(),
-                        reason: format!(
-                            "workflow run {} arrives at run limit {limit_id}, whose name the \
-                             version row does not hold",
-                            item.workflow_run_id
-                        ),
-                    })));
+                    panic!(
+                        "workflow start item {} arrives at run limit {limit_id} and holds no \
+                         limit name: the resolve of its version gives the id, the name and the \
+                         key together",
+                        meta.index
+                    );
                 };
                 let max_open =
                     read_run_limit_max_open(tx, self.log, limit_id, self.deadline).await?;

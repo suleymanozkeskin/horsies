@@ -52,7 +52,7 @@ pub(crate) fn encode_workflow_start_options_fingerprint(item: &WorkflowStartItem
             out.push(1);
             out.extend_from_slice(&(limit.limit_name.len() as u32).to_be_bytes());
             out.extend_from_slice(limit.limit_name.as_bytes());
-            out.extend_from_slice(&limit.scope.as_i16().to_be_bytes());
+            out.extend_from_slice(&limit.keying.scope().as_i16().to_be_bytes());
             out.extend_from_slice(limit.limit_key_digest.as_bytes());
         }
     }

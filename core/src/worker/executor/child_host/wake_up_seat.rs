@@ -748,8 +748,9 @@ async fn decision_of(
 /// - The time limit stopped the engine: the body waits for the host's own
 ///   time limit, which ends the wake-up with the code of its phase and drops
 ///   this decision.
-/// - The claim, the entry or the run was gone, or the release found the run
-///   ended: the host's yield finds it gone and writes nothing.
+/// - The claim, the entry or the run was gone, or the end or the release
+///   found the run ended: the host's yield finds it gone or ended and writes
+///   no end.
 async fn decision_without_end(
     outcome: &DurableTurnOutcome,
     context: &WakeUpTurnContext,
@@ -762,6 +763,7 @@ async fn decision_without_end(
             }
         }
         DurableTurnOutcome::LostClaim
+        | DurableTurnOutcome::RunEndedInAnotherState
         | DurableTurnOutcome::WakeUpAbsent
         | DurableTurnOutcome::RunEndedAtRelease
         | DurableTurnOutcome::RunAbsent => WakeUpBodyDecision::Yield {
@@ -770,6 +772,7 @@ async fn decision_without_end(
         committed @ (DurableTurnOutcome::Suspend { .. }
         | DurableTurnOutcome::Lingering { .. }
         | DurableTurnOutcome::Yield { .. }
+        | DurableTurnOutcome::RunPausedAtNewSegment { .. }
         | DurableTurnOutcome::Completed { .. }
         | DurableTurnOutcome::Failed { .. }
         | DurableTurnOutcome::Cancelled { .. }

@@ -25,6 +25,7 @@ use super::{StartLimitDisposition, StartMode, StartWorkflowError};
 use crate::broker::registries::{WorkflowForm, WorkflowRunDeadline};
 use crate::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM};
 use crate::core::history::identity::uuid7::uuid7_birth_at;
+use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
 use crate::workflow_engine::start::{
     PreparedWorkflowStart, WorkflowStartDeadline, WorkflowStartDue, WorkflowStartValidationError,
 };
@@ -70,11 +71,23 @@ pub(super) struct RegisteredVersionMeta {
     pub(super) version: i16,
     pub(super) form: WorkflowForm,
     pub(super) wake_up_priority: i16,
-    pub(super) run_limit_id: Option<i32>,
-    pub(super) run_limit_scope: Option<i16>,
-    pub(super) run_limit_name: Option<String>,
+    /// The run limit that the version registers.
+    pub(super) run_limit: Option<RegisteredRunLimit>,
     pub(super) route_id: Option<i32>,
     pub(super) run_deadline: WorkflowRunDeadline,
+}
+
+/// The run limit that version `workflow_version_id` registers, from its
+/// columns. Pure.
+///
+/// Errors: [`StartWorkflowError::Broker`] with the contract error of
+/// [`RegisteredRunLimit::of_columns`] for columns that break their CHECKs.
+pub(super) fn registered_limit_of(
+    workflow_version_id: i32,
+    columns: RegisteredLimitColumns<'_>,
+) -> Result<Option<RegisteredRunLimit>, StartWorkflowError> {
+    RegisteredRunLimit::of_columns(&format!("workflow version {workflow_version_id}"), columns)
+        .map_err(StartWorkflowError::from)
 }
 
 /// One row of the registered versions: a workflow name and one of its
@@ -449,19 +462,14 @@ fn limit_of(
     item: &PreparedWorkflowStart,
     meta: &RegisteredVersionMeta,
 ) -> Result<ResolvedLimit, StartWorkflowError> {
-    match (
-        &item.declared_run_limit,
-        meta.run_limit_id,
-        meta.run_limit_scope,
-        &meta.run_limit_name,
-    ) {
-        (None, None, None, None) => Ok((None, None, None)),
-        (Some(declared), Some(id), Some(scope), Some(name))
-            if declared.limit_name == *name && declared.scope.as_i16() == scope =>
+    match (&item.declared_run_limit, &meta.run_limit) {
+        (None, None) => Ok((None, None, None)),
+        (Some(declared), Some(registered))
+            if declared.binds(&registered.limit_name, &registered.keying) =>
         {
             Ok((
-                Some(id),
-                Some(name.clone()),
+                Some(registered.run_limit_id),
+                Some(registered.limit_name.clone()),
                 Some(declared.limit_key_digest),
             ))
         }

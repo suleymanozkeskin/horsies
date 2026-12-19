@@ -38,9 +38,10 @@ use crate::core::value_codec::ValueCodec;
 use crate::db::{IsolationLevel, Transaction, WorkDeadline};
 use crate::operations::CallName;
 use crate::worker::executor::protocol::WakeUpPhase;
-use crate::workflow_engine::durable::frontier::{read_clock_and_limit_in, DurableContext};
+use crate::workflow_engine::durable::frontier::DurableContext;
 use crate::workflow_engine::durable::replay::{compute_durable_input_digest, ReplayDecision};
 use crate::workflow_engine::durable::{DeferredCallCause, DurableBodyError, DurableStepKind};
+use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::quarantine::{SentCall, StepCallKind};
 use crate::workflow_engine::signals::{
     key_run_unlocked_in, prepare_signal_or_start, signal_or_start_in_tx, RunLockMode,
@@ -309,7 +310,7 @@ async fn attempt_now(
     ctx: &DurableContext,
     deadline: WorkDeadline,
 ) -> Result<DateTime<Utc>, DurableBodyError> {
-    let (db_now, _) = read_clock_and_limit_in(tx, ctx.log, deadline).await?;
+    let (db_now, _) = read_clock_and_stored_value_limit_in(tx, ctx.log, deadline).await?;
     Ok(db_now)
 }
 
