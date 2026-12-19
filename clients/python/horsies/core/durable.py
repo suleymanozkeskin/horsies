@@ -323,6 +323,8 @@ def _handle_unanswered(
                             detail=detail,
                         )
                     raise _HorsiesSuspend()
+                case wc.CtxUnansweredReplyFailedErrorRunNotActive():
+                    raise _HorsiesSuspend()
                 case _:
                     raise _HorsiesSuspend()
         case _:

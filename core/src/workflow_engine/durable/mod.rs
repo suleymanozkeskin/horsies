@@ -43,6 +43,8 @@ pub(crate) mod origin;
 #[cfg(test)]
 mod part4_facts_tests;
 #[cfg(test)]
+mod pause_new_work_tests;
+#[cfg(test)]
 mod paused_queue_timer_tests;
 pub mod recorded_calls;
 pub(crate) mod registry_cache;
@@ -590,6 +592,15 @@ pub enum DurableStepOutcome {
     },
 }
 
+/// The state of a run whose wake-up holds its claim, but which is not active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldRunNotActive {
+    /// A pause command moved the run while its body ran.
+    Paused,
+    /// A cancel or fail command moved the run into its ending while its body ran.
+    Ending,
+}
+
 /// Error returned by durable context operations or durable function bodies.
 #[derive(Debug, thiserror::Error)]
 pub enum DurableBodyError {
@@ -622,6 +633,10 @@ pub enum DurableBodyError {
     /// Wake-up generation fence was lost during a synchronous step commit.
     #[error("wake-up claim fence lost")]
     LostClaim,
+    /// The wake-up holds its claim, but the run is not active: a pause or an
+    /// ending was recorded under the held claim. Nothing of the call is written.
+    #[error("the durable run is {state:?} while its wake-up holds the claim")]
+    RunNotActive { state: HeldRunNotActive },
     /// Workflow run row or partition leaf no longer exists.
     #[error("workflow run or retention leaf absent")]
     RunAbsent,
@@ -726,6 +741,11 @@ pub enum DurableTurnOutcome {
     /// run to paused: nothing of the segment is written, and the engine
     /// yielded the wake-up.
     RunPausedAtNewSegment {
+        steps_recorded: i32,
+    },
+    /// A new-work call found the run paused under the held claim: nothing of
+    /// the call is written, and the engine yielded the wake-up.
+    RunPausedAtCall {
         steps_recorded: i32,
     },
     Completed {

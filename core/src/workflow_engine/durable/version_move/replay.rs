@@ -210,6 +210,7 @@ pub(crate) fn replay_end_of(
             | DurableBodyError::VersionMoveSuperseded
             | DurableBodyError::WakeUpTimeLimit { .. }
             | DurableBodyError::LostClaim
+            | DurableBodyError::RunNotActive { .. }
             | DurableBodyError::RunAbsent
             | DurableBodyError::Broker(_)
             | DurableBodyError::DatabaseFailureOfCall { .. },
@@ -508,7 +509,7 @@ async fn refuse_move(
         Err(DurableBodyError::RunAbsent) => {
             return Ok(RefusalWrite::Fenced(DurableTurnOutcome::RunAbsent))
         }
-        Err(DurableBodyError::LostClaim) => {
+        Err(DurableBodyError::LostClaim | DurableBodyError::RunNotActive { .. }) => {
             roll_back(tx, deadline).await?;
             return Ok(RefusalWrite::Fenced(DurableTurnOutcome::LostClaim));
         }

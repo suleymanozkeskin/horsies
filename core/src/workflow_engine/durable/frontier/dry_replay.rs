@@ -492,6 +492,7 @@ fn failure_kind_of(error: &DurableBodyError) -> DryReplayFailure {
         | DurableBodyError::Quarantine(_)
         | DurableBodyError::WakeUpTimeLimit { .. }
         | DurableBodyError::LostClaim
+        | DurableBodyError::RunNotActive { .. }
         | DurableBodyError::VersionMoveRefused(_)
         | DurableBodyError::VersionMoveSuperseded => {
             panic!("a dry replay cannot end with the body error: {error}")

@@ -54,12 +54,13 @@ use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::worker::retry::{admit_retry, stored_retry_of, RetryAdmission};
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
+use crate::workflow_engine::durable::frontier::{held_run_state, HeldRunState};
 use crate::workflow_engine::durable::replay::RecordedStepRow;
 use crate::workflow_engine::durable::step_hooks::read_step_hook_plan_in;
 use crate::workflow_engine::durable::step_retry::{AfterFailure, StepRetry};
 use crate::workflow_engine::durable::{
     declared_error_code_of, lookup_engine_error_code_id_in, lookup_error_code_id_in,
-    DurableBodyError, DurableStepKind, DurableStepMetadata, DurableStepState,
+    DurableBodyError, DurableStepKind, DurableStepMetadata, DurableStepState, HeldRunNotActive,
 };
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
@@ -753,12 +754,22 @@ async fn begin_inline_attempt_tx(
             get_col(rrow, "durable_inline_begin_lock_run", "wake_up_worker_id")?;
         let wu_gen: Option<i64> =
             get_col(rrow, "durable_inline_begin_lock_run", "wake_up_generation")?;
-        if state != 1
-            || wu_state != 2
-            || wu_worker != Some(req.worker_id)
-            || wu_gen != Some(req.claim_generation)
+        if wu_state != 2 || wu_worker != Some(req.worker_id) || wu_gen != Some(req.claim_generation)
         {
             return Ok(InlineBeginStatus::LostClaim);
+        }
+        match held_run_state(req.workflow_run_id, req.claim_generation, state)? {
+            HeldRunState::Active => {}
+            HeldRunState::Paused => {
+                return Err(DurableBodyError::RunNotActive {
+                    state: HeldRunNotActive::Paused,
+                });
+            }
+            HeldRunState::Ending => {
+                return Err(DurableBodyError::RunNotActive {
+                    state: HeldRunNotActive::Ending,
+                });
+            }
         }
 
         let now_rows = query_in(&mut tx, log, &READ_DB_NOW.bind().finish(), deadline).await?;

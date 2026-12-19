@@ -327,6 +327,38 @@ async def test_open_sleep_ended_sleep_and_ended_task_steps(db_url: str) -> None:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+async def test_a_paused_run_starts_no_new_task_step_after_its_sleep_and_resumes_at_that_call(db_url: str) -> None:
+    created = await horsies.TestRuntime.create(_DEFS, url=db_url)
+    assert isinstance(created, horsies.Ok), created
+    async with created.value as rt:
+        started = await rt.app.start(_sr_parent, _SrIn(mode='SLEEP_THEN_TASK'))
+        assert isinstance(started, horsies.Started), started
+        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        paused = await rt.app.pause(started.run, reason='hold the task step')
+        assert isinstance(paused, horsies.Applied), paused
+        assert isinstance(await rt.clock.advance(timedelta(minutes=6)), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        while_paused = await _steps_of(rt, started.run)
+        assert [step.kind for step in while_paused] == [horsies.StepKind.SLEEP], while_paused
+        state = await rt.app.state(started.run)
+        assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.WorkflowRunPaused), state
+        listed = await rt.app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=_sr_parent), page_size=20)
+        assert isinstance(listed, horsies.Found), listed
+        summaries = [row for row in listed.value.items if isinstance(row, horsies.WorkflowRunSummary)]
+        assert len(summaries) == 1 and summaries[0].run == started.run.id, summaries
+        assert summaries[0].state == horsies.WorkflowRunPaused(pause_reason=horsies.PauseReason.OPERATOR), summaries
+        resumed = await rt.app.resume(started.run, reason='go on')
+        assert isinstance(resumed, horsies.Applied), resumed
+        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        after_resume = await _steps_of(rt, started.run)
+        task_step = _step_of_kind(after_resume, horsies.StepKind.TASK)
+        assert isinstance(task_step, horsies.StepEnded)
+        end = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
+        assert end == horsies.Completed(8), end
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
 async def test_open_child_step_with_a_run_and_a_child_step_that_its_parent_cancelled(db_url: str) -> None:
     created = await horsies.TestRuntime.create(_DEFS, url=db_url)
     assert isinstance(created, horsies.Ok), created

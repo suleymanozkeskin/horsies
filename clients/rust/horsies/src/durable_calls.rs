@@ -148,6 +148,7 @@ impl DurableInner {
             DurableBodyError::Suspend(_)
             | DurableBodyError::WakeUpTimeLimit { .. }
             | DurableBodyError::LostClaim
+            | DurableBodyError::RunNotActive { .. }
             | DurableBodyError::RunAbsent
             | DurableBodyError::CallDeferred { .. }
             | DurableBodyError::Quarantine(_)

@@ -950,6 +950,7 @@ __all__ = [
     'CtxUnansweredReplyFailedErrorInvalidCall',
     'CtxUnansweredReplyFailedErrorWakeUpTimeLimit',
     'CtxUnansweredReplyFailedErrorLostClaim',
+    'CtxUnansweredReplyFailedErrorRunNotActive',
     'CtxUnansweredReplyFailedErrorRunAbsent',
     'CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall',
     'CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen',
@@ -5614,6 +5615,12 @@ class CtxUnansweredReplyFailedErrorLostClaim:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxUnansweredReplyFailedErrorRunNotActive:
+    detail: str
+    state: Literal['PAUSED', 'ENDING']
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxUnansweredReplyFailedErrorRunAbsent:
     detail: str
 
@@ -5683,7 +5690,7 @@ class CtxUnansweredReplyFailedErrorBroker:
     detail: str
 
 
-type CtxUnansweredReplyFailedError = CtxUnansweredReplyFailedErrorSuspend | CtxUnansweredReplyFailedErrorQuarantine | CtxUnansweredReplyFailedErrorNewSegment | CtxUnansweredReplyFailedErrorWorkflowFailed | CtxUnansweredReplyFailedErrorInvalidCall | CtxUnansweredReplyFailedErrorWakeUpTimeLimit | CtxUnansweredReplyFailedErrorLostClaim | CtxUnansweredReplyFailedErrorRunAbsent | CtxUnansweredReplyFailedErrorCallDeferred | CtxUnansweredReplyFailedErrorVersionMoveRefused | CtxUnansweredReplyFailedErrorVersionMoveSuperseded | CtxUnansweredReplyFailedErrorBroker
+type CtxUnansweredReplyFailedError = CtxUnansweredReplyFailedErrorSuspend | CtxUnansweredReplyFailedErrorQuarantine | CtxUnansweredReplyFailedErrorNewSegment | CtxUnansweredReplyFailedErrorWorkflowFailed | CtxUnansweredReplyFailedErrorInvalidCall | CtxUnansweredReplyFailedErrorWakeUpTimeLimit | CtxUnansweredReplyFailedErrorLostClaim | CtxUnansweredReplyFailedErrorRunNotActive | CtxUnansweredReplyFailedErrorRunAbsent | CtxUnansweredReplyFailedErrorCallDeferred | CtxUnansweredReplyFailedErrorVersionMoveRefused | CtxUnansweredReplyFailedErrorVersionMoveSuperseded | CtxUnansweredReplyFailedErrorBroker
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -16425,6 +16432,22 @@ def _dec_CtxUnansweredReplyFailedErrorLostClaim(raw: object, dec: WireDecoder) -
     )
 
 
+def _dec_CtxUnansweredReplyFailedErrorRunNotActive(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorRunNotActive:
+    obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorRunNotActive')
+    if 'detail' not in obj:
+        raise WireDecodeError(f'missing member CtxUnansweredReplyFailedErrorRunNotActive.detail')
+    raw_v = obj['detail']
+    f_detail = dec.expect_str(raw_v, 'CtxUnansweredReplyFailedErrorRunNotActive.detail')
+    if 'state' not in obj:
+        raise WireDecodeError(f'missing member CtxUnansweredReplyFailedErrorRunNotActive.state')
+    raw_v = obj['state']
+    f_state = cast('Literal[\'PAUSED\', \'ENDING\']', dec.expect_choice(raw_v, ('PAUSED', 'ENDING',), 'CtxUnansweredReplyFailedErrorRunNotActive.state'))
+    return CtxUnansweredReplyFailedErrorRunNotActive(
+        detail=f_detail,
+        state=f_state,
+    )
+
+
 def _dec_CtxUnansweredReplyFailedErrorRunAbsent(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorRunAbsent:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorRunAbsent')
     if 'detail' not in obj:
@@ -16612,6 +16635,8 @@ def _dec_CtxUnansweredReplyFailedError(raw: object, dec: WireDecoder) -> CtxUnan
         return _dec_CtxUnansweredReplyFailedErrorWakeUpTimeLimit(obj, dec)
     elif tag_val == 'lost_claim':
         return _dec_CtxUnansweredReplyFailedErrorLostClaim(obj, dec)
+    elif tag_val == 'run_not_active':
+        return _dec_CtxUnansweredReplyFailedErrorRunNotActive(obj, dec)
     elif tag_val == 'run_absent':
         return _dec_CtxUnansweredReplyFailedErrorRunAbsent(obj, dec)
     elif tag_val == 'call_deferred':

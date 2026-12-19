@@ -13,6 +13,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunFilter,
   RunLimit,
   TestRuntime,
   defineDurableFunction,
@@ -25,7 +26,7 @@ import {
 } from "horsies";
 import type { StepFacts, StepKind } from "horsies";
 
-import { assertDone, assertOk } from "../support/outcomes.ts";
+import { assertDone, assertKind, assertOk, stateCodeText } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const WORK_QUEUE = Queue("sr_work", { priority: 50 });
@@ -258,6 +259,44 @@ describe("the run of a step read, on real runs", () => {
         assert.equal(endedTask.run.kind, "RUN");
         assert.equal(endedTask.run.kind === "RUN" ? endedTask.run.run.kind : undefined, "TASK_RUN_ID");
         assert.equal(endedTask.text, "ENDED SUCCEEDED COMPLETED");
+      } finally {
+        await rt.close();
+      }
+    });
+  });
+
+  test("a paused run starts no new task step after its sleep and resumes at that call", async () => {
+    await withTempDatabase("step_paused_call", async (dbUrl) => {
+      const defs = Definitions({ tasks: [doubleBody], workflows: [parentBody] });
+      const rt = assertOk(await TestRuntime.create(defs, { url: dbUrl }));
+
+      try {
+        const started = assertOk(await rt.app.start(parentFlow, { mode: "SLEEP_THEN_TASK" }));
+
+        assertDone(await rt.runUntilIdle({ maxSteps: 500 }));
+        const before = assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items;
+        assert.deepEqual(before.map((step) => step.kind), ["SLEEP"]);
+        assert.equal((await rt.app.pause(started.run, { reason: "hold the task step" })).kind, "APPLIED");
+        assertOk(await rt.clock.advance(Duration.minutes(6)));
+        assertDone(await rt.runUntilIdle({ maxSteps: 500 }));
+        const whilePaused = assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items;
+        assert.deepEqual(whilePaused.map((step) => step.kind), ["SLEEP"]);
+        assert.equal(stateCodeText(assertOk(await rt.app.state(started.run)).state), "PAUSED");
+        const listed = assertOk(await rt.app.ops.listRuns(RunFilter.workflowRuns({ workflow: parentFlow }), { pageSize: 20 }));
+        const pausedSummary = listed.items.find((item) => item.kind === "WORKFLOW" && item.name === "sr_parent");
+        assert.ok(pausedSummary !== undefined && pausedSummary.kind === "WORKFLOW");
+        assert.equal(pausedSummary.run.toText(), started.run.id.toText());
+        assert.equal(pausedSummary.state.kind, "PAUSED");
+        assert.ok(pausedSummary.state.kind === "PAUSED");
+        assert.equal(pausedSummary.state.pauseReason, "OPERATOR");
+        assert.equal((await rt.app.resume(started.run, { reason: "go on" })).kind, "APPLIED");
+        assertDone(await rt.runUntilIdle({ maxSteps: 500 }));
+        const afterResume = assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items;
+        assert.equal(afterResume.length, 2);
+        const taskStep = stepOfKind(afterResume, "TASK");
+        assert.equal(taskStep.state, "ENDED");
+        const output = assertKind(await rt.app.wait(started.run, { maxWait: Duration.seconds(5) }), "COMPLETED").value;
+        assert.deepEqual(output, { n: 8 });
       } finally {
         await rt.close();
       }

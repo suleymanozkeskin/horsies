@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::catalog::{CodeEnum, InvalidCallCode, QuarantineReason};
 use crate::operations::wire::context::members::{
-    ErrorCodeText, LongText, MessageText, SuspendReasonWire,
+    ErrorCodeText, HeldRunNotActiveWire, LongText, MessageText, SuspendReasonWire,
 };
 use crate::operations::wire::context::scalars::{Count, HostText, Int32, Small, Unsigned32};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
@@ -328,6 +328,7 @@ context_union! {
         },
         WakeUpTimeLimit = "wake_up_time_limit" { detail: HostText, step_seq: Int32 },
         LostClaim = "lost_claim" { detail: HostText },
+        RunNotActive = "run_not_active" { detail: HostText, state: HeldRunNotActiveWire },
         RunAbsent = "run_absent" { detail: HostText },
         CallDeferred = "call_deferred" {
             detail: HostText,
@@ -394,6 +395,10 @@ impl From<DurableBodyError> for BodyErrorWire {
                 step_seq: Int32(step_seq),
             },
             DurableBodyError::LostClaim => Self::LostClaim { detail },
+            DurableBodyError::RunNotActive { state } => Self::RunNotActive {
+                detail,
+                state: state.into(),
+            },
             DurableBodyError::RunAbsent => Self::RunAbsent { detail },
             DurableBodyError::CallDeferred { step_seq, cause } => Self::CallDeferred {
                 detail,

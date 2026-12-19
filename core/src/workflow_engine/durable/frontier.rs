@@ -114,7 +114,7 @@ use crate::workflow_engine::durable::{
     DurableBodyError, DurableBodyResult, DurableHandle, DurablePublishOutcome, DurablePublishWrite,
     DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepOutcome,
     DurableStepState, DurableSuspendReason, DurableSuspendSignal, DurableTurnOutcome,
-    DurableWorkflowEvent, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
+    DurableWorkflowEvent, HeldRunNotActive, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
     ERROR_CODE_STOPPED_BY_WORKFLOW_CODE, ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
     ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
 };
@@ -960,6 +960,7 @@ impl DurableTurnOutcome {
             }),
             Self::Yield { steps_recorded }
             | Self::RunPausedAtNewSegment { steps_recorded }
+            | Self::RunPausedAtCall { steps_recorded }
             | Self::VersionMoveRefused { steps_recorded, .. }
             | Self::VersionMoveSuperseded { steps_recorded } => {
                 committed(WakeUpBodyDecision::Yield {
@@ -4638,11 +4639,18 @@ impl DurableContext {
         if run.wake_up_state != 2
             || run.wake_up_worker_id != Some(fence.worker_id)
             || run.wake_up_generation != Some(fence.claim_generation)
-            || run.state != 1
         {
             return Err(DurableBodyError::LostClaim);
         }
-        Ok(run)
+        match held_run_state(run.id, fence.claim_generation, run.state)? {
+            HeldRunState::Active => Ok(run),
+            HeldRunState::Paused => Err(DurableBodyError::RunNotActive {
+                state: HeldRunNotActive::Paused,
+            }),
+            HeldRunState::Ending => Err(DurableBodyError::RunNotActive {
+                state: HeldRunNotActive::Ending,
+            }),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5546,6 +5554,52 @@ where
                         steps_recorded: total_steps_recorded,
                     },
                 )?,
+                segment: loaded_segment,
+            })
+        }
+        Err(DurableBodyError::RunNotActive {
+            state: HeldRunNotActive::Paused,
+        }) => {
+            let released = yield_wake_up(
+                &pool,
+                log,
+                &YieldWakeUpRequest {
+                    workflow_run_id: begun.workflow_run_id,
+                    retention_class_id: begun.retention_class_id,
+                    worker_id: begun.worker_id,
+                    claim_generation: begun.claim_generation,
+                    steps_recorded: total_steps_recorded,
+                    next_route_id: None,
+                },
+            )
+            .await?;
+            Ok(DurableWakeUpReport {
+                outcome: turn_outcome_of_release(
+                    begun,
+                    released,
+                    DurableTurnOutcome::RunPausedAtCall {
+                        steps_recorded: total_steps_recorded,
+                    },
+                )?,
+                segment: loaded_segment,
+            })
+        }
+        Err(DurableBodyError::RunNotActive {
+            state: HeldRunNotActive::Ending,
+        }) => {
+            let steps_vec: Vec<RecordedStepRow> = ctx.cursor.steps().cloned().collect();
+            Ok(DurableWakeUpReport {
+                outcome: drive_ending_drain(
+                    &pool,
+                    log,
+                    &leaves,
+                    begun,
+                    &steps_vec,
+                    ctx.codec.as_ref(),
+                    total_steps_recorded,
+                    Some(&options.notice_pump),
+                )
+                .await?,
                 segment: loaded_segment,
             })
         }

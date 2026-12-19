@@ -26,7 +26,7 @@ use crate::workflow_engine::change_waiters::{
     register_change_waiter_in_tx, ChangeWaiterRegistration, SeenToken, WatchedFact, WorkflowRunFact,
 };
 use crate::workflow_engine::durable::frontier::{
-    load_durable_run_row_in, DurableContext, DurableRunRow,
+    held_run_state, load_durable_run_row_in, DurableContext, DurableRunRow, HeldRunState,
 };
 use crate::workflow_engine::durable::journal_state::StoredChangeAnswer;
 use crate::workflow_engine::durable::observed_definitions::{
@@ -50,7 +50,7 @@ use crate::workflow_engine::durable::waits::{
 };
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableReplayOp, DurableStepKind, DurableStepOutcome, DurableStepState,
-    DurableSuspendReason, DurableSuspendSignal,
+    DurableSuspendReason, DurableSuspendSignal, HeldRunNotActive,
 };
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
@@ -251,12 +251,19 @@ impl DurableContext {
         };
         let holds_fence = run.wake_up_worker_id == Some(fence.worker_id)
             && run.wake_up_generation == Some(fence.claim_generation)
-            && WorkflowRunState::from_db_code(run.state) == Some(WorkflowRunState::Active)
             && run_wake_up_is_begun(run.wake_up_state);
         if !holds_fence {
             return Err(DurableBodyError::LostClaim);
         }
-        Ok(run)
+        match held_run_state(location.workflow_run_id, fence.claim_generation, run.state)? {
+            HeldRunState::Active => Ok(run),
+            HeldRunState::Paused => Err(DurableBodyError::RunNotActive {
+                state: HeldRunNotActive::Paused,
+            }),
+            HeldRunState::Ending => Err(DurableBodyError::RunNotActive {
+                state: HeldRunNotActive::Ending,
+            }),
+        }
     }
 
     /// Checks the run that a change member observes against the version's

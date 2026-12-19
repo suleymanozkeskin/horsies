@@ -1,0 +1,572 @@
+//! Tests of the pause check at each new-work call of a durable body: a call
+//! that would start or write new work checks the run under its lock, finds a
+//! pause or an ending recorded under the held claim, and answers
+//! `RunNotActive` without writing; a call answered from the recorded history
+//! still answers; a paused wake-up yields and a resumed one continues at the
+//! call.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use uuid::Uuid;
+
+use super::recorded_calls::DurableSignalOrStartRequest;
+use super::tests::DurableFixture;
+use super::*;
+use crate::broker::core_rows::StatementLog;
+use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
+use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::history::enqueue::TaskSendItem;
+use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::task::SendOnce;
+use crate::db::CorePool;
+use crate::workflow_engine::lifecycle::{
+    run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
+    WorkflowRunCommandAction,
+};
+use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalSendRequest};
+use crate::workflow_engine::start::WorkflowStartItem;
+
+async fn command(pool: &CorePool, run: Uuid, class: i16, action: WorkflowRunCommandAction) {
+    let request = WorkflowRunCommand {
+        target: WorkflowRunLocation {
+            workflow_run_id: run,
+            retention_class_id: class,
+        },
+        command_id: mint_workflow_id().expect("command id"),
+        operator_reason: "pause check test".to_owned(),
+        issuer: CommandIssuer::Operator,
+        action,
+    };
+    let answer = Box::pin(run_workflow_run_command(
+        pool,
+        StatementLog::Off,
+        None,
+        &request,
+    ))
+    .await;
+    assert!(
+        matches!(answer, Ok(CommandAnswer::Applied { .. })),
+        "the command {action:?} applies, got {answer:?}"
+    );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkCall {
+    RunStep,
+    StartStep,
+    Inline,
+    Database,
+    Child,
+    Send,
+    Start,
+    Signal,
+    SignalOrStart,
+}
+
+impl WorkCall {
+    const fn body_runs_when_active(self) -> usize {
+        match self {
+            Self::Inline | Self::Database => 1,
+            Self::RunStep
+            | Self::StartStep
+            | Self::Child
+            | Self::Send
+            | Self::Start
+            | Self::Signal
+            | Self::SignalOrStart => 0,
+        }
+    }
+
+    const fn workflow_runs_when_active(self) -> i64 {
+        match self {
+            Self::Child | Self::Start | Self::SignalOrStart => 2,
+            Self::RunStep
+            | Self::StartStep
+            | Self::Inline
+            | Self::Database
+            | Self::Send
+            | Self::Signal => 1,
+        }
+    }
+
+    async fn invoke(self, ctx: &mut DurableContext, env: &WorkEnv) -> Result<(), DurableBodyError> {
+        match self {
+            Self::RunStep => invoke_run_step(ctx).await,
+            Self::StartStep => invoke_start_step(ctx).await,
+            Self::Inline => invoke_inline_step(ctx, env).await,
+            Self::Database => invoke_database_step(ctx, env).await,
+            Self::Child => invoke_child(ctx).await,
+            Self::Send => invoke_send(ctx, env).await,
+            Self::Start => invoke_start(ctx, env).await,
+            Self::Signal => invoke_signal(ctx, env).await,
+            Self::SignalOrStart => invoke_signal_or_start(ctx, env).await,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct WorkEnv {
+    pool: Arc<CorePool>,
+    run: Uuid,
+    wf_rc: i16,
+    task_rc: i16,
+    body_runs: Arc<AtomicUsize>,
+}
+
+async fn invoke_run_step(ctx: &mut DurableContext) -> Result<(), DurableBodyError> {
+    let _ = ctx
+        .run_task(DurableTaskRequest::new("work.echo", b"\"x\"".to_vec()))
+        .await?;
+    Ok(())
+}
+
+async fn invoke_start_step(ctx: &mut DurableContext) -> Result<(), DurableBodyError> {
+    let handle = ctx
+        .start_task(DurableTaskRequest::new("work.echo", b"\"x\"".to_vec()))
+        .await?;
+    let _ = ctx.await_step(handle)?;
+    Ok(())
+}
+
+async fn invoke_inline_step(
+    ctx: &mut DurableContext,
+    env: &WorkEnv,
+) -> Result<(), DurableBodyError> {
+    let runs = Arc::clone(&env.body_runs);
+    let _ = ctx
+        .inline_step(
+            "work.inline",
+            b"\"x\"".to_vec(),
+            InlineStepConfig::default(),
+            &[],
+            move |_| {
+                let runs = Arc::clone(&runs);
+                async move {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    Ok(b"\"inline\"".to_vec())
+                }
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+async fn invoke_database_step(
+    ctx: &mut DurableContext,
+    env: &WorkEnv,
+) -> Result<(), DurableBodyError> {
+    let target = DatabaseStepTarget {
+        pool: Arc::clone(&env.pool),
+        app_database: AppDatabaseName::parse("main_db").expect("app db name"),
+        ids: crate::client::IdClock::Wall,
+    };
+    let runs = Arc::clone(&env.body_runs);
+    let _ = ctx
+        .database_step(
+            &target,
+            "work.db",
+            b"{\"n\":1}".to_vec(),
+            DatabaseStepConfig::default(),
+            &[],
+            move |_tx| {
+                let runs = Arc::clone(&runs);
+                Box::pin(async move {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    Ok(b"\"db\"".to_vec())
+                })
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+async fn invoke_child(ctx: &mut DurableContext) -> Result<(), DurableBodyError> {
+    let handle = ctx
+        .start_child(DurableChildRequest::new("dur.child", b"{}".to_vec()))
+        .await?;
+    let _ = ctx.await_step(handle)?;
+    Ok(())
+}
+
+async fn invoke_send(ctx: &mut DurableContext, env: &WorkEnv) -> Result<(), DurableBodyError> {
+    let item = TaskSendItem::new("work.echo", env.task_rc, b"\"sent\"".to_vec());
+    let _ = ctx.send(item).await?;
+    Ok(())
+}
+
+async fn invoke_start(ctx: &mut DurableContext, env: &WorkEnv) -> Result<(), DurableBodyError> {
+    let item = WorkflowStartItem::new("dur.child", Some(1), env.wf_rc, b"{}".to_vec());
+    let _ = ctx.start(item).await?;
+    Ok(())
+}
+
+async fn invoke_signal(ctx: &mut DurableContext, env: &WorkEnv) -> Result<(), DurableBodyError> {
+    let request = SignalSendRequest {
+        target: WorkflowRunLocation {
+            workflow_run_id: env.run,
+            retention_class_id: env.wf_rc,
+        },
+        expected_workflow_name: "dur.parent".to_owned(),
+        signal_name: "approval".to_owned(),
+        payload: b"1".to_vec(),
+        match_key: SignalMatchKey::NoKey,
+        dedup: SignalDedup::ByRequestId,
+        request_id: mint_workflow_id().expect("request id"),
+    };
+    let _ = ctx.signal(request).await?;
+    Ok(())
+}
+
+async fn invoke_signal_or_start(
+    ctx: &mut DurableContext,
+    env: &WorkEnv,
+) -> Result<(), DurableBodyError> {
+    let mut start = WorkflowStartItem::new("dur.child", Some(1), env.wf_rc, b"{}".to_vec());
+    start.once = Some(SendOnce::forever("pause-check-key").expect("key"));
+    let request = DurableSignalOrStartRequest {
+        start,
+        signal_name: "approval".to_owned(),
+        payload: b"1".to_vec(),
+        match_key: SignalMatchKey::NoKey,
+        dedup: SignalDedup::ByKey("pause-check-dedup".to_owned()),
+    };
+    let _ = ctx.signal_or_start(request).await?;
+    Ok(())
+}
+
+async fn clear_stop_inbox(url: &str, run: Uuid) -> u64 {
+    let client = crate::test_support::connect(url).await;
+    client
+        .execute(
+            "DELETE FROM horsies.horsies_workflow_run_inbox \
+             WHERE workflow_run_id = $1 AND kind = 4 AND command IN (3, 5)",
+            &[&run],
+        )
+        .await
+        .expect("clear the stop inbox item")
+}
+
+async fn counts(fx: &DurableFixture, run: Uuid) -> (i64, i64, i64) {
+    let row = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT \
+                 (SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1), \
+                 (SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1), \
+                 (SELECT count(*) FROM horsies.horsies_workflow_runs)",
+            &[&run],
+        )
+        .await
+        .expect("count written work");
+    (row.get(0), row.get(1), row.get(2))
+}
+
+async fn assert_paused_call_refused(
+    fx: &DurableFixture,
+    run: Uuid,
+    call: WorkCall,
+    env: &WorkEnv,
+    body_runs: &Arc<AtomicUsize>,
+) {
+    let first = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let pool = Arc::clone(&fx.pool);
+    let wf_rc = fx.wf_rc_id;
+    let first_env = env.clone();
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                command(&pool, run, wf_rc, WorkflowRunCommandAction::Pause).await;
+                match call.invoke(ctx, &first_env).await {
+                    Err(DurableBodyError::RunNotActive {
+                        state: HeldRunNotActive::Paused,
+                    }) => Err(DurableBodyError::RunNotActive {
+                        state: HeldRunNotActive::Paused,
+                    }),
+                    other => panic!("{call:?} on a paused run gave {other:?}"),
+                }
+            })
+        },
+    )
+    .await
+    .expect("the paused turn yields");
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::RunPausedAtCall { steps_recorded: 0 }
+        ),
+        "{call:?}: {:?}",
+        report.outcome
+    );
+    assert_eq!(counts(fx, run).await, (0, 0, 1), "{call:?} wrote work");
+    assert_eq!(body_runs.load(Ordering::SeqCst), 0, "{call:?} ran its body");
+    let facts = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT state, wake_up_state FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("state");
+    let state: i16 = facts.get(0);
+    let wake_up_state: i16 = facts.get(1);
+    assert_eq!(state, WorkflowRunState::Paused.to_db_code());
+    assert_eq!(wake_up_state, 1, "the paused turn yields its wake-up");
+}
+
+async fn assert_resumed_call_starts(
+    fx: &DurableFixture,
+    run: Uuid,
+    call: WorkCall,
+    env: &WorkEnv,
+    body_runs: &Arc<AtomicUsize>,
+) {
+    command(&fx.pool, run, fx.wf_rc_id, WorkflowRunCommandAction::Resume).await;
+    let second = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let resumed_env = env.clone();
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &second,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                call.invoke(ctx, &resumed_env)
+                    .await
+                    .map(|()| DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .expect("the resumed turn runs");
+    assert!(
+        !matches!(report.outcome, DurableTurnOutcome::RunPausedAtCall { .. }),
+        "{call:?}: {:?}",
+        report.outcome
+    );
+    let (steps, _, workflow_runs) = counts(fx, run).await;
+    assert_eq!(steps, 1, "{call:?} did not start at the resumed call");
+    assert_eq!(
+        workflow_runs,
+        call.workflow_runs_when_active(),
+        "{call:?} run count"
+    );
+    assert_eq!(
+        body_runs.load(Ordering::SeqCst),
+        call.body_runs_when_active(),
+        "{call:?} body runs"
+    );
+}
+
+async fn assert_new_work_call_resumes(call: WorkCall) {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let body_runs = Arc::new(AtomicUsize::new(0));
+    let env = WorkEnv {
+        pool: Arc::clone(&fx.pool),
+        run,
+        wf_rc: fx.wf_rc_id,
+        task_rc: fx.task_rc_id,
+        body_runs: Arc::clone(&body_runs),
+    };
+    assert_paused_call_refused(&fx, run, call, &env, &body_runs).await;
+    assert_resumed_call_starts(&fx, run, call, &env, &body_runs).await;
+}
+
+#[tokio::test]
+async fn a_paused_run_refuses_a_new_run_step_call() {
+    assert_new_work_call_resumes(WorkCall::RunStep).await;
+}
+
+#[tokio::test]
+async fn a_paused_run_refuses_a_new_start_step_call() {
+    assert_new_work_call_resumes(WorkCall::StartStep).await;
+}
+
+#[tokio::test]
+async fn a_paused_run_refuses_a_new_inline_step_call() {
+    assert_new_work_call_resumes(WorkCall::Inline).await;
+}
+
+#[tokio::test]
+async fn a_paused_run_refuses_a_new_database_step_call() {
+    assert_new_work_call_resumes(WorkCall::Database).await;
+}
+
+#[tokio::test]
+async fn a_paused_run_refuses_a_new_child_call() {
+    assert_new_work_call_resumes(WorkCall::Child).await;
+}
+
+#[tokio::test]
+async fn a_paused_run_refuses_a_new_send_call() {
+    assert_new_work_call_resumes(WorkCall::Send).await;
+}
+
+#[tokio::test]
+async fn a_paused_run_refuses_a_new_start_call() {
+    assert_new_work_call_resumes(WorkCall::Start).await;
+}
+
+#[tokio::test]
+async fn a_paused_run_refuses_a_new_signal_call() {
+    assert_new_work_call_resumes(WorkCall::Signal).await;
+}
+
+#[tokio::test]
+async fn a_paused_run_refuses_a_new_signal_or_start_call() {
+    assert_new_work_call_resumes(WorkCall::SignalOrStart).await;
+}
+
+/// A call answered from the recorded history replays while paused: a
+/// recorded start step returns its recorded handle and outcome, then the next
+/// new call is refused and the wake-up yields.
+#[tokio::test]
+async fn a_recorded_call_replays_while_paused_and_the_next_new_call_is_refused() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let first = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        |ctx| {
+            Box::pin(async move {
+                let handle = ctx
+                    .start_task(DurableTaskRequest::new("work.echo", b"\"x\"".to_vec()))
+                    .await?;
+                let _ = ctx.await_step(handle)?;
+                Ok(DurableBodyResult::Completed(b"null".to_vec()))
+            })
+        },
+    )
+    .await
+    .expect("the first turn suspends");
+    assert!(matches!(report.outcome, DurableTurnOutcome::Suspend { .. }));
+    let _ = fx.complete_one_queued_task(b"\"x\"").await;
+
+    let pool = Arc::clone(&fx.pool);
+    let wf_rc = fx.wf_rc_id;
+    let replayed_ok = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ok = Arc::clone(&replayed_ok);
+    let second = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &second,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                command(&pool, run, wf_rc, WorkflowRunCommandAction::Pause).await;
+                let handle = ctx
+                    .start_task(DurableTaskRequest::new("work.echo", b"\"x\"".to_vec()))
+                    .await?;
+                assert_eq!(handle.step_seq, 1);
+                ok.store(true, Ordering::SeqCst);
+                let _ = ctx.await_step(handle)?;
+                match ctx
+                    .start_task(DurableTaskRequest::new("work.echo", b"\"y\"".to_vec()))
+                    .await
+                {
+                    Err(DurableBodyError::RunNotActive {
+                        state: HeldRunNotActive::Paused,
+                    }) => Err(DurableBodyError::RunNotActive {
+                        state: HeldRunNotActive::Paused,
+                    }),
+                    other => panic!("the new call after a pause gave {other:?}"),
+                }
+            })
+        },
+    )
+    .await
+    .expect("the paused turn yields");
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::RunPausedAtCall { .. }),
+        "{:?}",
+        report.outcome
+    );
+    assert!(replayed_ok.load(Ordering::SeqCst));
+    assert_eq!(counts(&fx, run).await.0, 1, "no new step was written");
+}
+
+/// A new-work call on a run in its ending under the held claim drains the
+/// ending, without writing the call.
+#[tokio::test]
+async fn an_ending_run_drains_after_a_new_work_call_refusal() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let first = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let pool = Arc::clone(&fx.pool);
+    let wf_rc = fx.wf_rc_id;
+    let url = fx.db.url().to_owned();
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                command(
+                    &pool,
+                    run,
+                    wf_rc,
+                    WorkflowRunCommandAction::Cancel {
+                        running_steps: EndingTaskPolicy::IncludeRunning,
+                    },
+                )
+                .await;
+                // Drop the accepted-stop inbox item so that the fence sees the
+                // run in its ending itself, as a held claim with no stop item does.
+                let cleared = clear_stop_inbox(&url, run).await;
+                assert_eq!(cleared, 1, "the cancel follow-up inbox item");
+                match ctx
+                    .start_task(DurableTaskRequest::new("work.echo", b"\"x\"".to_vec()))
+                    .await
+                {
+                    Err(DurableBodyError::RunNotActive {
+                        state: HeldRunNotActive::Ending,
+                    }) => Err(DurableBodyError::RunNotActive {
+                        state: HeldRunNotActive::Ending,
+                    }),
+                    other => panic!("the ending call gave {other:?}"),
+                }
+            })
+        },
+    )
+    .await
+    .expect("the ending turn runs");
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Cancelled { .. }),
+        "{:?}",
+        report.outcome
+    );
+    let state: i16 = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("state")
+        .get(0);
+    assert_eq!(state, WorkflowRunState::Cancelled.to_db_code());
+    assert_eq!(counts(&fx, run).await.0, 0, "no new step was written");
+}

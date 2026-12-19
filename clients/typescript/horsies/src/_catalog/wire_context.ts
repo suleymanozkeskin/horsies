@@ -4781,6 +4781,12 @@ export interface CtxUnansweredReplyFailedErrorLostClaim {
   readonly detail: string;
 }
 
+export interface CtxUnansweredReplyFailedErrorRunNotActive {
+  readonly class: "run_not_active";
+  readonly detail: string;
+  readonly state: "PAUSED" | "ENDING";
+}
+
 export interface CtxUnansweredReplyFailedErrorRunAbsent {
   readonly class: "run_absent";
   readonly detail: string;
@@ -4863,6 +4869,7 @@ export type CtxUnansweredReplyFailedError =
   | CtxUnansweredReplyFailedErrorInvalidCall
   | CtxUnansweredReplyFailedErrorWakeUpTimeLimit
   | CtxUnansweredReplyFailedErrorLostClaim
+  | CtxUnansweredReplyFailedErrorRunNotActive
   | CtxUnansweredReplyFailedErrorRunAbsent
   | CtxUnansweredReplyFailedErrorCallDeferred
   | CtxUnansweredReplyFailedErrorVersionMoveRefused
@@ -18590,6 +18597,30 @@ function decCtxUnansweredReplyFailedErrorLostClaim(raw: WireJson | undefined, de
   };
 }
 
+function decCtxUnansweredReplyFailedErrorRunNotActive(raw: WireJson | undefined, dec: WireDecoder): CtxUnansweredReplyFailedErrorRunNotActive {
+  const obj = dec.expectObject(raw, "CtxUnansweredReplyFailedErrorRunNotActive");
+
+  if (!Object.hasOwn(obj, "detail")) {
+    throw new WireDecodeError("missing member CtxUnansweredReplyFailedErrorRunNotActive.detail");
+  }
+
+  const rawDetail = obj["detail"];
+  const fDetail = dec.expectStr(rawDetail, "CtxUnansweredReplyFailedErrorRunNotActive.detail");
+
+  if (!Object.hasOwn(obj, "state")) {
+    throw new WireDecodeError("missing member CtxUnansweredReplyFailedErrorRunNotActive.state");
+  }
+
+  const rawState = obj["state"];
+  const fState = dec.expectChoice(rawState, ["PAUSED", "ENDING"] as const, "CtxUnansweredReplyFailedErrorRunNotActive.state");
+
+  return {
+    class: "run_not_active",
+    detail: fDetail,
+    state: fState,
+  };
+}
+
 function decCtxUnansweredReplyFailedErrorRunAbsent(raw: WireJson | undefined, dec: WireDecoder): CtxUnansweredReplyFailedErrorRunAbsent {
   const obj = dec.expectObject(raw, "CtxUnansweredReplyFailedErrorRunAbsent");
 
@@ -18852,6 +18883,8 @@ function decCtxUnansweredReplyFailedError(raw: WireJson | undefined, dec: WireDe
       return decCtxUnansweredReplyFailedErrorWakeUpTimeLimit(obj, dec);
     case "lost_claim":
       return decCtxUnansweredReplyFailedErrorLostClaim(obj, dec);
+    case "run_not_active":
+      return decCtxUnansweredReplyFailedErrorRunNotActive(obj, dec);
     case "run_absent":
       return decCtxUnansweredReplyFailedErrorRunAbsent(obj, dec);
     case "call_deferred":

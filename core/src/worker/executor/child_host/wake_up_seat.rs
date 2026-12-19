@@ -773,6 +773,7 @@ async fn decision_without_end(
         | DurableTurnOutcome::Lingering { .. }
         | DurableTurnOutcome::Yield { .. }
         | DurableTurnOutcome::RunPausedAtNewSegment { .. }
+        | DurableTurnOutcome::RunPausedAtCall { .. }
         | DurableTurnOutcome::Completed { .. }
         | DurableTurnOutcome::Failed { .. }
         | DurableTurnOutcome::Cancelled { .. }
