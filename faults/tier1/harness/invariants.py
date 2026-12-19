@@ -1,29 +1,19 @@
 """Shared durability invariant checker executed after every fault row.
 
-Checks all six shared invariants:
+The checker reads the redesigned v5.7 fact tables through schema-qualified SQL and the public app where needed:
 
-1. Each sent task has zero live rows in ``horsies_tasks`` and exactly one
-   terminal row in ``horsies_task_history`` (and no duplicate ``task_id`` exists
-   anywhere in ``horsies_task_history``).
-2. Attempts per task (read through ``horsies.monitoring.get_task_detail`` with
-   bounded retry for transient DB blips) are bounded by ``max_retries + 1`` with
-   dense numbering ``1..=N``.
-3. No two attempts of one task both write to the fenced external table
-   (``fault_fenced_committed``).
-4. No graph node stays non-terminal after its run is terminal; no ``ACTIVE``
-   graph run remains with all nodes terminal after one reaper cycle; no
-   unresolved ``horsies_run_phase2_pending`` or
-   ``horsies_run_recovery_failures`` rows remain once settled. The check reads
-   only runs of form ``GRAPH`` and skips runs whose build stage is
-   ``AWAITING_BUILD`` (they have no node rows yet).
-5. Every worker/reaper exit code matches its expected lifecycle set:
-   ``CLEAN_STOP`` (``{0}``), ``FAIL_CLOSED`` (``{1, 77, 79}``),
-   ``CLEAN_OR_FAIL_CLOSED`` (``{0, 1, 77, 79}``), or ``INJECTED_SIGKILL``
-   (``{137}``).
-6. Every keyed send has at most one task (verified via observed handle IDs and
-   optional public same-key replay probe) and every recurring schedule's
-   ``ScheduleStateInfo`` (read via public ``horsies.monitoring.list_schedules``)
-   points to an existing task.
+1. Single task end: each task run has zero rows in ``horsies_attempt_queue`` and exactly one row in
+   ``horsies_task_run_ends``.
+2. Dense bounded attempts: attempts per task run are at most ``max_attempts`` and numbered ``1..N`` across
+   ``horsies_attempt_queue``, ``horsies_task_run_superseded_attempts`` and ``horsies_task_run_ends``.
+3. External fence safety: at most one commit per task run in the external fenced table, matching its state row.
+4. Workflow completion: no ended workflow run keeps a wake-up queue row or an open step attempt entry; no active
+   workflow run with no work stays without a wake-up queue row; expected workflow runs are terminal.
+5. Closed worker exit codes: every worker exit code is in the redesigned 0..5 set.
+6. Key, schedule and REFUSE limit uniqueness: keyed calls resolve to one run; schedule fire IDs are unique; every
+   REFUSE limit holds at most ``max_open`` places and writes zero waiter rows.
+7. Feed density: ``horsies_feed_events`` positions are dense from ``max(1, dropped_below)`` to
+   ``next_position - 1`` and each writing transaction owns one contiguous block.
 """
 
 from __future__ import annotations
@@ -32,58 +22,40 @@ import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Final, assert_never
+from typing import Any, Final, assert_never
 from uuid import UUID
 
 import psycopg
 from psycopg.rows import dict_row
 
-from horsies import Err, Horsies, Ok
-from horsies.monitoring import (
-    MonitoringQueryDatabaseOperationFailed,
-    MonitoringQueryHistoryContractViolation,
-    ScheduleStateInfo,
-    TaskDetail,
-    TaskDetailNotFound,
-    get_task_detail,
-    list_schedules,
+from horsies import (
+    AsyncHorsies,
+    DurableRunRef,
+    GraphRunRef,
+    Ok,
+    TaskRunId,
+    TaskRunRef,
+    WorkflowRunId,
 )
-
-WORKFLOW_TERMINAL: Final[tuple[str, ...]] = ('COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED')
-# Runs that invariant 4 reads: graph runs, except runs that wait for their graph to be built
-# (an awaiting-build run has no node rows). The SQL alias of ``horsies_runs`` is ``w``.
-INV4_GRAPH_RUN_FILTER: Final = "w.form = 'GRAPH' AND w.build_stage IS DISTINCT FROM 'AWAITING_BUILD'"
-NODE_TERMINAL: Final[tuple[str, ...]] = ('COMPLETED', 'FAILED', 'SKIPPED')
 
 CLEAN_STOP_EXIT_CODES: Final[frozenset[int]] = frozenset({0})
-FAIL_CLOSED_EXIT_CODES: Final[frozenset[int]] = frozenset({1, 77, 79})
-DOCUMENTED_WORKER_EXIT_CODES: Final[frozenset[int]] = (
-    CLEAN_STOP_EXIT_CODES | FAIL_CLOSED_EXIT_CODES
-)
+FAIL_CLOSED_EXIT_CODES: Final[frozenset[int]] = frozenset({1, 2, 3, 4, 5})
+DOCUMENTED_WORKER_EXIT_CODES: Final[frozenset[int]] = frozenset({0, 1, 2, 3, 4, 5})
 SIGKILL_EXIT_CODE: Final = 137
-RELEASE_LINE_SUPERSEDED_EXIT_CODE: Final = 82
 BOOT_REFUSED_EXIT_CODE: Final = 1
-
-INV2_READ_MAX_ATTEMPTS: Final = 4
-INV2_READ_RETRY_DELAY_S: Final = 0.5
 
 
 class HarnessCheckError(RuntimeError):
-    """Raised when an invariant check itself cannot reach the database after bounded retries."""
+    """Raised when an invariant check itself cannot read the fact tables."""
 
 
 class ExitExpectation(str, Enum):
-    """Allowed worker/reaper exit code set for a specific observed stop."""
+    """Allowed worker exit code set for a specific observed stop."""
 
     CLEAN_STOP = 'CLEAN_STOP'
     FAIL_CLOSED = 'FAIL_CLOSED'
     CLEAN_OR_FAIL_CLOSED = 'CLEAN_OR_FAIL_CLOSED'
     INJECTED_SIGKILL = 'INJECTED_SIGKILL'
-    # A worker that an advance of the release line superseded (drained, or refused at its start
-    # because its line is draining or migrating): exit 82.
-    SUPERSEDED = 'SUPERSEDED'
-    # A worker refused at its start with an exit of 1 (a newer line that the database does not
-    # admit yet, or a database before the release line).
     BOOT_REFUSED = 'BOOT_REFUSED'
 
 
@@ -101,6 +73,39 @@ class KeyedSendCheck:
     replay_probe: Callable[[], Awaitable[str]] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class TaskAttemptRow:
+    task_run_id: str
+    max_attempts: int
+    attempts: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowStateRow:
+    workflow_id: str
+    ended: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduleFireFact:
+    schedule_name: str
+    last_subject_id: str | None
+    fire_count: int
+    subject_found: bool
+
+
+@dataclass(frozen=True, slots=True)
+class FeedDensityFacts:
+    dropped_below: int
+    next_position: int
+    position_count: int
+    min_position: int
+    max_position: int
+    outside_position_count: int
+    distinct_xact_count: int
+    xact_group_count: int
+
+
 @dataclass(slots=True)
 class InvariantReport:
     checked_task_count: int = 0
@@ -109,6 +114,7 @@ class InvariantReport:
     checked_worker_exit_count: int = 0
     checked_keyed_send_count: int = 0
     checked_schedule_count: int = 0
+    checked_feed_event_count: int = 0
     violations: list[str] = field(default_factory=list)
 
     @property
@@ -116,9 +122,27 @@ class InvariantReport:
         return len(self.violations) == 0
 
 
-def check_worker_exits(
-    worker_exits: Sequence[WorkerExitObservation],
-) -> list[str]:
+def _db_id_of(value: object) -> str:
+    """Return the database UUID text of an old UUID text or a new public run id."""
+    if isinstance(value, (TaskRunRef, DurableRunRef, GraphRunRef)):
+        return str(value.id._uuid)  # pyright: ignore[reportPrivateUsage]
+    if isinstance(value, (TaskRunId, WorkflowRunId)):
+        return str(value._uuid)  # pyright: ignore[reportPrivateUsage]
+    text = str(value)
+    try:
+        return str(UUID(text))
+    except ValueError:
+        pass
+    parsed_task = TaskRunId.parse(text)
+    if isinstance(parsed_task, Ok):
+        return str(parsed_task.value._uuid)  # pyright: ignore[reportPrivateUsage]
+    parsed_workflow = WorkflowRunId.parse(text)
+    if isinstance(parsed_workflow, Ok):
+        return str(parsed_workflow.value._uuid)  # pyright: ignore[reportPrivateUsage]
+    raise HarnessCheckError(f'{value!r} is neither a UUID nor a public TaskRunId or WorkflowRunId text')
+
+
+def check_worker_exits(worker_exits: Sequence[WorkerExitObservation]) -> list[str]:
     """Validate observed worker exit codes against invariant 5. Pure."""
     violations: list[str] = []
     for obs in worker_exits:
@@ -132,121 +156,126 @@ def check_worker_exits(
             case ExitExpectation.FAIL_CLOSED:
                 if obs.exit_code not in FAIL_CLOSED_EXIT_CODES:
                     violations.append(
-                        f'INV-5 fail-closed exit for {obs.service!r} produced '
-                        f'exit_code={obs.exit_code} '
+                        f'INV-5 fail-closed exit for {obs.service!r} produced exit_code={obs.exit_code} '
                         f'(expected {sorted(FAIL_CLOSED_EXIT_CODES)})',
                     )
             case ExitExpectation.CLEAN_OR_FAIL_CLOSED:
                 if obs.exit_code not in DOCUMENTED_WORKER_EXIT_CODES:
                     violations.append(
-                        f'INV-5 undocumented exit code for {obs.service!r}: '
-                        f'exit_code={obs.exit_code} '
+                        f'INV-5 undocumented exit code for {obs.service!r}: exit_code={obs.exit_code} '
                         f'(documented={sorted(DOCUMENTED_WORKER_EXIT_CODES)})',
                     )
             case ExitExpectation.INJECTED_SIGKILL:
                 if obs.exit_code != SIGKILL_EXIT_CODE:
                     violations.append(
-                        f'INV-5 injected SIGKILL for {obs.service!r} produced '
-                        f'exit_code={obs.exit_code} (expected {SIGKILL_EXIT_CODE})',
-                    )
-            case ExitExpectation.SUPERSEDED:
-                if obs.exit_code != RELEASE_LINE_SUPERSEDED_EXIT_CODE:
-                    violations.append(
-                        f'INV-5 superseded worker {obs.service!r} produced '
-                        f'exit_code={obs.exit_code} (expected {RELEASE_LINE_SUPERSEDED_EXIT_CODE})',
+                        f'INV-5 injected SIGKILL for {obs.service!r} produced exit_code={obs.exit_code} '
+                        f'(expected {SIGKILL_EXIT_CODE})',
                     )
             case ExitExpectation.BOOT_REFUSED:
                 if obs.exit_code != BOOT_REFUSED_EXIT_CODE:
                     violations.append(
-                        f'INV-5 refused start of {obs.service!r} produced '
-                        f'exit_code={obs.exit_code} (expected {BOOT_REFUSED_EXIT_CODE})',
+                        f'INV-5 refused start of {obs.service!r} produced exit_code={obs.exit_code} '
+                        f'(expected {BOOT_REFUSED_EXIT_CODE})',
                     )
-            case _ as unreachable:
+            case unreachable:
                 assert_never(unreachable)
+    for obs in worker_exits:
+        if obs.exit_code < 0 and obs.expectation is not ExitExpectation.INJECTED_SIGKILL:
+            violations.append(f'INV-5 worker {obs.service!r} has negative exit code={obs.exit_code}')
     return violations
 
 
-def evaluate_inv1_task_counts(
+def evaluate_inv1_task_ends(
     *,
-    duplicate_history_counts: Sequence[tuple[str, int]],
-    both_live_and_history_ids: Sequence[str],
-    expected_counts: Sequence[tuple[str, int, int]],
-    allowed_live: frozenset[str] = frozenset(),
+    duplicate_end_counts: Sequence[tuple[str, int]],
+    live_attempt_queue_ids: Sequence[str],
+    expected_end_counts: Sequence[tuple[str, int]],
 ) -> list[str]:
-    """Pure evaluator for INV-1 task uniqueness and terminal-once rules."""
+    """Pure evaluator for INV-1 single task end rules."""
     violations: list[str] = []
-    for tid, cnt in duplicate_history_counts:
-        violations.append(f'INV-1 duplicate history rows for task_id={tid} (count={cnt})')
-    for tid in both_live_and_history_ids:
+    for tid, count in duplicate_end_counts:
+        violations.append(f'INV-1 duplicate task_run_ends rows for task_run_id={tid} (count={count})')
+    for tid in live_attempt_queue_ids:
+        violations.append(f'INV-1 ended task_run_id={tid} still has a horsies_attempt_queue row')
+    for label, count in expected_end_counts:
+        if count != 1:
+            violations.append(f'INV-1 expected task_id={label} has {count} task_run_ends rows (expected 1)')
+    return violations
+
+
+def evaluate_inv2_attempts(rows: Sequence[TaskAttemptRow]) -> list[str]:
+    """Pure evaluator for INV-2 bounded dense attempt numbers."""
+    violations: list[str] = []
+    for row in rows:
+        attempts = list(row.attempts)
+        if len(attempts) > row.max_attempts:
+            violations.append(
+                f'INV-2 task_id={row.task_run_id} recorded {len(attempts)} attempts > max_attempts ({row.max_attempts})',
+            )
+        expected_dense = list(range(1, len(attempts) + 1))
+        if attempts != expected_dense:
+            violations.append(
+                f'INV-2 task_id={row.task_run_id} attempts {attempts} are not dense 1..N (expected {expected_dense})',
+            )
+    return violations
+
+
+def evaluate_inv3_fenced_commits(
+    *,
+    commit_counts: Sequence[tuple[str, int, Sequence[int]]],
+    mismatch_rows: Sequence[tuple[str, int, int | None]],
+) -> list[str]:
+    """Pure evaluator for INV-3 external fenced write uniqueness."""
+    violations: list[str] = []
+    for task_id, count, attempts in commit_counts:
+        if count > 1:
+            violations.append(
+                f'INV-3 fenced table double-write for task_id={task_id}: count={count}, attempts={list(attempts)}',
+            )
+    for task_id, attempt, committed in mismatch_rows:
         violations.append(
-            f'INV-1 task_id={tid} exists in BOTH horsies_tasks and horsies_task_history',
+            f'INV-3 fenced commit mismatch for task_id={task_id}: '
+            f'committed row attempt={attempt} vs state committed_attempt={committed}',
         )
-    for tid, live_cnt, hist_cnt in expected_counts:
-        if tid in allowed_live:
-            continue
-        if live_cnt != 0:
-            violations.append(
-                f'INV-1 expected task_id={tid} still present in horsies_tasks (live_cnt={live_cnt})',
-            )
-        if hist_cnt != 1:
-            violations.append(
-                f'INV-1 expected task_id={tid} has {hist_cnt} terminal history rows (expected 1)',
-            )
     return violations
 
 
 def evaluate_inv4_workflows(
     *,
-    non_terminal_nodes_of_terminal_wfs: Sequence[tuple[str, str, str, int, str]],
-    active_runs_with_all_terminal_nodes: Sequence[str],
-    expected_workflow_ids: Sequence[str],
-    seen_workflow_statuses: dict[str, str],
-    unresolved_phase2_rows: Sequence[tuple[str, str, int]],
-    recovery_failure_rows: Sequence[tuple[str, str, int]],
+    ended_runs_with_wake_up_queue: Sequence[str],
+    ended_runs_with_open_step_entries: Sequence[str],
+    open_runs_without_work: Sequence[str],
+    expected_workflow_states: Sequence[WorkflowStateRow],
 ) -> list[str]:
-    """Pure evaluator for INV-4 workflow consistency (strict: no draining-node exemption)."""
+    """Pure evaluator for INV-4 workflow completion and zero orphan open work."""
     violations: list[str] = []
-    for wf_id, wf_status, node_id, task_idx, node_status in non_terminal_nodes_of_terminal_wfs:
-        violations.append(
-            f'INV-4 terminal workflow {wf_id} ({wf_status}) has non-terminal node '
-            f'{node_id} (idx={task_idx}, status={node_status})',
-        )
-    for wf_id in active_runs_with_all_terminal_nodes:
-        violations.append(f'INV-4 workflow {wf_id} is still ACTIVE with all nodes terminal')
-    for wid in expected_workflow_ids:
-        if wid not in seen_workflow_statuses:
-            violations.append(f'INV-4 expected workflow {wid} missing from horsies_runs')
-        elif seen_workflow_statuses[wid] not in WORKFLOW_TERMINAL:
-            violations.append(
-                f'INV-4 expected workflow {wid} is non-terminal ({seen_workflow_statuses[wid]})',
-            )
-    for wf_id, task_id, attempts in unresolved_phase2_rows:
-        violations.append(
-            f'INV-4 unresolved phase2_pending row for workflow={wf_id} '
-            f'task={task_id} (attempts={attempts})',
-        )
-    for wf_id, last_case, passes in recovery_failure_rows:
-        violations.append(
-            f'INV-4 workflow_recovery_failures row for workflow={wf_id} '
-            f'case={last_case} passes={passes}',
-        )
+    for wf_id in ended_runs_with_wake_up_queue:
+        violations.append(f'INV-4 ended workflow {wf_id} still has a horsies_wake_up_queue row')
+    for wf_id in ended_runs_with_open_step_entries:
+        violations.append(f'INV-4 ended workflow {wf_id} still has an open step entry in horsies_attempt_queue')
+    for wf_id in open_runs_without_work:
+        violations.append(f'INV-4 open workflow {wf_id} has no work and no queued wake-up')
+    for row in expected_workflow_states:
+        if not row.ended:
+            violations.append(f'INV-4 expected workflow {row.workflow_id} is not ended')
     return violations
 
 
 def evaluate_inv6_keyed_and_schedules(
     *,
     keyed_results: Sequence[tuple[str, Sequence[str], str | None]],
-    schedules: Sequence[ScheduleStateInfo],
-    existing_schedule_task_ids: frozenset[str],
+    schedules: Sequence[ScheduleFireFact],
+    duplicate_fire_runs: Sequence[tuple[str, str, int]],
+    refuse_limit_holders: Sequence[tuple[str, int, int]],
+    refuse_limit_waiters: Sequence[tuple[str, int]],
 ) -> list[str]:
-    """Pure evaluator for INV-6 keyed uniqueness and public ``ScheduleStateInfo`` checks."""
+    """Pure evaluator for INV-6 keyed calls, schedules and REFUSE limits."""
     violations: list[str] = []
     for key_label, observed_ids, replayed_id in keyed_results:
         distinct_ids = sorted(set(observed_ids))
         if len(distinct_ids) != 1:
             violations.append(
-                f'INV-6 keyed send {key_label!r} produced {len(distinct_ids)} '
-                f'distinct task ids: {distinct_ids}',
+                f'INV-6 keyed send {key_label!r} produced {len(distinct_ids)} distinct task ids: {distinct_ids}',
             )
             continue
         if replayed_id is not None and replayed_id != distinct_ids[0]:
@@ -255,321 +284,412 @@ def evaluate_inv6_keyed_and_schedules(
                 f'(expected {distinct_ids[0]})',
             )
     for sched in schedules:
-        if sched.last_task_id is None:
+        if sched.last_subject_id is None:
             continue
-        ltid = str(sched.last_task_id)
-        if sched.run_count < 1:
+        if sched.fire_count < 1:
             violations.append(
-                f'INV-6 schedule {sched.schedule_name!r} has last_task_id={ltid} '
-                f'but run_count={sched.run_count}',
+                f'INV-6 schedule {sched.schedule_name!r} has last subject {sched.last_subject_id} '
+                f'but fire_count={sched.fire_count}',
             )
-        if ltid not in existing_schedule_task_ids:
+        if not sched.subject_found:
             violations.append(
-                f'INV-6 schedule {sched.schedule_name!r} last_task_id={ltid} '
-                'was not found via public horsies.monitoring.get_task_detail',
+                f'INV-6 schedule {sched.schedule_name!r} last subject {sched.last_subject_id} '
+                'was not found in the task or workflow runs',
+            )
+    for schedule_name, fire_id, count in duplicate_fire_runs:
+        violations.append(
+            f'INV-6 schedule {schedule_name!r} has {count} runs for fire id {fire_id} (expected 1)',
+        )
+    for limit_name, holders, max_open in refuse_limit_holders:
+        if holders > max_open:
+            violations.append(
+                f'INV-6 REFUSE limit {limit_name!r} holds {holders} places > max_open ({max_open})',
+            )
+    for limit_name, waiter_count in refuse_limit_waiters:
+        if waiter_count != 0:
+            violations.append(
+                f'INV-6 REFUSE limit {limit_name!r} has {waiter_count} waiter rows (expected 0)',
             )
     return violations
 
 
-async def _get_task_detail_with_retry(
-    app: Horsies,
-    task_id: UUID,
-    *,
-    max_attempts: int = INV2_READ_MAX_ATTEMPTS,
-    retry_delay_s: float = INV2_READ_RETRY_DELAY_S,
-) -> TaskDetail | TaskDetailNotFound | MonitoringQueryHistoryContractViolation:
-    """Call public ``get_task_detail`` with bounded retries on transient DB errors."""
-    last_db_err: str | None = None
-    for attempt in range(max_attempts):
-        result = await get_task_detail(app, task_id)
-        match result:
-            case Ok(ok_value=TaskDetail() as detail):
-                return detail
-            case Ok(ok_value=TaskDetailNotFound() as not_found):
-                return not_found
-            case Err(err_value=MonitoringQueryHistoryContractViolation() as contract_err):
-                return contract_err
-            case Err(err_value=MonitoringQueryDatabaseOperationFailed() as db_err):
-                last_db_err = db_err.message
-                if attempt + 1 < max_attempts:
-                    await asyncio.sleep(retry_delay_s)
-            case _ as unreachable:
-                assert_never(unreachable)
-    raise HarnessCheckError(
-        f'INV-2 monitoring get_task_detail({task_id}) failed after {max_attempts} attempts: '
-        f'{last_db_err}',
+def evaluate_inv7_feed_density(facts: FeedDensityFacts) -> list[str]:
+    """Pure evaluator for INV-7 dense feed positions and contiguous transaction blocks."""
+    violations: list[str] = []
+    if facts.dropped_below < 1 or facts.next_position < facts.dropped_below:
+        violations.append(
+            f'INV-7 feed counter invalid: dropped_below={facts.dropped_below}, next_position={facts.next_position}',
+        )
+        return violations
+    start = max(1, facts.dropped_below)
+    expected_count = facts.next_position - start
+    if facts.outside_position_count != 0:
+        violations.append(
+            f'INV-7 {facts.outside_position_count} feed events lie outside '
+            f'[{start}, {facts.next_position})',
+        )
+    if facts.position_count != expected_count:
+        violations.append(
+            f'INV-7 feed has {facts.position_count} events from position {start} '
+            f'(expected {expected_count} to next_position={facts.next_position})',
+        )
+    if expected_count > 0 and (facts.min_position != start or facts.max_position != facts.next_position - 1):
+        violations.append(
+            f'INV-7 feed position range [{facts.min_position}, {facts.max_position}] '
+            f'does not equal [{start}, {facts.next_position - 1}]',
+        )
+    if facts.distinct_xact_count != facts.xact_group_count:
+        violations.append(
+            f'INV-7 feed transactions are not contiguous: {facts.distinct_xact_count} distinct '
+            f'xact_id values in {facts.xact_group_count} blocks',
+        )
+    return violations
+
+
+def _read_task_attempt_rows(cur: psycopg.Cursor[Any]) -> list[TaskAttemptRow]:
+    cur.execute(
+        """
+        WITH attempts AS (
+            SELECT task_run_id, attempt
+            FROM horsies.horsies_attempt_queue
+            UNION ALL
+            SELECT task_run_id, attempt
+            FROM horsies.horsies_task_run_superseded_attempts
+            UNION ALL
+            SELECT task_run_id, final_attempt AS attempt
+            FROM horsies.horsies_task_run_ends
+            WHERE final_attempt IS NOT NULL
+        ),
+        grouped AS (
+            SELECT task_run_id, array_agg(attempt ORDER BY attempt) AS values
+            FROM attempts
+            GROUP BY task_run_id
+        )
+        SELECT t.id::text AS task_run_id, t.max_attempts,
+               COALESCE(g.values, ARRAY[]::smallint[]) AS attempts
+        FROM horsies.horsies_task_runs t
+        LEFT JOIN grouped g ON g.task_run_id = t.id
+        ORDER BY t.id
+        """,
     )
+    return [
+        TaskAttemptRow(
+            task_run_id=str(row['task_run_id']),
+            max_attempts=int(row['max_attempts']),
+            attempts=tuple(int(value) for value in row['attempts']),
+        )
+        for row in cur.fetchall()
+    ]
 
 
-async def _list_schedules_with_retry(
-    app: Horsies,
-    *,
-    max_attempts: int = INV2_READ_MAX_ATTEMPTS,
-    retry_delay_s: float = INV2_READ_RETRY_DELAY_S,
-) -> list[ScheduleStateInfo]:
-    """Call public ``list_schedules`` with bounded retries on transient DB errors."""
-    last_db_err: str | None = None
-    for attempt in range(max_attempts):
-        result = await list_schedules(app)
-        match result:
-            case Ok(ok_value=states):
-                return list(states)
-            case Err(err_value=MonitoringQueryHistoryContractViolation() as err):
-                raise HarnessCheckError(
-                    f'INV-6 list_schedules history contract violation: {err.message}',
-                )
-            case Err(err_value=MonitoringQueryDatabaseOperationFailed() as db_err):
-                last_db_err = db_err.message
-                if attempt + 1 < max_attempts:
-                    await asyncio.sleep(retry_delay_s)
-            case _ as unreachable:
-                assert_never(unreachable)
-    raise HarnessCheckError(
-        f'INV-6 monitoring list_schedules() failed after {max_attempts} attempts: {last_db_err}',
+def _read_inv4_facts(cur: psycopg.Cursor[Any]) -> tuple[list[str], list[str], list[str]]:
+    cur.execute(
+        """
+        SELECT w.id::text AS workflow_id
+        FROM horsies.horsies_workflow_runs w
+        WHERE w.state BETWEEN 7 AND 10
+          AND EXISTS (SELECT 1 FROM horsies.horsies_wake_up_queue q WHERE q.workflow_run_id = w.id)
+        ORDER BY w.id
+        """,
+    )
+    ended_with_queue = [str(row['workflow_id']) for row in cur.fetchall()]
+    cur.execute(
+        """
+        SELECT DISTINCT w.id::text AS workflow_id
+        FROM horsies.horsies_workflow_runs w
+        JOIN horsies.horsies_attempt_queue a ON a.workflow_run_id = w.id
+        JOIN horsies.horsies_task_runs t
+          ON t.id = a.task_run_id
+         AND t.retention_class_id = a.retention_class_id
+         AND t.origin = 4
+        WHERE w.state BETWEEN 7 AND 10
+        ORDER BY w.id
+        """,
+    )
+    ended_with_steps = [str(row['workflow_id']) for row in cur.fetchall()]
+    cur.execute(
+        """
+        SELECT w.id::text AS workflow_id
+        FROM horsies.horsies_workflow_runs w
+        WHERE w.state BETWEEN 1 AND 6
+          AND w.pause_reason IS NULL
+          AND w.quarantine_reason IS NULL
+          AND w.open_steps = 0
+          AND w.wake_up_state = 1
+          AND NOT EXISTS (SELECT 1 FROM horsies.horsies_wake_up_queue q WHERE q.workflow_run_id = w.id)
+        ORDER BY w.id
+        """,
+    )
+    open_without_work = [str(row['workflow_id']) for row in cur.fetchall()]
+    return ended_with_queue, ended_with_steps, open_without_work
+
+
+def _read_inv7_facts(cur: psycopg.Cursor[Any]) -> FeedDensityFacts:
+    cur.execute('SELECT dropped_below, next_position FROM horsies.horsies_feed_counter')
+    counter_rows = cur.fetchall()
+    if len(counter_rows) != 1:
+        raise HarnessCheckError(f'INV-7 horsies_feed_counter has {len(counter_rows)} rows (expected 1)')
+    dropped_below = int(counter_rows[0]['dropped_below'])
+    next_position = int(counter_rows[0]['next_position'])
+    if dropped_below < 1 or next_position < dropped_below:
+        return FeedDensityFacts(
+            dropped_below=dropped_below,
+            next_position=next_position,
+            position_count=0,
+            min_position=0,
+            max_position=0,
+            outside_position_count=0,
+            distinct_xact_count=0,
+            xact_group_count=0,
+        )
+    start = max(1, dropped_below)
+    cur.execute(
+        """
+        SELECT COUNT(*)::bigint AS total_count,
+               COALESCE(MIN(position), 0)::bigint AS min_position,
+               COALESCE(MAX(position), 0)::bigint AS max_position,
+               COUNT(*) FILTER (WHERE position < %s OR position >= %s)::bigint AS outside_count
+        FROM horsies.horsies_feed_events
+        """,
+        (start, next_position),
+    )
+    row = cur.fetchone()
+    assert row is not None
+    cur.execute('SELECT COUNT(DISTINCT xact_id)::bigint AS distinct_xacts FROM horsies.horsies_feed_events')
+    distinct_row = cur.fetchone()
+    assert distinct_row is not None
+    cur.execute(
+        """
+        WITH ordered AS (
+            SELECT xact_id, LAG(xact_id) OVER (ORDER BY position) AS previous_xact
+            FROM horsies.horsies_feed_events
+        )
+        SELECT COUNT(*)::bigint AS groups
+        FROM ordered
+        WHERE previous_xact IS NULL OR previous_xact <> xact_id
+        """,
+    )
+    group_row = cur.fetchone()
+    assert group_row is not None
+    return FeedDensityFacts(
+        dropped_below=dropped_below,
+        next_position=next_position,
+        position_count=int(row['total_count']),
+        min_position=int(row['min_position']),
+        max_position=int(row['max_position']),
+        outside_position_count=int(row['outside_count']),
+        distinct_xact_count=int(distinct_row['distinct_xacts']),
+        xact_group_count=int(group_row['groups']),
     )
 
 
 async def check_all_invariants(
-    app: Horsies,
+    app: AsyncHorsies,
     db_url: str,
     *,
-    expected_task_ids: Sequence[str] | None = None,
-    expected_workflow_ids: Sequence[str] | None = None,
+    expected_task_ids: Sequence[object] | None = None,
+    expected_workflow_ids: Sequence[object] | None = None,
     allow_live_task_ids: set[str] | None = None,
     worker_exits: Sequence[WorkerExitObservation] = (),
     keyed_send_checks: Sequence[KeyedSendCheck] = (),
     reaper_settle_s: float = 0.0,
 ) -> InvariantReport:
-    """Run all six shared invariants and return an ``InvariantReport``."""
+    """Run all seven shared invariants and return an ``InvariantReport``."""
+    _ = app
+    _ = allow_live_task_ids
     if reaper_settle_s > 0.0:
         await asyncio.sleep(reaper_settle_s)
 
     report = InvariantReport()
-    allowed_live = frozenset(allow_live_task_ids or ())
-    history_task_ids: list[str] = []
+    expected_task_ids_seq = list(expected_task_ids or ())
+    expected_workflow_ids_seq = list(expected_workflow_ids or ())
 
     with psycopg.connect(db_url, row_factory=dict_row, autocommit=True) as conn:
         with conn.cursor() as cur:
-            # 1a. Global uniqueness in horsies_task_history (partitioned table has no global PK).
             cur.execute(
                 """
-                SELECT task_id::text AS task_id, COUNT(*) AS cnt
-                FROM horsies_task_history
-                GROUP BY task_id
+                SELECT task_run_id::text AS task_run_id, COUNT(*)::int AS cnt
+                FROM horsies.horsies_task_run_ends
+                GROUP BY task_run_id
                 HAVING COUNT(*) > 1
+                ORDER BY task_run_id
                 """,
             )
-            dup_hist = [(str(r['task_id']), int(r['cnt'])) for r in cur.fetchall()]
-
-            # 1b. No task exists in both live horsies_tasks and horsies_task_history.
+            duplicate_ends = [(str(row['task_run_id']), int(row['cnt'])) for row in cur.fetchall()]
             cur.execute(
                 """
-                SELECT t.id::text AS task_id
-                FROM horsies_tasks t
-                JOIN horsies_task_history h ON h.task_id = t.id
+                SELECT DISTINCT a.task_run_id::text AS task_run_id
+                FROM horsies.horsies_attempt_queue a
+                JOIN horsies.horsies_task_run_ends e ON e.task_run_id = a.task_run_id
+                ORDER BY a.task_run_id
                 """,
             )
-            both_ids = [str(r['task_id']) for r in cur.fetchall()]
-
-            # 1c. Every expected sent task_id has exactly 1 terminal history row and 0 live rows.
-            expected_counts: list[tuple[str, int, int]] = []
-            if expected_task_ids is not None:
-                for tid in expected_task_ids:
-                    cur.execute(
-                        'SELECT COUNT(*) AS cnt FROM horsies_tasks WHERE id = %s::uuid',
-                        (tid,),
-                    )
-                    live_row = cur.fetchone()
-                    live_cnt = int(live_row['cnt']) if live_row is not None else 0
-                    cur.execute(
-                        'SELECT COUNT(*) AS cnt FROM horsies_task_history WHERE task_id = %s::uuid',
-                        (tid,),
-                    )
-                    hist_row = cur.fetchone()
-                    hist_cnt = int(hist_row['cnt']) if hist_row is not None else 0
-                    expected_counts.append((tid, live_cnt, hist_cnt))
-
+            live_after_end = [str(row['task_run_id']) for row in cur.fetchall()]
+            expected_end_counts: list[tuple[str, int]] = []
+            for item in expected_task_ids_seq:
+                db_task_id = _db_id_of(item)
+                cur.execute(
+                    'SELECT COUNT(*)::int AS cnt FROM horsies.horsies_task_run_ends WHERE task_run_id = %s::uuid',
+                    (db_task_id,),
+                )
+                row = cur.fetchone()
+                expected_end_counts.append((str(item), int(row['cnt']) if row is not None else 0))
             report.violations.extend(
-                evaluate_inv1_task_counts(
-                    duplicate_history_counts=dup_hist,
-                    both_live_and_history_ids=both_ids,
-                    expected_counts=expected_counts,
-                    allowed_live=allowed_live,
+                evaluate_inv1_task_ends(
+                    duplicate_end_counts=duplicate_ends,
+                    live_attempt_queue_ids=live_after_end,
+                    expected_end_counts=expected_end_counts,
                 ),
             )
 
-            # Distinct archived task IDs for public monitoring check in INV-2.
-            cur.execute('SELECT DISTINCT task_id::text AS task_id FROM horsies_task_history')
-            history_task_ids = [str(r['task_id']) for r in cur.fetchall()]
+            attempt_rows = _read_task_attempt_rows(cur)
+            report.checked_task_count = len(attempt_rows)
+            report.violations.extend(evaluate_inv2_attempts(attempt_rows))
 
-            # 3. Fenced external table: no two attempts of one task both commit.
             cur.execute(
                 """
-                SELECT task_id::text AS task_id, COUNT(*) AS cnt,
+                SELECT task_id::text AS task_id, COUNT(*)::int AS cnt,
                        array_agg(attempt ORDER BY id) AS attempts
                 FROM fault_fenced_committed
                 GROUP BY task_id
+                ORDER BY task_id
                 """,
             )
-            fenced_rows = cur.fetchall()
-            report.checked_fenced_task_count = len(fenced_rows)
-            for frow in fenced_rows:
-                if int(frow['cnt']) > 1:
-                    report.violations.append(
-                        f'INV-3 fenced table double-write for task_id={frow["task_id"]}: '
-                        f'count={frow["cnt"]}, attempts={frow["attempts"]}',
-                    )
+            fenced_counts = [
+                (str(row['task_id']), int(row['cnt']), tuple(int(value) for value in row['attempts']))
+                for row in cur.fetchall()
+            ]
+            report.checked_fenced_task_count = len(fenced_counts)
             cur.execute(
                 """
                 SELECT c.task_id::text AS task_id, c.attempt, s.committed_attempt
                 FROM fault_fenced_committed c
                 LEFT JOIN fault_fenced_state s ON s.task_id = c.task_id
                 WHERE s.committed_attempt IS DISTINCT FROM c.attempt
+                ORDER BY c.task_id
                 """,
             )
-            for mrow in cur.fetchall():
-                report.violations.append(
-                    f'INV-3 fenced commit mismatch for task_id={mrow["task_id"]}: '
-                    f'committed row attempt={mrow["attempt"]} vs state committed_attempt={mrow["committed_attempt"]}',
-                )
-
-            # 4. Workflow consistency (strict, no draining-node exemption).
-            cur.execute(
-                f'SELECT COUNT(*) AS cnt FROM horsies_runs w WHERE {INV4_GRAPH_RUN_FILTER}',
-            )
-            wf_cnt_row = cur.fetchone()
-            report.checked_workflow_count = int(wf_cnt_row['cnt']) if wf_cnt_row is not None else 0
-
-            cur.execute(
-                f"""
-                SELECT w.id::text AS run_id, w.status AS run_status,
-                       n.node_index, n.node_id, n.status AS node_status
-                FROM horsies_runs w
-                JOIN horsies_graph_nodes n ON n.run_id = w.id
-                WHERE {INV4_GRAPH_RUN_FILTER}
-                  AND w.status = ANY(%s)
-                  AND NOT (n.status = ANY(%s))
-                """,
-                (list(WORKFLOW_TERMINAL), list(NODE_TERMINAL)),
-            )
-            non_term_nodes = [
+            mismatches = [
                 (
-                    str(r['run_id']),
-                    str(r['run_status']),
-                    str(r['node_id']),
-                    int(r['node_index']),
-                    str(r['node_status']),
+                    str(row['task_id']),
+                    int(row['attempt']),
+                    int(row['committed_attempt']) if row['committed_attempt'] is not None else None,
                 )
-                for r in cur.fetchall()
+                for row in cur.fetchall()
             ]
-
-            cur.execute(
-                f"""
-                SELECT w.id::text AS run_id
-                FROM horsies_runs w
-                WHERE {INV4_GRAPH_RUN_FILTER}
-                  AND w.status = 'ACTIVE'
-                  AND EXISTS (SELECT 1 FROM horsies_graph_nodes n WHERE n.run_id = w.id)
-                  AND NOT EXISTS (
-                      SELECT 1
-                      FROM horsies_graph_nodes n
-                      WHERE n.run_id = w.id
-                        AND NOT (n.status = ANY(%s))
-                  )
-                """,
-                (list(NODE_TERMINAL),),
+            report.violations.extend(
+                evaluate_inv3_fenced_commits(commit_counts=fenced_counts, mismatch_rows=mismatches),
             )
-            stuck_active_runs = [str(r['run_id']) for r in cur.fetchall()]
 
-            wf_id_list = list(expected_workflow_ids) if expected_workflow_ids else []
-            seen_wfs: dict[str, str] = {}
-            unresolved_p2: list[tuple[str, str, int]] = []
-            recovery_failures: list[tuple[str, str, int]] = []
-            if wf_id_list:
+            ended_with_queue, ended_with_steps, open_without_work = _read_inv4_facts(cur)
+            expected_workflow_states: list[WorkflowStateRow] = []
+            for item in expected_workflow_ids_seq:
                 cur.execute(
-                    f"""
-                    SELECT w.id::text AS run_id, w.status
-                    FROM horsies_runs w
-                    WHERE {INV4_GRAPH_RUN_FILTER}
-                      AND w.id = ANY(%s::uuid[])
-                    """,
-                    (wf_id_list,),
+                    'SELECT state BETWEEN 7 AND 10 AS ended FROM horsies.horsies_workflow_runs WHERE id = %s::uuid',
+                    (_db_id_of(item),),
                 )
-                seen_wfs = {str(r['run_id']): str(r['status']) for r in cur.fetchall()}
-
-                cur.execute(
-                    """
-                    SELECT task_id::text AS task_id, run_id::text AS run_id, attempt_count
-                    FROM horsies_run_phase2_pending
-                    WHERE run_id = ANY(%s::uuid[])
-                    """,
-                    (wf_id_list,),
+                row = cur.fetchone()
+                expected_workflow_states.append(
+                    WorkflowStateRow(
+                        workflow_id=str(item),
+                        ended=bool(row['ended']) if row is not None else False,
+                    ),
                 )
-                unresolved_p2 = [
-                    (str(r['run_id']), str(r['task_id']), int(r['attempt_count']))
-                    for r in cur.fetchall()
-                ]
-
-                cur.execute(
-                    """
-                    SELECT run_id::text AS run_id, last_case, failed_passes
-                    FROM horsies_run_recovery_failures
-                    WHERE run_id = ANY(%s::uuid[])
-                    """,
-                    (wf_id_list,),
-                )
-                recovery_failures = [
-                    (str(r['run_id']), str(r['last_case']), int(r['failed_passes']))
-                    for r in cur.fetchall()
-                ]
-
+            report.checked_workflow_count = len(expected_workflow_ids_seq)
             report.violations.extend(
                 evaluate_inv4_workflows(
-                    non_terminal_nodes_of_terminal_wfs=non_term_nodes,
-                    active_runs_with_all_terminal_nodes=stuck_active_runs,
-                    expected_workflow_ids=wf_id_list,
-                    seen_workflow_statuses=seen_wfs,
-                    unresolved_phase2_rows=unresolved_p2,
-                    recovery_failure_rows=recovery_failures,
+                    ended_runs_with_wake_up_queue=ended_with_queue,
+                    ended_runs_with_open_step_entries=ended_with_steps,
+                    open_runs_without_work=open_without_work,
+                    expected_workflow_states=expected_workflow_states,
                 ),
             )
 
-    # 2. Attempts per task <= max_retries + 1 and dense 1..=N via public monitoring API.
-    report.checked_task_count = len(history_task_ids)
-    for tid in history_task_ids:
-        detail_or_err = await _get_task_detail_with_retry(app, UUID(tid))
-        match detail_or_err:
-            case TaskDetail() as detail:
-                nums = [a.attempt for a in detail.attempts]
-                max_allowed = detail.task_row.max_retries + 1
-                if len(nums) > max_allowed:
-                    report.violations.append(
-                        f'INV-2 task_id={tid} recorded {len(nums)} attempts > '
-                        f'max_retries+1 ({max_allowed})',
-                    )
-                expected_dense = list(range(1, len(nums) + 1))
-                if nums != expected_dense:
-                    report.violations.append(
-                        f'INV-2 task_id={tid} non-dense attempt numbers {nums} '
-                        f'(expected {expected_dense})',
-                    )
-            case TaskDetailNotFound(reason=reason):
-                report.violations.append(
-                    f'INV-2 task_id={tid} present in history but absent from get_task_detail '
-                    f'(reason={reason.value})',
+            cur.execute(
+                """
+                SELECT n.name AS schedule_name,
+                       s.last_fire_subject_id::text AS subject_id,
+                       s.fire_count,
+                       (
+                           EXISTS (SELECT 1 FROM horsies.horsies_task_runs t WHERE t.id = s.last_fire_subject_id)
+                           OR EXISTS (
+                               SELECT 1 FROM horsies.horsies_workflow_runs w WHERE w.id = s.last_fire_subject_id
+                           )
+                       ) AS subject_found
+                FROM horsies.horsies_schedule_state s
+                LEFT JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = s.schedule_name_id
+                WHERE s.last_fire_subject_id IS NOT NULL
+                ORDER BY n.name
+                """,
+            )
+            schedule_facts = [
+                ScheduleFireFact(
+                    schedule_name=str(row['schedule_name']),
+                    last_subject_id=str(row['subject_id']) if row['subject_id'] is not None else None,
+                    fire_count=int(row['fire_count']),
+                    subject_found=bool(row['subject_found']),
                 )
-            case MonitoringQueryHistoryContractViolation() as err:
-                report.violations.append(
-                    f'INV-2 history contract violation for task_id={tid}: {err.message}',
-                )
-            case _ as unreachable:
-                assert_never(unreachable)
+                for row in cur.fetchall()
+            ]
+            cur.execute(
+                """
+                SELECT schedule_name, fire_id::text AS fire_id, COUNT(*)::int AS cnt
+                FROM (
+                    SELECT n.name AS schedule_name, t.id AS fire_id
+                    FROM horsies.horsies_task_runs t
+                    JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = t.schedule_name_id
+                    WHERE t.origin = 2
+                    UNION ALL
+                    SELECT n.name AS schedule_name, w.id AS fire_id
+                    FROM horsies.horsies_workflow_runs w
+                    JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = w.schedule_name_id
+                    WHERE w.origin = 2
+                ) fired
+                GROUP BY schedule_name, fire_id
+                HAVING COUNT(*) > 1
+                ORDER BY schedule_name, fire_id
+                """,
+            )
+            duplicate_fire_runs = [
+                (str(row['schedule_name']), str(row['fire_id']), int(row['cnt']))
+                for row in cur.fetchall()
+            ]
+            cur.execute(
+                """
+                SELECT l.name AS limit_name, COUNT(p.holder_id)::int AS holders, l.max_open
+                FROM horsies.horsies_run_limits l
+                LEFT JOIN horsies.horsies_run_limit_places p ON p.run_limit_id = l.run_limit_id
+                WHERE l.when_full = 2
+                GROUP BY l.run_limit_id, l.name, l.max_open
+                HAVING COUNT(p.holder_id) > l.max_open
+                ORDER BY l.name
+                """,
+            )
+            refuse_limit_holders = [
+                (str(row['limit_name']), int(row['holders']), int(row['max_open']))
+                for row in cur.fetchall()
+            ]
+            cur.execute(
+                """
+                SELECT l.name AS limit_name, COUNT(*)::int AS waiter_count
+                FROM horsies.horsies_run_limit_waiters w
+                JOIN horsies.horsies_run_limits l ON l.run_limit_id = w.run_limit_id
+                WHERE l.when_full = 2
+                GROUP BY l.name
+                HAVING COUNT(*) > 0
+                ORDER BY l.name
+                """,
+            )
+            refuse_limit_waiters = [
+                (str(row['limit_name']), int(row['waiter_count'])) for row in cur.fetchall()
+            ]
+            feed_facts = _read_inv7_facts(cur)
+            report.checked_feed_event_count = feed_facts.position_count
+            report.violations.extend(evaluate_inv7_feed_density(feed_facts))
 
-    # 5. Worker exit codes.
     report.checked_worker_exit_count = len(worker_exits)
     report.violations.extend(check_worker_exits(worker_exits))
 
-    # 6. Keyed send uniqueness + schedule states via public monitoring API (zero internal SQL).
     report.checked_keyed_send_count = len(keyed_send_checks)
     keyed_results: list[tuple[str, Sequence[str], str | None]] = []
     for kcheck in keyed_send_checks:
@@ -577,176 +697,98 @@ async def check_all_invariants(
         if kcheck.replay_probe is not None:
             replayed_id = await kcheck.replay_probe()
         keyed_results.append((kcheck.key_label, kcheck.observed_task_ids, replayed_id))
-
-    schedules = await _list_schedules_with_retry(app)
-    report.checked_schedule_count = len(schedules)
-    existing_sched_ids: set[str] = set()
-    for sched in schedules:
-        if sched.last_task_id is None:
-            continue
-        detail_or_err = await _get_task_detail_with_retry(app, sched.last_task_id)
-        if isinstance(detail_or_err, TaskDetail):
-            existing_sched_ids.add(str(sched.last_task_id))
-
+    report.checked_schedule_count = len(schedule_facts)
     report.violations.extend(
         evaluate_inv6_keyed_and_schedules(
             keyed_results=keyed_results,
-            schedules=schedules,
-            existing_schedule_task_ids=frozenset(existing_sched_ids),
+            schedules=schedule_facts,
+            duplicate_fire_runs=duplicate_fire_runs,
+            refuse_limit_holders=refuse_limit_holders,
+            refuse_limit_waiters=refuse_limit_waiters,
         ),
     )
-
     return report
-
-
-def evaluate_client_inv2_details(
-    *,
-    client_label: str,
-    expected_task_ids: Sequence[str],
-    public_details_by_id: dict[str, dict[str, object] | None],
-) -> list[str]:
-    """Evaluate INV-2 (bounded, dense attempt numbers) from normalized client public details. Pure."""
-    violations: list[str] = []
-    for tid in expected_task_ids:
-        detail = public_details_by_id.get(tid)
-        if detail is None:
-            violations.append(
-                f'[{client_label}] INV-2 task_id={tid} missing from public get_task_detail',
-            )
-            continue
-        raw_attempts = detail.get('attempts')
-        raw_max_retries = detail.get('max_retries')
-        if (
-            not isinstance(raw_attempts, list)
-            or not isinstance(raw_max_retries, int)
-            or isinstance(raw_max_retries, bool)
-        ):
-            violations.append(
-                f'[{client_label}] INV-2 task_id={tid} malformed public detail payload',
-            )
-            continue
-        nums: list[int] = []
-        malformed_attempt = False
-        for a in raw_attempts:
-            if not isinstance(a, dict) or 'attempt' not in a:
-                malformed_attempt = True
-                break
-            raw_num = a['attempt']
-            if not isinstance(raw_num, int) or isinstance(raw_num, bool):
-                malformed_attempt = True
-                break
-            nums.append(raw_num)
-        if malformed_attempt:
-            violations.append(
-                f'[{client_label}] INV-2 task_id={tid} malformed attempt entry in public detail',
-            )
-            continue
-        max_allowed = raw_max_retries + 1
-        if len(nums) > max_allowed:
-            violations.append(
-                f'[{client_label}] INV-2 task_id={tid} recorded {len(nums)} attempts > '
-                f'max_retries+1 ({max_allowed})',
-            )
-        expected_dense = list(range(1, len(nums) + 1))
-        if nums != expected_dense:
-            violations.append(
-                f'[{client_label}] INV-2 task_id={tid} non-dense attempt numbers {nums} '
-                f'(expected {expected_dense})',
-            )
-    return violations
 
 
 def check_client_db_invariants(
     db_url: str,
     *,
     client_label: str,
-    expected_task_ids: Sequence[str],
-    public_details_by_id: dict[str, dict[str, object] | None],
+    expected_task_ids: Sequence[object],
 ) -> list[str]:
-    """Check INV-1, INV-2 (from client public ``TaskDetail``), and INV-3 on an isolated client DB."""
+    """Check INV-1, INV-2 and INV-3 on an isolated client database."""
     violations: list[str] = []
-
     with psycopg.connect(db_url, row_factory=dict_row, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT task_id::text AS task_id, COUNT(*) AS cnt
-                FROM horsies_task_history
-                GROUP BY task_id
+                SELECT task_run_id::text AS task_run_id, COUNT(*)::int AS cnt
+                FROM horsies.horsies_task_run_ends
+                GROUP BY task_run_id
                 HAVING COUNT(*) > 1
+                ORDER BY task_run_id
                 """,
             )
-            dup_hist = [(str(r['task_id']), int(r['cnt'])) for r in cur.fetchall()]
-
+            duplicate_ends = [(str(row['task_run_id']), int(row['cnt'])) for row in cur.fetchall()]
             cur.execute(
                 """
-                SELECT t.id::text AS task_id
-                FROM horsies_tasks t
-                JOIN horsies_task_history h ON h.task_id = t.id
+                SELECT DISTINCT a.task_run_id::text AS task_run_id
+                FROM horsies.horsies_attempt_queue a
+                JOIN horsies.horsies_task_run_ends e ON e.task_run_id = a.task_run_id
+                ORDER BY a.task_run_id
                 """,
             )
-            both_ids = [str(r['task_id']) for r in cur.fetchall()]
-
-            expected_counts: list[tuple[str, int, int]] = []
-            for tid in expected_task_ids:
+            live_after_end = [str(row['task_run_id']) for row in cur.fetchall()]
+            expected_end_counts: list[tuple[str, int]] = []
+            for item in expected_task_ids:
                 cur.execute(
-                    'SELECT COUNT(*) AS cnt FROM horsies_tasks WHERE id = %s::uuid',
-                    (tid,),
+                    'SELECT COUNT(*)::int AS cnt FROM horsies.horsies_task_run_ends WHERE task_run_id = %s::uuid',
+                    (_db_id_of(item),),
                 )
-                live_row = cur.fetchone()
-                live_cnt = int(live_row['cnt']) if live_row is not None else 0
-                cur.execute(
-                    'SELECT COUNT(*) AS cnt FROM horsies_task_history WHERE task_id = %s::uuid',
-                    (tid,),
+                row = cur.fetchone()
+                expected_end_counts.append((str(item), int(row['cnt']) if row is not None else 0))
+            violations.extend(
+                f'[{client_label}] {msg}'
+                for msg in evaluate_inv1_task_ends(
+                    duplicate_end_counts=duplicate_ends,
+                    live_attempt_queue_ids=live_after_end,
+                    expected_end_counts=expected_end_counts,
                 )
-                hist_row = cur.fetchone()
-                hist_cnt = int(hist_row['cnt']) if hist_row is not None else 0
-                expected_counts.append((tid, live_cnt, hist_cnt))
-
-            for msg in evaluate_inv1_task_counts(
-                duplicate_history_counts=dup_hist,
-                both_live_and_history_ids=both_ids,
-                expected_counts=expected_counts,
-            ):
-                violations.append(f'[{client_label}] {msg}')
-
+            )
+            attempt_rows = _read_task_attempt_rows(cur)
+            violations.extend(f'[{client_label}] {msg}' for msg in evaluate_inv2_attempts(attempt_rows))
             cur.execute(
                 """
-                SELECT task_id::text AS task_id, COUNT(*) AS cnt,
+                SELECT task_id::text AS task_id, COUNT(*)::int AS cnt,
                        array_agg(attempt ORDER BY id) AS attempts
                 FROM fault_fenced_committed
                 GROUP BY task_id
+                ORDER BY task_id
                 """,
             )
-            for frow in cur.fetchall():
-                if int(frow['cnt']) > 1:
-                    violations.append(
-                        f'[{client_label}] INV-3 fenced table double-write for '
-                        f'task_id={frow["task_id"]}: count={frow["cnt"]}, '
-                        f'attempts={frow["attempts"]}',
-                    )
-
+            fenced_counts = [
+                (str(row['task_id']), int(row['cnt']), tuple(int(value) for value in row['attempts']))
+                for row in cur.fetchall()
+            ]
             cur.execute(
                 """
                 SELECT c.task_id::text AS task_id, c.attempt, s.committed_attempt
                 FROM fault_fenced_committed c
                 LEFT JOIN fault_fenced_state s ON s.task_id = c.task_id
                 WHERE s.committed_attempt IS DISTINCT FROM c.attempt
+                ORDER BY c.task_id
                 """,
             )
-            for mrow in cur.fetchall():
-                violations.append(
-                    f'[{client_label}] INV-3 fenced commit mismatch for '
-                    f'task_id={mrow["task_id"]}: committed row attempt={mrow["attempt"]} '
-                    f'vs state committed_attempt={mrow["committed_attempt"]}',
+            mismatches = [
+                (
+                    str(row['task_id']),
+                    int(row['attempt']),
+                    int(row['committed_attempt']) if row['committed_attempt'] is not None else None,
                 )
-
-    violations.extend(
-        evaluate_client_inv2_details(
-            client_label=client_label,
-            expected_task_ids=expected_task_ids,
-            public_details_by_id=public_details_by_id,
-        ),
-    )
-
+                for row in cur.fetchall()
+            ]
+            violations.extend(
+                f'[{client_label}] {msg}'
+                for msg in evaluate_inv3_fenced_commits(commit_counts=fenced_counts, mismatch_rows=mismatches)
+            )
     return violations
