@@ -10,7 +10,7 @@ import { describe, test } from "bun:test";
 
 import { Client } from "pg";
 
-import { Definitions, defineDurableFunction, defineTask, Duration, h, Horsies, implement, Once, ok, Retention } from "../../horsies/src/index.ts";
+import { Definitions, defineDurableFunction, defineTask, Duration, h, Horsies, ignore, implement, Once, ok, Retention } from "../../horsies/src/index.ts";
 import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive, workerScriptSource } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -134,8 +134,11 @@ describe("a live worker ends and refuses as the spec says", () => {
 
       assert.equal(keyed.kind, "NOT_SENT");
 
-      // eslint-disable-next-line no-sparse-arrays
-      const hole = (await client.send(LISTED, [1, , 3] as never)) as unknown as { readonly kind: string };
+      const holey = [1, 2, 3];
+
+      delete holey[1];
+
+      const hole = (await client.send(LISTED, holey as never)) as unknown as { readonly kind: string };
       const number = (await client.send(DATED, 5 as never)) as unknown as { readonly kind: string };
       const noOffset = (await client.send(DATED, "2026-12-18T10:00:00" as never)) as unknown as { readonly kind: string };
 
@@ -185,7 +188,7 @@ describe("a live worker ends and refuses as the spec says", () => {
 
           let txEntries: ReadonlyArray<readonly [string, string, Refused]> = [];
 
-          await client.inTransaction(pg, async (tx) => {
+          ignore(await client.inTransaction(pg, async (tx) => {
             const inTx = tx as unknown as Record<string, (...args: unknown[]) => Promise<Refused>>;
 
             txEntries = [
@@ -196,7 +199,7 @@ describe("a live worker ends and refuses as the spec says", () => {
               ["tx.startBatch", "NOT_STARTED", await inTx["startBatch"]!(OPTION_WORKFLOW, [{ input: 1, ...options }])],
             ];
 
-          });
+          }));
 
           assert.equal(txEntries.length, 5);
 
@@ -261,9 +264,9 @@ describe("a live worker ends and refuses as the spec says", () => {
         let committed: Parameters<Parameters<Horsies["inTransaction"]>[1] & ((tx: never) => unknown)>[0] | undefined;
         let rolledBack: typeof committed;
 
-        await client.inTransaction(pg, async (tx) => {
+        ignore(await client.inTransaction(pg, async (tx) => {
           committed = tx as never;
-        });
+        }));
         await assert.rejects(
           client.inTransaction(pg, async (tx) => {
             rolledBack = tx as never;

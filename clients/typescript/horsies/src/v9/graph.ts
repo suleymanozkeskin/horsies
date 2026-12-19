@@ -300,7 +300,27 @@ function objectFieldsOf(schema: SchemaInternal<unknown>): Readonly<Record<string
       return kind.fields;
     case "optional":
       return objectFieldsOf(kind.inner);
-    default:
+    case "array":
+    case "bool":
+    case "bytes":
+    case "decimal":
+    case "enum":
+    case "float":
+    case "instant":
+    case "int":
+    case "int64":
+    case "intEnum":
+    case "json":
+    case "map":
+    case "nodeOutcome":
+    case "none":
+    case "plainDate":
+    case "plainDateTime":
+    case "plainTime":
+    case "runEndHookInput":
+    case "stepEndHookInput":
+    case "string":
+    case "uuid":
       return null;
   }
 }

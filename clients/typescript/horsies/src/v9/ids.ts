@@ -465,6 +465,7 @@ function defineFact(ref: object, field: string, value: string | number | undefin
 
 /** The facts that a copy of `ref` takes as its definition when `ref` has none: its name (and version), or none. Pure. */
 export function factsDefinitionOf(ref: TaskRunRefType<unknown, unknown, unknown> | WorkflowRunRefType<unknown, unknown, unknown>): { readonly name: string; readonly version?: number } | undefined {
+  // SAFETY: every run ref is made by `makeTaskRunRef` or `makeWorkflowRunRef`, which give it the internal members.
   const internal = ref as TaskRunRefInternal<unknown, unknown, unknown> | WorkflowRunRefInternal<unknown, unknown, unknown>;
 
   if (internal._definition !== undefined) {
@@ -485,16 +486,19 @@ export function factsDefinitionOf(ref: TaskRunRefType<unknown, unknown, unknown>
 
 /** The name of the task of `ref`, or `undefined` when the ref was made from an id alone. Pure. */
 export function knownTaskName(ref: TaskRunRefType<unknown, unknown, unknown>): string | undefined {
+  // SAFETY: `defineFact` is the only writer of `taskName`; it stores a string or no value, so the read value has that type.
   return Object.getOwnPropertyDescriptor(ref, "taskName")?.value as string | undefined;
 }
 
 /** The name of the workflow of `ref`, or `undefined` when the ref was made from an id alone. Pure. */
 export function knownWorkflowName(ref: WorkflowRunRefType<unknown, unknown, unknown>): string | undefined {
+  // SAFETY: `defineFact` is the only writer of `workflowName`; it stores a string or no value, so the read value has that type.
   return Object.getOwnPropertyDescriptor(ref, "workflowName")?.value as string | undefined;
 }
 
 /** The version of the workflow of `ref`, or `undefined` when the ref was made from an id alone. Pure. */
 export function knownWorkflowVersion(ref: WorkflowRunRefType<unknown, unknown, unknown>): number | undefined {
+  // SAFETY: `defineFact` is the only writer of `workflowVersion`; it stores a number or no value, so the read value has that type.
   return Object.getOwnPropertyDescriptor(ref, "workflowVersion")?.value as number | undefined;
 }
 
@@ -740,6 +744,9 @@ function heldRunsOfFacts(
 
     case "SIGNAL_TARGET":
       return { kind: "SIGNAL_TARGET" };
+    case null:
+    case undefined:
+      throw new HorsiesDefect(subject, "the core named runs and no form");
     default:
       throw new HorsiesDefect(subject, `the core named runs of the form ${String(facts.form)}`);
   }
@@ -780,6 +787,10 @@ function lostRunsOf(text: string): Ok<LostRunsFacts> | Err<InvalidCall<ParseLost
 
     case "SIGNAL_TARGET":
       return ok({ kind: "SIGNAL_TARGET", runs: runs.map(makeWorkflowRunIdFromWire) });
+
+    case null:
+    case undefined:
+      throw new HorsiesDefect("lostCallRuns", "the core named the runs of a lost call and no form");
 
     default:
       throw new HorsiesDefect("lostCallRuns", `the core named the runs of a lost call with the form ${String(found.form)}`);
