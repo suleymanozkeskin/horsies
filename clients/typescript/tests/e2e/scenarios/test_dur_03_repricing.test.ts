@@ -358,36 +358,37 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
           assert.equal(endedAll.length, 1, JSON.stringify(endedAll));
           assert.ok((endedAll[0]?.getTime() ?? 0) >= lastEffect, `${JSON.stringify(endedAll)} before last effect ${new Date(lastEffect).toISOString()}`);
           const replacementWorker = await harness.liveWorkerId(app, replacement.pid);
-          const known = new Set<string>([...workerIds.values()].map((id) => id.toText()));
-          const surviving = new Set<string>();
-
-          known.add(replacementWorker.toText());
+          const known: H.WorkerId[] = [...workerIds.values(), replacementWorker];
+          const surviving: H.WorkerId[] = [];
 
           for (const worker of workers) {
             if (worker !== victim) {
               const id = workerIds.get(worker.name);
 
               assert.ok(id !== undefined, `no worker id of ${worker.name}`);
-              surviving.add(id.toText());
+              surviving.push(id);
             }
           }
 
-          surviving.add(replacementWorker.toText());
-          const wakeUpWorkers = new Set<string>();
+          surviving.push(replacementWorker);
+          const wakeUpWorkers: H.WorkerId[] = [];
 
           for (const entry of await invariants.history(app, run)) {
             if (entry.event.kind === "WAKE_UP_ENDED_EVENT") {
-              const text = entry.event.worker.toText();
+              const eventWorker = entry.event.worker;
 
-              assert.ok(known.has(text), `a wake-up ran on an unknown worker: ${JSON.stringify(entry.event)}`);
-              wakeUpWorkers.add(text);
+              assert.ok(
+                known.some((id) => invariants.isSameId(id, eventWorker)),
+                `a wake-up ran on an unknown worker: ${JSON.stringify(entry.event)}`,
+              );
+              wakeUpWorkers.push(eventWorker);
             }
           }
 
           for (const worker of surviving) {
             assert.ok(
-              wakeUpWorkers.has(worker),
-              `wake-ups ran on ${JSON.stringify([...wakeUpWorkers])}, surviving workers are ${JSON.stringify([...surviving])}`,
+              wakeUpWorkers.some((id) => invariants.isSameId(id, worker)),
+              `wake-ups ran on ${JSON.stringify(wakeUpWorkers)}, surviving workers are ${JSON.stringify(surviving)}`,
             );
           }
 

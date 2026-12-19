@@ -136,16 +136,22 @@ export function program(mode: Mode): Program {
 
     const first = await ctx.waitFirst([Quote.arrival()], { until: QUOTE_WINDOW });
 
-    if (first.kind === "FIRST") {
-      const priced = await ctx.runStep(price.definition, item);
+    if (first.kind === "TIME_REACHED") {
+      return ok({ item: value.item });
+    }
 
-      if (priced.kind === "COMPLETED") {
-        await ctx.reply(first.value, offerFor(value.item));
-      } else if (priced.kind === "NOT_COMPLETED") {
-        return priced;
-      } else {
-        throw new Error(`price ended ${JSON.stringify(priced)}`);
-      }
+    if (first.kind !== "FIRST") {
+      throw new Error(`first quote wait ended ${JSON.stringify(first)}`);
+    }
+
+    const priced = await ctx.runStep(price.definition, item);
+
+    if (priced.kind === "COMPLETED") {
+      await ctx.reply(first.value, offerFor(value.item));
+    } else if (priced.kind === "NOT_COMPLETED") {
+      return priced;
+    } else {
+      throw new Error(`price ended ${JSON.stringify(priced)}`);
     }
 
     const second = await ctx.waitFirst([Quote.arrival()], { until: QUOTE_WINDOW });
@@ -161,13 +167,13 @@ export function program(mode: Mode): Program {
     const started = await ctx.start(seller, { item: value.label, plan: "normal" });
 
     if (started.kind !== "STARTED") {
-      throw new Error(`buyer: start seller failed: ${JSON.stringify(started)}`);
+      return started;
     }
 
     const sent = await ctx.signal(started.run, Quote, { item: value.label });
 
     if (sent.kind !== "SIGNALED") {
-      throw new Error(`buyer: signal seller failed: ${JSON.stringify(sent)}`);
+      return sent;
     }
 
     const reply = await ctx.waitFirst([ChangeOf.reply(sent.sent)], { until: QUOTE_WINDOW });

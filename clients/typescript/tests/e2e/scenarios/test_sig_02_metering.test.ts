@@ -56,8 +56,8 @@ async function checkSignalEvents(
   );
 }
 
-function runIdTexts(items: readonly H.RunSummary[]): string[] {
-  return items.map((item) => item.run.toText()).sort();
+function runIds(items: readonly H.RunSummary[]): { toText(): string }[] {
+  return items.map((item) => item.run);
 }
 
 function stepRunIdOf(step: H.StepFacts): H.TaskRunId | undefined {
@@ -102,7 +102,7 @@ describe("SIG-02 signal_or_start keeps one run per customer on both forms", () =
           assert.equal(second.kind, "SIGNALED_OPEN_RUN", JSON.stringify(second));
 
           if (second.kind === "SIGNALED_OPEN_RUN") {
-            assert.equal(second.run.id.toText(), c1.id.toText(), JSON.stringify(second));
+            assert.ok(invariants.isSameId(second.run.id, c1.id), JSON.stringify(second));
           }
 
           // 2. Eight concurrent callers, eight dedup keys: one run, eight accepted signals.
@@ -121,15 +121,14 @@ describe("SIG-02 signal_or_start keeps one run per customer on both forms", () =
 
           assert.equal(started.length, 1, JSON.stringify(answers));
           assert.equal(signaled.length, CONCURRENT_CALLERS - 1, JSON.stringify(answers));
-          assert.equal(
-            new Set([...started, ...signaled].map((answer) => answer.run.id.toText())).size,
-            1,
-            JSON.stringify(answers),
-          );
           const firstC2 = started[0];
 
           assert.ok(firstC2 !== undefined, JSON.stringify(answers));
           const c2 = firstC2.run;
+
+          for (const answer of [...started, ...signaled]) {
+            assert.ok(invariants.isSameId(answer.run.id, c2.id), JSON.stringify(answers));
+          }
 
           // 3. The graph: the first signal starts it, the second is buffered and never consumed.
           const gFirst = await app.signalOrStart(
@@ -158,7 +157,7 @@ describe("SIG-02 signal_or_start keeps one run per customer on both forms", () =
           assert.equal(gSecond.kind, "SIGNALED_OPEN_RUN", JSON.stringify(gSecond));
 
           if (gSecond.kind === "SIGNALED_OPEN_RUN") {
-            assert.equal(gSecond.run.id.toText(), g1.id.toText(), JSON.stringify(gSecond));
+            assert.ok(invariants.isSameId(gSecond.run.id, g1.id), JSON.stringify(gSecond));
           }
 
           // 4. Close the two sessions after they took every usage; wait for the ends.
@@ -231,11 +230,7 @@ describe("SIG-02 signal_or_start keeps one run per customer on both forms", () =
           assert.equal(sessions.kind, "FOUND", JSON.stringify(sessions));
 
           if (sessions.kind === "FOUND") {
-            assert.deepEqual(
-              runIdTexts(sessions.value.items),
-              [c1.id.toText(), c2.id.toText()].sort(),
-              JSON.stringify(sessions.value.items),
-            );
+            invariants.assertSameIds(runIds(sessions.value.items), [c1.id, c2.id], "session runs");
           }
 
           const graphs = await app.ops.listRuns(
@@ -246,7 +241,7 @@ describe("SIG-02 signal_or_start keeps one run per customer on both forms", () =
           assert.equal(graphs.kind, "FOUND", JSON.stringify(graphs));
 
           if (graphs.kind === "FOUND") {
-            assert.deepEqual(runIdTexts(graphs.value.items), [g1.id.toText()], JSON.stringify(graphs.value.items));
+            invariants.assertSameIds(runIds(graphs.value.items), [g1.id], "graph runs");
           }
 
           await helpers.checkFreshAppReads(prog.definitions, url, outcomeEntries);

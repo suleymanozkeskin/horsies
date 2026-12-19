@@ -156,10 +156,10 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
           assert.equal(listed.kind, "FOUND", JSON.stringify(listed));
 
           if (listed.kind === "FOUND") {
-            assert.deepEqual(
-              sortedIds(listed.value.items.map((row) => row.run.toText())),
-              sortedIds(Object.keys(QUARANTINED).map((name) => childOf(children, name).id.toText())),
-              JSON.stringify(listed.value.items),
+            invariants.assertSameIds(
+              listed.value.items.map((row) => row.run),
+              Object.keys(QUARANTINED).map((name) => childOf(children, name).id),
+              "quarantined runs",
             );
           }
 
@@ -271,9 +271,10 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
             const id = ids.get(name);
 
             assert.ok(id !== undefined, `${name}: no quarantine id`);
-            assert.deepEqual(
-              quarantined.map((event) => [event.reason, event.quarantineId.toText()]),
-              [[reason, id.toText()]],
+            assert.equal(quarantined.length, 1, `${name}: ${JSON.stringify(quarantined)}`);
+            assert.equal(quarantined[0]?.reason, reason, `${name}: ${JSON.stringify(quarantined)}`);
+            assert.ok(
+              quarantined[0] !== undefined && invariants.isSameId(quarantined[0].quarantineId, id),
               `${name}: ${JSON.stringify(quarantined)}`,
             );
             const causes = await invariants.stateCauses(app, child);

@@ -527,10 +527,16 @@ export function program(mode: Mode): Program {
     effectBody<any, Note>(
       "note",
       (value) => value.trainId,
-      (value) => ({
-        trainId: value.trainId,
-        ends: NOTED_BUILDS.map((name, index) => [name, describe(value.outcomes[index])] as const),
-      }),
+      (value) => {
+        if (value.outcomes.length !== NOTED_BUILDS.length) {
+          throw new Error(`note: ${String(value.outcomes.length)} outcomes, expected ${String(NOTED_BUILDS.length)}`);
+        }
+
+        return {
+          trainId: value.trainId,
+          ends: NOTED_BUILDS.map((name, index) => [name, describe(value.outcomes[index])] as const),
+        };
+      },
     ),
   );
   const probeNoteBody = implement(
@@ -538,10 +544,16 @@ export function program(mode: Mode): Program {
     effectBody<any, Note>(
       "probe_note",
       (value) => value.trainId,
-      (value) => ({
-        trainId: value.trainId,
-        ends: PROBE_MEMBERS.map((name, index) => [name, describe(value.outcomes[index])] as const),
-      }),
+      (value) => {
+        if (value.outcomes.length !== PROBE_MEMBERS.length) {
+          throw new Error(`probe_note: ${String(value.outcomes.length)} outcomes, expected ${String(PROBE_MEMBERS.length)}`);
+        }
+
+        return {
+          trainId: value.trainId,
+          ends: PROBE_MEMBERS.map((name, index) => [name, describe(value.outcomes[index])] as const),
+        };
+      },
     ),
   );
   const testOkBody = implement(
@@ -567,10 +579,16 @@ export function program(mode: Mode): Program {
     effectBody<any, QuorumValue>(
       "quorum",
       (value) => value.trainId,
-      (value) => ({
-        trainId: value.trainId,
-        ends: TESTS.map((name, index) => [name, describe(value.outcomes[index])] as const),
-      }),
+      (value) => {
+        if (value.outcomes.length !== TESTS.length) {
+          throw new Error(`quorum: ${String(value.outcomes.length)} outcomes, expected ${String(TESTS.length)}`);
+        }
+
+        return {
+          trainId: value.trainId,
+          ends: TESTS.map((name, index) => [name, describe(value.outcomes[index])] as const),
+        };
+      },
     ),
   );
   const lintBody = implement(lintTask, async (attempt: Attempt, value) => {

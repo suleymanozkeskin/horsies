@@ -84,8 +84,29 @@ function idRuntimeKind(id: { toText(): string }): string {
   return `TEXT_ID:${text.split("_")[0] ?? ""}`;
 }
 
-function isSameId(left: { toText(): string }, right: { toText(): string }): boolean {
+export function isSameId(left: { toText(): string }, right: { toText(): string }): boolean {
   return idRuntimeKind(left) === idRuntimeKind(right) && idText(left) === idText(right);
+}
+
+/** Compare two ID lists as unordered sets of typed IDs (sorted by canonical text only to align pairs). */
+export function assertSameIds(
+  actual: readonly { toText(): string }[],
+  expected: readonly { toText(): string }[],
+  subject: string,
+): void {
+  assert.equal(actual.length, expected.length, `${subject}: ${String(actual.length)} ids, expected ${String(expected.length)}`);
+  const orderedActual = [...actual].sort((left, right) => left.toText().localeCompare(right.toText()));
+  const orderedExpected = [...expected].sort((left, right) => left.toText().localeCompare(right.toText()));
+
+  for (let index = 0; index < orderedActual.length; index += 1) {
+    const left = orderedActual[index];
+    const right = orderedExpected[index];
+
+    assert.ok(
+      left !== undefined && right !== undefined && isSameId(left, right),
+      `${subject}: id ${JSON.stringify(left?.toText())} is not the typed id ${JSON.stringify(right?.toText())}`,
+    );
+  }
 }
 
 /** The key of a pair of texts (a body and its key, an effect and its key) as a map key that cannot collide. */

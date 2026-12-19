@@ -35,10 +35,6 @@ function childOf(
   return child;
 }
 
-function sameId(left: { toText(): string }, right: { toText(): string }): boolean {
-  return left.toText() === right.toText();
-}
-
 describe("CMP-06 a returning parent cancels its cancel children and releases its keep children", () => {
   for (const mode of MODES) {
     test(`cmp_06_a_returning_parent_cancels_its_cancel_children_and_releases_its_keep_children [${mode}]`, async () => {
@@ -151,7 +147,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             }
 
             assert.equal(released.value.facts.state, "RELEASED", `${label}: ${JSON.stringify(released.value.facts)}`);
-            assert.ok(sameId(released.value.facts.child, child.id), `${label}: child id`);
+            assert.ok(invariants.isSameId(released.value.facts.child, child.id), `${label}: child id`);
 
             const outcome = released.value.outcome;
 
@@ -161,20 +157,27 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
               const reason = outcome.reason as { readonly kind: string; readonly child?: { toText(): string } };
 
               assert.equal(reason.kind, "CHILD_STEP_RELEASED", `${label}: ${JSON.stringify(outcome)}`);
-
-              if (reason.child !== undefined) {
-                assert.ok(sameId(reason.child, child.id), `${label}: release child id`);
-              }
+              assert.notEqual(reason.child, undefined, `${label}: CHILD_STEP_RELEASED has no child id: ${JSON.stringify(outcome)}`);
+              assert.ok(
+                reason.child !== undefined && invariants.isSameId(reason.child, child.id),
+                `${label}: release child id`,
+              );
             }
           }
 
           const releaseEvents = invariants.eventsOf(await invariants.history(app, root), "CHILD_STEP_RELEASED_EVENT");
 
-          assert.deepEqual(
-            releaseEvents.map((event) => [event.step, event.child.toText()] as const).sort(),
-            KEPT.map((label) => [STEP_OF[label] ?? 0, childOf(children, label).id.toText()] as const).sort(),
-            JSON.stringify(releaseEvents),
-          );
+          const orderedReleases = [...releaseEvents].sort((left, right) => left.step - right.step);
+          const orderedKept = [...KEPT].sort((left, right) => (STEP_OF[left] ?? 0) - (STEP_OF[right] ?? 0));
+
+          assert.equal(orderedReleases.length, orderedKept.length, JSON.stringify(releaseEvents));
+          orderedKept.forEach((label, index) => {
+            const event = orderedReleases[index];
+            const child = childOf(children, label);
+
+            assert.equal(event?.step, STEP_OF[label], JSON.stringify(releaseEvents));
+            assert.ok(event !== undefined && invariants.isSameId(event.child, child.id), JSON.stringify(releaseEvents));
+          });
 
           // Released children finish when their gate opens; the step end hooks of the two released steps ran once each,
           // with the release as their input.

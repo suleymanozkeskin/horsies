@@ -269,7 +269,7 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
               assert.equal(lostAttempt.end.endedBy, "RECOVERY", JSON.stringify(lostAttempt));
             }
 
-            assert.equal(lostAttempt.worker.toText(), killedWorker.toText(), JSON.stringify(lostAttempt));
+            assert.ok(invariants.isSameId(lostAttempt.worker, killedWorker), JSON.stringify(lostAttempt));
           }
 
           const doneRunId = endedStepRun(doneStep, "done persist step");

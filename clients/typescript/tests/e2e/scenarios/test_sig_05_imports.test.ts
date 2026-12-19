@@ -241,7 +241,7 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
 
             if (step.kind === "FOUND") {
               assert.equal(step.value.facts.state, "RELEASED", JSON.stringify(step.value.facts));
-              assert.equal(step.value.facts.child.toText(), keep.id.toText(), `${job}: released ${JSON.stringify(step.value.facts.child)}`);
+              assert.ok(invariants.isSameId(step.value.facts.child, keep.id), `${job}: released ${JSON.stringify(step.value.facts.child)}`);
             }
 
             for (const role of ROLES) {

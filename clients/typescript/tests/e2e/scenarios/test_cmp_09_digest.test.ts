@@ -110,10 +110,10 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
           assert.equal(rollups.kind, "FOUND", JSON.stringify(rollups));
 
           if (rollups.kind === "FOUND") {
-            assert.deepEqual(
-              rollups.value.items.map((row) => row.run.toText()),
-              [(rollup as invariants.AnyWorkflowRunRef).id.toText()],
-              JSON.stringify(rollups),
+            invariants.assertSameIds(
+              rollups.value.items.map((row) => row.run),
+              [(rollup as invariants.AnyWorkflowRunRef).id],
+              "rollup runs",
             );
           }
 

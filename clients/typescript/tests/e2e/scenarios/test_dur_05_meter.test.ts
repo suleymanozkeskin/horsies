@@ -251,7 +251,7 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
               assert.equal(firstAttempt.end.endedBy, "RECOVERY", JSON.stringify(firstAttempt));
             }
 
-            assert.equal(firstAttempt.worker.toText(), killedWorker.toText(), JSON.stringify(firstAttempt));
+            assert.ok(invariants.isSameId(firstAttempt.worker, killedWorker), JSON.stringify(firstAttempt));
           }
 
           const secondStep = await app.step(run, secondInline.number, prog.checkpoint);

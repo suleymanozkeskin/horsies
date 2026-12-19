@@ -565,7 +565,7 @@ describe("CTL-03 durable parents failed by the operator or ended by the deadline
             events.forEach((entry, index) => {
               if (
                 entry.event.kind === "WORKFLOW_RUN_STATE_CHANGED_EVENT"
-                && entry.event.run.toText() === batch.root.id.toText()
+                && invariants.isSameId(entry.event.run, batch.root.id)
                 && (entry.event.cause === "ENDING_BY_OPERATOR_FAIL" || entry.event.cause === "ENDING_BY_DEADLINE")
               ) {
                 ending.push(index);
