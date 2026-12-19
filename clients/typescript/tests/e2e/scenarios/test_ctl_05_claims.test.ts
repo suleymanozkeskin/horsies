@@ -1,11 +1,8 @@
 // Scenario CTL-05: the claims desk, a paused durable run that keeps taking facts.
 //
-// The Python client keeps this test as a strict xfail (BUG_CTL05_HISTORY_ORDER, core item 70: history of claim C2
-// records SignalConsumedEvent for Evidence before SignalAcceptedEvent when Evidence is delivered and consumed while
-// the run is paused; invariants.check_signals_once rejects it). Smallest reproduction: pause a claim while it waits for
-// Evidence, send the matching Evidence while paused, end the run, then read app.history. In the shared core the
-// ordering is timing-dependent: an isolated run recorded consumed before accepted and failed checkSignalsOnce, and a
-// later run of both modes passed. Both modes here are test.failing for this known core defect.
+// The history of claim C2 holds Evidence delivered and consumed while the run is paused: its consumed event sorts after
+// its accepted signal (the core gives the consume event a time inside the consuming transaction and after the arrival),
+// so checkSignalsOnce holds in both modes.
 //
 // The TypeScript client has the modes isolated and shared_async; the shared_thread (blocking) mode is omitted.
 
@@ -57,12 +54,7 @@ function causePosition(events: readonly invariants.HistoryEntry[], cause: H.Stat
 
 describe("CTL-05 a paused durable run takes signals, timers and ends but starts no work", () => {
   for (const mode of MODES) {
-    // Core item 70, BUG_CTL05_HISTORY_ORDER (Python strict xfail): the consumed event's time is horsies_now()
-    // (the transaction start time) while the accepted signal's time is horsies_clock_timestamp() (arrived_at), so
-    // history sorts SIGNAL_CONSUMED_EVENT before SIGNAL_ACCEPTED_EVENT. Smallest reproduction: pause the claim while
-    // it waits for Evidence, send the matching Evidence while paused, let the deadline end the paused run, then read
-    // app.history; claim C2's consumed event precedes its accepted event and checkSignalsOnce fails.
-    test.failing(`ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_starts_no_work [${mode}]`, async () => {
+    test(`ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_starts_no_work [${mode}]`, async () => {
       await harness.withScenario(`ctl05_${mode}`, async ({ url, workers }) => {
         const prog = claims.program(mode);
         const locator = `claims_desk:${mode}`;
