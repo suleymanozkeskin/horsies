@@ -556,7 +556,11 @@ async fn run_limit_waiter_deadline_pass(
                 }
             };
 
+        let span_records =
+            crate::telemetry::hierarchy::collect_run_spans_in(&mut tx, log, end.run, deadline)
+                .await?;
         tx.commit(deadline).await?;
+        crate::telemetry::hierarchy::submit(span_records);
 
         if let WorkflowRunEndWrite::Ended { .. } = written {
             if is_end_window {

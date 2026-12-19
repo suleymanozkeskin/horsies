@@ -1,0 +1,50 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Scenario OBS-03: the CMP-01 programme with OTLP trace export to a local collector stand-in.
+
+The worker reads its collector endpoint from `HORSIES_OTLP_ENDPOINT` (set by the scenario harness) and passes it in
+`Telemetry(otlp_trace_endpoint=...)`. The shared_async plan of the CMP-01 programme runs on one worker.
+"""
+
+from __future__ import annotations
+
+import functools
+import os
+from typing import Final
+
+import horsies
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.programs.common import Mode, mixed_worker
+from tests.e2e.scenarios.programs.fulfilment import (
+    ISOLATED_PROCESSES,
+    SEATS_PER_SHARED_PROCESS,
+    Program,
+    uniform,
+)
+from tests.e2e.scenarios.programs.fulfilment import program as cmp01_program
+
+OTLP_ENDPOINT_VARIABLE: Final = 'HORSIES_OTLP_ENDPOINT'
+PLAN: Final = uniform(Mode.SHARED_ASYNC)
+
+
+@functools.cache
+def program() -> Program:
+    return cmp01_program(PLAN)
+
+
+def _app() -> horsies.AsyncHorsies:
+    created = horsies.AsyncHorsies.create(
+        program().definitions,
+        database=horsies.Database(url=os.environ[ledger.DATABASE_URL_VARIABLE]),
+        worker=mixed_worker(
+            f'cmp01-observed-{PLAN.label}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS
+        ),
+        telemetry=horsies.Telemetry(otlp_trace_endpoint=os.environ.get(OTLP_ENDPOINT_VARIABLE)),
+    )
+    assert isinstance(created, horsies.Ok), created
+    return created.value
+
+
+def __getattr__(name: str) -> horsies.AsyncHorsies:
+    if name == 'app_shared_async':
+        return _app()
+    raise AttributeError(name)

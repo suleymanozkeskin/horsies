@@ -1958,7 +1958,7 @@ async fn insert_task_run_in(
 /// The columns of a step row that every insert of a database step writes.
 const STEP_ROW_COLUMNS: &str = "workflow_run_id, task_run_id, input_digest, started_at, \
                                 step_seq, segment, kind, retention_class_id, static_input, \
-                                hook_target_ids";
+                                hook_target_ids, wake_up_span_id";
 
 /// Inserts the started step (state 3) of a step whose first attempt
 /// failed with a retry due, and counts it open.
@@ -1974,7 +1974,7 @@ async fn insert_started_step_in(
     let sql = format!(
         "WITH step AS ( \
              INSERT INTO horsies.{steps} ({STEP_ROW_COLUMNS}, state) \
-             VALUES ($1, $2, $3, $4, $5, $6, 3::smallint, $7, $8, $9, 3::smallint)) \
+             VALUES ($1, $2, $3, $4, $5, $6, 3::smallint, $7, $8, $9, horsies.horsies_active_wake_up_span_id($1, $7), 3::smallint)) \
          UPDATE horsies.{runs} SET open_steps = open_steps + 1 \
          WHERE id = $1 AND retention_class_id = $7",
         steps = step.steps_leaf,
@@ -2031,7 +2031,7 @@ async fn insert_ended_step_in(
     let meta_bytes = DurableStepMetadata::for_target(&req.task_name).encode();
     let sql = format!(
         "INSERT INTO horsies.{} ({STEP_ROW_COLUMNS}, state, ended_at, ended_rank) \
-         VALUES ($1, $2, $3, $4, $5, $6, 3::smallint, $7, $8, $9, $10, $11, $12)",
+         VALUES ($1, $2, $3, $4, $5, $6, 3::smallint, $7, $8, $9, horsies.horsies_active_wake_up_span_id($1, $7), $10, $11, $12)",
         step.steps_leaf
     );
     let mut types = STEP_ROW_TYPES.to_vec();

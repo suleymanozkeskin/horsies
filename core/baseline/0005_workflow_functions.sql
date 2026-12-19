@@ -90,6 +90,36 @@ $horsies$;
 -- Internal helper: return held wake-up queue/cluster permit stripes in ascending (pool_id, stripe) order
 ------------------------------------------------------------------------------------------------------------------------
 
+-- The active wake-up span id of a workflow run, for a step or wait row written inside a wake-up. The run row
+-- stores the active wake-up span id while wake_up_state = 2. A row written outside an active wake-up (a direct SQL
+-- test insert) gets a fresh nonzero id.
+CREATE FUNCTION horsies_active_wake_up_span_id(
+    p_workflow_run_id uuid,
+    p_retention_class_id smallint
+) RETURNS bigint
+LANGUAGE plpgsql VOLATILE
+SET search_path = horsies, pg_temp
+AS $horsies$
+DECLARE
+    v_leaf text;
+    v_span bigint;
+BEGIN
+    v_leaf := horsies_workflow_fact_leaf_name(
+        'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
+    );
+    IF v_leaf IS NULL OR to_regclass(format('%I', v_leaf)) IS NULL THEN
+        RETURN horsies_mint_span_id();
+    END IF;
+    EXECUTE format(
+        'SELECT wake_up_span_id FROM %I WHERE id = $1 AND retention_class_id = $2',
+        v_leaf
+    )
+    INTO v_span
+    USING p_workflow_run_id, p_retention_class_id;
+    RETURN coalesce(v_span, horsies_mint_span_id());
+END;
+$horsies$;
+
 CREATE FUNCTION horsies_return_wake_up_permits(
     p_route_id integer,
     p_queue_stripe smallint,
@@ -492,9 +522,10 @@ BEGIN
                 INSERT INTO %I (
                     workflow_run_id, wake_up_generation, began_at, ended_at,
                     worker_id, steps_recorded, exit_value, ended_how,
-                    exit_kind, retention_class_id
+                    exit_kind, retention_class_id, span_id
                 )
-                VALUES ($1, $2, $3, $4, $5, 0, NULL, 15::smallint, NULL, $6)
+                VALUES ($1, $2, $3, $4, $5, 0, NULL, 15::smallint, NULL, $6,
+                        coalesce($8, horsies_mint_span_id()))
                 RETURNING workflow_run_id, wake_up_generation, began_at, ended_at,
                           worker_id, steps_recorded, exit_value, ended_how, exit_kind
             )
@@ -527,7 +558,8 @@ BEGIN
             greatest(v_now, v_run.wake_up_began_at),
             v_run.wake_up_worker_id,
             p_retention_class_id,
-            v_xact_id;
+            v_xact_id,
+            v_run.wake_up_span_id;
     END IF;
 
     -- Version check: if caller serves a fixed version list and the run's target version is not served,
@@ -539,7 +571,8 @@ BEGIN
                 'UPDATE %I
                  SET wake_up_state = 1::smallint,
                      wake_up_began_at = NULL,
-                     wake_up_worker_id = NULL
+                     wake_up_worker_id = NULL,
+                     wake_up_span_id = NULL
                  WHERE id = $1 AND retention_class_id = $2',
                 v_run_leaf
             )
@@ -678,7 +711,8 @@ BEGIN
                      wake_up_state = 2::smallint,
                      wake_up_generation = $5,
                      wake_up_began_at = $6,
-                     wake_up_worker_id = $7
+                     wake_up_worker_id = $7,
+                     wake_up_span_id = horsies_mint_span_id()
                  WHERE id = $1 AND retention_class_id = $2',
                 v_run_leaf
             )
@@ -717,7 +751,8 @@ BEGIN
                 'UPDATE %I
                  SET wake_up_state = 1::smallint,
                      wake_up_began_at = NULL,
-                     wake_up_worker_id = NULL
+                     wake_up_worker_id = NULL,
+                     wake_up_span_id = NULL
                  WHERE id = $1 AND retention_class_id = $2',
                 v_run_leaf
             )
@@ -834,6 +869,7 @@ BEGIN
                  wake_up_state = 1::smallint,
                  wake_up_began_at = NULL,
                  wake_up_worker_id = NULL,
+                 wake_up_span_id = NULL,
                  wake_up_placement = 2::smallint
              WHERE id = $1 AND retention_class_id = $2',
             v_run_leaf
@@ -937,7 +973,8 @@ BEGIN
          SET wake_up_state = 2::smallint,
              wake_up_generation = $3,
              wake_up_began_at = $4,
-             wake_up_worker_id = $5
+             wake_up_worker_id = $5,
+             wake_up_span_id = horsies_mint_span_id()
          WHERE id = $1 AND retention_class_id = $2',
         v_run_leaf
     )
@@ -1095,9 +1132,9 @@ BEGIN
                 INSERT INTO %I (
                     workflow_run_id, wake_up_generation, began_at, ended_at,
                     worker_id, steps_recorded, exit_value, ended_how,
-                    exit_kind, retention_class_id
+                    exit_kind, retention_class_id, span_id
                 )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $12)
                 RETURNING workflow_run_id, wake_up_generation, began_at, ended_at,
                           worker_id, steps_recorded, exit_value, ended_how, exit_kind
             )
@@ -1134,7 +1171,8 @@ BEGIN
             p_ended_how,
             p_exit_kind,
             p_retention_class_id,
-            v_xact_id;
+            v_xact_id,
+            v_run.wake_up_span_id;
 
         IF p_ended_how IN (1, 2, 3, 6) THEN
             v_new_crash_count := 0;
@@ -1223,6 +1261,7 @@ BEGIN
                      wake_up_state = 1::smallint,
                      wake_up_began_at = NULL,
                      wake_up_worker_id = NULL,
+                     wake_up_span_id = NULL,
                      wake_up_crash_count = $7,
                      wake_up_suspect_count = $8,
                      wake_up_placement = 2::smallint
@@ -1300,6 +1339,7 @@ BEGIN
              SET wake_up_state = 1::smallint,
                  wake_up_began_at = NULL,
                  wake_up_worker_id = NULL,
+                 wake_up_span_id = NULL,
                  wake_up_crash_count = $3,
                  wake_up_suspect_count = $4,
                  wake_up_placement = $5
@@ -1508,9 +1548,9 @@ BEGIN
                 INSERT INTO %I (
                     workflow_run_id, wake_up_generation, began_at, ended_at,
                     worker_id, steps_recorded, exit_value, ended_how,
-                    exit_kind, retention_class_id
+                    exit_kind, retention_class_id, span_id
                 )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, 16::smallint, $8, $9)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, 16::smallint, $8, $9, $11)
                 RETURNING workflow_run_id, wake_up_generation, began_at, ended_at,
                           worker_id, steps_recorded, exit_value, ended_how, exit_kind
             )
@@ -1546,13 +1586,15 @@ BEGIN
             p_exit_value,
             p_exit_kind,
             p_retention_class_id,
-            v_xact_id;
+            v_xact_id,
+            v_run.wake_up_span_id;
 
         EXECUTE format(
             'UPDATE %I
              SET wake_up_state = 1::smallint,
                  wake_up_began_at = NULL,
-                 wake_up_worker_id = NULL
+                 wake_up_worker_id = NULL,
+                 wake_up_span_id = NULL
              WHERE id = $1 AND retention_class_id = $2',
             v_run_leaf
         )
@@ -1683,6 +1725,7 @@ BEGIN
              SET wake_up_state = 1::smallint,
                  wake_up_began_at = NULL,
                  wake_up_worker_id = NULL,
+                 wake_up_span_id = NULL,
                  wake_up_generation = $3
              WHERE id = $1 AND retention_class_id = $2',
             v_run_leaf
@@ -1969,6 +2012,7 @@ BEGIN
              wake_up_state = 1::smallint,
              wake_up_began_at = NULL,
              wake_up_worker_id = NULL,
+             wake_up_span_id = NULL,
              result_or_error = $8
          WHERE id = $1 AND retention_class_id = $2',
         v_run_leaf
@@ -2001,9 +2045,9 @@ BEGIN
                 INSERT INTO %I (
                     workflow_run_id, wake_up_generation, began_at, ended_at,
                     worker_id, steps_recorded, exit_value, ended_how,
-                    exit_kind, retention_class_id
+                    exit_kind, retention_class_id, span_id
                 )
-                VALUES ($1, $2, $3, $4, $5, $6, NULL, 4::smallint, NULL, $7)
+                VALUES ($1, $2, $3, $4, $5, $6, NULL, 4::smallint, NULL, $7, $9)
                 RETURNING workflow_run_id, wake_up_generation, began_at, ended_at,
                           worker_id, steps_recorded, exit_value, ended_how, exit_kind
             )
@@ -2037,7 +2081,8 @@ BEGIN
             v_run.wake_up_worker_id,
             greatest(coalesce(p_steps_recorded, 0), 0),
             p_retention_class_id,
-            v_xact_id;
+            v_xact_id,
+            v_run.wake_up_span_id;
     END IF;
 
     -- Record the terminal workflow run event and feed event (kind 8) in one statement.
@@ -2462,9 +2507,9 @@ BEGIN
                 INSERT INTO %I (
                     workflow_run_id, wake_up_generation, began_at, ended_at,
                     worker_id, steps_recorded, exit_value, ended_how,
-                    exit_kind, retention_class_id
+                    exit_kind, retention_class_id, span_id
                 )
-                VALUES ($1, $2, $3, $4, $5, $6, NULL, 5::smallint, NULL, $7)
+                VALUES ($1, $2, $3, $4, $5, $6, NULL, 5::smallint, NULL, $7, $9)
                 RETURNING workflow_run_id, wake_up_generation, began_at, ended_at,
                           worker_id, steps_recorded, exit_value, ended_how, exit_kind
             )
@@ -2498,7 +2543,8 @@ BEGIN
             v_run.wake_up_worker_id,
             greatest(coalesce(p_steps_recorded, 0), 0),
             p_retention_class_id,
-            v_xact_id;
+            v_xact_id,
+            v_run.wake_up_span_id;
     END IF;
 
     EXECUTE format(
@@ -2512,6 +2558,7 @@ BEGIN
              wake_up_state = 1::smallint,
              wake_up_began_at = NULL,
              wake_up_worker_id = NULL,
+             wake_up_span_id = NULL,
              wake_up_placement = CASE WHEN $4 = 4 THEN 2::smallint ELSE wake_up_placement END
          WHERE id = $1 AND retention_class_id = $2',
         v_run_leaf

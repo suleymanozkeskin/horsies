@@ -7,6 +7,7 @@ import {
   PROCESS_LOSS_CODES,
   Retention,
   type ExecutionKind,
+  type JoinMember,
   type RetryableBuiltInCode,
   type Worker,
 } from "../../../../horsies/src/index.ts";
@@ -36,6 +37,16 @@ export const LOSS_CODES: readonly RetryableBuiltInCode[] = Object.freeze([
 ]);
 /** The process-loss codes that a step retries when the scenario retries a loss: the whole crash family, as the Python
  * scenario `LOSS_CODES` and `horsies check` require of a policy that retries a crash. */
+
+/** The members of a join that a program builds from a list (`JoinMembers` holds at least one member). Each list of a
+ * scenario program has at least one member, so an empty list is a defect of the program. */
+export function membersOf<T extends JoinMember>(members: readonly T[]): readonly T[] {
+  if (members.length === 0) {
+    throw new Error("a join of the scenario program has no member");
+  }
+
+  return members;
+}
 
 export const RETRY_DELAY = Duration.seconds(1);
 
@@ -81,6 +92,7 @@ export interface WorkerProfileOptions {
   readonly databaseStepConnections?: number;
   readonly storedValueLimitBytes?: number;
   readonly clusterCap?: number | undefined;
+  readonly shutdownWaitLimit?: Duration | undefined;
 }
 
 export function mixedWorker(name: string, options: WorkerProfileOptions): Worker {
@@ -113,7 +125,7 @@ export function mixedWorker(name: string, options: WorkerProfileOptions): Worker
     beatInterval: BEAT_INTERVAL,
     selfStopAfter: SELF_STOP_AFTER,
     livenessMargin: LIVENESS_MARGIN,
-    shutdownWaitLimit: SHUTDOWN_WAIT_LIMIT,
+    shutdownWaitLimit: options.shutdownWaitLimit ?? SHUTDOWN_WAIT_LIMIT,
   };
 }
 

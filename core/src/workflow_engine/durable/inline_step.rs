@@ -841,12 +841,12 @@ async fn begin_inline_attempt_tx(
                 "INSERT INTO horsies.{steps_leaf} ( \
                      workflow_run_id, task_run_id, input_digest, \
                      started_at, inline_attempt_claimed_at, inline_attempt_began_at, \
-                     inline_attempt_claim_generation, step_seq, segment, \
+                     inline_attempt_claim_generation, step_seq, segment, wake_up_span_id, \
                      kind, state, retention_class_id, static_input, hook_target_ids \
                  ) VALUES ( \
                      $1, $2, $3, \
                      $4, $5, $4, \
-                     $6, $7, $8, \
+                     $6, $7, $8, horsies.horsies_active_wake_up_span_id($1, $9), \
                      2::smallint, 3::smallint, $9, $10, $11 \
                  )"
             );

@@ -324,6 +324,9 @@ impl WorkerCoordinator {
                     deadline: begun.deadline,
                     end_window_ends_at: begun.end_window_ends_at,
                     had_older_running_defect: begun.had_older_running_defect,
+                    run_trace_id: begun.run_trace_id,
+                    run_span_id: begun.run_span_id,
+                    wake_up_span_id: begun.wake_up_span_id,
                     ..wake_up.clone()
                 })
             }
@@ -464,6 +467,9 @@ impl WorkerCoordinator {
             cancel_grace_micros: whole_micros(policy.cancel_grace),
             wake_up_crash_limit: policy.wake_up_crash_limit,
             trace: RunTrace::NoCarrier,
+            run_trace_id: wake_up.run_trace_id,
+            run_span_id: wake_up.run_span_id,
+            wake_up_span_id: wake_up.wake_up_span_id,
         }
     }
 

@@ -4071,7 +4071,10 @@ async fn finish_end_workflow_run(
             return Err(err);
         }
     };
+    let span_records =
+        crate::telemetry::hierarchy::collect_run_spans_in(&mut tx, log, end.run, deadline).await?;
     tx.commit(deadline).await?;
+    crate::telemetry::hierarchy::submit(span_records);
     crash_site(CrashPoint::AfterRunEndBeforeNotice);
 
     match written {

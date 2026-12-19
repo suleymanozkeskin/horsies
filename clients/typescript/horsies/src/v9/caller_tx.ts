@@ -31,6 +31,7 @@ import type {
   StartWorkflowInCallerReqCallItemDeadline,
 } from "../_catalog/wire_ops.ts";
 import { unwrapAsync, wrapNativeCallback } from "./bridge.ts";
+import { sendTrace } from "./trace_context.ts";
 import type {
   NativeCallerAnswer,
   NativeCallerCell,
@@ -1127,7 +1128,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     const reply = await this.#dispatch(
       encodeSendTaskInCaller({
         database: this.#database,
-        call: { task: { name: def.name }, trace: null, item },
+        call: { task: { name: def.name }, trace: sendTrace(), item },
       }),
     );
 
@@ -1196,7 +1197,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     const reply = await this.#dispatch(
       encodeStartWorkflowInCaller({
         database: this.#database,
-        call: { workflow: { name: def.name, version: def.version, form: workflowFormOnWire(def) }, trace: null, item },
+        call: { workflow: { name: def.name, version: def.version, form: workflowFormOnWire(def) }, trace: sendTrace(), item },
       }),
     );
 
@@ -1333,7 +1334,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
         database: this.#database,
         call: {
           workflow: { name: def.name, version: def.version, form: workflowFormOnWire(def) },
-          trace: null,
+          trace: sendTrace(),
           item,
           signal: {
             name: sigDef.name,
@@ -1400,7 +1401,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       const reply = await this.#dispatch(
         encodeRerunWorkflowRunInCaller({
           database: this.#database,
-          call: { source: workflowRunIdToUuid(source.id), reason: options.reason, key: encodedKey, trace: null, run: null },
+          call: { source: workflowRunIdToUuid(source.id), reason: options.reason, key: encodedKey, trace: sendTrace(), run: null },
         }),
       );
 
@@ -1448,7 +1449,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     const reply = await this.#dispatch(
       encodeRerunTaskRunInCaller({
         database: this.#database,
-        call: { source: taskRunIdToUuid(source.id), reason: options.reason, key: encodedKey, trace: null, run: null },
+        call: { source: taskRunIdToUuid(source.id), reason: options.reason, key: encodedKey, trace: sendTrace(), run: null },
       }),
     );
 
@@ -1560,7 +1561,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     const reply = await this.#dispatch(
       encodeSendTaskBatchInCaller({
         database: this.#database,
-        call: { task: { name: def.name }, trace: null, items: encodedItems },
+        call: { task: { name: def.name }, trace: sendTrace(), items: encodedItems },
       }),
     );
 
@@ -1652,7 +1653,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     const reply = await this.#dispatch(
       encodeStartWorkflowBatchInCaller({
         database: this.#database,
-        call: { workflow: { name: def.name, version: def.version, form: workflowFormOnWire(def) }, trace: null, items: encodedItems },
+        call: { workflow: { name: def.name, version: def.version, form: workflowFormOnWire(def) }, trace: sendTrace(), items: encodedItems },
       }),
     );
 

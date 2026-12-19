@@ -5,12 +5,20 @@ import { createServer } from "node:http";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
+/** The facts of one span event that the tests look at. */
+export interface SpanEventFacts {
+  readonly name: string;
+  readonly attributes: ReadonlyMap<string, string | number>;
+}
+
 /** The facts of one span that the tests look at. */
 export interface SpanFacts {
   readonly traceId: string;
+  readonly spanId: string;
   readonly parentSpanId: string;
   readonly name: string;
   readonly attributes: ReadonlyMap<string, string | number>;
+  readonly events: readonly SpanEventFacts[];
   /** The status code of the span: 0 unset, 1 ok, 2 error. */
   readonly statusCode: number;
 }
@@ -103,16 +111,37 @@ function attributeOf(entry: Buffer): readonly [string, string | number] {
   return [key, value];
 }
 
+function eventOf(data: Buffer): SpanEventFacts {
+  let name = "";
+  const attributes = new Map<string, string | number>();
+
+  for (const field of readFields(data)) {
+    if (field.number === 2) {
+      name = field.bytes.toString("utf8");
+    } else if (field.number === 3) {
+      const [key, value] = attributeOf(field.bytes);
+
+      attributes.set(key, value);
+    }
+  }
+
+  return { name, attributes };
+}
+
 function spanOf(data: Buffer): SpanFacts {
   let traceId = "";
+  let spanId = "";
   let parentSpanId = "";
   let name = "";
   let statusCode = 0;
   const attributes = new Map<string, string | number>();
+  const events: SpanEventFacts[] = [];
 
   for (const field of readFields(data)) {
     if (field.number === 1) {
       traceId = field.bytes.toString("hex");
+    } else if (field.number === 2) {
+      spanId = field.bytes.toString("hex");
     } else if (field.number === 4) {
       parentSpanId = field.bytes.toString("hex");
     } else if (field.number === 5) {
@@ -121,6 +150,8 @@ function spanOf(data: Buffer): SpanFacts {
       const [key, value] = attributeOf(field.bytes);
 
       attributes.set(key, value);
+    } else if (field.number === 11) {
+      events.push(eventOf(field.bytes));
     } else if (field.number === 15) {
       for (const inner of readFields(field.bytes)) {
         if (inner.number === 3) {
@@ -130,7 +161,7 @@ function spanOf(data: Buffer): SpanFacts {
     }
   }
 
-  return { traceId, parentSpanId, name, attributes, statusCode };
+  return { traceId, spanId, parentSpanId, name, attributes, events, statusCode };
 }
 
 /** The spans of one `ExportTraceServiceRequest` body: resource spans (1), scope spans (2), spans (2). */

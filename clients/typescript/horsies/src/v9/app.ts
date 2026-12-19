@@ -2,6 +2,7 @@
 // `createHorsiesApp`, and `Horsies.create`.
 
 import { withChildStartHook } from "./child_start_hook.ts";
+import { sendTrace } from "./trace_context.ts";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { CHILD_MODE_FLAG } from "./child_flag.ts";
@@ -2818,7 +2819,7 @@ export function createHorsiesApp(
     const encoded = encodingDurations(() =>
       encodeSendTask({
         task: { name: task.name },
-        trace: null,
+        trace: sendTrace(),
         item: {
           input: inputBytes,
           priority: sendOptions?.priority ?? null,
@@ -2908,7 +2909,7 @@ export function createHorsiesApp(
     const encoded = encodingDurations(() =>
       encodeStartWorkflow({
         workflow: { name: workflow.name, version: workflow.version, form: workflowFormOnWire(workflow) },
-        trace: null,
+        trace: sendTrace(),
         item: {
           input: inputBytes,
           priority: startOptions?.priority ?? null,
@@ -3016,7 +3017,7 @@ export function createHorsiesApp(
       }
     }
 
-    const call = encodeSendTaskBatch({ task: { name: task.name }, trace: null, items: wireItems });
+    const call = encodeSendTaskBatch({ task: { name: task.name }, trace: sendTrace(), items: wireItems });
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
@@ -3103,7 +3104,7 @@ export function createHorsiesApp(
 
     const call = encodeStartWorkflowBatch({
       workflow: { name: workflow.name, version: workflow.version, form: workflowFormOnWire(workflow) },
-      trace: null,
+      trace: sendTrace(),
       items: wireItems,
     });
 
@@ -3286,7 +3287,7 @@ export function createHorsiesApp(
     const encoded = encodingDurations(() =>
       encodeSignalOrStartWorkflow({
         workflow: { name: workflow.name, version: workflow.version, form: workflowFormOnWire(workflow) },
-        trace: null,
+        trace: sendTrace(),
         item: {
           input: inputBytes,
           priority: sosOptions.priority ?? null,
@@ -3385,7 +3386,7 @@ export function createHorsiesApp(
         source: taskRunIdToUuid(source.id),
         reason: rerunOptions.reason,
         key: rerunKey,
-        trace: null,
+        trace: sendTrace(),
       });
 
       const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
@@ -3408,7 +3409,7 @@ export function createHorsiesApp(
       source: workflowRunIdToUuid(source.id),
       reason: rerunOptions.reason,
       key: rerunKey,
-      trace: null,
+      trace: sendTrace(),
     });
 
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));

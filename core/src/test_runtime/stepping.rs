@@ -572,6 +572,9 @@ fn begun_of(wake_up: &PreparedBegunWakeUp) -> BegunWakeUp {
         deadline: wake_up.deadline,
         end_window_ends_at: wake_up.end_window_ends_at,
         had_older_running_defect: wake_up.had_older_running_defect,
+        run_trace_id: wake_up.run_trace_id,
+        run_span_id: wake_up.run_span_id,
+        wake_up_span_id: wake_up.wake_up_span_id,
     }
 }
 

@@ -47,7 +47,7 @@ const COMPACT_CHECKS_PROOF_SQL: &str = include_str!("cases/v57/compact_checks_pr
 
 /// Expected case counts for every baseline SQL suite.
 const EXPECTED_DDL_CASES: usize = 1356;
-const EXPECTED_DDL_WIDTH_CASES: usize = 113;
+const EXPECTED_DDL_WIDTH_CASES: usize = 122;
 const EXPECTED_DDL_WIDTH_ROWS: usize = 94;
 const EXPECTED_CORRECTNESS_CHECKS: usize = 166;
 const EXPECTED_PLAN_COUNT: usize = 236;
@@ -702,7 +702,7 @@ async fn prepare_v57_database_on(
     (database, session)
 }
 
-/// Runs `ddl_check_v57.sql` and verifies all 1,318 DDL cases and 113 width cases pass.
+/// Runs `ddl_check_v57.sql` and verifies all 1,356 DDL cases and 122 width cases pass.
 async fn assert_ddl_suite(apply_compact: bool) {
     let (_db, session) = prepare_v57_database(SetupMode::Bare { apply_compact }).await;
     let mut runner = ScriptRunner::new(&session, &[]);

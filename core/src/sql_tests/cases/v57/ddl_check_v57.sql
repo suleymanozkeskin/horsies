@@ -407,7 +407,7 @@ SELECT ddl_case('B', 'inbox: an unknown command code (13; 11 is retired, 12 is t
     $q$INSERT INTO horsies_workflow_run_inbox VALUES (uuidv7(), 1, NULL, NULL, NULL, 4, NULL, 13, NULL, NULL)$q$);
 CREATE TABLE horsies_workflow_run_wake_ups_c3 PARTITION OF horsies_workflow_run_wake_ups FOR VALUES IN (3);
 SELECT ddl_case('B', 'wake-up: released by the reaper after a worker loss (not counted)', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 10, NULL, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 10, NULL, 3, DEFAULT)$q$);
 
 -- Retention classes: one forever class per family
 -- class 1 is a seed row; class 2 as in
@@ -538,13 +538,13 @@ SELECT ddl_case('D', 'wake-up route without a workflow version', 'REFUSE horsies
 
 -- Wake-up records: ended_how 1-18 and 21
 SELECT ddl_case('D', 'wake-up: lost with its shared child (11, not counted)', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, 9, 11, 1, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, 9, 11, 1, 3, DEFAULT)$q$);
 SELECT ddl_case('D', 'wake-up: end not recorded, reported as a defect (15)', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 15, NULL, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 15, NULL, 3, DEFAULT)$q$);
 SELECT ddl_case('D', 'wake-up: lost in a reused child that held only it (16, not counted; fresh-child guard)', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, 9, 16, 1, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, 9, 16, 1, 3, DEFAULT)$q$);
 SELECT ddl_case('D', 'wake-up: an unknown ended_how', 'REFUSE horsies_workflow_run_wake_ups_how_known',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 19, NULL, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 19, NULL, 3, DEFAULT)$q$);
 
 -- Child incidents: incident_id, xact_id, at, worker_id, exit_value,
 -- execution_mode, exit_kind, suspect_count, suspects
@@ -672,17 +672,17 @@ SELECT ddl_case('E', 'superseded attempt: killed as a neighbour at the drain bou
 -- Wake-up records: 17 (time limit on a shared seat), 18 (time limit inside a horsies database call), 21 (a neighbour
 -- killed at the drain bound)
 SELECT ddl_case('E', 'wake-up: time limit on a shared seat (17, not counted)', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 17, NULL, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 17, NULL, 3, DEFAULT)$q$);
 SELECT ddl_case('E', 'wake-up: time limit inside a horsies database call (18, not counted)', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 18, NULL, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 18, NULL, 3, DEFAULT)$q$);
 SELECT ddl_case('E', 'wake-up: killed as a neighbour at the drain bound (21, never blamed)', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, 9, 21, 1, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, 9, 21, 1, 3, DEFAULT)$q$);
 SELECT ddl_case('E', 'wake-up: an attempt code (20, a stop request) on a wake-up record', 'REFUSE horsies_workflow_run_wake_ups_how_known',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 20, NULL, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 20, NULL, 3, DEFAULT)$q$);
 SELECT ddl_case('E', 'wake-up: an inline step code (22) on a wake-up record', 'REFUSE horsies_workflow_run_wake_ups_how_known',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 22, NULL, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 22, NULL, 3, DEFAULT)$q$);
 SELECT ddl_case('E', 'wake-up: an unknown seat end code (27)', 'REFUSE horsies_workflow_run_wake_ups_how_known',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 27, NULL, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 27, NULL, 3, DEFAULT)$q$);
 
 -- Inline and database steps record their attempts like a queued attempt: the attempt
 -- group holds the facts of the wake-up that ran the attempt; seat end code 22 (an inline step stopped by its wake-up's
@@ -860,13 +860,13 @@ SELECT ddl_case('F', 'superseded attempt: seat end code 25', 'ACCEPT',
 SELECT ddl_case('F', 'superseded attempt: seat end code 26 (never retried)', 'REFUSE horsies_task_run_superseded_attempts_ended_how_known',
     $q$INSERT INTO horsies_task_run_superseded_attempts VALUES (uuidv7(), now(), now(), now(), now(), 7, 1, 18, NULL, 1, 1, 23, NULL, 1, 1, NULL, NULL)$q$);
 SELECT ddl_case('F', 'wake-up: seat end code 23 is removed', 'REFUSE horsies_workflow_run_wake_ups_how_known',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 26, NULL, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 26, NULL, 3, DEFAULT)$q$);
 SELECT ddl_case('F', 'wake-up: seat end code 24', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, 9, 24, 1, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, 9, 24, 1, 3, DEFAULT)$q$);
 SELECT ddl_case('F', 'wake-up: seat end code 25', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, 9, 25, 1, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, 9, 25, 1, 3, DEFAULT)$q$);
 SELECT ddl_case('F', 'wake-up: seat end code 26 (an attempt code)', 'REFUSE horsies_workflow_run_wake_ups_how_known',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 23, NULL, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 23, NULL, 3, DEFAULT)$q$);
 
 -- quarantine reasons 9 (WAKE_UP_END_NOT_RECORDED) and 10 (NEW_SEGMENT_VERSION_NOT_REGISTERED)
 SELECT ddl_case('F', 'run: quarantined, reason 9', 'ACCEPT',
@@ -1193,7 +1193,7 @@ SELECT ddl_case('G', 'end: its timeout had passed (9) when a draining kill ended
 SELECT ddl_case('G', 'superseded attempt: its timeout had passed (9) when a draining kill ended its child, with the exit of the kill', 'ACCEPT',
     $q$INSERT INTO horsies_task_run_superseded_attempts VALUES (uuidv7(), now(), now(), now(), now(), 7, 1, 7, 9, 1, 1, 9, 1, 1, 1, NULL, NULL)$q$);
 SELECT ddl_case('G', 'wake-up: its time limit had passed on a shared seat (17) when a draining kill ended its child, with the exit of the kill', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, 9, 17, 1, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, 9, 17, 1, 3, DEFAULT)$q$);
 SELECT ddl_case('G', 'end: an exit that was not seen (5) with a value', 'REFUSE horsies_task_run_ends_exit_by_seat_end',
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 6, 9, 1, 1, 1, 14, 5, 2, 1, 1, 1, NULL, NULL, NULL)$q$);
 SELECT ddl_case('G', 'end: another exit code (3) without its value', 'REFUSE horsies_task_run_ends_exit_by_seat_end',
@@ -1209,13 +1209,13 @@ SELECT ddl_case('G', 'superseded attempt: lost with its shared child process (11
 SELECT ddl_case('G', 'superseded attempt: lost with its shared child process (11), no exit', 'REFUSE horsies_task_run_superseded_attempts_exit_by_seat_end',
     $q$INSERT INTO horsies_task_run_superseded_attempts VALUES (uuidv7(), now(), now(), now(), now(), 7, 1, 7, NULL, 1, 1, 11, NULL, 1, 1, NULL, NULL)$q$);
 SELECT ddl_case('G', 'wake-up: stuck (14), its kill not seen (5)', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 14, 5, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 14, 5, 3, DEFAULT)$q$);
 SELECT ddl_case('G', 'wake-up: a protocol violation (4) on a seat defect (25)', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 25, 4, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 25, 4, 3, DEFAULT)$q$);
 SELECT ddl_case('G', 'wake-up: suspended (1) with an exit', 'REFUSE horsies_workflow_run_wake_ups_exit_by_seat_end',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, 9, 1, 1, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, 9, 1, 1, 3, DEFAULT)$q$);
 SELECT ddl_case('G', 'wake-up: seat occupant lease expired (24), exit 83 not stored', 'REFUSE horsies_workflow_run_wake_ups_exit_by_seat_end',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 24, NULL, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 24, NULL, 3, DEFAULT)$q$);
 
 -- the stored-value CHECKs carry STORED_VALUE_MAXIMUM, or STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN on a
 -- wrapper column; one real refusal of a value one byte over the bound (a progress value, the smallest table)
@@ -3376,7 +3376,7 @@ SELECT ddl_case('L', 'L13 task run end: ended_by 8 with a final attempt (a run r
 SELECT ddl_case('L', 'L13 task run end: ended_by 9 (no such code in )', 'REFUSE horsies_task_run_ends_ended_by_known',
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), NULL, NULL, NULL, NULL, 34, NULL, 1, NULL, NULL, NULL, NULL, 3, 9, 1, 1, NULL, NULL, NULL)$q$);
 SELECT ddl_case('L', 'L13 wake-up record: seat end 23 (an attempt code)', 'REFUSE horsies_workflow_run_wake_ups_how_known',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 23, NULL, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 23, NULL, 3, DEFAULT)$q$);
 SELECT ddl_case('L', 'L13 refused fire: cause 2, RUN_LIMIT_FULL', 'ACCEPT',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-07 10:00+00', now(), 9001, 0, 2)$q$);
 SELECT ddl_case('L', 'L13 refused fire: cause 3, queue not served for the mode', 'ACCEPT',
@@ -3720,9 +3720,24 @@ SELECT 'workflow run: durable, quarantined (quarantine_event_seq, quarantined_at
 FROM horsies_workflow_runs r;
 -- final review: workflow run rows in their common states, with the model input of 200 bytes
 TRUNCATE horsies_workflow_runs;
-SELECT ddl_case('W', 'w7 graph run, active, running wake-up', 'ACCEPT', $q$INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, started_by_workflow_run_id, hook_of_workflow_run_id, trace_id, started_at, due_at, ended_at, ending_started_at, deadline, end_window_ends_at, pause_event_seq, quarantine_event_seq, quarantined_at, ended_xact_id, wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, parent_step_seq, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, wake_up_worker_id, run_limit_id, started_by_step_seq, hook_of_step_seq, schedule_name_id, state, pause_reason, quarantine_reason, intended_end, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin, hook_index, ending_task_policy, retention_class_id, input, result_or_error, key_text, quarantine_detail, trace_carrier, state_change_seq) SELECT u, u, NULL, u, NULL, NULL, NULL, NULL, NULL, NULL, NULL, now(), now(), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 7, now(), 1, 1, NULL, 10, 0, 1, NULL, NULL, 1, NULL, NULL, NULL, NULL, 1, NULL, NULL, NULL, 1, 0, 2, 0, 0, 1, 1, 1, NULL, NULL, 3, decode(repeat('ab', 200), 'hex'), NULL, NULL, NULL, NULL, 1 FROM (SELECT uuidv7() AS u) s$q$);
-SELECT ddl_case('W', 'w8 durable run, active, running wake-up', 'ACCEPT', $q$INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, started_by_workflow_run_id, hook_of_workflow_run_id, trace_id, started_at, due_at, ended_at, ending_started_at, deadline, end_window_ends_at, pause_event_seq, quarantine_event_seq, quarantined_at, ended_xact_id, wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, parent_step_seq, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, wake_up_worker_id, run_limit_id, started_by_step_seq, hook_of_step_seq, schedule_name_id, state, pause_reason, quarantine_reason, intended_end, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin, hook_index, ending_task_policy, retention_class_id, input, result_or_error, key_text, quarantine_detail, trace_carrier, state_change_seq) SELECT u, u, NULL, u, NULL, NULL, NULL, NULL, NULL, NULL, NULL, now(), now(), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 8, now(), 2, NULL, NULL, 1, 0, 1, 1, 0, 1, NULL, NULL, NULL, NULL, 1, NULL, NULL, NULL, 2, 0, 2, 0, 0, 1, NULL, 1, NULL, NULL, 3, decode(repeat('ab', 200), 'hex'), NULL, NULL, NULL, NULL, 1 FROM (SELECT uuidv7() AS u) s$q$);
+SELECT ddl_case('W', 'w7 graph run, active, running wake-up', 'ACCEPT', $q$INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, started_by_workflow_run_id, hook_of_workflow_run_id, trace_id, started_at, due_at, ended_at, ending_started_at, deadline, end_window_ends_at, pause_event_seq, quarantine_event_seq, quarantined_at, ended_xact_id, wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, parent_step_seq, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, wake_up_worker_id, wake_up_span_id, run_limit_id, started_by_step_seq, hook_of_step_seq, schedule_name_id, state, pause_reason, quarantine_reason, intended_end, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin, hook_index, ending_task_policy, retention_class_id, input, result_or_error, key_text, quarantine_detail, trace_carrier, state_change_seq) SELECT u, u, NULL, u, NULL, NULL, NULL, NULL, NULL, NULL, NULL, now(), now(), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 7, now(), 1, 1, NULL, 10, 0, 1, NULL, NULL, 1, 1, NULL, NULL, NULL, NULL, 1, NULL, NULL, NULL, 1, 0, 2, 0, 0, 1, 1, 1, NULL, NULL, 3, decode(repeat('ab', 200), 'hex'), NULL, NULL, NULL, NULL, 1 FROM (SELECT uuidv7() AS u) s$q$);
+SELECT ddl_case('W', 'w7 graph run, active, running wake-up', 'ACCEPT', $q$INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, started_by_workflow_run_id, hook_of_workflow_run_id, trace_id, started_at, due_at, ended_at, ending_started_at, deadline, end_window_ends_at, pause_event_seq, quarantine_event_seq, quarantined_at, ended_xact_id, wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, parent_step_seq, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, wake_up_worker_id, wake_up_span_id, run_limit_id, started_by_step_seq, hook_of_step_seq, schedule_name_id, state, pause_reason, quarantine_reason, intended_end, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin, hook_index, ending_task_policy, retention_class_id, input, result_or_error, key_text, quarantine_detail, trace_carrier, state_change_seq) SELECT u, u, NULL, u, NULL, NULL, NULL, NULL, NULL, NULL, NULL, now(), now(), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 7, now(), 1, 1, NULL, 10, 0, 1, NULL, NULL, 1, 1, NULL, NULL, NULL, NULL, 1, NULL, NULL, NULL, 1, 0, 2, 0, 0, 1, 1, 1, NULL, NULL, 3, decode(repeat('ab', 200), 'hex'), NULL, NULL, NULL, NULL, 1 FROM (SELECT uuidv7() AS u) s$q$);
 SELECT ddl_case('W', 'w9 durable run, completed, 100-byte result', 'ACCEPT', $q$INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, started_by_workflow_run_id, hook_of_workflow_run_id, trace_id, started_at, due_at, ended_at, ending_started_at, deadline, end_window_ends_at, pause_event_seq, quarantine_event_seq, quarantined_at, ended_xact_id, wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, parent_step_seq, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, wake_up_worker_id, run_limit_id, started_by_step_seq, hook_of_step_seq, schedule_name_id, state, pause_reason, quarantine_reason, intended_end, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin, hook_index, ending_task_policy, retention_class_id, input, result_or_error, key_text, quarantine_detail, trace_carrier, state_change_seq) SELECT u, u, NULL, u, NULL, NULL, NULL, NULL, NULL, NULL, NULL, now(), now(), now(), NULL, NULL, NULL, NULL, NULL, NULL, 1, 9, NULL, 2, NULL, NULL, 0, 0, 2, 1, 0, NULL, NULL, NULL, NULL, NULL, 7, NULL, NULL, NULL, 2, 0, 1, 0, 0, 1, NULL, 1, NULL, NULL, 3, decode(repeat('ab', 200), 'hex'), decode(repeat('cd', 100), 'hex'), NULL, NULL, NULL, 1 FROM (SELECT uuidv7() AS u) s$q$);
+-- trace hierarchy span facts: zero ids, a wake-up span id outside a running wake-up, and a carrier over the bound
+SELECT ddl_case('W', 'workflow run: run_trace_id all zero', 'REFUSE horsies_workflow_runs_run_trace_nonzero',
+    $q$UPDATE horsies_workflow_runs SET run_trace_id = '00000000-0000-0000-0000-000000000000' WHERE form = 1 AND state = 1$q$);
+SELECT ddl_case('W', 'workflow run: run_span_id zero', 'REFUSE horsies_workflow_runs_run_span_nonzero',
+    $q$UPDATE horsies_workflow_runs SET run_span_id = 0 WHERE form = 1 AND state = 1$q$);
+SELECT ddl_case('W', 'workflow run: wake_up_span_id zero during a wake-up', 'REFUSE horsies_workflow_runs_wake_up_span_shape',
+    $q$UPDATE horsies_workflow_runs SET wake_up_span_id = 0 WHERE form = 1 AND state = 1 AND wake_up_state = 2$q$);
+SELECT ddl_case('W', 'workflow run: wake_up_span_id absent during a wake-up', 'REFUSE horsies_workflow_runs_wake_up_span_shape',
+    $q$UPDATE horsies_workflow_runs SET wake_up_span_id = NULL WHERE form = 1 AND state = 1 AND wake_up_state = 2$q$);
+SELECT ddl_case('W', 'workflow run: wake_up_span_id set without a running wake-up', 'REFUSE horsies_workflow_runs_wake_up_span_shape',
+    $q$UPDATE horsies_workflow_runs SET wake_up_state = 1, wake_up_generation = NULL, wake_up_began_at = NULL, wake_up_worker_id = NULL, wake_up_span_id = 1 WHERE form = 1 AND state = 1$q$);
+SELECT ddl_case('W', 'workflow run: trace carrier over 4096 bytes', 'REFUSE horsies_workflow_runs_trace_carrier_length',
+    $q$UPDATE horsies_workflow_runs SET trace_id = uuidv7(), trace_carrier = repeat('a', 4097) WHERE form = 1 AND state = 1$q$);
+SELECT ddl_case('W', 'wake-up fact: span_id zero', 'REFUSE horsies_workflow_run_wake_ups_span_id_nonzero',
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 10, NULL, 3, 0)$q$);
 SELECT CASE WHEN form = 1 THEN 'workflow run: graph, active, a running wake-up, 200-byte input'
             WHEN state = 1 THEN 'workflow run: durable, active, a running wake-up, 200-byte input'
             ELSE 'workflow run: durable, completed, 200-byte input, 100-byte result' END AS row,
@@ -3734,6 +3749,10 @@ SELECT ddl_case('W', 'w10 inline step, started, an attempt in flight', 'ACCEPT',
     ddl_inline_step_sql(2, 3, 'NULL', 'now()', 'now()', '9'));
 SELECT ddl_case('W', 'w11 inline step, started, no attempt in flight', 'ACCEPT',
     ddl_inline_step_sql(2, 3, 'NULL', 'NULL', 'NULL', 'NULL'));
+SELECT ddl_case('W', 'step: span_id zero', 'REFUSE horsies_workflow_run_steps_span_ids_nonzero',
+    $q$UPDATE horsies_workflow_run_steps SET span_id = 0 WHERE kind = 2$q$);
+SELECT ddl_case('W', 'step: wake_up_span_id zero', 'REFUSE horsies_workflow_run_steps_span_ids_nonzero',
+    $q$UPDATE horsies_workflow_run_steps SET wake_up_span_id = 0 WHERE kind = 2$q$);
 SELECT CASE WHEN inline_attempt_claim_generation IS NULL THEN 'step: inline, started, no attempt in flight'
             ELSE 'step: inline, started, an attempt in flight (its live facts)' END AS row,
        pg_column_size(s.*) AS bytes
@@ -3791,8 +3810,8 @@ SELECT CASE outcome WHEN 1 THEN 'task run end: completed, 100-byte result (exit 
 INSERT INTO horsies_task_run_superseded_attempts VALUES (uuidv7(), now(), now(), now(), now(), 7, 1, 7, 80, 1, 1, 11, 2, 1, 1, repeat('x', 100), NULL);
 SELECT 'superseded attempt: lost with its shared child process, the core stopped, 100-byte message' AS row,
        pg_column_size(a.*) AS bytes FROM horsies_task_run_superseded_attempts a;
-INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 3, NULL, 1, NULL, 3),
-    (uuidv7(), 10, now(), now(), 1, 0, 9, 14, 1, 3);
+INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 3, NULL, 1, NULL, 3, DEFAULT),
+    (uuidv7(), 10, now(), now(), 1, 0, 9, 14, 1, 3, DEFAULT);
 SELECT CASE ended_how WHEN 1 THEN 'wake-up record: suspended (exit facts NULL)'
                       ELSE 'wake-up record: stuck (14), killed by signal 9' END AS row,
        pg_column_size(w.*) AS bytes FROM horsies_workflow_run_wake_ups w ORDER BY ended_how;

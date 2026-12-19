@@ -314,6 +314,9 @@ fn begun_of(
         deadline: None,
         end_window_ends_at: row.end_window_ends_at,
         had_older_running_defect: false,
+        run_trace_id: uuid::Uuid::from_u128(1),
+        run_span_id: 1,
+        wake_up_span_id: 2,
     }
 }
 

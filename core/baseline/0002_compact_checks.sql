@@ -432,7 +432,7 @@ COMMENT ON CONSTRAINT horsies_task_run_superseded_attempts_ended_by_known ON hor
 COMMENT ON CONSTRAINT horsies_task_run_superseded_attempts_ended_how_known ON horsies_task_run_superseded_attempts IS 'readable form: ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25)';
 COMMENT ON CONSTRAINT horsies_task_run_superseded_attempts_exit_by_seat_end ON horsies_task_run_superseded_attempts IS 'readable form: (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))';
 
--- horsies_workflow_runs: 14 of 30 CHECKs in form A
+-- horsies_workflow_runs: 14 of 33 CHECKs in form A
 ALTER TABLE horsies_workflow_runs
     DROP CONSTRAINT horsies_workflow_runs_form_known,
     DROP CONSTRAINT horsies_workflow_runs_pause_by_state,
@@ -573,7 +573,7 @@ COMMENT ON CONSTRAINT horsies_workflow_runs_pending_move ON horsies_workflow_run
 COMMENT ON CONSTRAINT horsies_workflow_runs_fire_by_origin ON horsies_workflow_runs IS 'readable form: (origin = 2) = (fired_by IS NOT NULL) AND (origin = 2) = (skipped_before IS NOT NULL) AND (fired_by IS NULL OR fired_by IN (1, 2)) AND (fired_by IS NOT NULL AND fired_by = 2) = (fire_command_id IS NOT NULL) AND (skipped_before IS NULL OR skipped_before >= 0)';
 COMMENT ON CONSTRAINT horsies_workflow_runs_origin_shape ON horsies_workflow_runs IS 'readable form: origin IN (1, 2, 3, 4, 5, 6, 7) AND (origin = 3) = (parent_workflow_run_id IS NOT NULL) AND (origin <> 2 OR key_digest IS NULL) AND (origin = 4) = (rerun_of_workflow_run_id IS NOT NULL) AND (rerun_of_workflow_run_id IS NULL) = (rerun_root_workflow_run_id IS NULL) AND (origin IN (5, 7)) = (started_by_workflow_run_id IS NOT NULL) AND (origin = 5) = (started_by_step_seq IS NOT NULL) AND (origin = 6) = (hook_of_workflow_run_id IS NOT NULL) AND (origin = 6) = (hook_index IS NOT NULL) AND (hook_of_step_seq IS NULL OR origin = 6) AND (hook_index IS NULL OR hook_index BETWEEN 1 AND 8)';
 
--- horsies_workflow_run_steps: 16 of 28 CHECKs in form A
+-- horsies_workflow_run_steps: 16 of 29 CHECKs in form A
 ALTER TABLE horsies_workflow_run_steps
     DROP CONSTRAINT horsies_workflow_run_steps_task_by_kind,
     DROP CONSTRAINT horsies_workflow_run_steps_target_by_kind,
@@ -726,7 +726,7 @@ ALTER TABLE horsies_workflow_run_signals
     ADD CONSTRAINT horsies_workflow_run_signals_accept_answer_known CHECK (accept_answer = ANY ('{1,2}'::smallint[]));
 COMMENT ON CONSTRAINT horsies_workflow_run_signals_accept_answer_known ON horsies_workflow_run_signals IS 'readable form: accept_answer IN (1, 2)';
 
--- horsies_workflow_run_wake_ups: 2 of 3 CHECKs in form A
+-- horsies_workflow_run_wake_ups: 2 of 4 CHECKs in form A
 ALTER TABLE horsies_workflow_run_wake_ups
     DROP CONSTRAINT horsies_workflow_run_wake_ups_how_known,
     DROP CONSTRAINT horsies_workflow_run_wake_ups_exit_by_seat_end,

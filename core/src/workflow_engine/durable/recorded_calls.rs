@@ -304,8 +304,9 @@ impl DurableContext {
         let step_sql = format!(
             "INSERT INTO horsies.{} ( \
                  workflow_run_id, step_seq, retention_class_id, kind, state, segment, input_digest, \
-                 target_workflow_run_id, started_at, ended_at, ended_rank, static_input, task_run_id \
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11, $12)",
+                 target_workflow_run_id, started_at, ended_at, ended_rank, static_input, task_run_id, \
+                 wake_up_span_id \
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11, $12, horsies.horsies_active_wake_up_span_id($1, $3))",
             self.leaves.steps_leaf
         );
         query_unnamed_in(

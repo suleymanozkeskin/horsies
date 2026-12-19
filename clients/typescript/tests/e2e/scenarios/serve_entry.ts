@@ -2,7 +2,9 @@
 // HORSIES_SCENARIO_APP (`<program>:<mode>`). The TypeScript client supports the seat modes `isolated` and
 // `shared_async`; it has no `shared_thread` seat.
 
-import { Horsies, type Definitions, type Scheduler, type Worker } from "../../../horsies/src/index.ts";
+import { Horsies, type Definitions, type Scheduler, type Telemetry, type Worker } from "../../../horsies/src/index.ts";
+import { OTLP_ENDPOINT_VARIABLE, program as observedFulfilmentProgram } from "./programs/observed_fulfilment.ts";
+import { workerProfile as fulfilmentWorkerProfile } from "./programs/fulfilment.ts";
 
 import { program as approvalsProgram, workerName as approvalsWorkerName, workerProfile as approvalsWorkerProfile } from "./programs/approvals.ts";
 import { program as auditProgram, workerName as auditWorkerName, workerProfile as auditWorkerProfile } from "./programs/audit.ts";
@@ -35,6 +37,7 @@ interface Built {
   readonly definitions: Definitions;
   readonly worker: Worker;
   readonly scheduler?: Scheduler;
+  readonly telemetry?: Telemetry;
 }
 
 function parseLocator(locator: string): { readonly name: string; readonly mode: Mode } {
@@ -53,8 +56,20 @@ function build(locator: string): Built {
   let profile: WorkerProfileOptions;
   let workerName: string;
   let scheduler: Scheduler | undefined;
+  let telemetry: Telemetry | undefined;
 
   switch (name) {
+    case "observed_fulfilment": {
+      const prog = observedFulfilmentProgram();
+      const endpoint = process.env[OTLP_ENDPOINT_VARIABLE];
+
+      definitions = prog.definitions;
+      profile = fulfilmentWorkerProfile("shared_async");
+      workerName = "cmp01-observed-shared_async";
+      telemetry = endpoint === undefined ? {} : { otlpTraceEndpoint: endpoint };
+      break;
+    }
+
     case "limits": {
       const prog = limitsProgram(mode);
 
@@ -299,6 +314,7 @@ function build(locator: string): Built {
     definitions,
     worker: mixedWorker(workerName, profile),
     ...(scheduler === undefined ? {} : { scheduler }),
+    ...(telemetry === undefined ? {} : { telemetry }),
   };
 }
 
@@ -310,6 +326,7 @@ const created = Horsies.create(definitions, {
   database: { url: process.env["DATABASE_URL"] ?? "" },
   worker: built.worker,
   ...(built.scheduler === undefined ? {} : { scheduler: built.scheduler }),
+  ...(built.telemetry === undefined ? {} : { telemetry: built.telemetry }),
 });
 
 if (created.kind !== "OK") {

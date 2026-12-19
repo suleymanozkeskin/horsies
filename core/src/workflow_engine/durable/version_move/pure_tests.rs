@@ -170,6 +170,9 @@ fn begun(workflow_version_id: i32, pending_version_id: Option<i32>) -> BegunWake
         deadline: None,
         end_window_ends_at: None,
         had_older_running_defect: false,
+        run_trace_id: Uuid::from_u128(1),
+        run_span_id: 1,
+        wake_up_span_id: 2,
     }
 }
 

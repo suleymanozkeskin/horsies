@@ -2,6 +2,7 @@
 // builders, and `HorsiesSuspendSignal` internal control-flow exception.
 
 import { CLUSTER_STORED_VALUE_LIMIT_BYTES } from "../_catalog/defaults.ts";
+import { contextTrace } from "./trace_context.ts";
 import { runLimitWireOf, stepLimitKey } from "./run_limit_key.ts";
 import {
   decodeCtxAwaitStepAnswer,
@@ -2248,7 +2249,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         deadline: encodeStepDeadline(options?.deadline),
         once: encodeCtxOnce(options !== undefined && "key" in options ? options.key : undefined),
         runLimit: def._runLimit === undefined ? null : runLimitWireOf(def._runLimit, input, "ctx.send"),
-        trace: null,
+        trace: contextTrace(),
         sentAt: null,
       }),
     );
@@ -2368,7 +2369,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
             : { kind: "of_version" },
         once: encodeCtxOnce(options?.key),
         runLimit: def._runLimit === undefined ? null : runLimitWireOf(def._runLimit, input, "ctx.start"),
-        trace: null,
+        trace: contextTrace(),
         startedAt: null,
       }),
     );
@@ -2581,7 +2582,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
               : { kind: "of_version" },
           once: encodeCtxOnce(options.key),
           runLimit: def._runLimit === undefined ? null : runLimitWireOf(def._runLimit, input, "ctx.signalOrStart"),
-          trace: null,
+          trace: contextTrace(),
           startedAt: null,
         },
         signalName: sigDef.name,

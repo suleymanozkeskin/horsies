@@ -396,12 +396,13 @@ static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
              trace_carrier, key_text \
          ) VALUES ( \
              $1, $2, NULL, $3, NULL, \
-             NULL, NULL, NULL, NULL, NULL, \
+             NULL, NULL, NULL, NULL, (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $2 AND r.retention_class_id = $13), \
              $4, $5, $15, $6, $7, \
              $8, $9, NULL, $10, NULL, \
              NULL, $11, $12, $13, 4::smallint, \
              NULL, NULL, $16, 1::smallint, $14, \
-             NULL, NULL \
+             horsies.horsies_span_carrier((SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $2 AND r.retention_class_id = $13), horsies.horsies_step_span_id($2, $9)), \
+             NULL \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
@@ -485,6 +486,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, \
              limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
              started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, \
+             run_trace_id, run_span_id, \
              started_at, due_at, ended_at, ending_started_at, deadline, end_window_ends_at, \
              pause_event_seq, quarantine_event_seq, quarantined_at, ended_xact_id, \
              wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, \
@@ -499,7 +501,8 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
          ) VALUES ( \
              $1, $2, $3, $4, NULL, \
              $5, NULL, NULL, \
-             NULL, NULL, NULL, NULL, \
+             NULL, NULL, NULL, (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $3 AND r.retention_class_id = $16), \
+             (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $3 AND r.retention_class_id = $16), horsies.horsies_mint_span_id(), \
              $6, $7, NULL, NULL, $18, NULL, \
              NULL, NULL, NULL, NULL, \
              NULL, NULL, $8, NULL, \
@@ -509,7 +512,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              1::smallint, NULL, NULL, NULL, $13, $14, \
              1::smallint, 0::smallint, 0::smallint, 1::smallint, \
              $15, 3::smallint, NULL, NULL, NULL, NULL, \
-             $16, $17, NULL, NULL, NULL, NULL, 1 \
+             $16, $17, NULL, NULL, NULL, horsies.horsies_span_carrier((SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $3 AND r.retention_class_id = $16), horsies.horsies_step_span_id($3, $9)), 1 \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, parent_workflow_run_id, origin, form, workflow_version_id, started_at, parent_step_seq \
@@ -1673,11 +1676,11 @@ impl DurableContext {
             let ins_step_sql = format!(
                 "INSERT INTO horsies.{} ( \
                      workflow_run_id, task_run_id, input_digest, \
-                     started_at, step_seq, segment, \
+                     started_at, step_seq, segment, span_id, wake_up_span_id, \
                      kind, state, retention_class_id, static_input, hook_target_ids \
                  ) VALUES ( \
                      $1, $2, $3, \
-                     $4, $5, $6, \
+                     $4, $5, $6, horsies.horsies_step_span_id($1, $5), horsies.horsies_active_wake_up_span_id($1, $7), \
                      1::smallint, 3::smallint, $7, $8, $9 \
                  )",
                 self.leaves.steps_leaf
@@ -2345,11 +2348,11 @@ impl DurableContext {
             let ins_step_sql = format!(
                 "INSERT INTO horsies.{} ( \
                      workflow_run_id, child_workflow_run_id, input_digest, \
-                     started_at, step_seq, segment, \
+                     started_at, step_seq, segment, span_id, wake_up_span_id, \
                      kind, state, retention_class_id, static_input, hook_target_ids \
                  ) VALUES ( \
                      $1, $2, $3, \
-                     $4, $5, $6, \
+                     $4, $5, $6, horsies.horsies_step_span_id($1, $5), horsies.horsies_active_wake_up_span_id($1, $7), \
                      4::smallint, 3::smallint, $7, $8, $9 \
                  )",
                 self.leaves.steps_leaf
@@ -2539,10 +2542,10 @@ impl DurableContext {
                 let ins_sql = format!(
                     "INSERT INTO horsies.{} ( \
                          workflow_run_id, input_digest, due_at, started_at, ended_at, \
-                         step_seq, ended_rank, segment, kind, state, retention_class_id \
+                         step_seq, ended_rank, segment, kind, state, retention_class_id, wake_up_span_id \
                      ) VALUES ( \
                          $1, $2, $3, $4, $4, \
-                         $5, $6, $7, 5::smallint, 4::smallint, $8 \
+                         $5, $6, $7, 5::smallint, 4::smallint, $8, horsies.horsies_active_wake_up_span_id($1, $8) \
                      )",
                     self.leaves.steps_leaf
                 );
@@ -2624,10 +2627,10 @@ impl DurableContext {
             let ins_sql = format!(
                 "INSERT INTO horsies.{} ( \
                      workflow_run_id, input_digest, due_at, started_at, \
-                     step_seq, segment, kind, state, retention_class_id \
+                     step_seq, segment, kind, state, retention_class_id, wake_up_span_id \
                  ) VALUES ( \
                      $1, $2, $3, $4, \
-                     $5, $6, 5::smallint, 3::smallint, $7 \
+                     $5, $6, 5::smallint, 3::smallint, $7, horsies.horsies_active_wake_up_span_id($1, $7) \
                  )",
                 self.leaves.steps_leaf
             );
@@ -3126,10 +3129,10 @@ impl DurableContext {
                 let ins_sql = format!(
                     "INSERT INTO horsies.{} ( \
                          workflow_run_id, started_at, ended_at, step_seq, ended_rank, segment, \
-                         remaining_members, kind, state, retention_class_id, wait_member_step_seqs \
+                         remaining_members, kind, state, retention_class_id, wait_member_step_seqs, wake_up_span_id \
                      ) VALUES ( \
                          $1, $2, $2, $3, $4, $5, \
-                         0, 15::smallint, 4::smallint, $6, $7 \
+                         0, 15::smallint, 4::smallint, $6, $7, horsies.horsies_active_wake_up_span_id($1, $6) \
                      )",
                     self.leaves.steps_leaf
                 );
@@ -3224,10 +3227,10 @@ impl DurableContext {
                 let ins_sql = format!(
                     "INSERT INTO horsies.{} ( \
                          workflow_run_id, started_at, step_seq, segment, \
-                         remaining_members, kind, state, retention_class_id, wait_member_step_seqs \
+                         remaining_members, kind, state, retention_class_id, wait_member_step_seqs, wake_up_span_id \
                      ) VALUES ( \
                          $1, $2, $3, $4, \
-                         $5, 15::smallint, 3::smallint, $6, $7 \
+                         $5, 15::smallint, 3::smallint, $6, $7, horsies.horsies_active_wake_up_span_id($1, $6) \
                      )",
                     self.leaves.steps_leaf
                 );
@@ -4540,11 +4543,11 @@ impl DurableContext {
             "INSERT INTO horsies.{} ( \
                  workflow_run_id, task_run_id, child_workflow_run_id, input_digest, \
                  started_at, ended_at, step_seq, ended_rank, segment, \
-                 kind, state, retention_class_id, static_input \
+                 kind, state, retention_class_id, static_input, wake_up_span_id \
              ) VALUES ( \
                  $1, $2, $3, $4, \
                  $5, $5, $6, $7, $8, \
-                 $9, 5::smallint, $10, $11 \
+                 $9, 5::smallint, $10, $11, horsies.horsies_active_wake_up_span_id($1, $10) \
              )",
             self.leaves.steps_leaf
         );
@@ -4671,10 +4674,10 @@ impl DurableContext {
                     let ins_step_sql = format!(
                         "INSERT INTO horsies.{} ( \
                              workflow_run_id, started_at, ended_at, step_seq, ended_rank, segment, \
-                             kind, state, retention_class_id, static_input \
+                             kind, state, retention_class_id, static_input, wake_up_span_id \
                          ) VALUES ( \
                              $1, $2, $2, $3, $4, $5, \
-                             9::smallint, 4::smallint, $6, $7 \
+                             9::smallint, 4::smallint, $6, $7, horsies.horsies_active_wake_up_span_id($1, $6) \
                          )",
                         self.leaves.steps_leaf
                     );
@@ -6754,7 +6757,10 @@ async fn commit_durable_run_end(
             return Err(err);
         }
     };
+    let span_records =
+        crate::telemetry::hierarchy::collect_run_spans_in(&mut tx, log, end.run, deadline).await?;
     tx.commit(deadline).await.map_err(BrokerError::from)?;
+    crate::telemetry::hierarchy::submit(span_records);
     crash_site(CrashPoint::AfterRunEndBeforeNotice);
     if let Some(open_pools) = notice_pump {
         NoticePump::poke(open_pools);
