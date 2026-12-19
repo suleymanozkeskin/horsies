@@ -11,11 +11,18 @@ engine's pick and the model follows it) or, where a single rule had to be assume
 Time: window w starts when the clock jumps to the window start. Outside events are sent first, in case order. Then the
 window settles: all fast work (attempts, wake-ups, child starts) finishes inside the window. A timer of k units made in
 window w fires in window w + k. Fast retries never cross a window; a retry delay of one unit crosses exactly one.
+
+Inside one window a graph run keeps a finer order, because the graph ending (G4) depends on which node end comes first.
+A moment is a `Key = (window, pass, rank)`. A pass is one run to idle at one clock reading: the first attempt of a node
+runs in the pass in which the node was dispatched, a fast retry runs one pass later (the clock must move to make it
+due), a retry after a delay of whole units runs in the pass of the attempt before it, a timer fires first in its window.
+The rank orders what one pass holds: the order in which attempts were queued. Nodes that become ready in one wake-up are
+queued in the order that the engine took (`Choices.start_ranks`; design decision "sibling start order is a pick").
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from itertools import combinations
 from typing import Final, Literal, TypeAlias
@@ -31,6 +38,7 @@ from tests.e2e.generated.case import (
     Graph,
     Join,
     JoinNode,
+    Node,
     OnFail,
     OnFailContinue,
     OnFailReturnErr,
@@ -62,16 +70,68 @@ from tests.e2e.generated.case import (
     WaitFirst,
     Work,
 )
-from tests.e2e.generated.palette_spec import DATABASE_TASKS, RETRY_SPECS, SIGNAL_BUFFER_LIMITS
+from tests.e2e.generated.palette_spec import CRASH_POINTS, DATABASE_TASKS, RETRY_SPECS, SIGNAL_BUFFER_LIMITS
 
 JsonObject: TypeAlias = 'dict[str, object]'
 
 # --- Views: how a step, a child or a node ended, as the reader sees it ------------------------------------------
 
-LOSS_CODE: Final[str] = 'ATTEMPT_LOST_WITH_WORKER'  # catalog name of the end of a lost attempt (D05: `WORKER_CRASHED`)
 RAISE_CODE: Final[str] = 'UNHANDLED_EXCEPTION'  # D35
 SIGNAL_TIMEOUT_CODE: Final[str] = 'SIGNAL_WAIT_TIMED_OUT'  # G03
 TIME_REACHED: Final[str] = 'TIME_REACHED'  # the winner text of a wait that ended by its `until`
+
+# --- Loss codes by the point where the process died -------------------------------------------------------------
+
+LOST_WITH_WORKER: Final[str] = 'ATTEMPT_LOST_WITH_WORKER'
+CRASHED_ITS_CHILD_PROCESS: Final[str] = 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS'
+LOST_WITH_SHARED_CHILD_PROCESS: Final[str] = 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS'
+
+CASE_MODES: Final[tuple[str, ...]] = ('isolated', 'shared_async', 'shared_thread', 'mixed')
+"""The execution modes of a case (design 1.5)."""
+
+
+def loss_code_of_crash_point(point: str, mode: str) -> str | None:
+    """The end code of the attempt that the crash point `point` takes in a case of execution mode `mode`; `None` when the
+    point takes no attempt (the allowance table of design 3.5 lists the points that take one).
+
+    Promises R10 (the loss codes are separate codes) and catalog `CMP` crash entries (line 1218: isolated, the attempt of a
+    dead child ends `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`; shared seats, the occupants of a dead child end
+    `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`). A process that dies before the end of its attempt is written
+    (worker death, engine crash) ends the attempt `ATTEMPT_LOST_WITH_WORKER` (D05).
+
+    A child that dies in its body with ONE occupant (what the test runtime runs: one attempt per child) is blamed alone, in
+    every mode: the core code `LostWithSharedChildProcess` needs two or more occupants. The code of a shared child with
+    neighbours is therefore not a test-runtime fact; the live driver gives its own entry.
+    """
+    match point:
+        case 'CHILD_PROCESS_DIES_IN_BODY':
+            match mode:
+                case 'isolated' | 'shared_async' | 'shared_thread' | 'mixed':
+                    return CRASHED_ITS_CHILD_PROCESS
+                case _:
+                    raise AssertionError(f'unknown execution mode {mode!r}')
+        case 'AFTER_BEGIN_COMMIT' | 'BEFORE_END_COMMIT':
+            return LOST_WITH_WORKER
+        case 'AFTER_WAKE_UP_BEGIN_COMMIT' | 'BEFORE_WAKE_UP_SLICE_COMMIT' | 'AFTER_FRONTIER_COMMIT':
+            return LOST_WITH_WORKER  # an inline attempt lost with its wake-up (D07)
+        case (
+            'AFTER_SEND_COMMIT'
+            | 'AFTER_CLAIM_COMMIT'
+            | 'AFTER_END_COMMIT'
+            | 'AFTER_WAKE_UP_CLAIM_COMMIT'
+            | 'AFTER_WAKE_UP_SLICE_COMMIT'
+            | 'AFTER_RUN_END_BEFORE_NOTICE'
+            | 'AFTER_QUARANTINE_COMMIT'
+            | 'BEFORE_DATABASE_STEP_COMMIT'
+        ):
+            return None
+        case _:
+            raise AssertionError(f'unknown crash point {point!r}')
+
+
+def loss_codes_of_mode(mode: str, points: tuple[str, ...]) -> frozenset[str]:
+    """Every loss code that some crash point of `points` gives in `mode`."""
+    return frozenset(code for point in points if (code := loss_code_of_crash_point(point, mode)) is not None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,14 +269,19 @@ def end_json(end: RunEnd) -> JsonObject:
 class Choices:
     """Facts that the checker reads from the engine run, where the promises allow more than one result.
 
-    - `lost_attempts[path]`: the attempt numbers of the work at `path` that ended with a lost worker (a fault).
+    - `lost_attempts[path][n]`: the end code of attempt `n` of the work at `path`, for each attempt that a fault took. The
+      code must be one that a crash point gives in the case's mode (`loss_code_of_crash_point`).
     - `picks[key]`: the option the engine took at a pick point (the keys are in `Expectation.choice_points`).
     - `ended_sets[key]`: the node ids that had ended when a node behind an any-of or quorum join started.
+    - `start_ranks[path]`: the position of the first start of the task run at `path` among all body starts of the case, in
+      the order that the engine took. The model queues the nodes that become ready in one wake-up in this order; a node
+      with no rank (it never started) goes after the ranked ones, in node order.
     """
 
-    lost_attempts: Mapping[str, frozenset[int]] = field(default_factory=lambda: {})
+    lost_attempts: Mapping[str, Mapping[int, str]] = field(default_factory=lambda: {})
     picks: Mapping[str, str] = field(default_factory=lambda: {})
     ended_sets: Mapping[str, frozenset[str]] = field(default_factory=lambda: {})
+    start_ranks: Mapping[str, int] = field(default_factory=lambda: {})
 
 
 NO_CHOICES: Final[Choices] = Choices()
@@ -255,7 +320,19 @@ class EndedSetChoice:
         return len(candidate & self.counting) >= self.k
 
 
-ChoicePoint: TypeAlias = PickChoice | EndedSetChoice
+@dataclass(frozen=True, slots=True)
+class OrderChoice:
+    """The order in which the nodes that became ready in one wake-up of a graph were queued (design decision: the start
+    order of siblings is a pick). Any order of `members` is allowed. `taken` is the order that the model used;
+    `defaulted`: no member had a rank, so node order was used."""
+
+    key: str
+    members: tuple[str, ...]
+    taken: tuple[str, ...]
+    defaulted: bool
+
+
+ChoicePoint: TypeAlias = PickChoice | EndedSetChoice | OrderChoice
 
 
 @dataclass(frozen=True, slots=True)
@@ -329,7 +406,6 @@ class Expectation:
 ModelResult: TypeAlias = Expectation | ChoiceRefused
 
 # Open questions the model met (ids are used in the report).
-Q_ALLOF_SKIP_TIMING: Final[str] = 'Q-ALLOF-SKIP-TIMING'
 Q_LOSER_HANDLE: Final[str] = 'Q-WAIT-LOSER-CANCELLED-AT-RETURN'
 Q_CANCEL_CODE: Final[str] = 'Q-CANCEL-BY-PARENT-END-CODE'
 Q_DEDUP_REFUSED: Final[str] = 'Q-DEDUP-AFTER-REFUSED-SEND'
@@ -352,12 +428,26 @@ class ModelRefusal(Exception):
 # --- Internal state of one simulation ---------------------------------------------------------------------------
 
 
+Key: TypeAlias = tuple[int, int, int]
+"""A moment of a run: `(window, pass, rank)`, compared in this order (module docstring)."""
+
+TIMER_RANK: Final[int] = -1
+"""The rank of a timer or a delivered signal: it fires at the start of its window, before any attempt of its pass."""
+
+CHILD_END_NO_ATTEMPT_PASS: Final[int] = 0
+"""The pass of the end of a child that made no attempt in its end window: its wake-up runs before any attempt."""
+
+
 @dataclass(slots=True)
 class _Attempt:
     number: int
-    window: int
+    key: Key
     result: Literal['ok', 'declared', 'raises', 'lost']
     code: str | None
+
+    @property
+    def window(self) -> int:
+        return self.key[0]
 
 
 @dataclass(slots=True)
@@ -444,7 +534,7 @@ _Block: TypeAlias = _WaitBlock | _SleepBlock | _HandlesBlock
 @dataclass(slots=True)
 class _Node:
     spec_index: int
-    state: Literal['waiting', 'running', 'done']
+    state: Literal['waiting', 'ready', 'running', 'done']
     view: View = field(default_factory=ViewSkipped)
     value: object = None
     has_value: bool = False
@@ -454,6 +544,7 @@ class _Node:
     child: _Run | None = None
     consumer: _Consumer | None = None
     snapshot_key: str | None = None
+    end_scheduled: bool = False
 
 
 @dataclass(slots=True)
@@ -473,6 +564,10 @@ class _Run:
     entries: list[dict[str, object]] = field(default_factory=lambda: [])
     # graph state
     nodes: dict[str, _Node] = field(default_factory=lambda: {})
+    events: list[tuple[Key, str]] = field(default_factory=lambda: [])
+    begun: bool = False
+    ending: bool = False
+    start_key: Key = (0, 0, 0)
     # signals
     buffer: dict[str, list[_Buffered]] = field(default_factory=lambda: {})
     dedup_seen: set[tuple[str, str]] = field(default_factory=lambda: set())
@@ -521,12 +616,21 @@ class _NodeInput:
     ended: frozenset[str] | None  # None: every dependency had ended
 
 
-def _simulate_step(work: Work, kind: StepKindName, start: int, lost: frozenset[int], owner: _Run) -> _Step:
+def _simulate_step(
+    work: Work,
+    kind: StepKindName,
+    start_window: int,
+    start_pass: int,
+    lost: Mapping[int, str],
+    owner: _Run,
+    next_rank: Callable[[], int],
+) -> _Step:
     """The attempts of one task run: its retry policy, its script and the attempts that a fault took (D05, D07, O08).
 
     Attempt n runs `script[min(n, len) - 1]`. A failed attempt is retried when its trigger is in the policy's `retry_on`
     and attempts are left; the next attempt starts `delay_units` windows later. A raise is not a declared error: no
-    palette task retries it.
+    palette task retries it. Each attempt has a `Key`: the first runs in `start_pass`; a retry without delay runs one
+    pass later; a retry after whole units runs in the pass of the attempt before it (module docstring).
     """
     spec = RETRY_SPECS[work.palette_task]
     if kind == 'database' and work.palette_task not in DATABASE_TASKS:
@@ -534,32 +638,35 @@ def _simulate_step(work: Work, kind: StepKindName, start: int, lost: frozenset[i
     if kind == 'database' and lost:
         raise ModelRefusal(work.path, 'a database step has no lost attempt: its transaction rolls back (O11)')
     attempts: list[_Attempt] = []
-    window = start
+    key: Key = (start_window, start_pass, next_rank())
     for number in range(1, spec.max_attempts + 1):
-        attempt = _attempt(work, number, window, lost)
+        attempt = _attempt(work, number, key, lost)
         attempts.append(attempt)
         retry = number < spec.max_attempts and _trigger(attempt) in spec.retry_on
         if not retry:
             break
-        window += spec.delay_units
-    extra = lost - {a.number for a in attempts}
+        if spec.delay_units == 0:
+            key = (key[0], key[1] + 1, next_rank())
+        else:
+            key = (key[0] + spec.delay_units, key[1], next_rank())
+    extra = set(lost) - {a.number for a in attempts}
     if extra:
         raise ModelRefusal(work.path, f'lost attempts {sorted(extra)} were never run: only {len(attempts)} attempts ran')
     last = attempts[-1]
-    return _Step(work, kind, start, attempts, _view_of(last), last.window, owner, _view_of(last))
+    return _Step(work, kind, start_window, attempts, _view_of(last), last.window, owner, _view_of(last))
 
 
-def _attempt(work: Work, number: int, window: int, lost: frozenset[int]) -> _Attempt:
+def _attempt(work: Work, number: int, key: Key, lost: Mapping[int, str]) -> _Attempt:
     if number in lost:
-        return _Attempt(number, window, 'lost', None)
+        return _Attempt(number, key, 'lost', lost[number])
     behaviour = work.script[min(number, len(work.script)) - 1]
     match behaviour:
         case ScriptOk():
-            return _Attempt(number, window, 'ok', None)
+            return _Attempt(number, key, 'ok', None)
         case ScriptDeclaredError(code=code):
-            return _Attempt(number, window, 'declared', code)
+            return _Attempt(number, key, 'declared', code)
         case ScriptRaises():
-            return _Attempt(number, window, 'raises', None)
+            return _Attempt(number, key, 'raises', None)
 
 
 def _trigger(attempt: _Attempt) -> Literal['DECLARED', 'LOSS'] | None:
@@ -582,7 +689,8 @@ def _view_of(attempt: _Attempt) -> View:
         case 'raises':
             return ViewSystem(RAISE_CODE)
         case 'lost':
-            return ViewSystem(LOSS_CODE)
+            assert attempt.code is not None
+            return ViewSystem(attempt.code)
 
 
 def _is_descendant(run: _Run, ancestor: _Run) -> bool:
@@ -610,6 +718,12 @@ class _World:
         self.snapshots: list[_Snapshot] = []
         self.node_inputs: list[_NodeInput] = []
         self.next_group = 0
+        self.rank = 0
+
+    def next_rank(self) -> int:
+        """The next rank of a queued attempt or dispatch: one counter for the whole case, so ranks of runs compare."""
+        self.rank += 1
+        return self.rank
 
     # --- picks -----------------------------------------------------------------------------------------------
 
@@ -628,8 +742,9 @@ class _World:
 
     # --- run starts ------------------------------------------------------------------------------------------
 
-    def start_run(self, spec: Run, parent: _Run | None, keep_running: bool) -> _Run:
+    def start_run(self, spec: Run, parent: _Run | None, keep_running: bool, start_pass: int = 0) -> _Run:
         run = _Run(spec, parent, self.window, keep_running)
+        run.start_key = (self.window, start_pass, self.next_rank())
         self.runs.append(run)
         self.by_path[spec.path] = run
         if parent is not None:
@@ -638,11 +753,15 @@ class _World:
             run.nodes = {n.id: _Node(i, 'waiting') for i, n in enumerate(spec.nodes)}
         return run
 
-    def start_step(self, run: _Run, work: Work, kind: StepKindName) -> _Step:
+    def start_step(self, run: _Run, work: Work, kind: StepKindName, start_pass: int = 0) -> _Step:
         if work.palette_task == 'gen_task_slow':
             self.assumptions.add(Q_SLOW_RETRY_ON)
-        lost = self.choices.lost_attempts.get(work.path, frozenset())
-        step = _simulate_step(work, kind, self.window, lost, run)
+        lost = self.choices.lost_attempts.get(work.path, {})
+        allowed = loss_codes_of_mode(self.case.mode, CRASH_POINTS)
+        for number, code in sorted(lost.items()):
+            if code not in allowed:
+                raise ModelRefusal(work.path, f'attempt {number} ended {code}: no crash point gives it in mode {self.case.mode}')
+        step = _simulate_step(work, kind, self.window, start_pass, lost, run, self.next_rank)
         run.steps.append(step)
         return step
 
@@ -654,6 +773,7 @@ class _World:
         for window in range(MAX_WINDOWS):
             self.window = window
             self.apply_events(window)
+            self.resolve_graph_signal_nodes()
             self.settle()
             self.finish_window(window)
             if window >= last_event and all(r.end is not None for r in self.runs):
@@ -958,18 +1078,12 @@ class _World:
                 allowed = self.wait_allowed(run, run.block)
                 if allowed:
                     candidates.append((run, allowed))
-        graph_nodes = self.signal_node_candidates()
-        runs_waiting = [c[0] for c in candidates] + [r for r, _, _ in graph_nodes]
+        runs_waiting = [c[0] for c in candidates]
         resolved = False
         for run, allowed in candidates:
             if any(_is_descendant(other, run) for other in runs_waiting):
                 continue
             self.resolve_wait(run, allowed)
-            resolved = True
-        for run, node_id, allowed in graph_nodes:
-            if any(_is_descendant(other, run) for other in runs_waiting):
-                continue
-            self.resolve_signal_node(run, node_id, allowed)
             resolved = True
         return resolved
 
@@ -1021,6 +1135,12 @@ class _World:
             queue.append(_Buffered(index, kind.payload, kind.match_key))
 
     # --- graph runs ------------------------------------------------------------------------------------------
+    #
+    # A graph run is event driven. Each node end is an event with a `Key`. The run takes its events in key order. One
+    # event is one wake-up (G18: the end of a step writes its inbox item and its wake-up in one transaction): the wake-up
+    # skips the nodes whose join can no longer hold (G2), looks at the end join (G4), and dispatches the nodes that
+    # became ready. G4: a graph whose end join can no longer hold enters its ENDING. No node starts after that, no
+    # retry starts, and the run ends only when every node is terminal.
 
     def join_status(self, run: _Run, join: Join) -> Literal['satisfied', 'impossible', 'pending']:
         """Whether `join` holds over the nodes that have ended (G1, G2: a plain member must complete, an `.ended` member
@@ -1045,78 +1165,175 @@ class _World:
         if satisfied >= need:
             return 'satisfied'
         if failed > total - need:
-            if pending > 0:
-                self.assumptions.add(Q_ALLOF_SKIP_TIMING)
             return 'impossible'
         return 'pending'
 
     def advance_graph(self, run: _Run, spec: Graph) -> bool:
+        """Takes the events of `run` that are due in this window, in key order. Gives whether anything happened."""
         progressed = False
-        for node in spec.nodes:
-            state = run.nodes[node.id]
-            match state.state:
-                case 'waiting':
-                    progressed = self.try_start_node(run, node, state) or progressed
-                case 'running':
-                    progressed = self.try_finish_node(run, node, state) or progressed
-                case 'done':
-                    pass
-        if run.end is None and all(n.state == 'done' for n in run.nodes.values()):
-            match self.join_status(run, spec.end.completes_when):
-                case 'satisfied':
-                    self.finish(run, EndCompleted(None))
-                case 'impossible' | 'pending':
-                    self.finish(run, EndFailed(ViewEndJoinNotMet()))
+        if not run.begun:
+            run.begun = True
+            self.wake_up(run, spec, (self.window, 0, self.next_rank()))
+            progressed = True
+        while run.end is None:
+            self.schedule_child_ends(run, spec)
+            due = [event for event in run.events if event[0][0] <= self.window]
+            if not due:
+                break
+            event = min(due)
+            run.events.remove(event)
+            self.end_node(run, spec, event[1], event[0])
             progressed = True
         return progressed
 
-    def try_start_node(self, run: _Run, node: object, state: _Node) -> bool:
-        w = self.window
-        join = node.join if isinstance(node, JoinNode) else getattr(node, 'waits_for')
-        if join is not None:
-            match self.join_status(run, join):
-                case 'pending':
-                    return False
-                case 'impossible':
-                    state.state = 'done'
-                    state.view = ViewSkipped()
-                    state.end_window = w
-                    return True
-                case 'satisfied':
-                    pass
-        state.ready_window = w
+    def schedule_child_ends(self, run: _Run, spec: Graph) -> None:
+        """A child node ends when its child run has ended; the event gets the moment of the child's last attempt."""
+        for node in spec.nodes:
+            state = run.nodes[node.id]
+            if isinstance(node, ChildNode) and state.state == 'running' and not state.end_scheduled:
+                assert state.child is not None
+                if state.child.end is not None:
+                    state.end_scheduled = True
+                    run.events.append((self.child_end_key(state.child), node.id))
+
+    def child_end_key(self, child: _Run) -> Key:
+        """The moment at which a child run ended, as its maker sees it: after the last attempt of the child (and of its
+        descendants) in the end window; else at the start of the end window (a timer), or at the child's own start."""
+        assert child.end_window is not None
+        window = child.end_window
+        keys = [a.key for step in self.steps_of_tree(child) for a in step.attempts if a.key[0] == window]
+        if keys:
+            return max(keys)
+        if child.start_key[0] == window:
+            return child.start_key
+        return (window, CHILD_END_NO_ATTEMPT_PASS, TIMER_RANK)
+
+    def steps_of_tree(self, run: _Run) -> list[_Step]:
+        found = list(run.steps)
+        for child in run.children_started:
+            found.extend(self.steps_of_tree(child))
+        return found
+
+    def end_node(self, run: _Run, spec: Graph, node_id: str, at: Key) -> None:
+        """The end of node `node_id` at `at`: its view is set, then the wake-up that the end causes."""
+        node = next(n for n in spec.nodes if n.id == node_id)
+        state = run.nodes[node_id]
+        state.state = 'done'
+        state.end_window = at[0]
         match node:
             case TaskNode():
-                self.start_task_node(run, node, state)
-            case ChildNode(child=child):
-                state.child = self.start_run(child, run, False)
-                state.state = 'running'
-            case SignalWaitNode():
-                self.start_signal_node(run, node, state)
-            case SleepNode(units=units):
-                state.end_window = w + units
-                state.state = 'running'
-            case JoinNode():
-                state.state = 'done'
+                assert state.step is not None
+                state.view = state.step.view
+            case SleepNode():
                 state.view = ViewCompleted()
-                state.end_window = w
-            case _:
-                raise AssertionError(f'unknown node {node!r}')
-        return True
+            case ChildNode():
+                assert state.child is not None and state.child.end is not None
+                state.view = end_view(state.child.end)
+            case SignalWaitNode() | JoinNode():
+                pass  # the view of a signal wait is set when it is resolved
+        self.wake_up(run, spec, at)
 
-    def start_task_node(self, run: _Run, node: TaskNode, state: _Node) -> None:
-        step = self.start_step(run, node.work, 'queued')
+    def node_join(self, node: Node) -> Join | None:
+        match node:
+            case JoinNode(join=join):
+                return join
+            case TaskNode(waits_for=join) | ChildNode(waits_for=join) | SignalWaitNode(waits_for=join) | SleepNode(waits_for=join):
+                return join
+
+    def wake_up(self, run: _Run, spec: Graph, at: Key) -> None:
+        """One wake-up slice of a graph at `at`: skip, look at the end join (G4), dispatch, until nothing changes."""
+        while run.end is None:
+            self.skip_and_ready(run, spec, at)
+            if self.join_status(run, spec.end.completes_when) == 'impossible':
+                self.enter_ending(run, spec, at)
+                return
+            if not self.dispatch(run, spec, at):
+                break
+        if run.end is None and all(n.state == 'done' for n in run.nodes.values()):
+            self.finish(run, EndCompleted(None))
+
+    def skip_and_ready(self, run: _Run, spec: Graph, at: Key) -> None:
+        """G2: a node whose join cannot hold is skipped; a join node whose join holds completes; a node whose join holds
+        is ready. Repeats until no node changes (a skip can make another node skip)."""
+        changed = True
+        while changed:
+            changed = False
+            for node in spec.nodes:
+                state = run.nodes[node.id]
+                if state.state != 'waiting':
+                    continue
+                join = self.node_join(node)
+                status = 'satisfied' if join is None else self.join_status(run, join)
+                match status:
+                    case 'pending':
+                        pass
+                    case 'impossible':
+                        state.state = 'done'
+                        state.view = ViewSkipped()
+                        state.end_window = at[0]
+                        changed = True
+                    case 'satisfied' if isinstance(node, JoinNode):
+                        state.state = 'done'
+                        state.view = ViewCompleted()
+                        state.end_window = at[0]
+                        changed = True
+                    case 'satisfied':
+                        state.state = 'ready'
+                        state.ready_window = at[0]
+
+    def dispatch(self, run: _Run, spec: Graph, at: Key) -> bool:
+        """Starts the ready nodes at `at`. Gives whether one of them ended at once (a signal wait that found its signal)."""
+        ready = [node for node in spec.nodes if run.nodes[node.id].state == 'ready']
+        ended_at_once = False
+        tasks = [node for node in ready if isinstance(node, TaskNode)]
+        for node in ready:
+            state = run.nodes[node.id]
+            match node:
+                case TaskNode():
+                    pass
+                case ChildNode(child=child):
+                    state.child = self.start_run(child, run, False, at[1])
+                    state.state = 'running'
+                case SleepNode(units=units):
+                    state.state = 'running'
+                    run.events.append(((at[0] + units, 0, TIMER_RANK), node.id))
+                case SignalWaitNode():
+                    ended_at_once = self.start_signal_node(run, node, state, at) or ended_at_once
+                case JoinNode():
+                    raise AssertionError('a join node completes when its join holds')
+        for node in self.order_batch(run, tasks):
+            self.start_task_node(run, node, run.nodes[node.id], at)
+        return ended_at_once
+
+    def order_batch(self, run: _Run, tasks: list[TaskNode]) -> list[TaskNode]:
+        """The order in which the task nodes of one wake-up were queued: the engine's order (`start_ranks`), a node that
+        never started after the ones that did, node order among equals."""
+        if len(tasks) < 2:
+            return tasks
+        ranks = self.choices.start_ranks
+        position = {node.id: index for index, node in enumerate(tasks)}
+        ordered = sorted(tasks, key=lambda node: (ranks.get(node.work.path, len(ranks)), position[node.id]))
+        members = tuple(node.id for node in tasks)
+        defaulted = all(node.work.path not in ranks for node in tasks)
+        self.choice_points.append(
+            OrderChoice(f'start_order:{run.path}:{",".join(members)}', members, tuple(n.id for n in ordered), defaulted)
+        )
+        return ordered
+
+    def start_task_node(self, run: _Run, node: TaskNode, state: _Node, at: Key) -> None:
+        step = self.start_step(run, node.work, 'queued', at[1])
         state.step = step
         state.view = step.view
-        state.end_window = step.end_window
-        state.state = 'done' if step.end_window <= self.window else 'running'
+        state.state = 'running'
+        run.events.append((step.attempts[-1].key, node.id))
         has_outcome = any(isinstance(b, OutcomeOf) for b in node.bind)
         if has_outcome and isinstance(node.waits_for, (AnyOf, QuorumOf)):
             self.snapshots.append(_Snapshot(run, node.id, self.window))
         elif node.bind:
             self.node_inputs.append(_NodeInput(run.path, node.id, None))
 
-    def start_signal_node(self, run: _Run, node: SignalWaitNode, state: _Node) -> None:
+    def start_signal_node(self, run: _Run, node: SignalWaitNode, state: _Node, at: Key) -> bool:
+        """Gives whether the node ended at once (a buffered signal was taken)."""
         taken = self.take_buffered(run, node.signal, node.match_key)
         if taken is not None:
             self.facts[taken.event_index].consumed_by = node.id
@@ -1124,38 +1341,54 @@ class _World:
             state.view = ViewCompleted()
             state.value = taken.payload
             state.has_value = True
-            state.end_window = self.window
-            return
+            state.end_window = at[0]
+            return True
         self.next_group += 1
         consumer = _Consumer(node.signal, node.match_key, node.id, self.window, self.next_group)
         run.consumers.append(consumer)
         state.consumer = consumer
         state.state = 'running'
+        return False
 
-    def try_finish_node(self, run: _Run, node: object, state: _Node) -> bool:
-        w = self.window
+    def enter_ending(self, run: _Run, spec: Graph, at: Key) -> None:
+        """G4, G9: the end join can no longer hold. Nodes that have no task run or child are skipped. Everything open is
+        ended: an attempt that has not begun is cancelled and none retries; a sleep and a signal wait are cancelled; a child
+        is cancelled with the run. Every attempt that ran before `at` stays. Then the run ends `EndJoinNotMet`."""
+        run.ending = True
+        for node in spec.nodes:
+            state = run.nodes[node.id]
+            match state.state:
+                case 'done':
+                    continue
+                case 'waiting' | 'ready':
+                    state.view = ViewSkipped()
+                case 'running':
+                    state.view = ViewCancelled('parent_ended')
+                    self.cancel_open_node(run, node, state, at)
+            state.state = 'done'
+            state.end_window = at[0]
+        run.events = []
+        self.finish(run, EndFailed(ViewEndJoinNotMet()))
+
+    def cancel_open_node(self, run: _Run, node: Node, state: _Node, at: Key) -> None:
         match node:
-            case TaskNode() | SleepNode():
-                assert state.end_window is not None
-                if state.end_window > w:
-                    return False
-                state.state = 'done'
-                state.view = state.view if isinstance(node, TaskNode) else ViewCompleted()
-                return True
+            case TaskNode():
+                step = state.step
+                assert step is not None
+                step.attempts = [a for a in step.attempts if a.key <= at]
+                step.natural_view = step.view = ViewCancelled('parent_ended')
+                step.end_window = step.attempts[-1].window if step.attempts else at[0]
             case ChildNode():
-                child = state.child
-                assert child is not None
-                if child.end is None:
-                    return False
-                state.state = 'done'
-                state.end_window = child.end_window
-                state.view = end_view(child.end)
-                return True
-            case _:
-                return False
+                assert state.child is not None
+                self.cancel_queue.append(_CancelRun(state.child))
+            case SleepNode() | SignalWaitNode():
+                pass
+            case JoinNode():
+                raise AssertionError('a join node is never running')
 
-    def signal_node_candidates(self) -> list[tuple[_Run, str, frozenset[str]]]:
-        found: list[tuple[_Run, str, frozenset[str]]] = []
+    def resolve_graph_signal_nodes(self) -> None:
+        """At the start of a window, after the outside events: a signal wait node that was open before the window ends by
+        its signal or by its timeout. Both facts are known now. It ends first in its window (rank `TIMER_RANK`)."""
         for run in self.runs:
             if run.end is not None or not isinstance(run.spec, Graph):
                 continue
@@ -1165,21 +1398,18 @@ class _World:
                     continue
                 consumer = state.consumer
                 due = self.window >= consumer.opened_at + node.until
-                delivered = consumer.delivered_event is not None
-                options: set[str] = {'signal'} if delivered else set()
+                options: set[str] = {'signal'} if consumer.delivered_event is not None else set()
                 if due:
                     options.add('timeout')
                 if options:
-                    found.append((run, node.id, frozenset(options)))
-        return found
+                    self.resolve_signal_node(run, node.id, frozenset(options))
+                    run.events.append(((self.window, 0, TIMER_RANK), node.id))
 
     def resolve_signal_node(self, run: _Run, node_id: str, allowed: frozenset[str]) -> None:
         state = run.nodes[node_id]
         consumer = state.consumer
         assert consumer is not None
         taken = self.pick(f'signal_wait:{run.path}.{node_id}', allowed) if len(allowed) > 1 else next(iter(allowed))
-        state.state = 'done'
-        state.end_window = self.window
         run.consumers = [c for c in run.consumers if c is not consumer]
         match taken:
             case 'signal':

@@ -4,7 +4,8 @@
 Where the promises allow more than one result, the model takes the engine's pick as an input (`model.Choices`) and checks
 that the pick is allowed. This module reads the picks from the observation, never from the model:
 
-- lost attempts: the attempts of a task run that ended by a loss code;
+- lost attempts: the attempts of a task run that ended by a loss code, with that code;
+- start ranks: the position of the first start of each task run in the ledger (the start order of siblings is a pick);
 - `wait_first:<path>:<statement>`: the winner that the body recorded in its summary entry;
 - `cancel_race:<path>`: `cancelled` when the step or run ended cancelled, else `natural`;
 - `signal_wait:<run>.<node>`: `signal` when the signal-wait node completed, else `timeout`;
@@ -43,17 +44,30 @@ def _object(value: object) -> JsonObject:
     return value
 
 
-def lost_attempts_of(works: JsonObject) -> dict[str, frozenset[int]]:
-    found: dict[str, frozenset[int]] = {}
+def lost_attempts_of(works: JsonObject) -> dict[str, dict[int, str]]:
+    """The attempts that ended by a loss code, by task run path: attempt number to end code."""
+    found: dict[str, dict[int, str]] = {}
     for path, work in works.items():
         attempts = _object(work)['attempts']
+        if attempts is None:
+            continue  # the attempts of this task run could not be read: `read_defects` has the defect
         assert isinstance(attempts, list)
-        lost = frozenset(
-            int(a['n']) for a in attempts if a['end'] == 'ended_by_horsies' and a['code'] in LOSS_CODE_TEXTS
-        )
+        lost = {
+            int(a['n']): str(a['code']) for a in attempts if a['end'] == 'ended_by_horsies' and a['code'] in LOSS_CODE_TEXTS
+        }
         if lost:
             found[path] = lost
     return found
+
+
+def start_ranks_of(observation: JsonObject) -> dict[str, int]:
+    """The position of the first body start of each path in the ledger (`starts` are in start order)."""
+    starts = _object(observation['ledger'])['starts']
+    assert isinstance(starts, list)
+    ranks: dict[str, int] = {}
+    for position, start in enumerate(starts):
+        ranks.setdefault(str(start['path']), position)
+    return ranks
 
 
 def entries_of(run: JsonObject) -> list[JsonObject]:
@@ -128,4 +142,5 @@ def choices_of(case: Case, observation: JsonObject) -> Choices:
         lost_attempts=lost_attempts_of(works),
         picks=picks,
         ended_sets=_ended_sets(case, observation),
+        start_ranks=start_ranks_of(observation),
     )

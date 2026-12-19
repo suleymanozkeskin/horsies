@@ -60,6 +60,10 @@ from tests.e2e.generated.case import (
 )
 from tests.e2e.generated.generate import generate
 from tests.e2e.generated.model import (
+    CASE_MODES,
+    CRASHED_ITS_CHILD_PROCESS,
+    LOST_WITH_SHARED_CHILD_PROCESS,
+    LOST_WITH_WORKER,
     NO_CHOICES,
     TIME_REACHED,
     Choices,
@@ -69,6 +73,7 @@ from tests.e2e.generated.model import (
     EndCancelled,
     EndedSetChoice,
     Expectation,
+    OrderChoice,
     PickChoice,
     ViewCancelled,
     ViewCompleted,
@@ -78,8 +83,10 @@ from tests.e2e.generated.model import (
     ViewSystem,
     end_json,
     expect,
+    loss_code_of_crash_point,
     view_json,
 )
+from tests.e2e.generated.palette_spec import CRASH_POINTS
 from tests.e2e.generated.validate import validate
 
 GENERATED_DIR: Final[pathlib.Path] = pathlib.Path(__file__).parent
@@ -192,7 +199,7 @@ def test_g05_a_raise_is_not_a_declared_error_and_is_not_retried() -> None:
 def test_g06_a_lost_attempt_is_retried_when_the_policy_lists_the_loss() -> None:
     """D05: a running task is retried when `retry_for` lists the loss. Attempt 1 is lost (a fault), attempt 2 succeeds."""
     case = case_of(durable('r', run_step('r.s0', 'gen_task_loss', OK)))
-    found = result(case, Choices(lost_attempts={'r.s0': frozenset({1})}))
+    found = result(case, Choices(lost_attempts={'r.s0': {1: LOST_WITH_WORKER}}))
     assert entries(found)[0]['view'] == COMPLETED_VIEW
     assert (found.works['r.s0'].attempts_min, found.works['r.s0'].attempts_max) == (2, 2)
     assert found.works['r.s0'].effect == 'required'
@@ -201,8 +208,8 @@ def test_g06_a_lost_attempt_is_retried_when_the_policy_lists_the_loss() -> None:
 def test_g07_a_lost_attempt_without_a_retry_ends_the_step_and_a_returned_outcome_fails_the_run() -> None:
     """D05: otherwise the step ends Failed(worker lost). `OnFailReturnOutcome` returns that outcome: the run ends FAILED."""
     case = case_of(durable('r', run_step('r.s0', 'gen_task_none', OK, on_fail=OnFailReturnOutcome())))
-    found = result(case, Choices(lost_attempts={'r.s0': frozenset({1})}))
-    lost = ViewSystem('ATTEMPT_LOST_WITH_WORKER')
+    found = result(case, Choices(lost_attempts={'r.s0': {1: LOST_WITH_WORKER}}))
+    lost = ViewSystem(LOST_WITH_WORKER)
     assert found.works['r.s0'].view == lost
     assert found.works['r.s0'].effect == 'absent'
     assert found.runs['r'].end == EndFailed(ViewOutcomeReturned(lost))
@@ -574,10 +581,138 @@ def test_g40_an_any_of_start_with_a_same_window_member_is_a_set_pick() -> None:
     assert only_a.node_inputs['r.n'] == ({'bound': 'outcome', 'node': 'b', 'view': {'class': 'node_not_ended'}},)
     both = result(case, Choices(ended_sets={key: frozenset({'a', 'b'})}))
     assert both.node_inputs['r.n'] == ({'bound': 'outcome', 'node': 'b', 'view': COMPLETED_VIEW},)
-    choice = both.choice_points[0]
-    assert isinstance(choice, EndedSetChoice)
+    choice = next(c for c in both.choice_points if isinstance(c, EndedSetChoice))
     assert choice.allows(frozenset({'a'})) and choice.allows(frozenset({'b'})) and choice.allows(frozenset({'a', 'b'}))
     assert not choice.allows(frozenset())
+
+
+# --- the graph ending (G4, G9; core test `graph::ending_drains_before_failed`) ---------------------------------------
+
+
+def _ranked(*paths: str) -> Choices:
+    """The start order that the engine took: the first path started first."""
+    return Choices(start_ranks={path: index for index, path in enumerate(paths)})
+
+
+def _two_roots() -> Case:
+    """Roots `x` (fails ERR_A) and `y` (completes) are ready at once. The end join needs both: `x` failing decides it."""
+    nodes = (task_node('x', 'r.x', None, declared('ERR_A')), task_node('y', 'r.y'))
+    return case_of(graph('r', nodes, 'y', Ref('x', False), Ref('y', False)))
+
+
+def test_g42_a_node_queued_but_not_begun_when_the_end_join_is_decided_is_cancelled_and_never_runs() -> None:
+    """G4: the end join cannot hold once `x` has failed; the graph enters its ending. `y` was queued after `x` and had not
+    begun: no attempt starts after the decision, so `y` ends cancelled with 0 attempts and applies no effect."""
+    found = result(_two_roots(), _ranked('r.x'))
+    assert found.runs['r'].end == EndFailed(ViewEndJoinNotMet())
+    assert found.works['r.y'].view == ViewCancelled('parent_ended')
+    assert (found.works['r.y'].attempts_min, found.works['r.y'].attempts_max) == (0, 0)
+    assert found.works['r.y'].effect == 'absent'
+    assert found.works['r.x'].view == ViewDeclared('ERR_A')
+
+
+def test_g43_the_other_start_order_runs_both_nodes_and_gives_the_same_end() -> None:
+    """Sibling start order is a pick: with `y` first, `y` completes and applies its effect before `x` fails. Both orders
+    conform; the end of the run is the same; the pick is recorded as an order choice."""
+    found = result(_two_roots(), _ranked('r.y', 'r.x'))
+    assert found.runs['r'].end == EndFailed(ViewEndJoinNotMet())
+    assert found.works['r.y'].view == ViewCompleted()
+    assert found.works['r.y'].effect == 'required'
+    order = next(c for c in found.choice_points if isinstance(c, OrderChoice))
+    assert (order.members, order.taken, order.defaulted) == (('x', 'y'), ('y', 'x'), False)
+
+
+def test_g44_nodes_without_a_rank_follow_the_ranked_ones_in_node_order() -> None:
+    """A node that never started has no rank. With no rank at all the order is node order and the choice says so."""
+    found = result(_two_roots())
+    order = next(c for c in found.choice_points if isinstance(c, OrderChoice))
+    assert (order.taken, order.defaulted) == (('x', 'y'), True)
+    assert found.works['r.y'].view == ViewCancelled('parent_ended')
+
+
+def test_g45_a_retry_that_is_due_after_the_decision_never_starts() -> None:
+    """G4: `z` fails ERR_A on attempt 1 and its policy retries it (a fast retry, one pass later). `x` fails in the first
+    pass, after `z`'s attempt 1: the decision comes before the retry, so `z` has 1 attempt and ends cancelled; the retry
+    that would have completed it never starts."""
+    z = TaskNode('z', work('r.z', 'gen_task_declared', declared('ERR_A'), OK), None, ())
+    nodes = (task_node('x', 'r.x', None, declared('ERR_A')), z)
+    case = case_of(graph('r', nodes, 'z', Ref('x', False), Ref('z', False)))
+    found = result(case, _ranked('r.z', 'r.x'))
+    assert found.works['r.z'].view == ViewCancelled('parent_ended')
+    assert (found.works['r.z'].attempts_min, found.works['r.z'].attempts_max) == (1, 1)
+    assert found.works['r.z'].effect == 'absent'
+
+
+def test_g46_the_ending_skips_a_node_that_was_never_dispatched_and_cancels_a_sleep() -> None:
+    """G9 (skips unstarted nodes), G4: `n` waits for `x` and is skipped (no task run). The sleep `s` of 3 units is open and
+    is cancelled. The run reaches its end in window 0, not window 3: no node is open."""
+    nodes = (
+        task_node('x', 'r.x', None, declared('ERR_A')),
+        task_node('n', 'r.n', AllOf((Ref('x', False),))),
+        SleepNode('s', 3, None),
+    )
+    case = case_of(graph('r', nodes, 'n', Ref('n', False), Ref('s', True)))
+    found = result(case)
+    assert found.runs['r'].end == EndFailed(ViewEndJoinNotMet())
+    assert found.runs['r'].end_window == 0
+    assert set(found.works) == {'r.x'}
+
+
+def test_g47_the_ending_cancels_a_child_run_that_is_still_open() -> None:
+    """G4, G9 (a parent's end cancels its open child): the child sleeps 2 units; `x` fails in window 0; the child ends
+    cancelled in window 0 and the graph ends then."""
+    child = durable('r.c', Sleep(2))
+    nodes = (task_node('x', 'r.x', None, declared('ERR_A')), ChildNode('c', child, None))
+    case = case_of(graph('r', nodes, 'x', Ref('x', False), Ref('c', True)))
+    found = result(case)
+    assert found.runs['r.c'].end == EndCancelled()
+    assert found.runs['r.c'].end_window == 0
+    assert found.runs['r'].end_window == 0
+
+
+def test_g48_a_graph_whose_end_join_holds_still_runs_every_node() -> None:
+    """G4 speaks of a failing graph only (`GraphEnd`: the graph completes when the join holds after every node ended): with
+    the join met by `a`, the slow node `s` still runs to its end in window 3."""
+    nodes = (task_node('a', 'r.a'), SleepNode('s', 3, None))
+    found = result(case_of(graph('r', nodes, 'a', Ref('a', False), Ref('s', True))))
+    assert found.runs['r'].end == EndCompleted({'path': 'r.a'})
+    assert found.runs['r'].end_window == 3
+
+
+# --- loss codes by crash point (R10, D05) -----------------------------------------------------------------------
+
+TASK_TAKING_POINTS: Final[dict[str, str]] = {
+    'CHILD_PROCESS_DIES_IN_BODY': CRASHED_ITS_CHILD_PROCESS,
+    'AFTER_BEGIN_COMMIT': LOST_WITH_WORKER,
+    'BEFORE_END_COMMIT': LOST_WITH_WORKER,
+    'AFTER_WAKE_UP_BEGIN_COMMIT': LOST_WITH_WORKER,
+    'BEFORE_WAKE_UP_SLICE_COMMIT': LOST_WITH_WORKER,
+    'AFTER_FRONTIER_COMMIT': LOST_WITH_WORKER,
+}
+
+
+def test_g49_each_crash_point_gives_one_loss_code_in_each_mode() -> None:
+    """R10: a child that dies in its body (one occupant) ends its attempt `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`; a worker or an
+    engine that dies before the end is written ends it `ATTEMPT_LOST_WITH_WORKER`; the other points take no attempt."""
+    for mode in CASE_MODES:
+        for point in CRASH_POINTS:
+            assert loss_code_of_crash_point(point, mode) == TASK_TAKING_POINTS.get(point), (mode, point)
+
+
+def test_g50_the_view_of_a_lost_attempt_carries_the_code_that_the_engine_gave() -> None:
+    """D05: the step ends `Failed` with the code of its lost attempt. A crash of the child gives its own code."""
+    case = case_of(durable('r', run_step('r.s0', 'gen_task_none', OK, on_fail=OnFailReturnOutcome())))
+    found = result(case, Choices(lost_attempts={'r.s0': {1: CRASHED_ITS_CHILD_PROCESS}}))
+    assert found.works['r.s0'].view == ViewSystem(CRASHED_ITS_CHILD_PROCESS)
+    assert found.runs['r'].end == EndFailed(ViewOutcomeReturned(ViewSystem(CRASHED_ITS_CHILD_PROCESS)))
+
+
+def test_g51_a_loss_code_that_no_crash_point_gives_is_refused() -> None:
+    """A lost attempt with a code from outside the table of its mode is a choice that breaks a rule: `LOST_WITH_SHARED_CHILD
+    _PROCESS` needs two or more occupants in the child, and the test runtime gives one."""
+    case = case_of(durable('r', run_step('r.s0', 'gen_task_none', OK)))
+    refused = expect(case, Choices(lost_attempts={'r.s0': {1: LOST_WITH_SHARED_CHILD_PROCESS}}))
+    assert isinstance(refused, ChoiceRefused) and refused.subject == 'r.s0'
 
 
 # --- refusals (the model never guesses) -------------------------------------------------------------------------
@@ -586,9 +721,9 @@ def test_g40_an_any_of_start_with_a_same_window_member_is_a_set_pick() -> None:
 def test_g41_choices_that_break_a_rule_are_refused_with_subject_and_cause() -> None:
     """O11: a database step has no lost attempt. Also refused: a lost attempt that never ran, a pick outside the allowed set."""
     database = RunStep('database', work('r.s0', 'gen_db_step'), CONTINUE)
-    refused = expect(case_of(durable('r', database)), Choices(lost_attempts={'r.s0': frozenset({1})}))
+    refused = expect(case_of(durable('r', database)), Choices(lost_attempts={'r.s0': {1: LOST_WITH_WORKER}}))
     assert isinstance(refused, ChoiceRefused) and refused.subject == 'r.s0'
-    never_ran = expect(case_of(durable('r', run_step('r.s0'))), Choices(lost_attempts={'r.s0': frozenset({2})}))
+    never_ran = expect(case_of(durable('r', run_step('r.s0'))), Choices(lost_attempts={'r.s0': {2: LOST_WITH_WORKER}}))
     assert isinstance(never_ran, ChoiceRefused) and 'never run' in never_ran.cause
     body = (StartStep('L1', work('r.s0')), StartStep('L2', work('r.s1')), WaitFirst((PendingMember('L1'), PendingMember('L2')), 1))
     outside = expect(case_of(durable('r', *body)), Choices(picks={'wait_first:r:2': 'L9'}))
