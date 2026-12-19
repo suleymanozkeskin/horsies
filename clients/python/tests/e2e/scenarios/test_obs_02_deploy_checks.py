@@ -1,0 +1,205 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Scenario OBS-02: deploy checks. `ops.check_live` and `horsies check --live` with open runs that a deploy would break,
+a database URL that the configuration refuses, a port with no server, and work that no live worker serves."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import subprocess
+import sys
+from datetime import timedelta
+from typing import Any, Final
+
+import pytest
+
+import horsies
+from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios.conftest import Scenario
+from tests.e2e.scenarios.harness import PYTHON_ROOT, open_app, when_range_open
+from tests.e2e.scenarios.helpers_a import check_fresh_app_reads, live_worker_id
+from tests.e2e.scenarios.helpers_h import wait_suspended_in
+from tests.e2e.scenarios.programs.deploy_check import (
+    BUILD_VARIABLE,
+    NOTICE_BUILD,
+    PERMIT_BUILD,
+    PERMIT_WORKFLOW,
+    SHARED_WORKER_BUILD,
+    URL_VARIABLE,
+    VERDICT_SIGNAL,
+    Filed,
+    Permit,
+    Verdict,
+    program,
+)
+
+LOCATOR: Final = 'tests.e2e.scenarios.programs.deploy_check:app'
+CLI_BOUND: Final = timedelta(seconds=60)
+"""The longest run of one `horsies check --live` process: the import of the app, one connect and the reads of the live
+phases (one connect attempt waits at most 10 s)."""
+END_BOUND: Final = timedelta(seconds=60)
+EXIT_OK: Final = 0
+EXIT_FINDINGS: Final = 1
+EXIT_REFUSED: Final = 2
+EXIT_TRANSIENT: Final = 3
+EXIT_IMPORT_ERROR: Final = 5
+"""The exit codes of `horsies check` (clients/python/horsies/core/cli.py): none, findings only, a problem, a transient
+fault, and an app module that raised."""
+UNREACHABLE_URL: Final = 'postgresql://postgres:unused@127.0.0.1:1/horsies'
+"""A URL whose port has no server (port 1); it holds a password, so the connect reads no password source."""
+P1, P2 = 'P1', 'P2'
+
+
+async def run_check(url: str, build: int) -> subprocess.CompletedProcess[str]:
+    """`horsies check <locator> --live` as a process, on the database `url`, for build `build`."""
+    environment = {k: v for k, v in os.environ.items() if k not in ('HORSIES_FORCE_COLOR', 'FORCE_COLOR')}
+    environment.update(
+        {'NO_COLOR': '1', 'PYTHONPATH': str(PYTHON_ROOT), URL_VARIABLE: url, BUILD_VARIABLE: str(build)}
+    )
+    return await asyncio.to_thread(
+        subprocess.run,
+        [sys.executable, '-m', 'horsies.core.cli', 'check', LOCATOR, '--live'],
+        env=environment, cwd=str(PYTHON_ROOT), capture_output=True, text=True, timeout=CLI_BOUND.total_seconds(),
+        check=False,
+    )
+
+
+def problems_of(checked: Any) -> dict[horsies.CheckProblemCode, list[Any]]:
+    assert isinstance(checked, horsies.LiveCheckFoundProblems), checked
+    found: dict[horsies.CheckProblemCode, list[Any]] = {}
+    for problem in checked.problems:
+        found.setdefault(problem.code, []).append(problem)
+    return found
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_obs_02_check_live_names_what_a_deploy_would_break_and_the_command_exits_by_the_kind_of_problem(
+    scenario: Scenario,
+) -> None:
+    permit, notice = program(PERMIT_BUILD), program(NOTICE_BUILD)
+    url = scenario.url
+    worker = scenario.workers.start(LOCATOR, name='w3', env={URL_VARIABLE: url, BUILD_VARIABLE: str(SHARED_WORKER_BUILD)})
+    async with open_app(permit.definitions, url) as app, open_app(notice.definitions, url) as app_notice:
+        await live_worker_id(app, worker.pid)
+
+        # The test server has settings of its own that the live check names (they have the subject `server`); they are
+        # the same in every check of this scenario. Every other problem belongs to the program.
+        baseline = server_problems(await app.ops.check_live())
+        runs: dict[str, Any] = {}
+        for label in (P1, P2):
+            started = await when_range_open(lambda label=label: app.start(permit.permit_review, Permit(permit_id=label)))
+            assert isinstance(started, horsies.Started), started
+            runs[label] = started.run
+            await wait_suspended_in(app, started.run, horsies.StepKind.WAIT_FOR_FIRST, what=f'{label} waiting for its verdict')
+
+        # check_live of the build that the runs were made on: nothing beyond the server's own settings. Of the build that
+        # drops their version, their signal and the tasks that they wait on: one problem for each, with its subject.
+        same_build = await app.ops.check_live()
+        assert server_problems(same_build) == baseline
+        assert program_problems(same_build) == []
+        dropping = await app_notice.ops.check_live()
+        assert server_problems(dropping) == baseline
+        removed = [(p.code, p.severity, p.subject.text, p.detail) for p in program_problems(dropping)]
+        workflow_version = f'workflow {PERMIT_WORKFLOW} version 1'
+        waits_on = f'{workflow_version} waits on it; this build does not declare it'
+        assert removed == [
+            (horsies.CheckProblemCode.VERSION_WITH_OPEN_RUNS_REMOVED, 'PROBLEM', workflow_version,
+             '2 open runs; this build does not declare the version'),
+            (horsies.CheckProblemCode.AWAITED_SIGNAL_REMOVED, 'PROBLEM', f'workflow {PERMIT_WORKFLOW} signal {VERDICT_SIGNAL}',
+             '2 runs await it; this build does not declare it'),
+            (horsies.CheckProblemCode.REFERENCED_TASK_REMOVED, 'PROBLEM', permit.file_permit.name, waits_on),
+            (horsies.CheckProblemCode.REFERENCED_TASK_REMOVED, 'PROBLEM', permit.lookup.name, waits_on),
+        ], removed
+
+        # The command: the exit code says the worst kind of problem (none 0, findings 1, problems 2) and the lines name
+        # each problem. The build that drops the version exits 2 and prints the four problems of the program.
+        same_run = await run_check(url, PERMIT_BUILD)
+        assert same_run.returncode == expected_exit(baseline), (same_run.returncode, same_run.stderr)
+        assert 'VERSION_WITH_OPEN_RUNS_REMOVED' not in same_run.stderr
+        drop_run = await run_check(url, NOTICE_BUILD)
+        assert drop_run.returncode == EXIT_REFUSED, (drop_run.returncode, drop_run.stderr)
+        for code, _, subject, detail in removed:
+            assert f'[PROBLEM] {code.value} ({subject}): {detail}' in drop_run.stderr, (code, drop_run.stderr)
+
+        # A URL that the configuration refuses never reaches the database: the app module raises (exit 5) and the
+        # message names the cause. A port with no server is a transient fault of the connect (exit 3).
+        scheme = await run_check('postgresql+psycopg://postgres@127.0.0.1:55433/postgres', PERMIT_BUILD)
+        assert scheme.returncode == EXIT_IMPORT_ERROR and 'invalid database_url scheme "postgresql+psycopg"' in scheme.stderr, scheme
+        setting = await run_check(f'{url}?keepalives=1', PERMIT_BUILD)
+        assert setting.returncode == EXIT_IMPORT_ERROR and 'the parameter keepalives is refused' in setting.stderr, setting
+        unreachable = await run_check(UNREACHABLE_URL, PERMIT_BUILD)
+        assert unreachable.returncode == EXIT_TRANSIENT and 'DATABASE_UNREACHABLE' in unreachable.stderr, unreachable
+        for refused in (scheme, setting, unreachable):
+            assert refused.stdout == '', refused
+
+        # Work that no live worker serves. The live worker has shared async children only: a task of the isolated
+        # route waits, and the check says so. After the worker stops, a task of the shared async route waits too.
+        registrar = scenario.workers.start(
+            'tests.e2e.scenarios.programs.deploy_check:registrar_app', name='registrar', env={URL_VARIABLE: url}
+        )
+        await live_worker_id(app, registrar.pid)
+        registrar.terminate()
+        isolated = await app.send(permit.isolated_report, Permit(permit_id='R1'))
+        assert isinstance(isolated, horsies.Sent), isolated
+        with_worker = route_problems(await app.ops.check_live())
+        assert list(with_worker) == ['queue default ISOLATED'], with_worker
+        assert 'no live worker serves the route' in with_worker['queue default ISOLATED'].detail
+        assert with_worker['queue default ISOLATED'].severity == 'FINDING'
+        worker.terminate()
+        shared = await app.send(permit.lookup, Permit(permit_id='R2'))
+        assert isinstance(shared, horsies.Sent), shared
+        without_worker = route_problems(await app.ops.check_live())
+        assert sorted(without_worker) == ['queue default ISOLATED', 'queue default SHARED_ASYNC'], without_worker
+
+        # The worker comes back: the waiting task is served, the verdicts complete both permits, and the task of the
+        # isolated route, which nobody serves, is cancelled.
+        worker2 = scenario.workers.start(LOCATOR, name='w3b', env={URL_VARIABLE: url, BUILD_VARIABLE: str(SHARED_WORKER_BUILD)})
+        await live_worker_id(app, worker2.pid)
+        assert isinstance(await app.wait(shared.run, max_wait=END_BOUND), horsies.Completed)
+        for label in (P1, P2):
+            sent = await app.signal(runs[label], Verdict(officer=f'officer-{label}'), match_key=label)
+            assert isinstance(sent, horsies.Signaled), (label, sent)
+        ends: list[tuple[Any, object]] = []
+        for label in (P1, P2):
+            end = await app.wait(runs[label], max_wait=END_BOUND)
+            assert end == horsies.Completed(Filed(permit_id=label, officer=f'officer-{label}')), (label, end)
+            await inv.check_workflow_end(app, runs[label], horsies.RunEndKind.COMPLETED, end)
+            ends.append((runs[label], end))
+        await check_fresh_app_reads(permit.definitions, url, ends)
+        cancelled = await app.cancel(isolated.run, reason='no worker serves the isolated route')
+        assert isinstance(cancelled, horsies.Applied), cancelled
+        inv.check_effects_once(url, {'lookup': {P1, P2, 'R2'}, 'file': {P1, P2}})
+        await inv.check_no_stuck_run(app)
+        assert program_problems(await app.ops.check_live()) == []
+
+
+def server_problems(checked: Any) -> list[tuple[Any, str, str, str]]:
+    """The problems of the live check that name the server, as (code, severity, subject, detail)."""
+    if isinstance(checked, horsies.LiveCheckPassed):
+        return []
+    assert isinstance(checked, horsies.LiveCheckFoundProblems), checked
+    return [(p.code, p.severity, p.subject.text, p.detail) for p in checked.problems if p.subject.text == 'server']
+
+
+def program_problems(checked: Any) -> list[Any]:
+    """The problems of the live check that do not name the server, in the order of the check."""
+    if isinstance(checked, horsies.LiveCheckPassed):
+        return []
+    assert isinstance(checked, horsies.LiveCheckFoundProblems), checked
+    return [p for p in checked.problems if p.subject.text != 'server']
+
+
+def route_problems(checked: Any) -> dict[str, Any]:
+    """The waiting-work-on-an-unserved-route problems by route subject (`queue default ISOLATED`)."""
+    return {
+        p.subject.text: p for p in program_problems(checked) if p.code is horsies.CheckProblemCode.WAITING_WORK_ON_UNSERVED_ROUTE
+    }
+
+
+def expected_exit(server: list[tuple[Any, str, str, str]]) -> int:
+    """The exit code that the command gives for a check with only the server's own problems: the contract of the command
+    (problems 2, findings only 1, none 0)."""
+    if any(severity == 'PROBLEM' for _, severity, _, _ in server):
+        return EXIT_REFUSED
+    return EXIT_FINDINGS if server else EXIT_OK
