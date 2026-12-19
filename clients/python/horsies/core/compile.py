@@ -67,8 +67,10 @@ if TYPE_CHECKING:
         DatabaseStepTask,
         Definitions,
         EndHook,
+        ExecutionKind,
         Graph,
         KeyedRunLimit,
+        OnStopRequest,
         Retention,
         Retry,
         RunLimit,
@@ -175,6 +177,22 @@ def _collect_queue_declarations(definitions: Definitions) -> list[BridgeDict]:
     ]
 
 
+def _compiled_cancel_grace_micros(
+    kind: ExecutionKind,
+    on_stop_request: OnStopRequest | None,
+    cancel_grace: timedelta | None,
+) -> int | None:
+    """The stored `cancel_grace_micros` of a task, as the core reads it for its stop request choice: an isolated task
+    with `LEAVE_TO_BODY` stores none, every other task with a grace stores its microsecond count."""
+    from horsies._definitions import ExecutionKind, OnStopRequest
+
+    if cancel_grace is None:
+        return None
+    if kind is ExecutionKind.ISOLATED and on_stop_request is OnStopRequest.LEAVE_TO_BODY:
+        return None
+    return td_us(cancel_grace)
+
+
 def compile_app_definitions(
     definitions: Definitions,
     *,
@@ -235,7 +253,7 @@ def compile_app_definitions(
                     'execution_mode': t._execution.kind.value,
                     'run_limit': _run_limit_binding(t._run_limit),
                     'timeout_micros': td_us(t._timeout),
-                    'cancel_grace_micros': None if t._execution._cancel_grace is None else td_us(t._execution._cancel_grace),
+                    'cancel_grace_micros': _compiled_cancel_grace_micros(t._execution.kind, t._execution._on_stop_request, t._execution._cancel_grace),
                     'retry': retry_dict(t._retry),
                     'declared_error_codes': decl_codes,
                     'published_value_names': [p.name for p in t._published],

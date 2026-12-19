@@ -119,6 +119,41 @@ def test_an_async_def_task_keeps_its_name_and_compiles_with_its_timeout_its_grac
     assert entry['execution_mode'] == 'SHARED_ASYNC'  # pyright: ignore[reportIndexIssue]
 
 
+def test_an_isolated_task_with_leave_to_body_compiles_no_cancel_grace_and_kill_after_grace_keeps_it() -> None:
+    grace = timedelta(milliseconds=1500)
+
+    @horsies.task(
+        'fs3_isolated_left',
+        execution=Execution.ISOLATED,
+        timeout=timedelta(seconds=5),
+        cancel_grace=grace,
+        on_stop_request=horsies.OnStopRequest.LEAVE_TO_BODY,
+        retry=Retry.none(),
+        retention=Retention.days(7),
+    )
+    async def left(attempt: horsies.AsyncAttempt, value: int) -> TaskResult[int]:
+        _ = attempt
+        return Ok(value)
+
+    @horsies.task(
+        'fs3_isolated_killed',
+        execution=Execution.ISOLATED,
+        timeout=timedelta(seconds=5),
+        cancel_grace=grace,
+        on_stop_request=horsies.OnStopRequest.KILL_AFTER_GRACE,
+        retry=Retry.none(),
+        retention=Retention.days(7),
+    )
+    async def killed(attempt: horsies.AsyncAttempt, value: int) -> TaskResult[int]:
+        _ = attempt
+        return Ok(value)
+
+    compiled, _checks = compile_mod.compile_app_definitions(Definitions(tasks=(left, killed)))
+    entries = compiled['tasks']  # pyright: ignore[reportGeneralTypeIssues]
+    assert [entry['name'] for entry in entries] == ['fs3_isolated_left', 'fs3_isolated_killed']  # pyright: ignore[reportIndexIssue]
+    assert [entry['cancel_grace_micros'] for entry in entries] == [None, 1_500_000]  # pyright: ignore[reportIndexIssue]
+
+
 def test_a_task_with_a_one_character_name_passes_the_check_and_compiles_under_that_name() -> None:
     task = _task('a')
     assert isinstance(horsies.check(Definitions(tasks=(task,))), horsies.Ok)
