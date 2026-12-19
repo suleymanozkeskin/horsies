@@ -385,7 +385,15 @@ impl WakeUpCommitter for PostgresWakeUpCommitter {
                                 worker_id: request.worker_id,
                                 claim_generation: request.claim_generation,
                                 steps_recorded: request.steps_recorded,
-                                next_due_at: request.next_due_at.unwrap_or_else(Utc::now),
+                                // The turn gives every re-arm its due time
+                                // (`WakeUpBodyDecision::ReArm`).
+                                next_due_at: request.next_due_at.unwrap_or_else(|| {
+                                    panic!(
+                                        "the re-arm commit of workflow run {} generation {} has \
+                                         no due time",
+                                        request.workflow_run_id, request.claim_generation
+                                    )
+                                }),
                                 next_route_id: request.next_route_id,
                             },
                         )

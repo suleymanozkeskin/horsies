@@ -598,8 +598,23 @@ async fn apply_inbox_item(
         1 => apply_step_or_child_end(tx, cx, state, item, DroppedInboxKind::StepEnded).await,
         3 => apply_step_or_child_end(tx, cx, state, item, DroppedInboxKind::ChildEnded).await,
         4 => apply_command(tx, cx, state, item).await,
-        _ => Ok(()),
+        2 | 5 | 6 => Ok(()),
+        _ => Err(inbox_shape_defect(cx, item, "has no kind 1 to 6")),
     }
+}
+
+/// The defect of the inbox item `item` that breaks the CHECK
+/// `horsies_workflow_run_inbox_shape_by_kind`: `what` says how. Pure.
+fn inbox_shape_defect(cx: &Phase1Context<'_>, item: &InboxItemRow, what: &str) -> BrokerError {
+    RowDecodeError::Shape {
+        statement: LOAD_INBOX_ITEMS.name(),
+        reason: format!(
+            "inbox item {} (kind {}) of workflow run {} {what} (CHECK \
+             horsies_workflow_run_inbox_shape_by_kind)",
+            item.seq, item.kind, cx.begun.workflow_run_id
+        ),
+    }
+    .into()
 }
 
 /// Ends the open step that a step task (kind 1) or a child (kind 3) ended.
@@ -611,7 +626,11 @@ async fn apply_step_or_child_end(
     dropped: DroppedInboxKind,
 ) -> Result<(), BrokerError> {
     let (Some(sseq), Some(okind)) = (item.step_seq, item.outcome_kind) else {
-        return Ok(());
+        return Err(inbox_shape_defect(
+            cx,
+            item,
+            "has no step or no outcome kind",
+        ));
     };
     let Some(&idx) = state.step_index_by_seq.get(&sseq) else {
         return Ok(());
@@ -630,8 +649,15 @@ async fn apply_step_or_child_end(
     }
     let new_state = match okind {
         1 => DurableStepState::Succeeded,
+        2 => DurableStepState::Failed,
         3 => DurableStepState::Cancelled,
-        _ => DurableStepState::Failed,
+        _ => {
+            return Err(inbox_shape_defect(
+                cx,
+                item,
+                "has no outcome kind 1, 2 or 3",
+            ))
+        }
     };
     // For child workflow ended (kind = 3), mirror the child's
     // `result_or_error` into `horsies_workflow_run_step_outcomes_<leaf>`
@@ -926,7 +952,11 @@ async fn apply_command(
             resume_run_by_parent(tx, cx, state).await?;
         }
         Some(3) | Some(5) => enter_ending_by_command(tx, cx, state, item).await?,
-        _ => {}
+        // A pause, a resume, an unblock or a parent's cascade that the run's
+        // state does not take, and a pending version move (6), change nothing
+        // here.
+        Some(1 | 2 | 4 | 6 | 7 | 8) => {}
+        Some(_) | None => return Err(inbox_shape_defect(cx, item, "has no command 1 to 8")),
     }
     Ok(())
 }

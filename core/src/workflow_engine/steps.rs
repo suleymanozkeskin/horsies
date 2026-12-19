@@ -1033,8 +1033,16 @@ pub async fn execute_graph_wake_up(
             }
         };
 
-        let origin_code =
-            WorkflowOrigin::from_db_code(initial_run.origin).unwrap_or(WorkflowOrigin::CallerStart);
+        let Some(origin_code) = WorkflowOrigin::from_db_code(initial_run.origin) else {
+            return Err(RowDecodeError::Shape {
+                statement: LOAD_RUN_LEAF,
+                reason: format!(
+                    "workflow run {} has origin {}, outside its CHECK (1 to 7)",
+                    initial_run.id, initial_run.origin
+                ),
+            }
+            .into());
+        };
         let origin = crate::workflow_engine::durable::origin::OriginFacts {
             run: initial_run.id,
             origin: origin_code,
@@ -1555,7 +1563,7 @@ async fn commit_stage2_build_and_dispatch_in(
                     static_limit_keys_by_seq.insert(node.step_seq, k.clone());
                 }
             }
-            _ => {}
+            GraphNodeKind::Sleep(_) | GraphNodeKind::SignalWait(_) | GraphNodeKind::Join => {}
         }
     }
 
@@ -1815,7 +1823,11 @@ async fn execute_stage1_slice_in(
             // Kind 1: Task step ended.
             1 => {
                 let Some(seq) = item.step_seq else {
-                    continue;
+                    return Err(inbox_shape_defect(
+                        begun.workflow_run_id,
+                        item,
+                        "has no step",
+                    ));
                 };
                 let Some(step) = steps.get_mut(&seq) else {
                     continue;
@@ -1835,8 +1847,15 @@ async fn execute_stage1_slice_in(
                 }
                 let new_state = match item.outcome_kind {
                     Some(1) => 4_i16,
+                    Some(2) => 5_i16,
                     Some(3) => 7_i16,
-                    _ => 5_i16,
+                    Some(_) | None => {
+                        return Err(inbox_shape_defect(
+                            begun.workflow_run_id,
+                            item,
+                            "has no step outcome kind 1, 2 or 3",
+                        ))
+                    }
                 };
                 step.state = new_state;
                 step.ended_at = Some(db_now);
@@ -1876,7 +1895,11 @@ async fn execute_stage1_slice_in(
             // Kind 3: Child workflow ended.
             3 => {
                 let Some(seq) = item.step_seq else {
-                    continue;
+                    return Err(inbox_shape_defect(
+                        begun.workflow_run_id,
+                        item,
+                        "has no step",
+                    ));
                 };
                 let Some(step) = steps.get_mut(&seq) else {
                     continue;
@@ -1949,8 +1972,14 @@ async fn execute_stage1_slice_in(
                     let (err_code_str, envelope) = match child_payload {
                         Some(raw) if is_step_error_envelope(&raw) => {
                             let code = decode_step_error_envelope(&raw)
-                                .map(|e| e.code)
-                                .unwrap_or_else(|_| "END_JOIN_NOT_MET".to_owned());
+                                .map_err(|err| RowDecodeError::Shape {
+                                    statement: LOAD_RUN_LEAF,
+                                    reason: format!(
+                                        "child workflow run {child_id:?} of step {seq} stores an \
+                                         error envelope that does not decode: {err}"
+                                    ),
+                                })?
+                                .code;
                             (code, raw)
                         }
                         _ => {
@@ -2298,9 +2327,28 @@ async fn execute_stage1_slice_in(
                         });
                     }
                 }
-                _ => {}
+                // A pause, a resume, an unblock or a parent's cascade that the
+                // run's state does not take, and a pending version move (6),
+                // change nothing here.
+                Some(1 | 2 | 4 | 6 | 7 | 8) => {}
+                Some(_) | None => {
+                    return Err(inbox_shape_defect(
+                        begun.workflow_run_id,
+                        item,
+                        "has no command 1 to 8",
+                    ))
+                }
             },
-            _ => {}
+            // A change (5) or a reply (6) answers a durable function's wait; the
+            // graph consumes it.
+            5 | 6 => {}
+            _ => {
+                return Err(inbox_shape_defect(
+                    begun.workflow_run_id,
+                    item,
+                    "has no kind 1 to 6",
+                ))
+            }
         }
     }
 
@@ -3638,10 +3686,20 @@ fn build_upstream_outcome_map(
                     }
                 }
                 5 => {
-                    let env = outcomes
+                    // Every writer of a failed step writes its outcome row with its
+                    // error envelope (CHECK horsies_workflow_run_step_outcomes_code_by_kind).
+                    let Some(env) = outcomes
                         .get(&node.step_seq)
                         .and_then(|o| o.envelope.clone())
-                        .unwrap_or_else(|| encode_step_error_envelope("STEP_FAILED", None, None));
+                    else {
+                        return Err(QuarantineDetail::record_unreadable(
+                            UnreadableRecord::StepOutcome,
+                            &format!(
+                                "failed step {} ({}) has no stored error envelope",
+                                node.step_seq, node.node_id
+                            ),
+                        ));
+                    };
                     let decoded = decode_step_error_envelope(&env).ok();
                     let cancel_cause = decoded
                         .as_ref()
@@ -3686,10 +3744,17 @@ fn build_upstream_outcome_map(
                         released_at,
                     }
                 }
-                _ => UpstreamStepOutcome::NotEnded {
-                    node_id: node.node_id.clone(),
-                    step_seq: node.step_seq,
-                },
+                // `visible_ended` holds a state of at least 4; the CHECK
+                // horsies_workflow_run_steps_state_known holds 1 to 8.
+                other => {
+                    return Err(QuarantineDetail::record_unreadable(
+                        UnreadableRecord::StepOutcome,
+                        &format!(
+                            "step {} ({}) has the state {other}, outside 1 to 8",
+                            node.step_seq, node.node_id
+                        ),
+                    ))
+                }
             }
         };
         map.insert(node.step_seq, val);
@@ -4408,6 +4473,20 @@ fn decode_inbox_rows(rows: &[crate::db::Row]) -> Result<Vec<InboxRow>, BrokerErr
     Ok(out)
 }
 
+/// The defect of the inbox item `item` of run `workflow_run_id` that breaks
+/// the CHECK `horsies_workflow_run_inbox_shape_by_kind`: `what` says how. Pure.
+fn inbox_shape_defect(workflow_run_id: Uuid, item: &InboxRow, what: &str) -> BrokerError {
+    RowDecodeError::Shape {
+        statement: LOAD_INBOX_ITEMS.name(),
+        reason: format!(
+            "inbox item {} (kind {}) of workflow run {workflow_run_id} {what} (CHECK \
+             horsies_workflow_run_inbox_shape_by_kind)",
+            item.seq, item.kind
+        ),
+    }
+    .into()
+}
+
 /// The widest task policy of the cascade cancels (kind 4, command 3) among
 /// the inbox `items` of run `workflow_run_id`: `IncludeRunning` when one
 /// cancel includes running steps, as the slice widens an ending; `None`
@@ -4543,6 +4622,19 @@ async fn load_all_steps_in(
         let match_key_digests: Option<Vec<Option<Uuid>>> = row
             .try_get("signal_match_key_digests")
             .map_err(col("signal_match_key_digests"))?;
+        // The step flush writes the three counters of every graph step.
+        let (Some(remaining_dependencies), Some(succeeded_dependencies), Some(failed_dependencies)) =
+            (rem, succ, fail)
+        else {
+            return Err(RowDecodeError::Shape {
+                statement: "graph_steps_load_all_steps",
+                reason: format!(
+                    "graph step {step_seq} of workflow run {workflow_run_id} has the dependency \
+                     counters {rem:?}, {succ:?}, {fail:?}: the step flush writes all three"
+                ),
+            }
+            .into());
+        };
         map.insert(
             step_seq,
             StepRow {
@@ -4561,9 +4653,9 @@ async fn load_all_steps_in(
                 input_rank_bound: row
                     .try_get("input_rank_bound")
                     .map_err(col("input_rank_bound"))?,
-                remaining_dependencies: rem.unwrap_or(0),
-                succeeded_dependencies: succ.unwrap_or(0),
-                failed_dependencies: fail.unwrap_or(0),
+                remaining_dependencies,
+                succeeded_dependencies,
+                failed_dependencies,
                 static_input: row.try_get("static_input").map_err(col("static_input"))?,
                 signal_wait: StepSignalWait::from_columns(
                     step_seq,
@@ -4917,7 +5009,7 @@ async fn load_registry_lookup_in(
             GraphNodeKind::ChildWorkflow(spec) => {
                 child_wf_names.insert(spec.workflow_name.clone());
             }
-            _ => {}
+            GraphNodeKind::Sleep(_) | GraphNodeKind::SignalWait(_) | GraphNodeKind::Join => {}
         }
     }
 
@@ -5999,6 +6091,29 @@ mod upstream_outcome_tests {
                 released_at,
             }
         );
+    }
+
+    /// The engine once gave a downstream step the made-up code `STEP_FAILED`.
+    #[test]
+    fn a_failed_step_without_its_error_envelope_is_an_unreadable_record_not_step_failed() {
+        let ended_at = DateTime::from_timestamp_micros(1_700_000_000_000_001).expect("time");
+        let mut steps = released_step(None, Some(ended_at));
+        let step = steps.get_mut(&1).expect("the step");
+        step.kind = 1;
+        step.state = 5;
+        step.state_in_leaf = 5;
+        let refused = outcomes_of(&steps).expect_err("a refusal");
+        match refused {
+            QuarantineDetail::RecordUnreadable {
+                record: UnreadableRecord::StepOutcome,
+                cause,
+            } => assert!(
+                cause.as_str().contains("failed step 1"),
+                "{}",
+                cause.as_str()
+            ),
+            other => panic!("expected an unreadable step outcome, got {other:?}"),
+        }
     }
 
     #[test]

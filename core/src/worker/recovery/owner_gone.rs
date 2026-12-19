@@ -27,12 +27,15 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::core_rows::{column, execute_in, first_row, query_in, StatementLog};
+use crate::broker::core_rows::{
+    column, execute_in, first_row, one_row, query_in, RowDecodeError, StatementLog,
+};
 use crate::broker::BrokerError;
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
+use crate::workflow_engine::wake_up::{decode_release_outcome, WakeUpReleaseOutcome};
 
 #[cfg(test)]
 mod tests;
@@ -755,7 +758,19 @@ async fn release_claimed_wake_ups_batch(
 
         let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
 
-        let status = if let Some(gen_id) = claim_generation {
+        // A claimed entry holds its generation (CHECK
+        // horsies_wake_up_queue_generation_by_state).
+        let Some(gen_id) = claim_generation else {
+            return Err(RowDecodeError::Shape {
+                statement: scan_stmt.name(),
+                reason: format!(
+                    "the claimed wake-up entry of workflow run {workflow_run_id} has no claim \
+                     generation"
+                ),
+            }
+            .into());
+        };
+        let status = {
             let rel_rows = query_in(
                 &mut tx,
                 log,
@@ -769,23 +784,26 @@ async fn release_claimed_wake_ups_batch(
                 deadline,
             )
             .await?;
-            match first_row(rel_rows) {
-                Some(r) => column::<String>(&r, &REAPER_RELEASE_WAKE_UP, "status")?,
-                None => "LOST_CLAIM".to_owned(),
-            }
-        } else {
-            "RUN_ABSENT".to_owned()
+            // A select of one function call: one row always.
+            let raw: String = column(
+                &one_row(rel_rows, &REAPER_RELEASE_WAKE_UP)?,
+                &REAPER_RELEASE_WAKE_UP,
+                "status",
+            )?;
+            decode_release_outcome(REAPER_RELEASE_WAKE_UP.name(), &raw)?
         };
 
-        match status.as_str() {
-            "RELEASED" | "SUSPENDED" | "ALREADY_ENDED" => {
+        match status {
+            WakeUpReleaseOutcome::Released
+            | WakeUpReleaseOutcome::Suspended
+            | WakeUpReleaseOutcome::AlreadyEnded => {
                 tx.commit(deadline).await?;
                 total_released = total_released.saturating_add(1);
                 let returned_here =
                     u64::from(queue_stripe.is_some()) + u64::from(cluster_stripe.is_some());
                 total_permits = total_permits.saturating_add(returned_here);
             }
-            "RUN_ABSENT" => {
+            WakeUpReleaseOutcome::RunAbsent => {
                 // Synthetic or purged-leaf queue entry without a backing run row:
                 // release the queue entry back to state 1 and return its permits directly.
                 let ids = vec![workflow_run_id];
@@ -817,7 +835,13 @@ async fn release_claimed_wake_ups_batch(
                 total_released = total_released.saturating_add(released);
                 total_permits = total_permits.saturating_add(permits);
             }
-            _ => {
+            // Not counted as a release of this pass: another claim holds the
+            // entry or it is gone; `QUARANTINED` and `DEFECT` keep what the
+            // release function wrote.
+            WakeUpReleaseOutcome::Quarantined
+            | WakeUpReleaseOutcome::LostClaim
+            | WakeUpReleaseOutcome::WakeUpAbsent
+            | WakeUpReleaseOutcome::Defect => {
                 tx.commit(deadline).await?;
             }
         }

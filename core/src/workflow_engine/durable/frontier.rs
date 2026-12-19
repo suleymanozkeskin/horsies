@@ -2777,7 +2777,23 @@ impl DurableContext {
                     DurableStepKind::Sleep => {
                         open_sleep_members.push(mseq);
                     }
-                    _ => {}
+                    // No open work of these kinds is stopped here.
+                    DurableStepKind::InlineTask
+                    | DurableStepKind::DatabaseTask
+                    | DurableStepKind::SignalWait
+                    | DurableStepKind::RecordedCommand
+                    | DurableStepKind::PublishedValue
+                    | DurableStepKind::RecordedValue
+                    | DurableStepKind::SignalReply
+                    | DurableStepKind::RecordedRead
+                    | DurableStepKind::SignalOrStart
+                    | DurableStepKind::WaitFirst
+                    | DurableStepKind::WaitAll
+                    | DurableStepKind::StopSteps
+                    | DurableStepKind::Signal
+                    | DurableStepKind::JoinNode
+                    | DurableStepKind::Send
+                    | DurableStepKind::Start => {}
                 }
             }
 
@@ -3496,11 +3512,12 @@ impl DurableContext {
             deadline,
         )
         .await?;
-        let ts: DateTime<Utc> = rows
-            .first()
-            .map(|r| column(r, &READ_CLOCK_AND_STORED_LIMIT, "db_now"))
-            .transpose()?
-            .unwrap_or_else(Utc::now);
+        // A select with no `FROM`: one row always.
+        let ts: DateTime<Utc> = column(
+            &one_row(rows, &READ_CLOCK_AND_STORED_LIMIT)?,
+            &READ_CLOCK_AND_STORED_LIMIT,
+            "db_now",
+        )?;
         drop(conn);
 
         let plain = encode_recorded_now(ts);
@@ -3624,7 +3641,10 @@ impl DurableContext {
                     },
                 ));
             };
-            let is_failed = matches!(pub_out, DurablePublishOutcome::ValueTooLarge { .. });
+            let is_failed = match pub_out {
+                DurablePublishOutcome::Published { .. } => false,
+                DurablePublishOutcome::ValueTooLarge { .. } => true,
+            };
             let upd_sql = if is_failed {
                 format!(
                     "UPDATE horsies.{} SET failed_steps = failed_steps + 1, next_ended_rank = next_ended_rank + 1 \
@@ -4209,10 +4229,10 @@ impl DurableContext {
     /// segment, quarantines the run.
     fn stage_segment_refusal(&mut self, open_steps: i32) -> Result<(), DurableBodyError> {
         let recorded = !self.dry_replay
-            && matches!(
-                self.version_move,
-                MoveReplay::OwnVersion | MoveReplay::Moved
-            );
+            && match self.version_move {
+                MoveReplay::OwnVersion | MoveReplay::Moved => true,
+                MoveReplay::Replaying(_) => false,
+            };
         if !recorded {
             return Ok(());
         }
@@ -5658,6 +5678,20 @@ where
                             segment: active_segment,
                             segment_first_seq: active_segment_first_seq,
                         }),
+                        Ok(SegmentTransitionOutcome::WakeUpAbsent) => Ok(DurableWakeUpReport {
+                            outcome: DurableTurnOutcome::WakeUpAbsent,
+                            loaded_segment_steps,
+                            segment: active_segment,
+                            segment_first_seq: active_segment_first_seq,
+                        }),
+                        Ok(SegmentTransitionOutcome::RunEndedAtRelease) => {
+                            Ok(DurableWakeUpReport {
+                                outcome: DurableTurnOutcome::RunEndedAtRelease,
+                                loaded_segment_steps,
+                                segment: active_segment,
+                                segment_first_seq: active_segment_first_seq,
+                            })
+                        }
                         Ok(SegmentTransitionOutcome::RunAbsent) => Ok(DurableWakeUpReport {
                             outcome: DurableTurnOutcome::RunAbsent,
                             loaded_segment_steps,
@@ -6051,11 +6085,15 @@ async fn drive_ending_drain(
                     }
                     DurableStepKind::ChildWorkflow => {
                         if let Some(cid) = step.child_workflow_run_id {
-                            let child_policy = step
-                                .metadata
-                                .as_ref()
-                                .map(|m| m.when_parent_ends)
-                                .unwrap_or(ChildAtParentEnd::Cancel);
+                            // `start_child` writes the metadata of every child step.
+                            let Some(meta) = step.metadata.as_ref() else {
+                                return Err(BrokerError::HistoryReadContract(format!(
+                                    "child step {} of durable workflow run {} has no metadata: \
+                                     its policy at the parent's end is not known",
+                                    step.step_seq, begun.workflow_run_id
+                                )));
+                            };
+                            let child_policy = meta.when_parent_ends;
                             match child_policy {
                                 ChildAtParentEnd::Cancel => {
                                     cascades.push(ChildCascadeAction::Cancel {
@@ -6129,7 +6167,20 @@ async fn drive_ending_drain(
                             }
                         }
                     }
-                    _ => {}
+                    // No open work of these kinds is ended by the drain here.
+                    DurableStepKind::InlineTask
+                    | DurableStepKind::DatabaseTask
+                    | DurableStepKind::SignalWait
+                    | DurableStepKind::RecordedCommand
+                    | DurableStepKind::PublishedValue
+                    | DurableStepKind::RecordedValue
+                    | DurableStepKind::SignalReply
+                    | DurableStepKind::RecordedRead
+                    | DurableStepKind::SignalOrStart
+                    | DurableStepKind::Signal
+                    | DurableStepKind::JoinNode
+                    | DurableStepKind::Send
+                    | DurableStepKind::Start => {}
                 }
             }
 
@@ -6605,11 +6656,10 @@ pub(super) async fn read_clock_and_limit_in(
         deadline,
     )
     .await?;
-    let Some(row) = rows.first() else {
-        return Ok((Utc::now(), DEFAULT_STORED_VALUE_LIMIT_BYTES as usize));
-    };
-    let db_now: DateTime<Utc> = column(row, &READ_CLOCK_AND_STORED_LIMIT, "db_now")?;
-    let limit_i64: i64 = column(row, &READ_CLOCK_AND_STORED_LIMIT, "stored_value_limit")?;
+    // A select with no `FROM`: one row always.
+    let row = one_row(rows, &READ_CLOCK_AND_STORED_LIMIT)?;
+    let db_now: DateTime<Utc> = column(&row, &READ_CLOCK_AND_STORED_LIMIT, "db_now")?;
+    let limit_i64: i64 = column(&row, &READ_CLOCK_AND_STORED_LIMIT, "stored_value_limit")?;
     let limit =
         usize::try_from(limit_i64.max(1)).unwrap_or(DEFAULT_STORED_VALUE_LIMIT_BYTES as usize);
     Ok((db_now, limit))
@@ -7079,10 +7129,20 @@ fn end_window_is_due(
     end_window_ends_at: Option<DateTime<Utc>>,
     db_now: DateTime<Utc>,
 ) -> bool {
-    let applies = matches!(
-        WorkflowRunState::from_db_code(state),
-        Some(WorkflowRunState::Active | WorkflowRunState::Paused)
-    );
+    let applies = match WorkflowRunState::from_db_code(state) {
+        Some(WorkflowRunState::Active | WorkflowRunState::Paused) => true,
+        Some(
+            WorkflowRunState::Quarantined
+            | WorkflowRunState::Ending
+            | WorkflowRunState::QuarantinedWhileEnding
+            | WorkflowRunState::QuarantinedWhilePaused
+            | WorkflowRunState::Completed
+            | WorkflowRunState::Failed
+            | WorkflowRunState::Cancelled
+            | WorkflowRunState::Expired,
+        ) => false,
+        None => panic!("a durable run has the state {state}, outside its CHECK"),
+    };
     applies && end_window_ends_at.is_some_and(|ends_at| ends_at <= db_now)
 }
 
@@ -7091,11 +7151,13 @@ fn end_window_is_due(
 fn return_end_cause(intended_end: i16) -> WorkflowStateChangeCause {
     match WorkflowRunState::from_db_code(intended_end) {
         Some(WorkflowRunState::Cancelled) => WorkflowStateChangeCause::EndingByCodeAfterEndRequest,
-        // Completed and failed returns; the other codes are not an intended end of a return.
+        Some(WorkflowRunState::Completed | WorkflowRunState::Failed) => {
+            WorkflowStateChangeCause::EndingByReturn
+        }
+        // A return ends a run completed or failed: no caller passes another
+        // end, so another code is a defect, not the cause of a return.
         Some(
-            WorkflowRunState::Completed
-            | WorkflowRunState::Failed
-            | WorkflowRunState::Expired
+            WorkflowRunState::Expired
             | WorkflowRunState::Active
             | WorkflowRunState::Paused
             | WorkflowRunState::Quarantined
@@ -7103,7 +7165,9 @@ fn return_end_cause(intended_end: i16) -> WorkflowStateChangeCause {
             | WorkflowRunState::QuarantinedWhileEnding
             | WorkflowRunState::QuarantinedWhilePaused,
         )
-        | None => WorkflowStateChangeCause::EndingByReturn,
+        | None => panic!(
+            "the return of a durable run names the end {intended_end}, which no return writes"
+        ),
     }
 }
 

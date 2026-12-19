@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_unnamed_in, query_in, query_unnamed_in, roll_back,
+    checkout_batch, column, execute_unnamed_in, one_row, query_in, query_unnamed_in, roll_back,
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
@@ -44,6 +44,7 @@ use crate::workflow_engine::durable::{insert_durable_workflow_event_in, DurableW
 use crate::workflow_engine::quarantine::{
     quarantine_run_in, QuarantineDetail, QuarantineRequest, WakeUpFence,
 };
+use crate::workflow_engine::wake_up::{decode_release_outcome, CleanReleaseOutcome};
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_segments_lock_workflow_run_excl",
@@ -158,6 +159,10 @@ pub enum SegmentTransitionOutcome {
     QuarantinedVersionNotRegistered { requested_version: i16 },
     /// Wake-up claim generation fence was lost before committing.
     LostClaim,
+    /// The release of the wake-up found its entry gone.
+    WakeUpAbsent,
+    /// The release of the wake-up found the run ended.
+    RunEndedAtRelease,
     /// Workflow run row or partition leaf is absent.
     RunAbsent,
 }
@@ -258,13 +263,26 @@ pub(crate) async fn commit_new_segment(
     .await;
 
     match outcome {
-        Ok(res) => {
+        Ok(res @ SegmentTransitionOutcome::Advanced { .. }) => {
             tx.commit(deadline).await.map_err(BrokerError::from)?;
-            if matches!(res, SegmentTransitionOutcome::Advanced { .. }) {
-                if let Some(open_pools) = notice_pump {
-                    NoticePump::poke(open_pools);
-                }
+            if let Some(open_pools) = notice_pump {
+                NoticePump::poke(open_pools);
             }
+            Ok(res)
+        }
+        Ok(res @ SegmentTransitionOutcome::QuarantinedVersionNotRegistered { .. }) => {
+            tx.commit(deadline).await.map_err(BrokerError::from)?;
+            Ok(res)
+        }
+        // The wake-up did not hold its claim at its release (or found the
+        // run or its entry gone): nothing of the segment is kept.
+        Ok(
+            res @ (SegmentTransitionOutcome::LostClaim
+            | SegmentTransitionOutcome::WakeUpAbsent
+            | SegmentTransitionOutcome::RunEndedAtRelease
+            | SegmentTransitionOutcome::RunAbsent),
+        ) => {
+            roll_back(tx, deadline).await?;
             Ok(res)
         }
         Err(err) => {
@@ -356,11 +374,12 @@ async fn commit_new_segment_in_tx(
         deadline,
     )
     .await?;
-    let open_waits: i32 = open_wait_rows
-        .first()
-        .map(|r| column(r, &COUNT_OPEN_WAITS, "cnt"))
-        .transpose()?
-        .unwrap_or(0);
+    // A count: one row always.
+    let open_waits: i32 = column(
+        &one_row(open_wait_rows, &COUNT_OPEN_WAITS)?,
+        &COUNT_OPEN_WAITS,
+        "cnt",
+    )?;
 
     let total_open = open_steps.max(open_waits);
     if total_open > 0 {
@@ -418,7 +437,17 @@ async fn commit_new_segment_in_tx(
         }
     };
 
-    let current_seg = stored_segment.unwrap_or(req.current_segment).max(1);
+    // A durable run (form 2) holds its segment (CHECK on `horsies_workflow_runs`).
+    let Some(current_seg) = stored_segment else {
+        return Err(RowDecodeError::Shape {
+            statement: "durable_segments_lock_run_row",
+            reason: format!(
+                "durable workflow run {} has no segment",
+                req.workflow_run_id
+            ),
+        }
+        .into());
+    };
     let new_segment = current_seg.saturating_add(1);
     let new_segment_first_seq = req.last_step_seq.max(0);
 
@@ -500,21 +529,27 @@ async fn commit_new_segment_in_tx(
         deadline,
     )
     .await?;
-    let status: String = release_rows
-        .first()
-        .map(|r| column(r, &CALL_RELEASE_WAKE_UP_NEW_SEGMENT, "status"))
-        .transpose()?
-        .unwrap_or_else(|| "LOST_CLAIM".to_owned());
-
-    match status.as_str() {
-        "RELEASED" | "SUSPENDED" | "ALREADY_RELEASED" => Ok(SegmentTransitionOutcome::Advanced {
-            new_segment,
-            new_segment_first_seq,
-            target_version_id,
-        }),
-        "RUN_ABSENT" => Ok(SegmentTransitionOutcome::RunAbsent),
-        _ => Ok(SegmentTransitionOutcome::LostClaim),
-    }
+    // A select of one function call: one row always.
+    let status: String = column(
+        &one_row(release_rows, &CALL_RELEASE_WAKE_UP_NEW_SEGMENT)?,
+        &CALL_RELEASE_WAKE_UP_NEW_SEGMENT,
+        "status",
+    )?;
+    let released = decode_release_outcome(CALL_RELEASE_WAKE_UP_NEW_SEGMENT.name(), &status)?;
+    Ok(
+        match CleanReleaseOutcome::of_release(req.workflow_run_id, req.claim_generation, released)?
+        {
+            CleanReleaseOutcome::Applied => SegmentTransitionOutcome::Advanced {
+                new_segment,
+                new_segment_first_seq,
+                target_version_id,
+            },
+            CleanReleaseOutcome::LostClaim => SegmentTransitionOutcome::LostClaim,
+            CleanReleaseOutcome::WakeUpAbsent => SegmentTransitionOutcome::WakeUpAbsent,
+            CleanReleaseOutcome::RunAbsent => SegmentTransitionOutcome::RunAbsent,
+            CleanReleaseOutcome::RunEnded => SegmentTransitionOutcome::RunEndedAtRelease,
+        },
+    )
 }
 
 fn get_col<T>(

@@ -667,11 +667,7 @@ impl ReplayCursor {
 
         let Some(raw) = self.recorded_outcomes.get(&step_seq) else {
             // Sleeps and stop_steps succeed with no outcome payload row required.
-            if step.state == DurableStepState::Succeeded
-                && matches!(
-                    step.kind,
-                    DurableStepKind::Sleep | DurableStepKind::StopSteps
-                )
+            if step.state == DurableStepState::Succeeded && step.kind.succeeds_without_outcome_row()
             {
                 return Ok(DurableStepOutcome::Succeeded(Vec::new()));
             }

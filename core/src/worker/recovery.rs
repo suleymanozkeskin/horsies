@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{load_retention_classes_on, retention_leaf_name};
-use crate::broker::core_rows::{column, first_row, query_unnamed_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{column, one_row, query_unnamed_on, RowDecodeError, StatementLog};
 use crate::broker::expiry_and_orphans::{
     run_arrival_pass, run_deadline_pass, run_grow_pass, run_lease_expiry_pass,
     run_wake_up_deadline_pass, run_workflow_arrival_pass, sweep_idle_limit_keys, ArrivalPassReport,
@@ -499,14 +499,7 @@ pub async fn sweep_operational_tables(
             pool.worker_parent_work_deadline(),
         )
         .await?;
-    let (caller_commands_deleted, caller_commands_sweep_mark) = match first_row(cc_rows) {
-        Some(row) => {
-            let count: i64 = column(&row, cc_stmt, "deleted_count")?;
-            let mark: Option<DateTime<Utc>> = column(&row, cc_stmt, "sweep_mark")?;
-            (u64::try_from(count).unwrap_or(0), mark)
-        }
-        None => (0, None),
-    };
+    let (caller_commands_deleted, caller_commands_sweep_mark) = sweep_answer_of(cc_stmt, cc_rows)?;
 
     let oc_stmt = &SWEEP_OPERATOR_COMMANDS;
     let oc_bound = oc_stmt.bind().value(&limit).finish();
@@ -518,14 +511,8 @@ pub async fn sweep_operational_tables(
             pool.worker_parent_work_deadline(),
         )
         .await?;
-    let (operator_commands_deleted, operator_commands_sweep_mark) = match first_row(oc_rows) {
-        Some(row) => {
-            let count: i64 = column(&row, oc_stmt, "deleted_count")?;
-            let mark: Option<DateTime<Utc>> = column(&row, oc_stmt, "sweep_mark")?;
-            (u64::try_from(count).unwrap_or(0), mark)
-        }
-        None => (0, None),
-    };
+    let (operator_commands_deleted, operator_commands_sweep_mark) =
+        sweep_answer_of(oc_stmt, oc_rows)?;
 
     let sfr_stmt = &SWEEP_SCHEDULE_FIRE_REFUSALS;
     let sfr_bound = sfr_stmt.bind().value(&limit).finish();
@@ -547,6 +534,26 @@ pub async fn sweep_operational_tables(
         operator_commands_sweep_mark,
         schedule_fire_refusals_deleted,
     })
+}
+
+/// The deleted count and the sweep mark that the command sweep `statement`
+/// answered in `rows`. The statement selects two subqueries with no `FROM`,
+/// so it answers one row always, and `count(*)` is never negative. Pure.
+///
+/// Errors: [`RowDecodeError`] naming `statement` when the answer has no row,
+/// a column does not decode, or the count is negative.
+fn sweep_answer_of(
+    statement: &TypedStatement,
+    rows: Vec<crate::db::Row>,
+) -> Result<(u64, Option<DateTime<Utc>>), RowDecodeError> {
+    let row = one_row(rows, statement)?;
+    let count: i64 = column(&row, statement, "deleted_count")?;
+    let mark: Option<DateTime<Utc>> = column(&row, statement, "sweep_mark")?;
+    let deleted = u64::try_from(count).map_err(|_| RowDecodeError::Shape {
+        statement: statement.name(),
+        reason: format!("the deleted count {count} is negative"),
+    })?;
+    Ok((deleted, mark))
 }
 
 /// Options controlling one unified [`run_reaper_pass`] execution.
@@ -1201,6 +1208,24 @@ pub(crate) fn log_stale_running_task_failed(task_id: Uuid, attempt: u32, trace_i
 
 #[cfg(test)]
 mod step_containment_tests;
+
+#[cfg(test)]
+mod sweep_answer_tests {
+    use super::*;
+
+    /// A command sweep answers one row always; none once read as nothing swept.
+    #[test]
+    fn a_sweep_answer_without_its_row_is_a_defect_not_nothing_swept() {
+        for statement in [&SWEEP_CALLER_COMMANDS, &SWEEP_OPERATOR_COMMANDS] {
+            match sweep_answer_of(statement, Vec::new()) {
+                Err(RowDecodeError::NoRow { statement: name }) => {
+                    assert_eq!(name, statement.name());
+                }
+                other => panic!("expected no row, got {other:?}"),
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod dead_worker_releaser_tests {

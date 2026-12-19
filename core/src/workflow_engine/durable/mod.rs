@@ -171,6 +171,31 @@ impl DurableStepKind {
         self as i16
     }
 
+    /// Whether a step of this kind succeeds with no outcome row: a sleep and
+    /// a `stop_steps` end with no value. Pure.
+    pub const fn succeeds_without_outcome_row(self) -> bool {
+        match self {
+            Self::Sleep | Self::StopSteps => true,
+            Self::QueuedTask
+            | Self::InlineTask
+            | Self::DatabaseTask
+            | Self::ChildWorkflow
+            | Self::SignalWait
+            | Self::RecordedCommand
+            | Self::PublishedValue
+            | Self::RecordedValue
+            | Self::SignalReply
+            | Self::RecordedRead
+            | Self::SignalOrStart
+            | Self::WaitFirst
+            | Self::WaitAll
+            | Self::Signal
+            | Self::JoinNode
+            | Self::Send
+            | Self::Start => false,
+        }
+    }
+
     pub const fn from_db_code(code: i16) -> Option<Self> {
         match code {
             1 => Some(Self::QueuedTask),

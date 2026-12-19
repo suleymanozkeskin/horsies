@@ -168,7 +168,7 @@ async fn reconcile_held_dispatches_routes_stops_and_claim_loss_only() {
     answers.insert(
         k_stopped,
         AttemptStopState::StopRequested(StopRequestFacts {
-            stop_cause: 4,
+            stop_cause: AttemptStopCause::WorkflowRunEnding,
             stop_requested_at: Utc::now(),
         }),
     );

@@ -594,7 +594,14 @@ fn decode_workflow_form(statement: &'static str, code: i16) -> Result<WorkflowFo
     })
 }
 
-fn decode_release_outcome(raw: &str) -> Result<WakeUpReleaseOutcome, BrokerError> {
+/// The answer `raw` of `horsies_release_wake_up`, as `statement` read it. Pure.
+///
+/// Errors: [`RowDecodeError::Shape`] naming `statement` for a status that the
+/// function does not answer.
+pub(crate) fn decode_release_outcome(
+    statement: &'static str,
+    raw: &str,
+) -> Result<WakeUpReleaseOutcome, BrokerError> {
     match raw {
         "SUSPENDED" => Ok(WakeUpReleaseOutcome::Suspended),
         "RELEASED" => Ok(WakeUpReleaseOutcome::Released),
@@ -605,7 +612,7 @@ fn decode_release_outcome(raw: &str) -> Result<WakeUpReleaseOutcome, BrokerError
         "RUN_ABSENT" => Ok(WakeUpReleaseOutcome::RunAbsent),
         "DEFECT" => Ok(WakeUpReleaseOutcome::Defect),
         other => Err(RowDecodeError::Shape {
-            statement: CALL_RELEASE_WAKE_UP.name(),
+            statement,
             reason: format!("unknown horsies_release_wake_up status {other:?}"),
         }
         .into()),
@@ -677,7 +684,7 @@ async fn invoke_release_wake_up(
     crash_site(CrashPoint::BeforeWakeUpSliceCommit);
     tx.commit(deadline).await?;
     crash_site(CrashPoint::AfterWakeUpSliceCommit);
-    decode_release_outcome(&status)
+    decode_release_outcome(CALL_RELEASE_WAKE_UP.name(), &status)
 }
 
 // ---------------------------------------------------------------------------
@@ -742,6 +749,19 @@ pub async fn begin_wake_up(
             statement: CALL_BEGIN_WAKE_UP.name(),
             reason: "BEGUN/ALREADY_BEGUN row missing form".to_owned(),
         })?;
+        // NOT NULL columns of the run row (`horsies_workflow_runs`).
+        let placement = wake_up_placement.ok_or_else(|| RowDecodeError::Shape {
+            statement: CALL_BEGIN_WAKE_UP.name(),
+            reason: "BEGUN/ALREADY_BEGUN row missing wake_up_placement".to_owned(),
+        })?;
+        let crash_count = wake_up_crash_count.ok_or_else(|| RowDecodeError::Shape {
+            statement: CALL_BEGIN_WAKE_UP.name(),
+            reason: "BEGUN/ALREADY_BEGUN row missing wake_up_crash_count".to_owned(),
+        })?;
+        let suspect_count = wake_up_suspect_count.ok_or_else(|| RowDecodeError::Shape {
+            statement: CALL_BEGIN_WAKE_UP.name(),
+            reason: "BEGUN/ALREADY_BEGUN row missing wake_up_suspect_count".to_owned(),
+        })?;
         Ok(BegunWakeUp {
             workflow_run_id: request.workflow_run_id,
             retention_class_id: request.retention_class_id,
@@ -752,9 +772,9 @@ pub async fn begin_wake_up(
             workflow_version_id: version_id,
             pending_version_id,
             form: decode_workflow_form(CALL_BEGIN_WAKE_UP.name(), form_val)?,
-            wake_up_placement: wake_up_placement.unwrap_or(1),
-            wake_up_crash_count: wake_up_crash_count.unwrap_or(0),
-            wake_up_suspect_count: wake_up_suspect_count.unwrap_or(0),
+            wake_up_placement: placement,
+            wake_up_crash_count: crash_count,
+            wake_up_suspect_count: suspect_count,
             deadline: run_deadline,
             end_window_ends_at,
             had_older_running_defect,
