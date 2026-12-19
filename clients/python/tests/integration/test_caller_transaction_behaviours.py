@@ -259,7 +259,7 @@ async def test_a_send_that_waits_longer_than_the_lock_timeout_fails_with_the_loc
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_a_send_to_a_database_that_has_no_schema_is_a_deploy_error_and_aborts_the_transaction(
+async def test_a_send_to_a_database_that_has_no_schema_is_a_caller_transaction_failure_with_the_deploy_cause_and_aborts_the_transaction(
     db_url: str,
 ) -> None:
     created = horsies.AsyncHorsies.create(DEFS, database=horsies.Database(url=db_url))
@@ -268,8 +268,8 @@ async def test_a_send_to_a_database_that_has_no_schema_is_a_deploy_error_and_abo
         async with await psycopg.AsyncConnection.connect(db_url) as connection:
             sent = await app.transaction(connection).send(_double, 1)
             aborted = await _can_only_roll_back(connection)
-    assert isinstance(sent, horsies.NotSent) and isinstance(sent.reason, horsies.DeployError), sent
-    assert sent.reason.code is horsies.DeployCode.DATABASE_SCHEMA_OBJECT_MISSING, sent
+    reason = _caller_failed(sent)
+    assert reason.cause is horsies.DeployCode.DATABASE_SCHEMA_OBJECT_MISSING, sent
     assert aborted
 
 
@@ -431,12 +431,6 @@ async def test_the_blocking_send_and_rerun_on_a_closed_connection_give_the_same_
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason='send in a caller transaction through a handle that cannot reach the database: the call gives '
-    'NotSent(TransientError DATABASE_UNREACHABLE), a reason that TxSendOutcome does not list; the stub lists '
-    'NotSent(CallerTransactionFailed) with cause DATABASE_UNREACHABLE',
-)
 async def test_a_send_in_a_caller_transaction_through_a_handle_that_cannot_reach_the_database_is_a_caller_transaction_failure(
     db_url: str,
 ) -> None:
