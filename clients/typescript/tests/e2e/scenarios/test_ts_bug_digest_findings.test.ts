@@ -14,6 +14,7 @@ import {
   TestRuntime,
   defineTask,
   h,
+  ignore,
   implement,
   ok,
   type Definitions as DefinitionsType,
@@ -61,7 +62,7 @@ const AGGREGATE_BODY = implement(AGGREGATE, async (attempt, value) => {
     throw new Error(JSON.stringify(created));
   }
 
-  await created.value.wait(sent.run, { maxWait: Duration.milliseconds(1) });
+  ignore(await created.value.wait(sent.run, { maxWait: Duration.milliseconds(1) }));
 
   return ok({ tag: value.tag });
 });

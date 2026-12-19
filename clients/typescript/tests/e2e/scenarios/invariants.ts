@@ -805,8 +805,26 @@ export function attemptCodeForWakeUp(code: H.WakeUpEndCode): H.BuiltInCode | und
       return "NEIGHBOUR_STUCK";
     case "LOST_IN_REUSED_CHILD_PROCESS":
       return "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED";
-    default:
+    case "SUSPENDED":
+    case "RE_ARMED":
+    case "YIELDED":
+    case "WORKFLOW_RUN_ENDED":
+    case "QUARANTINED_WORKFLOW_RUN":
+    case "NEW_SEGMENT":
+    case "WORKER_SHUTDOWN_DRAIN_BOUND":
+    case "END_NOT_RECORDED":
+    case "KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT":
+    case "SEAT_DEFECT":
+    case "SEAT_OCCUPANT_LEASE_EXPIRED":
+    case "TIME_LIMIT_ALONE_IN_OWN_CODE":
+    case "TIME_LIMIT_IN_DATABASE_CALL":
+    case "TIME_LIMIT_ON_SHARED_SEAT":
       return undefined;
+    default: {
+      const unreachable: never = code;
+
+      throw new Error(`a wake-up end code that the client does not name: ${String(unreachable)}`);
+    }
   }
 }
 

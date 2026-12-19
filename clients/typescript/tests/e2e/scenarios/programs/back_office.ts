@@ -84,8 +84,15 @@ export function fireKey(origin: Origin): string {
       return origin.fireTime.toISOString();
     case "SENT_BY_CALLER":
       return "hand";
-    default:
+    case "SENT_BY_RUN":
+    case "RERUN_OF":
+    case "END_HOOK_OF":
       throw new Error(`a run with the origin ${JSON.stringify(origin)}`);
+    default: {
+      const unreachable: never = origin;
+
+      throw new Error(`an origin that the client does not name: ${JSON.stringify(unreachable)}`);
+    }
   }
 }
 

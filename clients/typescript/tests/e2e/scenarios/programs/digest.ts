@@ -17,6 +17,7 @@ import {
   defineGraph,
   defineTask,
   h,
+  ignore,
   implement,
   ok,
   type Attempt,
@@ -323,7 +324,7 @@ export function program(mode: Mode): Program {
 
     const kept = outerApp();
 
-    await kept.wait(sent.run, { maxWait: WAIT_PROBE }); // the defect: a wait inside a task
+    ignore(await kept.wait(sent.run, { maxWait: WAIT_PROBE })); // the defect: a wait inside a task
 
     return ok({ day: value.day });
   });
