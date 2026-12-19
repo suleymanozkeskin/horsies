@@ -673,6 +673,11 @@ pub enum DurableTurnOutcome {
         steps_recorded: i32,
     },
     LostClaim,
+    /// The release of the wake-up found its entry gone.
+    WakeUpAbsent,
+    /// The release of the wake-up found the run ended: it deleted the
+    /// claimed entry and returned its permits.
+    RunEndedAtRelease,
     RunAbsent,
 }
 

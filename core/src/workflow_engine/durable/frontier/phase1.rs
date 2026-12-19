@@ -1132,7 +1132,13 @@ async fn enter_ending_by_command(
     item: &InboxItemRow,
 ) -> Result<(), BrokerError> {
     let intended: i16 = if item.command == Some(3) { 9 } else { 8 };
-    let pol = item.ending_task_policy.unwrap_or(2);
+    let pol = ending_command_policy(
+        LOAD_INBOX_ITEMS.name(),
+        cx.begun.workflow_run_id,
+        item.seq,
+        item.ending_task_policy,
+    )?
+    .to_db_code();
     let cause: i16 = if item.command == Some(3) {
         if state.run.parent_workflow_run_id.is_some() {
             11
@@ -1164,8 +1170,15 @@ async fn enter_ending_by_command(
         )
         .await?;
         run.state = 4;
-        run.intended_end = Some(intended);
-        run.ending_task_policy = Some(pol);
+        // `horsies_enter_workflow_ending` keeps the end of a run that is
+        // already ending and only widens its policy.
+        if run.intended_end.is_none() {
+            run.intended_end = Some(intended);
+        }
+        run.ending_task_policy = Some(match run.ending_task_policy {
+            Some(current) => pol.max(current),
+            None => pol,
+        });
     }
     Ok(())
 }

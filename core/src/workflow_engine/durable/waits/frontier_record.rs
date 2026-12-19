@@ -794,16 +794,14 @@ impl DurableContext {
                 "names a step member that the call does not have",
             ));
         };
-        let decoded = self
-            .cursor
+        self.cursor
             .decode_outcome(
                 handle.step_seq,
                 self.codec.as_ref(),
                 self.root_workflow_run_id,
                 CodecRole::Output,
             )
-            .map_err(|mismatch| DurableBodyError::Quarantine(mismatch.detail))?;
-        decoded.ok_or_else(|| record_unreadable(handle.step_seq, "member has not ended"))
+            .map_err(|mismatch| DurableBodyError::Quarantine(mismatch.detail))
     }
 
     fn first_answer(

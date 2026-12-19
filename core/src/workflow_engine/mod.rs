@@ -15,6 +15,7 @@ pub mod lifecycle;
 pub(crate) mod port_tests;
 pub mod quarantine;
 pub mod query;
+pub(crate) mod run_ending;
 pub mod signals;
 pub mod start;
 pub(crate) mod start_fingerprint;

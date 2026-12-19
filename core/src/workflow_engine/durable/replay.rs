@@ -596,21 +596,44 @@ impl ReplayCursor {
         Ok(())
     }
 
-    /// Decodes a persisted step outcome through `ValueCodec` or error envelope
-    /// framing, returning `RecordUnreadable` (`7`) on corrupt stored payloads.
+    /// Decodes the persisted outcome of the ended step `step_seq` through
+    /// `ValueCodec` or error envelope framing. Every caller reads the step as
+    /// ended (or as a replayed record, which is written ended), so a step
+    /// that is not in the segment or has not ended is a record that does not
+    /// read, never an outcome by default.
+    ///
+    /// Errors: a [`ReplayMismatch`] with `RecordUnreadable` (`7`) naming the
+    /// step when the step is not in the active segment, has not ended, or its
+    /// stored payload does not decode.
     pub fn decode_outcome(
         &self,
         step_seq: i32,
         codec: &dyn ValueCodec,
         root_workflow_run_id: Uuid,
         success_role: CodecRole,
-    ) -> Result<Option<DurableStepOutcome>, ReplayMismatch> {
+    ) -> Result<DurableStepOutcome, ReplayMismatch> {
         let Some(step) = self.recorded_steps.get(&step_seq) else {
-            return Ok(None);
+            return Err(ReplayMismatch::of(
+                step_seq,
+                QuarantineDetail::record_unreadable(
+                    UnreadableRecord::StepOutcome,
+                    &format!("step {step_seq} is not in the active segment: it has no outcome"),
+                ),
+            ));
         };
         match step.state {
             DurableStepState::Pending | DurableStepState::Ready | DurableStepState::Started => {
-                return Ok(None);
+                return Err(ReplayMismatch::of(
+                    step_seq,
+                    QuarantineDetail::record_unreadable(
+                        UnreadableRecord::StepOutcome,
+                        &format!(
+                            "step {step_seq} ({}) has not ended (state {}): it has no outcome",
+                            step.kind.label(),
+                            step.state.to_db_code()
+                        ),
+                    ),
+                ));
             }
             DurableStepState::Cancelled | DurableStepState::Skipped => {
                 let (cancel_cause, deadline_cause) = self
@@ -618,11 +641,11 @@ impl ReplayCursor {
                     .get(&step_seq)
                     .copied()
                     .unwrap_or((None, None));
-                return Ok(Some(DurableStepOutcome::Cancelled {
+                return Ok(DurableStepOutcome::Cancelled {
                     ended_at: step.ended_at,
                     cancel_cause,
                     deadline_cause,
-                }));
+                });
             }
             DurableStepState::Released => {
                 let (Some(child), Some(released_at)) = (step.child_workflow_run_id, step.ended_at)
@@ -637,7 +660,7 @@ impl ReplayCursor {
                         ),
                     ));
                 };
-                return Ok(Some(DurableStepOutcome::Released { child, released_at }));
+                return Ok(DurableStepOutcome::Released { child, released_at });
             }
             DurableStepState::Succeeded | DurableStepState::Failed => {}
         }
@@ -650,7 +673,7 @@ impl ReplayCursor {
                     DurableStepKind::Sleep | DurableStepKind::StopSteps
                 )
             {
-                return Ok(Some(DurableStepOutcome::Succeeded(Vec::new())));
+                return Ok(DurableStepOutcome::Succeeded(Vec::new()));
             }
             return Err(ReplayMismatch::of(
                 step_seq,
@@ -697,7 +720,7 @@ impl ReplayCursor {
                         ),
                     )
                 })?;
-                Ok(Some(DurableStepOutcome::Succeeded(plain)))
+                Ok(DurableStepOutcome::Succeeded(plain))
             }
             2 => {
                 let decoded_err = decode_step_error_envelope(envelope).map_err(|err| {
@@ -735,13 +758,13 @@ impl ReplayCursor {
                 };
                 let error_code = raw.error_code.clone().unwrap_or(decoded_err.code);
                 let deadline_cause = DeadlineCause::from_str_code(&error_code);
-                Ok(Some(DurableStepOutcome::Failed {
+                Ok(DurableStepOutcome::Failed {
                     error_code,
                     error_message: decoded_err.message,
                     error_data,
                     ended_at: step.ended_at,
                     deadline_cause,
-                }))
+                })
             }
             other => Err(ReplayMismatch::of(
                 step_seq,
@@ -993,10 +1016,18 @@ mod released_step_tests {
         child_workflow_run_id: Option<Uuid>,
         ended_at: Option<DateTime<Utc>>,
     ) -> RecordedStepRow {
+        step_in(DurableStepState::Released, child_workflow_run_id, ended_at)
+    }
+
+    fn step_in(
+        state: DurableStepState,
+        child_workflow_run_id: Option<Uuid>,
+        ended_at: Option<DateTime<Utc>>,
+    ) -> RecordedStepRow {
         RecordedStepRow {
             step_seq: 1,
             kind: DurableStepKind::ChildWorkflow,
-            state: DurableStepState::Released,
+            state,
             segment: 1,
             task_run_id: None,
             child_workflow_run_id,
@@ -1014,9 +1045,19 @@ mod released_step_tests {
         }
     }
 
-    fn decode(step: RecordedStepRow) -> Result<Option<DurableStepOutcome>, ReplayMismatch> {
+    fn decode(step: RecordedStepRow) -> Result<DurableStepOutcome, ReplayMismatch> {
         let cursor = ReplayCursor::new(1, 0, None, vec![step], Vec::new());
         cursor.decode_outcome(1, &NoValueCodec, Uuid::nil(), CodecRole::Output)
+    }
+
+    fn unreadable_cause(mismatch: ReplayMismatch) -> String {
+        match mismatch.detail {
+            QuarantineDetail::RecordUnreadable {
+                record: UnreadableRecord::StepOutcome,
+                cause,
+            } => cause.as_str().to_owned(),
+            other => panic!("expected an unreadable step outcome, got {other:?}"),
+        }
     }
 
     #[test]
@@ -1025,11 +1066,39 @@ mod released_step_tests {
         let at = DateTime::<Utc>::from_timestamp_micros(1_700_000_000_000_001).expect("a time");
         assert_eq!(
             decode(released_step(Some(child), Some(at))).expect("decodes"),
-            Some(DurableStepOutcome::Released {
+            DurableStepOutcome::Released {
                 child,
                 released_at: at
-            })
+            }
         );
+    }
+
+    /// A caller asks the outcome of a step that it read as ended; a step that
+    /// has not ended quarantines the run, never answers a cancelled step.
+    #[test]
+    fn a_step_that_has_not_ended_is_an_unreadable_record_not_a_cancelled_step() {
+        for state in [
+            DurableStepState::Pending,
+            DurableStepState::Ready,
+            DurableStepState::Started,
+        ] {
+            let cause = unreadable_cause(decode(step_in(state, None, None)).expect_err("refused"));
+            assert!(cause.contains("has not ended"), "{cause}");
+            assert!(cause.contains("step 1"), "{cause}");
+        }
+    }
+
+    /// A replayed record names its step; a step outside the active segment
+    /// quarantines the run, never answers an empty successful value.
+    #[test]
+    fn a_step_outside_the_segment_is_an_unreadable_record_not_an_empty_success() {
+        let cursor = ReplayCursor::new(1, 0, None, Vec::new(), Vec::new());
+        let cause = unreadable_cause(
+            cursor
+                .decode_outcome(1, &NoValueCodec, Uuid::nil(), CodecRole::RecordedValue)
+                .expect_err("refused"),
+        );
+        assert!(cause.contains("not in the active segment"), "{cause}");
     }
 
     #[test]

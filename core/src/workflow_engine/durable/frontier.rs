@@ -134,13 +134,14 @@ use crate::workflow_engine::quarantine::{
     self, quarantine_run_in, CodePlace, DetailTarget, QuarantineDetail, QuarantineRequest,
     QuarantineWrite, StepCallKind, StepDefinitionMiss, UnreadableRecord, WakeUpFence,
 };
+use crate::workflow_engine::run_ending::{ending_command_policy, EndingFacts};
 use crate::workflow_engine::start::WorkflowStartDeadline;
 use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
 use crate::workflow_engine::steps::child_entry_deadline;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 use crate::workflow_engine::wake_up::{
-    suspend_wake_up, yield_wake_up, BegunWakeUp, SuspendWakeUpRequest, WakeUpReleaseOutcome,
-    YieldWakeUpRequest,
+    suspend_wake_up, yield_wake_up, BegunWakeUp, CleanReleaseOutcome, SuspendWakeUpRequest,
+    WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
 
 pub(crate) mod dry_replay;
@@ -958,9 +959,11 @@ impl DurableTurnOutcome {
             Self::NewSegment { steps_recorded, .. } => committed(WakeUpBodyDecision::NewSegment {
                 steps_recorded: *steps_recorded,
             }),
-            Self::WakeUpTimeLimit { .. } | Self::LostClaim | Self::RunAbsent => {
-                DurableTurnEnd::NotReached
-            }
+            Self::WakeUpTimeLimit { .. }
+            | Self::LostClaim
+            | Self::WakeUpAbsent
+            | Self::RunEndedAtRelease
+            | Self::RunAbsent => DurableTurnEnd::NotReached,
         }
     }
 }
@@ -1824,7 +1827,23 @@ impl DurableContext {
             let role = match step.kind {
                 DurableStepKind::RecordedValue => CodecRole::RecordedValue,
                 DurableStepKind::PublishedValue => CodecRole::PublishedValue,
-                _ => CodecRole::Output,
+                DurableStepKind::QueuedTask
+                | DurableStepKind::InlineTask
+                | DurableStepKind::DatabaseTask
+                | DurableStepKind::ChildWorkflow
+                | DurableStepKind::Sleep
+                | DurableStepKind::SignalWait
+                | DurableStepKind::RecordedCommand
+                | DurableStepKind::SignalReply
+                | DurableStepKind::RecordedRead
+                | DurableStepKind::SignalOrStart
+                | DurableStepKind::WaitFirst
+                | DurableStepKind::WaitAll
+                | DurableStepKind::StopSteps
+                | DurableStepKind::Signal
+                | DurableStepKind::JoinNode
+                | DurableStepKind::Send
+                | DurableStepKind::Start => CodecRole::Output,
             };
             let decoded = self
                 .cursor
@@ -1835,11 +1854,7 @@ impl DurableContext {
                     role,
                 )
                 .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
-            return Ok(decoded.unwrap_or(DurableStepOutcome::Cancelled {
-                ended_at: step.ended_at,
-                cancel_cause: None,
-                deadline_cause: None,
-            }));
+            return Ok(decoded);
         }
 
         let reason = match step.kind {
@@ -1847,7 +1862,21 @@ impl DurableContext {
             DurableStepKind::Sleep => DurableSuspendReason::WaitingOnSleep,
             DurableStepKind::StopSteps => DurableSuspendReason::WaitingOnStopSteps,
             DurableStepKind::InlineTask => DurableSuspendReason::WaitingOnInlineRetry,
-            _ => DurableSuspendReason::WaitingOnStep,
+            DurableStepKind::QueuedTask
+            | DurableStepKind::DatabaseTask
+            | DurableStepKind::SignalWait
+            | DurableStepKind::RecordedCommand
+            | DurableStepKind::PublishedValue
+            | DurableStepKind::RecordedValue
+            | DurableStepKind::SignalReply
+            | DurableStepKind::RecordedRead
+            | DurableStepKind::SignalOrStart
+            | DurableStepKind::WaitFirst
+            | DurableStepKind::WaitAll
+            | DurableStepKind::Signal
+            | DurableStepKind::JoinNode
+            | DurableStepKind::Send
+            | DurableStepKind::Start => DurableSuspendReason::WaitingOnStep,
         };
         let signal = DurableSuspendSignal {
             step_seq: handle.step_seq,
@@ -3299,9 +3328,7 @@ impl DurableContext {
                         CodecRole::RecordedValue,
                     )
                     .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
-                return Ok(RecordBegun::Recorded(
-                    decoded.unwrap_or(DurableStepOutcome::Succeeded(Vec::new())),
-                ));
+                return Ok(RecordBegun::Recorded(decoded));
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
@@ -3411,10 +3438,11 @@ impl DurableContext {
             )
             .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
         match decoded {
-            Some(DurableStepOutcome::Succeeded(bytes)) if is_patch_marker_payload(&bytes) => {
-                Ok(true)
-            }
-            _ => Err(DurableBodyError::Quarantine(
+            DurableStepOutcome::Succeeded(bytes) if is_patch_marker_payload(&bytes) => Ok(true),
+            DurableStepOutcome::Succeeded(_)
+            | DurableStepOutcome::Failed { .. }
+            | DurableStepOutcome::Cancelled { .. }
+            | DurableStepOutcome::Released { .. } => Err(DurableBodyError::Quarantine(
                 QuarantineDetail::record_unreadable(
                     UnreadableRecord::RecordedValue,
                     &format!(
@@ -3441,7 +3469,7 @@ impl DurableContext {
                         CodecRole::RecordedValue,
                     )
                     .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
-                if let Some(DurableStepOutcome::Succeeded(bytes)) = decoded {
+                if let DurableStepOutcome::Succeeded(bytes) = decoded {
                     if let Some(ts) = decode_recorded_now(&bytes) {
                         return Ok(ts);
                     }
@@ -3498,7 +3526,7 @@ impl DurableContext {
                         CodecRole::RecordedValue,
                     )
                     .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
-                if let Some(DurableStepOutcome::Succeeded(bytes)) = decoded {
+                if let DurableStepOutcome::Succeeded(bytes) = decoded {
                     if let Some(id) = decode_recorded_id(&bytes) {
                         return Ok(id);
                     }
@@ -3740,11 +3768,7 @@ impl DurableContext {
                         CodecRole::Output,
                     )
                     .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
-                return Ok(decoded.unwrap_or(DurableStepOutcome::Cancelled {
-                    ended_at: row.ended_at,
-                    cancel_cause: None,
-                    deadline_cause: None,
-                }));
+                return Ok(decoded);
             }
             // A started step has a retry due (or a lost attempt that a
             // later wake-up recovered): its next attempt runs now, and its
@@ -3984,11 +4008,7 @@ impl DurableContext {
                         CodecRole::Output,
                     )
                     .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
-                return Ok(decoded.unwrap_or(DurableStepOutcome::Cancelled {
-                    ended_at: row.ended_at,
-                    cancel_cause: None,
-                    deadline_cause: None,
-                }));
+                return Ok(decoded);
             }
             // A started step has a retry due: its next attempt runs when due,
             // and its end closes one of the run's open steps.
@@ -4232,8 +4252,10 @@ impl DurableContext {
             )
             .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
         let open_steps = match decoded {
-            Some(DurableStepOutcome::Succeeded(bytes)) => decode_segment_refusal(&bytes),
-            _ => None,
+            DurableStepOutcome::Succeeded(bytes) => decode_segment_refusal(&bytes),
+            DurableStepOutcome::Failed { .. }
+            | DurableStepOutcome::Cancelled { .. }
+            | DurableStepOutcome::Released { .. } => None,
         };
         let Some(open_steps) = open_steps else {
             return Err(unreadable_segment_refusal(row.step_seq));
@@ -5103,7 +5125,7 @@ where
 
     // If run is Paused (state 2), suspend cleanly without running body.
     if run.state == 2 {
-        let _ = suspend_wake_up(
+        let released = suspend_wake_up(
             &pool,
             log,
             &SuspendWakeUpRequest {
@@ -5117,11 +5139,16 @@ where
             },
         )
         .await?;
-        return Ok(DurableWakeUpReport {
-            outcome: DurableTurnOutcome::Suspend {
+        let outcome = turn_outcome_of_release(
+            begun,
+            released,
+            DurableTurnOutcome::Suspend {
                 steps_recorded: phase1_steps_recorded,
                 next_due_at: earliest_due(open_wait_due, end_window_ends_at),
             },
+        )?;
+        return Ok(DurableWakeUpReport {
+            outcome,
             loaded_segment_steps,
             segment: active_segment,
             segment_first_seq: active_segment_first_seq,
@@ -5298,7 +5325,7 @@ where
         Err(DurableBodyError::CallDeferred { .. }) => {
             // Nothing of the call is recorded: the wake-up yields, and the
             // next wake-up replays to the call and makes it again.
-            let _ = yield_wake_up(
+            let released = yield_wake_up(
                 &pool,
                 log,
                 &YieldWakeUpRequest {
@@ -5312,9 +5339,13 @@ where
             )
             .await?;
             Ok(DurableWakeUpReport {
-                outcome: DurableTurnOutcome::Yield {
-                    steps_recorded: total_steps_recorded,
-                },
+                outcome: turn_outcome_of_release(
+                    begun,
+                    released,
+                    DurableTurnOutcome::Yield {
+                        steps_recorded: total_steps_recorded,
+                    },
+                )?,
                 loaded_segment_steps,
                 segment: active_segment,
                 segment_first_seq: active_segment_first_seq,
@@ -5683,7 +5714,7 @@ where
                     })
                 }
                 DurableBodyResult::Yield => {
-                    let _ = yield_wake_up(
+                    let released = yield_wake_up(
                         &pool,
                         log,
                         &YieldWakeUpRequest {
@@ -5697,9 +5728,13 @@ where
                     )
                     .await?;
                     Ok(DurableWakeUpReport {
-                        outcome: DurableTurnOutcome::Yield {
-                            steps_recorded: total_steps_recorded,
-                        },
+                        outcome: turn_outcome_of_release(
+                            begun,
+                            released,
+                            DurableTurnOutcome::Yield {
+                                steps_recorded: total_steps_recorded,
+                            },
+                        )?,
                         loaded_segment_steps,
                         segment: active_segment,
                         segment_first_seq: active_segment_first_seq,
@@ -5862,7 +5897,6 @@ async fn settle_durable_terminal_return(
     let Some(mut run_row) = updated_run else {
         return Ok(DurableTurnOutcome::RunAbsent);
     };
-    run_row.intended_end = Some(intended_end);
     run_row.result_or_error = payload;
     let steps_vec: Vec<RecordedStepRow> = ctx.cursor.steps().cloned().collect();
 
@@ -5945,7 +5979,14 @@ async fn drive_ending_drain(
             .await?;
             let hook_pairs = drain_hooks.limit_keys();
             let mut drain_ended: Vec<i32> = Vec::new();
-            let pol = run.ending_task_policy.unwrap_or(2);
+            let ending = EndingFacts::of_run(
+                LOAD_DURABLE_RUN_ROW,
+                run.id,
+                run.state,
+                run.intended_end,
+                run.ending_task_policy,
+            )?;
+            let pol = ending.task_policy().to_db_code();
             let mut cascades: Vec<ChildCascadeAction> = Vec::new();
             let mut emitted_notices = false;
             let mut open_wait_seqs_to_delete: Vec<i32> = Vec::new();
@@ -6315,10 +6356,7 @@ async fn drive_ending_drain(
                 .start_for_ended_in(&mut tx, log, &drain_ended, db_now, deadline)
                 .await?;
 
-            let end_state = run
-                .intended_end
-                .or(run_snapshot.intended_end)
-                .unwrap_or(9);
+            let end_state = ending.intended_end().to_db_code();
             let payload = run
                 .result_or_error
                 .or_else(|| run_snapshot.result_or_error.clone());
@@ -6386,7 +6424,7 @@ async fn drive_ending_drain(
         .await;
     }
 
-    let _ = suspend_wake_up(
+    let released = suspend_wake_up(
         pool,
         log,
         &SuspendWakeUpRequest {
@@ -6401,9 +6439,34 @@ async fn drive_ending_drain(
     )
     .await?;
 
-    Ok(DurableTurnOutcome::Ending {
-        steps_recorded,
-        open_steps_remaining: remaining_open,
+    turn_outcome_of_release(
+        begun,
+        released,
+        DurableTurnOutcome::Ending {
+            steps_recorded,
+            open_steps_remaining: remaining_open,
+        },
+    )
+}
+
+/// The outcome of the turn of `begun` after its clean release answered
+/// `released`: `applied` when the release applied its end. Pure.
+///
+/// Errors: [`BrokerError::ClaimContract`] for an answer that a clean release
+/// of a held claim never gives (see [`CleanReleaseOutcome::of_release`]).
+pub(crate) fn turn_outcome_of_release(
+    begun: &BegunWakeUp,
+    released: WakeUpReleaseOutcome,
+    applied: DurableTurnOutcome,
+) -> Result<DurableTurnOutcome, BrokerError> {
+    let release =
+        CleanReleaseOutcome::of_release(begun.workflow_run_id, begun.claim_generation, released)?;
+    Ok(match release {
+        CleanReleaseOutcome::Applied => applied,
+        CleanReleaseOutcome::LostClaim => DurableTurnOutcome::LostClaim,
+        CleanReleaseOutcome::WakeUpAbsent => DurableTurnOutcome::WakeUpAbsent,
+        CleanReleaseOutcome::RunAbsent => DurableTurnOutcome::RunAbsent,
+        CleanReleaseOutcome::RunEnded => DurableTurnOutcome::RunEndedAtRelease,
     })
 }
 
@@ -6552,6 +6615,9 @@ pub(super) async fn read_clock_and_limit_in(
     Ok((db_now, limit))
 }
 
+/// The statement that reads a [`DurableRunRow`].
+const LOAD_DURABLE_RUN_ROW: &str = "durable_load_run_row";
+
 pub(super) async fn load_durable_run_row_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -6581,7 +6647,7 @@ pub(super) async fn load_durable_run_row_in(
     let rows = match query_unnamed_in(
         tx,
         log,
-        "durable_load_run_row",
+        LOAD_DURABLE_RUN_ROW,
         &sql,
         &[ParameterType::Uuid, ParameterType::Int2],
         &[&workflow_run_id, &retention_class_id],
@@ -6596,37 +6662,37 @@ pub(super) async fn load_durable_run_row_in(
     let Some(row) = rows.first() else {
         return Ok(None);
     };
-    let origin_code: i16 = get_col(row, "durable_load_run_row", "origin")?;
+    let origin_code: i16 = get_col(row, LOAD_DURABLE_RUN_ROW, "origin")?;
     let Some(origin) = WorkflowOrigin::from_db_code(origin_code) else {
         panic!("durable run {workflow_run_id} has origin {origin_code}, outside its CHECK");
     };
     Ok(Some(DurableRunRow {
-        id: get_col(row, "durable_load_run_row", "id")?,
+        id: get_col(row, LOAD_DURABLE_RUN_ROW, "id")?,
         origin,
-        root_workflow_run_id: get_col(row, "durable_load_run_row", "root_workflow_run_id")?,
-        parent_workflow_run_id: get_col(row, "durable_load_run_row", "parent_workflow_run_id")?,
-        workflow_version_id: get_col(row, "durable_load_run_row", "workflow_version_id")?,
-        pending_version_id: get_col(row, "durable_load_run_row", "pending_version_id")?,
-        state: get_col(row, "durable_load_run_row", "state")?,
-        intended_end: get_col(row, "durable_load_run_row", "intended_end")?,
-        ending_task_policy: get_col(row, "durable_load_run_row", "ending_task_policy")?,
-        depth: get_col(row, "durable_load_run_row", "depth")?,
-        open_steps: get_col(row, "durable_load_run_row", "open_steps")?,
-        failed_steps: get_col(row, "durable_load_run_row", "failed_steps")?,
-        next_ended_rank: get_col(row, "durable_load_run_row", "next_ended_rank")?,
-        segment: get_col(row, "durable_load_run_row", "segment")?,
-        segment_first_seq: get_col(row, "durable_load_run_row", "segment_first_seq")?,
-        wake_up_state: get_col(row, "durable_load_run_row", "wake_up_state")?,
-        wake_up_worker_id: get_col(row, "durable_load_run_row", "wake_up_worker_id")?,
-        wake_up_generation: get_col(row, "durable_load_run_row", "wake_up_generation")?,
-        wake_up_placement: get_col(row, "durable_load_run_row", "wake_up_placement")?,
-        run_limit_id: get_col(row, "durable_load_run_row", "run_limit_id")?,
-        limit_key_digest: get_col(row, "durable_load_run_row", "limit_key_digest")?,
-        input: get_col(row, "durable_load_run_row", "input")?,
-        result_or_error: get_col(row, "durable_load_run_row", "result_or_error")?,
-        end_window_ends_at: get_col(row, "durable_load_run_row", "end_window_ends_at")?,
-        schedule_name: get_col(row, "durable_load_run_row", "schedule_name")?,
-        lineage: RunLineage::of_row(row, "durable_load_run_row")?,
+        root_workflow_run_id: get_col(row, LOAD_DURABLE_RUN_ROW, "root_workflow_run_id")?,
+        parent_workflow_run_id: get_col(row, LOAD_DURABLE_RUN_ROW, "parent_workflow_run_id")?,
+        workflow_version_id: get_col(row, LOAD_DURABLE_RUN_ROW, "workflow_version_id")?,
+        pending_version_id: get_col(row, LOAD_DURABLE_RUN_ROW, "pending_version_id")?,
+        state: get_col(row, LOAD_DURABLE_RUN_ROW, "state")?,
+        intended_end: get_col(row, LOAD_DURABLE_RUN_ROW, "intended_end")?,
+        ending_task_policy: get_col(row, LOAD_DURABLE_RUN_ROW, "ending_task_policy")?,
+        depth: get_col(row, LOAD_DURABLE_RUN_ROW, "depth")?,
+        open_steps: get_col(row, LOAD_DURABLE_RUN_ROW, "open_steps")?,
+        failed_steps: get_col(row, LOAD_DURABLE_RUN_ROW, "failed_steps")?,
+        next_ended_rank: get_col(row, LOAD_DURABLE_RUN_ROW, "next_ended_rank")?,
+        segment: get_col(row, LOAD_DURABLE_RUN_ROW, "segment")?,
+        segment_first_seq: get_col(row, LOAD_DURABLE_RUN_ROW, "segment_first_seq")?,
+        wake_up_state: get_col(row, LOAD_DURABLE_RUN_ROW, "wake_up_state")?,
+        wake_up_worker_id: get_col(row, LOAD_DURABLE_RUN_ROW, "wake_up_worker_id")?,
+        wake_up_generation: get_col(row, LOAD_DURABLE_RUN_ROW, "wake_up_generation")?,
+        wake_up_placement: get_col(row, LOAD_DURABLE_RUN_ROW, "wake_up_placement")?,
+        run_limit_id: get_col(row, LOAD_DURABLE_RUN_ROW, "run_limit_id")?,
+        limit_key_digest: get_col(row, LOAD_DURABLE_RUN_ROW, "limit_key_digest")?,
+        input: get_col(row, LOAD_DURABLE_RUN_ROW, "input")?,
+        result_or_error: get_col(row, LOAD_DURABLE_RUN_ROW, "result_or_error")?,
+        end_window_ends_at: get_col(row, LOAD_DURABLE_RUN_ROW, "end_window_ends_at")?,
+        schedule_name: get_col(row, LOAD_DURABLE_RUN_ROW, "schedule_name")?,
+        lineage: RunLineage::of_row(row, LOAD_DURABLE_RUN_ROW)?,
     }))
 }
 
@@ -7072,7 +7138,7 @@ async fn suspend_or_linger(
             wait,
         }),
         LingerReading::Suspend => {
-            let _released: WakeUpReleaseOutcome = suspend_wake_up(
+            let released = suspend_wake_up(
                 pool,
                 log,
                 &SuspendWakeUpRequest {
@@ -7086,10 +7152,14 @@ async fn suspend_or_linger(
                 },
             )
             .await?;
-            Ok(DurableTurnOutcome::Suspend {
-                steps_recorded: facts.steps_recorded,
-                next_due_at: facts.next_due_at,
-            })
+            turn_outcome_of_release(
+                begun,
+                released,
+                DurableTurnOutcome::Suspend {
+                    steps_recorded: facts.steps_recorded,
+                    next_due_at: facts.next_due_at,
+                },
+            )
         }
     }
 }

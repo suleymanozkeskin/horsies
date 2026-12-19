@@ -1,0 +1,151 @@
+//! The facts of a workflow run that ends through an ending: the state it ends
+//! in and the task policy of its ending. The graph engine and the durable
+//! engine read them from the run row and from the inbox commands that end a
+//! run; both readers take them here, so a missing fact is a defect that names
+//! the run and the column, never a default end or a default policy.
+
+#![deny(clippy::wildcard_enum_match_arm)]
+
+use uuid::Uuid;
+
+use crate::broker::core_rows::RowDecodeError;
+use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
+
+/// The facts of a run in ending (state 4 `Ending`) or quarantined while
+/// ending (state 5): the end state that the ending writes and the task policy
+/// of the ending. The CHECKs `horsies_workflow_runs_intended_end_by_state`
+/// and `horsies_workflow_runs_ending_shape` make both columns present, with
+/// these values, in these two states. Only [`EndingFacts::of_run`] makes one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EndingFacts {
+    /// One of `Completed`, `Failed`, `Cancelled`, `Expired`.
+    intended_end: WorkflowRunState,
+    task_policy: EndingTaskPolicy,
+}
+
+impl EndingFacts {
+    /// The ending facts of run `workflow_run_id` in `state`, from its
+    /// `intended_end` and `ending_task_policy` columns as `statement` read
+    /// them (or as the engine changed them in memory with the state). Pure.
+    ///
+    /// Errors: [`RowDecodeError::Shape`] naming `statement`, the run and the
+    /// state when the state is not 4 or 5, when a column is missing, or when
+    /// a column holds a code outside its CHECK. Each is a defect of a writer
+    /// (the CHECKs refuse such a row), never a run that may end by default.
+    pub(crate) fn of_run(
+        statement: &'static str,
+        workflow_run_id: Uuid,
+        state: i16,
+        intended_end: Option<i16>,
+        ending_task_policy: Option<i16>,
+    ) -> Result<Self, RowDecodeError> {
+        let shape = |reason: String| RowDecodeError::Shape { statement, reason };
+        match WorkflowRunState::from_db_code(state) {
+            Some(WorkflowRunState::Ending | WorkflowRunState::QuarantinedWhileEnding) => {}
+            Some(
+                WorkflowRunState::Active
+                | WorkflowRunState::Paused
+                | WorkflowRunState::Quarantined
+                | WorkflowRunState::QuarantinedWhilePaused
+                | WorkflowRunState::Completed
+                | WorkflowRunState::Failed
+                | WorkflowRunState::Cancelled
+                | WorkflowRunState::Expired,
+            )
+            | None => {
+                return Err(shape(format!(
+                    "workflow run {workflow_run_id} is in state {state}, not in ending (4 or 5): \
+                     it has no ending facts"
+                )))
+            }
+        }
+        let Some(end_code) = intended_end else {
+            return Err(shape(format!(
+                "workflow run {workflow_run_id} in state {state} has no intended_end \
+                 (CHECK horsies_workflow_runs_intended_end_by_state)"
+            )));
+        };
+        let intended_end = match WorkflowRunState::from_db_code(end_code) {
+            Some(
+                end @ (WorkflowRunState::Completed
+                | WorkflowRunState::Failed
+                | WorkflowRunState::Cancelled
+                | WorkflowRunState::Expired),
+            ) => end,
+            Some(
+                WorkflowRunState::Active
+                | WorkflowRunState::Paused
+                | WorkflowRunState::Quarantined
+                | WorkflowRunState::Ending
+                | WorkflowRunState::QuarantinedWhileEnding
+                | WorkflowRunState::QuarantinedWhilePaused,
+            )
+            | None => {
+                return Err(shape(format!(
+                    "workflow run {workflow_run_id} in state {state} has intended_end {end_code}, \
+                     which is no end state (7 to 10)"
+                )))
+            }
+        };
+        let Some(policy_code) = ending_task_policy else {
+            return Err(shape(format!(
+                "workflow run {workflow_run_id} in state {state} has no ending_task_policy \
+                 (CHECK horsies_workflow_runs_ending_shape)"
+            )));
+        };
+        let Some(task_policy) = EndingTaskPolicy::from_db_code(policy_code) else {
+            return Err(shape(format!(
+                "workflow run {workflow_run_id} in state {state} has ending_task_policy \
+                 {policy_code}, which is no task policy (1 or 2)"
+            )));
+        };
+        Ok(Self {
+            intended_end,
+            task_policy,
+        })
+    }
+
+    /// The end state that the ending writes: `Completed`, `Failed`,
+    /// `Cancelled` or `Expired`. Pure.
+    pub(crate) const fn intended_end(self) -> WorkflowRunState {
+        self.intended_end
+    }
+
+    /// The task policy of the ending. Pure.
+    pub(crate) const fn task_policy(self) -> EndingTaskPolicy {
+        self.task_policy
+    }
+}
+
+/// The task policy of the inbox command `inbox_seq` of run
+/// `workflow_run_id` that ends the run (command 3 cancel or 5 fail), as
+/// `statement` read it. The CHECK `horsies_workflow_run_inbox_policy_by_command`
+/// makes it present for these two commands. Pure.
+///
+/// Errors: [`RowDecodeError::Shape`] naming `statement`, the run and the item
+/// when the policy is missing or outside 1 and 2: a defect of the writer of
+/// the item, never a policy by default.
+pub(crate) fn ending_command_policy(
+    statement: &'static str,
+    workflow_run_id: Uuid,
+    inbox_seq: i64,
+    ending_task_policy: Option<i16>,
+) -> Result<EndingTaskPolicy, RowDecodeError> {
+    let shape = |reason: String| RowDecodeError::Shape { statement, reason };
+    let Some(code) = ending_task_policy else {
+        return Err(shape(format!(
+            "inbox item {inbox_seq} of workflow run {workflow_run_id} ends the run and has no \
+             ending_task_policy (CHECK horsies_workflow_run_inbox_policy_by_command)"
+        )));
+    };
+    EndingTaskPolicy::from_db_code(code).ok_or_else(|| {
+        shape(format!(
+            "inbox item {inbox_seq} of workflow run {workflow_run_id} has ending_task_policy \
+             {code}, which is no task policy (1 or 2)"
+        ))
+    })
+}
+
+#[cfg(test)]
+#[path = "run_ending_tests.rs"]
+mod tests;

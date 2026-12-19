@@ -4,6 +4,7 @@
 
 use serde_json::json;
 
+use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome};
 use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
 use crate::core::history::reads::DecodedValue;
@@ -12,6 +13,7 @@ use crate::workflow_engine::graph_runtime::{
 };
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
+use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 
 #[tokio::test]
 async fn parent_pause_and_resume_cascade_through_child_and_grandchild() {
@@ -263,6 +265,108 @@ async fn parent_failure_ending_drain_cancels_open_child_and_waits_before_parent_
     let root_end = h.read_run(root_id, None).await;
     assert_eq!(root_end.run.state, WorkflowRunState::Failed);
     assert!(root_end.result_or_error.is_none());
+
+    h.teardown().await;
+}
+
+/// Runs the next due wake-up of a run of `workflow`.
+async fn run_next_wake_up_of(h: &GraphTestHarness, workflow: &str) -> GraphWakeUpOutcome {
+    let begun = h.begin_next_wake_up_of(workflow).await;
+    Box::pin(execute_graph_wake_up(
+        &h.pool,
+        StatementLog::Off,
+        None,
+        &begun,
+        &h.builders,
+        h.wake_up_options.clone(),
+        None,
+    ))
+    .await
+    .expect("the graph wake-up")
+}
+
+/// The build stage and the ending task policy of run `run_id` as stored.
+async fn stage_and_policy(h: &GraphTestHarness, run_id: uuid::Uuid) -> (Option<i16>, Option<i16>) {
+    let row =
+        h.db.client()
+            .query_one(
+                "SELECT build_stage, ending_task_policy FROM horsies.horsies_workflow_runs \
+             WHERE id = $1",
+                &[&run_id],
+            )
+            .await
+            .expect("the run row");
+    (row.get("build_stage"), row.get("ending_task_policy"))
+}
+
+/// A parent's cancel that reaches a child before the child's graph is built
+/// ends the child with the task policy of the parent's cancel. The engine once
+/// wrote `IncludeRunning` (2) for every such child, whatever the cancel gave.
+#[tokio::test]
+async fn an_unbuilt_child_that_a_parent_cancel_ends_takes_the_policy_of_the_cancel() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("done")));
+    h.register_builder("wf.child", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "child_work",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::child(
+                1,
+                "ch",
+                GraphChildNodeSpec::new("wf.child"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+
+    let root_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+    // The root's first wake-up builds the root and starts the child, whose own
+    // first wake-up has not run: its graph is not built.
+    let _built = run_next_wake_up_of(&h, "wf.main").await;
+    let ch_id = match h
+        .read_step(root_id, &StepSelector::ByNodeId("ch".to_owned()), None)
+        .await
+    {
+        WorkflowStepReadOutcome::Found(s) => s.child_workflow_run_id.expect("the child run"),
+        other => panic!("expected ch step, got {other:?}"),
+    };
+    assert_eq!(stage_and_policy(&h, ch_id).await, (Some(2), None));
+
+    h.command_applies(
+        root_id,
+        WorkflowRunCommandAction::Cancel {
+            running_steps: EndingTaskPolicy::WaitingOrClaimedOnly,
+        },
+    )
+    .await;
+    // The root's ending sends the cascade cancel, with its policy, to the child.
+    let _ending = run_next_wake_up_of(&h, "wf.main").await;
+    // The child's first wake-up finds the cancel before its build.
+    let child_end = run_next_wake_up_of(&h, "wf.child").await;
+    assert!(
+        matches!(child_end, GraphWakeUpOutcome::Cancelled { .. }),
+        "got {child_end:?}"
+    );
+
+    assert_eq!(
+        h.read_run(ch_id, None).await.run.state,
+        WorkflowRunState::Cancelled
+    );
+    let (_, policy) = stage_and_policy(&h, ch_id).await;
+    assert_eq!(
+        policy,
+        Some(EndingTaskPolicy::WaitingOrClaimedOnly.to_db_code())
+    );
 
     h.teardown().await;
 }
