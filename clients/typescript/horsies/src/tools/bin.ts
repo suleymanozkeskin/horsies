@@ -243,8 +243,8 @@ async function run(): Promise<number> {
   try {
     mod = await importUserModule(modulePath);
   } catch (error) {
-    // The stack names the error and the place where the module of the app raised it.
-    process.stderr.write(`APP_IMPORT_RAISED: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`);
+    // The Python command writes the text of the exception (`APP_IMPORT_RAISED: <message>`), without a traceback.
+    process.stderr.write(`APP_IMPORT_RAISED: ${error instanceof Error ? error.message : String(error)}\n`);
 
     return command === "worker" ? MODULE_IMPORT_FAILED_EXIT_STATUS : CHECK_EXIT_STATUS.APP_IMPORT_RAISED;
   }

@@ -150,7 +150,7 @@ describe("the worker command: a module that raises when it is imported", () => {
         const end = await endedWithin(worker.ended);
 
         assert.deepEqual(end, { code: 6, signal: null }, worker.stderr());
-        assert.match(worker.stderr(), /APP_IMPORT_RAISED: the module raised/u);
+        assert.equal(worker.stderr(), "APP_IMPORT_RAISED: the module raised\n");
       });
     } finally {
       rmSync(directory, { recursive: true, force: true });

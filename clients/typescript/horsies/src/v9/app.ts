@@ -210,6 +210,7 @@ import type { WireRefusal } from "./results.ts";
 import {
   checkSchemaBytes,
   completed,
+  decodeEncodedValue,
   decodeSchemaBytes,
   encodeSchemaBytes,
   endReason,
@@ -362,12 +363,26 @@ interface SignalAwaitingReplyInternal<R> extends SignalAwaitingReply<R> {
 }
 
 
-function makeEncodedErrorV9(code: string, dataBytes: Uint8Array | null): EncodedError {
+function encodedErrorV9(code: string, data: EncodedValue | undefined): EncodedError {
   return Object.freeze({
     kind: "ENCODED_ERROR" as const,
     code,
-    ...(dataBytes !== null && dataBytes.byteLength > 0 ? { data: makeEncodedValue(dataBytes) } : {}),
+    ...(data !== undefined ? { data } : {}),
   });
+}
+
+function makeEncodedErrorV9(code: string, dataBytes: Uint8Array | null): EncodedError {
+  return encodedErrorV9(code, dataBytes !== null && dataBytes.byteLength > 0 ? makeEncodedValue(dataBytes) : undefined);
+}
+
+function decodedEncodedErrorV9(code: string, dataBytes: Uint8Array | null): SchemaResult<EncodedError> {
+  if (dataBytes === null || dataBytes.byteLength === 0) {
+    return schemaOk(encodedErrorV9(code, undefined));
+  }
+
+  const decoded = decodeEncodedValue(dataBytes);
+
+  return decoded.ok ? schemaOk(encodedErrorV9(code, decoded.value)) : decoded;
 }
 
 function makeValueErased(call: CallName): ValueErased {
@@ -1552,7 +1567,7 @@ function decodeDeclaredOrSystemErrorOutcome(
   ledger: LedgerSlot,
 ): SchemaResult<unknown> {
   if (isUntyped) {
-    return schemaOk(makeEncodedErrorV9(code, dataBytes));
+    return decodedEncodedErrorV9(code, dataBytes);
   }
 
   return reviveDeclaredOrSystemError(code, message ?? undefined, parseErrorData(dataBytes), declaredErrors, endedAt, ledger, call);
@@ -1600,7 +1615,7 @@ function decodeTaskWaitEnd(
     const raw = end.result !== null && end.result.kind === "decoded" ? end.result.value : UTF8_ENCODER.encode("null");
 
     if (isUntyped || outputSchema === undefined) {
-      return completed(makeEncodedValue(raw));
+      return completedOrUnreadable(decodeEncodedValue(raw), "WAIT", ledger);
     }
 
     return completedOrUnreadable(decodeSchemaBytes(outputSchema, raw), "WAIT", ledger);
@@ -1665,7 +1680,7 @@ function decodeWorkflowWaitEnd(
       const raw = end.value !== null && end.value.kind === "decoded" ? end.value.value : UTF8_ENCODER.encode("null");
 
       if (isUntyped || outputSchema === undefined) {
-        return completed(makeEncodedValue(raw));
+        return completedOrUnreadable(decodeEncodedValue(raw), "WAIT", ledger);
       }
 
       return completedOrUnreadable(decodeSchemaBytes(outputSchema, raw), "WAIT", ledger);
@@ -3822,7 +3837,7 @@ export function createHorsiesApp(
         const decodedReply =
           internal._replySchema !== undefined
             ? decodeSchemaBytes(internal._replySchema, ans.value)
-            : schemaOk<unknown>(makeEncodedValue(ans.value));
+            : decodeEncodedValue(ans.value);
 
         if (!decodedReply.ok) {
           // SAFETY: the answer is the `NOT_READ` outcome of the call.
@@ -3984,7 +3999,7 @@ export function createHorsiesApp(
 
         const decodedInput =
           meta.isUntyped || meta.inputSchema === undefined
-            ? schemaOk<unknown>(makeEncodedValue(raw))
+            ? decodeEncodedValue(raw)
             : decodeSchemaBytes(meta.inputSchema, raw);
 
         if (!decodedInput.ok) {
@@ -4011,7 +4026,7 @@ export function createHorsiesApp(
 
       const decodedInput =
         meta.isUntyped || meta.inputSchema === undefined
-          ? schemaOk<unknown>(makeEncodedValue(raw))
+          ? decodeEncodedValue(raw)
           : decodeSchemaBytes(meta.inputSchema, raw);
 
       if (!decodedInput.ok) {

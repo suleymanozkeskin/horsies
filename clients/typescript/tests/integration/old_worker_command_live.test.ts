@@ -88,11 +88,11 @@ describe("the check command: the end of the command", () => {
       const result = runBin(["check", modulePath], UNREACHABLE_DATABASE);
 
       assert.equal(result.status, 5, result.stderr);
-      assert.match(result.stderr, /plain text/u);
+      assert.equal(result.stderr, "APP_IMPORT_RAISED: plain text\n");
     });
   }, LIVE_TEST_TIMEOUT_MS);
 
-  test("a module that throws an error writes its stack, and the command ends with 5 (APP_IMPORT_RAISED)", async () => {
+  test("a module that throws an error writes its message, and the command ends with 5 (APP_IMPORT_RAISED)", async () => {
     await inFolder("check-throw-error", (directory) => {
       const modulePath = path.join(directory, "throws_error.ts");
 
@@ -101,7 +101,7 @@ describe("the check command: the end of the command", () => {
       const result = runBin(["check", modulePath], UNREACHABLE_DATABASE);
 
       assert.equal(result.status, 5, result.stderr);
-      assert.match(result.stderr, /RangeError: out of range/u);
+      assert.equal(result.stderr, "APP_IMPORT_RAISED: out of range\n");
     });
   }, LIVE_TEST_TIMEOUT_MS);
 

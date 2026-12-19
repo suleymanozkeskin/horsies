@@ -4,7 +4,7 @@
 import { CancelCause as CANCEL_CAUSES, DeadlineCause as DEADLINE_CAUSES } from "../_catalog/catalog.ts";
 import { makeDeclaredError, makeOutcome } from "../api/outcomes.ts";
 import type { OutcomeLedger } from "../api/outcomes.ts";
-import { makeWorkflowRunIdFromWire, makeWorkflowRunRef, UTF8_DECODER, UTF8_ENCODER } from "./ids.ts";
+import { encodedValueDefect, makeEncodedValue, makeWorkflowRunIdFromWire, makeWorkflowRunRef, UTF8_DECODER, UTF8_ENCODER } from "./ids.ts";
 import { IntegralFloat, defineKeyOrder, defineMember, keysInTextOrder, parseJsonText, writeJsonText } from "./json_text.ts";
 import type { WireValue } from "./json_text.ts";
 import { HorsiesDefect } from "./results.ts";
@@ -50,6 +50,7 @@ import type {
   ChildStepReleased,
   DeadlinePassed,
   EndJoinNotMet,
+  EncodedValue,
   ErrorDefinition,
   ErrorOf,
   NodeOutcome,
@@ -666,6 +667,17 @@ export function decodeSchemaBytes<T>(schema: Schema<T>, bytes: Uint8Array): Sche
   }
 
   return fromWireJsonValue(schema, parsed.value);
+}
+
+/** Decode the bytes of an untyped stored value (`EncodedValue`), or name why the bytes are not UTF-8 text. */
+export function decodeEncodedValue(bytes: Uint8Array): SchemaResult<EncodedValue> {
+  const defect = encodedValueDefect(bytes);
+
+  if (defect !== undefined) {
+    return schemaFailed({ kind: "BYTES_NOT_JSON", message: defect.cause });
+  }
+
+  return schemaOk(makeEncodedValue(bytes));
 }
 
 /** Validate plain UTF-8 JSON bytes against `schema`, returning `null` if valid or a mismatch description. */

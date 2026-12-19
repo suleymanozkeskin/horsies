@@ -27,6 +27,7 @@ import {
 } from "../../horsies/src/index.ts";
 import { getAddon, unwrapSync } from "../../horsies/src/v9/bridge.ts";
 import { makeEncodedValue } from "../../horsies/src/v9/ids.ts";
+import { decodeEncodedValue } from "../../horsies/src/v9/schema.ts";
 import {
   durationFromMicros,
   durationToMicros,
@@ -125,13 +126,44 @@ describe("Duration unit constructors and validation", () => {
   });
 });
 
-describe("encoded-value text without a lossless UTF-8 form", () => {
-  it("decodes bytes that are not UTF-8 with the replacement character, never an empty text", () => {
-    const value = makeEncodedValue(new Uint8Array([0xff, 0x41]));
+describe("encoded-value text without a valid UTF-8 form", () => {
+  it("refuses bytes that are not UTF-8 with a defect that names the value and the byte offset", () => {
+    assert.throws(
+      () => makeEncodedValue(new Uint8Array([0xff, 0x41])),
+      (error: Error) =>
+        error instanceof HorsiesDefect &&
+        error.subject === "EncodedValue" &&
+        error.cause.includes("byte offset 0") &&
+        error.cause.includes("0xff") &&
+        error.cause.includes("2 bytes"),
+    );
+    assert.throws(
+      () => makeEncodedValue(new Uint8Array([0x41, 0x80])),
+      (error: Error) => error instanceof HorsiesDefect && error.cause.includes("byte offset 1"),
+    );
+    assert.throws(
+      () => makeEncodedValue(new Uint8Array([0xe2, 0x82])),
+      (error: Error) => error instanceof HorsiesDefect && error.cause.includes("byte offset 0"),
+    );
+    assert.throws(
+      () => makeEncodedValue(new Uint8Array([0xed, 0xa0, 0x80])),
+      (error: Error) => error instanceof HorsiesDefect && error.cause.includes("byte offset 0"),
+    );
+  });
 
-    assert.equal(value.text, "\uFFFDA");
-    assert.notEqual(value.text, "");
-    assert.equal(value.sizeBytes, 2);
+  it("decodes valid UTF-8 text and keeps its byte size", () => {
+    const value = makeEncodedValue(new TextEncoder().encode("Aé😀"));
+
+    assert.equal(value.text, "Aé😀");
+    assert.equal(value.sizeBytes, 7);
+  });
+
+  it("gives the read's unreadable-record failure for bytes that are not UTF-8", () => {
+    const decoded = decodeEncodedValue(new Uint8Array([0x41, 0xff]));
+
+    assert.equal(decoded.ok, false);
+    assert.equal(decoded.ok ? "" : decoded.error.kind, "BYTES_NOT_JSON");
+    assert.match(decoded.ok ? "" : decoded.error.message, /byte offset 1/u);
   });
 });
 
