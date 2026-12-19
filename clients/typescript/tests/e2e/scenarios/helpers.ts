@@ -162,6 +162,7 @@ export async function checkAttemptsMatchLedger(
     const completed = facts.filter(
       (attempt) => attempt.kind === "ENDED" && attempt.end.kind === "ATTEMPT_COMPLETED",
     ).length;
+
     const effect = effectOfBody?.get(body) ?? body;
     const applied = effects.has(invariants.pairKey(effect, key)) ? 1 : 0;
 

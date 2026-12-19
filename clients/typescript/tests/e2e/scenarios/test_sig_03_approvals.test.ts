@@ -117,6 +117,7 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
 
           assert.deepEqual(end, { kind: "COMPLETED", value: { expenseId: E1, approver: "manager-a" } } satisfies { kind: string; value: Payment });
           await invariants.checkWorkflowEnd(app, run, "COMPLETED", end);
+
           const cancelled = await (app.cancel as unknown as (
             target: invariants.AnyWorkflowRunRef,
             options: { readonly runningSteps: H.RunningSteps; readonly reason: string },
@@ -155,6 +156,7 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
           assert.equal(book.state, "SKIPPED", JSON.stringify(book));
           const events = await invariants.history(app, run);
           const managerNumber = (await nodeFacts(app, run, "manager")).number;
+
           const managerSucceeded = events
             .filter(
               (entry) =>
@@ -167,6 +169,7 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
           assert.ok(managerSucceeded.length > 0, "no manager SUCCEEDED record");
           const managerEndedAt = Math.max(...managerSucceeded);
           const sleepNumber = (await nodeFacts(app, run, "cool_off")).number;
+
           const records = events
             .filter(
               (entry): entry is invariants.HistoryEntry & { readonly event: H.StepRecordedEvent } =>

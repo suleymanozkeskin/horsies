@@ -48,6 +48,7 @@ export const COOL_NAME = "lim02_cool";
 export const COOL_REUSE_DELAY = Duration.seconds(2);
 export const DOCK_GATE = "dock";
 export const ISOLATED_PROCESSES = 8;
+
 /** Isolated seats: five gated unloads, their sessions and the wake-ups at once. */
 export const SEATS_PER_SHARED_PROCESS = 12;
 
@@ -55,7 +56,9 @@ export const DOCK = RunLimit(DOCK_NAME, {
   initialMaxOpen: DOCK_INITIAL_MAX_OPEN,
   whenFull: "WAIT",
 });
+
 export const DOOR = RunLimit(DOOR_NAME, { initialMaxOpen: 1, whenFull: "WAIT" });
+
 export const COOL = RunLimit(COOL_NAME, {
   initialMaxOpen: 1,
   whenFull: "WAIT",

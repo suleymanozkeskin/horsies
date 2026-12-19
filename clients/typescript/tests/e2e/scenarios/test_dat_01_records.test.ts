@@ -68,10 +68,13 @@ function addDecimal(left: string, right: string): string {
   const leftValue = parse(left);
   const rightValue = parse(right);
   const scale = Math.max(leftValue.scale, rightValue.scale);
+
   const align = (value: { readonly digits: bigint; readonly scale: number }): bigint =>
     value.digits * 10n ** BigInt(scale - value.scale);
+
   const sum = (leftValue.negative ? -align(leftValue) : align(leftValue))
     + (rightValue.negative ? -align(rightValue) : align(rightValue));
+
   const negative = sum < 0n;
   const magnitude = negative ? -sum : sum;
   const digits = magnitude.toString().padStart(scale + 1, "0");
@@ -109,6 +112,7 @@ const FULL: Customer = {
   notes: "n1",
   limitOverride: 5000,
 };
+
 const SPARSE: Customer = {
   customerId: "99999999-8888-7777-6666-555555555555",
   name: "plain",
@@ -134,6 +138,7 @@ const SPARSE: Customer = {
   notes: "",
   limitOverride: undefined,
 };
+
 const ECHO_IN: EchoIn = {
   number: -(2 ** 40),
   ratio: 7,
@@ -147,6 +152,7 @@ const ECHO_IN: EchoIn = {
   customerFull: FULL,
   customerSparse: SPARSE,
 };
+
 const IMPORT_IN: ImportIn = { echo: ECHO_IN, reject: { customer: FULL } };
 
 /** The customer after the step age_customer, written out: one year older, ten cents more, a day later, an hour of
@@ -178,6 +184,7 @@ const EXPECTED_ECHO: EchoOut = {
   customerFull: aged(FULL),
   customerSparse: aged(SPARSE),
 };
+
 const EXPECTED_REJECTION_DATA: DataRejectedData = {
   customerId: FULL.customerId,
   tier: "gold",
@@ -189,6 +196,7 @@ const EXPECTED_REJECTION_DATA: DataRejectedData = {
   contact: FULL.contact,
   checkedAt: CHECKED_AT,
 };
+
 const EXPECTED_REJECTION = { kind: "DATA_REJECTED" as const, ...EXPECTED_REJECTION_DATA };
 const EXPECTED_REPORT = { echoed: EXPECTED_ECHO, rejection: EXPECTED_REJECTION_DATA };
 
@@ -279,6 +287,7 @@ function valuesEqual(read: unknown, expected: unknown): boolean {
   if (read !== null && typeof read === "object" && expected !== null && typeof expected === "object") {
     const left = read as Record<string, unknown>;
     const right = expected as Record<string, unknown>;
+
     const keys = new Set([
       ...Object.keys(left).filter((key) => left[key] !== undefined),
       ...Object.keys(right).filter((key) => right[key] !== undefined),
@@ -425,6 +434,7 @@ async function runRecords(app: H.Horsies, url: string): Promise<void> {
   const stepTaskId = await invariants.stepRunId(app, rejectRun, 1, prog.rejectCustomer);
 
   assert.notEqual(stepTaskId, undefined, "the reject step made no run");
+
   const rejectStepEnd = await app.wait(prog.rejectCustomer.ref(stepTaskId as H.TaskRunId), {
     maxWait: RUN_BOUND,
   });

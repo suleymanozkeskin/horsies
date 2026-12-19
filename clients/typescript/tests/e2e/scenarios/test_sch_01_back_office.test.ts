@@ -23,13 +23,16 @@ import {
 
 const FIRES_BEFORE_DOWNTIME = 3;
 const DOWNTIME = H.Duration.milliseconds(4 * harness.durationMs(EVERY) + 1000);
+
 /** The scheduler is down for more than `SYNC_CATCH_UP` fire times, so some are skipped. */
 const SCHEDULES = ["rollup", "sync", "quota"] as const;
+
 const ALLOWED_REFUSALS: Readonly<Record<(typeof SCHEDULES)[number], ReadonlySet<string>>> = {
   rollup: new Set(["ID_RANGE_CLOSED"]),
   sync: new Set(["ID_RANGE_CLOSED"]),
   quota: new Set(["ID_RANGE_CLOSED", "RUN_LIMIT_FULL"]),
 };
+
 /** The refusals that a schedule may have: the fire times met before the worker opened the id range of the new database,
  * and for the limited `quota` the fire times that met the one open run. */
 const STEP_BOUND = harness.STEP_BOUND;
@@ -52,6 +55,7 @@ async function waitRunsEnded(app: H.Horsies): Promise<void> {
       const live = await app.ops.listRuns(H.RunFilter.liveTaskRuns(), { pageSize: invariants.PAGE_SIZE });
 
       assert.equal(live.kind, "FOUND", JSON.stringify(live));
+
       const waiting = await app.ops.listRuns(H.RunFilter.taskRuns({ state: "WAITING" }), {
         pageSize: invariants.PAGE_SIZE,
       });
@@ -122,6 +126,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
 
         // A long quota_check holds the only place: the next fire of `quota` is refused and stays refused.
         const holderStart = await helpers_g.databaseTime(app);
+
         const held = await harness.waitUntil(
           async () => {
             const started = await harness.whenRangeOpen(() =>
@@ -140,6 +145,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
           },
           { bound: STEP_BOUND, what: "the holder taking the only quota place" },
         );
+
         const refusal = await harness.waitUntil(
           async () => {
             for (const entry of await helpers_g.historyOf(app, "quota")) {
@@ -156,6 +162,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
           },
           { bound: STEP_BOUND, what: "a refused fire of quota" },
         );
+
         const places = await app.limits.listRuns(QUOTA_LIMIT_NAME, {
           role: "HOLDS_PLACE",
           pageSize: invariants.PAGE_SIZE,
@@ -175,11 +182,13 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
         const holderEnd = await app.wait(held.run, { maxWait: STEP_BOUND });
 
         assert.deepEqual(holderEnd, { kind: "COMPLETED", value: { label: "holder" } }, JSON.stringify(holderEnd));
+
         const quotaFired = (await helpers_g.historyOf(app, "quota")).filter(
           (entry) => entry.kind === "FIRED_RUN",
         ).length;
 
         await helpers_g.waitFires(app, "quota", quotaFired + 2, { allowed: ALLOWED_REFUSALS["quota"] ?? new Set() });
+
         const sameTime = (await helpers_g.historyOf(app, "quota")).filter(
           (entry) => entry.fireTime.getTime() === refusal.fireTime.getTime(),
         );
@@ -210,6 +219,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
             : effect.key === "hand"
               ? effect.key
               : helpers_g.datetimeKey(new Date(effect.key));
+
           const keys = applied.get(effect.effect) ?? new Set<string>();
 
           keys.add(key);
@@ -258,9 +268,11 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
           ...(fired["quota"] ?? []).map((fire) => fire.run.toText()),
           held.run.id.toText(),
         ]);
+
         const reportKeys = [...(applied.get("report") ?? new Set<string>())].sort();
 
         assert.deepEqual(reportKeys, [...endedQuotaRuns].sort(), JSON.stringify({ reportKeys, endedQuotaRuns }));
+
         const hooks = await app.ops.listRuns(H.RunFilter.workflowRuns({ workflow: prog.quotaReport }), {
           pageSize: invariants.PAGE_SIZE,
         });

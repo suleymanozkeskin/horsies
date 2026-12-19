@@ -35,6 +35,7 @@ const EXPECTED_END = {
     ends: [["x", "COMPLETED"], ["y", "COMPLETED"], ["z", "DECLARED TEST_FAILED"]],
   } satisfies QuorumValue,
 };
+
 // first_build starts when build_a completes, while build_b waits for its signal and build_c waits at its gate.
 const EXPECTED_NOTE: readonly (readonly string[])[] = [["a", "COMPLETED"]];
 const EXPECTED_AUDIT: Audit = { trainId: TRAIN_ID, lint: "DECLARED LINT_FAILED", docs: "SKIPPED" };
@@ -105,6 +106,7 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
 
         await harness.openApp(prog.definitions, url, async (app) => {
           const killedWorker = await harness.liveWorkerId(app, first.pid);
+
           const started = await harness.whenRangeOpen(() =>
             app.start(prog.releaseTrain, { trainId: TRAIN_ID })
           );
@@ -205,6 +207,7 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
             test_z: ["FAILED", "DECLARED TEST_FAILED"],
             deep: ["FAILED", "FAILED EndJoinNotMet"],
           };
+
           const reads: [invariants.AnyWorkflowRunRef, unknown][] = [[root, end]];
 
           for (const [node, [kind, text]] of Object.entries(spec)) {
@@ -241,9 +244,11 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
 
           // The nested failure: deep's own child graph failed first, at depth 2.
           const deep = childOf(children, "deep");
+
           const inner = await helpers.childRun(app, deep, "inner", prog.innerGraph, {
             what: "the run of the inner graph",
           });
+
           const innerEnd = await invariants.waitWorkflow(app, inner as invariants.AnyWorkflowRunRef, H.Duration.microseconds(0));
 
           assert.equal(textOf(innerEnd), "FAILED EndJoinNotMet", JSON.stringify(innerEnd));
@@ -323,15 +328,18 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
           const breakRun = await helpers.childRun(app, childOf(children, "build_c"), "broken", prog.breakTask, {
             what: "the run of broken",
           });
+
           const lostBreak = invariants.checkLostThenRetried(
             await invariants.attempts(app, breakRun as invariants.AnyTaskRunRef),
             { worker: killedWorker, subject: "build_c broken" },
           );
 
           assert.equal(lostBreak, 1);
+
           const xStep = await helpers.childRun(app, childOf(children, "test_x"), 1, prog.testGatedStep, {
             what: "the step of test_x",
           });
+
           const lostTest = invariants.checkLostThenRetried(
             await invariants.attempts(app, xStep as invariants.AnyTaskRunRef),
             { worker: killedWorker, subject: "test_x step" },
@@ -387,6 +395,7 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
         }
 
         const root = started.run;
+
         const outcome = await harness.waitUntil(
           async () => {
             const read = await app.step(root, "first", prog.probeNoteTask);

@@ -247,6 +247,7 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
             Object.keys(ORDERS).map((orderId) => taskSteps.get(orderId)?.length),
             [2, 4, 2, 4],
           ); // A: reserve, ship; B: + release, refund
+
           // A: reserve, ship. B: reserve, ship, release, refund. C: reserve, release. D: reserve, ship, release, refund.
           const layout: Record<string, readonly (readonly [string, unknown])[]> = {
             A: [["reserve", prog.reserveStock], ["ship", prog.shipOrder]],
@@ -294,6 +295,7 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
           const dShipNumber = taskSteps.get("D")?.[1];
 
           assert.ok(dRun !== undefined && dShipNumber !== undefined, "missing D");
+
           const step = await (app.step as unknown as (
             run: invariants.AnyDurableRunRef,
             step: number,

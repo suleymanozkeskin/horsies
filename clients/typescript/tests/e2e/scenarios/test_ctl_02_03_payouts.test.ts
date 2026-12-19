@@ -10,7 +10,7 @@ import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
-import { MODES, type Mode } from "./programs/common.ts";
+import { MODES } from "./programs/common.ts";
 import { gateName } from "./programs/gated.ts";
 import {
   CHILD_STEP_NUMBER,
@@ -105,6 +105,7 @@ async function payoutStepEnded(app: H.Horsies, prog: Program, batch: Batch, role
   const found = await (app.step as any).call(app, child, payoutStep(batch), prog.payout);
 
   assert.equal(found.kind, "FOUND", JSON.stringify(found));
+
   return (found as any).value.facts.state === "ENDED";
 }
 
@@ -176,6 +177,7 @@ async function pausedBatch(
   const resumed = await app.resume(batch.root, { reason: `${label}: resume` });
 
   assert.equal(resumed.kind, "APPLIED", `${label}: resume ${JSON.stringify(resumed)}`);
+
   return batch;
 }
 
@@ -188,6 +190,7 @@ async function cancelledBatch(
   runningSteps: "STOP_RUNNING_STEPS" | "LET_RUNNING_STEPS_FINISH",
 ): Promise<Batch> {
   const batch = await startBatch(app, prog, url, label, form);
+
   const cancelled = await (app.cancel as any).call(app, batch.root, {
     runningSteps,
     reason: `${label}: cancel`,
@@ -221,6 +224,7 @@ async function cancelledBatch(
 
   assert.ok(keep !== undefined, `no ${label}/keep`);
   await helpers.waitForEnd(app, keep, { bound: harness.STEP_BOUND });
+
   return batch;
 }
 
@@ -307,12 +311,14 @@ async function checkPausedBatch(app: H.Horsies, url: string, batch: Batch): Prom
     const childCauses = await invariants.stateCauses(app, child);
 
     assert.deepEqual(childCauses.filter((cause) => wanted.includes(cause)), wanted, `${batch.label} ${role}: ${JSON.stringify(childCauses)}`);
+
     const resumedAt = (await invariants.history(app, child))
       .filter(
         (entry): entry is invariants.HistoryEntry & { readonly event: H.WorkflowRunStateChangedEvent } =>
           entry.event.kind === "WORKFLOW_RUN_STATE_CHANGED_EVENT" && entry.event.cause === "RESUMED_BY_PARENT",
       )
       .map((entry) => entry.at);
+
     const started = closeStarts.get(childLabel(batch.label, role)) ?? [];
 
     assert.equal(resumedAt.length, 1, JSON.stringify(resumedAt));
@@ -371,6 +377,7 @@ async function failedBatch(app: H.Horsies, prog: Program, url: string, label: st
 
   assert.ok(keep !== undefined, `no ${label}/keep`);
   await helpers.waitForEnd(app, keep, { bound: harness.STEP_BOUND });
+
   return batch;
 }
 
@@ -391,6 +398,7 @@ async function deadlineBatch(app: H.Horsies, prog: Program, url: string, label: 
 
   assert.ok(keep !== undefined, `no ${label}/keep`);
   await helpers.waitForEnd(app, keep, { bound: harness.STEP_BOUND });
+
   return batch;
 }
 
@@ -506,6 +514,7 @@ describe("CTL-02 durable parents under pause and both cancel policies", () => {
               assert.equal(found.kind, "FOUND", JSON.stringify(found));
               assert.equal((found as any).value.facts.state, "ENDED", JSON.stringify((found as any).value.facts));
               assert.equal((found as any).value.facts.end, "COMPLETED", `${batch.label} ${role}`);
+
               const endedAt = (await invariants.history(app, child)).find(
                 (entry) => entry.event.kind === "WORKFLOW_RUN_ENDED_EVENT",
               )?.at;

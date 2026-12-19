@@ -45,6 +45,7 @@ export const DIGEST_GATE = "digest";
 export const SEATS_PER_SHARED_PROCESS = 8;
 export const ISOLATED_PROCESSES = 4;
 export const WAIT_PROBE = Duration.seconds(1);
+
 /** The wait that the defective body tries: refused at once, so its length never matters. */
 export const EMAILS = 3;
 
@@ -264,10 +265,12 @@ export function program(mode: Mode): Program {
     sendEmail,
     effectBody<EmailIn, Emailed>("email", emailKey, (value) => ({ day: value.day, number: value.number })),
   );
+
   const cleanupStepBody = implement(
     cleanupStep,
     effectBody<DayRef, CleanedUp>("cleanup", (value) => value.day, (value) => ({ day: value.day })),
   );
+
   const markSentBody = implement(markSent, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -282,6 +285,7 @@ export function program(mode: Mode): Program {
 
     return ok({ day: value.day });
   });
+
   const archiveBody = implement(archiveTask, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -295,6 +299,7 @@ export function program(mode: Mode): Program {
 
     return ok({ day: value.day });
   });
+
   const aggregateBody = implement(aggregateTask, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 

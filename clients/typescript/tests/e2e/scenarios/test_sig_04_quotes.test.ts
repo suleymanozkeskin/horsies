@@ -24,7 +24,7 @@ const TWO = "k22";
 const UNASKED = "k333";
 const FULL = "k4444";
 
-async function startWorkflow<T>(
+async function startWorkflow(
   app: H.Horsies,
   workflow: H.DurableFunctionDefinition<any, any, any>,
   input: unknown,
@@ -34,6 +34,7 @@ async function startWorkflow<T>(
   );
 
   assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
   return started.run;
 }
 
@@ -173,6 +174,7 @@ describe("SIG-04 replies across a crash with no reply for a signal nobody takes 
           const events = await invariants.history(app, full);
 
           assert.equal(invariants.eventsOf(events, "SIGNAL_ACCEPTED_EVENT").length, 2, "a refused signal was written");
+
           const cancelled = await (app.cancel as unknown as (
             target: invariants.AnyWorkflowRunRef,
             options: { readonly runningSteps: H.RunningSteps; readonly reason: string },

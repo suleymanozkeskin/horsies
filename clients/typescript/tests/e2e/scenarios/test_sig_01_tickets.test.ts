@@ -52,6 +52,7 @@ function waitStepNumber(consumed: number): number {
 async function parkedInWait(app: H.Horsies, run: invariants.AnyWorkflowRunRef, consumed: number): Promise<boolean> {
   const number = waitStepNumber(consumed);
   const events = await invariants.history(app, run);
+
   const opened = events.findIndex(
     (entry) => entry.event.kind === "STEP_RECORDED_EVENT" && entry.event.step === number && entry.event.stepKind === "WAIT_FOR_FIRST",
   );
@@ -197,6 +198,7 @@ describe("SIG-01 tickets take buffered, matched, deduplicated and offline replie
 
           for (const ticketId of [T1, T2]) {
             const run = runs.get(ticketId);
+
             const expected = {
               kind: "COMPLETED",
               value: { ticketId, texts: TEXTS[ticketId] ?? [] },

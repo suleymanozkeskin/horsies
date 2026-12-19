@@ -13,10 +13,12 @@ import type { Mode } from "./programs/common.ts";
 import { effectKey, program, type Charged, type OrderIn } from "./programs/checkout.ts";
 
 const KEEP = H.Duration.seconds(12);
+
 /** The keep window of the timed keys: above the time that a run of this program needs to end and be read, below the
  * bound that the scenario waits for the window to pass. */
 const CONCURRENT_CALLERS = 10;
 const STEP_BOUND = harness.STEP_BOUND;
+
 /** The Python LIM-03 program and test use the shared async seat only. */
 const MODES: readonly Mode[] = ["shared_async"];
 
@@ -190,6 +192,7 @@ async function exercise(
       Array.from({ length: CONCURRENT_CALLERS }, () => form.call(order("conc"), timed("conc"))),
     )
   ).map(made);
+
   const uniqueRuns = concurrent.filter(
     (item, index) => concurrent.findIndex((other) => invariants.isSameId(other.run.id, item.run.id)) === index,
   );
@@ -230,7 +233,9 @@ async function exercise(
 
     return answer.already ? undefined : answer;
   };
+
   const bound = H.Duration.milliseconds(harness.durationMs(KEEP) + harness.durationMs(STEP_BOUND));
+
   const second = await harness.waitUntil(newRun, {
     bound,
     what: `${name}: a new run after the keep window`,
@@ -274,12 +279,16 @@ async function exercise(
 
 async function runKeyScenario(app: H.Horsies, url: string, mode: Mode): Promise<void> {
   const prog = program(mode);
+
   const callTask: Form["call"] = async (value, key) =>
     madeOf(await harness.whenRangeOpen(() => app.sendKeyed(prog.charge, value, { key })));
+
   const callGraph: Form["call"] = async (value, key) =>
     madeOf(await harness.whenRangeOpen(() => app.startKeyed(prog.fulfil, value, { key })));
+
   const callDurable: Form["call"] = async (value, key) =>
     madeOf(await harness.whenRangeOpen(() => app.startKeyed(prog.checkout, value, { key })));
+
   const taskRunsOfTask = async (run: AnyRun): Promise<H.TaskRunId[]> => {
     if ("form" in run) {
       throw new Error(`not a task run: ${run.id.toText()}`);
@@ -287,6 +296,7 @@ async function runKeyScenario(app: H.Horsies, url: string, mode: Mode): Promise<
 
     return [run.id];
   };
+
   const taskRunsOfGraph = async (run: AnyRun): Promise<H.TaskRunId[]> => {
     if (!("form" in run)) {
       throw new Error(`not a workflow run: ${run.id.toText()}`);
@@ -298,6 +308,7 @@ async function runKeyScenario(app: H.Horsies, url: string, mode: Mode): Promise<
 
     return [madeRun as H.TaskRunId];
   };
+
   const taskRunsOfDurable = async (run: AnyRun): Promise<H.TaskRunId[]> => {
     if (!("form" in run)) {
       throw new Error(`not a workflow run: ${run.id.toText()}`);
@@ -309,11 +320,13 @@ async function runKeyScenario(app: H.Horsies, url: string, mode: Mode): Promise<
 
     return [madeRun as H.TaskRunId];
   };
+
   const forms: readonly Form[] = [
     { name: "task", definition: prog.charge, effect: "charge", call: callTask, taskRuns: taskRunsOfTask },
     { name: "graph", definition: prog.fulfil, effect: "fulfil", call: callGraph, taskRuns: taskRunsOfGraph },
     { name: "durable", definition: prog.checkout, effect: "checkout", call: callDurable, taskRuns: taskRunsOfDurable },
   ];
+
   const expected: Record<string, Set<string>> = {};
   const freshReads: [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown][] = [];
 

@@ -21,10 +21,10 @@ import {
   type Normalized,
   type Rebuilt,
   type Report,
-  type Sharded,
 } from "./programs/catalog_import.ts";
 
 const END_BOUND = H.Duration.seconds(120);
+
 /** From the unblock of every child to the end of both parents: two child graphs of three shard tasks each and four
  * normalize steps, on a worker that has just started. */
 const SKUS = ["A1", "X2", "X3"] as const;
@@ -83,16 +83,13 @@ function childOf(
   return child;
 }
 
-function sortedIds(ids: Iterable<string>): string[] {
-  return [...ids].sort();
-}
-
 describe("CMP-05 children quarantined by a deploy bug hold their parents until a bulk unblock", () => {
   for (const mode of MODES) {
     test(`cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_until_a_bulk_unblock [${mode}]`, async () => {
       await harness.withScenario("cmp05_catalog_import", async ({ url, workers }) => {
         const prog = program(mode);
         const locator = `catalog_import:${mode}`;
+
         const first = workers.start(locator, {
           name: "build1",
           env: { [BUILD_VARIABLE]: BUILD_WITH_BUG },
@@ -104,6 +101,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
           const imported = await harness.whenRangeOpen(() =>
             app.start(prog.importCatalog, { catalogId: CATALOG_ID, skus: SKUS, shards: SHARDS })
           );
+
           const rebuilt = await harness.whenRangeOpen(() =>
             app.start(prog.rebuildIndex, { rebuildId: REBUILD_ID, sku: "X4", shards: SHARDS })
           );
@@ -197,6 +195,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
           // Deploy build 2; unblock each child with its current id; a second unblock with the old id is refused: the run
           // is not quarantined any more (NotQuarantined; QuarantineNotCurrent is for a run that is quarantined again).
           await first.terminate();
+
           const second = workers.start(locator, {
             name: "build2",
             env: { [BUILD_VARIABLE]: BUILD_FIXED },
@@ -209,12 +208,14 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
             const quarantine = ids.get(name);
 
             assert.ok(quarantine !== undefined, `${name}: no quarantine id`);
+
             const unblocked = await app.unblock(child, {
               quarantine,
               reason: `deploy fixed: unblock ${name}`,
             });
 
             assert.equal(unblocked.kind, "APPLIED", `${name}: ${JSON.stringify(unblocked)}`);
+
             const again = await app.unblock(child, {
               quarantine,
               reason: `again ${name}`,
@@ -236,6 +237,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
           // outcome_everywhere: both parents and every child, through wait, state, end event, and a fresh app.
           await invariants.checkWorkflowEnd(app, importRun, "COMPLETED", importEnd);
           await invariants.checkWorkflowEnd(app, rebuildRun, "COMPLETED", rebuildEnd);
+
           const endings: [invariants.AnyWorkflowRunRef, unknown][] = [
             [importRun, importEnd],
             [rebuildRun, rebuildEnd],

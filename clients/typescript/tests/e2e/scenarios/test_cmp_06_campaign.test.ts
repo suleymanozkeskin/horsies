@@ -44,6 +44,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
 
         await harness.openApp(prog.definitions, url, async (app) => {
           await harness.liveWorkerId(app, worker.pid);
+
           const started = await harness.whenRangeOpen(() =>
             app.start(prog.launchCampaign, { campaignId: CAMPAIGN_ID })
           );
@@ -82,6 +83,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
           // RELEASED with the child id; the parent's history records the release twice.
           for (const label of CANCELLED) {
             const child = childOf(children, label);
+
             const waited = await harness.waitUntil(
               async () => {
                 const outcome = await invariants.waitWorkflow(app, child, H.Duration.microseconds(0));
@@ -90,6 +92,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
               },
               { bound: harness.STEP_BOUND, what: `${label} cancelled by its parent` },
             );
+
             const cancelled = waited as {
               readonly kind: string;
               readonly reason?: { readonly kind: string; readonly code?: string };
@@ -109,6 +112,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
               },
               { subject: label },
             );
+
             const step = label === "audit"
               ? await app.step(root, STEP_OF[label] ?? 0, prog.auditWave)
               : await app.step(root, STEP_OF[label] ?? 0, prog.auditReport);
@@ -136,6 +140,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             const waited = await invariants.waitWorkflow(app, child, H.Duration.microseconds(0));
 
             assert.equal(waited.kind, "STILL_OPEN", `${label}: ${JSON.stringify(waited)}`);
+
             const released = label === "send"
               ? await app.step(root, STEP_OF[label] ?? 0, prog.sendWave)
               : await app.step(root, STEP_OF[label] ?? 0, prog.waveReport);

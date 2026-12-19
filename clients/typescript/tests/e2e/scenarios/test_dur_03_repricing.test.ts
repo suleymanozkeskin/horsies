@@ -24,6 +24,7 @@ import {
 // The specification of DUR-03, written out from the scenario (not read from the program under test).
 const ALL_SKUS = new Set(Array.from({ length: SKU_COUNT }, (_, n) => String(n)));
 const COMPLETING_PROBE_REGIONS = new Set(Array.from({ length: PROBES_NEEDED }, (_, n) => String(n)));
+
 const HELD_PROBE_REGIONS = new Set(
   Array.from({ length: PROBE_REGIONS - PROBES_NEEDED }, (_, n) => String(PROBES_NEEDED + n)),
 );
@@ -58,6 +59,7 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
       await harness.withScenario("dur03_repricing", async ({ url, workers: manager }) => {
         const prog = program(mode);
         const locator = `repricing:${mode}`;
+
         const workers = [
           manager.start(locator, { name: "w1" }),
           manager.start(locator, { name: "w2" }),
@@ -91,6 +93,7 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
                 key: run.id,
                 pageSize: invariants.PAGE_SIZE,
               });
+
               const waiting = await app.limits.listRuns(LIMIT_NAME, {
                 role: "WAITS_FOR_PLACE",
                 key: run.id,
@@ -149,9 +152,11 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
           assert.ok(victim !== undefined, "no victim worker");
           assert.ok((heldBy.get(victim.name) ?? 0) >= 1, `no worker holds a body: ${JSON.stringify(Object.fromEntries(heldBy))}`);
           const victimPids = pidsOf(victim);
+
           const lostSkus = new Set(
             atGate.filter((start) => victimPids.has(start.pid)).map((start) => start.key),
           );
+
           const killedWorker = workerIds.get(victim.name);
 
           assert.ok(killedWorker !== undefined, `no worker id of ${victim.name}`);

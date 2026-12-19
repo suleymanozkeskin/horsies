@@ -43,14 +43,17 @@ export const LIMIT_NAME = "dur03_pricing";
 export const LIMIT_MAX_OPEN = 4;
 export const SKU_COUNT = 40;
 export const GATED_SKUS = 8;
+
 /** The skus below this number stand at the gate `price`, so the four places of the limit are all held while the
  * scenario kills a worker. */
 export const PRICE_GATE = "price";
 export const PROBE_HOLD_GATE = "probe_hold";
 export const PROBE_REGIONS = 5;
 export const PROBES_NEEDED = 2;
+
 /** How many probes must complete before the program stops the others. */
 export const WAIT_WINDOW = Duration.minutes(10);
+
 /** The until bound of the probe waits: far above the run time of the scenario, so only a probe's end ends a wait. */
 export const ISOLATED_PROCESSES = 4;
 export const SEATS_PER_SHARED_PROCESS = 8;
@@ -116,26 +119,31 @@ async function waitFirstOpenProbes(
 
       return answer.kind === "TIME_REACHED" ? { kind: answer.kind } : { kind: answer.kind, value: answer.value };
     }
+
     case 4: {
       const answer = await ctx.waitFirst([p0!, p1!, p2!, p3!], { until: WAIT_WINDOW });
 
       return answer.kind === "TIME_REACHED" ? { kind: answer.kind } : { kind: answer.kind, value: answer.value };
     }
+
     case 3: {
       const answer = await ctx.waitFirst([p0!, p1!, p2!], { until: WAIT_WINDOW });
 
       return answer.kind === "TIME_REACHED" ? { kind: answer.kind } : { kind: answer.kind, value: answer.value };
     }
+
     case 2: {
       const answer = await ctx.waitFirst([p0!, p1!], { until: WAIT_WINDOW });
 
       return answer.kind === "TIME_REACHED" ? { kind: answer.kind } : { kind: answer.kind, value: answer.value };
     }
+
     case 1: {
       const answer = await ctx.waitFirst([p0!], { until: WAIT_WINDOW });
 
       return answer.kind === "TIME_REACHED" ? { kind: answer.kind } : { kind: answer.kind, value: answer.value };
     }
+
     default:
       throw new Error(`waitFirstOpenProbes: ${String(openProbes.length)} open probes`);
   }
@@ -159,11 +167,13 @@ export function program(mode: Mode): Program {
   }
 
   const execution = executionOf(mode);
+
   const priceRetry = Retry.fixed({
     maxAttempts: 2,
     delay: RETRY_DELAY,
     on: [...LOSS_CODES],
   });
+
   const perCreatingRun = LIMIT.perCreatingRun();
 
   const priceSku = defineTask({

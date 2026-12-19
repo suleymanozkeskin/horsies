@@ -40,10 +40,13 @@ import {
 } from "./common.ts";
 
 export const PAYMENT_WINDOW_SECONDS = 20;
+
 /** The until bound of the payment wait of an order that never gets a payment (order C): it expires after it. */
 export const PAID_ORDER_WINDOW_SECONDS = 300;
+
 /** The until bound of the payment wait of an order that is paid: far above the run time of the scenario. */
 export const COOL_OFF = Duration.seconds(6);
+
 /** The sleep between the payment and the shipment. */
 export const SEATS_PER_SHARED_PROCESS = 8;
 export const ISOLATED_PROCESSES = 2;
@@ -99,6 +102,7 @@ export function program(mode: Mode): Program {
   }
 
   const execution = executionOf(mode);
+
   const reserveRetry = Retry.fixed({
     maxAttempts: 2,
     delay: RETRY_DELAY,
@@ -217,6 +221,7 @@ export function program(mode: Mode): Program {
 
   const processBody = implement(processOrder, async (ctx, value) => {
     const order = { orderId: value.orderId };
+
     const reserved = await ctx.runStep(reserveStock, {
       orderId: value.orderId,
       busyOnce: value.inventoryBusyOnce,
@@ -256,6 +261,7 @@ export function program(mode: Mode): Program {
       orderId: value.orderId,
       carrierRejects: value.carrierRejects,
     });
+
     let outcome: WorkflowResult<Shipment, OrderError>;
 
     if (shipped.kind === "COMPLETED") {

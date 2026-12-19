@@ -36,15 +36,18 @@ const MODES: readonly Mode[] = ["isolated", "shared_async"];
 const URGENT_QUEUE = "que01_urgent";
 const REPORTS_QUEUE = "que01_reports";
 const BULK_QUEUE = "que01_bulk";
+
 const EXPECTED_CLAIM_GROUPS: readonly (readonly [string, ReadonlySet<string>])[] = [
   ["urgent", new Set(Array.from({ length: URGENT_STEPS }, (_, index) => `u${String(index + 1)}`))],
   ["report", new Set(["rush-1", "rush-2"])],
 ];
+
 /** The first claims, by group: one seat claims by queue priority (urgent 1, reports 5, bulk 9). Steps of one queue with
  * one priority were made together, so the order inside such a group is not specified. */
 const EXPECTED_BULK_ORDER = [...SWEEP_PRIORITIES]
   .sort((left, right) => left - right)
   .map((priority) => ["bulk", `p${String(priority)}`] as const);
+
 /** Inside the bulk queue the step priority decides: priority 1 first. */
 const STEP_BOUND = harness.STEP_BOUND;
 const TWO_STEPS = H.Duration.milliseconds(2 * harness.durationMs(STEP_BOUND));
@@ -179,6 +182,7 @@ async function runQueues(app: H.Horsies, prog: Program, url: string, managed: ha
     const graphItem = graphs.value.items[0];
 
     assert.ok(graphItem !== undefined, JSON.stringify(graphs.value.items));
+
     const nodes = (await invariants.steps(app, prog.reportGraph.ref(graphItem.run as H.WorkflowRunId))).filter(
       (step) => step.kind === "TASK",
     );
@@ -209,9 +213,11 @@ async function runQueues(app: H.Horsies, prog: Program, url: string, managed: ha
 
   await assertCompleted(app, sweep.run, sweepEnd, "sweep");
   await assertCompleted(app, rush.run, rushEnd, "rush");
+
   const order = (await ledger.bodyStarts(url))
     .filter((start) => start.body !== "blocker")
     .map((start) => [start.body, start.key] as const);
+
   let position = 0;
 
   for (const [body, keys] of EXPECTED_CLAIM_GROUPS) {
@@ -353,6 +359,7 @@ async function runQueues(app: H.Horsies, prog: Program, url: string, managed: ha
 
   const standing = async (body: string, keys: ReadonlySet<string>): Promise<number> =>
     (await ledger.bodyStarts(url, body)).filter((start) => keys.has(start.key)).length;
+
   const cKeys = new Set(Array.from({ length: CAPPED_FAN_STEPS }, (_, index) => `c${String(index + 1)}`));
 
   await harness.waitUntil(
@@ -365,11 +372,13 @@ async function runQueues(app: H.Horsies, prog: Program, url: string, managed: ha
   const cappedEnd = await helpers.waitForEnd(app, capped.run, { bound: TWO_STEPS });
 
   await assertCompleted(app, capped.run, cappedEnd, "capped");
+
   // The bulk cap bounds wake-ups and steps together: overlay the wake-up intervals of the root with the spans of its
   // four gated steps.
   const cappedWakeUps = invariants
     .eventsOf(await invariants.history(app, capped.run), "WAKE_UP_ENDED_EVENT")
     .map((event) => [event.beganAt, event.endedAt] as const);
+
   const cappedEffects = await ledger.effectTimes(url, "hold_bulk");
   const cappedSpans: (readonly [Date, Date])[] = [];
 
@@ -403,6 +412,7 @@ async function runQueues(app: H.Horsies, prog: Program, url: string, managed: ha
     ...Array.from({ length: CLUSTER_FAN_URGENT }, (_, index) => `h${String(index + 1)}`),
     ...Array.from({ length: CLUSTER_FAN_BULK }, (_, index) => `b${String(index + 1)}`),
   ]);
+
   const standingFan = async (): Promise<number> => {
     let count = 0;
 
@@ -426,9 +436,11 @@ async function runQueues(app: H.Horsies, prog: Program, url: string, managed: ha
   const fanEnd = await helpers.waitForEnd(app, fan.run, { bound: THREE_STEPS });
 
   await assertCompleted(app, fan.run, fanEnd, "cluster fan");
+
   const fanWakeUps = invariants
     .eventsOf(await invariants.history(app, fan.run), "WAKE_UP_ENDED_EVENT")
     .map((event) => [event.beganAt, event.endedAt] as const);
+
   const fanSpans: (readonly [Date, Date])[] = [];
 
   for (const body of ["hold_urgent", "hold_bulk"]) {
@@ -457,10 +469,12 @@ async function runQueues(app: H.Horsies, prog: Program, url: string, managed: ha
     hold_bulk: await ledger.startTimes(url, "hold_bulk"),
     hold_urgent: await ledger.startTimes(url, "hold_urgent"),
   };
+
   const endTimes: Record<string, Map<string, Date>> = {
     hold_bulk: await ledger.effectTimes(url, "hold_bulk"),
     hold_urgent: await ledger.effectTimes(url, "hold_urgent"),
   };
+
   const bulkSpans: (readonly [Date, Date])[] = [];
 
   for (const key of cKeys) {
@@ -524,6 +538,7 @@ async function runQueues(app: H.Horsies, prog: Program, url: string, managed: ha
   const childEnd = await app.wait(child, { maxWait: STEP_BOUND });
 
   assert.deepEqual(childEnd, { kind: "COMPLETED", value: { key: "rush-2" } }, JSON.stringify(childEnd));
+
   const completed: [invariants.AnyWorkflowRunRef, unknown][] = [
     [sweep.run, sweepEnd],
     [rush.run, rushEnd],

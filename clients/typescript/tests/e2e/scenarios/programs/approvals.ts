@@ -129,6 +129,7 @@ export function program(mode: Mode): Program {
 
     return ok({ expenseId: value.expenseId, approver: value.approval.approver });
   });
+
   const bookBody = implement(book, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -137,6 +138,7 @@ export function program(mode: Mode): Program {
 
     return ok({ stage: "book", label: value.expenseId });
   });
+
   const auditBody = implement(audit, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -150,23 +152,29 @@ export function program(mode: Mode): Program {
     checkInputs: [{ expenseId: "check" }],
     build(g, value) {
       const submitted = g.task("submit", submit.definition, { label: value.expenseId });
+
       const manager = g.signalWait("manager", ManagerApproval, {
         until: MANAGER_WINDOW,
         matchKey: value.expenseId,
         waitsFor: AllOf([submitted]),
       });
+
       const coolOff = g.sleep("cool_off", COOL_OFF, { waitsFor: AllOf([manager]) });
+
       const paid = g.task(
         "pay",
         pay,
         { expenseId: value.expenseId, approval: manager.value() },
         { waitsFor: AllOf([manager, coolOff]) },
       );
+
       const finance = g.signalWait("finance", FinanceApproval, {
         until: FINANCE_WINDOW,
         waitsFor: AllOf([submitted]),
       });
+
       const booked = g.task("book", book, value, { waitsFor: AllOf([finance]) });
+
       const audited = g.task(
         "audit",
         audit,

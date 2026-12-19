@@ -63,6 +63,7 @@ function build(locator: string): Built {
       workerName = limitsWorkerName(mode);
       break;
     }
+
     case "dock": {
       const prog = dockProgram(mode);
 
@@ -71,6 +72,7 @@ function build(locator: string): Built {
       workerName = dockWorkerName(mode);
       break;
     }
+
     case "checkout": {
       const prog = checkoutProgram(mode);
 
@@ -79,6 +81,7 @@ function build(locator: string): Built {
       workerName = checkoutWorkerName(mode);
       break;
     }
+
     case "back_office": {
       const prog = backOfficeProgram(mode);
 
@@ -88,6 +91,7 @@ function build(locator: string): Built {
       scheduler = { checkInterval: SCHEDULER_CHECK_INTERVAL };
       break;
     }
+
     case "sched_ops": {
       const prog = schedOpsProgram(mode);
 
@@ -97,6 +101,7 @@ function build(locator: string): Built {
       scheduler = { checkInterval: SCHEDULER_CHECK_INTERVAL };
       break;
     }
+
     case "queues": {
       const prog = queuesProgram(mode);
 
@@ -105,6 +110,7 @@ function build(locator: string): Built {
       workerName = queuesWorkerName(mode, false);
       break;
     }
+
     case "queues_one_seat": {
       const prog = queuesProgram(mode);
 
@@ -113,6 +119,7 @@ function build(locator: string): Built {
       workerName = queuesWorkerName(mode, true);
       break;
     }
+
     case "capture": {
       const prog = captureProgram(mode);
 
@@ -121,6 +128,7 @@ function build(locator: string): Built {
       workerName = captureWorkerName(mode);
       break;
     }
+
     case "records": {
       const prog = recordsProgram();
 
@@ -129,6 +137,7 @@ function build(locator: string): Built {
       workerName = recordsWorkerName(mode);
       break;
     }
+
     case "onboarding": {
       const prog = onboardingProgram(mode);
 
@@ -137,6 +146,7 @@ function build(locator: string): Built {
       workerName = onboardingWorkerName(mode);
       break;
     }
+
     case "approvals": {
       const prog = approvalsProgram(mode);
 
@@ -145,6 +155,7 @@ function build(locator: string): Built {
       workerName = approvalsWorkerName(mode);
       break;
     }
+
     case "audit": {
       const prog = auditProgram(mode);
 
@@ -153,6 +164,7 @@ function build(locator: string): Built {
       workerName = auditWorkerName(mode);
       break;
     }
+
     case "campaign": {
       const prog = campaignProgram(mode);
 
@@ -161,6 +173,7 @@ function build(locator: string): Built {
       workerName = campaignWorkerName(mode);
       break;
     }
+
     case "catalog_import": {
       const prog = catalogImportProgram(mode);
 
@@ -169,6 +182,7 @@ function build(locator: string): Built {
       workerName = catalogImportWorkerName(mode);
       break;
     }
+
     case "tickets": {
       const prog = ticketsProgram(mode);
 
@@ -177,6 +191,7 @@ function build(locator: string): Built {
       workerName = ticketsWorkerName(mode);
       break;
     }
+
     case "digest": {
       const prog = digestProgram(mode);
 
@@ -185,6 +200,7 @@ function build(locator: string): Built {
       workerName = digestWorkerName(mode);
       break;
     }
+
     case "payouts": {
       const prog = payoutsProgram(mode);
 
@@ -193,6 +209,7 @@ function build(locator: string): Built {
       workerName = payoutsWorkerName(mode);
       break;
     }
+
     case "pipeline": {
       const prog = pipelineProgram(mode);
 
@@ -201,6 +218,7 @@ function build(locator: string): Built {
       workerName = pipelineWorkerName(mode);
       break;
     }
+
     case "quotes": {
       const prog = quotesProgram(mode);
 
@@ -209,6 +227,7 @@ function build(locator: string): Built {
       workerName = quotesWorkerName(mode);
       break;
     }
+
     case "imports": {
       const prog = importsProgram(mode);
 
@@ -217,6 +236,7 @@ function build(locator: string): Built {
       workerName = importsWorkerName(mode);
       break;
     }
+
     case "meter": {
       const prog = meterProgram(mode);
 
@@ -225,6 +245,7 @@ function build(locator: string): Built {
       workerName = meterWorkerName(mode);
       break;
     }
+
     case "metering": {
       const prog = meteringProgram(mode);
 
@@ -233,6 +254,7 @@ function build(locator: string): Built {
       workerName = meteringWorkerName(mode);
       break;
     }
+
     case "release_train": {
       const prog = releaseTrainProgram(mode);
 
@@ -241,6 +263,7 @@ function build(locator: string): Built {
       workerName = releaseTrainWorkerName(mode);
       break;
     }
+
     case "price_watch": {
       const prog = priceWatchProgram(mode);
 
@@ -249,6 +272,7 @@ function build(locator: string): Built {
       workerName = priceWatchWorkerName(mode);
       break;
     }
+
     case "repricing": {
       const prog = repricingProgram(mode);
 
@@ -257,6 +281,7 @@ function build(locator: string): Built {
       workerName = repricingWorkerName(mode);
       break;
     }
+
     case "orders": {
       const prog = ordersProgram(mode);
 
@@ -265,6 +290,7 @@ function build(locator: string): Built {
       workerName = ordersWorkerName(mode);
       break;
     }
+
     default:
       throw new Error(`no scenario program ${JSON.stringify(name)}`);
   }

@@ -30,6 +30,7 @@ describe("scenario harness checks fail on planted bad values", () => {
 
     Date.now = () => {
       calls += 1;
+
       return calls === 1 ? 0 : 10_000_000;
     };
 
@@ -37,6 +38,7 @@ describe("scenario harness checks fail on planted bad values", () => {
       await harness.waitUntil(
         async () => {
           reads += 1;
+
           return reads >= 2 ? "ready" : undefined;
         },
         { bound: Duration.seconds(3), what: "planted wall-clock jump" },

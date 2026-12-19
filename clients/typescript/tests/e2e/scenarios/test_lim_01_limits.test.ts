@@ -21,8 +21,10 @@ import {
 
 const MODES: readonly Mode[] = ["isolated", "shared_async"];
 const DELAY = H.Duration.seconds(3);
+
 /** The delay of the send that arrives at the full limit. */
 const RECOVERY_BOUND = H.Duration.milliseconds(DEATH_SPAN_MS + 60_000);
+
 /** From the kill to the end of the orchestrating run: no recovery is needed (it is suspended), so only the boot of a
  * new worker and the wake-up count (the Python `test_limits.py` bound, with the TypeScript death span). */
 const STEP_BOUND = harness.STEP_BOUND;
@@ -105,6 +107,7 @@ async function waitSuspendedWaiting(app: H.Horsies, run: invariants.AnyWorkflowR
           (step.state === "PENDING" || step.state === "READY" || step.state === "STARTED")
           && step.kind === "WAIT_FOR_FIRST",
       );
+
       const wakeUps = invariants.eventsOf(await invariants.history(app, run), "WAKE_UP_ENDED_EVENT");
       const last = wakeUps[wakeUps.length - 1];
 

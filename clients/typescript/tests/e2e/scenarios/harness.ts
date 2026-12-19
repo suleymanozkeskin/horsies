@@ -64,6 +64,7 @@ export const RECOVERY_BOOT_ALLOWANCE_MS = 30_000;
 
 export const RECOVERY_BOUND_MS =
   DEATH_SPAN_MS + RECOVERY_REAPER_PASSES * REAPER_PASS_INTERVAL_MS + RECOVERY_BOOT_ALLOWANCE_MS;
+
 export const RECOVERY_BOUND = Duration.milliseconds(RECOVERY_BOUND_MS);
 /** From a worker kill to the next state of a recovered run. The death span is derived from the named scenario profile
  * constants in `programs/common.ts`: self_stop_after (3 s) + beat_interval (1 s) + child_kill_wait (5 s, the core's
@@ -223,6 +224,7 @@ export class WorkerProcess {
   waitForExit(timeoutMs = WORKER_STOP_BOUND_MS): Promise<number> {
     if (this.exited) {
       assert.notEqual(this.exitCode, null, `worker ${this.name} has no exit status`);
+
       return Promise.resolve(this.exitCode as number);
     }
 
@@ -437,30 +439,36 @@ export async function withScenario<T>(label: string, body: (scenario: Scenario) 
 
     const logFolder = mkdtempSync(path.join(tmpdir(), `horsies-e2e-${label}-`));
     const workers = new Workers(url, logFolder);
-    let failed = false;
+    let ended: { readonly kind: "returned"; readonly value: T } | { readonly kind: "threw"; readonly error: unknown };
 
     try {
-      return await body({ url, workers });
+      ended = { kind: "returned", value: await body({ url, workers }) };
     } catch (error) {
-      failed = true;
       console.error(workers.tails());
-      throw error;
+      ended = { kind: "threw", error };
+    }
+
+    let problems: string[] = [];
+
+    try {
+      problems = await workers.close();
     } finally {
-      let problems: string[] = [];
+      rmSync(logFolder, { recursive: true, force: true });
+    }
 
-      try {
-        problems = await workers.close();
-      } finally {
-        rmSync(logFolder, { recursive: true, force: true });
-      }
+    if (problems.length > 0) {
+      console.error(problems.join("\n"));
+    }
 
-      if (problems.length > 0) {
-        console.error(problems.join("\n"));
-
-        if (!failed) {
+    switch (ended.kind) {
+      case "threw":
+        throw ended.error;
+      case "returned":
+        if (problems.length > 0) {
           throw new Error(problems.join("; "));
         }
-      }
+
+        return ended.value;
     }
   });
 }

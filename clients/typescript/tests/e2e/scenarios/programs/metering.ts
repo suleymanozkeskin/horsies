@@ -37,10 +37,13 @@ import {
 } from "./common.ts";
 
 export const SIGNAL_WINDOW = Duration.minutes(5);
+
 /** The until bound of each wait of a session: far above the scenario, so only a signal ends a wait. */
 export const USAGE_BUFFER = 16;
+
 /** The buffer of the signal `Usage`: above the eight concurrent callers of the scenario. */
 export const EVENTS_PER_SESSION = 32;
+
 /** The most signals that a session takes before it gives up: above the eight of the scenario. */
 export const KEEP = Duration.seconds(30);
 /** How long the key of a customer outlives the end of its run. */

@@ -23,6 +23,7 @@ import {
 } from "./programs/imports.ts";
 
 const WINDOW = H.Duration.seconds(3);
+
 const JOBS: Record<string, ImportIn> = {
   JD: { label: "JD", childForm: "durable", accepting: false },
   JG: { label: "JG", childForm: "graph", accepting: false },
@@ -36,7 +37,7 @@ const END_OF: Record<string, readonly [H.CancelCause, H.StateChangeCause]> = {
   JA: ["END_REQUEST_ACCEPTED_BY_CODE", "ENDING_BY_CODE_AFTER_END_REQUEST"],
 };
 
-async function startWorkflow<T>(
+async function startWorkflow(
   app: H.Horsies,
   workflow: H.DurableFunctionDefinition<any, any, any>,
   input: unknown,
@@ -44,6 +45,7 @@ async function startWorkflow<T>(
   const started = await harness.whenRangeOpen(() => (app.start as any).call(app, workflow, input) as Promise<any>);
 
   assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
   return started.run;
 }
 
@@ -133,10 +135,12 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
           const jdRoot = roots.get("JD");
 
           assert.ok(jdRoot !== undefined, "no JD root");
+
           const again = await app.requestEnd(jdRoot, {
             window: H.Duration.minutes(5),
             reason: "JD: a later request",
           });
+
           const firstWindow = windows.get("JD");
 
           assert.equal(again.kind, "EARLIER_END_REQUEST_KEPT", JSON.stringify(again));
@@ -190,6 +194,7 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
                 1,
                 job,
               );
+
               const flushSteps = (await invariants.steps(app, root)).filter(
                 (step): step is H.StepEnded => step.state === "ENDED" && step.kind === "TASK",
               );

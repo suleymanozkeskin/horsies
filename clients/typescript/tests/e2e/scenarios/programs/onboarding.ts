@@ -45,10 +45,13 @@ import {
 } from "./common.ts";
 
 export const SERVICE_GATE = "svc";
+
 /** The gate that the bodies of create_schema and seed_data wait at. */
 export const NOTIFY_SLEEP = Duration.seconds(2);
+
 /** The sleep of the root between the provision and the notification. */
 export const INLINE_TIMEOUT = Duration.seconds(30);
+
 /** The timeout of an inline step: below the 60 s wake-up time limit (a configuration rule), far above its work. */
 export const DB_STEP_TIMEOUT = Duration.seconds(45);
 export const SEATS_PER_SHARED_PROCESS = 8;
@@ -154,6 +157,7 @@ export function program(mode: Mode): Program {
 
   const execution = executionOf(mode);
   const sharedExecution = sharedExecutionOf(mode);
+
   const lossRetry = Retry.fixed({
     maxAttempts: 3,
     delay: RETRY_DELAY,
@@ -300,27 +304,33 @@ export function program(mode: Mode): Program {
     (value) => value.tenantId,
     (value) => ({ tenantId: value.tenantId }),
   ));
+
   const dnsBody = implement(allocateDns, effectBody<{ readonly tenantId: string }, { readonly tenantId: string; readonly host: string }>(
     "dns",
     (value) => value.tenantId,
     (value) => ({ tenantId: value.tenantId, host: hostOf(value.tenantId) }),
   ));
+
   const schemaBody = implement(createSchema, effectBody<
     { readonly tenantId: string; readonly name: string; readonly host: string },
     { readonly tenantId: string; readonly name: string }
   >("schema", serviceKey, (value) => ({ tenantId: value.tenantId, name: value.name }), SERVICE_GATE));
+
   const seedBody = implement(seedData, effectBody<
     { readonly tenantId: string; readonly name: string; readonly host: string },
     { readonly tenantId: string; readonly name: string }
   >("seed", serviceKey, (value) => ({ tenantId: value.tenantId, name: value.name }), SERVICE_GATE));
+
   const migrateUpBody = implement(migrateUp, effectBody<
     { readonly tenantId: string; readonly name: string },
     { readonly tenantId: string; readonly name: string }
   >("migrate_up", serviceKey, (value) => ({ tenantId: value.tenantId, name: value.name })));
+
   const verifyBody = implement(verify, effectBody<
     { readonly tenantId: string; readonly name: string },
     { readonly tenantId: string; readonly name: string }
   >("verify", serviceKey, (value) => ({ tenantId: value.tenantId, name: value.name })));
+
   const smokeBody = implement(smokeTest, effectBody<
     {
       readonly tenantId: string;
@@ -332,11 +342,13 @@ export function program(mode: Mode): Program {
     (value) => value.tenantId,
     (value) => ({ tenantId: value.tenantId, services: value.ready.map((item) => item.name) }),
   ));
+
   const notifyBody = implement(notifyOwner, effectBody<{ readonly tenantId: string }, { readonly tenantId: string }>(
     "notify",
     (value) => value.tenantId,
     (value) => ({ tenantId: value.tenantId }),
   ));
+
   const createTenantRowBody = implement(createTenantRow, async (tx, value) => {
     await tx.connection.query(INSERT_TENANT_ROW, [value.tenantId]);
 
@@ -378,6 +390,7 @@ export function program(mode: Mode): Program {
     checkInputs: [{ tenantId: "check", services: ["db", "cache"] }],
     build(g, value) {
       const dns = g.task("dns", allocateDns, { tenantId: value.tenantId });
+
       const services = value.services.map((name) =>
         g.child(
           `svc_${name}`,
@@ -386,6 +399,7 @@ export function program(mode: Mode): Program {
           { waitsFor: AllOf([dns]) },
         ),
       );
+
       const smoke = g.task(
         "smoke",
         smokeTest,
@@ -470,7 +484,7 @@ export function program(mode: Mode): Program {
   return result;
 }
 
-export function workerProfile(mode: Mode): WorkerProfileOptions {
+export function workerProfile(_mode: Mode): WorkerProfileOptions {
   return {
     isolated: ISOLATED_PROCESSES,
     sharedSeats: SEATS_PER_SHARED_PROCESS,
