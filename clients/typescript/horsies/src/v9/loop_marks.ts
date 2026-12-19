@@ -10,7 +10,7 @@
 // - On Node, the culprit method marks the run at each continuation of a Promise that code of the run made
 //   (`v8.promiseHooks` and an `AsyncLocalStorage` that holds the task run id): a block after an `await` names the run.
 //   It starts at the first body of a `SHARED_ASYNC` task in the process (only a shared async child watches its loop).
-//   Bun has no Promise hooks (its `createHook` is not implemented), so on Bun a block after an `await` names no
+//   Bun has no Promise hooks (its `createHook` throws when it is called), so on Bun a block after an `await` names no
 //   culprit: the core then runs each attempt of the dead child alone, in an isolated child, to find it.
 //
 // The core's mark has no nesting: a hold gives the holder before it, and `restore` puts that holder back.
@@ -46,7 +46,7 @@ export type CulpritMethod =
 
 /** The culprit method of this runtime. Pure apart from reading the runtime. */
 export function runtimeCulpritMethod(): CulpritMethod {
-  // Bun's `node:v8` names `promiseHooks`, but its `createHook` throws "not yet implemented": Bun has no method.
+  // Bun's `node:v8` names `promiseHooks`, but its `createHook` throws when it is called: Bun has no method.
   const hooks = "bun" in process.versions ? undefined : v8.promiseHooks;
 
   if (hooks === undefined) {

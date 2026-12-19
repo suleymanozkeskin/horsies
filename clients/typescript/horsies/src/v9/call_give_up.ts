@@ -8,6 +8,7 @@ import type { Duration } from "./types.ts";
 import { DurationNotWholeMicroseconds, wholeMicrosOrRefusal } from "./units.ts";
 
 const UTF8_ENCODER = new TextEncoder();
+const OPENING_BRACE = "{".charCodeAt(0);
 const CLOSING_BRACE = "}".charCodeAt(0);
 
 /** Why a `giveUpAfter` of a call is no bound: a part below one microsecond, or a length below zero. */
@@ -31,14 +32,14 @@ export function callGiveUpMicros(giveUpAfter: Duration | undefined): number | un
   return micros < 0 ? { kind: "NEGATIVE", micros } : micros;
 }
 
-/** `call` with the bound `micros` in its metadata. The metadata of a wire call is one JSON object (`WireEncoder.finish`
- * writes it with `JSON.stringify`), so the member goes before its closing brace; any other metadata is a defect of the
- * encoder. Pure. */
+/** `call` with the bound `micros` in its metadata. The metadata of a wire call is one JSON object with members
+ * (`WireEncoder.finish` writes `op` and `args` with `JSON.stringify`), so the member goes before its closing brace; any
+ * other metadata (an empty object included) is a defect of the encoder. Pure. */
 export function withCallGiveUp(call: WireCall, micros: number): WireCall {
   const meta = call.meta;
   const last = meta.byteLength - 1;
 
-  if (last < 2 || meta[last] !== CLOSING_BRACE) {
+  if (last < 1 || meta[last] !== CLOSING_BRACE || meta[last - 1] === OPENING_BRACE) {
     throw new HorsiesDefect("withCallGiveUp", "the metadata of a wire call is not one JSON object");
   }
 

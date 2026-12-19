@@ -834,7 +834,9 @@ export function reviveDeclaredOrSystemError(
 }
 
 /** `NOT_COMPLETED` of an end that the core wrote with `code`, by the cause lists of the core (`stepEndCauseOf`): a
- * cancel cause, a deadline cause, an unmet end join (read from its stored detail `rawData`), or a system failure. */
+ * cancel cause, a deadline cause, an unmet end join (read from its stored detail `rawData`), or a system failure. The
+ * detail is the message that the core stored with the end; an end that the core stored with no message reads the text
+ * of its kind. */
 function reviveCoreEnd(
   code: string,
   message: string | undefined,
@@ -847,13 +849,13 @@ function reviveCoreEnd(
 
   switch (cause.kind) {
     case "CANCELLED":
-      return schemaOk(notCompleted(endReason("CANCELLED", cause.cause, "the step was cancelled", endedAt, call), ledger));
+      return schemaOk(notCompleted(endReason("CANCELLED", cause.cause, message ?? "the step was cancelled", endedAt, call), ledger));
     case "DEADLINE_PASSED":
-      return schemaOk(notCompleted(endReason("DEADLINE_PASSED", cause.cause, "the deadline passed", endedAt, call), ledger));
+      return schemaOk(notCompleted(endReason("DEADLINE_PASSED", cause.cause, message ?? "the deadline passed", endedAt, call), ledger));
     case "END_JOIN_NOT_MET": {
       // The core always stores the detail of an unmet end join (`EndJoinNotMetDetail`): data that does not hold it does
       // not fit, and the caller names the defect.
-      const unmet = endJoinNotMetOfDetail(rawData, endedAt);
+      const unmet = endJoinNotMetOfDetail(rawData, endedAt, message);
 
       return unmet === undefined
         ? doesNotFit("EndJoinNotMet", "the stored detail of an unmet end join")
@@ -987,7 +989,7 @@ function endJoinNotMetOfErrorObject(code: string, obj: Record<string, unknown>):
  * the members that did not complete (`not_completed_node_ids`) and how many (`total_not_completed`, past the cap
  * too). `undefined` for a value that is not such a detail.
  */
-function endJoinNotMetOfDetail(data: unknown, endedAt: Date): EndJoinNotMet | undefined {
+function endJoinNotMetOfDetail(data: unknown, endedAt: Date, message?: string): EndJoinNotMet | undefined {
   if (data === null || typeof data !== "object" || Array.isArray(data)) {
     return undefined;
   }
@@ -1006,7 +1008,7 @@ function endJoinNotMetOfDetail(data: unknown, endedAt: Date): EndJoinNotMet | un
     code: "END_JOIN_NOT_MET",
     retry: "NEVER",
     subject: endReasonSubject("WAIT"),
-    detail: "every node ended and the completion join did not hold",
+    detail: message ?? "every node ended and the completion join did not hold",
     notCompleted: ids.map(String),
     total,
     endedAt,

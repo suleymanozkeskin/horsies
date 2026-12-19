@@ -28,6 +28,8 @@ describe("reviveFailedStep", () => {
     const reason = reasonOf("CANCELLED_BY_OPERATOR");
 
     assert.deepEqual([reason["kind"], reason["code"], reason["endedAt"]], ["CANCELLED", "CANCELLED_BY_OPERATOR", ENDED_AT]);
+    // The detail is the message that the core stored with the end.
+    assert.equal(reason["detail"], "a message");
   });
 
   it("a deadline cause as the code is DeadlinePassed with that cause", () => {

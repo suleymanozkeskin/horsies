@@ -546,6 +546,15 @@ describe("golden stored forms: step and workflow end envelope", () => {
       }
 
       const revived = reviveDeclaredOrSystemError(code, message, data, [], ENDED_AT);
+
+      if (code === "END_JOIN_NOT_MET") {
+        // An unmet end join reads the members from its stored detail (`EndJoinNotMetDetail`), as the core's own read
+        // does (`decode_end_join_not_met`); data of another form, as in this vector, does not fit.
+        assert.equal(revived.ok, false, JSON.stringify(revived));
+
+        return;
+      }
+
       assert.ok(revived.ok);
       const outcome = revived.value as { kind: string; reason: { code: string; detail: string } };
       assert.equal(outcome.kind, "NOT_COMPLETED");
