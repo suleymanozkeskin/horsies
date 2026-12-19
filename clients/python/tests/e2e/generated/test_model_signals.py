@@ -5,7 +5,10 @@ Each expected value is derived by hand from the promise it cites, never from the
 
 from __future__ import annotations
 
+import dataclasses
+
 from tests.e2e.generated.case import (
+    Fault,
     AllOf,
     CancelRun,
     Case,
@@ -129,17 +132,16 @@ def test_g62_a_sibling_child_that_began_first_completes_before_the_ending() -> N
 def test_g63_a_node_whose_first_attempt_was_lost_at_its_begin_is_ordered_by_its_begin_rank() -> None:
     """D05, G4: the first attempt of `n1` (no retry) was lost at its begin by a fault: its body never started. The begin of
     `n1` was the first of the case (rank 0), before `n0` (rank 1). No rule sorts a lost begin first: the rank decides. The
-    attempt had begun before `n0` failed, so it stays and ends with the loss code; its effect is only possible."""
+    attempt had begun before `n0` failed, so it stays and ends with the loss code; its body never started (design 3.5,
+    `AFTER_BEGIN_COMMIT`), so no effect stands."""
     n1 = TaskNode('n1', Work('r.n1', 'gen_task_none', (ScriptOk(),)), None, ())
     n0 = TaskNode('n0', Work('r.n0', 'gen_task_none', (ScriptRaises(),)), None, ())
     end = GraphEnd('n1', AllOf((Ref('n0', False), Ref('n1', False))))
-    found = result(
-        case_of(Graph('r', (n0, n1), end)),
-        Choices(start_ranks={'r.n1': 0, 'r.n0': 1}, lost_attempts={'r.n1': {1: 'ATTEMPT_LOST_WITH_WORKER'}}),
-    )
+    case = dataclasses.replace(case_of(Graph('r', (n0, n1), end)), faults=(Fault(0, 'AFTER_BEGIN_COMMIT'),))
+    found = result(case, Choices(start_ranks={'r.n1': 0, 'r.n0': 1}, lost_attempts={'r.n1': {1: 'ATTEMPT_LOST_WITH_WORKER'}}))
     assert found.works['r.n1'].view == ViewSystem('ATTEMPT_LOST_WITH_WORKER')
     assert (found.works['r.n1'].attempts_min, found.works['r.n1'].attempts_max) == (1, 1)
-    assert found.works['r.n1'].effect == 'possible'
+    assert found.works['r.n1'].effect == 'absent'
 
 
 def test_g64_a_node_whose_first_attempt_began_after_the_failing_one_is_cancelled_with_no_attempt() -> None:

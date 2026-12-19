@@ -52,7 +52,7 @@ def test_g69_a_run_that_ended_cancelled_may_have_published_none_or_any_of_its_va
     child = durable('r.s0', Publish('c'), Sleep(3))
     found = result(case_of(durable('r', StartChild('L1', child, 'CANCEL'))))
     assert isinstance(found.runs['r.s0'].end, EndCancelled)
-    assert found.runs['r.s0'].published == PublishedAnyPrefix(('c',))
+    assert found.runs['r.s0'].published == PublishedAnyPrefix(('c',), 0)
 
 
 def test_g70_a_record_gives_its_text_and_every_read_leaves_an_entry_and_a_read_position() -> None:

@@ -17,10 +17,11 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Final, Literal, TypeAlias, get_args
 
-from tests.e2e.generated.case import Case, Durable, RunChild, RunStep, SendSignal, canonical_json
+from tests.e2e.generated.case import Case, Durable, Record, RunChild, RunStep, SendSignal, canonical_json
 from tests.e2e.generated.choices import choices_of, entries_of
 from tests.e2e.generated.model import (
     CRASHED_ITS_CHILD_PROCESS,
@@ -30,8 +31,8 @@ from tests.e2e.generated.model import (
     ChoiceRefused,
     ChoicePoint,
     EndCancelled,
-    EndCompleted,
     Expectation,
+    WAKE_UP_LOSS_POINTS,
     PublishedAnyPrefix,
     PublishedLatest,
     PublishedNone,
@@ -40,6 +41,7 @@ from tests.e2e.generated.model import (
     end_json,
     expect,
     loss_code_of_crash_point,
+    loss_codes_of_mode,
     view_json,
 )
 from tests.e2e.generated.validate import iter_runs
@@ -94,6 +96,9 @@ EXTRA_START_POINT: Final[str] = 'BEFORE_END_COMMIT'
 
 EXTRA_DATABASE_START_POINT: Final[str] = 'BEFORE_DATABASE_STEP_COMMIT'
 """Design 3.5: a fired fault at this point allows one extra database-step start."""
+
+UNSTARTED_ATTEMPT_POINT: Final[str] = 'AFTER_BEGIN_COMMIT'
+"""Design 3.5: a fired fault at this point loses one attempt whose body never ran. `CHILD_PROCESS_DIES_IN_BODY` does the same."""
 
 WAKE_UP_FACTOR: Final[int] = 2
 """Design 4 `wake_ups_bounded`: wake-ups of a run are at most twice the model's wake causes."""
@@ -194,15 +199,29 @@ def _end_word(end: object) -> str:
 
 
 def _loosen(value: Any) -> Any:
-    """The cause inside an `outcome_returned` view is read from the text of an end detail, which names the class only."""
+    """The cause inside an `outcome_returned` view is read from the text of an end detail (`views.view_of_returned_code`). That
+    text gives the code of a system failure, a cancel or an end-join. It gives the code `GEN_ERROR` for a declared error, not
+    its own `error_code`, and for a returned outcome that itself returned a failed outcome it names only the code
+    `FAILED_OUTCOME_RETURNED`, not the cause beneath: those two causes are compared by class only."""
     if isinstance(value, dict):
         loosened = {key: _loosen(item) for key, item in value.items()}
-        if loosened.get('class') == 'outcome_returned' and isinstance(loosened.get('cause'), dict):
-            loosened['cause'] = {'class': loosened['cause'].get('class')}
+        cause = loosened.get('cause')
+        if loosened.get('class') == 'outcome_returned' and isinstance(cause, dict):
+            loosened['cause'] = _loosen_cause(cause)
         return loosened
     if isinstance(value, list):
         return [_loosen(item) for item in value]
     return value
+
+
+def _loosen_cause(cause: JsonObject) -> JsonObject:
+    """The cause of an `outcome_returned` view, reduced to what the end detail shows."""
+    kind = cause.get('class')
+    if kind == 'declared_error':
+        return {'class': 'declared_error'}
+    if kind == 'outcome_returned' or (kind == 'unmodelled' and '(FAILED_OUTCOME_RETURNED)' in str(cause.get('text'))):
+        return {'class': 'outcome_returned'}
+    return cause
 
 
 def _signal_word(name: str) -> str:
@@ -212,15 +231,16 @@ def _signal_word(name: str) -> str:
 
 def _fired_faults(observation: JsonObject) -> list[JsonObject]:
     """The faults that fired. A fault at `CHILD_PROCESS_DIES_IN_BODY` leaves no mark in the driver: it fired as often as
-    attempts ended with a child-death code, up to the number of such faults that were armed."""
+    attempts ended with a child-death code (the occupants of a dead shared child count as one), up to the number of such
+    faults that were armed."""
     faults = [_object(f) for f in _list(observation['faults'])]
     fired = [f for f in faults if f['fired_at_step'] is not None]
-    crashed = sum(
-        1
-        for work in _works(observation).values()
-        for a in (_attempts(work) or [])
-        if a['end'] == LOST_END_TEXT and a['code'] in CHILD_DEATH_CODES
-    )
+    lost_codes = [
+        a['code'] for work in _works(observation).values() for a in (_attempts(work) or []) if a['end'] == LOST_END_TEXT
+    ]
+    crashed = sum(1 for code in lost_codes if code in CHILD_DEATH_CODES)
+    if LOST_WITH_SHARED_CHILD_PROCESS in lost_codes:
+        crashed += 1  # the occupants of one dead shared child show one fault; the engine says how many they were
     armed_child = [f for f in faults if f['point'] == CRASH_AT_BODY_POINT and f['armed_at_step'] is not None]
     fired.extend(armed_child[:crashed])
     return fired
@@ -290,7 +310,7 @@ def model_end(expectation: Expectation, observation: JsonObject) -> list[Finding
     for path, work in expectation.works.items():
         seen = works.get(path)
         if seen is None:
-            if work.effect != 'possible' and work.attempts_min > 0:
+            if not work.may_not_exist:
                 found.append(Finding('model_end', path, view_json(work.view), 'no such task run', work.start_window))
             continue
         if _object(seen)['view'].get('class') != 'unreadable' and _loosen(_object(seen)['view']) != _loosen(view_json(work.view)):
@@ -315,8 +335,9 @@ def _published_findings(run: RunExpectation, seen: JsonObject) -> list[Finding]:
             allowed: list[JsonObject] = [{'state': 'none'}]
         case PublishedLatest(text=text):
             allowed = [{'state': 'published', 'text': text}]
-        case PublishedAnyPrefix(texts=texts):
-            allowed = [{'state': 'none'}, *({'state': 'published', 'text': t} for t in texts)]
+        case PublishedAnyPrefix(texts=texts, certain=certain):
+            allowed = [{'state': 'none'}] if certain == 0 else []
+            allowed.extend({'state': 'published', 'text': texts[count - 1]} for count in range(max(certain, 1), len(texts) + 1))
     if read in allowed:
         return []
     return [Finding('model_end', f'{run.path} published', allowed, read, run.end_window)]
@@ -433,14 +454,23 @@ def _repeats(expectation: Expectation, observation: JsonObject, effects: list[Js
     return found
 
 
+def _fired_count(observation: JsonObject) -> Counter[str]:
+    """How many faults fired at each crash point."""
+    return Counter(str(f['point']) for f in _fired_faults(observation))
+
+
 def bodies_bounded(expectation: Expectation, observation: JsonObject) -> list[Finding]:
-    """Attempts of each task run are within the model's range; body starts equal the attempts that ran a body, plus the
-    allowance of the fired faults (design 3.5)."""
+    """Attempts of each task run are within the model's range. Body starts equal the attempts that ran a body, with the
+    allowance of the fired faults (design 3.5), counted once over the whole case and per step kind: an extra start of a queued
+    or inline step needs a fired `BEFORE_END_COMMIT`; an extra start of a database step needs a fired
+    `BEFORE_DATABASE_STEP_COMMIT`; an attempt with no start needs a lost attempt (a fired `AFTER_BEGIN_COMMIT` or a child
+    death) or a stop request."""
     works = _works(observation)
     starts = Counter(str(s['path']) for s in map(_object, _list(_object(observation['ledger'])['starts'])))
-    fired = _fired_faults(observation)
-    extra = sum(1 for f in fired if f['point'] in (EXTRA_START_POINT, EXTRA_DATABASE_START_POINT))
+    fired = _fired_count(observation)
+    extra: Counter[str] = Counter()
     found: list[Finding] = []
+    attempts_without_start = 0
     for path, work in expectation.works.items():
         seen = works.get(path)
         attempts = None if seen is None else _attempts(seen)
@@ -450,44 +480,63 @@ def bodies_bounded(expectation: Expectation, observation: JsonObject) -> list[Fi
             found.append(Finding('bodies_bounded', path, [work.attempts_min, work.attempts_max], len(attempts), work.start_window))
         lost = sum(1 for a in attempts if a['end'] == LOST_END_TEXT and a['code'] in PROCESS_LOSS_CODES)
         unstarted = lost + work.stopped_attempts  # a lost attempt or a stopped one may not have started its body
-        if starts[path] > len(attempts) + extra or starts[path] < len(attempts) - unstarted:
-            found.append(
-                Finding('bodies_bounded', path, f'{len(attempts) - unstarted} to {len(attempts) + extra} body starts', starts[path], work.start_window)
-            )
+        if starts[path] < len(attempts) - unstarted:
+            found.append(Finding('bodies_bounded', path, f'at least {len(attempts) - unstarted} body starts', starts[path], work.start_window))
+        extra['database' if work.effect_key[0] == 'database' else 'body'] += max(0, starts[path] - len(attempts))
+        attempts_without_start += max(0, len(attempts) - starts[path] - work.stopped_attempts)
+    for kind, point in (('body', EXTRA_START_POINT), ('database', EXTRA_DATABASE_START_POINT)):
+        if extra[kind] > fired[point]:
+            found.append(Finding('bodies_bounded', f'extra {kind} starts', f'at most {fired[point]} (fired {point})', extra[kind], None))
+    allowed_unstarted = fired[UNSTARTED_ATTEMPT_POINT] + sum(
+        1 for f in _fired_faults(observation) if f['point'] == CRASH_AT_BODY_POINT
+    )
+    if attempts_without_start > allowed_unstarted:
+        found.append(
+            Finding('bodies_bounded', 'attempts with no body start', f'at most {allowed_unstarted} (fired faults that lose an attempt before its body)', attempts_without_start, None)
+        )
     return found
 
 
 def history_matches_effects(expectation: Expectation, observation: JsonObject) -> list[Finding]:
-    """Each effect has an attempt of its step that ran the body to its end: a completed one, or one that a process loss took
-    after the body (design 3.5 `BEFORE_END_COMMIT`), or, for a step that the model says was cancelled with the effect possible,
-    one that the stop reached after the body applied its effect (the stop is cooperative: the engine cannot undo a body's
-    effect). Each attempt that the engine ended carries its code."""
+    """Each effect has an attempt of its step that ran the body to its end: a completed one, or, for a step that the model says
+    was cancelled with the effect possible, one that the stop reached after the body applied its effect (the stop is
+    cooperative: the engine cannot undo a body's effect). A step whose only evidence is a lost attempt needs a fired fault
+    that loses an attempt after its body: `BEFORE_END_COMMIT` for a queued step, a wake-up loss for an inline step (D09), at
+    most one step for each fired fault (design 3.5). Each attempt that the engine ended carries its code."""
     works = _works(observation)
     ledger = _object(observation['ledger'])
-    paths = {e['path'] for e in map(_object, _list(ledger['effects']))} | set(_object(ledger['db_rows']))
+    kinds = {str(e['path']): str(e['step_kind']) for e in map(_object, _list(ledger['effects']))}
+    kinds.update({path: 'database' for path in _object(ledger['db_rows'])})
+    fired = _fired_count(observation)
+    loss_budget = {
+        'queued': fired[EXTRA_START_POINT],
+        'inline': sum(fired[point] for point in WAKE_UP_LOSS_POINTS),
+        'database': 0,
+    }
     found: list[Finding] = []
-    for path in sorted(paths):
+    for path in sorted(kinds):
         seen = works.get(path)
         attempts = None if seen is None else _attempts(seen)
         expected = expectation.works.get(path)
         stopped_after_effect = expected is not None and isinstance(expected.view, ViewCancelled) and expected.effect == 'possible'
         ran_body = [
-            a
-            for a in attempts or []
-            if a['end'] == 'completed'
-            or (a['end'] == LOST_END_TEXT and a['code'] in PROCESS_LOSS_CODES)
-            or (stopped_after_effect and a['end'] == CANCELLED_END_TEXT)
+            a for a in attempts or [] if a['end'] == 'completed' or (stopped_after_effect and a['end'] == CANCELLED_END_TEXT)
         ]
-        if attempts is not None and not ran_body:
-            found.append(
-                Finding(
-                    'history_matches_effects',
-                    path,
-                    'a completed attempt, or one lost after its body ran, for the effect',
-                    [a['end'] for a in attempts],
-                    _window_of(expectation, path),
-                )
+        lost_after_body = [a for a in attempts or [] if a['end'] == LOST_END_TEXT and a['code'] in PROCESS_LOSS_CODES]
+        if attempts is None or ran_body:
+            continue
+        if lost_after_body and loss_budget[kinds[path]] > 0:
+            loss_budget[kinds[path]] -= 1
+            continue
+        found.append(
+            Finding(
+                'history_matches_effects',
+                path,
+                'a completed attempt, or one lost after its body ran (a fired fault that allows it), for the effect',
+                [a['end'] for a in attempts],
+                _window_of(expectation, path),
             )
+        )
     for path, work in works.items():
         for attempt in _attempts(work) or []:
             if attempt['end'] == LOST_END_TEXT and not attempt.get('code'):
@@ -547,7 +596,7 @@ def history_consistent(expectation: Expectation, observation: JsonObject) -> lis
     return found
 
 
-def replay_stable_reads(expectation: Expectation, observation: JsonObject) -> list[Finding]:
+def replay_stable_reads(case: Case, expectation: Expectation, observation: JsonObject) -> list[Finding]:
     """Every context read gives the same answer on every execution of the body at the same position (D29: a replay returns the
     stored value); a `record` gives the text that it was given (DUR-16); each read that the model ran is in the log, unless the
     run may never have started it (a run made in a cancel window, or one that ended cancelled)."""
@@ -564,36 +613,36 @@ def replay_stable_reads(expectation: Expectation, observation: JsonObject) -> li
         for position, kind in run.reads:
             if not run.possible and not isinstance(run.end, EndCancelled) and (path, position, kind) not in logged:
                 found.append(Finding('replay_stable_reads', f'{path} statement {position} read {kind}', 'read at least once', 'never read', run.end_window))
-    found.extend(_record_findings(expectation, observation))
+    found.extend(_record_findings(case, expectation, observation))
     return found
 
 
-def _record_findings(expectation: Expectation, observation: JsonObject) -> list[Finding]:
+def _record_findings(case: Case, expectation: Expectation, observation: JsonObject) -> list[Finding]:
+    """Each logged `record` read gives the text of its `Record` statement (DUR-16), whatever the end of its run."""
+    texts = _record_texts(case)
     found: list[Finding] = []
     for item in map(_object, _list(observation['reads'])):
         if item['kind'] != 'record':
             continue
         path, position = str(item['path']), int(item['position'])
-        run = expectation.runs.get(path)
-        if run is None:
-            continue
-        wanted = _recorded_text(run, position)
-        if wanted is not None and item['record'] != wanted:
-            found.append(Finding('replay_stable_reads', f'{path} statement {position} record', wanted, item['record'], run.end_window))
+        wanted = texts.get((path, position))
+        window = expectation.runs[path].end_window if path in expectation.runs else None
+        if wanted is None:
+            found.append(Finding('replay_stable_reads', f'{path} statement {position} record', 'a record statement of the case', item['record'], window))
+        elif item['record'] != wanted:
+            found.append(Finding('replay_stable_reads', f'{path} statement {position} record', wanted, item['record'], window))
     return found
 
 
-def _recorded_text(run: RunExpectation, position: int) -> str | None:
-    """The text that the model's entry for a `record` at `position` holds, or `None` where the model's end shows no entry."""
-    if not isinstance(run.end, EndCompleted) or not isinstance(run.end.value, dict):
-        return None
-    entries = run.end.value.get('entries')
-    if not isinstance(entries, list):
-        return None
-    for entry in entries:
-        if entry.get('i') == position and entry.get('s') == 'record':
-            return str(entry['value'])
-    return None
+def _record_texts(case: Case) -> dict[tuple[str, int], str]:
+    """The text of each `Record` statement of the case, by run path and statement position."""
+    return {
+        (spec.path, position): statement.text
+        for spec, _ in iter_runs(case.program)
+        if isinstance(spec, Durable)
+        for position, statement in enumerate(spec.body)
+        if isinstance(statement, Record)
+    }
 
 
 def signals_once(case: Case, expectation: Expectation, observation: JsonObject) -> list[Finding]:
@@ -634,7 +683,23 @@ def _signal_counts(case: Case, expectation: Expectation, observation: JsonObject
         for label, want, got in (('consumed', want_consumed, consumed), ('left at the end', want_left, left)):
             if want != got:
                 found.append(Finding('signals_once', f'{path}: signals {label}', dict(want), dict(got), expectation.runs[path].end_window))
+        wanted_groups = _consumer_groups(
+            (_signal_word(_signal_of(case, f.event_index)), f.consumed_by) for f in expectation.signals.get(path, ()) if f.consumed_by is not None
+        )
+        seen_groups = _consumer_groups((_signal_word(str(e['signal'])), e['step']) for e in events if e['event'] == 'SignalConsumed')
+        if wanted_groups != seen_groups:
+            found.append(Finding('signals_once', f'{path}: signals taken by each consumer', wanted_groups, seen_groups, expectation.runs[path].end_window))
     return found
+
+
+def _consumer_groups(consumed: Iterable[tuple[str, object]]) -> dict[str, list[int]]:
+    """Per signal name, how many signals each consumer took, as a sorted list. The model names a consumer by its label or node;
+    the history names it by its journal step: the two are compared by how the signals split among consumers, not by name."""
+    per_consumer = Counter(consumed)
+    groups: dict[str, list[int]] = {}
+    for (signal, _), count in per_consumer.items():
+        groups.setdefault(signal, []).append(count)
+    return {signal: sorted(counts) for signal, counts in groups.items()}
 
 
 def choice_allowed(refusal: ChoiceRefused | None) -> list[Finding]:
@@ -674,20 +739,31 @@ def no_stuck_run(expectation: Expectation, observation: JsonObject) -> list[Find
 
 def crash_traceable(case: Case, observation: JsonObject) -> list[Finding]:
     """Each attempt that a process loss ended carries the code of a fault that fired (the code depends on the point and the
-    mode); no fault takes more than one attempt (design 3.5). The two codes of a child that died in its body (fresh: blamed;
-    reused: not blamed) are one family: the fired faults at that point allow that many attempts of either code together."""
+    mode); no fault takes more than one attempt (design 3.5). The codes of a child that died in its body (fresh: blamed;
+    reused: not blamed) are one family: the fired faults at that point allow that many attempts of either code together. In a
+    live case of a mode with shared children the occupants of a dead shared child end `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`
+    (R10); the number of occupants is the engine's, so that code is bounded by the attempts of the case and needs one fired
+    child-death fault."""
     fired = _fired_faults(observation)
     allowed = Counter(loss_code_of_crash_point(str(f['point']), case.mode) for f in fired)
+    shared_allowed = (
+        case.runtime == 'live'
+        and LOST_WITH_SHARED_CHILD_PROCESS in loss_codes_of_mode(case.mode, (CRASH_AT_BODY_POINT,), case.runtime)
+        and any(f['point'] == CRASH_AT_BODY_POINT for f in fired)
+    )
     lost: Counter[str] = Counter()
+    attempts_of_case = 0
     for work in _works(observation).values():
         for attempt in _attempts(work) or []:
+            attempts_of_case += 1
             if attempt['end'] == LOST_END_TEXT and attempt['code'] in PROCESS_LOSS_CODES:
                 code = str(attempt['code'])
                 lost[CRASHED_ITS_CHILD_PROCESS if code in CHILD_DEATH_CODES else code] += 1
     found: list[Finding] = []
     for code, count in sorted(lost.items()):
-        if count > allowed[code]:
-            found.append(Finding('crash_traceable', f'attempts ended {code}', f'at most {allowed[code]} (fired faults that give it)', count, None))
+        limit = attempts_of_case if code == LOST_WITH_SHARED_CHILD_PROCESS and shared_allowed else allowed[code]
+        if count > limit:
+            found.append(Finding('crash_traceable', f'attempts ended {code}', f'at most {limit} (fired faults that give it)', count, None))
     return found
 
 
@@ -727,7 +803,7 @@ def check(case: Case, observation: JsonObject, expectation: Expectation | Choice
         found.extend(bodies_bounded(expectation, observation))
         found.extend(history_matches_effects(expectation, observation))
         found.extend(history_consistent(expectation, observation))
-        found.extend(replay_stable_reads(expectation, observation))
+        found.extend(replay_stable_reads(case, expectation, observation))
         found.extend(signals_once(case, expectation, observation))
         found.extend(wake_ups_bounded(expectation, observation))
         found.extend(no_stuck_run(expectation, observation))

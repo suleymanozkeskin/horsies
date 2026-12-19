@@ -186,8 +186,10 @@ def _delivery_of(answer: object) -> DeliveryOutcome:
             return 'buffer_full'
         case horsies.NotSignaled(reason=horsies.SignalDedupKeyConflict()):
             return 'conflict'
-        case horsies.NotSignaled(reason=horsies.RunAlreadyEnded() | horsies.SignalRefusedWorkflowRunEnding()):
+        case horsies.NotSignaled(reason=horsies.RunAlreadyEnded()):
             return 'run_ended'
+        case horsies.NotSignaled(reason=horsies.SignalRefusedWorkflowRunEnding()):
+            return 'run_ending'
         case _:
             raise AssertionError(f'a signal answer that the driver has no delivery word for: {answer!r}')
 

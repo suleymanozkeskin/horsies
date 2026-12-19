@@ -100,6 +100,12 @@ occupant): the death is not blamed on the attempt (executor spec, unexpected dea
 `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`. The test runtime runs each attempt in a fresh child; a live worker reuses its children,
 so only a live case may meet this code."""
 
+WAKE_UP_LOSS_POINTS: Final[frozenset[str]] = frozenset(
+    {'AFTER_WAKE_UP_BEGIN_COMMIT', 'BEFORE_WAKE_UP_SLICE_COMMIT', 'AFTER_FRONTIER_COMMIT'}
+)
+"""Design 3.5: a fired fault at one of these points loses the wake-up, and with it the attempt of an inline step that ran in it
+(D07); that step's effect may stay without a completed attempt (D09)."""
+
 CASE_MODES: Final[tuple[str, ...]] = ('isolated', 'shared_async', 'shared_thread', 'mixed')
 """The execution modes of a case (design 1.5)."""
 
@@ -145,10 +151,19 @@ def loss_code_of_crash_point(point: str, mode: str) -> str | None:
 
 def loss_codes_of_mode(mode: str, points: tuple[str, ...], runtime: str = 'test_runtime') -> frozenset[str]:
     """Every loss code that some crash point of `points` gives in `mode`. A live case also meets the code of a reused child
-    when the point is the death of a child in its body."""
+    when the point is the death of a child in its body, and, in a mode whose children are shared, the code of the occupants
+    of a shared child that died (R10: `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` needs two or more occupants, which only live
+    workers have)."""
     codes = {code for point in points if (code := loss_code_of_crash_point(point, mode)) is not None}
     if runtime == 'live' and 'CHILD_PROCESS_DIES_IN_BODY' in points:
         codes.add(LOST_WHEN_REUSED_CHILD_PROCESS_DIED)
+        match mode:
+            case 'isolated':
+                pass
+            case 'shared_async' | 'shared_thread' | 'mixed':
+                codes.add(LOST_WITH_SHARED_CHILD_PROCESS)
+            case _:
+                raise AssertionError(f'unknown execution mode {mode!r}')
     return frozenset(codes)
 
 
@@ -375,13 +390,17 @@ DeliveryOutcome = Literal[
     'conflict',
     'buffer_full',
     'run_ended',
+    'run_ending',
     'not_sent',
     'applied',
     'already_in_target_state',
     'run_already_ended',
     'not_allowed_in_state',
 ]
-"""What an outside event got. The first seven words are for a signal, the last four for a command (`CancelRun`). The model never
+"""What an outside event got. The first eight words are for a signal, the last four for a command (`CancelRun`). `run_ending` is
+`SignalRefusedWorkflowRunEnding` and `run_ended` is `RunAlreadyEnded`: two refusals of R14 that are two words. The model gives
+`run_ended` only: it ends a graph in the instant of its ending (no event is sent between the two), so a `run_ending` answer
+breaks `signals_once`. The model never
 gives `not_allowed_in_state` (a cancel is allowed in every state of a run that is open); it is the word for an engine answer
 that the model does not expect."""
 
@@ -401,10 +420,13 @@ class PublishedNone:
 
 @dataclass(frozen=True, slots=True)
 class PublishedAnyPrefix:
-    """The run ended cancelled or was made in a cancel window: the cancel may have come before any of the `Publish` statements
-    that the model ran. A read gives `NotPublishedYet` or the text of one of them (`texts`, in order)."""
+    """The run ended cancelled: the cancel may have come before the `Publish` statements that the model ran in the window of
+    the cancel or in a later window (D28: a publish that committed in an earlier window stands). `texts`: every text that the
+    model ran, in order. `certain`: how many of them ran in a window before the cancel (a prefix of `texts`). A read gives the
+    latest text of a prefix of `texts` that holds at least `certain` of them: `NotPublishedYet` only when `certain` is 0."""
 
     texts: tuple[str, ...]
+    certain: int
 
 
 PublishedExpectation: TypeAlias = PublishedLatest | PublishedNone | PublishedAnyPrefix
@@ -441,6 +463,9 @@ class WorkExpectation:
     stopped_attempts: int = 0
     """How many attempts of the task run a stop request reached while they ran (0 or 1): such an attempt may not have started
     its body."""
+    may_not_exist: bool = False
+    """Whether the task run may be absent: only a step that a cancel race may have kept from being made. Any other task run
+    that the model starts exists, whatever its attempts and its effect."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -483,6 +508,14 @@ Q_DEDUP_REFUSED: Final[str] = 'Q-DEDUP-AFTER-REFUSED-SEND'
 Q_DUPLICATE_AFTER_END: Final[str] = 'Q-DUPLICATE-AFTER-RUN-END'
 """A send whose dedup key was accepted before, to a run that has ended since: the engine answers `duplicate` (the key is
 known), not `run_ended`. Found by landing seed 125; no promise orders the two answers."""
+Q_START_ORDER_ACROSS_KINDS: Final[str] = 'Q-GRAPH-START-ORDER-ACROSS-NODE-KINDS'
+"""One wake-up of a graph makes ready nodes of more than one kind (a task node and a child, a sleep or a signal wait). The model
+begins the non-task nodes in node order and then the task nodes in the engine's order (`start_ranks`); no promise orders a task
+node against a child, a sleep or a signal wait. The order of sibling task nodes and of sibling children is read from the engine
+(a pick), the order across kinds is the model's."""
+Q_WAIT_RESOLUTION_ORDER: Final[str] = 'Q-WAIT-RESOLUTION-ORDER-OF-NESTED-RUNS'
+"""A parent's wait and the wait of its descendant are both ready in one window. The model answers the descendant first, so that
+the parent's members have reached their end of window; no promise orders the two answers."""
 Q_MATCH_KEY: Final[str] = 'Q-MATCH-KEY-EXACT-EQUALITY'
 Q_LIST_LIMIT: Final[str] = 'Q-LIST-LIMIT-CHANGES-NO-OUTCOME'
 Q_TIE_BUFFER: Final[str] = 'Q-SIGNAL-LOSES-TIE-TO-TIMER-IS-BUFFERED'
@@ -495,8 +528,6 @@ between `run_already_ended` and `already_in_target_state` (the answer type `Work
 Q_KEY_BEFORE_LIMIT: Final[str] = 'Q-KEY-ANSWER-BEFORE-RUN-LIMIT'
 """A keyed send of a limited task whose key already names a run: the key answers (`replayed` or `key_conflict`) and the limit is
 not asked. No promise orders the two checks."""
-Q_KEY_AFTER_REFUSED_SEND: Final[str] = 'Q-KEY-AFTER-REFUSED-SEND'
-"""A keyed send that the run limit refused records no key: the same key sent again later may make a run. No promise says so."""
 Q_WAIT_TASK_RETRY: Final[str] = 'Q-WAIT-LIMIT-TASK-RETRY'
 """Design 1.2 lists no retry policy for `gen_task_wait`; the palette gives it two attempts, one unit apart, on the declared error,
 so that a waiter waits across a window. The place stays held across the retry (durable-reach-design.md, run limits)."""
@@ -689,6 +720,7 @@ class _Run:
     consumers: list[_Consumer] = field(default_factory=lambda: [])
     delivered_groups: set[int] = field(default_factory=lambda: set())
     published: list[str] = field(default_factory=lambda: [])
+    published_windows: list[int] = field(default_factory=lambda: [])
     reads: list[tuple[int, str]] = field(default_factory=lambda: [])
     children_started: list[_Run] = field(default_factory=lambda: [])
     steps: list[_Step] = field(default_factory=lambda: [])
@@ -920,9 +952,7 @@ class _World:
                 pass
             case 'REFUSE':
                 if self.limit_is_full(run, work, index):
-                    if key is not None:
-                        self.assumptions.add(Q_KEY_AFTER_REFUSED_SEND)
-                    return 'run_limit_full'
+                    return 'run_limit_full'  # S11: a refused send leaves no key row, so `self.keys` stays as it was
             case 'WAIT':
                 start_window = self.place_window(work)
         step = self.simulate_work(run, work, 'queued', start_window, 0)
@@ -1286,6 +1316,7 @@ class _World:
             case Publish(text=text):
                 entry['s'] = 'publish'
                 run.published.append(text)
+                run.published_windows.append(self.window)
                 run.entries.append(entry)
                 run.pc += 1
             case Read(kind=kind):
@@ -1408,6 +1439,7 @@ class _World:
         resolved = False
         for run, allowed in candidates:
             if any(_is_descendant(other, run) for other in runs_waiting):
+                self.assumptions.add(Q_WAIT_RESOLUTION_ORDER)
                 continue
             self.resolve_wait(run, allowed)
             resolved = True
@@ -1630,6 +1662,8 @@ class _World:
         ready = [node for node in spec.nodes if run.nodes[node.id].state == 'ready']
         ended_at_once = False
         tasks = [node for node in ready if isinstance(node, TaskNode)]
+        if len({type(node) for node in ready}) > 1:
+            self.assumptions.add(Q_START_ORDER_ACROSS_KINDS)
         for node in ready:
             state = run.nodes[node.id]
             match node:
@@ -1741,14 +1775,16 @@ class _World:
         first and the attempt never begins. A live engine has no order between a wake-up and an attempt, so the attempt may
         also have begun and ended by itself before the cancel reached it, or the cancel may have reached it while it ran (the
         stop is cooperative: its body may have applied its effect). The engine's pick is the number of attempts that began
-        (`ending_attempts:<path>`) and, when one began after `at`, how it ended (`ending_end:<path>`). No retry starts after an
-        ending (G4): a retry that the attempt would have made is cancelled."""
+        (`ending_attempts:<path>`) and, when one began after `at`, how it ended (`ending_end:<path>`). Only an attempt that is due
+        in the window of the ending can be in that race; an attempt due in a later window (a retry after a delay) cannot have
+        begun, and no retry starts after an ending (G4): a retry that the attempt would have made is cancelled."""
         final = step.attempts[-1]
         later = [a for a in step.attempts if a.key > at]
         kept = [a for a in step.attempts if a.key <= at]
         began = False
         if later:
-            counts = {str(len(kept)), str(len(kept) + 1)} if self.case.runtime == 'live' else {str(len(kept))}
+            races_the_ending = later[0].key[0] == at[0]  # an attempt due in a later window cannot have begun (G4: no retry starts)
+            counts = {str(len(kept)), str(len(kept) + 1)} if self.case.runtime == 'live' and races_the_ending else {str(len(kept))}
             began = self.pick(f'ending_attempts:{step.work.path}', frozenset(counts)) != str(len(kept))
         if not began:
             step.attempts = kept
@@ -1981,8 +2017,10 @@ class _World:
         """What a read of the published value gives after the run ended."""
         if not run.published:
             return PublishedNone()
-        if run.possible or isinstance(end, EndCancelled):
-            return PublishedAnyPrefix(tuple(run.published))
+        if isinstance(end, EndCancelled):
+            assert run.end_window is not None, f'a cancelled run without an end window: {run.path}'
+            before_cancel = sum(1 for window in run.published_windows if window < run.end_window)
+            return PublishedAnyPrefix(tuple(run.published), 0 if run.possible else before_cancel)
         return PublishedLatest(run.published[-1])
 
     def wake_causes(self, run: _Run) -> int:
@@ -2011,10 +2049,24 @@ class _World:
             if path not in works and self.choices.lost_attempts[path]:
                 raise ModelRefusal(path, 'lost attempts were given for a task run that the model did not start')
 
+    def loss_may_follow_body(self, step: _Step) -> bool:
+        """Whether a lost attempt of `step` may have run its body before the loss (design 3.5). `AFTER_BEGIN_COMMIT` and
+        `CHILD_PROCESS_DIES_IN_BODY` lose the attempt before its body ran; `BEFORE_END_COMMIT` loses a queued attempt after its
+        body; a wake-up loss takes an inline step whose body ran in that wake-up (D07, D09). The case's faults decide: a lost
+        attempt that no fault of the case can explain after a body gives no effect."""
+        points = {fault.point for fault in self.case.faults}
+        match step.kind:
+            case 'queued':
+                return 'BEFORE_END_COMMIT' in points
+            case 'inline':
+                return bool(points & WAKE_UP_LOSS_POINTS)
+            case 'database':
+                return False
+
     def work_expectation(self, step: _Step) -> WorkExpectation:
         natural_ok = isinstance(step.natural_view, ViewCompleted)
         total = len(step.attempts)
-        body_may_have_run = any(a.result == 'lost' for a in step.attempts)
+        body_may_have_run = any(a.result == 'lost' for a in step.attempts) and self.loss_may_follow_body(step)
         cancel = step.uncertain_from
         if cancel is None:
             effect: EffectExpectation = 'required' if natural_ok else ('possible' if body_may_have_run else 'absent')
@@ -2042,6 +2094,7 @@ class _World:
             step.owner.path,
             step.start,
             1 if step.stopped_attempt else 0,
+            step.possible,
         )
 
     def signal_facts(self) -> dict[str, tuple[SignalFact, ...]]:

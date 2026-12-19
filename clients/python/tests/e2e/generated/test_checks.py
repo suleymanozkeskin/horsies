@@ -238,7 +238,9 @@ def test_crash_traceable_breaks_on_a_lost_attempt_that_no_fired_fault_explains()
     case, observation = load(41)
     fault = next(f for f in observation['faults'] if f['point'] == 'AFTER_BEGIN_COMMIT')
     fault['fired_at_step'] = None
-    assert_only(judge(case, observation), 'crash_traceable')
+    report = judge(case, observation)
+    assert 'crash_traceable' in report.broken, format_report(report)
+    assert set(report.broken) <= {'bodies_bounded', 'crash_traceable'}, format_report(report)
 
 
 def test_crash_traceable_breaks_on_a_loss_code_that_the_fired_fault_does_not_give() -> None:

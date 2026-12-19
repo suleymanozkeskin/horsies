@@ -17,6 +17,7 @@ from typing import Final
 
 from tests.e2e.generated.bounds import GEN_VERSION
 from tests.e2e.generated.case import (
+    Fault,
     AllOf,
     AnyOf,
     ArrivalMember,
@@ -209,9 +210,15 @@ def test_g06_a_lost_attempt_is_retried_when_the_policy_lists_the_loss() -> None:
     assert found.works['r.s0'].effect == 'required'
 
 
+def _lost_before_end(case: Case) -> Case:
+    """The case with the fault that loses a queued attempt after its body (design 3.5, `BEFORE_END_COMMIT`): the model reads the
+    effect of a lost attempt from the faults of the case (`loss_may_follow_body`)."""
+    return dataclasses.replace(case, faults=(Fault(0, 'BEFORE_END_COMMIT'),))
+
+
 def test_g07_a_lost_attempt_without_a_retry_ends_the_step_and_a_returned_outcome_fails_the_run() -> None:
     """D05: otherwise the step ends Failed(worker lost). `OnFailReturnOutcome` returns that outcome: the run ends FAILED."""
-    case = case_of(durable('r', run_step('r.s0', 'gen_task_none', OK, on_fail=OnFailReturnOutcome())))
+    case = _lost_before_end(case_of(durable('r', run_step('r.s0', 'gen_task_none', OK, on_fail=OnFailReturnOutcome()))))
     found = result(case, Choices(lost_attempts={'r.s0': {1: LOST_WITH_WORKER}}))
     lost = ViewSystem(LOST_WITH_WORKER)
     assert found.works['r.s0'].view == lost
@@ -843,10 +850,10 @@ def test_g52_the_effect_of_a_lost_attempt_is_possible() -> None:
     """D05, design 3.5 (`BEFORE_END_COMMIT`): the body of a lost attempt may have run and applied its effect before the end
     was written, whatever the step then shows. A step that ends in the lost attempt has a possible effect, not an absent one;
     a step that a later attempt completes has a required effect."""
-    lost_end = case_of(durable('r', run_step('r.s0', 'gen_task_none', OK, on_fail=OnFailReturnOutcome())))
+    lost_end = _lost_before_end(case_of(durable('r', run_step('r.s0', 'gen_task_none', OK, on_fail=OnFailReturnOutcome()))))
     found = result(lost_end, Choices(lost_attempts={'r.s0': {1: LOST_WITH_WORKER}}))
     assert found.works['r.s0'].effect == 'possible'
-    retried = case_of(durable('r', run_step('r.s0', 'gen_task_loss', OK)))
+    retried = _lost_before_end(case_of(durable('r', run_step('r.s0', 'gen_task_loss', OK))))
     found = result(retried, Choices(lost_attempts={'r.s0': {1: LOST_WITH_WORKER}}))
     assert found.works['r.s0'].effect == 'required'
 

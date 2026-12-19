@@ -36,7 +36,6 @@ from tests.e2e.generated.model import (
     Choices,
     EndCompleted,
     PickChoice,
-    Q_KEY_AFTER_REFUSED_SEND,
     Q_KEY_BEFORE_LIMIT,
     ViewCompleted,
 )
@@ -135,12 +134,12 @@ def test_g86_a_wait_limit_queues_runs_in_arrival_order_and_a_retry_keeps_the_pla
 
 
 def test_g87_a_refused_keyed_send_records_no_key() -> None:
-    """Nothing was written for a refused send (`NotSent`: nothing was sent, and nothing will be), so the same key and work
-    sent again after the place is free makes the run."""
+    """S11: a refused send leaves no key row of its own, so the same key and work sent again after the place is free makes
+    the run. No open question stands behind it."""
     holder, keyed = work('r.s0', 'gen_task_refuse'), work('r.s1', 'gen_task_refuse')
     found = result(case_of(durable('r', Send(holder, None), Send(keyed, KEY), Sleep(1), Send(keyed, KEY))))
     assert answers(found) == ['sent', 'run_limit_full', 'sent']
-    assert Q_KEY_AFTER_REFUSED_SEND in found.assumptions
+    assert found.assumptions == frozenset()
     assert set(found.works) == {'r.s0', 'r.s1'}
 
 
