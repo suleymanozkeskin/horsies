@@ -363,6 +363,11 @@ async def drive_live(plan: LivePlan, url: str, workers: Workers, planted: Plante
     case = plan.case
     assert case.runtime == 'live', f'seed {case.seed}: a live case has runtime live, not {case.runtime}'
     pal = palette(case.mode)
+    # The palette is one object per mode in the process, and its logs belong to the process that runs bodies. A live case runs its
+    # bodies in worker processes, so these logs hold only what an earlier test-runtime case of the same process left behind.
+    pal.read_log.clear()
+    pal.send_log.clear()
+    pal.start_log.clear()
     worker_env: dict[str, str] = {PLANT_VARIABLE: planted.value}
     if plan.held_gates:
         worker_env[HOLD_VARIABLE] = hold_text(plan.held_gates)

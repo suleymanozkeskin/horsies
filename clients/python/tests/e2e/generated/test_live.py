@@ -19,7 +19,8 @@ import dataclasses
 from typing import Final, get_args
 
 import pytest
-from tests.e2e.generated.case import Case, Durable, Fault, Mode, ReturnOk, RunStep, OnFailContinue, ScriptOk, Work
+from tests.e2e.generated.case import Case, Durable, Fault, Mode, Record, ReturnOk, RunStep, OnFailContinue, ScriptOk, Work
+from tests.e2e.generated.case_runner import CaseObserved, run_case
 from tests.e2e.generated.bounds import GEN_VERSION
 from tests.e2e.generated.checks import format_report, judge
 from tests.e2e.generated.corpus import load_corpus
@@ -124,6 +125,20 @@ def test_the_pinned_sample_reaches_every_kill_form() -> None:
 async def test_a_live_case_passes_every_invariant(mode: Mode, seed: int) -> None:
     case = live_case(seed)
     assert case.mode == mode
+    judged(case, await run_live_case(live_plan(case)))
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_live_case_does_not_read_the_logs_that_an_earlier_test_runtime_case_left_in_the_process() -> None:
+    """A test-runtime case of the same mode runs its bodies in this process and leaves its read log in the palette; a live case
+    of that mode must not judge those reads (a full run of the directory failed six pinned cases and the planted pair this way)."""
+    earlier = Case(GEN_VERSION, '00000000000000c1', 'test_runtime', 'isolated', Durable('r', 1, (Record('earlier'),), ReturnOk()), (), ())
+    observed = await run_case(earlier)
+    assert isinstance(observed, CaseObserved), observed
+    assert observed.observation['reads'], 'the earlier case must leave a read in the log'
+    case = live_case(212)
+    assert case.mode == 'isolated'
     judged(case, await run_live_case(live_plan(case)))
 
 
