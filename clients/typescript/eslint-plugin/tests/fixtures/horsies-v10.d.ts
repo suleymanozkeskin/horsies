@@ -4861,6 +4861,7 @@ export type CheckProblemCode =
   | "BODY_SOURCE_NOT_AVAILABLE"
   | "BODY_SCAN_BOUND_REACHED"
   | "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE"
+  | "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK"
   | "WORKER_HAS_NO_SEAT_FOR_TASK_MODE"
   | "TIME_ZONE_UNKNOWN"
   | "CRON_EXPRESSION_MALFORMED"
@@ -4868,7 +4869,10 @@ export type CheckProblemCode =
   | "GRAPH_JOIN_WITHOUT_MEMBERS"
   | "GRAPH_JOIN_MEMBER_REPEATED"
   | "OUTPUT_NODE_HAS_NO_VALUE"
-  | "NODE_VALUE_OF_NODE_WITHOUT_VALUE";
+  | "NODE_VALUE_OF_NODE_WITHOUT_VALUE"
+  | "RETRY_WAIT_COUNT_MISMATCH"
+  | "DURATION_NOT_WHOLE_DAYS"
+  | "COMMAND_NOT_UTF8";
 
 /** What a problem or a finding of `Horsies.create`, `check` or `ops.checkLive` is about (a task, a workflow version, a
  * schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`,
