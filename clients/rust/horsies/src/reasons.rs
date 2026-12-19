@@ -638,7 +638,7 @@ impl std::error::Error for CodeOutsideSet {}
 
 /// The database could not serve the call. Nothing was written. The same call later can work. `C`: the exact codes
 /// of the call (`SendTransient`); the default is the whole catalog.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct TransientError<C = TransientCode> {
     pub code: C,
@@ -647,7 +647,7 @@ pub struct TransientError<C = TransientCode> {
 }
 
 /// The call is right, but the deployment is not ready for it. Nothing was written. `C`: the exact codes of the call.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct DeployError<C = DeployCode> {
     pub code: C,
@@ -657,7 +657,7 @@ pub struct DeployError<C = DeployCode> {
 
 /// A value of the call is refused at the boundary. Nothing was written. `field` names the argument. `C`: the exact
 /// codes of the call.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct InvalidCall<C = InvalidCallCode> {
     pub code: C,
@@ -705,7 +705,7 @@ narrow_reason!(TransientError {}, DeployError {}, InvalidCall { field });
 /// `create`, `check` or a test runtime found problems in the configuration or the definitions. `problems` lists every
 /// item found: at least one with `CheckSeverity::Problem`, and the findings (`CheckSeverity::Finding`) of the same
 /// run.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct InvalidConfig {
     pub problems: Vec<crate::client::ConfigProblem>,
@@ -737,7 +737,7 @@ impl fmt::Display for InvalidConfig {
 impl std::error::Error for InvalidConfig {}
 
 /// Why the apply of a deferred call was refused outside the domain reasons: the deployment or the call check.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ApplyRefusedCause {
     DeployError(DeployError<ApplyRefusedDeploy>),
     InvalidCall(InvalidCall<ApplyRefusedInvalid>),
@@ -750,7 +750,7 @@ pub enum ApplyRefusedCause {
 macro_rules! domain_reasons {
     ($($(#[$doc:meta])* $name:ident { $($(#[$field_doc:meta])* $field:ident: $ty:ty),* $(,)? } => $retry:ident;)*) => {$(
         $(#[$doc])*
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, PartialEq)]
         #[non_exhaustive]
         pub struct $name {
             $($(#[$field_doc])* pub $field: $ty,)*
@@ -874,7 +874,7 @@ domain_reasons! {
 
 /// A statement failed on the caller's connection. The transaction can only roll back now; run it again. `C`: the exact
 /// causes of the call (`TxSendCallerCause`); the default is every transient and deployment code.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct CallerTransactionFailed<C = CallerStatementCause> {
     pub cause: C,
@@ -936,7 +936,7 @@ impl<C: CodeSet> CallerTransactionFailed<C> {
 /// key) or [`RepairBySameCall`] (a keyed write, a signal with a dedup key, a command, a schedule write, a feed write).
 /// Only a maybe with `LostReply<RepairByRepeat>` is [`Repeatable`](crate::Repeatable).
 // The marker `K`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct LostReply<K = RepairByRepeat> {
     pub subject: ReasonSubject,
@@ -1010,12 +1010,12 @@ impl<K> LostReply<K> {
 }
 
 /// The repair of a lost write with no key (a signal with no dedup key too): `app.repeat(maybe)` with the same run id.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RepairByRepeat;
 
 /// The repair of a lost keyed write (a signal with a dedup key too), command, schedule write or feed write: the same
 /// call again.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RepairBySameCall;
 
 /// The two repairs of a lost write: [`RepairByRepeat`] and [`RepairBySameCall`]. Sealed.
@@ -1084,7 +1084,7 @@ pub enum DeadlineCause {
 macro_rules! end_reasons {
     ($($(#[$doc:meta])* $name:ident { $($field:ident: $ty:ty),* $(,)? } => $retry:ident;)*) => {$(
         $(#[$doc])*
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, PartialEq)]
         #[non_exhaustive]
         pub struct $name {
             $(pub $field: $ty,)*
@@ -1146,7 +1146,7 @@ macro_rules! end_reasons {
 macro_rules! coded_end_reasons {
     ($($(#[$doc:meta])* $name:ident<$default:ident> { $($field:ident: $ty:ty),* $(,)? };)*) => {$(
         $(#[$doc])*
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, PartialEq)]
         #[non_exhaustive]
         pub struct $name<C = $default> {
             pub code: C,

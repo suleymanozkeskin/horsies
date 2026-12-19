@@ -53,7 +53,7 @@ macro_rules! failure_display {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// A send committed. `already_sent`: the key named a run of an earlier, equal send; this call wrote nothing.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Sent<R> {
     pub run: R,
@@ -61,7 +61,7 @@ pub struct Sent<R> {
 }
 
 /// A start committed. `already_started`: the key named a run of an earlier, equal start; this call wrote nothing.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Started<R> {
     pub run: R,
@@ -69,14 +69,14 @@ pub struct Started<R> {
 }
 
 /// (keyed calls only) The key names a run made from another request; `run` is that run. An answer, not a reason.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct KeyConflict<R> {
     pub run: R,
 }
 
 /// The answer of `send_keyed`: the send happened, or the key names a run of another request.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a keyed send answers Sent or KeyConflict"]
 pub enum KeyedSent<R> {
     Sent(Sent<R>),
@@ -84,7 +84,7 @@ pub enum KeyedSent<R> {
 }
 
 /// The answer of `start_keyed`: the start happened, or the key names a run of another request.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a keyed start answers Started or KeyConflict"]
 pub enum KeyedStarted<R> {
     Started(Started<R>),
@@ -94,7 +94,7 @@ pub enum KeyedStarted<R> {
 /// A send may have committed: its reply was lost and `give_up_after` ran out. `run`: the run that it has if it
 /// exists. `reason` is [`LostReply`] (its `retry()`: `SameCallAgain` with a key, `OnlyAsRepeat` without); a
 /// `repeat` gives [`MaybeReason`]; the apply of a held call gives [`OutcomeUnknowable`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeSent<R, M = LostReply> {
     pub run: R,
@@ -102,7 +102,7 @@ pub struct MaybeSent<R, M = LostReply> {
 }
 
 /// A start may have committed. The same as [`MaybeSent`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeStarted<R, M = LostReply> {
     pub run: R,
@@ -111,7 +111,7 @@ pub struct MaybeStarted<R, M = LostReply> {
 
 /// The outcome of `send` (and, with another `N` and `M`, of a repeat and of the apply of a held send): the send
 /// happened, nothing was sent (`N` is the call's reason set), or the send may have happened.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a send answers Sent, NotSent or MaybeSent"]
 pub enum SendOutcome<R, N = SendReason, M = LostReply> {
     Sent(Sent<R>),
@@ -121,7 +121,7 @@ pub enum SendOutcome<R, N = SendReason, M = LostReply> {
 
 /// The outcome of `send_keyed`: the send happened, the key names a run of another request, nothing was sent, or the
 /// send may have happened (the key makes the same call again safe).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a keyed send answers Sent, KeyConflict, NotSent or MaybeSent"]
 pub enum KeyedSendOutcome<R, N = KeyedSendReason, M = LostReply<RepairBySameCall>> {
     Sent(Sent<R>),
@@ -131,7 +131,7 @@ pub enum KeyedSendOutcome<R, N = KeyedSendReason, M = LostReply<RepairBySameCall
 }
 
 /// The outcome of `start`: the start happened, nothing was started, or the start may have happened.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a start answers Started, NotStarted or MaybeStarted"]
 pub enum StartOutcome<R, N = StartReason, M = LostReply> {
     Started(Started<R>),
@@ -141,7 +141,7 @@ pub enum StartOutcome<R, N = StartReason, M = LostReply> {
 
 /// The outcome of `start_keyed`: the start happened, the key names a run of another request, nothing was started, or
 /// the start may have happened (the key makes the same call again safe).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a keyed start answers Started, KeyConflict, NotStarted or MaybeStarted"]
 pub enum KeyedStartOutcome<R, N = KeyedStartReason, M = LostReply<RepairBySameCall>> {
     Started(Started<R>),
@@ -155,14 +155,14 @@ pub enum KeyedStartOutcome<R, N = KeyedStartReason, M = LostReply<RepairBySameCa
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// Every item of a send batch committed in one transaction: one answer per item, in input order.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct BatchSent<R> {
     pub answers: Vec<Sent<R>>,
 }
 
 /// Every item of a start batch committed in one transaction: one answer per item, in input order.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct BatchStarted<R> {
     pub answers: Vec<Started<R>>,
@@ -170,7 +170,7 @@ pub struct BatchStarted<R> {
 
 /// A send batch may have committed. `runs`: the runs that it has if it committed, in input order. A batch has its
 /// own maybe, so `repeat` tells it from a single send by type.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeBatchSent<R, M = LostReply> {
     pub runs: Vec<R>,
@@ -178,7 +178,7 @@ pub struct MaybeBatchSent<R, M = LostReply> {
 }
 
 /// A start batch may have committed. The same as [`MaybeBatchSent`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeBatchStarted<R, M = LostReply> {
     pub runs: Vec<R>,
@@ -188,7 +188,7 @@ pub struct MaybeBatchStarted<R, M = LostReply> {
 /// The outcome of `send_batch` and `send_batch_keyed` (`N` and `M` follow the call): every item committed, nothing
 /// was sent, or the batch may have committed. A key conflict of one item is the reason `BatchItemKeyConflict`: the
 /// batch wrote nothing.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a batch send answers BatchSent, NotSent or MaybeBatchSent"]
 pub enum BatchSendOutcome<R, N = BatchSendReason, M = LostReply> {
     BatchSent(BatchSent<R>),
@@ -197,7 +197,7 @@ pub enum BatchSendOutcome<R, N = BatchSendReason, M = LostReply> {
 }
 
 /// The outcome of `start_batch` and `start_batch_keyed`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a batch start answers BatchStarted, NotStarted or MaybeBatchStarted"]
 pub enum BatchStartOutcome<R, N = BatchStartReason, M = LostReply> {
     BatchStarted(BatchStarted<R>),
@@ -221,7 +221,7 @@ pub enum SignalDelivery {
 
 /// A signal committed. `R` is the reply type (`Infallible`: no reply; `wait_reply` takes only a reply type that
 /// crosses the wire). `buffered`: the count of buffered signals of this name when `delivery` is `Buffered`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Signaled<R> {
     pub run: WorkflowRunId,
@@ -254,7 +254,7 @@ impl<R> Signaled<R> {
 }
 
 /// A signal may have committed. `reason.retry()`: `SameCallAgain` with a dedup key, `OnlyAsRepeat` without.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeSignaled<R, M = LostReply> {
     pub run: WorkflowRunId,
@@ -264,7 +264,7 @@ pub struct MaybeSignaled<R, M = LostReply> {
 
 /// The outcome of `signal`: the signal committed, it was not written (an ended run gives `RunAlreadyEnded`), or it may
 /// have committed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a signal answers Signaled, NotSignaled or MaybeSignaled"]
 pub enum SignalOutcome<R, N = SignalReason, M = LostReply> {
     Signaled(Signaled<R>),
@@ -273,7 +273,7 @@ pub enum SignalOutcome<R, N = SignalReason, M = LostReply> {
 }
 
 /// The key named an open run; the signal went to it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct SignaledOpenRun<W, R> {
     pub run: W,
@@ -281,7 +281,7 @@ pub struct SignaledOpenRun<W, R> {
 }
 
 /// No open run had the key; a new run started with the key and the signal.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct StartedWithSignal<W, R> {
     pub run: W,
@@ -289,7 +289,7 @@ pub struct StartedWithSignal<W, R> {
 }
 
 /// The answer of `signal_or_start` (always keyed): two facts of the write, and the key conflict.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "signal_or_start answers SignaledOpenRun, StartedWithSignal or KeyConflict"]
 pub enum SignaledOrStarted<W, R> {
     SignaledOpenRun(SignaledOpenRun<W, R>),
@@ -299,7 +299,7 @@ pub enum SignaledOrStarted<W, R> {
 
 /// `signal_or_start` may have committed. `run`: the run that a start would make. The key makes the same call again
 /// safe.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeSignaledOrStarted<W, R, M = LostReply<RepairBySameCall>> {
     pub run: W,
@@ -309,7 +309,7 @@ pub struct MaybeSignaledOrStarted<W, R, M = LostReply<RepairBySameCall>> {
 
 /// The outcome of `signal_or_start` (always keyed): two facts of the write, the key conflict, nothing done, or the
 /// call may have committed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "signal_or_start answers SignaledOpenRun, StartedWithSignal, KeyConflict, NotSignaledOrStarted or MaybeSignaledOrStarted"]
 pub enum SignalOrStartOutcome<W, R, N = SignalOrStartReason, M = LostReply<RepairBySameCall>> {
     SignaledOpenRun(SignaledOpenRun<W, R>),
@@ -324,7 +324,7 @@ pub enum SignalOrStartOutcome<W, R, N = SignalOrStartReason, M = LostReply<Repai
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// A rerun committed: `run` is the new run. `already_rerun`: the key named an earlier, equal rerun.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Rerun<R> {
     pub run: R,
@@ -332,7 +332,7 @@ pub struct Rerun<R> {
 }
 
 /// A rerun may have committed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeRerun<R, M = LostReply> {
     pub run: R,
@@ -341,7 +341,7 @@ pub struct MaybeRerun<R, M = LostReply> {
 
 /// The outcome of `rerun`: the rerun happened, no rerun was made (`N`: `TaskRerunReason` or `WorkflowRerunReason`, the
 /// run kind of the source), or the rerun may have committed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a rerun answers Rerun, NotRerun or MaybeRerun"]
 pub enum RerunOutcome<R, N, M = LostReply> {
     Rerun(Rerun<R>),
@@ -351,7 +351,7 @@ pub enum RerunOutcome<R, N, M = LostReply> {
 
 /// The outcome of `rerun_keyed`: the rerun happened, the key names a run of another request, no rerun was made, or the
 /// rerun may have committed (the key makes the same call again safe).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a keyed rerun answers Rerun, KeyConflict, NotRerun or MaybeRerun"]
 pub enum KeyedRerunOutcome<R, N, M = LostReply<RepairBySameCall>> {
     Rerun(Rerun<R>),
@@ -440,7 +440,7 @@ pub type EncodedDurableRunRef = DurableRunRef<EncodedValue, EncodedValue, Encode
 pub type EncodedGraphRunRef = GraphRunRef<EncodedValue, EncodedValue>;
 
 /// A stored lost call read back by [`parse_lost_call`], with its values encoded: one variant per repeatable write.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LostCall {
     Send(MaybeSent<EncodedTaskRunRef>),
     SendBatch(MaybeBatchSent<EncodedTaskRunRef>),
@@ -465,21 +465,21 @@ pub fn parse_lost_call(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// A send written in the caller's transaction. The run exists if and only if that transaction commits.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct SentOnCommit<R> {
     pub run: R,
 }
 
 /// A send batch written in the caller's transaction: the runs of every item, in input order.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct BatchSentOnCommit<R> {
     pub runs: Vec<R>,
 }
 
 /// A rerun written in the caller's transaction. The run exists if and only if that transaction commits.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct RerunOnCommit<R> {
     pub run: R,
@@ -519,7 +519,7 @@ mod held_call_seal {
 /// seal. Its `HeldCall` impl is written below it.
 macro_rules! deferred_call {
     ($name:ident<$($param:ident),+>, $run:ident) => {
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, PartialEq)]
         pub struct $name<$($param),+> {
             id: String,
             template: Option<$run>,
@@ -544,7 +544,7 @@ macro_rules! deferred_call {
 /// A deferred-call type of a held signal: it makes no run, so it holds no template.
 macro_rules! deferred_signal {
     ($name:ident<$($param:ident),+>) => {
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, PartialEq)]
         pub struct $name<$($param),+> {
             id: String,
             types: PhantomData<fn() -> ($($param,)+)>,
@@ -721,7 +721,7 @@ impl<W: crate::held_apply::HeldRun, R: Send + 'static> HeldCall for DeferredSign
 
 /// A workflow run ref of either form, with its values left encoded: the answer of `app.workflow_run(&id)`, and the
 /// run of a parsed held start.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum EncodedWorkflowRunRef {
     DurableFunction(EncodedDurableRunRef),
     Graph(EncodedGraphRunRef),
@@ -739,7 +739,7 @@ impl EncodedWorkflowRunRef {
 
 /// A stored held call read back by [`DeferredCall::parse`], with its values encoded: one variant per held verb (a
 /// rerun by the kind of its source run). `app.call_answer(&call)` on the inner value gives that verb's answers.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DeferredCall {
     Send(DeferredSend<EncodedTaskRunRef>),
     SendKeyed(DeferredSendKeyed<EncodedTaskRunRef>),
@@ -819,7 +819,7 @@ impl DeferredCall {
 
 /// A held send: horsies applies it after the commit. `run` is its pre-assigned run; `call` reads the apply.
 /// `D`: `DeferredSend<R>`, or `DeferredSendKeyed<R>` for a keyed send.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct SendHeld<R, D = DeferredSend<R>> {
     pub run: R,
@@ -828,7 +828,7 @@ pub struct SendHeld<R, D = DeferredSend<R>> {
 
 /// A held start: horsies applies it after the commit. `D`: `DeferredStart<R>`, or `DeferredStartKeyed<R>` for a
 /// keyed start.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct StartHeld<R, D = DeferredStart<R>> {
     pub run: R,
@@ -837,7 +837,7 @@ pub struct StartHeld<R, D = DeferredStart<R>> {
 
 /// A held send batch: the pre-assigned runs of every item, in input order. `D`: `DeferredSendBatch<R>`, or
 /// `DeferredSendBatchKeyed<R>` for a keyed batch.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct SendBatchHeld<R, D = DeferredSendBatch<R>> {
     pub runs: Vec<R>,
@@ -845,7 +845,7 @@ pub struct SendBatchHeld<R, D = DeferredSendBatch<R>> {
 }
 
 /// A held start batch. `D`: `DeferredStartBatch<R>`, or `DeferredStartBatchKeyed<R>` for a keyed batch.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct StartBatchHeld<R, D = DeferredStartBatch<R>> {
     pub runs: Vec<R>,
@@ -854,14 +854,14 @@ pub struct StartBatchHeld<R, D = DeferredStartBatch<R>> {
 
 /// A held signal: horsies applies it after the commit and finds its run then (a signal to a run that the same
 /// transaction starts is delivered after the commit).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct SignalHeld<R> {
     pub call: DeferredSignal<R>,
 }
 
 /// A held `signal_or_start`. `run`: the pre-assigned run of a start.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct SignalOrStartHeld<W, R> {
     pub run: W,
@@ -869,7 +869,7 @@ pub struct SignalOrStartHeld<W, R> {
 }
 
 /// A held rerun. `D`: `DeferredRerun<R>`, or `DeferredRerunKeyed<R>` for a keyed rerun.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct RerunHeld<R, D = DeferredRerun<R>> {
     pub run: R,
@@ -880,7 +880,7 @@ pub struct RerunHeld<R, D = DeferredRerun<R>> {
 /// is the flat outcome of its verb, with `Not…` facts and the `Maybe…` of [`OutcomeUnknowable`]), or where the call is.
 // The variant is `Resolved`: the apply reached an outcome, which can be a `Not…` or a `Maybe…` fact, so
 // it is not named after a success (it was `Answered` while a failure sat in `CallAnswerError`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a call answer says whether the held call was applied"]
 pub enum CallAnswer<O> {
     Resolved(O),
@@ -899,7 +899,7 @@ pub enum CallAnswer<O> {
 /// A command changed the state of its target at `applied_at`, or the target was already in the state that the
 /// command asks for (nothing was written). The answer of a recorded command in a durable body (certain);
 /// `app.cancel` and the other commands give [`CommandOutcome`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a command answers Applied or AlreadyInTargetState"]
 pub enum CommandApplied {
     Applied { applied_at: Timestamp },
@@ -908,7 +908,7 @@ pub enum CommandApplied {
 
 /// The answer of `request_end`: the end request is recorded, or an earlier one stays with its window. A run still
 /// open at `window_ends_at` ends cancelled.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "request_end answers EndRequestRecorded or EarlierEndRequestKept"]
 pub enum EndRequestAnswer {
     EndRequestRecorded { window_ends_at: Timestamp },
@@ -916,14 +916,14 @@ pub enum EndRequestAnswer {
 }
 
 /// `move_to_version` recorded the move; the run's next wake-up replays on `version`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct VersionMoveRecorded {
     pub version: u16,
 }
 
 /// `set_max_open` committed. `holders_above`: holders over the new bound (they keep their places until they end).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaxOpenChanged {
     pub max_open: u32,
@@ -931,7 +931,7 @@ pub struct MaxOpenChanged {
 }
 
 /// A command may have been applied. A command is safe to make again: `reason.retry()` is `SameCallAgain`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeApplied {
     pub reason: LostReply<RepairBySameCall>,
@@ -939,7 +939,7 @@ pub struct MaybeApplied {
 
 /// The outcome of a command (`cancel`, `pause`, `resume`, `unblock`, `fail`, a queue, schedule or worker command).
 /// `N` is the reason set of that command. The command is safe to make again after `MaybeApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a command answers Applied, AlreadyInTargetState, NotApplied or MaybeApplied"]
 pub enum CommandOutcome<N> {
     Applied { applied_at: Timestamp },
@@ -950,7 +950,7 @@ pub enum CommandOutcome<N> {
 
 /// The outcome of `request_end`: the end request is recorded, an earlier one stays with its window, the command was
 /// refused, or it may have been applied.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "request_end answers EndRequestRecorded, EarlierEndRequestKept, NotApplied or MaybeApplied"]
 pub enum EndRequestOutcome<N> {
     EndRequestRecorded { window_ends_at: Timestamp },
@@ -960,7 +960,7 @@ pub enum EndRequestOutcome<N> {
 }
 
 /// The outcome of `move_to_version`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "move_to_version answers VersionMoveRecorded, NotApplied or MaybeApplied"]
 pub enum VersionMoveOutcome<N> {
     VersionMoveRecorded(VersionMoveRecorded),
@@ -969,7 +969,7 @@ pub enum VersionMoveOutcome<N> {
 }
 
 /// The outcome of `limits().set_max_open`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "set_max_open answers MaxOpenChanged, NotApplied or MaybeApplied"]
 pub enum SetMaxOpenOutcome {
     MaxOpenChanged(MaxOpenChanged),
@@ -982,7 +982,7 @@ pub enum SetMaxOpenOutcome {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// The step or the run ended with no output and with no declared error. `N` is the reason set of its kind.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct NotCompleted<N> {
     pub reason: N,
@@ -991,7 +991,7 @@ pub struct NotCompleted<N> {
 /// How a step did not give its value: a declared error of the task, or `NotCompleted`. `N` is the reason set of
 /// `NotCompleted`: [`StepEndReason`] for a task step, [`NodeEndReason`] for a graph node, [`DurableChildEndReason`] or
 /// [`GraphChildEndReason`] for a child, the run end reasons of a waited run ([`TaskRunEndReason`], ...).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum StepError<E, N = StepEndReason> {
     Failed(E),
     NotCompleted(NotCompleted<N>),
@@ -1045,14 +1045,14 @@ impl<'de, E: Send + Sync + 'static, N: crate::error_codec::EndReasonWire> serde:
 failure_display!(StepError<E, N> { Failed(error) => error.code(), NotCompleted(not_completed) => &not_completed.reason } where E: HorsiesError + fmt::Debug, N: Reason);
 
 /// `max_wait` passed and the run is still open. `state` is its state then.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct StillOpen<S> {
     pub state: S,
 }
 
 /// The answer of `wait`: the run completed with its value, or it is still open.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a wait answers Completed or StillOpen"]
 pub enum WaitAnswer<T, S> {
     Completed(T),
@@ -1061,7 +1061,7 @@ pub enum WaitAnswer<T, S> {
 
 /// The other facts of `wait`: the run failed with a declared error (`E`), it ended with no output (`N`: the reasons
 /// of its kind), or the run could not be read.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum WaitError<E, N> {
     Failed(E),
     NotCompleted(NotCompleted<N>),
@@ -1072,7 +1072,7 @@ failure_display!(WaitError<E, N> { Failed(error) => error.code(), NotCompleted(n
 
 /// The answer of `wait_change` and `wait_change_after`: the state that the reader saw, or no newer state within
 /// `max_wait` (`state`: the run's state then).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a state wait answers Seen or NoChangeYet"]
 pub enum StateWaitAnswer<V> {
     Seen(Seen<V>),
@@ -1082,7 +1082,7 @@ pub enum StateWaitAnswer<V> {
 /// The answer of `wait_published` and `wait_published_after`: the value that the reader saw, or no newer value
 /// within `max_wait` or a run that ended with none (`state` says which; one answer, as the owner kept on
 /// 2026-12-11).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a published wait answers Seen or NoNewValueYet"]
 pub enum PublishedWaitAnswer<V, S> {
     Seen(Seen<V>),
@@ -1092,7 +1092,7 @@ pub enum PublishedWaitAnswer<V, S> {
 /// The answer of `wait_output`: new chunks of attempt `attempt` after the position asked (at most 1,000 chunks or
 /// 4 MiB per read; `end_marker`: the output reached its bound at this chunk), no more output because the task run
 /// ended and every chunk after the position was read, or no new chunk within `max_wait`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "an output wait answers OutputRead, OutputDone or NoOutputYet"]
 pub enum OutputWaitAnswer {
     OutputRead {
@@ -1127,7 +1127,7 @@ impl fmt::Display for ReplyNotComingCause {
 }
 
 /// No reply can come: the run ended. An answer, not a failure.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ReplyNotComing {
     pub cause: ReplyNotComingCause,
@@ -1135,7 +1135,7 @@ pub struct ReplyNotComing {
 }
 
 /// The answer of `wait_reply`: the reply, no reply can come, or the run is still open and has not replied.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a reply wait answers Replied, ReplyNotComing or StillOpen"]
 pub enum ReplyWaitAnswer<R> {
     Replied(R),
@@ -1148,7 +1148,7 @@ pub enum ReplyWaitAnswer<R> {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// The answer of a published-value read: the latest value, or none yet. "Not published yet" is a fact, not a failure.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a published read answers Published or NotPublishedYet"]
 pub enum PublishedAnswer<V> {
     Published(V),
@@ -1156,7 +1156,7 @@ pub enum PublishedAnswer<V> {
 }
 
 /// The run that an idempotency key names now: open, or ended.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum KeyedRun<R> {
     Open(KeyedRunOpen<R>),
     Ended(KeyedRunEnded<R>),
@@ -1187,14 +1187,14 @@ impl<R> KeyedRun<R> {
 }
 
 /// The run that an idempotency key names, not ended.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct KeyedRunOpen<R> {
     pub run: R,
 }
 
 /// The run that an idempotency key names, ended with `end`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct KeyedRunEnded<R> {
     pub run: R,
@@ -1203,7 +1203,7 @@ pub struct KeyedRunEnded<R> {
 
 /// The answer of `run_for_key`: the run that the key names, or no run holds the key (never used, or past its keep
 /// window).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a key read answers Found or NoRunForKey"]
 pub enum RunForKeyAnswer<R> {
     Found(KeyedRun<R>),
@@ -1212,7 +1212,7 @@ pub enum RunForKeyAnswer<R> {
 
 /// The answer of `end_hooks` and `step_end_hooks`: the runs that the end hooks started, or none yet because the
 /// subject has not ended.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "an end hooks read answers Found or SubjectNotEnded"]
 pub enum EndHooksAnswer {
     Found(Vec<RunId>),
@@ -1224,7 +1224,7 @@ pub enum EndHooksAnswer {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// The schedule that a create made: its name and its first fire time.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ScheduleCreated {
     pub name: String,
@@ -1232,7 +1232,7 @@ pub struct ScheduleCreated {
 }
 
 /// A create may have committed. The name acts as a key: `reason.retry()` is `SameCallAgain`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeCreated {
     pub reason: LostReply<RepairBySameCall>,
@@ -1240,7 +1240,7 @@ pub struct MaybeCreated {
 
 /// The outcome of `schedules().create`: the data schedule was created, a schedule of this name exists (the name acts
 /// as the key of the call), nothing was created, or the create may have committed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a schedule create answers Created, ScheduleNameTaken, NotCreated or MaybeCreated"]
 pub enum ScheduleCreateOutcome {
     Created { schedule: ScheduleCreated },
@@ -1250,7 +1250,7 @@ pub enum ScheduleCreateOutcome {
 }
 
 /// A fire may have committed. The schedule name and the fire time make the same call again safe.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeFired {
     pub reason: LostReply<RepairBySameCall>,
@@ -1258,7 +1258,7 @@ pub struct MaybeFired {
 
 /// The outcome of `schedules().fire`: the fire time made a run, it had fired already (`run` is its run), nothing was
 /// fired, or the fire may have committed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a fire answers Fired, AlreadyFired, NotFired or MaybeFired"]
 pub enum FireOutcome {
     Fired {
@@ -1279,7 +1279,7 @@ pub enum FireOutcome {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// A register may have committed. The same call again is safe.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeRegistered {
     pub reason: LostReply<RepairBySameCall>,
@@ -1287,7 +1287,7 @@ pub struct MaybeRegistered {
 
 /// The outcome of `feed().register`: the reader is registered at `position`, a reader had this name already (its
 /// position stays), nothing was registered, or the register may have committed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a register answers ReaderRegistered, ReaderAlreadyRegistered, NotRegistered or MaybeRegistered"]
 pub enum RegisterOutcome {
     ReaderRegistered { position: crate::runs::FeedPosition },
@@ -1297,7 +1297,7 @@ pub enum RegisterOutcome {
 }
 
 /// A remove may have committed. The same call again is safe.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeRemoved {
     pub reason: LostReply<RepairBySameCall>,
@@ -1305,7 +1305,7 @@ pub struct MaybeRemoved {
 
 /// The outcome of `feed().unregister`: the reader was removed, no reader had this name, nothing was removed, or the
 /// remove may have committed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "an unregister answers ReaderRemoved, ReaderAlreadyAbsent, NotRemoved or MaybeRemoved"]
 pub enum UnregisterOutcome {
     ReaderRemoved,
@@ -1316,7 +1316,7 @@ pub enum UnregisterOutcome {
 
 /// `feed().read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events
 /// came back. The same call again is safe.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeRead {
     pub reason: LostReply<RepairBySameCall>,
@@ -1325,7 +1325,7 @@ pub struct MaybeRead {
 /// The outcome of `feed().read`: events after the reader's position, in feed order (at most 1,000), no event within
 /// `max_wait`, the read was refused, or the reply was lost. A reader that saves the position of an event and crashes
 /// passes it as `after` and goes on at the next event.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a feed read answers FeedWindow, FeedEmpty, NotRead or MaybeRead"]
 pub enum FeedReadOutcome {
     FeedWindow {
@@ -1344,7 +1344,7 @@ pub enum FeedReadOutcome {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// Open runs of one version that this build would quarantine at the same first difference.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ReplayQuarantineGroup {
     pub workflow_name: String,
@@ -1380,7 +1380,7 @@ pub enum ReplayStopStep {
 }
 
 /// Open runs of one version that stopped at the same step for the same reason.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ReplayCouldNotTestGroup {
     pub workflow_name: String,
@@ -1394,7 +1394,7 @@ pub struct ReplayCouldNotTestGroup {
 
 /// What a replay test did: `tested` open runs replayed; `not_tested` were above `max_runs`; `could_not_test` lists
 /// runs that could not be replayed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ReplayReport {
     pub tested: u32,
@@ -1404,20 +1404,23 @@ pub struct ReplayReport {
 
 /// The answer of `ops().replay_test`. If this build would quarantine a run, the answer is `ReplayFoundProblems`,
 /// also when other runs could not be tested.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a replay test answers ReplayClean, ReplayFoundProblems or ReplayIncomplete"]
 pub enum ReplayAnswer {
     /// Every open run replays on this build with no problem.
     ReplayClean { report: ReplayReport },
-    /// This build would quarantine open runs (`groups` is not empty).
-    ReplayFoundProblems { groups: Vec<ReplayQuarantineGroup> },
+    /// This build would quarantine open runs (`groups` is not empty). `report` holds the counts of the test.
+    ReplayFoundProblems {
+        groups: Vec<ReplayQuarantineGroup>,
+        report: ReplayReport,
+    },
     /// No problem found, but some runs were not tested (`report.could_not_test` or `report.not_tested`).
     ReplayIncomplete { report: ReplayReport },
 }
 
 /// The answer of `ops().check_live`: no problem, or the problems and findings of this build against the live
 /// database (`problems` is not empty).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "a live check answers LiveCheckPassed or LiveCheckFoundProblems"]
 pub enum LiveCheckAnswer {
     LiveCheckPassed,
@@ -1439,7 +1442,7 @@ impl fmt::Display for WorkerStopCause {
 }
 
 /// The worker stopped on a stop signal or a drain request.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct WorkerStopped {
     pub cause: WorkerStopCause,
@@ -1668,6 +1671,35 @@ impl OutcomeKind {
             Self::RolledBack => "ROLLED_BACK",
             Self::NotCommitted => "NOT_COMMITTED",
             Self::MaybeCommitted => "MAYBE_COMMITTED",
+        }
+    }
+}
+
+#[cfg(test)]
+mod replay_found_problems_tests {
+    use super::*;
+
+    #[test]
+    fn replay_found_problems_keeps_the_report_of_the_test() {
+        let answer = ReplayAnswer::ReplayFoundProblems {
+            groups: vec![ReplayQuarantineGroup {
+                workflow_name: "order".to_owned(),
+                workflow_version: 1,
+                first_difference: "FIRST_DIFFERENCE".to_owned(),
+                runs: Vec::new(),
+                total: 1,
+            }],
+            report: ReplayReport {
+                tested: 4,
+                not_tested: 2,
+                could_not_test: Vec::new(),
+            },
+        };
+        match answer {
+            ReplayAnswer::ReplayFoundProblems { report, .. } => {
+                assert_eq!((report.tested, report.not_tested), (4, 2));
+            }
+            _ => panic!("ReplayFoundProblems lost its report"),
         }
     }
 }

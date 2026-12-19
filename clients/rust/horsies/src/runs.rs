@@ -427,6 +427,28 @@ impl<In, T> Clone for GraphRunRef<In, T> {
     }
 }
 
+impl<In, T, E> PartialEq for TaskRunRef<In, T, E> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.task_name == other.task_name
+    }
+}
+
+impl<In, T, E> PartialEq for DurableRunRef<In, T, E> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.workflow_name == other.workflow_name
+            && self.workflow_version == other.workflow_version
+    }
+}
+
+impl<In, T> PartialEq for GraphRunRef<In, T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.workflow_name == other.workflow_name
+            && self.workflow_version == other.workflow_version
+    }
+}
+
 impl<In, T, E> serde::Serialize for TaskRunRef<In, T, E> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         RefWire {
@@ -915,7 +937,7 @@ pub enum LimitRole {
 }
 
 /// What made a run.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Origin {
     /// A caller outside every run sent or started it.
     SentByCaller,
@@ -937,7 +959,7 @@ pub enum Origin {
 }
 
 /// Where a task run is in its life, with its facts. `state` holds the end once the run ended.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct TaskRunState {
     pub state: TaskRunStatus,
@@ -957,7 +979,7 @@ pub struct TaskRunState {
 // A run-state read is a closed union by state; the end, the
 // quarantine and the pause reason exist only inside the states that have them.
 /// The state of a task run: open (with its state code), or ended (with its end).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TaskRunStatus {
     Open(TaskRunOpen),
     Ended(RunEnded),
@@ -974,7 +996,7 @@ impl fmt::Display for TaskRunStatus {
 }
 
 /// A task run that has not ended.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct TaskRunOpen {
     pub code: TaskRunOpenCode,
@@ -992,7 +1014,7 @@ pub enum TaskRunOpenCode {
 }
 
 /// A run that ended: the one place where an end exists in a state read.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct RunEnded {
     pub end: RunEndKind,
@@ -1000,7 +1022,7 @@ pub struct RunEnded {
 
 /// Where a task run waits for a worker: on a named queue, or nowhere because it is an inline or a database step of a
 /// workflow run (it runs in the wake-up of that run).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TaskRunQueue {
     OnQueue(OnQueue),
     InlineStepRun,
@@ -1008,14 +1030,14 @@ pub enum TaskRunQueue {
 }
 
 /// The queue of a task run.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct OnQueue {
     pub name: String,
 }
 
 /// The state of a workflow run, with the data that only that state has.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum WorkflowRunStatus {
     Open(WorkflowRunOpen),
     Paused(WorkflowRunPaused),
@@ -1053,7 +1075,7 @@ impl fmt::Display for WorkflowRunStatus {
 }
 
 /// A workflow run that runs (`Active`) or is ending (`Ending`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct WorkflowRunOpen {
     pub code: WorkflowRunOpenCode,
@@ -1067,7 +1089,7 @@ pub enum WorkflowRunOpenCode {
 }
 
 /// A paused workflow run; `pause_reason` says who paused it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct WorkflowRunPaused {
     pub pause_reason: PauseReason,
@@ -1075,7 +1097,7 @@ pub struct WorkflowRunPaused {
 
 /// A quarantined workflow run that was running (`Quarantined`) or ending (`QuarantinedWhileEnding`); `unblock`
 /// returns it there.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct WorkflowRunQuarantined {
     pub code: WorkflowRunQuarantinedCode,
@@ -1090,7 +1112,7 @@ pub enum WorkflowRunQuarantinedCode {
 }
 
 /// A quarantined workflow run that was paused; `unblock` returns it to paused with `pause_reason`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct WorkflowRunQuarantinedWhilePaused {
     pub quarantine: Quarantine,
@@ -1139,7 +1161,7 @@ pub enum QuarantineReason {
 }
 
 /// The current quarantine of a run.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Quarantine {
     pub id: QuarantineId,
@@ -1164,7 +1186,7 @@ pub enum WorkflowForm {
 }
 
 /// Where a workflow run is in its life, and the commands that its state allows now.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct WorkflowRunState {
     pub state: WorkflowRunStatus,
@@ -1202,7 +1224,7 @@ pub enum EndedBy {
 }
 
 /// How an attempt ended. The exit facts that the end gave are in `AttemptEnded`, once, for every end.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AttemptEnd {
     Completed {
         ended_at: Timestamp,
@@ -1224,7 +1246,7 @@ pub enum AttemptEnd {
 
 /// One attempt of a task run: open, released at a drain, or ended. An attempt that is not ended has no end and no exit
 /// facts; they exist only in an ended attempt.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AttemptFacts {
     Open(AttemptOpen),
     ReleasedAtDrain(AttemptReleasedAtDrain),
@@ -1300,7 +1322,7 @@ impl AttemptFacts {
 }
 
 /// An attempt that has not ended. `number` is 1-based. `began_at`: `None` until the body starts.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct AttemptOpen {
     pub number: u32,
@@ -1312,7 +1334,7 @@ pub struct AttemptOpen {
 
 /// An attempt that began, and that its worker released at a drain. It is not ended: the same `number` appears again
 /// when a worker claims it again. `began_at` is always set.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct AttemptReleasedAtDrain {
     pub number: u32,
@@ -1324,7 +1346,7 @@ pub struct AttemptReleasedAtDrain {
 }
 
 /// An attempt that ended: how (`end`), and the exit facts that the end gave (`None`: none).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct AttemptEnded {
     pub number: u32,
@@ -1377,7 +1399,7 @@ pub enum StepKind {
 
 /// One step of a workflow run, with no decoded value: open, ended (its run ended), skipped (it ran no run) or released
 /// (a child step whose run keeps running).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum StepFacts {
     Open(StepOpen),
     Ended(StepEnded),
@@ -1467,7 +1489,7 @@ fn step_state_of_end(end: RunEndKind) -> StepStateCode {
 
 /// A step that has not ended. `number` is 1-based; `node`: its node id (graph); `run`: the run that it made, the
 /// statement that its kind has no run, or the statement that it has not made its run yet.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct StepOpen {
     pub number: u32,
@@ -1488,7 +1510,7 @@ pub enum StepOpenCode {
 
 /// A step whose run ended. `end` is the only statement of how it ended: the state word of the step is derived from it
 /// (`StepFacts::state()`: `Completed` is `Succeeded`, `Cancelled` is `Cancelled`, every other end is `Failed`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct StepEnded {
     pub number: u32,
@@ -1500,7 +1522,7 @@ pub struct StepEnded {
 }
 
 /// The run of an ended step: the run that it made, or the statement that the step has no run.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum StepRun {
     StepHasRun(StepHasRun),
     /// The step has no run: its kind never makes one (a sleep step), or the step ended before a run was made (its
@@ -1510,7 +1532,7 @@ pub enum StepRun {
 
 /// The run of an open step: the run that it made, the statement that the step has no run, or the statement that
 /// the run is not made yet.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum OpenStepRun {
     StepHasRun(StepHasRun),
     /// The kind of the step never makes a run (a sleep step).
@@ -1520,7 +1542,7 @@ pub enum OpenStepRun {
 }
 
 /// The run that a step made: its task run or child workflow run.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct StepHasRun {
     pub run: RunId,
@@ -1528,7 +1550,7 @@ pub struct StepHasRun {
 
 /// A step that never ran: it has no run and no end. Its state is `StepStateCode::Skipped` (the variant
 /// `StepFacts::Skipped` is that state).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct StepSkipped {
     pub number: u32,
@@ -1540,7 +1562,7 @@ pub struct StepSkipped {
 /// A child workflow step that the parent run released when it ended: `child` keeps running, so the step has no end.
 /// `released_at`: when the parent released it. Its state is `StepStateCode::Released` (the variant
 /// `StepFacts::Released` is that state).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct StepReleased {
     pub number: u32,
@@ -1556,7 +1578,7 @@ code_into!(
 );
 
 /// One step read with its definition: its facts and its typed outcome (`None`: not ended).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct StepState<O> {
     pub facts: StepFacts,
@@ -1573,7 +1595,7 @@ pub enum RunForm {
 
 /// One run of a list. A task run and a workflow run are two variants, so a task row has no version and no workflow
 /// state.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RunSummary {
     Task(TaskRunSummary),
     Workflow(WorkflowRunSummary),
@@ -1608,7 +1630,7 @@ impl RunSummary {
 /// One task run of a list. The variant `RunSummary::Task` names its form, so a tool makes its ref with
 /// `TaskRunRef::of_id`.
 // The model's `form` of a task row (always TASK) is the variant itself; Rust has no constant field.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct TaskRunSummary {
     pub run: TaskRunId,
@@ -1619,7 +1641,7 @@ pub struct TaskRunSummary {
 
 /// One workflow run of a list. `form` names its form, so a tool makes the ref of that form
 /// (`DurableRunRef::of_id`, `GraphRunRef::of_id`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct WorkflowRunSummary {
     pub run: WorkflowRunId,
@@ -1645,7 +1667,7 @@ pub enum RunningSteps {
 }
 
 /// A seen value, its token, and how many changes the reader skipped.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Seen<V> {
     pub value: V,
@@ -1654,7 +1676,7 @@ pub struct Seen<V> {
 }
 
 /// One page of a list (at most the page size asked; 1 to 1,000). `next_page`: `None` at the end.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Page<T> {
     pub items: Vec<T>,
@@ -1663,7 +1685,7 @@ pub struct Page<T> {
 
 /// One row of a run's history: the event and its commit time. A history row has no feed position; only the feed
 /// gives positions.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct HistoryRow {
     pub at: Timestamp,
@@ -1673,7 +1695,7 @@ pub struct HistoryRow {
 /// A page of a run list. `position`: the feed position of the page's snapshot (one per page, not per row); read the
 /// feed from it after the list and no event is missed. `scan_limit_reached`: true on `live_task_runs` when a page
 /// reached the bounded scan limit (10,000 entries); `items` may be empty while `next_page` is `Some`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct RunPage {
     pub items: Vec<RunSummary>,
@@ -1683,7 +1705,7 @@ pub struct RunPage {
 }
 
 /// One chunk of live output. `number` is 1-based within its attempt.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct OutputChunk {
     pub number: u32,
@@ -1712,7 +1734,7 @@ pub enum StopCause {
 }
 
 /// A stop request that reached the attempt.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct StopRequested {
     pub cause: StopCause,
@@ -1735,7 +1757,7 @@ pub enum ScheduleOwner {
     Data,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ScheduleState {
     pub state: ScheduleStateCode,
@@ -1745,7 +1767,7 @@ pub struct ScheduleState {
 }
 
 /// A schedule fire time that made no run.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct FireRefused {
     pub fire_time: Timestamp,
@@ -1754,7 +1776,7 @@ pub struct FireRefused {
 }
 
 /// One entry of a schedule's fire history: the run that it made, or why it made none.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Fire {
     Fired {
         fire_time: Timestamp,
@@ -1780,7 +1802,7 @@ pub enum QueueStateCode {
     Paused,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct QueueState {
     pub state: QueueStateCode,
@@ -1788,7 +1810,7 @@ pub struct QueueState {
     pub claimed: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct RunLimitState {
     pub max_open: u32,
@@ -1832,7 +1854,7 @@ pub enum ChildProcessState {
 }
 
 /// One child process in a worker snapshot (at most 64 listed per worker).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ChildProcessFacts {
     pub pid: u32,
@@ -1843,7 +1865,7 @@ pub struct ChildProcessFacts {
     pub stuck: u32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct WorkerFacts {
     pub id: WorkerId,
@@ -1876,7 +1898,7 @@ pub struct WorkerFacts {
 }
 
 /// One worker of a health report: one that wrote a snapshot, or one that registered and wrote none yet.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum WorkerEntry {
     Reported(WorkerFacts),
     WithoutSnapshot {
@@ -1911,7 +1933,7 @@ pub enum HealthCheckStatus {
     Failing,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct HealthCheck {
     pub name: HealthCheckName,
@@ -1919,14 +1941,14 @@ pub struct HealthCheck {
     pub detail: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct HealthReport {
     pub workers: Vec<WorkerEntry>,
     pub checks: Vec<HealthCheck>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct RegisteredVersion {
     pub version: u16,
@@ -1935,7 +1957,7 @@ pub struct RegisteredVersion {
     pub registered_at: Timestamp,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct RegisteredWorkflow {
     pub name: String,
@@ -1998,7 +2020,7 @@ pub struct DeclaredErrorCode {
 }
 
 /// The cause on a task run end event.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TaskRunEndCause {
     BuiltIn(BuiltInCode),
     Cancel(CancelCause),
@@ -2009,7 +2031,7 @@ pub enum TaskRunEndCause {
 }
 
 /// The code of a failed attempt that a retry followed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AttemptFailureCode {
     BuiltIn(BuiltInCode),
     DeclaredError(DeclaredErrorCode),
@@ -2017,7 +2039,7 @@ pub enum AttemptFailureCode {
 
 /// The cause on a workflow run end event. `BuiltIn`: horsies failed the run with a built-in code (for example
 /// `ResultTooLarge`, `UnhandledFailedOutcome`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum WorkflowRunEndCause {
     BuiltIn(BuiltInCode),
     Failure(WorkflowFailureCause),
@@ -2027,7 +2049,7 @@ pub enum WorkflowRunEndCause {
 }
 
 /// An event of a task run.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TaskRunEvent {
     Sent {
         run: TaskRunId,
@@ -2067,7 +2089,7 @@ pub enum InboxItemKind {
 }
 
 /// One group of suspect runs of a shared child process death.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct SuspectGroup {
     pub name: String,
@@ -2104,7 +2126,7 @@ pub enum WakeUpEndCode {
 }
 
 /// An event of a workflow run (its history; the feed holds the same events).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum WorkflowRunEvent {
     Started {
         run: WorkflowRunId,
@@ -2203,14 +2225,14 @@ pub enum WorkflowRunEvent {
 }
 
 /// The suspects of a child process incident: the groups, or `DroppedByRetention` after the incident record window.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum IncidentSuspects {
     Groups(Vec<SuspectGroup>),
     DroppedByRetention,
 }
 
 /// An event of the feed: a run event, a child process incident, or a refused schedule fire.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FeedEvent {
     TaskRun(TaskRunEvent),
     WorkflowRun(WorkflowRunEvent),
@@ -2232,7 +2254,7 @@ pub enum FeedEvent {
 }
 
 /// An event with its own feed position and commit time. Pass `position` as `after` to resume at the next event.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct EventAtPosition<E> {
     pub event: E,
@@ -2293,5 +2315,110 @@ mod id_tests {
         let low = FeedPosition::of_core(FeedPositionText::end_of_group(2));
         let high = FeedPosition::of_core(FeedPositionText::end_of_group(10));
         assert!(low < high);
+    }
+}
+
+#[cfg(test)]
+mod partial_eq_tests {
+    use super::*;
+    use crate::context::{FirstOf2, ReplyAnswer, StepEnd, StopRequestAnswer};
+    use crate::outcomes::{MaybeSent, NotCompleted, SendOutcome, Sent};
+    use crate::reasons::TransientError;
+
+    #[test]
+    fn origins_outcomes_state_facts_and_enums_compare_by_value() {
+        let task_id = TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(
+            uuid::Uuid::from_u128(5),
+        ));
+        let workflow_id = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
+            uuid::Uuid::from_u128(6),
+        ));
+        let at: Timestamp = "2026-12-19T10:00:00Z".parse().expect("an instant");
+        let origin = Origin::SentByRun {
+            run: RunId::Task(task_id.clone()),
+            step: Some(1),
+        };
+        assert_eq!(origin.clone(), origin);
+        assert_ne!(origin, Origin::SentByCaller);
+
+        let state = TaskRunState {
+            state: TaskRunStatus::Open(TaskRunOpen {
+                code: TaskRunOpenCode::Waiting,
+            }),
+            task_name: "t".to_owned(),
+            queue: TaskRunQueue::OnQueue(OnQueue {
+                name: "default".to_owned(),
+            }),
+            origin: origin.clone(),
+            sent_at: at,
+            due_at: at,
+            deadline: None,
+            idempotency_key: RunKey::NotKeyed,
+            operation_key: "op".to_owned(),
+            priority: 50,
+            limit_place: LimitPlace::NoRunLimit,
+            trace_id: None,
+        };
+        assert_eq!(state.clone(), state);
+
+        let step = StepFacts::Open(StepOpen {
+            number: 1,
+            state: StepOpenCode::Started,
+            node: Some("n".to_owned()),
+            kind: StepKind::Task,
+            run: OpenStepRun::StepHasRun(StepHasRun {
+                run: RunId::Task(task_id.clone()),
+            }),
+            recorded_at: at,
+        });
+        assert_eq!(step.clone(), step);
+
+        let event = WorkflowRunEvent::Started {
+            run: workflow_id,
+            workflow_name: "w".to_owned(),
+            workflow_version: 1,
+            origin,
+        };
+        assert_eq!(event.clone(), event);
+
+        let outcome: SendOutcome<u32, (), ()> = SendOutcome::Sent(Sent {
+            run: 1,
+            already_sent: false,
+        });
+        assert_eq!(outcome.clone(), outcome);
+        assert_eq!(
+            SendOutcome::<u32, (), ()>::MaybeSent(MaybeSent { run: 2, reason: () }),
+            SendOutcome::MaybeSent(MaybeSent { run: 2, reason: () })
+        );
+        assert_eq!(NotCompleted { reason: 3u32 }, NotCompleted { reason: 3u32 });
+
+        let reason = TransientError {
+            code: TransientCode::DatabaseUnreachable,
+            subject: ReasonSubject {
+                call: CallName::Send,
+                target: None,
+            },
+            detail: "down".to_owned(),
+        };
+        assert_eq!(reason.clone(), reason);
+        let send_reason = SendReason::RunLimitFull(RunLimitFull {
+            limit: "l".to_owned(),
+            max_open: 1,
+            subject: ReasonSubject {
+                call: CallName::Send,
+                target: None,
+            },
+            detail: "full".to_owned(),
+        });
+        assert_eq!(send_reason.clone(), send_reason);
+
+        let wait = FirstOf2::<u32, u32>::Second(2);
+        assert_eq!(wait, FirstOf2::<u32, u32>::Second(2));
+        assert_eq!(ReplyAnswer::Replied(4u32), ReplyAnswer::Replied(4u32));
+        assert_eq!(
+            StopRequestAnswer::NoStopRequest,
+            StopRequestAnswer::NoStopRequest
+        );
+        assert_eq!(StepEnd::<u32, u32, ()>::Ended(Ok(5)), StepEnd::Ended(Ok(5)));
     }
 }

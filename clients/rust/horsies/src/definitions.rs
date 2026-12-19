@@ -247,6 +247,14 @@ impl<E> Clone for ErrorCode<E> {
 
 impl<E> Copy for ErrorCode<E> {}
 
+impl<E> PartialEq for ErrorCode<E> {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+    }
+}
+
+impl<E> Eq for ErrorCode<E> {}
+
 /// The failure codes that horsies writes for task runs, attempts and steps. A retry policy names the codes that
 /// retry. A passed deadline is no failure: its codes are a `DeadlineCause`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -2888,6 +2896,16 @@ mod tests {
             BuiltInCode::FailedOutcomeReturned => 23,
             BuiltInCode::UnhandledMaybeOutcome => 24,
         }
+    }
+
+    #[test]
+    fn process_loss_codes_match_the_core_list() {
+        let client: Vec<&str> = PROCESS_LOSS_CODES.iter().map(|code| code.text()).collect();
+        let core: Vec<&str> = horsies_core::catalog::PROCESS_LOSS_CODES
+            .iter()
+            .map(|code| code.as_str())
+            .collect();
+        assert_eq!(client, core);
     }
 
     #[test]
