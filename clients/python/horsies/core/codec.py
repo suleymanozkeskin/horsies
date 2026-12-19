@@ -15,7 +15,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Final, Literal, Never, Protocol, TypeIs, cast, get_args, get_origin
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Final, Literal, Never, Protocol, TypeIs, cast, get_args, get_origin, runtime_checkable
 
 import horsies._core as _core
 from horsies._class_markers import error_code_mark_of, error_code_of
@@ -150,8 +150,10 @@ class NodeBindingPlaceholder:
 class _PydanticModel(Protocol):
     """The part of a pydantic model class that the codec uses."""
 
-    # SAFETY: the codec reads only the keys of `model_fields`; it never reads the field info that pydantic stores as values.
+    # SAFETY: the codec reads the keys of `model_fields` and, through `_pydantic_input_keys`, the alias of each field info.
     model_fields: ClassVar[Mapping[str, object]]
+    # SAFETY: pydantic's `ConfigDict` is a `TypedDict`; the codec reads two of its booleans (`_pydantic_input_keys`).
+    model_config: ClassVar[Mapping[str, object]]
 
     @classmethod
     # SAFETY: mirrors `pydantic.BaseModel.model_validate`, which takes any input and validates it itself.
@@ -173,6 +175,66 @@ def _is_pydantic_model_class(tp: object) -> TypeIs[type[_PydanticModel]]:
 
 def _is_pydantic_model_instance(val: object) -> TypeIs[_PydanticModel]:
     return not isinstance(val, type) and _is_pydantic_model_class(type(val))
+
+
+@runtime_checkable
+class _PydanticFieldAlias(Protocol):
+    """The part of a pydantic `FieldInfo` that the strict decode reads."""
+
+    # SAFETY: pydantic types it `str | AliasPath | AliasChoices | None`; `_validation_alias_keys` reads each kind.
+    validation_alias: object
+
+
+@runtime_checkable
+class _PydanticAliasPath(Protocol):
+    """The part of a pydantic `AliasPath` that the strict decode reads: its steps (keys and list positions)."""
+
+    # SAFETY: pydantic types it `list[int | str]`.
+    path: Sequence[object]
+
+
+@runtime_checkable
+class _PydanticAliasChoices(Protocol):
+    """The part of a pydantic `AliasChoices` that the strict decode reads: its choices (texts and paths)."""
+
+    # SAFETY: pydantic types it `list[str | AliasPath]`.
+    choices: Sequence[object]
+
+
+def _pydantic_input_keys(tp: type[_PydanticModel]) -> frozenset[str]:
+    """The top-level keys that the model reads from an input: the name of each field without an alias; for a field with a
+    validation alias, its alias keys (when the model reads by alias, the pydantic default) and its name (when the model
+    reads by name: `validate_by_name` or `populate_by_name`)."""
+    reads_by_name = tp.model_config.get('validate_by_name') is True or tp.model_config.get('populate_by_name') is True
+    reads_by_alias = tp.model_config.get('validate_by_alias') is not False
+    keys: set[str] = set()
+    for name, info in tp.model_fields.items():
+        if not isinstance(info, _PydanticFieldAlias):
+            raise HorsiesDefect('codec.decode', f'{tp.__name__}.{name}: model_fields holds a {type(info).__name__} with no validation_alias')
+        alias_keys = _validation_alias_keys(info.validation_alias)
+        if not alias_keys or reads_by_name:
+            keys.add(name)
+        if reads_by_alias:
+            keys.update(alias_keys)
+    return frozenset(keys)
+
+
+def _validation_alias_keys(alias: object) -> tuple[str, ...]:
+    """The top-level keys of a pydantic validation alias: a text, the first step of an `AliasPath` when it is a key,
+    each choice of `AliasChoices`. `None`: the field has no validation alias."""
+    match alias:
+        case None:
+            return ()
+        case str():
+            return (alias,)
+        case _PydanticAliasPath(path=[str() as first, *_]):
+            return (first,)
+        case _PydanticAliasPath():
+            return ()
+        case _PydanticAliasChoices(choices=choices):
+            return tuple(key for choice in choices for key in _validation_alias_keys(choice))
+        case _:
+            raise HorsiesDefect('codec.decode', f'a validation alias of a kind that pydantic does not make: {alias!r}')
 
 
 # SAFETY: `tp` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks. `mapping` has type parameters as keys and type expressions as values.
@@ -923,9 +985,9 @@ def _decode_structured_type(
         return _decode_dataclass(value, tp, error_map=error_map)
     if _is_pydantic_model_class(tp):
         if isinstance(value, dict):
-            # SAFETY: `isinstance(value, dict)` above; every key of a JSON object is a string, and `model_fields` declares the names that the model accepts.
+            # SAFETY: `isinstance(value, dict)` above; every key of a JSON object is a string.
             raw = cast('dict[str, object]', value)
-            declared = set(cast('Mapping[str, object]', getattr(tp, 'model_fields')).keys())
+            declared = _pydantic_input_keys(tp)
             for key in raw:
                 if key not in declared:
                     return Err(MemberNotInType(str(key)))

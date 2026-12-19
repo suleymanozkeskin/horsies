@@ -139,3 +139,40 @@ def test_a_typed_dict_decoder_refuses_a_key_that_its_type_does_not_name() -> Non
     assert isinstance(decoded, Err), decoded
     assert isinstance(decoded.error, MemberNotInType), decoded.error
     assert decoded.error.path == 'extra'
+
+
+class RenamedModel(pydantic.BaseModel):
+    """A field renamed with the old name kept as a validation alias, a field read by an alias only, a field read by a key path."""
+
+    registration_year: int = pydantic.Field(validation_alias=pydantic.AliasChoices('registration_year', 'register_year'))
+    label: str = pydantic.Field(alias='Label', default='unknown')
+    city: str = pydantic.Field(validation_alias=pydantic.AliasPath('address', 'city'), default='none')
+
+
+class RenamedByNameModel(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(populate_by_name=True)
+    label: str = pydantic.Field(alias='Label', default='unknown')
+
+
+@pytest.mark.parametrize(
+    ('value', 'expected'),
+    [
+        pytest.param({'register_year': 2001}, RenamedModel(register_year=2001), id='old-name-in-alias-choices'),
+        pytest.param({'registration_year': 2001, 'Label': 'x'}, RenamedModel(register_year=2001, Label='x'), id='alias'),
+        pytest.param({'registration_year': 1, 'address': {'city': 'Ulm'}}, RenamedModel(register_year=1, address={'city': 'Ulm'}), id='alias-path'),
+    ],
+)
+def test_a_pydantic_decoder_reads_a_key_that_a_validation_alias_names(value: object, expected: RenamedModel) -> None:
+    decoded = decode_parsed(value, RenamedModel)
+    assert isinstance(decoded, Ok), decoded
+    assert decoded.value == expected
+
+
+def test_a_field_name_that_the_model_does_not_read_beside_its_alias_is_refused_and_a_model_that_reads_by_name_takes_it() -> None:
+    refused = decode_parsed({'registration_year': 1, 'label': 'x'}, RenamedModel)
+    assert isinstance(refused, Err), refused
+    assert isinstance(refused.error, MemberNotInType), refused.error
+    assert refused.error.path == 'label'
+    taken = decode_parsed({'label': 'x'}, RenamedByNameModel)
+    assert isinstance(taken, Ok), taken
+    assert taken.value == RenamedByNameModel(label='x')
