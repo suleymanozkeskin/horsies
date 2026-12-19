@@ -15,6 +15,7 @@ pub mod cancel;
 pub mod classes;
 pub mod custom;
 pub mod fencing;
+pub mod limits;
 pub mod recovery;
 pub mod retry;
 pub mod scheduled;
@@ -110,6 +111,9 @@ fn default_definitions() -> Definitions {
         .graph::<subworkflow::ParentGraph>()
         .graph::<subworkflow::GrandparentGraph>()
         .durable_function::<subworkflow::DurableParentWf>()
+        // A run limit keyed by an input field, on a send and on a durable step
+        .task::<limits::KeyedWork>()
+        .durable_function::<limits::KeyedStepFlow>()
 }
 
 fn custom_definitions() -> Definitions {
