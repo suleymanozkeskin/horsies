@@ -105,10 +105,18 @@ describe("subsurfaces give v10 outcomes", () => {
         const fired = await rt.app.schedules.fire("s_one", { fireTime, reason: "f" });
 
         assert.equal(fired.kind, "FIRED", JSON.stringify(fired));
+        assert.ok(fired.kind === "FIRED");
+        const firedRun = fired.run;
+        assert.ok("taskName" in firedRun);
+        assert.equal(firedRun.taskName, "subs_sched_task");
 
         const again = await rt.app.schedules.fire("s_one", { fireTime, reason: "f" });
 
         assert.equal(again.kind, "ALREADY_FIRED");
+        assert.ok(again.kind === "ALREADY_FIRED" && "taskName" in again.run && again.run.taskName === "subs_sched_task");
+        assert.equal((await rt.runUntilIdle({ maxSteps: 100 })).kind, "OK");
+        const waited: unknown = await rt.app.wait(firedRun, { maxWait: Duration.seconds(5) });
+        assert.ok(typeof waited === "object" && waited !== null && "kind" in waited && waited.kind === "COMPLETED");
 
         const fires = await rt.app.schedules.fires("s_one", { pageSize: 10 });
 

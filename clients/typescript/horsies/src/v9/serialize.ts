@@ -913,6 +913,7 @@ export function serializeDatabaseConfig(database: Database): Record<string, unkn
     ),
     tcp_user_timeout_us: durationOrDefaultUs(database.tcpUserTimeout, CLIENT_DEFAULTS.database.tcpUserTimeoutSeconds, "database.tcpUserTimeout",
     ),
+    log_statements: database.logStatements ?? false,
   };
 }
 

@@ -1014,6 +1014,39 @@ async def test_ops_web_ui_readonly_asgi_routes_against_db(db_url: str) -> None:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+async def test_a_fired_schedule_answers_a_typed_run_ref_that_waits(db_url: str) -> None:
+    """`schedules.fire` answers the typed ref of the target; the ref waits for the run that the fire made."""
+    async with await _open_rt(db_url) as rt:
+        created = await rt.app.schedules.create(
+            'typed-ref-sched',
+            _int_double,
+            9,
+            pattern=horsies.SchedulePattern.interval(timedelta(hours=1)),
+            timezone=ZoneInfo('UTC'),
+            catch_up=1,
+            reason='typed ref',
+        )
+        assert isinstance(created, horsies.Created), created
+        fired = await rt.app.schedules.fire(
+            'typed-ref-sched', fire_time=created.schedule.first_fire_at, reason='manual'
+        )
+        assert isinstance(fired, horsies.Fired), fired
+        run = fired.run
+        assert isinstance(run, horsies.TaskRunRef), run
+        assert run.task_name == 'int_double', run
+        again = await rt.app.schedules.fire(
+            'typed-ref-sched', fire_time=created.schedule.first_fire_at, reason='manual'
+        )
+        assert isinstance(again, horsies.AlreadyFired), again
+        assert isinstance(again.run, horsies.TaskRunRef) and again.run == run, again
+        assert isinstance(await rt.app.schedules.remove('typed-ref-sched', reason='done'), horsies.Applied)
+        assert isinstance(await rt.clock.advance(timedelta(hours=2)), horsies.Ok)
+        await _idle(rt)
+        assert isinstance(await rt.app.wait(run, max_wait=timedelta(seconds=5)), horsies.Completed)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
 async def test_schedule_full_lifecycle_create_state_change_fires_remove(db_url: str) -> None:
     """Schedules support `create`, `state`, `change`, `pause`, `resume`, `fire`, `fires`, and `remove`."""
     async with await _open_rt(db_url) as rt:

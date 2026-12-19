@@ -753,6 +753,7 @@ def compile_database_config(db: Database) -> BridgeDict:
         'acquire_timeout_us': td_us(db._acquire_timeout),
         'recycle_after_us': td_us(db._recycle_after),
         'tcp_user_timeout_us': td_us(db._tcp_user_timeout),
+        'log_statements': db._log_statements,
     }
 
 

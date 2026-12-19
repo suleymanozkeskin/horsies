@@ -183,6 +183,9 @@ pub struct DatabaseSettings {
     /// How long sent data may stay unacknowledged before the kernel closes
     /// the connection: whole microseconds.
     pub tcp_user_timeout: Duration,
+    /// Whether the broker logs each core statement it runs on the
+    /// `horsies.sql` logger (`PostgresConfig::echo`). Default: off.
+    pub log_statements: bool,
 }
 
 impl DatabaseSettings {
@@ -197,6 +200,7 @@ impl DatabaseSettings {
             acquire_timeout: defaults.acquire_timeout,
             recycle_after: defaults.recycle_after,
             tcp_user_timeout: defaults.tcp_user_timeout,
+            log_statements: false,
         }
     }
 }
@@ -321,6 +325,7 @@ fn postgres_config_of(settings: &DatabaseSettings) -> Result<PostgresConfig, Con
             DatabaseDurationField::TcpUserTimeout,
         )?,
     };
+    config.echo = settings.log_statements;
     Ok(config)
 }
 

@@ -261,8 +261,8 @@ def _repeat_verb(maybe: object) -> WriteVerb:
 class AsyncNoWaitApp:
 
     """The calls that do not wait for another run: `attempt.app` is this app (a body must not hold a seat to wait).
-    `AsyncHorsies` has every one of them and adds waits, reruns, transactions and the sub-surfaces. A write takes
-    `give_up_after` (`None`: the value of the app)."""
+    `AsyncHorsies` has every one of them and adds waits, reruns, transactions and the sub-surfaces. The
+    bound of a lost write is the `give_up_after` of the app."""
 
 
     __slots__ = ('_core',)
@@ -270,9 +270,8 @@ class AsyncNoWaitApp:
     def __init__(self, core: _AsyncWire) -> None:
         self._core = core
 
-    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None, give_up_after: timedelta | None=None) -> SendOutcome[TaskRunRef[In, T, E]]:
+    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> SendOutcome[TaskRunRef[In, T, E]]:
         """A lost reply gives `MaybeSent` with `retry` `ONLY_AS_REPEAT`: only `app.repeat(maybe)` repairs it."""
-        _ = give_up_after
         return await _run(
             self._core,
             build_send_task_call(task, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
@@ -280,9 +279,8 @@ class AsyncNoWaitApp:
             _decoder(decode_send_task_reply, task),
         )
 
-    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None, give_up_after: timedelta | None=None) -> KeyedSendOutcome[TaskRunRef[In, T, E]]:
+    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> KeyedSendOutcome[TaskRunRef[In, T, E]]:
         """A lost reply gives `MaybeSent` with `retry` `SAME_CALL_AGAIN`: the same call again is safe."""
-        _ = give_up_after
         return await _run(
             self._core,
             build_send_task_call(task, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
@@ -290,9 +288,8 @@ class AsyncNoWaitApp:
             _decoder(decode_send_task_reply, task),
         )
 
-    async def send_batch[In, T, E](self, task: Task[In, T, E], items: Sequence[SendItem[In]], *, give_up_after: timedelta | None=None) -> BatchSendOutcome[TaskRunRef[In, T, E]]:
+    async def send_batch[In, T, E](self, task: Task[In, T, E], items: Sequence[SendItem[In]]) -> BatchSendOutcome[TaskRunRef[In, T, E]]:
         """Sends 1 to 1,000 unkeyed items in one transaction."""
-        _ = give_up_after
         return await _run(
             self._core,
             build_send_batch_call(task, items),
@@ -300,9 +297,8 @@ class AsyncNoWaitApp:
             _decoder(decode_send_batch_reply, task),
         )
 
-    async def send_batch_keyed[In, T, E](self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]], *, give_up_after: timedelta | None=None) -> KeyedBatchSendOutcome[TaskRunRef[In, T, E]]:
+    async def send_batch_keyed[In, T, E](self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]) -> KeyedBatchSendOutcome[TaskRunRef[In, T, E]]:
         """Sends 1 to 1,000 keyed items in one transaction."""
-        _ = give_up_after
         return await _run(
             self._core,
             build_send_batch_call(task, items),
@@ -311,10 +307,10 @@ class AsyncNoWaitApp:
         )
 
     @overload
-    async def start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, give_up_after: timedelta | None=None) -> StartOutcome[DurableRunRef[In, T, E]]: ...
+    async def start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> StartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, give_up_after: timedelta | None=None) -> StartOutcome[GraphRunRef[In, T]]: ...
+    async def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> StartOutcome[GraphRunRef[In, T]]: ...
 
     async def start(
         self,
@@ -325,9 +321,7 @@ class AsyncNoWaitApp:
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
-        give_up_after: timedelta | None = None,
     ) -> Any:
-        _ = give_up_after
         return await _run(
             self._core,
             build_start_workflow_call(workflow, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention),
@@ -336,10 +330,10 @@ class AsyncNoWaitApp:
         )
 
     @overload
-    async def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, give_up_after: timedelta | None=None) -> KeyedStartOutcome[DurableRunRef[In, T, E]]: ...
+    async def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> KeyedStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, give_up_after: timedelta | None=None) -> KeyedStartOutcome[GraphRunRef[In, T]]: ...
+    async def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> KeyedStartOutcome[GraphRunRef[In, T]]: ...
 
     async def start_keyed(
         self,
@@ -350,9 +344,7 @@ class AsyncNoWaitApp:
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
-        give_up_after: timedelta | None = None,
     ) -> Any:
-        _ = give_up_after
         return await _run(
             self._core,
             build_start_workflow_call(workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention),
@@ -361,15 +353,14 @@ class AsyncNoWaitApp:
         )
 
     @overload
-    async def start_batch[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]], *, give_up_after: timedelta | None=None) -> BatchStartOutcome[DurableRunRef[In, T, E]]: ...
+    async def start_batch[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]) -> BatchStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_batch[In, T](self, workflow: Graph[In, T], items: Sequence[StartItem[In]], *, give_up_after: timedelta | None=None) -> BatchStartOutcome[GraphRunRef[In, T]]: ...
+    async def start_batch[In, T](self, workflow: Graph[In, T], items: Sequence[StartItem[In]]) -> BatchStartOutcome[GraphRunRef[In, T]]: ...
 
     async def start_batch(
-        self, workflow: WorkflowDefinition, items: Sequence[StartItem[Any]], *, give_up_after: timedelta | None = None
+        self, workflow: WorkflowDefinition, items: Sequence[StartItem[Any]]
     ) -> Any:
-        _ = give_up_after
         return await _run(
             self._core,
             build_start_batch_call(workflow, items),
@@ -378,15 +369,14 @@ class AsyncNoWaitApp:
         )
 
     @overload
-    async def start_batch_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]], *, give_up_after: timedelta | None=None) -> KeyedBatchStartOutcome[DurableRunRef[In, T, E]]: ...
+    async def start_batch_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]]) -> KeyedBatchStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_batch_keyed[In, T](self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]], *, give_up_after: timedelta | None=None) -> KeyedBatchStartOutcome[GraphRunRef[In, T]]: ...
+    async def start_batch_keyed[In, T](self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]]) -> KeyedBatchStartOutcome[GraphRunRef[In, T]]: ...
 
     async def start_batch_keyed(
-        self, workflow: WorkflowDefinition, items: Sequence[KeyedStartItem[Any]], *, give_up_after: timedelta | None = None
+        self, workflow: WorkflowDefinition, items: Sequence[KeyedStartItem[Any]]
     ) -> Any:
-        _ = give_up_after
         return await _run(
             self._core,
             build_start_batch_call(workflow, items),
@@ -395,16 +385,16 @@ class AsyncNoWaitApp:
         )
 
     @overload
-    async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: None=None, give_up_after: timedelta | None=None) -> SignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+    async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: None=None) -> SignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
 
     @overload
-    async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str, give_up_after: timedelta | None=None) -> DedupSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+    async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str) -> DedupSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
 
     @overload
-    async def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: None=None, give_up_after: timedelta | None=None) -> SignalOutcome[SignalAwaitingReply[R]]: ...
+    async def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: None=None) -> SignalOutcome[SignalAwaitingReply[R]]: ...
 
     @overload
-    async def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: str, give_up_after: timedelta | None=None) -> DedupSignalOutcome[SignalAwaitingReply[R]]: ...
+    async def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: str) -> DedupSignalOutcome[SignalAwaitingReply[R]]: ...
 
     async def signal(
         self,
@@ -413,9 +403,7 @@ class AsyncNoWaitApp:
         *,
         match_key: str | None = None,
         dedup_key: str | None = None,
-        give_up_after: timedelta | None = None,
     ) -> Any:
-        _ = give_up_after
         return await _run(
             self._core,
             build_signal_call(run, payload, match_key=match_key, dedup_key=dedup_key),
@@ -424,13 +412,13 @@ class AsyncNoWaitApp:
         )
 
     @overload
-    async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None, give_up_after: timedelta | None=None) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+    async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
 
     @overload
-    async def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None, give_up_after: timedelta | None=None) -> SignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+    async def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> SignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
 
     @overload
-    async def signal_or_start[In, T, E, R](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once, match_key: str | None=None, dedup_key: str | None=None, give_up_after: timedelta | None=None) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
+    async def signal_or_start[In, T, E, R](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
 
     async def signal_or_start(
         self,
@@ -441,9 +429,7 @@ class AsyncNoWaitApp:
         key: Once,
         match_key: str | None = None,
         dedup_key: str | None = None,
-        give_up_after: timedelta | None = None,
     ) -> Any:
-        _ = give_up_after
         return await _run(
             self._core,
             build_signal_or_start_call(workflow, input, payload, key=key, match_key=match_key, dedup_key=dedup_key),
@@ -452,22 +438,21 @@ class AsyncNoWaitApp:
         )
 
     @overload
-    async def repeat[R](self, maybe: MaybeSent[R, LostReplyOnlyAsRepeat], *, give_up_after: timedelta | None=None) -> RepeatSendOutcome[R]: ...
+    async def repeat[R](self, maybe: MaybeSent[R, LostReplyOnlyAsRepeat]) -> RepeatSendOutcome[R]: ...
 
     @overload
-    async def repeat[R](self, maybe: MaybeBatchSent[R, LostReplyOnlyAsRepeat], *, give_up_after: timedelta | None=None) -> RepeatBatchSendOutcome[R]: ...
+    async def repeat[R](self, maybe: MaybeBatchSent[R, LostReplyOnlyAsRepeat]) -> RepeatBatchSendOutcome[R]: ...
 
     @overload
-    async def repeat[R](self, maybe: MaybeStarted[R, LostReplyOnlyAsRepeat], *, give_up_after: timedelta | None=None) -> RepeatStartOutcome[R]: ...
+    async def repeat[R](self, maybe: MaybeStarted[R, LostReplyOnlyAsRepeat]) -> RepeatStartOutcome[R]: ...
 
     @overload
-    async def repeat[R](self, maybe: MaybeBatchStarted[R, LostReplyOnlyAsRepeat], *, give_up_after: timedelta | None=None) -> RepeatBatchStartOutcome[R]: ...
+    async def repeat[R](self, maybe: MaybeBatchStarted[R, LostReplyOnlyAsRepeat]) -> RepeatBatchStartOutcome[R]: ...
 
     @overload
-    async def repeat[S](self, maybe: MaybeSignaled[S, LostReplyOnlyAsRepeat], *, give_up_after: timedelta | None=None) -> RepeatSignalOutcome[S]: ...
+    async def repeat[S](self, maybe: MaybeSignaled[S, LostReplyOnlyAsRepeat]) -> RepeatSignalOutcome[S]: ...
 
-    async def repeat(self, maybe: Any, *, give_up_after: timedelta | None = None) -> Any:
-        _ = give_up_after
+    async def repeat(self, maybe: Any) -> Any:
         meta, values = wo.encode_repeat(wo.RepeatReq(lost=maybe.to_text().encode('utf-8')))
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_repeat_reply(answered, ans_meta, ans_values, maybe, verb=_repeat_verb(maybe))
@@ -498,10 +483,10 @@ class AsyncNoWaitApp:
         )
 
     @overload
-    async def cancel(self, run: AnyTaskRunRef, *, scope: CancelScope, reason: str, give_up_after: timedelta | None=None) -> NoWaitTaskCancelOutcome: ...
+    async def cancel(self, run: AnyTaskRunRef, *, scope: CancelScope, reason: str) -> NoWaitTaskCancelOutcome: ...
 
     @overload
-    async def cancel(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str, give_up_after: timedelta | None=None) -> NoWaitWorkflowCommandOutcome: ...
+    async def cancel(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str) -> NoWaitWorkflowCommandOutcome: ...
 
     async def cancel(
         self,
@@ -510,9 +495,7 @@ class AsyncNoWaitApp:
         scope: CancelScope | None = None,
         running_steps: RunningSteps | None = None,
         reason: str,
-        give_up_after: timedelta | None = None,
     ) -> Any:
-        _ = give_up_after
         if isinstance(run, TaskRunRef):
             task_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
                 'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
@@ -533,24 +516,21 @@ class AsyncNoWaitApp:
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_workflow_run_answer)
 
-    async def pause(self, run: AnyWorkflowRunRef, *, reason: str, give_up_after: timedelta | None=None) -> NoWaitWorkflowCommandOutcome:
-        _ = give_up_after
+    async def pause(self, run: AnyWorkflowRunRef, *, reason: str) -> NoWaitWorkflowCommandOutcome:
         meta, values = wo.encode_pause_workflow_run(
             wo.PauseWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, reason=reason)
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_pause_workflow_run_answer)
 
-    async def resume(self, run: AnyWorkflowRunRef, *, reason: str, give_up_after: timedelta | None=None) -> NoWaitWorkflowCommandOutcome:
-        _ = give_up_after
+    async def resume(self, run: AnyWorkflowRunRef, *, reason: str) -> NoWaitWorkflowCommandOutcome:
         meta, values = wo.encode_resume_workflow_run(
             wo.ResumeWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, reason=reason)
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_resume_workflow_run_answer)
 
-    async def unblock(self, run: AnyWorkflowRunRef, *, quarantine: QuarantineId, reason: str, give_up_after: timedelta | None=None) -> NoWaitUnblockOutcome:
-        _ = give_up_after
+    async def unblock(self, run: AnyWorkflowRunRef, *, quarantine: QuarantineId, reason: str) -> NoWaitUnblockOutcome:
         meta, values = wo.encode_unblock_workflow_run(
             wo.UnblockWorkflowRunReq(
                 run=run.id._uuid, expected=run.workflow_name or None, quarantine=quarantine._event_seq, reason=reason
@@ -559,8 +539,7 @@ class AsyncNoWaitApp:
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_unblock_workflow_run_answer)
 
-    async def fail(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str, give_up_after: timedelta | None=None) -> NoWaitWorkflowCommandOutcome:
-        _ = give_up_after
+    async def fail(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str) -> NoWaitWorkflowCommandOutcome:
         steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
             'LET_RUNNING_STEPS_FINISH' if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH else 'STOP_RUNNING_STEPS'
         )
@@ -570,16 +549,14 @@ class AsyncNoWaitApp:
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_fail_workflow_run_answer)
 
-    async def request_end(self, run: AnyDurableRunRef, *, window: timedelta, reason: str, give_up_after: timedelta | None=None) -> NoWaitRequestEndOutcome:
-        _ = give_up_after
+    async def request_end(self, run: AnyDurableRunRef, *, window: timedelta, reason: str) -> NoWaitRequestEndOutcome:
         meta, values = wo.encode_request_workflow_end(
             wo.RequestWorkflowEndReq(run=run.id._uuid, expected=run.workflow_name or None, window=window, reason=reason)
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_request_end_reply(answered, ans_meta, ans_values)
 
-    async def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str, give_up_after: timedelta | None=None) -> NoWaitMoveToVersionOutcome:
-        _ = give_up_after
+    async def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str) -> NoWaitMoveToVersionOutcome:
         meta, values = wo.encode_move_workflow_to_version(
             wo.MoveWorkflowToVersionReq(
                 run=run.id._uuid, expected=run.workflow_name or None, version=version, reason=reason
@@ -1524,16 +1501,15 @@ class AsyncHorsies(AsyncNoWaitApp):
         return self._ops
 
     @overload
-    async def rerun[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str, give_up_after: timedelta | None=None) -> TaskRerunOutcome[TaskRunRef[In, T, E]]: ...
+    async def rerun[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str) -> TaskRerunOutcome[TaskRunRef[In, T, E]]: ...
 
     @overload
-    async def rerun[In, T, E](self, source: DurableRunRef[In, T, E], *, reason: str, give_up_after: timedelta | None=None) -> WorkflowRerunOutcome[DurableRunRef[In, T, E]]: ...
+    async def rerun[In, T, E](self, source: DurableRunRef[In, T, E], *, reason: str) -> WorkflowRerunOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def rerun[In, T](self, source: GraphRunRef[In, T], *, reason: str, give_up_after: timedelta | None=None) -> WorkflowRerunOutcome[GraphRunRef[In, T]]: ...
+    async def rerun[In, T](self, source: GraphRunRef[In, T], *, reason: str) -> WorkflowRerunOutcome[GraphRunRef[In, T]]: ...
 
-    async def rerun(self, source: Any, *, reason: str, give_up_after: timedelta | None = None) -> Any:
-        _ = give_up_after
+    async def rerun(self, source: Any, *, reason: str) -> Any:
         built = build_rerun_call(source, reason=reason, key=None)
         if isinstance(built, InvalidCall):
             return NotRerun(built)
@@ -1542,16 +1518,15 @@ class AsyncHorsies(AsyncNoWaitApp):
         return decode_rerun_reply(answered, ans_meta, ans_values, source)
 
     @overload
-    async def rerun_keyed[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str, key: Once, give_up_after: timedelta | None=None) -> KeyedTaskRerunOutcome[TaskRunRef[In, T, E]]: ...
+    async def rerun_keyed[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str, key: Once) -> KeyedTaskRerunOutcome[TaskRunRef[In, T, E]]: ...
 
     @overload
-    async def rerun_keyed[In, T, E](self, source: DurableRunRef[In, T, E], *, reason: str, key: Once, give_up_after: timedelta | None=None) -> KeyedWorkflowRerunOutcome[DurableRunRef[In, T, E]]: ...
+    async def rerun_keyed[In, T, E](self, source: DurableRunRef[In, T, E], *, reason: str, key: Once) -> KeyedWorkflowRerunOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def rerun_keyed[In, T](self, source: GraphRunRef[In, T], *, reason: str, key: Once, give_up_after: timedelta | None=None) -> KeyedWorkflowRerunOutcome[GraphRunRef[In, T]]: ...
+    async def rerun_keyed[In, T](self, source: GraphRunRef[In, T], *, reason: str, key: Once) -> KeyedWorkflowRerunOutcome[GraphRunRef[In, T]]: ...
 
-    async def rerun_keyed(self, source: Any, *, reason: str, key: Once, give_up_after: timedelta | None = None) -> Any:
-        _ = give_up_after
+    async def rerun_keyed(self, source: Any, *, reason: str, key: Once) -> Any:
         built = build_rerun_call(source, reason=reason, key=key)
         if isinstance(built, InvalidCall):
             return NotRerun(built)
@@ -1560,31 +1535,30 @@ class AsyncHorsies(AsyncNoWaitApp):
         return decode_rerun_reply(answered, ans_meta, ans_values, source)
 
     @overload
-    async def repeat[R](self, maybe: MaybeSent[R, LostReplyOnlyAsRepeat], *, give_up_after: timedelta | None=None) -> RepeatSendOutcome[R]: ...
+    async def repeat[R](self, maybe: MaybeSent[R, LostReplyOnlyAsRepeat]) -> RepeatSendOutcome[R]: ...
 
     @overload
-    async def repeat[R](self, maybe: MaybeBatchSent[R, LostReplyOnlyAsRepeat], *, give_up_after: timedelta | None=None) -> RepeatBatchSendOutcome[R]: ...
+    async def repeat[R](self, maybe: MaybeBatchSent[R, LostReplyOnlyAsRepeat]) -> RepeatBatchSendOutcome[R]: ...
 
     @overload
-    async def repeat[R](self, maybe: MaybeStarted[R, LostReplyOnlyAsRepeat], *, give_up_after: timedelta | None=None) -> RepeatStartOutcome[R]: ...
+    async def repeat[R](self, maybe: MaybeStarted[R, LostReplyOnlyAsRepeat]) -> RepeatStartOutcome[R]: ...
 
     @overload
-    async def repeat[R](self, maybe: MaybeBatchStarted[R, LostReplyOnlyAsRepeat], *, give_up_after: timedelta | None=None) -> RepeatBatchStartOutcome[R]: ...
+    async def repeat[R](self, maybe: MaybeBatchStarted[R, LostReplyOnlyAsRepeat]) -> RepeatBatchStartOutcome[R]: ...
 
     @overload
-    async def repeat[S](self, maybe: MaybeSignaled[S, LostReplyOnlyAsRepeat], *, give_up_after: timedelta | None=None) -> RepeatSignalOutcome[S]: ...
+    async def repeat[S](self, maybe: MaybeSignaled[S, LostReplyOnlyAsRepeat]) -> RepeatSignalOutcome[S]: ...
 
     @overload
-    async def repeat[In, T, E](self, maybe: MaybeRerun[TaskRunRef[In, T, E], LostReplyOnlyAsRepeat], *, give_up_after: timedelta | None=None) -> RepeatTaskRerunOutcome[TaskRunRef[In, T, E]]: ...
+    async def repeat[In, T, E](self, maybe: MaybeRerun[TaskRunRef[In, T, E], LostReplyOnlyAsRepeat]) -> RepeatTaskRerunOutcome[TaskRunRef[In, T, E]]: ...
 
     @overload
-    async def repeat[In, T, E](self, maybe: MaybeRerun[DurableRunRef[In, T, E], LostReplyOnlyAsRepeat], *, give_up_after: timedelta | None=None) -> RepeatWorkflowRerunOutcome[DurableRunRef[In, T, E]]: ...
+    async def repeat[In, T, E](self, maybe: MaybeRerun[DurableRunRef[In, T, E], LostReplyOnlyAsRepeat]) -> RepeatWorkflowRerunOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def repeat[In, T](self, maybe: MaybeRerun[GraphRunRef[In, T], LostReplyOnlyAsRepeat], *, give_up_after: timedelta | None=None) -> RepeatWorkflowRerunOutcome[GraphRunRef[In, T]]: ...
+    async def repeat[In, T](self, maybe: MaybeRerun[GraphRunRef[In, T], LostReplyOnlyAsRepeat]) -> RepeatWorkflowRerunOutcome[GraphRunRef[In, T]]: ...
 
-    async def repeat(self, maybe: Any, *, give_up_after: timedelta | None = None) -> Any:
-        _ = give_up_after
+    async def repeat(self, maybe: Any) -> Any:
         meta, values = wo.encode_repeat(wo.RepeatReq(lost=maybe.to_text().encode('utf-8')))
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_repeat_reply(answered, ans_meta, ans_values, maybe, verb=_repeat_verb(maybe))
@@ -1814,10 +1788,10 @@ class AsyncHorsies(AsyncNoWaitApp):
         return decode_history_reply(answered, ans_meta, ans_values)
 
     @overload
-    async def cancel(self, run: AnyTaskRunRef, *, scope: CancelScope, reason: str, give_up_after: timedelta | None=None) -> TaskCancelOutcome: ...
+    async def cancel(self, run: AnyTaskRunRef, *, scope: CancelScope, reason: str) -> TaskCancelOutcome: ...
 
     @overload
-    async def cancel(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str, give_up_after: timedelta | None=None) -> WorkflowCommandOutcome: ...
+    async def cancel(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str) -> WorkflowCommandOutcome: ...
 
     async def cancel(
         self,
@@ -1826,9 +1800,7 @@ class AsyncHorsies(AsyncNoWaitApp):
         scope: CancelScope | None = None,
         running_steps: RunningSteps | None = None,
         reason: str,
-        give_up_after: timedelta | None = None,
     ) -> Any:
-        _ = give_up_after
         if isinstance(run, TaskRunRef):
             task_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
                 'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
@@ -1849,26 +1821,23 @@ class AsyncHorsies(AsyncNoWaitApp):
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_workflow_run_answer)
 
-    async def pause(self, run: AnyWorkflowRunRef, *, reason: str, give_up_after: timedelta | None=None) -> WorkflowCommandOutcome:
+    async def pause(self, run: AnyWorkflowRunRef, *, reason: str) -> WorkflowCommandOutcome:
         """Nothing new starts; running work finishes."""
-        _ = give_up_after
         meta, values = wo.encode_pause_workflow_run(
             wo.PauseWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, reason=reason)
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_pause_workflow_run_answer)
 
-    async def resume(self, run: AnyWorkflowRunRef, *, reason: str, give_up_after: timedelta | None=None) -> WorkflowCommandOutcome:
-        _ = give_up_after
+    async def resume(self, run: AnyWorkflowRunRef, *, reason: str) -> WorkflowCommandOutcome:
         meta, values = wo.encode_resume_workflow_run(
             wo.ResumeWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, reason=reason)
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_resume_workflow_run_answer)
 
-    async def unblock(self, run: AnyWorkflowRunRef, *, quarantine: QuarantineId, reason: str, give_up_after: timedelta | None=None) -> UnblockOutcome:
+    async def unblock(self, run: AnyWorkflowRunRef, *, quarantine: QuarantineId, reason: str) -> UnblockOutcome:
         """Unblocks a quarantined run after its cause is fixed; `quarantine` must be its current id."""
-        _ = give_up_after
         meta, values = wo.encode_unblock_workflow_run(
             wo.UnblockWorkflowRunReq(
                 run=run.id._uuid, expected=run.workflow_name or None, quarantine=quarantine._event_seq, reason=reason
@@ -1877,9 +1846,8 @@ class AsyncHorsies(AsyncNoWaitApp):
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_unblock_workflow_run_answer)
 
-    async def fail(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str, give_up_after: timedelta | None=None) -> WorkflowCommandOutcome:
+    async def fail(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str) -> WorkflowCommandOutcome:
         """Ends the run as failed (`FAILED_BY_OPERATOR`) and cancels its open steps."""
-        _ = give_up_after
         steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
             'LET_RUNNING_STEPS_FINISH' if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH else 'STOP_RUNNING_STEPS'
         )
@@ -1889,19 +1857,17 @@ class AsyncHorsies(AsyncNoWaitApp):
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_fail_workflow_run_answer)
 
-    async def request_end(self, run: AnyDurableRunRef, *, window: timedelta, reason: str, give_up_after: timedelta | None=None) -> RequestEndOutcome:
+    async def request_end(self, run: AnyDurableRunRef, *, window: timedelta, reason: str) -> RequestEndOutcome:
         """Delivers the end request once to a durable-function run (`window` > 0, no maximum). A graph run is a type
                 error: a graceful stop of a graph is `cancel(..., running_steps=LET_RUNNING_STEPS_FINISH)` with an end hook."""
-        _ = give_up_after
         meta, values = wo.encode_request_workflow_end(
             wo.RequestWorkflowEndReq(run=run.id._uuid, expected=run.workflow_name or None, window=window, reason=reason)
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_request_end_reply(answered, ans_meta, ans_values)
 
-    async def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str, give_up_after: timedelta | None=None) -> MoveToVersionOutcome:
+    async def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str) -> MoveToVersionOutcome:
         """The next wake-up of the run replays on `version`. A graph run is a type error."""
-        _ = give_up_after
         meta, values = wo.encode_move_workflow_to_version(
             wo.MoveWorkflowToVersionReq(
                 run=run.id._uuid, expected=run.workflow_name or None, version=version, reason=reason

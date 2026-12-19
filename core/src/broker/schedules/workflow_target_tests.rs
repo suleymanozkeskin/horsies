@@ -273,6 +273,10 @@ async fn a_durable_function_schedule_fires_one_root_run_per_fire_time_that_decod
             run: FiredRun::Workflow {
                 workflow_run_id: run
             },
+            target: FiredRunTarget::DurableFunction {
+                workflow_name: "dur.sched".to_owned(),
+                workflow_version: 1,
+            },
         }
     );
     h.teardown().await;
@@ -340,8 +344,9 @@ async fn a_manual_fire_of_a_graph_schedule_starts_a_run_that_its_first_wake_up_b
         repeat,
         FireScheduleNowOutcome::AlreadyApplied {
             run: FiredRun::Workflow { workflow_run_id },
+            target: FiredRunTarget::Graph { workflow_name, workflow_version },
             ..
-        } if workflow_run_id == run
+        } if workflow_run_id == run && workflow_name == "wf.sched" && workflow_version == 1
     ));
 
     let built = h.pump_one_wake_up(Some(&ContextKeyedCodec)).await;

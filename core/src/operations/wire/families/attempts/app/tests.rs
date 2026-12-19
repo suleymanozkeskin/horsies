@@ -382,6 +382,9 @@ fn repeated_command_answers() -> Vec<RepeatedAnswer> {
         RepeatedAnswer::FireSchedule(ScheduleFired {
             fire_time: at(),
             run: crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(Uuid::from_u128(50))),
+            target: crate::broker::schedules::FiredRunTarget::Task {
+                task_name: "repeated_fire_target".to_owned(),
+            },
             skipped_before: 3,
             already_fired: false,
             effect: CommandEffect::Applied,

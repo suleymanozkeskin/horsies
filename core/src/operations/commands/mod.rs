@@ -19,7 +19,7 @@ pub mod limits;
 // The members of the requests and answers of the schedule commands and the
 // cancel of a task run.
 pub use crate::broker::schedules::{
-    FireCursorEntry, FireIssuer, FiredRun, FiredRunState, ScheduleDeadline,
+    FireCursorEntry, FireIssuer, FiredRun, FiredRunState, FiredRunTarget, ScheduleDeadline,
     ScheduleDeadlineRefused, ScheduleFireEntry, ScheduleFireEntryKind, ScheduleFireTime,
     ScheduleFireTimeRefused, ScheduleFiresCursor, ScheduleFiresPage, ScheduleFiresPageRequest,
     ScheduleFiringState, ScheduleOwner, ScheduleRefusalCause, ScheduleTarget,

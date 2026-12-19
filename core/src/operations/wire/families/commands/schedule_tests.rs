@@ -221,6 +221,8 @@ async fn a_fire_answers_the_run_that_it_made_and_the_fire_list_holds_that_run() 
     let (fired, _) = answered(fixture.call("fire_schedule", fire, &[]).await);
     assert_eq!(fired["fire_time"], first);
     assert_eq!(fired["run"]["kind"], "task");
+    assert_eq!(fired["target"]["kind"], "task");
+    assert_eq!(fired["target"]["name"], "plain_task");
     assert_eq!(fired["skipped_before"], 0);
     assert_eq!(fired["already_fired"], false);
     let list = json!({"name": "wire.fire", "page_size": 10, "after": null, "from_at": null, "to_at": null});

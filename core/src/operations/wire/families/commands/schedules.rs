@@ -30,7 +30,7 @@ use crate::broker::registries::{
     RetentionFamily, RetentionKind, MAX_PRIORITY, MIN_PRIORITY, RETENTION_PERIOD_MAXIMUM,
 };
 use crate::broker::schedules::{
-    ScheduleFireTime, ScheduleFiringState, ScheduleOwner, ScheduleTarget,
+    FiredRunTarget, ScheduleFireTime, ScheduleFiringState, ScheduleOwner, ScheduleTarget,
 };
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::client::Connected;
@@ -61,7 +61,7 @@ use crate::worker::scheduler::calculator::{
     canonical_pattern_text, parse_schedule_pattern, parse_timezone, SCHEDULE_PATTERN_MAX_BYTES,
     SCHEDULE_TIMEZONE_MAX_BYTES,
 };
-use crate::{wire_answer, wire_answer_rw, wire_choice, wire_request};
+use crate::{wire_answer, wire_answer_rw, wire_choice, wire_request, wire_union_rw};
 
 /// The largest count of missed fire times that a fire skipped.
 const SKIPPED_MAXIMUM: i64 = u32::MAX as i64;
@@ -387,15 +387,37 @@ wire_answer_rw!(ScheduleCreated {
     effect: CommandEffect = |answer| answer.effect,
 } reads ScheduleCreated { first_fire_at, effect });
 
+wire_union_rw!(FiredRunTarget, "kind", {
+    FiredRunTarget::Task { task_name } => "task" {
+        name: RegisteredName = RegisteredName::new(task_name.clone()).expect("a stored schedule target name fits its bound"),
+    } => FiredRunTarget::Task { task_name: name.as_str().to_owned() },
+    FiredRunTarget::DurableFunction { workflow_name, workflow_version } => "durable_function" {
+        name: RegisteredName = RegisteredName::new(workflow_name.clone()).expect("a stored schedule target name fits its bound"),
+        version: WorkflowVersionWire = SmallInt(*workflow_version),
+    } => FiredRunTarget::DurableFunction {
+        workflow_name: name.as_str().to_owned(),
+        workflow_version: version.0,
+    },
+    FiredRunTarget::Graph { workflow_name, workflow_version } => "graph" {
+        name: RegisteredName = RegisteredName::new(workflow_name.clone()).expect("a stored schedule target name fits its bound"),
+        version: WorkflowVersionWire = SmallInt(*workflow_version),
+    } => FiredRunTarget::Graph {
+        workflow_name: name.as_str().to_owned(),
+        workflow_version: version.0,
+    },
+});
+
 wire_answer_rw!(ScheduleFired {
     fire_time: DateTime<Utc> = |answer| answer.fire_time,
     run: RunId = |answer| answer.run,
+    target: FiredRunTarget = |answer| answer.target.clone(),
     skipped_before: Int<0, SKIPPED_MAXIMUM> = |answer| Int(i64::from(answer.skipped_before)),
     already_fired: bool = |answer| answer.already_fired,
     effect: CommandEffect = |answer| answer.effect,
 } reads ScheduleFired {
     fire_time,
     run,
+    target,
     skipped_before: u32_of(skipped_before),
     already_fired,
     effect,

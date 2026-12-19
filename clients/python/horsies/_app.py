@@ -68,7 +68,8 @@ _MAX_NOTICE_HANDLERS: Final[int] = 32
 
 @final
 class Database:
-    """The horsies PostgreSQL database (never logged)."""
+    """The horsies PostgreSQL database (never logged). `log_statements=True` logs each SQL statement of the client as
+    one INFO record on the `horsies.sql` logger (default false)."""
 
     __slots__ = (
         '_url',
@@ -77,6 +78,7 @@ class Database:
         '_recycle_after',
         '_tcp_user_timeout',
         '_pooler_session_url',
+        '_log_statements',
     )
     _url: str
     _pool_size: int
@@ -84,6 +86,7 @@ class Database:
     _recycle_after: timedelta
     _tcp_user_timeout: timedelta
     _pooler_session_url: str | None
+    _log_statements: bool
 
     def __init__(
         self,
@@ -94,6 +97,7 @@ class Database:
         recycle_after: timedelta = _defaults.DATABASE_RECYCLE_AFTER,
         tcp_user_timeout: timedelta = _defaults.DATABASE_TCP_USER_TIMEOUT,
         pooler_session_url: str | None = None,
+        log_statements: bool = False,
     ) -> None:
         self._url = url
         self._pool_size = pool_size
@@ -101,6 +105,7 @@ class Database:
         self._recycle_after = recycle_after
         self._tcp_user_timeout = tcp_user_timeout
         self._pooler_session_url = pooler_session_url
+        self._log_statements = log_statements
 
 
 @final

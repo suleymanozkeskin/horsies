@@ -46,7 +46,7 @@ use crate::runs::{
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// The horsies database; horsies never logs `url`. Defaults: `pool_size` 5; `acquire_timeout` 30 s; `recycle_after`
-/// 30 minutes; `tcp_user_timeout` 30 s; no transaction pooler.
+/// 30 minutes; `tcp_user_timeout` 30 s; no transaction pooler; no statement log.
 #[derive(Debug, Clone)]
 pub struct Database {
     pub(crate) url: String,
@@ -55,6 +55,7 @@ pub struct Database {
     pub(crate) recycle_after: Option<Duration>,
     pub(crate) tcp_user_timeout: Option<Duration>,
     pub(crate) pooler_session_url: Option<String>,
+    pub(crate) log_statements: bool,
 }
 
 impl Database {
@@ -66,6 +67,7 @@ impl Database {
             recycle_after: None,
             tcp_user_timeout: None,
             pooler_session_url: None,
+            log_statements: false,
         }
     }
     pub fn pool_size(mut self, size: u32) -> Database {
@@ -88,6 +90,11 @@ impl Database {
     /// the statements that need a session (advisory locks, notices).
     pub fn pooler_session_url(mut self, url: impl Into<String>) -> Database {
         self.pooler_session_url = Some(url.into());
+        self
+    }
+    /// Log each SQL statement of the client as one INFO record on the `horsies.sql` logger. Default: off.
+    pub fn log_statements(mut self, enabled: bool) -> Database {
+        self.log_statements = enabled;
         self
     }
 }

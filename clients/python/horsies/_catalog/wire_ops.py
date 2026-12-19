@@ -1949,6 +1949,10 @@ __all__ = [
     'ResumeScheduleAns',
     'FireScheduleReq',
     'FireScheduleAnsRun',
+    'FireScheduleAnsTargetTask',
+    'FireScheduleAnsTargetDurableFunction',
+    'FireScheduleAnsTargetGraph',
+    'FireScheduleAnsTarget',
     'FireScheduleAns',
     'ReadScheduleStateReq',
     'ReadScheduleStateAns',
@@ -2295,6 +2299,10 @@ __all__ = [
     'RepeatAnsRepairedResumeScheduleAnswer',
     'RepeatAnsRepairedResumeSchedule',
     'RepeatAnsRepairedFireScheduleAnswerRun',
+    'RepeatAnsRepairedFireScheduleAnswerTargetTask',
+    'RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction',
+    'RepeatAnsRepairedFireScheduleAnswerTargetGraph',
+    'RepeatAnsRepairedFireScheduleAnswerTarget',
     'RepeatAnsRepairedFireScheduleAnswer',
     'RepeatAnsRepairedFireSchedule',
     'RepeatAnsRepairedPauseQueueAnswerApplied',
@@ -12346,9 +12354,30 @@ class FireScheduleAnsRun:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class FireScheduleAnsTargetTask:
+    name: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FireScheduleAnsTargetDurableFunction:
+    name: str
+    version: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FireScheduleAnsTargetGraph:
+    name: str
+    version: int
+
+
+type FireScheduleAnsTarget = FireScheduleAnsTargetTask | FireScheduleAnsTargetDurableFunction | FireScheduleAnsTargetGraph
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class FireScheduleAns:
     fire_time: datetime
     run: FireScheduleAnsRun
+    target: FireScheduleAnsTarget
     skipped_before: int
     already_fired: bool
     effect: Literal['APPLIED', 'ALREADY_APPLIED', 'ALREADY_IN_TARGET_STATE']
@@ -14251,9 +14280,30 @@ class RepeatAnsRepairedFireScheduleAnswerRun:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class RepeatAnsRepairedFireScheduleAnswerTargetTask:
+    name: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction:
+    name: str
+    version: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RepeatAnsRepairedFireScheduleAnswerTargetGraph:
+    name: str
+    version: int
+
+
+type RepeatAnsRepairedFireScheduleAnswerTarget = RepeatAnsRepairedFireScheduleAnswerTargetTask | RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction | RepeatAnsRepairedFireScheduleAnswerTargetGraph
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class RepeatAnsRepairedFireScheduleAnswer:
     fire_time: datetime
     run: RepeatAnsRepairedFireScheduleAnswerRun
+    target: RepeatAnsRepairedFireScheduleAnswerTarget
     skipped_before: int
     already_fired: bool
     effect: Literal['APPLIED', 'ALREADY_APPLIED', 'ALREADY_IN_TARGET_STATE']
@@ -34773,6 +34823,61 @@ def _dec_FireScheduleAnsRun(raw: object, dec: WireDecoder) -> FireScheduleAnsRun
     )
 
 
+def _dec_FireScheduleAnsTargetTask(raw: object, dec: WireDecoder) -> FireScheduleAnsTargetTask:
+    obj = dec.expect_dict(raw, 'FireScheduleAnsTargetTask')
+    if 'name' not in obj:
+        raise WireDecodeError(f'missing member FireScheduleAnsTargetTask.name')
+    raw_v = obj['name']
+    f_name = dec.expect_str(raw_v, 'FireScheduleAnsTargetTask.name')
+    return FireScheduleAnsTargetTask(
+        name=f_name,
+    )
+
+
+def _dec_FireScheduleAnsTargetDurableFunction(raw: object, dec: WireDecoder) -> FireScheduleAnsTargetDurableFunction:
+    obj = dec.expect_dict(raw, 'FireScheduleAnsTargetDurableFunction')
+    if 'name' not in obj:
+        raise WireDecodeError(f'missing member FireScheduleAnsTargetDurableFunction.name')
+    raw_v = obj['name']
+    f_name = dec.expect_str(raw_v, 'FireScheduleAnsTargetDurableFunction.name')
+    if 'version' not in obj:
+        raise WireDecodeError(f'missing member FireScheduleAnsTargetDurableFunction.version')
+    raw_v = obj['version']
+    f_version = dec.expect_int(raw_v, 'FireScheduleAnsTargetDurableFunction.version')
+    return FireScheduleAnsTargetDurableFunction(
+        name=f_name,
+        version=f_version,
+    )
+
+
+def _dec_FireScheduleAnsTargetGraph(raw: object, dec: WireDecoder) -> FireScheduleAnsTargetGraph:
+    obj = dec.expect_dict(raw, 'FireScheduleAnsTargetGraph')
+    if 'name' not in obj:
+        raise WireDecodeError(f'missing member FireScheduleAnsTargetGraph.name')
+    raw_v = obj['name']
+    f_name = dec.expect_str(raw_v, 'FireScheduleAnsTargetGraph.name')
+    if 'version' not in obj:
+        raise WireDecodeError(f'missing member FireScheduleAnsTargetGraph.version')
+    raw_v = obj['version']
+    f_version = dec.expect_int(raw_v, 'FireScheduleAnsTargetGraph.version')
+    return FireScheduleAnsTargetGraph(
+        name=f_name,
+        version=f_version,
+    )
+
+
+def _dec_FireScheduleAnsTarget(raw: object, dec: WireDecoder) -> FireScheduleAnsTarget:
+    obj = dec.expect_dict(raw, 'FireScheduleAnsTarget')
+    tag_val = dec.expect_str(obj.get('kind'), 'FireScheduleAnsTarget.kind')
+    if tag_val == 'task':
+        return _dec_FireScheduleAnsTargetTask(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_FireScheduleAnsTargetDurableFunction(obj, dec)
+    elif tag_val == 'graph':
+        return _dec_FireScheduleAnsTargetGraph(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for FireScheduleAnsTarget')
+
+
 def _dec_FireScheduleAns(raw: object, dec: WireDecoder) -> FireScheduleAns:
     obj = dec.expect_dict(raw, 'FireScheduleAns')
     if 'fire_time' not in obj:
@@ -34783,6 +34888,10 @@ def _dec_FireScheduleAns(raw: object, dec: WireDecoder) -> FireScheduleAns:
         raise WireDecodeError(f'missing member FireScheduleAns.run')
     raw_v = obj['run']
     f_run = _dec_FireScheduleAnsRun(raw_v, dec)
+    if 'target' not in obj:
+        raise WireDecodeError(f'missing member FireScheduleAns.target')
+    raw_v = obj['target']
+    f_target = _dec_FireScheduleAnsTarget(raw_v, dec)
     if 'skipped_before' not in obj:
         raise WireDecodeError(f'missing member FireScheduleAns.skipped_before')
     raw_v = obj['skipped_before']
@@ -34798,6 +34907,7 @@ def _dec_FireScheduleAns(raw: object, dec: WireDecoder) -> FireScheduleAns:
     return FireScheduleAns(
         fire_time=f_fire_time,
         run=f_run,
+        target=f_target,
         skipped_before=f_skipped_before,
         already_fired=f_already_fired,
         effect=f_effect,
@@ -39324,6 +39434,61 @@ def _dec_RepeatAnsRepairedFireScheduleAnswerRun(raw: object, dec: WireDecoder) -
     )
 
 
+def _dec_RepeatAnsRepairedFireScheduleAnswerTargetTask(raw: object, dec: WireDecoder) -> RepeatAnsRepairedFireScheduleAnswerTargetTask:
+    obj = dec.expect_dict(raw, 'RepeatAnsRepairedFireScheduleAnswerTargetTask')
+    if 'name' not in obj:
+        raise WireDecodeError(f'missing member RepeatAnsRepairedFireScheduleAnswerTargetTask.name')
+    raw_v = obj['name']
+    f_name = dec.expect_str(raw_v, 'RepeatAnsRepairedFireScheduleAnswerTargetTask.name')
+    return RepeatAnsRepairedFireScheduleAnswerTargetTask(
+        name=f_name,
+    )
+
+
+def _dec_RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction(raw: object, dec: WireDecoder) -> RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction:
+    obj = dec.expect_dict(raw, 'RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction')
+    if 'name' not in obj:
+        raise WireDecodeError(f'missing member RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction.name')
+    raw_v = obj['name']
+    f_name = dec.expect_str(raw_v, 'RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction.name')
+    if 'version' not in obj:
+        raise WireDecodeError(f'missing member RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction.version')
+    raw_v = obj['version']
+    f_version = dec.expect_int(raw_v, 'RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction.version')
+    return RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction(
+        name=f_name,
+        version=f_version,
+    )
+
+
+def _dec_RepeatAnsRepairedFireScheduleAnswerTargetGraph(raw: object, dec: WireDecoder) -> RepeatAnsRepairedFireScheduleAnswerTargetGraph:
+    obj = dec.expect_dict(raw, 'RepeatAnsRepairedFireScheduleAnswerTargetGraph')
+    if 'name' not in obj:
+        raise WireDecodeError(f'missing member RepeatAnsRepairedFireScheduleAnswerTargetGraph.name')
+    raw_v = obj['name']
+    f_name = dec.expect_str(raw_v, 'RepeatAnsRepairedFireScheduleAnswerTargetGraph.name')
+    if 'version' not in obj:
+        raise WireDecodeError(f'missing member RepeatAnsRepairedFireScheduleAnswerTargetGraph.version')
+    raw_v = obj['version']
+    f_version = dec.expect_int(raw_v, 'RepeatAnsRepairedFireScheduleAnswerTargetGraph.version')
+    return RepeatAnsRepairedFireScheduleAnswerTargetGraph(
+        name=f_name,
+        version=f_version,
+    )
+
+
+def _dec_RepeatAnsRepairedFireScheduleAnswerTarget(raw: object, dec: WireDecoder) -> RepeatAnsRepairedFireScheduleAnswerTarget:
+    obj = dec.expect_dict(raw, 'RepeatAnsRepairedFireScheduleAnswerTarget')
+    tag_val = dec.expect_str(obj.get('kind'), 'RepeatAnsRepairedFireScheduleAnswerTarget.kind')
+    if tag_val == 'task':
+        return _dec_RepeatAnsRepairedFireScheduleAnswerTargetTask(obj, dec)
+    elif tag_val == 'durable_function':
+        return _dec_RepeatAnsRepairedFireScheduleAnswerTargetDurableFunction(obj, dec)
+    elif tag_val == 'graph':
+        return _dec_RepeatAnsRepairedFireScheduleAnswerTargetGraph(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for RepeatAnsRepairedFireScheduleAnswerTarget')
+
+
 def _dec_RepeatAnsRepairedFireScheduleAnswer(raw: object, dec: WireDecoder) -> RepeatAnsRepairedFireScheduleAnswer:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedFireScheduleAnswer')
     if 'fire_time' not in obj:
@@ -39334,6 +39499,10 @@ def _dec_RepeatAnsRepairedFireScheduleAnswer(raw: object, dec: WireDecoder) -> R
         raise WireDecodeError(f'missing member RepeatAnsRepairedFireScheduleAnswer.run')
     raw_v = obj['run']
     f_run = _dec_RepeatAnsRepairedFireScheduleAnswerRun(raw_v, dec)
+    if 'target' not in obj:
+        raise WireDecodeError(f'missing member RepeatAnsRepairedFireScheduleAnswer.target')
+    raw_v = obj['target']
+    f_target = _dec_RepeatAnsRepairedFireScheduleAnswerTarget(raw_v, dec)
     if 'skipped_before' not in obj:
         raise WireDecodeError(f'missing member RepeatAnsRepairedFireScheduleAnswer.skipped_before')
     raw_v = obj['skipped_before']
@@ -39349,6 +39518,7 @@ def _dec_RepeatAnsRepairedFireScheduleAnswer(raw: object, dec: WireDecoder) -> R
     return RepeatAnsRepairedFireScheduleAnswer(
         fire_time=f_fire_time,
         run=f_run,
+        target=f_target,
         skipped_before=f_skipped_before,
         already_fired=f_already_fired,
         effect=f_effect,

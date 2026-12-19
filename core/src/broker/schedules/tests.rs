@@ -1000,11 +1000,17 @@ async fn manual_fire_now_idempotency_paused_fire_and_completed_no_refire() {
     .await
     .expect("repeat fire_slot");
     match repeat_same {
-        FireScheduleNowOutcome::AlreadyApplied { run, .. } => {
+        FireScheduleNowOutcome::AlreadyApplied { run, target, .. } => {
             assert_eq!(
                 run,
                 FiredRun::Task {
                     task_run_id: run_id
+                }
+            );
+            assert_eq!(
+                target,
+                FiredRunTarget::Task {
+                    task_name: "plain_task".to_owned()
                 }
             );
         }
@@ -1037,6 +1043,9 @@ async fn manual_fire_now_idempotency_paused_fire_and_completed_no_refire() {
             fire_time: slot1,
             run: FiredRun::Task {
                 task_run_id: run_id
+            },
+            target: FiredRunTarget::Task {
+                task_name: "plain_task".to_owned()
             },
         }
     );

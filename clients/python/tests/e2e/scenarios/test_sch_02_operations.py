@@ -87,11 +87,13 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
         by_hand = (last_before - timedelta(hours=1)).replace(microsecond=0)
         fired = await app.schedules.fire('tick', fire_time=by_hand, reason='scenario')
         assert isinstance(fired, horsies.Fired), fired
+        run = fired.run
+        assert isinstance(run, horsies.TaskRunRef) and run.task_name == 'tick', run
         again = await app.schedules.fire('tick', fire_time=by_hand, reason='scenario')
-        assert isinstance(again, horsies.AlreadyFired) and again.run == fired.run and again.fire_time == fired.fire_time, again
-        assert isinstance(await app.wait(prog.tick.ref(fired.run), max_wait=STEP_BOUND), horsies.Completed)
+        assert isinstance(again, horsies.AlreadyFired) and again.run == run and again.fire_time == fired.fire_time, again
+        assert isinstance(await app.wait(run, max_wait=STEP_BOUND), horsies.Completed)
         listed = [f for f in await fires_of(app, 'tick') if f.fire_time == fired.fire_time]
-        assert len(listed) == 1 and listed[0].run == fired.run, listed
+        assert len(listed) == 1 and listed[0].run == run.id, listed
 
         # A data schedule: made, changed (its next fire is recomputed) and removed (no more fires).
         created = await app.schedules.create(
