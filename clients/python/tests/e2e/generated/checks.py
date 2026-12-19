@@ -679,7 +679,19 @@ def signals_once(case: Case, expectation: Expectation, observation: JsonObject) 
     started = _object(observation['drive'])['started_how']
     if started != expectation.start_answer:
         found.append(Finding('signals_once', 'the answer of the root start', expectation.start_answer, started, 0))
+    found.extend(_crashed_start_calls(case, observation))
     return found
+
+
+def _crashed_start_calls(case: Case, observation: JsonObject) -> list[Finding]:
+    """Each fault at `AFTER_SEND_COMMIT` is armed once and fires after the commit of one call that creates runs: no more start calls
+    (the first start and the repeats of it) answered `maybe_started` than the case has such faults."""
+    answers = [str(e['outcome']) for e in map(_object, _list(observation['events']))]
+    maybe = answers.count('maybe_started') + (1 if _object(observation['drive'])['started_how'] == 'maybe_started' else 0)
+    armed = sum(1 for fault in case.faults if fault.point == 'AFTER_SEND_COMMIT')
+    if maybe > armed:
+        return [Finding('signals_once', 'start calls that answered maybe_started', f'at most {armed}', maybe, None)]
+    return []
 
 
 def _signal_of(case: Case, event_index: int) -> str:

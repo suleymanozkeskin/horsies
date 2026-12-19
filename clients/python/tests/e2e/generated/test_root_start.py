@@ -17,6 +17,7 @@ from tests.e2e.generated.case import (
     CancelRun,
     Case,
     Event,
+    Fault,
     KeyedStart,
     Mode,
     PlainStart,
@@ -74,15 +75,15 @@ def test_a_repeat_after_the_run_ended_is_still_answered_by_the_key() -> None:
 @pytest.mark.parametrize('taken', ['started', 'replayed'])
 def test_a_lost_reply_leaves_the_answer_of_the_first_call_to_the_engine(taken: str) -> None:
     case = keyed(KeyedStart(True))
-    found = result(case, Choices(picks={'start_answer': taken}))
+    found = result(case, Choices(picks={'start_answer:r': taken}))
     assert found.start_answer == taken
     assert Q_LOST_START_REPLY in found.assumptions
-    point = next(p for p in found.choice_points if isinstance(p, PickChoice) and p.key == 'start_answer')
+    point = next(p for p in found.choice_points if isinstance(p, PickChoice) and p.key == 'start_answer:r')
     assert point.allowed == frozenset({'started', 'replayed'}) and point.taken == taken and not point.defaulted
 
 
 def test_a_pick_outside_the_two_answers_of_a_lost_reply_is_refused() -> None:
-    refused = expect(keyed(KeyedStart(True)), Choices(picks={'start_answer': 'key_conflict'}))
+    refused = expect(keyed(KeyedStart(True)), Choices(picks={'start_answer:r': 'key_conflict'}))
     assert isinstance(refused, ChoiceRefused)
 
 
@@ -163,17 +164,71 @@ async def test_a_lost_reply_of_the_start_is_repaired_inside_the_call_and_the_rep
     seen = await observed(case)
     assert seen.driven.started_how == 'replayed'
     assert [e.outcome for e in seen.driven.events] == ['replayed']
-    assert choices_of(case, seen.observation).picks['start_answer'] == 'replayed'
+    assert choices_of(case, seen.observation).picks['start_answer:r'] == 'replayed'
     report = judge(case, seen.observation)
     assert report.passed, format_report(report)
 
 
 @pytest.mark.asyncio
-async def test_the_checker_names_a_start_answer_that_the_model_does_not_allow() -> None:
+async def test_the_checker_refuses_a_start_answer_that_the_model_does_not_allow() -> None:
     case = keyed(KeyedStart(False))
     seen = await observed(case)
-    wrong = copy.deepcopy(seen.observation)
-    wrong['drive']['started_how'] = 'replayed'  # type: ignore[index]
-    assert_only(judge(case, wrong), 'signals_once')
-    wrong['drive']['started_how'] = 'maybe_started'  # type: ignore[index]
-    assert_only(judge(case, wrong), 'signals_once')
+    for word in ('replayed', 'maybe_started'):
+        wrong = copy.deepcopy(seen.observation)
+        wrong['drive']['started_how'] = word  # type: ignore[index]
+        report = judge(case, wrong)
+        assert report.broken[0] == 'choice_allowed', format_report(report)
+
+
+@pytest.mark.asyncio
+async def test_the_checker_names_a_repeat_that_got_the_wrong_word_or_a_crash_answer_that_no_fault_explains() -> None:
+    case = keyed(KeyedStart(False), Event(1, RepeatStart('r', True)))
+    seen = await observed(case)
+    for word in ('key_conflict', 'maybe_started'):
+        wrong = copy.deepcopy(seen.observation)
+        wrong['events'][0]['outcome'] = word  # type: ignore[index]
+        assert_only(judge(case, wrong), 'signals_once')
+
+
+# --- a crash at the commit of a call that creates runs -----------------------------------------------------------------
+
+CRASH = Fault(0, 'AFTER_SEND_COMMIT')
+
+
+def test_a_crash_armed_before_the_first_call_gives_maybe_started() -> None:
+    assert result(dataclasses.replace(keyed(KeyedStart(False)), faults=(CRASH,))).start_answer == 'maybe_started'
+    assert result(dataclasses.replace(case_of(durable('r', STEP)), faults=(CRASH,))).start_answer == 'maybe_started'
+
+
+def test_a_crash_and_a_lost_reply_on_the_first_call_leave_three_answers_to_the_engine() -> None:
+    found = result(dataclasses.replace(keyed(KeyedStart(True)), faults=(CRASH,)))
+    point = next(p for p in found.choice_points if isinstance(p, PickChoice) and p.key == 'start_answer:r')
+    assert point.allowed == frozenset({'started', 'replayed', 'maybe_started'})
+
+
+def test_a_crash_armed_after_the_first_call_may_take_a_repeat() -> None:
+    case = dataclasses.replace(keyed(KeyedStart(False), Event(1, RepeatStart('r', True))), faults=(Fault(2, 'AFTER_SEND_COMMIT'),))
+    found = result(case)
+    point = next(p for p in found.choice_points if isinstance(p, PickChoice) and p.key == 'repeat_answer:0')
+    assert point.allowed == frozenset({'replayed', 'maybe_started'})
+    taken = result(case, Choices(picks={'repeat_answer:0': 'maybe_started'}))
+    assert taken.signals['r'][0].outcome == 'maybe_started'
+    assert not any(isinstance(p, PickChoice) and p.key == 'repeat_answer:0' for p in result(keyed(KeyedStart(False), Event(1, RepeatStart('r', True)))).choice_points)
+
+
+@pytest.mark.asyncio
+async def test_a_crash_armed_before_the_first_call_is_taken_by_the_start_and_the_case_passes_every_invariant() -> None:
+    case = dataclasses.replace(keyed(KeyedStart(False), Event(1, RepeatStart('r', True))), faults=(CRASH,))
+    seen = await observed(case)
+    assert seen.driven.started_how == 'maybe_started'
+    assert [e.outcome for e in seen.driven.events] == ['replayed']
+    report = judge(case, seen.observation)
+    assert report.passed, format_report(report)
+
+
+@pytest.mark.asyncio
+async def test_a_crash_armed_after_the_first_call_is_taken_by_the_repeat_and_the_case_passes_every_invariant() -> None:
+    case = dataclasses.replace(keyed(KeyedStart(False), Event(1, RepeatStart('r', True))), faults=(Fault(1, 'AFTER_SEND_COMMIT'),))
+    seen = await observed(case)
+    report = judge(case, seen.observation)
+    assert report.passed, format_report(report)

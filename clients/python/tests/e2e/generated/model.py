@@ -385,7 +385,7 @@ class ChoiceRefused:
 
 
 EffectExpectation = Literal['required', 'possible', 'absent']
-StartAnswer = Literal['started', 'replayed']
+StartAnswer = Literal['started', 'replayed', 'maybe_started']
 DeliveryOutcome = Literal[
     'delivered',
     'buffered',
@@ -401,10 +401,11 @@ DeliveryOutcome = Literal[
     'not_allowed_in_state',
     'replayed',
     'key_conflict',
+    'maybe_started',
 ]
 """What an outside event got. The first eight words are for a signal, the next four for a command (`CancelRun`), the last two for a
 repeat of the keyed start of the root (`RepeatStart`: `replayed` is `Started` with `already_started` true and the run of the first
-start, `key_conflict` is `KeyConflict`). `run_ending` is
+start, `key_conflict` is `KeyConflict`, `maybe_started` is `MaybeStarted`: the process crashed after the commit of the call, D8). `run_ending` is
 `SignalRefusedWorkflowRunEnding` and `run_ended` is `RunAlreadyEnded`: two refusals of R14 that are two words. The model gives
 `run_ended` only: it ends a graph in the instant of its ending (no event is sent between the two), so a `run_ending` answer
 breaks `signals_once`. The model never
@@ -1044,14 +1045,43 @@ class _World:
     # --- the window loop -------------------------------------------------------------------------------------
 
     def resolve_start_answer(self) -> StartAnswer:
-        """The answer of the first call of the root start (Q-LOST-START-REPLY-ANSWER for a lost reply)."""
-        match self.case.root_start:
-            case KeyedStart(lose_first_reply=True):
-                self.assumptions.add(Q_LOST_START_REPLY)
-                taken = self.pick('start_answer', frozenset({'started', 'replayed'}))
-                return 'replayed' if taken == 'replayed' else 'started'
+        """The answer of the first call of the root start. A fault of the case at step 0 with the point `AFTER_SEND_COMMIT` is
+        armed before the call, and the point fires after the commit of a call that creates runs: the call answers
+        `MaybeStarted` (p4-binding-design: a crash at `AFTER_SEND_COMMIT` during an app call gives the lost-reply form, D8).
+        A lost reply (Q-LOST-START-REPLY-ANSWER) is repaired inside the call; with both, the engine's word is a pick."""
+        crash = any(f.step_index == 0 and f.point == 'AFTER_SEND_COMMIT' for f in self.case.faults)
+        lost = isinstance(self.case.root_start, KeyedStart) and self.case.root_start.lose_first_reply
+        if lost:
+            self.assumptions.add(Q_LOST_START_REPLY)
+        allowed = {
+            (False, False): frozenset({'started'}),
+            (False, True): frozenset({'started', 'replayed'}),
+            (True, False): frozenset({'maybe_started'}),
+            (True, True): frozenset({'started', 'replayed', 'maybe_started'}),
+        }[(crash, lost)]
+        taken = self.pick(f'start_answer:{self.case.program.path}', allowed)
+        match taken:
+            case 'replayed':
+                return 'replayed'
+            case 'maybe_started':
+                return 'maybe_started'
             case _:
                 return 'started'
+
+    def repeat_may_meet_a_crash(self) -> bool:
+        """Whether a repeat of the start can take a fault of the case at `AFTER_SEND_COMMIT`: such a fault armed after the
+        first call (step above 0), or one at step 0 that the first call may not have taken (a lost reply)."""
+        lost = isinstance(self.case.root_start, KeyedStart) and self.case.root_start.lose_first_reply
+        return any(f.point == 'AFTER_SEND_COMMIT' and (f.step_index > 0 or lost) for f in self.case.faults)
+
+    def apply_repeat_start(self, index: int, kind: RepeatStart) -> None:
+        """A repeat of the keyed start: `replayed` for the same input, `key_conflict` for another; a crash armed for the call
+        gives `maybe_started` instead (the engine's word is a pick; the checker bounds how many calls a case's faults can take)."""
+        word: DeliveryOutcome = 'replayed' if kind.same_input else 'key_conflict'
+        if self.repeat_may_meet_a_crash():
+            taken = self.pick(f'repeat_answer:{index}', frozenset({word, 'maybe_started'}))
+            word = 'maybe_started' if taken == 'maybe_started' else word
+        self.facts[index] = _Fact(index, word)
 
     def simulate(self) -> None:
         self.start_answer = self.resolve_start_answer()
@@ -1122,7 +1152,7 @@ class _World:
             case CancelRun():
                 self.apply_cancel(index, kind)
             case RepeatStart():
-                self.facts[index] = _Fact(index, 'replayed' if kind.same_input else 'key_conflict')
+                self.apply_repeat_start(index, kind)
 
     def apply_cancel(self, index: int, kind: CancelRun) -> None:
         """R31, R32: an outside cancel ends the run `Cancelled`. A run that has ended refuses it (Q-CANCEL-OF-AN-ENDED-RUN)."""

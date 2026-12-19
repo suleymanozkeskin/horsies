@@ -405,13 +405,15 @@ def _repeat_word(answer: object) -> DeliveryOutcome:
             return 'replayed'
         case horsies.KeyConflict():
             return 'key_conflict'
+        case horsies.MaybeStarted():
+            return 'maybe_started'
         case _:
             return 'not_sent'
 
 
 async def repeat_start(app: horsies.AsyncHorsies, pal: Palette, case: Case, index: int, event: Event) -> EventReport:
     """The same keyed start of the root again, with the input of the case or with another input (the text of the case and one
-    more space), and the model's word for the answer. `not_sent` for any answer that is neither a replay nor a key conflict (the
+    more space), and the model's word for the answer. `not_sent` for any answer that is neither a replay, a key conflict nor a `MaybeStarted` (the
     checker then names the difference)."""
     kind = event.kind
     assert isinstance(kind, RepeatStart), f'event {index} is not a repeat of the root start'

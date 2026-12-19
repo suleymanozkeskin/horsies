@@ -30,6 +30,7 @@ from tests.e2e.generated.case import (
     Case,
     Graph,
     OutcomeOf,
+    RepeatStart,
     QuorumOf,
     AnyOf,
     TaskNode,
@@ -178,17 +179,23 @@ def _ended_sets(case: Case, observation: JsonObject) -> dict[str, frozenset[str]
     return found
 
 
-def _start_answer(observation: JsonObject) -> dict[str, str]:
-    """`start_answer`: how the first call of the root start answered (a pick only after a lost reply)."""
+def _start_answer(case: Case, observation: JsonObject) -> dict[str, str]:
+    """`start_answer:<root>`: how the first call of the root start answered (a pick only after a lost reply)."""
     started = _object(observation['drive'])['started_how']
-    return {'start_answer': str(started)} if started in ('started', 'replayed') else {}
+    return {f'start_answer:{case.program.path}': str(started)}
+
+
+def _repeat_answers(case: Case, observation: JsonObject) -> dict[str, str]:
+    """`repeat_answer:<event>`: the word that a repeat of the keyed start got (a crash armed for the call gives `maybe_started`)."""
+    events = {int(e['index']): str(e['outcome']) for e in map(_object, observation['events'])}
+    return {f'repeat_answer:{i}': events[i] for i, e in enumerate(case.events) if isinstance(e.kind, RepeatStart) and i in events}
 
 
 def choices_of(case: Case, observation: JsonObject) -> Choices:
     """The engine's picks of a case, read from its observation."""
     runs = _object(observation['runs'])
     works = _object(observation['works'])
-    picks = {**_cancel_races(runs, works), **_ending_races(works), **_waits(runs), **_send_limits(runs), **_signal_nodes(runs), **_existence(case, runs), **_cancel_answers(case, observation), **_start_answer(observation)}
+    picks = {**_cancel_races(runs, works), **_ending_races(works), **_waits(runs), **_send_limits(runs), **_signal_nodes(runs), **_existence(case, runs), **_cancel_answers(case, observation), **_start_answer(case, observation), **_repeat_answers(case, observation)}
     return Choices(
         lost_attempts=lost_attempts_of(works),
         picks=picks,
