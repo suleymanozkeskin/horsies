@@ -5,9 +5,18 @@
 import { Horsies, type Definitions, type Worker } from "../../../horsies/src/index.ts";
 
 import { program as auditProgram, workerName as auditWorkerName, workerProfile as auditWorkerProfile } from "./programs/audit.ts";
+import { program as campaignProgram, workerName as campaignWorkerName, workerProfile as campaignWorkerProfile } from "./programs/campaign.ts";
+import { program as catalogImportProgram, workerName as catalogImportWorkerName, workerProfile as catalogImportWorkerProfile } from "./programs/catalog_import.ts";
 import { mixedWorker, type Mode, type WorkerProfileOptions } from "./programs/common.ts";
+import { program as digestProgram, workerName as digestWorkerName, workerProfile as digestWorkerProfile } from "./programs/digest.ts";
+import { program as meterProgram, workerName as meterWorkerName, workerProfile as meterWorkerProfile } from "./programs/meter.ts";
+import { program as meteringProgram, workerName as meteringWorkerName, workerProfile as meteringWorkerProfile } from "./programs/metering.ts";
 import { program as onboardingProgram, workerName as onboardingWorkerName, workerProfile as onboardingWorkerProfile } from "./programs/onboarding.ts";
 import { program as ordersProgram, workerName as ordersWorkerName, workerProfile as ordersWorkerProfile } from "./programs/orders.ts";
+import { program as priceWatchProgram, workerName as priceWatchWorkerName, workerProfile as priceWatchWorkerProfile } from "./programs/price_watch.ts";
+import { program as releaseTrainProgram, workerName as releaseTrainWorkerName, workerProfile as releaseTrainWorkerProfile } from "./programs/release_train.ts";
+import { program as repricingProgram, workerName as repricingWorkerName, workerProfile as repricingWorkerProfile } from "./programs/repricing.ts";
+import { program as ticketsProgram, workerName as ticketsWorkerName, workerProfile as ticketsWorkerProfile } from "./programs/tickets.ts";
 
 interface Built {
   readonly definitions: Definitions;
@@ -45,6 +54,78 @@ function build(locator: string): Built {
       definitions = prog.definitions;
       profile = auditWorkerProfile(mode);
       workerName = auditWorkerName(mode);
+      break;
+    }
+    case "campaign": {
+      const prog = campaignProgram(mode);
+
+      definitions = prog.definitions;
+      profile = campaignWorkerProfile(mode);
+      workerName = campaignWorkerName(mode);
+      break;
+    }
+    case "catalog_import": {
+      const prog = catalogImportProgram(mode);
+
+      definitions = prog.definitions;
+      profile = catalogImportWorkerProfile(mode);
+      workerName = catalogImportWorkerName(mode);
+      break;
+    }
+    case "tickets": {
+      const prog = ticketsProgram(mode);
+
+      definitions = prog.definitions;
+      profile = ticketsWorkerProfile(mode);
+      workerName = ticketsWorkerName(mode);
+      break;
+    }
+    case "digest": {
+      const prog = digestProgram(mode);
+
+      definitions = prog.definitions;
+      profile = digestWorkerProfile(mode);
+      workerName = digestWorkerName(mode);
+      break;
+    }
+    case "meter": {
+      const prog = meterProgram(mode);
+
+      definitions = prog.definitions;
+      profile = meterWorkerProfile(mode);
+      workerName = meterWorkerName(mode);
+      break;
+    }
+    case "metering": {
+      const prog = meteringProgram(mode);
+
+      definitions = prog.definitions;
+      profile = meteringWorkerProfile(mode);
+      workerName = meteringWorkerName(mode);
+      break;
+    }
+    case "release_train": {
+      const prog = releaseTrainProgram(mode);
+
+      definitions = prog.definitions;
+      profile = releaseTrainWorkerProfile(mode);
+      workerName = releaseTrainWorkerName(mode);
+      break;
+    }
+    case "price_watch": {
+      const prog = priceWatchProgram(mode);
+
+      definitions = prog.definitions;
+      profile = priceWatchWorkerProfile(mode);
+      workerName = priceWatchWorkerName(mode);
+      break;
+    }
+    case "repricing": {
+      const prog = repricingProgram(mode);
+
+      definitions = prog.definitions;
+      profile = repricingWorkerProfile(mode);
+      workerName = repricingWorkerName(mode);
       break;
     }
     case "orders": {

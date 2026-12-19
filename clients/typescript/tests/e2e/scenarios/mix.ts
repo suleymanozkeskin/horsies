@@ -8,14 +8,18 @@ import * as H from "../../../horsies/src/index.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import {
+  RECOVERY_BOOT_ALLOWANCE_MS,
+  REAPER_PASS_INTERVAL_MS,
   STEP_BOUND,
   waitUntil,
   whenRangeOpen,
   type WorkerProcess,
 } from "./harness.ts";
+import { DEATH_SPAN_MS } from "./programs/common.ts";
 
-export const RECOVERY_BOUND = H.Duration.milliseconds(4_000 + 2 * 30_000 + 30_000);
-/** From a worker kill to the end of the recovery: the death span (4 s), two reaper passes, and the boot of a worker. */
+export const RECOVERY_BOUND = H.Duration.milliseconds(DEATH_SPAN_MS + 2 * REAPER_PASS_INTERVAL_MS + RECOVERY_BOOT_ALLOWANCE_MS);
+/** From a worker kill to the end of the recovery: the 10 s death span (see harness.ts), two reaper passes, and the
+ * boot of a worker. */
 
 export const LOOP_BLOCK_BOUND = H.Duration.seconds(120);
 

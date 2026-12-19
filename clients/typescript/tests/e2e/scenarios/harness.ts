@@ -25,6 +25,7 @@ import {
 import { BIN_PATH, TS_ROOT } from "../../support/cli_worker.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 import * as ledger from "./ledger.ts";
+import { DEATH_SPAN_MS } from "./programs/common.ts";
 
 export const WORKER_BOOT_BOUND = Duration.seconds(60);
 /** How long a fresh worker may take to appear in `ops.health()`: the boot of its child processes on a loaded machine
@@ -53,11 +54,20 @@ export const STEP_BOUND = Duration.seconds(60);
 
 export const REAPER_PASS_INTERVAL = Duration.seconds(30);
 export const REAPER_PASS_INTERVAL_MS = REAPER_PASS_INTERVAL.microseconds / 1000;
+/** The default recovery pass interval (30 s): three passes cover the reaper cadence of the Python `helpers_a.py`
+ * `RECOVERY_BOUND` (the new worker's first pass can fall before the death span ends, and recovery runs at a later pass). */
 
-export const RECOVERY_BOUND_MS = 4_000 + 3 * REAPER_PASS_INTERVAL_MS + 30_000;
+export const RECOVERY_REAPER_PASSES = 3;
+export const RECOVERY_BOOT_ALLOWANCE_MS = 30_000;
+/** The boot allowance of the Python `helpers_a.py` `RECOVERY_BOUND` (+30 s for the new worker to start). */
+
+export const RECOVERY_BOUND_MS =
+  DEATH_SPAN_MS + RECOVERY_REAPER_PASSES * REAPER_PASS_INTERVAL_MS + RECOVERY_BOOT_ALLOWANCE_MS;
 export const RECOVERY_BOUND = Duration.milliseconds(RECOVERY_BOUND_MS);
-/** From a worker kill to the next state of a recovered run: the death span (4 s), three reaper passes, and the boot
- * of a worker. */
+/** From a worker kill to the next state of a recovered run. The death span is derived from the named scenario profile
+ * constants in `programs/common.ts`: self_stop_after (3 s) + beat_interval (1 s) + child_kill_wait (5 s, the core's
+ * `core/src/worker/liveness.rs` `CHILD_KILL_WAIT`) + liveness_margin (1 s) = 10 s; FLT-09 measured 9.7 to 11.0 s from
+ * kill to attempt end. The bound adds three reaper passes (3 x 30 s) and 30 s of boot allowance. */
 
 export const LOG_TAIL_BYTES = 16_384;
 /** Bytes of a worker log printed when a scenario fails or a worker exits early. */
@@ -114,7 +124,13 @@ export class WorkerProcess {
   private exitCode: number | null = null;
   private readonly ended: Promise<number | null>;
 
-  constructor(name: string, databaseUrl: string, logPath: string, locator: string) {
+  constructor(
+    name: string,
+    databaseUrl: string,
+    logPath: string,
+    locator: string,
+    extraEnv: Readonly<Record<string, string>> = {},
+  ) {
     this.name = name;
     this.databaseUrl = databaseUrl;
     this.logPath = logPath;
@@ -125,6 +141,7 @@ export class WorkerProcess {
         cwd: TS_ROOT,
         env: {
           ...process.env,
+          ...extraEnv,
           DATABASE_URL: databaseUrl,
           HORSIES_CLI_DB_URL: databaseUrl,
           HORSIES_SCENARIO_APP: locator,
@@ -314,9 +331,9 @@ export class Workers {
     this.logFolder = logFolder;
   }
 
-  start(locator: string, options: { readonly name: string }): WorkerProcess {
+  start(locator: string, options: { readonly name: string; readonly env?: Readonly<Record<string, string>> }): WorkerProcess {
     const logPath = path.join(this.logFolder, `${options.name}-${Date.now()}-${this.started.length}.log`);
-    const worker = new WorkerProcess(options.name, this.databaseUrl, logPath, locator);
+    const worker = new WorkerProcess(options.name, this.databaseUrl, logPath, locator, options.env ?? {});
 
     this.started.push(worker);
 

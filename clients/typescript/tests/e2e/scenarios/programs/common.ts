@@ -39,13 +39,22 @@ export const MAX_DRAIN_TIME = Duration.seconds(5);
 
 export const WAKE_UP_CRASH_LIMIT = 3;
 
-// The liveness of every scenario worker: short, so that a killed worker is declared dead after
-// self_stop_after + liveness_margin = 4 s (the death span) and its work is recovered soon after.
-export const CLAIM_LEASE = Duration.seconds(3);
-export const BEAT_INTERVAL = Duration.seconds(1);
-export const SELF_STOP_AFTER = Duration.seconds(3);
-export const LIVENESS_MARGIN = Duration.seconds(1);
-export const DEATH_SPAN_MS = SELF_STOP_AFTER.microseconds / 1000 + LIVENESS_MARGIN.microseconds / 1000;
+// The liveness of every scenario worker: short, so that a killed worker is recovered soon after.
+// The core's death span is self_stop_after + beat_interval + child_kill_wait + liveness_margin
+// (core/src/worker/liveness.rs WorkerLivenessTiming::death_span). The profile sets self_stop_after 3 s,
+// beat_interval 1 s and liveness_margin 1 s; the core's CHILD_KILL_WAIT is 5 s. The death span is 10 s
+// (FLT-09 measured 9.7 to 11.0 s from kill to attempt end).
+export const CLAIM_LEASE_SECONDS = 3;
+export const BEAT_INTERVAL_SECONDS = 1;
+export const SELF_STOP_AFTER_SECONDS = 3;
+export const LIVENESS_MARGIN_SECONDS = 1;
+export const CHILD_KILL_WAIT_SECONDS = 5;
+export const CLAIM_LEASE = Duration.seconds(CLAIM_LEASE_SECONDS);
+export const BEAT_INTERVAL = Duration.seconds(BEAT_INTERVAL_SECONDS);
+export const SELF_STOP_AFTER = Duration.seconds(SELF_STOP_AFTER_SECONDS);
+export const LIVENESS_MARGIN = Duration.seconds(LIVENESS_MARGIN_SECONDS);
+export const DEATH_SPAN_MS =
+  (SELF_STOP_AFTER_SECONDS + BEAT_INTERVAL_SECONDS + CHILD_KILL_WAIT_SECONDS + LIVENESS_MARGIN_SECONDS) * 1_000;
 export const SHUTDOWN_WAIT_LIMIT = Duration.seconds(10);
 
 export const RETENTION = Retention.days(7);
@@ -54,6 +63,7 @@ export interface WorkerProfileOptions {
   readonly isolated: number;
   readonly sharedSeats: number;
   readonly databaseStepConnections?: number;
+  readonly storedValueLimitBytes?: number;
 }
 
 export function mixedWorker(name: string, options: WorkerProfileOptions): Worker {
@@ -69,6 +79,9 @@ export function mixedWorker(name: string, options: WorkerProfileOptions): Worker
         : { databaseStepConnections: options.databaseStepConnections }),
     },
     workflows: { wakeUpCrashLimit: WAKE_UP_CRASH_LIMIT },
+    ...(options.storedValueLimitBytes === undefined
+      ? {}
+      : { cluster: { storedValueLimitBytes: options.storedValueLimitBytes } }),
     claimLease: CLAIM_LEASE,
     beatInterval: BEAT_INTERVAL,
     selfStopAfter: SELF_STOP_AFTER,

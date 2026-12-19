@@ -1,0 +1,368 @@
+// Scenario DUR-05 (durable): a meter rolls into new segments and moves to version 2, with a worker killed before the
+// roll; a run that ignores the segment size quarantines.
+// The second test is the known product defect BUG_STEPS_LEFT (strict xfail in Python): segment_steps_left() counts the
+// steps recorded by now, not the steps before the replay position, so the replayed body reads a different number.
+
+import assert from "node:assert/strict";
+import { describe, test } from "bun:test";
+
+import * as H from "../../../horsies/src/index.ts";
+
+import * as helpers from "./helpers.ts";
+import * as harness from "./harness.ts";
+import * as invariants from "./invariants.ts";
+import * as ledger from "./ledger.ts";
+import type { Mode } from "./programs/common.ts";
+import {
+  CHECKPOINT_TRIES,
+  DEFAULT_SEGMENT_STEPS,
+  GREEDY_SEGMENT_STEPS,
+  PROBE_SLEEP,
+  ROLL_GATE,
+  TOTAL_USAGES,
+  Usage,
+  program,
+} from "./programs/meter.ts";
+
+const MODES: readonly Mode[] = ["shared_async"];
+
+const CUSTOMER = "c1";
+// The specification of DUR-05: usage n bills 10 * n cents; version 1 has 12 steps per segment and a usage takes 2 of
+// them (the record of the steps left, the wait and the bill), so with the roll below 5 steps left, version 1 bills 3
+// usages (12 - 3 * 3 = 3 < 5; after 2 usages 6 are left).
+const CENTS_OF_USAGE: Record<number, number> = Object.fromEntries(
+  Array.from({ length: TOTAL_USAGES }, (_, index) => {
+    const n = index + 1;
+
+    return [n, 10 * n] as const;
+  }),
+);
+const EXPECTED_TOTAL_CENTS = Object.values(CENTS_OF_USAGE).reduce((sum, cents) => sum + cents, 0);
+const USAGES_IN_FIRST_SEGMENT = 3;
+const REPEATED_KEYS = [2, 9] as const;
+/** Usages that the caller sends a second time with the same dedup key. */
+
+function pidsOf(worker: harness.WorkerProcess): Set<number> {
+  return new Set([worker.pid, ...worker.descendants()]);
+}
+
+function endedRun(found: unknown, subject: string): H.TaskRunId {
+  const read = found as {
+    readonly kind: string;
+    readonly value?: { readonly facts?: H.StepFacts };
+  };
+
+  assert.equal(read.kind, "FOUND", `${subject}: ${JSON.stringify(found)}`);
+  const facts = read.value?.facts;
+
+  assert.ok(facts !== undefined && facts.state === "ENDED", `${subject}: ${JSON.stringify(facts)}`);
+  assert.equal(facts.run.kind, "RUN", `${subject}: ${JSON.stringify(facts.run)}`);
+
+  if (facts.run.kind !== "RUN") {
+    throw new Error(`${subject}: step has no run`);
+  }
+
+  return facts.run.run as H.TaskRunId;
+}
+
+describe("DUR-05 a meter rolls into a new segment on version 2 through a kill and a greedy run quarantines", () => {
+  for (const mode of MODES) {
+    test(`dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_kill_and_a_greedy_run_quarantines [${mode}]`, async () => {
+      await harness.withScenario("dur05_meter", async ({ url, workers }) => {
+        const prog = program(mode);
+        const locator = `meter:${mode}`;
+        const first = workers.start(locator, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          const killedWorker = await harness.liveWorkerId(app, first.pid);
+          const started = await harness.whenRangeOpen(() =>
+            app.start(prog.meterV1, { customer: CUSTOMER, billed: 0, cents: 0 })
+          );
+
+          assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+          if (started.kind !== "STARTED") {
+            return;
+          }
+
+          const run = started.run;
+
+          // The usages come with dedup keys; the repeats of two keys are reported DUPLICATE and never consumed.
+          const deliveries: H.SignalDelivery[] = [];
+
+          for (const [numberText, cents] of Object.entries(CENTS_OF_USAGE)) {
+            const number = Number(numberText);
+            const sent = await app.signal(
+              run,
+              Usage,
+              { usageId: `u${String(number)}`, cents },
+              { dedupKey: `u${String(number)}` },
+            );
+
+            assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));
+
+            if (sent.kind !== "SIGNALED") {
+              return;
+            }
+
+            deliveries.push(sent.sent.delivery);
+            assert.ok(
+              sent.sent.delivery === "DELIVERED" || sent.sent.delivery === "BUFFERED",
+              JSON.stringify(sent),
+            );
+          }
+
+          for (const number of REPEATED_KEYS) {
+            const cents = CENTS_OF_USAGE[number];
+
+            assert.ok(cents !== undefined, `no cents of ${String(number)}`);
+            const again = await app.signal(
+              run,
+              Usage,
+              { usageId: `u${String(number)}`, cents },
+              { dedupKey: `u${String(number)}` },
+            );
+
+            assert.equal(again.kind, "SIGNALED", JSON.stringify(again));
+
+            if (again.kind === "SIGNALED") {
+              assert.equal(again.sent.delivery, "DUPLICATE", JSON.stringify(again));
+            }
+          }
+
+          // Version 1 bills its usages, then stands in the inline step before the roll: kill the worker there.
+          try {
+            await harness.waitUntil(
+              async () => ((await ledger.bodyStarts(url, "checkpoint")).length > 0 ? true : undefined),
+              { bound: harness.STEP_BOUND, what: "the checkpoint standing at its gate" },
+            );
+          } catch (error) {
+            throw new Error(
+              `${error instanceof Error ? error.message : String(error)}: ${await helpers.describeRun(app, run)}; bills ${JSON.stringify((await ledger.effects(url)).map((effect) => effect.key))}`,
+              { cause: error },
+            );
+          }
+
+          const firstTry = await ledger.bodyStarts(url, "checkpoint");
+          const firstPids = pidsOf(first);
+
+          assert.equal(firstTry.length, 1, JSON.stringify(firstTry));
+          assert.ok(firstTry[0] !== undefined && firstPids.has(firstTry[0].pid), JSON.stringify(firstTry));
+          const billedBeforeRoll = new Set(
+            (await ledger.effects(url)).filter((effect) => effect.effect === "bill").map((effect) => effect.key),
+          );
+
+          assert.deepEqual(
+            billedBeforeRoll,
+            new Set(Array.from({ length: USAGES_IN_FIRST_SEGMENT }, (_, n) => `u${String(n + 1)}`)),
+            JSON.stringify([...billedBeforeRoll]),
+          );
+          await first.killTree();
+          const second = workers.start(locator, { name: "w2" });
+
+          await harness.liveWorkerId(app, second.pid);
+          await ledger.openGate(url, ROLL_GATE);
+          const end = await helpers.waitForEnd(app, run, { bound: harness.RECOVERY_BOUND });
+
+          assert.deepEqual(
+            end,
+            { kind: "COMPLETED", value: { customer: CUSTOMER, usages: TOTAL_USAGES, cents: EXPECTED_TOTAL_CENTS } },
+            `${JSON.stringify(end)}: ${await helpers.describeRun(app, run)}`,
+          );
+
+          // outcome_everywhere; the run keeps its id and reads version 2.
+          await invariants.checkWorkflowEnd(app, run, "COMPLETED", end);
+          await helpers.checkFreshAppReads(prog.definitions, url, [[run, end]]);
+          const state = await app.state(run);
+
+          assert.equal(state.kind, "FOUND", JSON.stringify(state));
+
+          if (state.kind === "FOUND") {
+            assert.equal(state.value.workflowVersion, 2, JSON.stringify(state.value));
+            assert.equal(state.value.workflowName, prog.meterV2.name, JSON.stringify(state.value));
+          }
+
+          // history_matches_effects: one roll; no quarantine; the wake-ups that the kill ended name the killed worker.
+          const events = await invariants.history(app, run);
+          const wakeUps = invariants.eventsOf(events, "WAKE_UP_ENDED_EVENT");
+          const rolls = wakeUps.filter((wake) => wake.endedHow === "NEW_SEGMENT");
+
+          assert.equal(rolls.length, 1, JSON.stringify(wakeUps.map((wake) => wake.endedHow)));
+          const causes = await invariants.stateCauses(app, run);
+
+          assert.ok(!causes.some((cause) => cause.includes("QUARANTINE")), JSON.stringify(causes));
+          await invariants.checkLostWakeUps(app, run, killedWorker);
+
+          // effects_once, bodies_bounded: each usage billed once; the checkpoint started twice (one try lost).
+          const billKeys = new Set(Object.keys(CENTS_OF_USAGE).map((number) => `u${number}`));
+
+          await invariants.checkEffectsOnce(url, { bill: billKeys });
+
+          const expectedStarts: Record<string, number> = {};
+
+          for (const key of billKeys) {
+            expectedStarts[`bill:${key}`] = 1;
+          }
+
+          expectedStarts[`checkpoint:${CUSTOMER}`] = 2;
+          await invariants.checkBodyStarts(url, expectedStarts);
+          // The steps of two segments never share an operation key (step numbers restart in each segment).
+          const keys = (await ledger.effects(url))
+            .filter((effect) => effect.effect === "bill")
+            .map((effect) => effect.operationKey);
+
+          assert.equal(new Set(keys).size, TOTAL_USAGES, JSON.stringify(keys));
+
+          // The inline checkpoint: first try lost with the killed worker and recovered, second try completed.
+          const inlineSteps = (await invariants.steps(app, run)).filter(
+            (step) => step.kind === "INLINE_TASK",
+          );
+
+          assert.equal(inlineSteps.length, CHECKPOINT_TRIES, JSON.stringify(inlineSteps));
+          assert.ok(inlineSteps.every((step) => step.state === "ENDED"), JSON.stringify(inlineSteps));
+          const firstInline = inlineSteps[0];
+          const secondInline = inlineSteps[1];
+
+          assert.ok(firstInline !== undefined && secondInline !== undefined, "missing inline step");
+          const firstStep = await app.step(run, firstInline.number, prog.checkpoint);
+
+          assert.equal(firstStep.kind, "FOUND", JSON.stringify(firstStep));
+          const firstOutcome = firstStep.kind === "FOUND" ? firstStep.value.outcome as {
+            readonly kind?: string;
+            readonly reason?: { readonly kind?: string; readonly code?: string };
+          } : undefined;
+
+          assert.equal(firstOutcome?.kind, "NOT_COMPLETED", JSON.stringify(firstOutcome));
+          assert.equal(firstOutcome?.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(firstOutcome));
+          assert.equal(firstOutcome?.reason?.code, "ATTEMPT_LOST_WITH_WORKER", JSON.stringify(firstOutcome));
+          const firstInlineRun = prog.checkpoint.ref(endedRun(firstStep, "first inline step"));
+          const firstInlineAttempts = await invariants.attempts(app, firstInlineRun);
+
+          assert.equal(firstInlineAttempts.length, 1, JSON.stringify(firstInlineAttempts));
+          const firstAttempt = firstInlineAttempts[0];
+
+          assert.ok(firstAttempt !== undefined && firstAttempt.kind === "ENDED", JSON.stringify(firstInlineAttempts));
+
+          if (firstAttempt !== undefined && firstAttempt.kind === "ENDED") {
+            assert.equal(firstAttempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(firstAttempt));
+
+            if (firstAttempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+              assert.equal(firstAttempt.end.code, "ATTEMPT_LOST_WITH_WORKER", JSON.stringify(firstAttempt));
+              assert.equal(firstAttempt.end.endedBy, "RECOVERY", JSON.stringify(firstAttempt));
+            }
+
+            assert.equal(firstAttempt.worker.toText(), killedWorker.toText(), JSON.stringify(firstAttempt));
+          }
+
+          const secondStep = await app.step(run, secondInline.number, prog.checkpoint);
+
+          assert.equal(secondStep.kind, "FOUND", JSON.stringify(secondStep));
+
+          if (secondStep.kind === "FOUND") {
+            assert.equal(secondStep.value.outcome?.kind, "COMPLETED", JSON.stringify(secondStep.value.outcome));
+          }
+
+          const secondInlineRun = prog.checkpoint.ref(endedRun(secondStep, "second inline step"));
+          const secondInlineAttempts = await invariants.attempts(app, secondInlineRun);
+
+          assert.equal(secondInlineAttempts.length, 1, JSON.stringify(secondInlineAttempts));
+          const secondAttempt = secondInlineAttempts[0];
+
+          assert.ok(secondAttempt !== undefined && secondAttempt.kind === "ENDED", JSON.stringify(secondInlineAttempts));
+
+          if (secondAttempt !== undefined && secondAttempt.kind === "ENDED") {
+            assert.equal(secondAttempt.end.kind, "ATTEMPT_COMPLETED", JSON.stringify(secondAttempt));
+          }
+
+          // signals_once: the 20 accepted usages, in order, each consumed once; the repeats are not accepted.
+          await invariants.checkSignalsOnce(app, run, deliveries);
+          assert.equal(invariants.eventsOf(events, "SIGNAL_CONSUMED_EVENT").length, TOTAL_USAGES, JSON.stringify(events));
+          assert.deepEqual(invariants.eventsOf(events, "SIGNAL_NOT_CONSUMED_AT_END_EVENT"), [], JSON.stringify(events));
+          await invariants.checkOrigin(app, run, { kind: "SENT_BY_CALLER" });
+
+          // The greedy run ignores its segment size: it is quarantined SEGMENT_FULL after its fifth step, then
+          // cancelled.
+          const greedy = await harness.whenRangeOpen(() => app.start(prog.greedy, { name: "greedy" }));
+
+          assert.equal(greedy.kind, "STARTED", JSON.stringify(greedy));
+
+          if (greedy.kind !== "STARTED") {
+            return;
+          }
+
+          const status = await harness.waitUntil(
+            async () => {
+              const read = await app.state(greedy.run);
+
+              assert.equal(read.kind, "FOUND", JSON.stringify(read));
+
+              if (read.kind !== "FOUND") {
+                return undefined;
+              }
+
+              const held = read.value.state;
+
+              return held.kind === "QUARANTINED" ? held : undefined;
+            },
+            { bound: harness.STEP_BOUND, what: "the greedy run quarantined" },
+          );
+
+          assert.equal(status.quarantine.reason, "SEGMENT_FULL", JSON.stringify(status));
+          const recorded = (await invariants.steps(app, greedy.run)).filter(
+            (step) => step.kind === "RECORDED_VALUE",
+          );
+
+          assert.equal(recorded.length, GREEDY_SEGMENT_STEPS, JSON.stringify(recorded));
+          const cancelled = await (app.cancel as unknown as (
+            target: invariants.AnyWorkflowRunRef,
+            options: { readonly runningSteps: H.RunningSteps; readonly reason: string },
+          ) => Promise<{ readonly kind: string }>).call(app, greedy.run, {
+            runningSteps: "STOP_RUNNING_STEPS",
+            reason: "scenario end",
+          });
+
+          assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
+          const gone = await helpers.waitForEnd(app, greedy.run, { bound: harness.STEP_BOUND });
+          const goneValue = gone as { readonly kind: string; readonly reason?: { readonly kind: string } };
+
+          assert.equal(goneValue.kind, "NOT_COMPLETED", JSON.stringify(gone));
+          assert.equal(goneValue.reason?.kind, "CANCELLED", JSON.stringify(gone));
+          await invariants.checkWorkflowEnd(app, greedy.run, "CANCELLED", gone);
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 420_000);
+  }
+
+  test.failing("dur_05_repro_segment_steps_left_gives_the_same_number_on_every_replay", async () => {
+    // BUG_STEPS_LEFT: ctx.segment_step_left() counts the steps recorded by now, not the steps before the replay
+    // position (core/src/workflow_engine/durable/replay.rs ReplayCursor::segment_steps_used: highest recorded step).
+    // A body that branches on it reads a smaller number in every later wake-up and the run is quarantined
+    // JOURNAL_MISMATCH. The Python oracle keeps this strict xfail; the test is the scenario's smallest reproduction.
+    await harness.withScenario("dur05_steps_left_probe", async ({ url, workers }) => {
+      const prog = program("shared_async");
+      const worker = workers.start("meter:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.liveWorkerId(app, worker.pid);
+        const started = await harness.whenRangeOpen(() => app.start(prog.stepsLeftProbe, { name: "probe" }));
+
+        assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+        if (started.kind !== "STARTED") {
+          return;
+        }
+
+        const end = await helpers.waitForEnd(app, started.run, {
+          bound: H.Duration.milliseconds(harness.durationMs(harness.STEP_BOUND) + harness.durationMs(PROBE_SLEEP)),
+        });
+
+        assert.deepEqual(
+          end,
+          { kind: "COMPLETED", value: { leftAtStart: DEFAULT_SEGMENT_STEPS } },
+          `${JSON.stringify(end)}: ${await helpers.describeRun(app, started.run)}`,
+        );
+      });
+    });
+  }, 120_000);
+});

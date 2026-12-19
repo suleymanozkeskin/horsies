@@ -49,11 +49,11 @@ export interface WaitLike {
 
 export async function waitWorkflow(
   app: H.Horsies,
-  run: AnyWorkflowRunRef,
+  run: AnyWorkflowRunRef | AnyTaskRunRef,
   maxWait: H.Duration,
 ): Promise<WaitLike> {
   const call = app.wait as unknown as (
-    run: AnyWorkflowRunRef,
+    run: AnyWorkflowRunRef | AnyTaskRunRef,
     options: { readonly maxWait: H.Duration },
   ) => Promise<WaitLike>;
 

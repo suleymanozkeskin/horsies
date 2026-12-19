@@ -174,7 +174,7 @@ export async function checkAttemptsMatchLedger(
 export async function checkFreshAppReads(
   definitions: H.Definitions,
   url: string,
-  outcomes: readonly (readonly [invariants.AnyWorkflowRunRef, unknown])[],
+  outcomes: readonly (readonly [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown])[],
 ): Promise<void> {
   await openApp(definitions, url, async (fresh) => {
     for (const [run, outcome] of outcomes) {

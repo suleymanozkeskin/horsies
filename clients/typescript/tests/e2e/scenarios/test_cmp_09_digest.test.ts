@@ -1,0 +1,276 @@
+// Scenario CMP-09 (composition): runs that runs make and never wait for. A durable run sends and starts, a task body
+// sends and starts, and none of them waits; a worker kill replays the durable run and makes no second run of any of them.
+// TypeScript findings: (1) the kept-app wait inside the aggregate task body is refused and its attempt ends
+// UNHANDLED_EXCEPTION, but the failure detail is the bridge panic text "WAIT: the app was called inside a worker child
+// process; a body uses its attempt or its context" and does not contain "HorsiesDefect"; (2) the client has no
+// SHARED_THREAD seat, and on isolated/shared_async the root wake-up ends SUSPENDED after recording the queued mark_sent
+// step, so the kill loses only the mark_sent attempt and root has no WORKER_LOST wake-up. The scenario test stays
+// faithful (test.failing) until both checks hold. Smallest reproductions: test_ts_bug_digest_findings.test.ts.
+
+import assert from "node:assert/strict";
+import { describe, test } from "bun:test";
+
+import * as H from "../../../horsies/src/index.ts";
+
+import * as helpers from "./helpers.ts";
+import * as harness from "./harness.ts";
+import * as invariants from "./invariants.ts";
+import * as ledger from "./ledger.ts";
+import { MODES } from "./programs/common.ts";
+import {
+  DIGEST_GATE,
+  EMAILS,
+  originText,
+  program,
+} from "./programs/digest.ts";
+
+const DAY = "d1";
+const END_BOUND = H.Duration.milliseconds(harness.durationMs(harness.RECOVERY_BOUND) + 30_000);
+/** From the kill to the end of the digest: recovery of the lost wake-up and the retry of the step. */
+const EMAIL_KEYS = new Set(Array.from({ length: EMAILS }, (_, index) => `${DAY}:${String(index + 1)}`));
+/** The business keys of the three emails (the specification: three sends, numbered from 1). */
+const SEND_STEPS = Array.from({ length: EMAILS }, (_, index) => index + 1);
+const ROLLUP_STEP = EMAILS + 1;
+const MARK_STEP = EMAILS + 2;
+
+describe("CMP-09 runs that runs make and never wait for survive a kill and a replay", () => {
+  for (const mode of MODES) {
+    test.failing(`cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_a_replay [${mode}]`, async () => {
+      await harness.withScenario("cmp09_digest", async ({ url, workers }) => {
+        const prog = program(mode);
+        const locator = `digest:${mode}`;
+        const first = workers.start(locator, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          const killedWorker = await harness.liveWorkerId(app, first.pid);
+          const started = await harness.whenRangeOpen(() => app.start(prog.nightlyDigest, { day: DAY }));
+
+          assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+          if (started.kind !== "STARTED") {
+            return;
+          }
+
+          const root = started.run;
+
+          // Kill place: the three emails, the archive and the cleanup are done, the rollup ended, and the inline step
+          // stands at its gate in the wake-up of the digest (which never waited for any of them).
+          await helpers.waitEffectKeys(url, "email", EMAIL_KEYS);
+          await helpers.waitEffectKeys(url, "archive", new Set([DAY]));
+          await helpers.waitEffectKeys(url, "cleanup", new Set([DAY]));
+          await helpers.waitBodyKeys(url, "mark_sent", new Set([DAY]));
+          const rollup = await helpers.childRun(app, root, ROLLUP_STEP, prog.rollup, {
+            what: "the run of the keyed rollup",
+          });
+          const rollupEnd = await harness.waitUntil(
+            async () => {
+              const waited = await invariants.waitWorkflow(app, rollup as invariants.AnyWorkflowRunRef, H.Duration.microseconds(0));
+
+              return waited.kind === "STILL_OPEN" ? undefined : waited;
+            },
+            { bound: harness.STEP_BOUND, what: "the rollup ended" },
+          );
+          const rootStillOpen = await invariants.waitWorkflow(app, root, H.Duration.microseconds(0));
+
+          assert.equal(rootStillOpen.kind, "STILL_OPEN", JSON.stringify(rootStillOpen));
+          await first.killTree();
+
+          const second = workers.start(locator, { name: "w2" });
+
+          await harness.liveWorkerId(app, second.pid);
+          await ledger.openGate(url, DIGEST_GATE);
+          const end = await helpers.waitForEnd(app, root, { bound: END_BOUND });
+
+          assert.deepEqual(end, { kind: "COMPLETED", value: { day: DAY } });
+          await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
+
+          // The replay made no second run: three sends and one keyed start stand in the journal, and one run per key
+          // exists.
+          const steps = await invariants.steps(app, root);
+
+          assert.deepEqual(
+            steps.map((step) => [step.number, step.kind]),
+            [
+              [1, "SEND"],
+              [2, "SEND"],
+              [3, "SEND"],
+              [ROLLUP_STEP, "START"],
+              [MARK_STEP, "TASK"],
+            ],
+            JSON.stringify(steps),
+          );
+
+          const rollups = await app.ops.listRuns(
+            H.RunFilter.workflowRuns({ workflow: prog.rollup }),
+            { pageSize: invariants.PAGE_SIZE },
+          );
+
+          assert.equal(rollups.kind, "FOUND", JSON.stringify(rollups));
+
+          if (rollups.kind === "FOUND") {
+            assert.deepEqual(
+              rollups.value.items.map((row) => row.run.toText()),
+              [(rollup as invariants.AnyWorkflowRunRef).id.toText()],
+              JSON.stringify(rollups),
+            );
+          }
+
+          // The three emails ended COMPLETED, each read through the step of the digest; the rollup failed by its node.
+          const emails = new Map<number, invariants.AnyTaskRunRef>();
+          const reads: [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown][] = [[root, end]];
+
+          for (const number of SEND_STEPS) {
+            const made = await invariants.stepRunId(app, root, number, prog.sendEmail);
+
+            assert.ok(made !== undefined, `the step of ${JSON.stringify(prog.sendEmail.name)} made no run`);
+            const email = prog.sendEmail.ref(made as never);
+
+            emails.set(number, email);
+            const done = await invariants.waitWorkflow(app, email, H.Duration.microseconds(0));
+
+            assert.deepEqual(done, { kind: "COMPLETED", value: { day: DAY, number } }, `email ${String(number)}: ${JSON.stringify(done)}`);
+            await invariants.checkOrigin(app, email, { kind: "SENT_BY_RUN", run: root.id, step: number });
+            reads.push([email, done]);
+          }
+
+          const rollupEndValue = rollupEnd as { readonly kind: string; readonly reason?: { readonly kind: string } };
+
+          assert.equal(rollupEndValue.kind, "NOT_COMPLETED", JSON.stringify(rollupEndValue));
+          assert.equal(rollupEndValue.reason?.kind, "END_JOIN_NOT_MET", JSON.stringify(rollupEndValue));
+          await invariants.checkEndReads(
+            app,
+            rollup as invariants.AnyWorkflowRunRef,
+            "FAILED",
+            (outcome) => {
+              const value = outcome as { readonly kind: string; readonly reason?: { readonly kind: string } };
+
+              return value.kind === "NOT_COMPLETED" && value.reason?.kind === "END_JOIN_NOT_MET";
+            },
+            { subject: "rollup" },
+          );
+          await invariants.checkOrigin(app, rollup as invariants.AnyWorkflowRunRef, {
+            kind: "SENT_BY_RUN",
+            run: root.id,
+            step: ROLLUP_STEP,
+          });
+          await invariants.checkOrigin(app, root, { kind: "SENT_BY_CALLER" });
+          await helpers.checkFreshAppReads(prog.definitions, url, reads);
+
+          // The defect of the aggregate body: a wait through an app that it kept is refused, and the attempt ends with the
+          // unhandled exception that names the defect; the sends and starts that came before it stand.
+          const aggregateRun = await helpers.childRun(
+            app,
+            rollup as invariants.AnyWorkflowRunRef,
+            "aggregate",
+            prog.aggregateTask,
+            { what: "the run of aggregate" },
+          );
+          const aggregateAttempts = await invariants.attempts(app, aggregateRun as invariants.AnyTaskRunRef);
+
+          assert.equal(aggregateAttempts.length, 1, JSON.stringify(aggregateAttempts));
+          const attempt = aggregateAttempts[0];
+
+          assert.ok(attempt !== undefined, "no aggregate attempt");
+          assert.equal(attempt.kind, "ENDED", JSON.stringify(attempt));
+
+          if (attempt.kind === "ENDED") {
+            assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(attempt));
+
+            if (attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+              assert.equal(attempt.end.code, "UNHANDLED_EXCEPTION", JSON.stringify(attempt));
+            }
+          }
+
+          const node = await app.step(rollup, "aggregate", prog.aggregateTask);
+
+          assert.equal(node.kind, "FOUND", JSON.stringify(node));
+
+          if (node.kind === "FOUND") {
+            const failure = node.value.outcome as {
+              readonly kind?: string;
+              readonly reason?: { readonly kind?: string; readonly detail?: string };
+            };
+
+            assert.equal(failure.kind, "NOT_COMPLETED", JSON.stringify(failure));
+            assert.equal(failure.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(failure));
+            assert.ok(failure.reason?.detail?.includes("HorsiesDefect") === true, JSON.stringify(failure.reason));
+          }
+
+          // Lineage of the runs that a task body made: their origin is the aggregate attempt's run, with no step; their
+          // root origin is the caller that started the digest.
+          const cleanups = await app.ops.listRuns(
+            H.RunFilter.workflowRuns({ workflow: prog.cleanup }),
+            { pageSize: invariants.PAGE_SIZE },
+          );
+
+          assert.equal(cleanups.kind, "FOUND", JSON.stringify(cleanups));
+
+          if (cleanups.kind === "FOUND") {
+            assert.equal(cleanups.value.items.length, 1, JSON.stringify(cleanups));
+            const item = cleanups.value.items[0];
+
+            assert.ok(item !== undefined && item.kind === "WORKFLOW", JSON.stringify(item));
+
+            if (item !== undefined && item.kind === "WORKFLOW") {
+              const cleanup = prog.cleanup.ref(item.run);
+              const cleanupEnd = await invariants.waitWorkflow(app, cleanup, H.Duration.microseconds(0));
+
+              assert.deepEqual(cleanupEnd, { kind: "COMPLETED", value: { day: DAY } }, JSON.stringify(cleanupEnd));
+              await invariants.checkOrigin(app, cleanup, { kind: "SENT_BY_RUN", run: aggregateRun.id });
+            }
+          }
+
+          const origin = originText({ kind: "SENT_BY_RUN", run: aggregateRun.id });
+          // A send or a start from a body makes a new run tree, so each of these runs is the root of its own tree: the
+          // root origin of the archive is its own origin, and the root origin of the aggregate node is the origin of its
+          // rollup.
+          const nodeOrigin = originText({ kind: "SENT_BY_RUN", run: (rollup as invariants.AnyWorkflowRunRef).id, step: 1 });
+          const rollupOrigin = originText({ kind: "SENT_BY_RUN", run: root.id, step: ROLLUP_STEP });
+
+          // effects_once and bodies_bounded: one apply of each effect; the step of mark_sent started twice (the kill ended
+          // its first attempt) and applied once; no email, archive or cleanup ran a second time.
+          await invariants.checkEffectsOnce(url, {
+            email: EMAIL_KEYS,
+            archive: new Set([DAY]),
+            cleanup: new Set([DAY]),
+            mark_sent: new Set([DAY]),
+            archive_origin: new Set([`${DAY}|${origin}`]),
+            archive_root_origin: new Set([`${DAY}|${origin}`]),
+            aggregate_origin: new Set([`${DAY}|${nodeOrigin}`]),
+            aggregate_root_origin: new Set([`${DAY}|${rollupOrigin}`]),
+          });
+
+          const expectedStarts: Record<string, number> = {};
+
+          for (const key of EMAIL_KEYS) {
+            expectedStarts[`email:${key}`] = 1;
+          }
+
+          expectedStarts[`aggregate:${DAY}`] = 1;
+          expectedStarts[`archive:${DAY}`] = 1;
+          expectedStarts[`cleanup:${DAY}`] = 1;
+          expectedStarts[`mark_sent:${DAY}`] = 2;
+          await invariants.checkBodyStarts(url, expectedStarts);
+          await invariants.checkTokensGrow(url, "mark_sent");
+
+          // crash_traceable: the wake-up that the kill ended reads WORKER_LOST on the killed worker; the step lost one
+          // attempt on it and completed on the retry.
+          const markMade = await invariants.stepRunId(app, root, MARK_STEP, prog.markSent);
+
+          assert.ok(markMade !== undefined, "the step of mark_sent made no run");
+          const markRun = prog.markSent.ref(markMade as never);
+          const lost = invariants.checkLostThenRetried(
+            await invariants.attempts(app, markRun),
+            { worker: killedWorker, subject: "mark_sent" },
+          );
+
+          assert.equal(lost, 1, `mark_sent lost ${String(lost)} attempts`);
+          const lostWakeUps = await invariants.checkLostWakeUps(app, root, killedWorker);
+
+          assert.ok(lostWakeUps >= 1, `the kill lost ${String(lostWakeUps)} wake-ups of the root, expected at least 1`);
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 420_000);
+  }
+});

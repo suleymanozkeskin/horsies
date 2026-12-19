@@ -1,0 +1,242 @@
+// Scenario CMP-06 (composition): a durable parent returns with open children. Children that it started to cancel at its
+// end stop; children that it started to keep running are released, finish, and their step end hooks read the release.
+
+import assert from "node:assert/strict";
+import { describe, test } from "bun:test";
+
+import * as H from "../../../horsies/src/index.ts";
+
+import * as helpers from "./helpers.ts";
+import * as harness from "./harness.ts";
+import * as invariants from "./invariants.ts";
+import * as ledger from "./ledger.ts";
+import { MODES } from "./programs/common.ts";
+import {
+  CAMPAIGN_ID,
+  WAVE_LABELS,
+  hookKey,
+  program,
+} from "./programs/campaign.ts";
+import { gateName } from "./programs/gated.ts";
+
+const KEPT = ["send", "report"] as const;
+const CANCELLED = ["audit", "audit_report"] as const;
+const STEP_OF: Record<string, number> = { send: 1, report: 2, audit: 3, audit_report: 4 };
+/** The step number of each child in the parent: the four children start in this order. */
+
+function childOf(
+  children: ReadonlyMap<string, invariants.AnyWorkflowRunRef>,
+  label: string,
+): invariants.AnyWorkflowRunRef {
+  const child = children.get(label);
+
+  assert.ok(child !== undefined, `missing child ${label}`);
+
+  return child;
+}
+
+function sameId(left: { toText(): string }, right: { toText(): string }): boolean {
+  return left.toText() === right.toText();
+}
+
+describe("CMP-06 a returning parent cancels its cancel children and releases its keep children", () => {
+  for (const mode of MODES) {
+    test(`cmp_06_a_returning_parent_cancels_its_cancel_children_and_releases_its_keep_children [${mode}]`, async () => {
+      await harness.withScenario("cmp06_campaign", async ({ url, workers }) => {
+        const prog = program(mode);
+        const worker = workers.start(`campaign:${mode}`, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await harness.liveWorkerId(app, worker.pid);
+          const started = await harness.whenRangeOpen(() =>
+            app.start(prog.launchCampaign, { campaignId: CAMPAIGN_ID })
+          );
+
+          assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+          if (started.kind !== "STARTED") {
+            return;
+          }
+
+          const root = started.run;
+          const children = new Map<string, invariants.AnyWorkflowRunRef>();
+
+          children.set("send", await helpers.childRun(app, root, STEP_OF["send"] ?? 0, prog.sendWave, { what: "the run of child send" }));
+          children.set("report", await helpers.childRun(app, root, STEP_OF["report"] ?? 0, prog.waveReport, { what: "the run of child report" }));
+          children.set("audit", await helpers.childRun(app, root, STEP_OF["audit"] ?? 0, prog.auditWave, { what: "the run of child audit" }));
+          children.set("audit_report", await helpers.childRun(app, root, STEP_OF["audit_report"] ?? 0, prog.auditReport, { what: "the run of child audit_report" }));
+
+          // All four children stand at their gate and the announce step stands at its own, before the parent returns.
+          await helpers.waitBodyKeys(url, "wave", new Set(WAVE_LABELS));
+          await helpers.waitBodyKeys(url, "announce", new Set([CAMPAIGN_ID]));
+
+          for (const label of KEPT) {
+            const waited = await invariants.waitWorkflow(app, childOf(children, label), H.Duration.microseconds(0));
+
+            assert.equal(waited.kind, "STILL_OPEN", `${label}: ${JSON.stringify(waited)}`);
+          }
+
+          await ledger.openGate(url, gateName("announce", CAMPAIGN_ID));
+          const end = await helpers.waitForEnd(app, root, { bound: harness.STEP_BOUND });
+
+          assert.deepEqual(end, { kind: "COMPLETED", value: { campaignId: CAMPAIGN_ID } });
+          await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
+
+          // The cancel children end CANCELLED_BY_PARENT; the keep children are open, and the parent's steps read
+          // RELEASED with the child id; the parent's history records the release twice.
+          for (const label of CANCELLED) {
+            const child = childOf(children, label);
+            const waited = await harness.waitUntil(
+              async () => {
+                const outcome = await invariants.waitWorkflow(app, child, H.Duration.microseconds(0));
+
+                return outcome.kind === "STILL_OPEN" ? undefined : outcome;
+              },
+              { bound: harness.STEP_BOUND, what: `${label} cancelled by its parent` },
+            );
+            const cancelled = waited as {
+              readonly kind: string;
+              readonly reason?: { readonly kind: string; readonly code?: string };
+            };
+
+            assert.equal(cancelled.kind, "NOT_COMPLETED", JSON.stringify(waited));
+            assert.equal(cancelled.reason?.kind, "CANCELLED", JSON.stringify(waited));
+            assert.equal(cancelled.reason?.code, "CANCELLED_BY_PARENT", JSON.stringify(waited));
+            await invariants.checkEndReads(
+              app,
+              child,
+              "CANCELLED",
+              (outcome) => {
+                const value = outcome as { readonly kind: string; readonly reason?: { readonly kind: string } };
+
+                return value.kind === "NOT_COMPLETED" && value.reason?.kind === "CANCELLED";
+              },
+              { subject: label },
+            );
+            const step = label === "audit"
+              ? await app.step(root, STEP_OF[label] ?? 0, prog.auditWave)
+              : await app.step(root, STEP_OF[label] ?? 0, prog.auditReport);
+
+            assert.equal(step.kind, "FOUND", JSON.stringify(step));
+
+            if (step.kind === "FOUND") {
+              assert.ok(
+                step.value.facts.state === "ENDED" && step.value.facts.end === "CANCELLED",
+                `${label}: ${JSON.stringify(step.value.facts)}`,
+              );
+            }
+          }
+
+          for (const label of KEPT) {
+            const child = childOf(children, label);
+            const state = await app.state(child);
+
+            assert.equal(state.kind, "FOUND", JSON.stringify(state));
+
+            if (state.kind === "FOUND") {
+              assert.equal(state.value.state.kind, "OPEN", `${label}: ${JSON.stringify(state.value.state)}`);
+            }
+
+            const waited = await invariants.waitWorkflow(app, child, H.Duration.microseconds(0));
+
+            assert.equal(waited.kind, "STILL_OPEN", `${label}: ${JSON.stringify(waited)}`);
+            const released = label === "send"
+              ? await app.step(root, STEP_OF[label] ?? 0, prog.sendWave)
+              : await app.step(root, STEP_OF[label] ?? 0, prog.waveReport);
+
+            assert.equal(released.kind, "FOUND", JSON.stringify(released));
+
+            if (released.kind !== "FOUND") {
+              continue;
+            }
+
+            assert.equal(released.value.facts.state, "RELEASED", `${label}: ${JSON.stringify(released.value.facts)}`);
+            assert.ok(sameId(released.value.facts.child, child.id), `${label}: child id`);
+
+            const outcome = released.value.outcome;
+
+            assert.equal(outcome?.kind, "NOT_COMPLETED", `${label}: ${JSON.stringify(outcome)}`);
+
+            if (outcome?.kind === "NOT_COMPLETED") {
+              const reason = outcome.reason as { readonly kind: string; readonly child?: { toText(): string } };
+
+              assert.equal(reason.kind, "CHILD_STEP_RELEASED", `${label}: ${JSON.stringify(outcome)}`);
+
+              if (reason.child !== undefined) {
+                assert.ok(sameId(reason.child, child.id), `${label}: release child id`);
+              }
+            }
+          }
+
+          const releaseEvents = invariants.eventsOf(await invariants.history(app, root), "CHILD_STEP_RELEASED_EVENT");
+
+          assert.deepEqual(
+            releaseEvents.map((event) => [event.step, event.child.toText()] as const).sort(),
+            KEPT.map((label) => [STEP_OF[label] ?? 0, childOf(children, label).id.toText()] as const).sort(),
+            JSON.stringify(releaseEvents),
+          );
+
+          // Released children finish when their gate opens; the step end hooks of the two released steps ran once each,
+          // with the release as their input.
+          const hookKeys = new Set(
+            KEPT.map((label) => hookKey(STEP_OF[label] ?? 0, childOf(children, label).id.toText())),
+          );
+
+          await helpers.waitEffectKeys(url, "hook_record", hookKeys);
+
+          for (const label of KEPT) {
+            await ledger.openGate(url, gateName("wave", label));
+          }
+
+          const finished: [invariants.AnyWorkflowRunRef, unknown][] = [[root, end]];
+
+          for (const label of KEPT) {
+            const child = childOf(children, label);
+            const done = await helpers.waitForEnd(app, child, { bound: harness.STEP_BOUND });
+
+            assert.deepEqual(done, { kind: "COMPLETED", value: { stage: "wave", label } }, `${label}: ${JSON.stringify(done)}`);
+            await invariants.checkWorkflowEnd(app, child, "COMPLETED", done);
+            finished.push([child, done]);
+          }
+
+          await helpers.checkFreshAppReads(prog.definitions, url, finished);
+
+          // effects_once and bodies_bounded: announce once, the two kept waves, one hook record per released step; the
+          // cancelled children applied nothing past their gate.
+          await invariants.checkEffectsOnce(url, {
+            announce: new Set([CAMPAIGN_ID]),
+            wave: new Set(KEPT),
+            hook_record: hookKeys,
+          });
+
+          const expectedStarts: Record<string, number> = {};
+
+          for (const label of WAVE_LABELS) {
+            expectedStarts[`wave:${label}`] = 1;
+          }
+
+          expectedStarts[`announce:${CAMPAIGN_ID}`] = 1;
+
+          for (const key of hookKeys) {
+            expectedStarts[`hook_record:${key}`] = 1;
+          }
+
+          await invariants.checkBodyStarts(url, expectedStarts);
+
+          // lineage and no_stuck_run.
+          await invariants.checkOrigin(app, root, { kind: "SENT_BY_CALLER" });
+
+          for (const label of WAVE_LABELS) {
+            await invariants.checkOrigin(app, childOf(children, label), {
+              kind: "SENT_BY_RUN",
+              run: root.id,
+              step: STEP_OF[label] ?? 0,
+            });
+          }
+
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 360_000);
+  }
+});
