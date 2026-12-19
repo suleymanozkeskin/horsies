@@ -153,7 +153,15 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     addon.formatFeedPosition("END_OF_GROUP", 100n, 0),
   ).value!;
 
-  const sampleChangeToken = encodeOpaqueTextForm("ct_", 1, 6, Uint8Array.from([1, 2, 3, 4]));
+  // A state-change token as the core writes it (core/src/broker/workflow_waits/change.rs `to_bytes`): the workflow run
+  // id (16 bytes), the kind 1 (a state change), the count 3 (big-endian i32) and no value name (0).
+  const stateChangeTokenBody = Uint8Array.from([
+    ...Array.from({ length: 16 }, (_unused, index) => index + 1),
+    1,
+    0, 0, 0, 3,
+    0, 0, 0, 0,
+  ]);
+  const sampleChangeToken = encodeOpaqueTextForm("ct_", 1, 6, stateChangeTokenBody);
   const samplePageCursor = encodeOpaqueTextForm("pc_", 1, 7, Uint8Array.from([5, 6, 7, 8]));
   // The current form of a held call text (version 4) with a storage tag that no storage has, and a newer form.
   const sampleDeferredCall = encodeOpaqueTextForm("dc_", 1, 8, Uint8Array.from([4, 99, 1]));
