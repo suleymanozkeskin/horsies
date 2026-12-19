@@ -37,11 +37,6 @@ export const MADE_UP_FACT_ALLOWED: Readonly<Record<string, readonly AllowedMadeU
     { text: "options?.onSignal ?? []", reason: API_DEFAULT },
     { text: "out.errorMessage ?? \"recorded value too large\"", reason: LOCAL_DETAIL },
   ],
-  "v9/ids.ts": [
-    { text: "(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ definition as { readonly name?: string } | undefined)?.name ?? \"\"", reason: DEFINITION_FACT },
-    { text: "defObj?.name ?? \"\"", reason: DEFINITION_FACT },
-    { text: "defObj?.version ?? 0", reason: DEFINITION_FACT },
-  ],
   "v9/results.ts": [
     { text: "options.runs ?? []", reason: API_DEFAULT },
   ],

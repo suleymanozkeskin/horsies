@@ -29,7 +29,7 @@ use crate::app_code::{
 };
 use crate::call::callback::JsCallback;
 use crate::call::guard::{sync_call, CallKind};
-use crate::call::operation::{resolve, spawn_operation, spawn_wire_operation};
+use crate::call::operation::{resolve, spawn_operation};
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::client::CoreClient;
 use crate::parse_definitions::parse_definitions_bundle_json;
@@ -130,11 +130,14 @@ impl CoreTestRuntime {
     ) -> napi::Result<Object<'env>> {
         let slot = Arc::clone(&self.slot);
         let call = wire_call_of(&meta, &values);
-        spawn_wire_operation(
+        // The calls of the test runtime (a step, a clock move, a fault) are no
+        // operations of the client list, so their kind is not read from it:
+        // each changes the state of the test database.
+        spawn_operation(
             env,
             "CoreTestRuntime.run_wire",
-            call,
-            move |_core, call| async move {
+            CallKind::Write,
+            move |_core| async move {
                 let guard = slot.read().await;
                 let Some(rt) = guard.as_ref() else {
                     runtime_closed_defect()

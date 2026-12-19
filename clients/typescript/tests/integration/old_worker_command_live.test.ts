@@ -118,7 +118,7 @@ describe("the check command: the end of the command", () => {
     });
   });
 
-  test("an option that the command does not have is refused with 2, not ignored", async () => {
+  test("an option that the command does not have is refused with 64 (USAGE_INVALID), not ignored", async () => {
     await inFolder("check-unknown-flag", (directory) => {
       const modulePath = path.join(directory, "app_module.ts");
 
@@ -126,7 +126,7 @@ describe("the check command: the end of the command", () => {
 
       const result = runBin(["check", modulePath, "--lve"], UNREACHABLE_DATABASE);
 
-      assert.equal(result.status, 2, result.stderr);
+      assert.equal(result.status, 64, result.stderr);
       assert.match(result.stderr, /unknown option --lve/u);
     });
   });
