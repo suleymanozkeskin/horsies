@@ -3,19 +3,7 @@
 
 import { checkSubject } from "../api/invalid_config.ts";
 import { decodeEvent, isEventDecodeError } from "../_catalog/events.ts";
-import type {
-  CommandNotice,
-  EventWireValue,
-  FailureNotice,
-  FeedEventNotice,
-  OriginNotice,
-  RunRefNotice,
-  StepKindNotice,
-  TaskEndCauseNotice,
-  TaskRunNotice,
-  WorkflowEndCauseNotice,
-  WorkflowRunNotice,
-} from "../_catalog/events.ts";
+import type { EventWireValue } from "../_catalog/events.ts";
 import type { WireJson } from "../_catalog/wire_common.ts";
 import {
   decodeChangeScheduleAnswer,
@@ -106,7 +94,6 @@ import {
   makePageCursor,
   makeQuarantineIdFromParts,
   makeTaskRunIdFromUuid,
-  makeWorkerId,
   makeWorkflowRunIdFromUuid,
   taskRunIdToUuid,
   UTF8_ENCODER,
@@ -119,19 +106,19 @@ import { HorsiesDefect, isWireReason, makeInvalidCall, makeLostReply, refusalFro
 import type { WireRefusal } from "./results.ts";
 import { encodeSchemaBytes } from "./schema.ts";
 import { DurationNotWholeMicroseconds, wholeMicrosOrRefusal } from "./units.ts";
-import { dateToMicros, microsToDate, nanosToDate, taskRunStatus, workflowRunStatus } from "./wire_convert.ts";
+import { convertFeedEventNotice, convertWorkflowRunNotice, dateToMicros, microsToDate, taskRunStatus, workflowRunStatus } from "./wire_convert.ts";
 import { brand } from "./types.ts";
+
+export { convertWorkflowRunNotice } from "./wire_convert.ts";
+
+
 import type {
-  BuiltInCode,
-  CancelCause,
+  Applied,
   CheckProblemCode,
   ChildProcessFacts,
   ConfigProblem,
   CreatedByNoRun,
-  DeadlineCause,
-  DeclaredErrorCode,
   Definitions,
-  DroppedByRetention,
   EventAtPosition,
   ExecutionKind,
   Feed,
@@ -143,7 +130,6 @@ import type {
   HealthCheck,
   Limits,
   Ops,
-  Origin,
   Page,
   Quarantine,
   QuarantineReason,
@@ -162,9 +148,6 @@ import type {
   SchedulePattern,
   Schedules,
   ScheduleState,
-  StepKind,
-  StoppedAtStopRequest,
-  SuspectGroup,
   TaskDefinition,
   TaskRunId,
   TaskRunRef,
@@ -176,12 +159,10 @@ import type {
   WorkerStateCode,
   WorkerWithoutSnapshot,
   WorkflowDefinition,
-  WorkflowFailureCause,
   WorkflowRunEvent,
   WorkflowRunId,
   WorkflowRunRef,
   WorkflowRunStateCode,
-  Applied,
   AlreadyInTargetState,
   Found,
   ReplayTestOutcome,
@@ -269,404 +250,6 @@ export function parseWorkerIdTrusted(text: string): WorkerId {
 // =============================================================================
 // Exhaustive event decoders (_catalog/events.ts -> types.ts FeedEvent/WorkflowRunEvent)
 // =============================================================================
-
-function convertRunRefNotice(ref: RunRefNotice): TaskRunId | WorkflowRunId {
-  if (ref.tag === "Task") {
-    return makeTaskRunIdFromUuid(ref.id);
-  }
-
-  return makeWorkflowRunIdFromUuid(ref.id);
-}
-
-function convertOriginNotice(origin: OriginNotice): Origin {
-  switch (origin.tag) {
-    case "SentByCaller":
-      return { kind: "SENT_BY_CALLER" };
-    case "ScheduledFire":
-      return {
-        kind: "SCHEDULED_FIRE",
-        schedule: origin.schedule,
-        fireTime: nanosToDate(origin.fireTime),
-      };
-    case "SentByRun": {
-      const run = convertRunRefNotice(origin.run);
-
-      return origin.step.tag === "Present"
-        ? { kind: "SENT_BY_RUN", run, step: origin.step.value }
-        : { kind: "SENT_BY_RUN", run };
-    }
-
-    case "RerunOf":
-      return {
-        kind: "RERUN_OF",
-        source: convertRunRefNotice(origin.source),
-      };
-    case "EndHookOf": {
-      const run = makeWorkflowRunIdFromUuid(origin.run);
-
-      return origin.step.tag === "Present"
-        ? { kind: "END_HOOK_OF", run, step: origin.step.value }
-        : { kind: "END_HOOK_OF", run };
-    }
-  }
-}
-
-function convertStepKindNotice(kind: StepKindNotice): StepKind {
-  switch (kind) {
-    case "QUEUED_TASK":
-      return "TASK";
-    case "DATABASE_TASK":
-      return "DATABASE_STEP";
-    case "CHILD_WORKFLOW":
-      return "CHILD";
-    case "SIGNAL_REPLY":
-      return "REPLY";
-    case "INLINE_TASK":
-    case "JOIN":
-    case "PUBLISHED_VALUE":
-    case "RECORDED_COMMAND":
-    case "RECORDED_READ":
-    case "RECORDED_VALUE":
-    case "SEND":
-    case "SIGNAL_OR_START":
-    case "SIGNAL_WAIT":
-    case "SIGNAL":
-    case "SLEEP":
-    case "START":
-    case "STOP_STEPS":
-    case "WAIT_FOR_ALL":
-    case "WAIT_FOR_FIRST":
-      return kind;
-  }
-}
-
-function convertFailureNotice(notice: FailureNotice): BuiltInCode | DeclaredErrorCode {
-  if (notice.tag === "BuiltIn") {
-    return notice.code;
-  }
-
-  return { kind: "DECLARED_ERROR_CODE", code: notice.code };
-}
-
-function convertCommandIssuer(cmd: CommandNotice): WorkflowRunId | TaskRunId | undefined {
-  if (cmd.tag === "NoCommand") {
-    return undefined;
-  }
-
-  switch (cmd.issuedBy.tag) {
-    case "Operator":
-      return undefined;
-    case "TaskRun":
-      return makeTaskRunIdFromUuid(cmd.issuedBy.taskRun);
-    case "DurableRun":
-      return makeWorkflowRunIdFromUuid(cmd.issuedBy.workflowRun);
-  }
-}
-
-function convertTaskEndFacts(
-  end: RunEndKind,
-  cause: TaskEndCauseNotice,
-):
-  | { readonly end: "COMPLETED" }
-  | { readonly end: "FAILED"; readonly cause: BuiltInCode | DeclaredErrorCode }
-  | { readonly end: "CANCELLED"; readonly cause: CancelCause | StoppedAtStopRequest }
-  | { readonly end: "DEADLINE_PASSED"; readonly cause: DeadlineCause } {
-  switch (end) {
-    case "COMPLETED":
-      return { end: "COMPLETED" };
-    case "FAILED": {
-      if (cause.tag === "DeclaredError") {
-        return { end: "FAILED", cause: { kind: "DECLARED_ERROR_CODE", code: cause.code } };
-      }
-
-      if (cause.tag === "BuiltIn") {
-        return { end: "FAILED", cause: cause.code };
-      }
-
-      return { end: "FAILED", cause: "UNHANDLED_EXCEPTION" };
-    }
-
-    case "CANCELLED": {
-      if (cause.tag === "StoppedAtStopRequest") {
-        return { end: "CANCELLED", cause: { kind: "STOPPED_AT_STOP_REQUEST" } };
-      }
-
-      if (cause.tag === "Cancel") {
-        return { end: "CANCELLED", cause: cause.cause };
-      }
-
-      return { end: "CANCELLED", cause: "TASK_RUN_CANCELLED_BY_OPERATOR" };
-    }
-
-    case "DEADLINE_PASSED": {
-      if (cause.tag === "Deadline") {
-        return { end: "DEADLINE_PASSED", cause: cause.cause };
-      }
-
-      return { end: "DEADLINE_PASSED", cause: "DEADLINE_PASSED_BEFORE_ATTEMPT" };
-    }
-  }
-}
-
-function convertWorkflowEndFacts(
-  end: RunEndKind,
-  cause: WorkflowEndCauseNotice,
-):
-  | { readonly end: "COMPLETED" }
-  | { readonly end: "FAILED"; readonly cause: BuiltInCode | WorkflowFailureCause | DeclaredErrorCode }
-  | { readonly end: "CANCELLED"; readonly cause: CancelCause }
-  | { readonly end: "DEADLINE_PASSED"; readonly cause: DeadlineCause } {
-  switch (end) {
-    case "COMPLETED":
-      return { end: "COMPLETED" };
-    case "FAILED": {
-      if (cause.tag === "DeclaredError") {
-        return { end: "FAILED", cause: { kind: "DECLARED_ERROR_CODE", code: cause.code } };
-      }
-
-      if (cause.tag === "BuiltIn") {
-        return { end: "FAILED", cause: cause.code };
-      }
-
-      if (cause.tag === "WorkflowFailure") {
-        return { end: "FAILED", cause: cause.cause };
-      }
-
-      return { end: "FAILED", cause: "UNHANDLED_EXCEPTION" };
-    }
-
-    case "CANCELLED": {
-      if (cause.tag === "Cancel") {
-        return { end: "CANCELLED", cause: cause.cause };
-      }
-
-      return { end: "CANCELLED", cause: "CANCELLED_BY_OPERATOR" };
-    }
-
-    case "DEADLINE_PASSED": {
-      if (cause.tag === "Deadline") {
-        return { end: "DEADLINE_PASSED", cause: cause.cause };
-      }
-
-      return { end: "DEADLINE_PASSED", cause: "WORKFLOW_RUN_DEADLINE_PASSED" };
-    }
-  }
-}
-
-function convertTaskRunNotice(notice: TaskRunNotice): FeedEvent {
-  const run = makeTaskRunIdFromUuid(notice.run);
-
-  switch (notice.tag) {
-    case "Sent":
-      return {
-        kind: "TASK_RUN_SENT_EVENT",
-        run,
-        taskName: notice.taskName,
-        origin: convertOriginNotice(notice.origin),
-      };
-    case "Ended":
-      return {
-        kind: "TASK_RUN_ENDED_EVENT",
-        run,
-        ended: convertTaskEndFacts(notice.end, notice.cause),
-      };
-    case "AttemptSuperseded":
-      return {
-        kind: "ATTEMPT_SUPERSEDED_EVENT",
-        run,
-        attempt: notice.attempt,
-        code: convertFailureNotice(notice.code),
-      };
-  }
-}
-
-export function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRunEvent {
-  const run = makeWorkflowRunIdFromUuid(notice.run);
-
-  switch (notice.tag) {
-    case "Started":
-      return {
-        kind: "WORKFLOW_RUN_STARTED_EVENT",
-        run,
-        workflowName: notice.workflowName,
-        workflowVersion: notice.workflowVersion,
-        origin: convertOriginNotice(notice.origin),
-      };
-    case "Ended":
-      return {
-        kind: "WORKFLOW_RUN_ENDED_EVENT",
-        run,
-        ended: convertWorkflowEndFacts(notice.end, notice.cause),
-      };
-    case "SignalAccepted":
-      return {
-        kind: "SIGNAL_ACCEPTED_EVENT",
-        run,
-        signal: notice.signal,
-        delivery: notice.delivery,
-      };
-    case "SignalConsumed":
-      return {
-        kind: "SIGNAL_CONSUMED_EVENT",
-        run,
-        signal: notice.signal,
-        step: notice.step,
-      };
-    case "SignalNotConsumedAtEnd":
-      return {
-        kind: "SIGNAL_NOT_CONSUMED_AT_END_EVENT",
-        run,
-        signal: notice.signal,
-      };
-    case "WakeUpEnded":
-      return {
-        kind: "WAKE_UP_ENDED_EVENT",
-        run,
-        beganAt: nanosToDate(notice.beganAt),
-        endedAt: nanosToDate(notice.endedAt),
-        stepsRecorded: notice.stepsRecorded,
-        generation: Number(notice.generation),
-        worker: makeWorkerId(notice.workerId),
-        endedHow: notice.endedHow,
-        ...(notice.exitKind.tag === "Present" ? { exitKind: notice.exitKind.value } : {}),
-        ...(notice.exitValue.tag === "Present" ? { exitValue: notice.exitValue.value } : {}),
-      };
-    case "StateChanged":
-      return {
-        kind: "WORKFLOW_RUN_STATE_CHANGED_EVENT",
-        run,
-        state: notice.state,
-        cause: notice.cause,
-      };
-    case "Quarantined":
-      return {
-        kind: "WORKFLOW_RUN_QUARANTINED_EVENT",
-        run,
-        quarantineId: makeQuarantineIdFromParts(notice.quarantineSeq, notice.run),
-        reason: notice.reason,
-        since: nanosToDate(notice.since),
-      };
-    case "CommandApplied": {
-      const issuedBy = convertCommandIssuer(notice.command);
-
-      return {
-        kind: "COMMAND_APPLIED_EVENT",
-        run,
-        command: notice.action,
-        ...(notice.reason.tag === "Present" ? { reason: notice.reason.value } : {}),
-        ...(issuedBy !== undefined ? { issuedBy } : {}),
-      };
-    }
-
-    case "EndRequested":
-      return {
-        kind: "END_REQUESTED_EVENT",
-        run,
-        windowEndsAt: nanosToDate(notice.windowEndsAt),
-        reason: notice.reason,
-      };
-    case "EndHookNotStarted":
-      return {
-        kind: "END_HOOK_NOT_STARTED_EVENT",
-        run,
-        ...(notice.step.tag === "Present" ? { step: notice.step.value } : {}),
-        hook: notice.hook,
-        code: notice.cause,
-      };
-    case "StepRecorded":
-      return {
-        kind: "STEP_RECORDED_EVENT",
-        run,
-        step: notice.step,
-        stepKind: convertStepKindNotice(notice.kind),
-        state: notice.state,
-      };
-    case "ChildStepReleased":
-      return {
-        kind: "CHILD_STEP_RELEASED_EVENT",
-        run,
-        step: notice.step,
-        child: makeWorkflowRunIdFromUuid(notice.child),
-      };
-    case "DuplicateInboxItemDropped":
-      return {
-        kind: "DUPLICATE_INBOX_ITEM_DROPPED_EVENT",
-        run,
-        itemKind: notice.itemKind,
-      };
-    case "VersionMoved":
-      return {
-        kind: "VERSION_MOVED_EVENT",
-        run,
-        version: notice.version,
-      };
-    case "VersionMoveRefused":
-      return {
-        kind: "VERSION_MOVE_REFUSED_EVENT",
-        run,
-        version: notice.version,
-        detail: notice.detail,
-      };
-  }
-}
-
-function convertFeedEventNotice(notice: FeedEventNotice): FeedEvent {
-  switch (notice.tag) {
-    case "TaskRun":
-      return convertTaskRunNotice(notice.event);
-    case "WorkflowRun":
-      return convertWorkflowRunNotice(notice.event);
-    case "ChildProcessIncident": {
-      let suspects: readonly SuspectGroup[] | DroppedByRetention;
-
-      if (notice.suspects.tag === "DroppedByRetention") {
-        suspects = { kind: "DROPPED_BY_RETENTION" };
-      } else {
-        suspects = notice.suspects.groups.map((g): SuspectGroup => {
-          if (g.tag === "TaskRuns") {
-            return {
-              name: g.name,
-              count: g.count,
-              alreadySuspects: g.alreadySuspects,
-              runs: g.runs.map((id) => makeTaskRunIdFromUuid(id)),
-            };
-          }
-
-          return {
-            name: g.name,
-            workflowVersion: g.version,
-            count: g.count,
-            alreadySuspects: g.alreadySuspects,
-            runs: g.runs.map((id) => makeWorkflowRunIdFromUuid(id)),
-          };
-        });
-      }
-
-      return {
-        kind: "CHILD_PROCESS_INCIDENT_EVENT",
-        incidentId: Number(notice.incidentId),
-        worker: makeWorkerId(notice.workerId),
-        executionMode: notice.executionMode,
-        exitKind: notice.exitKind,
-        ...(notice.exitValue.tag === "Present" ? { exitValue: notice.exitValue.value } : {}),
-        suspectCount: notice.suspectCount,
-        suspects,
-      };
-    }
-
-    case "ScheduleFireRefused":
-      return {
-        kind: "SCHEDULE_FIRE_REFUSED_EVENT",
-        schedule: notice.schedule,
-        fire: {
-          kind: "FIRE_REFUSED",
-          fireTime: nanosToDate(notice.fireTime),
-          code: notice.code,
-          skippedBefore: notice.skippedBefore,
-        },
-      };
-  }
-}
 
 /** Decode a raw wire JSON notice (from `read_feed`) into a v9 `FeedEvent`. */
 export function decodeFeedEventRaw(rawWire: WireJson): FeedEvent {
@@ -862,10 +445,28 @@ export function convertCommandApplied(ans: WireCommandAppliedAns): Applied | Alr
 
 /** The command outcome of a repaired lost command, for `app.repeat` of `app.ts`. */
 export function decodeRepeatCommandApplied(repaired: RepeatAnsRepaired): Applied | AlreadyInTargetState {
-  // SAFETY: a repaired command answer holds the wire command answer.
-  const ans = (repaired as { readonly answer?: WireCommandAppliedAns | undefined }).answer;
+  // SAFETY: the repaired answer is a wire object of the command repeat; the member is checked here.
+  const answer: unknown = (repaired as { readonly answer?: unknown }).answer;
 
-  return appliedOutcome(ans ?? { kind: "already_in_target_state" }, undefined);
+  if (answer === null || typeof answer !== "object") {
+    throw new HorsiesDefect("app.repeat", "core fact missing: a repaired command answer has no answer member");
+  }
+
+  // SAFETY: the check above narrowed the answer member to a non-null object; its kind is read as unknown.
+  const record = answer as { readonly kind?: unknown; readonly appliedAt?: unknown };
+
+  switch (record.kind) {
+    case "applied":
+      if (typeof record.appliedAt !== "number") {
+        throw new HorsiesDefect("app.repeat", "core fact missing: an applied repaired command answer has no applied_at time");
+      }
+
+      return appliedOutcome({ kind: "applied", appliedAt: record.appliedAt }, undefined);
+    case "already_in_target_state":
+      return appliedOutcome({ kind: "already_in_target_state" }, undefined);
+    default:
+      throw new HorsiesDefect("app.repeat", `core fact unknown: a repaired command answer has kind ${String(record.kind)}`);
+  }
 }
 
 /** `FOUND` with `value`. */

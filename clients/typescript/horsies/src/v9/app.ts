@@ -11,6 +11,8 @@ import { firstSendOptionRefusal } from "./send_option_checks.ts";
 import { runLimitWireOf } from "./run_limit_key.ts";
 import { whileRunning } from "./detached_failures.ts";
 import { scheduleProblems } from "./schedule_checks.ts";
+import { convertProblemList } from "./check_problems.ts";
+import { deadlineFact, onceFact, retentionFact } from "./definitions.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import {
   decodeCallAnswerAnswer,
@@ -147,11 +149,9 @@ import {
 import { createWorkflowContext, HorsiesSuspendSignal } from "./context.ts";
 import type {
   DatabaseStepTaskDefinitionInternal,
-  DeadlineInternal,
   DefinitionsInternal,
   DurableFunctionDefinitionInternal,
   GraphDefinitionInternal,
-  OnceInternal,
   PublishedValueInternal,
   RetentionInternal,
   RunLimitInternal,
@@ -160,7 +160,6 @@ import type {
   TaskImplementationInternal,
   WorkflowImplementationInternal,
 } from "./definitions.ts";
-import { DEFAULT_RETENTION_DAYS } from "./definitions.ts";
 import { buildGraphBlueprintJson } from "./graph.ts";
 import {
   makeChangeToken,
@@ -271,7 +270,6 @@ import type {
   CallName,
   ChangeToken,
   CheckPassed,
-  CheckProblemCode,
   CodecContext,
   CodecRole,
   CodecRoot,
@@ -396,33 +394,14 @@ function makeValueErased(call: CallName): ValueErased {
 
 /** The `ConfigProblem` of one problem that the core reported. */
 function configProblemOf(p: NativeCheckProblem): ConfigProblem {
-  return {
-    severity: p.severity === "FINDING" ? "FINDING" : "PROBLEM",
-    code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ p.code as CheckProblemCode,
-    subject: checkSubject(p.subject),
-    detail: p.detail,
-  };
+  return convertProblemList([p], "app.check")[0];
 }
 
-function convertNativeProblems(
+/** The non-empty problem list of a failed native check, or a defect when the core named none. */
+export function convertNativeProblems(
   raw: ReadonlyArray<NativeCheckProblem> | null | undefined,
 ): readonly [ConfigProblem, ...ConfigProblem[]] {
-  const list: ConfigProblem[] = (raw ?? []).map(configProblemOf);
-
-  const first = list[0];
-
-  if (first === undefined) {
-    return [
-      {
-        severity: "PROBLEM",
-        code: "VALUE_OUT_OF_BOUND",
-        subject: checkSubject("horsies"),
-        detail: "configuration check failed",
-      },
-    ];
-  }
-
-  return [first, ...list.slice(1)];
+  return convertProblemList(raw, "app.check");
 }
 
 // =============================================================================
@@ -712,7 +691,7 @@ export function encodeTaskResultToNativeAnswer(
   return returnNotATaskResultAnswer("task body returned an invalid TaskResult");
 }
 
-function encodeDurableResultToNativeAnswer(
+export function encodeDurableResultToNativeAnswer(
   result: unknown,
   outputSchema: Schema<unknown>,
   declaredErrors: readonly AnyErrorDefinition[],
@@ -736,25 +715,35 @@ function encodeDurableResultToNativeAnswer(
   const rec = result as Record<string | symbol, unknown>;
 
   if (rec[brand] === "NewSegment" || rec["kind"] === "NEW_SEGMENT") {
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    const carry = (rec["_carry"] ?? rec["carry"]) as Uint8Array | undefined;
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    const targetVersion = (rec["_targetVersion"] ?? rec["targetVersion"]) as number | null | undefined;
+    const carry = rec["_carry"] ?? rec["carry"];
+
+    if (!(carry instanceof Uint8Array)) {
+      throw new HorsiesDefect("durable body", "core fact missing: a NewSegment body result names no carry bytes");
+    }
+
+    const rawTargetVersion = rec["_targetVersion"] ?? rec["targetVersion"];
+
+    if (rawTargetVersion !== undefined && rawTargetVersion !== null && typeof rawTargetVersion !== "number") {
+      throw new HorsiesDefect("durable body", "core fact broken: a NewSegment body result names a target version that is not a number");
+    }
 
     return {
       kind: "NEW_SEGMENT",
-      carry: carry ?? new Uint8Array(0),
-      ...(targetVersion !== null && targetVersion !== undefined ? { targetVersion } : {}),
+      carry,
+      ...(typeof rawTargetVersion === "number" ? { targetVersion: rawTargetVersion } : {}),
     };
   }
 
   if (rec[brand] === "EndRunCancelled" || rec["kind"] === "END_RUN_CANCELLED") {
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    const commandId = (rec["_commandId"] ?? rec["commandId"]) as string | undefined;
+    const commandId = rec["_commandId"] ?? rec["commandId"];
+
+    if (typeof commandId !== "string") {
+      throw new HorsiesDefect("durable body", "core fact missing: an EndRunCancelled body result names no command id");
+    }
 
     return {
       kind: "CANCELLED_BY_END_REQUEST",
-      commandId: commandId ?? "",
+      commandId,
     };
   }
 
@@ -1209,18 +1198,19 @@ function getWorkflowRefMeta(ref: WorkflowRunRef<unknown, unknown, unknown>): {
   };
 }
 
-function encodeRetentionOption(
+export function encodeRetentionOption(
   retention: Retention | undefined,
   fallback: RetentionInternal | undefined,
 ): SendTaskReqItemRetention {
-  // Stopgap until the sends read the `defaultRetention` of `Definitions`: a definition with no retention keeps 7 days.
-  const ret = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ retention as unknown as RetentionInternal | undefined) ?? fallback ?? { _kind: "PERIOD", _days: DEFAULT_RETENTION_DAYS };
+  const chosen = retention ?? fallback;
 
-  if (ret._kind === "FOREVER") {
-    return { kind: "forever" };
+  if (chosen === undefined) {
+    throw new HorsiesDefect("Retention", "a send names no retention and no definition retention");
   }
 
-  return { kind: "days", days: ret._days ?? 1 };
+  const fact = retentionFact(chosen);
+
+  return fact.kind === "FOREVER" ? { kind: "forever" } : { kind: "days", days: fact.days };
 }
 
 function encodeDueOption(delay: Duration | Date | undefined): SendTaskReqItemDue {
@@ -1235,36 +1225,19 @@ function encodeDueOption(delay: Duration | Date | undefined): SendTaskReqItemDue
   return { kind: "after", delay: durationToMicros(delay, "delay") };
 }
 
-function encodeTaskDeadlineOption(deadline: Deadline | undefined): SendTaskReqItemDeadline | null {
+export function encodeTaskDeadlineOption(deadline: Deadline | undefined): SendTaskReqItemDeadline | null {
   if (deadline === undefined) {
     return null;
   }
 
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const d = deadline as unknown as Partial<DeadlineInternal> & {
-    readonly _startBy?: Duration | Date | undefined;
-  };
+  const fact = deadlineFact(deadline);
+  const scope = fact.scope === "BEFORE_EVERY_ATTEMPT" ? "every_attempt" : "first_attempt";
 
-  const scope: "first_attempt" | "every_attempt" =
-    d._scope === "BEFORE_EVERY_ATTEMPT" ? "every_attempt" : "first_attempt";
-
-  if (d._kind === "AT" && d._instant !== undefined) {
-    return { kind: "at", at: dateToMicros(d._instant), scope };
+  if (fact.kind === "AT") {
+    return { kind: "at", at: dateToMicros(fact.instant), scope };
   }
 
-  if (d._kind === "AFTER" && d._duration !== undefined) {
-    return { kind: "after_due", after: durationToMicros(d._duration, "deadline"), scope };
-  }
-
-  if (d._startBy instanceof Date) {
-    return { kind: "at", at: dateToMicros(d._startBy), scope };
-  }
-
-  if (d._startBy !== undefined) {
-    return { kind: "after_due", after: durationToMicros(d._startBy, "deadline"), scope };
-  }
-
-  return null;
+  return { kind: "after_due", after: durationToMicros(fact.duration, "deadline"), scope };
 }
 
 function encodeWorkflowDeadlineOption(
@@ -1281,25 +1254,16 @@ function encodeWorkflowDeadlineOption(
   return { kind: "after_due", after: durationToMicros(deadline, "deadline") };
 }
 
-function encodeOnceOption(key: Once | undefined): SendTaskReqItemKey | null {
+export function encodeOnceOption(key: Once | undefined): SendTaskReqItemKey | null {
   if (key === undefined) {
     return null;
   }
 
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const o = key as unknown as OnceInternal;
+  const fact = onceFact(key);
 
-  if (o._windowKind === "FOREVER") {
-    return { key: o._key, keep: { kind: "forever" } };
-  }
-
-  return {
-    key: o._key,
-    keep: {
-      kind: "window",
-      keep: o._window !== undefined ? durationToMicros(o._window, "key.window") : 0,
-    },
-  };
+  return fact.keep.kind === "FOREVER"
+    ? { key: fact.key, keep: { kind: "forever" } }
+    : { key: fact.key, keep: { kind: "window", keep: durationToMicros(fact.keep.duration, "key.window") } };
 }
 
 function encodeRunLimitOption(

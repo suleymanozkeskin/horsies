@@ -933,24 +933,29 @@ export function reviveFailedStep(
   return reviveCoreEnd(code, message, rawData, requireEndedAt(site, `a failed step (${code})`, facts), "STEP", ledger);
 }
 
-function parseDateOpt(raw: unknown): Date {
-  if (raw instanceof Date) {
-    return raw;
-  }
+function parseDateOpt(raw: unknown, subject: string, field: string): Date {
+  let date: Date | undefined;
 
-  if (typeof raw === "string") {
+  if (raw instanceof Date) {
+    date = raw;
+  } else if (typeof raw === "string") {
     const ms = Date.parse(raw);
 
     if (!Number.isNaN(ms)) {
-      return new Date(ms);
+      date = new Date(ms);
     }
+  } else if (typeof raw === "number" && Number.isFinite(raw)) {
+    date = new Date(raw > MICROSECOND_TIMESTAMP_THRESHOLD ? Math.trunc(raw / 1_000) : raw);
   }
 
-  if (typeof raw === "number") {
-    return new Date(raw > MICROSECOND_TIMESTAMP_THRESHOLD ? Math.trunc(raw / 1_000) : raw);
+  if (date === undefined || Number.isNaN(date.getTime())) {
+    throw new HorsiesDefect(
+      subject,
+      `core fact broken: the ${field} instant ${raw === undefined ? "is absent" : JSON.stringify(raw)} does not parse`,
+    );
   }
 
-  return new Date(0);
+  return date;
 }
 
 function nodeEndedFacts(obj: Record<string, unknown>): EndedFacts {
@@ -1015,6 +1020,21 @@ function endJoinNotMetOfDetail(data: unknown, endedAt: Date, message?: string): 
   };
 }
 
+/** The message of a failed outcome: `undefined` when the core gave none; a non-text member is a defect. */
+function errorMessageOf(obj: Record<string, unknown>): string | undefined {
+  const raw = obj["error_message"] ?? obj["errorMessage"] ?? obj["message"];
+
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+
+  if (typeof raw !== "string") {
+    throw new HorsiesDefect("h.nodeOutcome", `core fact broken: the message of a failed outcome is not text (${String(raw)})`);
+  }
+
+  return raw;
+}
+
 function reviveNodeOutcome(
   raw: unknown,
   outputSchema: SchemaInternal<unknown>,
@@ -1075,7 +1095,7 @@ function reviveNodeOutcome(
     }
 
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    return schemaOk(notCompleted(endReason("DEADLINE_PASSED", rawCause as DeadlineCause, "the deadline passed", parseDateOpt(rawEndedAt))));
+    return schemaOk(notCompleted(endReason("DEADLINE_PASSED", rawCause as DeadlineCause, "the deadline passed", parseDateOpt(rawEndedAt, "h.nodeOutcome", "ended_at"))));
   }
 
   if (kind === "END_JOIN_NOT_MET") {
@@ -1089,8 +1109,13 @@ function reviveNodeOutcome(
     }
 
     const rawNotCompleted = obj["not_completed"] ?? obj["notCompleted"] ?? obj["failed_members"] ?? obj["failedMembers"];
-    const unmetNodes = Array.isArray(rawNotCompleted) ? rawNotCompleted.map(String) : [];
-    const total = typeof obj["total"] === "number" ? obj["total"] : unmetNodes.length;
+
+    if (!Array.isArray(rawNotCompleted) || typeof obj["total"] !== "number") {
+      throw new HorsiesDefect(
+        "h.nodeOutcome",
+        "core NodeOutcome JSON omits not_completed or total on END_JOIN_NOT_MET",
+      );
+    }
 
     const joinNotMet: EndJoinNotMet = {
       kind: "END_JOIN_NOT_MET",
@@ -1098,9 +1123,9 @@ function reviveNodeOutcome(
       retry: "NEVER",
       subject: endReasonSubject("WAIT"),
       detail: "every node ended and the completion join did not hold",
-      notCompleted: unmetNodes,
-      total,
-      endedAt: parseDateOpt(rawEndedAt),
+      notCompleted: rawNotCompleted.map(String),
+      total: obj["total"],
+      endedAt: parseDateOpt(rawEndedAt, "h.nodeOutcome", "ended_at"),
     };
 
     // SAFETY: an unmet end join is a reason of the outcome of a graph run.
@@ -1125,7 +1150,7 @@ function reviveNodeOutcome(
       subject: endReasonSubject("WAIT"),
       detail: "the parent run ended and released the child run of the step",
       child: makeWorkflowRunIdFromWire(childText),
-      releasedAt: parseDateOpt(releasedAt),
+      releasedAt: parseDateOpt(releasedAt, "h.nodeOutcome", "released_at"),
     };
 
     // SAFETY: a released child step is a reason of the outcome of a child workflow node.
@@ -1133,9 +1158,14 @@ function reviveNodeOutcome(
   }
 
   if (kind === "ERR" || kind === "FAILED" || kind === "SYSTEM_FAILURE" || kind === "DECLARED_ERROR") {
-    const code = String(obj["error_code"] ?? obj["errorCode"] ?? obj["code"] ?? "UNHANDLED_EXCEPTION");
-    const message = String(obj["error_message"] ?? obj["errorMessage"] ?? obj["message"] ?? "");
-    const unmet = endJoinNotMetOfErrorObject(code, obj);
+    const rawCode = obj["error_code"] ?? obj["errorCode"] ?? obj["code"];
+
+    if (typeof rawCode !== "string") {
+      throw new HorsiesDefect("h.nodeOutcome", "core NodeOutcome JSON omits error_code on a failed outcome");
+    }
+
+    const message = errorMessageOf(obj);
+    const unmet = endJoinNotMetOfErrorObject(rawCode, obj);
 
     if (unmet !== undefined) {
       return schemaOk(notCompleted(unmet));
@@ -1144,7 +1174,7 @@ function reviveNodeOutcome(
     // SAFETY: declared/system error union matches the validated error payload.
     return reviveFailedStep(
       "h.nodeOutcome",
-      code,
+      rawCode,
       message,
       obj["error_data"] ?? obj["errorData"] ?? obj["data"],
       errors,
@@ -1155,7 +1185,7 @@ function reviveNodeOutcome(
   // Already a declared error object `{ kind: "DECLINED", ... }`
   // SAFETY: declared/system error union matches the validated error payload.
   // SAFETY: a declared error or a built-in failure is an outcome that has a `kind`.
-  return reviveDeclaredOrSystemError(rawKind, String(obj["message"] ?? ""), obj, errors, nodeEndedFacts(obj).endedAt) as SchemaResult<RevivedOutcome>;
+  return reviveDeclaredOrSystemError(rawKind, errorMessageOf(obj), obj, errors, nodeEndedFacts(obj).endedAt) as SchemaResult<RevivedOutcome>;
 }
 
 /** A revived outcome of a run, step or node: `COMPLETED`, a declared error, or `NOT_COMPLETED`. */
@@ -1253,7 +1283,7 @@ function hookOutcomeAsNodeOutcome(obj: Record<string, unknown>): SchemaResult<Re
       return schemaOk({
         kind: "FAILED",
         error_code: storedOutcome["code"],
-        error_message: storedOutcome["message"] ?? "",
+        ...(typeof storedOutcome["message"] === "string" ? { error_message: storedOutcome["message"] } : {}),
         error_data: storedOutcome["data"],
         ended_at: endedAt,
         cancel_cause: endCause["kind"] === "CANCEL" ? endCause["code"] : undefined,
@@ -1269,7 +1299,7 @@ function hookOutcomeAsNodeOutcome(obj: Record<string, unknown>): SchemaResult<Re
           return schemaOk({
             kind: "FAILED",
             error_code: endCause["code"],
-            error_message: endCause["reason"] ?? "",
+            ...(typeof endCause["reason"] === "string" ? { error_message: endCause["reason"] } : {}),
             ended_at: endedAt,
           });
         default:
@@ -1319,6 +1349,11 @@ function reviveRunEndHookInput(
 
   const runId = hookMemberText(obj, "run_id");
   const workflowName = hookMemberText(obj, "workflow_name");
+  const form = obj["form"];
+
+  if (form !== "DURABLE_FUNCTION" && form !== "GRAPH") {
+    return hookMalformed("end hook input: member form is neither DURABLE_FUNCTION nor GRAPH");
+  }
 
   if (!runId.ok) {
     return runId;
@@ -1343,11 +1378,12 @@ function reviveRunEndHookInput(
   const endKind = deriveRunEndKind(outcome.value, obj["end_kind"]);
 
   return schemaOk({
-    // SAFETY: a hook of a durable function and a hook of a graph take the same input; the form is not stored in it.
+    // SAFETY: the wire text names the form of the workflow run and a hook of either form takes the same input.
     run: makeWorkflowRunRef(
       makeWorkflowRunIdFromWire(runId.value),
       { name: workflowName.value, version: workflowVersion },
       true,
+      form,
     ) as RunEndHookInput<unknown, unknown, unknown>["run"],
     input: input.value,
     end: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ outcome.value as RunEndHookInput<unknown, unknown, unknown>["end"],
@@ -1406,7 +1442,7 @@ function reviveStepEndHookInput(
         subject: endReasonSubject("STEP"),
         detail: "the parent run ended and released the child run of the step",
         child: makeWorkflowRunIdFromWire(childId),
-        releasedAt: parseDateOpt(obj["ended_at"]),
+        releasedAt: parseDateOpt(obj["ended_at"], "h.stepEndHookInput", "ended_at"),
       }),
       endKind: "CHILD_RELEASED",
     });

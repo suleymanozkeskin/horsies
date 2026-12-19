@@ -3,7 +3,7 @@
 //! installation reset CLI bridge.
 
 use chrono::{DateTime, Utc};
-use horsies_core::check::{check_definitions, DefinitionInputs};
+use horsies_core::check::{check_definitions, schedule_pattern_text_problems, DefinitionInputs};
 use horsies_core::client::{ClientFamily, ConnectInputs, PoolProfile};
 use horsies_core::definitions::{fire_times_between, parse_schedule_pattern, WorkflowForm};
 use horsies_core::host::{
@@ -517,6 +517,31 @@ pub fn lost_call_runs(text: String) -> Envelope<NativeLostCallRunsOutcome> {
                 err.to_string(),
             )),
         }
+    })
+}
+
+/// The check problems of the pattern texts of code schedules: each entry has the name of the schedule and the
+/// pattern text. The core names the code of each refused pattern (`CRON_EXPRESSION_MALFORMED`,
+/// `DURATION_NOT_WHOLE_SECONDS`, or `VALUE_OUT_OF_BOUND`).
+#[napi(ts_return_type = "NativeEnvelope<Vec<NativeCheckProblem>>")]
+pub fn schedule_pattern_problems(
+    schedule_names: Vec<String>,
+    schedule_patterns: Vec<String>,
+) -> Envelope<Vec<NativeCheckProblem>> {
+    sync_call("schedule_pattern_problems", || {
+        if schedule_names.len() != schedule_patterns.len() {
+            panic!(
+                "client defect: schedule_pattern_problems got {} names and {} patterns",
+                schedule_names.len(),
+                schedule_patterns.len()
+            );
+        }
+        let problems = schedule_pattern_text_problems(
+            schedule_names
+                .into_iter()
+                .zip(schedule_patterns.into_iter()),
+        );
+        Envelope::Value(native_check_problems(&problems))
     })
 }
 

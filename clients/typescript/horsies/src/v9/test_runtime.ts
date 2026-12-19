@@ -15,6 +15,7 @@ import {
   encodeTestStep,
 } from "../_catalog/wire_test_runtime.ts";
 import { createHorsiesApp, createHostCallbacks, firstScheduleProblems, encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "./app.ts";
+import { convertProblemList } from "./check_problems.ts";
 import { createAttempt } from "./attempt.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type {
@@ -46,7 +47,6 @@ import type {
   Attempt,
   CallerTransaction,
   CallName,
-  CheckProblemCode,
   ConfigProblem,
   CrashPoint,
   DatabaseStepTaskDefinition,
@@ -93,30 +93,10 @@ function invalidConfigOf(problems: readonly [ConfigProblem, ...ConfigProblem[]])
   };
 }
 
-function convertProblems(
+export function convertProblems(
   raw: ReadonlyArray<NativeCheckProblem> | null | undefined,
 ): readonly [ConfigProblem, ...ConfigProblem[]] {
-  const list: ConfigProblem[] = (raw ?? []).map((p) => ({
-    severity: p.severity === "FINDING" ? "FINDING" : "PROBLEM",
-    code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ p.code as CheckProblemCode,
-    subject: checkSubject(p.subject),
-    detail: p.detail,
-  }));
-
-  const first = list[0];
-
-  if (first === undefined) {
-    return [
-      {
-        severity: "PROBLEM",
-        code: "VALUE_OUT_OF_BOUND",
-        subject: checkSubject("TestRuntime"),
-        detail: "invalid configuration",
-      },
-    ];
-  }
-
-  return [first, ...list.slice(1)];
+  return convertProblemList(raw, "TestRuntime");
 }
 
 function buildTestRuntimeInstance(

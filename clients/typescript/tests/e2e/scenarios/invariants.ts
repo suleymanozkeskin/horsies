@@ -1127,6 +1127,8 @@ export async function checkBodyStartsAfterCrash(
   options: {
     readonly lostByLabel: ReadonlyMap<string, ReadonlySet<number>>;
     readonly mayStartFewer?: ReadonlySet<string>;
+    /** Bodies whose ledger rows carry one fixed attempt number (a database step body has no attempt facts). */
+    readonly fixedAttemptBodies?: ReadonlySet<string>;
   },
 ): Promise<number> {
   const starts = await ledger.bodyStarts(url);
@@ -1152,18 +1154,24 @@ export async function checkBodyStartsAfterCrash(
     const startsHere = starts.filter((start) => start.body === body && start.key === name);
     const attempts = startsHere.map((start) => start.attempt);
 
-    assert.equal(
-      new Set(attempts).size,
-      attempts.length,
-      `${label}: body started twice in one attempt: ${JSON.stringify(startsHere)}`,
-    );
+    const fixedAttempt = options.fixedAttemptBodies?.has(body) === true;
+
+    if (!fixedAttempt) {
+      assert.equal(
+        new Set(attempts).size,
+        attempts.length,
+        `${label}: body started twice in one attempt: ${JSON.stringify(startsHere)}`,
+      );
+    }
 
     const lowest = options.mayStartFewer?.has(label) === true ? count - 1 : count;
     const actual = counted.get(label) ?? 0;
 
     assert.ok(actual >= lowest, `${label}: ${String(actual)} starts, at least ${String(lowest)} expected`);
 
-    if (actual > count) {
+    if (actual > count && fixedAttempt) {
+      extra += actual - count;
+    } else if (actual > count) {
       const explained = sortedNumber([...lost].filter((number) => attempts.includes(number)));
 
       assert.equal(
@@ -1174,12 +1182,14 @@ export async function checkBodyStartsAfterCrash(
       extra += actual - count;
     }
 
-    for (const lostNumber of sortedNumber(lost)) {
-      if (attempts.includes(lostNumber)) {
-        assert.ok(
-          attempts.includes(lostNumber + 1),
-          `${label}: attempt ${String(lostNumber)} started its body and was lost, but attempt ${String(lostNumber + 1)} has no body start: ${JSON.stringify(startsHere)}`,
-        );
+    if (!fixedAttempt) {
+      for (const lostNumber of sortedNumber(lost)) {
+        if (attempts.includes(lostNumber)) {
+          assert.ok(
+            attempts.includes(lostNumber + 1),
+            `${label}: attempt ${String(lostNumber)} started its body and was lost, but attempt ${String(lostNumber + 1)} has no body start: ${JSON.stringify(startsHere)}`,
+          );
+        }
       }
     }
   }

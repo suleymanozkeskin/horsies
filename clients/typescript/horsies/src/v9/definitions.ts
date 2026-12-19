@@ -517,6 +517,126 @@ export const Once: OnceApi = Object.freeze(
   }),
 );
 
+
+// The facts that the option builders `Deadline`, `Once` and `Retention` put into a value. An option that was not built
+// by its builder holds no facts: the encoders must refuse it instead of sending a made-up value.
+
+export type DeadlineScope = "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT";
+
+export type DeadlineFact =
+  | { readonly kind: "AT"; readonly instant: Date; readonly scope: DeadlineScope }
+  | { readonly kind: "AFTER"; readonly duration: Duration; readonly scope: DeadlineScope };
+
+export type OnceKeep =
+  | { readonly kind: "FOREVER" }
+  | { readonly kind: "PERIOD"; readonly duration: Duration };
+
+export interface OnceFact {
+  readonly key: string;
+  readonly keep: OnceKeep;
+}
+
+export type RetentionFact =
+  | { readonly kind: "FOREVER" }
+  | { readonly kind: "PERIOD"; readonly days: number };
+
+function optionObject(value: unknown, owner: string, builder: string): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new HorsiesDefect(owner, `expected a value built by ${builder}`);
+  }
+
+  // SAFETY: the check above narrowed the option to a non-null, non-array object.
+  return value as Record<string, unknown>;
+}
+
+/** The facts of a `Deadline` built by `Deadline.firstAttempt` or `Deadline.everyAttempt`. */
+export function deadlineFact(deadline: unknown): DeadlineFact {
+  const d = optionObject(deadline, "Deadline", "Deadline.firstAttempt / Deadline.everyAttempt");
+  const scope = d["_scope"];
+
+  if (scope !== "BEFORE_FIRST_ATTEMPT" && scope !== "BEFORE_EVERY_ATTEMPT") {
+    throw new HorsiesDefect(
+      "Deadline",
+      `the deadline has scope ${String(scope)}, which is neither BEFORE_FIRST_ATTEMPT nor BEFORE_EVERY_ATTEMPT`,
+    );
+  }
+
+  const kind = d["_kind"];
+
+  if (kind === "AT") {
+    const instant = d["_instant"];
+
+    if (!(instant instanceof Date) || Number.isNaN(instant.getTime())) {
+      throw new HorsiesDefect("Deadline", "a deadline of kind AT names no valid instant: it was not built by Deadline.firstAttempt / Deadline.everyAttempt");
+    }
+
+    return { kind: "AT", instant, scope };
+  }
+
+  if (kind === "AFTER") {
+    const duration = d["_duration"];
+
+    if (duration === undefined || duration === null) {
+      throw new HorsiesDefect("Deadline", "a deadline of kind AFTER names no duration: it was not built by Deadline.firstAttempt / Deadline.everyAttempt");
+    }
+
+    // SAFETY: the field is a Duration of the builder; `durationToMicros` checks its shape.
+    return { kind: "AFTER", duration: duration as Duration, scope };
+  }
+
+  throw new HorsiesDefect("Deadline", `the deadline has kind ${String(kind)}, which is neither AT nor AFTER`);
+}
+
+/** The facts of a `Once` built by `Once(...)` or `Once.forever`. */
+export function onceFact(key: unknown): OnceFact {
+  const k = optionObject(key, "Once", "Once(key, { keep }) / Once.forever(key)");
+  const keyText = k["_key"];
+
+  if (typeof keyText !== "string") {
+    throw new HorsiesDefect("Once", "a key names no key text: it was not built by Once / Once.forever");
+  }
+
+  const windowKind = k["_windowKind"];
+
+  if (windowKind === "FOREVER") {
+    return { key: keyText, keep: { kind: "FOREVER" } };
+  }
+
+  if (windowKind === "PERIOD") {
+    const duration = k["_window"];
+
+    if (duration === undefined || duration === null) {
+      throw new HorsiesDefect("Once", "a period key names no window: it was not built by Once(key, { keep })");
+    }
+
+    // SAFETY: the field is a Duration of the builder; `durationToMicros` checks its shape.
+    return { key: keyText, keep: { kind: "PERIOD", duration: duration as Duration } };
+  }
+
+  throw new HorsiesDefect("Once", `the key has window kind ${String(windowKind)}, which is neither FOREVER nor PERIOD`);
+}
+
+/** The facts of a `Retention` built by `Retention.days` or `Retention.forever`. */
+export function retentionFact(retention: unknown): RetentionFact {
+  const r = optionObject(retention, "Retention", "Retention.days / Retention.forever");
+
+  if (r["_kind"] === "FOREVER") {
+    return { kind: "FOREVER" };
+  }
+
+  if (r["_kind"] !== "PERIOD") {
+    throw new HorsiesDefect("Retention", `the retention has kind ${String(r["_kind"])}, which is neither FOREVER nor PERIOD`);
+  }
+
+  const days = r["_days"];
+
+  if (typeof days !== "number") {
+    throw new HorsiesDefect("Retention", "a period retention holds no days: it was not built by Retention.days");
+  }
+
+  return { kind: "PERIOD", days };
+}
+
 export function definePublishedValue<V>(declaration: {
   readonly name: string;
   readonly value: Schema<V>;

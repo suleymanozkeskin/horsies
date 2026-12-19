@@ -10,6 +10,7 @@ import type { SchemaInternal } from "./schema.ts";
 import { durationToMicros } from "./units.ts";
 import type { RunLimitInternal } from "./definitions.ts";
 import { limitKeyJsonText } from "./run_limit_key.ts";
+import { deadlineFact } from "./definitions.ts";
 import { brand } from "./types.ts";
 import type {
   Deadline,
@@ -465,23 +466,13 @@ function encodeTaskDeadline(deadline: Deadline | undefined): unknown {
     return null;
   }
 
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const d = deadline as unknown as {
-    readonly _kind: "AT" | "AFTER";
-    readonly _instant?: Date;
-    readonly _duration?: Duration;
-    readonly _scope: "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT";
-  };
+  const fact = deadlineFact(deadline);
 
-  if (d._kind === "AT" && d._instant !== undefined) {
-    return { AT: { instant: d._instant.toISOString(), scope: d._scope } };
+  if (fact.kind === "AT") {
+    return { AT: { instant: fact.instant.toISOString(), scope: fact.scope } };
   }
 
-  if (d._kind === "AFTER" && d._duration !== undefined) {
-    return { AFTER_DUE: { micros: durationToMicros(d._duration, "deadline"), scope: d._scope } };
-  }
-
-  return null;
+  return { AFTER_DUE: { micros: durationToMicros(fact.duration, "deadline"), scope: fact.scope } };
 }
 
 function encodeChildDeadline(deadline: Duration | undefined): unknown {
@@ -492,7 +483,7 @@ function encodeChildDeadline(deadline: Duration | undefined): unknown {
   return { AFTER_DUE: { micros: durationToMicros(deadline, "deadline") } };
 }
 
-function encodeEndHooks(hooks: readonly unknown[] | undefined): readonly unknown[] {
+export function encodeEndHooks(hooks: readonly unknown[] | undefined): readonly unknown[] {
   if (hooks === undefined || hooks.length === 0) {
     return [];
   }
@@ -508,9 +499,13 @@ function encodeEndHooks(hooks: readonly unknown[] | undefined): readonly unknown
     };
 
     if (h._kind === "TASK") {
+      if (h._taskName === undefined) {
+        throw new HorsiesDefect("EndHook", "a task end hook names no task: it was not built by EndHook.task");
+      }
+
       return {
         TASK: {
-          task_name: h._taskName ?? "",
+          task_name: h._taskName,
           deadline:
             h._deadline !== undefined
               ? { AFTER_END: { micros: durationToMicros(h._deadline, "endHooks.deadline") } }
@@ -519,10 +514,18 @@ function encodeEndHooks(hooks: readonly unknown[] | undefined): readonly unknown
       };
     }
 
+    if (h._kind !== "WORKFLOW") {
+      throw new HorsiesDefect("EndHook", `an end hook has kind ${String(h._kind)}, which is neither TASK nor WORKFLOW`);
+    }
+
+    if (h._workflowName === undefined || h._workflowVersion === undefined) {
+      throw new HorsiesDefect("EndHook", "a workflow end hook names no workflow version: it was not built by EndHook.workflow");
+    }
+
     return {
       WORKFLOW_VERSION: {
-        workflow_name: h._workflowName ?? "",
-        version: h._workflowVersion ?? 1,
+        workflow_name: h._workflowName,
+        version: h._workflowVersion,
       },
     };
   });

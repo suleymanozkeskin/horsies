@@ -8,7 +8,7 @@ import { describe, it } from "node:test";
 import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
 import { createWorkflowContext, decodeStepOutcome } from "../../horsies/src/v9/context.ts";
 import type { WorkflowContextWithLedger } from "../../horsies/src/v9/context.ts";
-import { defineDurableFunction, defineError, defineTask, EndRequest, Queue } from "../../horsies/src/v9/definitions.ts";
+import { defineDurableFunction, defineError, defineTask, EndRequest, Once, Queue } from "../../horsies/src/v9/definitions.ts";
 import { makeTaskRunIdFromUuid } from "../../horsies/src/v9/ids.ts";
 import { HorsiesDefect } from "../../horsies/src/v9/results.ts";
 import { h } from "../../horsies/src/v9/schema.ts";
@@ -225,7 +225,7 @@ describe("recorded writes", () => {
   it("a key conflict gives KEY_CONFLICT with the run that holds the key", async () => {
     const refusal = { kind: "key_conflict", key_digest: OTHER_RUN_UUID, existing_run_id: RUN_UUID, existing: { kind: "open" } };
     const ctx = contextAnswering({ answer: { kind: "refused", refusal } });
-    const sent = await ctx.sendKeyed(reserve, { sku: "s1" }, { key: wire({}) });
+    const sent = await ctx.sendKeyed(reserve, { sku: "s1" }, { key: Once("conflict-key", { keep: Duration.hours(1) }) });
 
     assert.equal(sent.kind, "KEY_CONFLICT");
   });

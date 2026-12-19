@@ -231,12 +231,21 @@ function serializeHookTarget(hook: EndHookInternal<unknown>): unknown {
   return { kind: "WORKFLOW_VERSION", workflow_name: hook._workflowName, version: hook._workflowVersion };
 }
 
-function serializeWaitTarget(target: { readonly kind: string; readonly name: string }): unknown {
-  return target.kind === "TASK" ||
-    target.kind === "DATABASE_STEP_TASK" ||
-    target.kind === "DATABASE_STEP"
-    ? { kind: "TASK", name: target.name }
-    : { kind: "WORKFLOW", name: target.name };
+export function serializeWaitTarget(target: { readonly kind: string; readonly name: string }): unknown {
+  switch (target.kind) {
+    case "TASK":
+    case "DATABASE_STEP_TASK":
+    case "DATABASE_STEP":
+      return { kind: "TASK", name: target.name };
+    case "DURABLE_FUNCTION":
+    case "GRAPH":
+      return { kind: "WORKFLOW", name: target.name };
+    default:
+      throw new HorsiesDefect(
+        "WaitTarget",
+        `the wait target kind ${JSON.stringify(target.kind)} is not a task or workflow definition`,
+      );
+  }
 }
 
 function serializeClusterSettings(cluster: Cluster | undefined): unknown {

@@ -106,11 +106,13 @@ async function placeOrder(
       let rolledBack = false;
 
       try {
-        await app.inTransaction(connection, async (tx) => {
-          await tx.connection.query("INSERT INTO e2e_orders (order_id) VALUES ($1)", [orderId]);
-          raw = await txCalls(tx, prog, orderId);
-          throw rollback;
-        });
+        H.ignore(
+          await app.inTransaction(connection, async (tx) => {
+            await tx.connection.query("INSERT INTO e2e_orders (order_id) VALUES ($1)", [orderId]);
+            raw = await txCalls(tx, prog, orderId);
+            throw rollback;
+          }),
+        );
       } catch (error) {
         caught = error;
         rolledBack = error === rollback;

@@ -4,12 +4,8 @@
 // task. At each crash point the engine dies, a fresh worker takes over, the test drives the clock and the signals, and
 // the batch ends with the same report and the effects of the point.
 //
-// Known core bug (the Python original marks BEFORE_DATABASE_STEP_COMMIT strict xfail): the armed crash
-// BEFORE_DATABASE_STEP_COMMIT never fires for the database step of a durable function on the test runtime: every order
-// runs its database step body once, the worker is not replaced, no wake-up is lost. The `finish_attempt_tx` path runs
-// in a task that does not carry the crash plan of the test runtime (core/src/test_runtime/crash.rs CRASH_PLAN is a
-// task-local). Smallest reproduction: this test with the point BEFORE_DATABASE_STEP_COMMIT alone. That case stays
-// `test.failing` until the core bug is fixed.
+// At the database step commit point the armed crash fires inside the wake-up: its body runs again in the replaced
+// wake-up and past its commit a second time, while the step row is committed once.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -83,8 +79,8 @@ const EFFECT_OF_POINT: Readonly<Record<H.CrashPoint, Effect>> = {
   AFTER_WAKE_UP_SLICE_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 0 },
   // The frontier of a wake-up is written; its wake-up did not end.
   AFTER_FRONTIER_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 1 },
-  // The database step dies before its commit: it runs again, and its row is committed once.
-  BEFORE_DATABASE_STEP_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 0, extraDatabaseSteps: 1 },
+  // The database step dies before its commit: its wake-up is lost, the body runs again, and its row is committed once.
+  BEFORE_DATABASE_STEP_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 1, extraDatabaseSteps: 1 },
   // The program never quarantines a run: the point is never reached and the armed crash stays armed.
   AFTER_QUARANTINE_COMMIT: { workerReplaced: false, lostAttempts: 0, lostWakeUps: 0 },
   // The end of a run is written; the engine dies before it tells anyone: the end stands.
@@ -524,6 +520,7 @@ async function runPoint(point: H.CrashPoint): Promise<void> {
       const extra = await invariants.checkBodyStartsAfterCrash(url, normalStarts(), {
         lostByLabel,
         mayStartFewer: new Set([invariants.pairKey("price", "b1")]),
+        fixedAttemptBodies: new Set(["dbstep"]),
       });
 
       const dbCounts = new Map<string, number>();
@@ -586,6 +583,12 @@ async function runPoint(point: H.CrashPoint): Promise<void> {
         const facts = await invariants.attempts(rt.app, labeled.run);
         const attemptNumbers = new Set(facts.map((attempt) => attempt.number));
         const startsHere = starts.filter((start) => start.body === labeled.body && start.key === labeled.key);
+
+        if (labeled.body === "dbstep") {
+          // A database step body has no attempt facts: every start carries the fixed attempt 0, and the count of its
+          // extra starts is checked by the database step count above.
+          continue;
+        }
 
         assert.equal(
           new Set(startsHere.map((start) => start.attempt)).size,
@@ -730,7 +733,6 @@ describe("FLT-07 crash-point sweep on the test runtime", () => {
   });
 
   const points = Object.values(CrashPointValues);
-  const BUG_DATABASE_STEP_CRASH = CrashPointValues.BEFORE_DATABASE_STEP_COMMIT;
 
   for (const point of points) {
     const name = `flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_the_same [${point}]`;
@@ -739,10 +741,6 @@ describe("FLT-07 crash-point sweep on the test runtime", () => {
       await runPoint(point);
     };
 
-    if (point === BUG_DATABASE_STEP_CRASH) {
-      test.failing(name, body, 180_000);
-    } else {
-      test(name, body, 180_000);
-    }
+    test(name, body, 180_000);
   }
 });

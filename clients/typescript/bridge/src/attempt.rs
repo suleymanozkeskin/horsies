@@ -44,8 +44,8 @@ impl StopSlot {
 
 #[napi(object)]
 pub struct NativeStopRequested {
-    pub cause: String,
-    pub requested_at_us: BigInt,
+    pub cause: Option<String>,
+    pub requested_at_us: Option<BigInt>,
 }
 
 #[napi(object)]
@@ -53,14 +53,14 @@ pub struct NativeAttemptMeta {
     pub task_run_id: String,
     pub task_name: String,
     pub attempt: i32,
-    pub max_attempts: i32,
+    pub max_attempts: Option<i32>,
     pub operation_key: String,
     pub workflow_run_id: Option<String>,
     pub worker_id: Option<i32>,
-    pub retention_class_id: i32,
+    pub retention_class_id: Option<i32>,
     pub fencing_token: Option<BigInt>,
-    pub origin_json: String,
-    pub root_origin_json: String,
+    pub origin_json: Option<String>,
+    pub root_origin_json: Option<String>,
 }
 
 #[derive(Clone)]
@@ -68,14 +68,14 @@ struct AttemptMeta {
     task_run_id: String,
     task_name: String,
     attempt: i32,
-    max_attempts: i32,
+    max_attempts: Option<i32>,
     operation_key: String,
     workflow_run_id: Option<String>,
     worker_id: Option<i32>,
-    retention_class_id: i16,
+    retention_class_id: Option<i16>,
     fencing_token: Option<i64>,
-    origin_json: String,
-    root_origin_json: String,
+    origin_json: Option<String>,
+    root_origin_json: Option<String>,
 }
 
 /// Attempt handle passed to a TypeScript task body or TestRuntime stand-in.
@@ -117,15 +117,17 @@ impl CoreAttempt {
                     task_run_id: facts.task_id().to_string(),
                     task_name,
                     attempt: i32::try_from(facts.attempt().get()).unwrap_or(1),
-                    max_attempts: i32::try_from(facts.max_retries().get().saturating_add(1))
-                        .unwrap_or(1),
+                    max_attempts: i32::try_from(facts.max_retries().get().saturating_add(1)).ok(),
                     operation_key: facts.operation_key(),
                     workflow_run_id,
                     worker_id,
-                    retention_class_id,
+                    retention_class_id: match retention_class_id {
+                        0 => None,
+                        class => Some(class),
+                    },
                     fencing_token: Some(i64::try_from(facts.fencing_token().value()).unwrap_or(0)),
-                    origin_json: attempt_origin_json(facts.origin()),
-                    root_origin_json: root_origin_json(facts.root_origin()),
+                    origin_json: Some(attempt_origin_json(facts.origin())),
+                    root_origin_json: Some(root_origin_json(facts.root_origin())),
                 }
             }
             None => meta_from_fence(&handle, task_name),
@@ -144,14 +146,14 @@ impl CoreAttempt {
             task_run_id: view.task_run_id.to_string(),
             task_name: view.task_name.clone(),
             attempt: i32::from(view.attempt),
-            max_attempts: i32::from(view.max_attempts),
+            max_attempts: Some(i32::from(view.max_attempts)),
             operation_key: view.operation_key.to_string(),
             workflow_run_id: view.workflow_run_id.map(|id| id.to_string()),
             worker_id: None,
-            retention_class_id: 0,
+            retention_class_id: (view.retention_class_id != 0).then_some(view.retention_class_id),
             fencing_token: Some(i64::from(view.attempt)),
-            origin_json: attempt_origin_json(&view.origin),
-            root_origin_json: root_origin_json(&view.root_origin),
+            origin_json: Some(attempt_origin_json(&view.origin)),
+            root_origin_json: Some(root_origin_json(&view.root_origin)),
         };
         Self {
             handle,
@@ -168,40 +170,40 @@ fn meta_from_fence(handle: &AttemptHandle, task_name: String) -> AttemptMeta {
             task_run_id: queued.fence.task_run_id.to_string(),
             task_name,
             attempt: i32::from(queued.fence.attempt),
-            max_attempts: i32::from(queued.fence.attempt),
+            max_attempts: None,
             operation_key: queued.tree_root.to_string(),
             workflow_run_id: None,
             worker_id: Some(queued.fence.worker_id),
-            retention_class_id: 0,
+            retention_class_id: None,
             fencing_token: Some(queued.fence.claim_generation),
-            origin_json: json!({ "kind": "SENT_BY_CALLER" }).to_string(),
-            root_origin_json: json!({ "kind": "SENT_BY_CALLER" }).to_string(),
+            origin_json: None,
+            root_origin_json: None,
         },
         HeldFence::Here(CallOrigin::InlineStep(inline)) => AttemptMeta {
             task_run_id: inline.step_task_run.uuid().to_string(),
             task_name,
             attempt: 1,
-            max_attempts: 1,
+            max_attempts: None,
             operation_key: inline.step_task_run.uuid().to_string(),
             workflow_run_id: Some(inline.workflow_run.uuid().to_string()),
             worker_id: None,
-            retention_class_id: 0,
+            retention_class_id: None,
             fencing_token: Some(1),
-            origin_json: json!({ "kind": "SENT_BY_CALLER" }).to_string(),
-            root_origin_json: json!({ "kind": "SENT_BY_CALLER" }).to_string(),
+            origin_json: None,
+            root_origin_json: None,
         },
         HeldFence::Here(CallOrigin::App) | HeldFence::InWorkerParent => AttemptMeta {
             task_run_id: String::new(),
             task_name,
             attempt: 1,
-            max_attempts: 1,
+            max_attempts: None,
             operation_key: String::new(),
             workflow_run_id: None,
             worker_id: None,
-            retention_class_id: 0,
+            retention_class_id: None,
             fencing_token: None,
-            origin_json: json!({ "kind": "SENT_BY_CALLER" }).to_string(),
-            root_origin_json: json!({ "kind": "SENT_BY_CALLER" }).to_string(),
+            origin_json: None,
+            root_origin_json: None,
         },
     }
 }
@@ -219,7 +221,7 @@ impl CoreAttempt {
                 operation_key: self.meta.operation_key.clone(),
                 workflow_run_id: self.meta.workflow_run_id.clone(),
                 worker_id: self.meta.worker_id,
-                retention_class_id: i32::from(self.meta.retention_class_id),
+                retention_class_id: self.meta.retention_class_id.map(i32::from),
                 fencing_token: self.meta.fencing_token.map(bigint_of_i64),
                 origin_json: self.meta.origin_json.clone(),
                 root_origin_json: self.meta.root_origin_json.clone(),
@@ -230,35 +232,24 @@ impl CoreAttempt {
     #[napi(ts_return_type = "NativeEnvelope<NativeStopRequested | null>")]
     pub fn stop_request(&self) -> Envelope<Option<NativeStopRequested>> {
         sync_call("CoreAttempt.stop_request", || {
-            if let Some((cause, ts)) = self.stop_slot.get() {
-                return Envelope::Value(Some(NativeStopRequested {
-                    cause: cancel_cause_name(cause).to_owned(),
-                    requested_at_us: bigint_of_i64(ts),
-                }));
-            }
-            if let RunStopRequest::Requested {
-                cause,
-                requested_at,
-            } = run_stop_request()
-            {
-                let ts = requested_at.timestamp_micros();
-                self.stop_slot.record(cause, ts);
-                return Envelope::Value(Some(NativeStopRequested {
-                    cause: cancel_cause_name(cause).to_owned(),
-                    requested_at_us: bigint_of_i64(ts),
-                }));
-            }
-            if self
+            let slot = self.stop_slot.get();
+            let request = run_stop_request();
+            let signal_cancelled = self
                 .cancel_signal
                 .as_ref()
-                .is_some_and(|s| s.is_cancelled())
-            {
-                return Envelope::Value(Some(NativeStopRequested {
-                    cause: "CANCELLED".to_owned(),
-                    requested_at_us: bigint_of_i64(chrono::Utc::now().timestamp_micros()),
-                }));
+                .is_some_and(|signal| signal.is_cancelled());
+            let signal_at = self
+                .cancel_signal
+                .as_ref()
+                .and_then(|signal| signal.requested_at())
+                .map(|at| at.timestamp_micros());
+            match stop_request_of(slot, signal_cancelled, signal_at, &request) {
+                Some((cause, requested_at_us)) => Envelope::Value(Some(NativeStopRequested {
+                    cause: cause.map(str::to_owned),
+                    requested_at_us: requested_at_us.map(bigint_of_i64),
+                })),
+                None => Envelope::Value(None),
             }
-            Envelope::Value(None)
         })
     }
 
@@ -281,6 +272,35 @@ impl CoreAttempt {
             },
         )
     }
+}
+
+/// The stop request of an attempt as its parts: whether a stop was requested, and its cause and time when the core
+/// names them. A fired cancel signal gives its own time; a cause comes from the recorded slot or from the run stop
+/// request, and none is invented when neither names one. Pure.
+fn stop_request_of(
+    slot: Option<(CancelCause, i64)>,
+    signal_cancelled: bool,
+    signal_at: Option<i64>,
+    request: &RunStopRequest,
+) -> Option<(Option<&'static str>, Option<i64>)> {
+    let requested = match request {
+        RunStopRequest::Requested {
+            cause,
+            requested_at,
+        } => Some((*cause, requested_at.timestamp_micros())),
+        RunStopRequest::NotRequested | RunStopRequest::NotInARun => None,
+    };
+    if slot.is_none() && !signal_cancelled && requested.is_none() {
+        return None;
+    }
+    let cause = slot
+        .map(|(cause, _)| cause)
+        .or_else(|| requested.map(|(cause, _)| cause));
+    let time = slot
+        .map(|(_, at)| at)
+        .or(signal_at)
+        .or_else(|| requested.map(|(_, at)| at));
+    Some((cause.map(cancel_cause_name), time))
 }
 
 /// The name of a stop cause, one per cause (the names of the Python bridge): the package maps
@@ -337,5 +357,65 @@ fn root_origin_json(origin: &RootOrigin) -> String {
     match origin {
         RootOrigin::Known(inner) => attempt_origin_json(inner),
         RootOrigin::NoLongerStored => json!({ "kind": "SENT_BY_CALLER" }).to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn a_stop_cause_name_is_one_per_core_cause() {
+        for cause in [
+            CancelCause::Deadline,
+            CancelCause::Operator,
+            CancelCause::ClaimLost,
+            CancelCause::WakeUpTimeLimit,
+            CancelCause::WorkerDraining,
+        ] {
+            assert!(!cancel_cause_name(cause).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_fired_cancel_signal_gives_its_time_and_invents_no_cause() {
+        assert_eq!(
+            stop_request_of(None, true, Some(123), &RunStopRequest::NotRequested),
+            Some((None, Some(123)))
+        );
+    }
+
+    #[test]
+    fn a_run_stop_request_gives_its_cause_and_time() {
+        let request = RunStopRequest::Requested {
+            cause: CancelCause::Operator,
+            requested_at: chrono::Utc.timestamp_micros(456).single().expect("a time"),
+        };
+        assert_eq!(
+            stop_request_of(None, false, None, &request),
+            Some((Some("OPERATOR"), Some(456)))
+        );
+    }
+
+    #[test]
+    fn a_stop_slot_keeps_its_recorded_cause_and_time() {
+        assert_eq!(
+            stop_request_of(
+                Some((CancelCause::Deadline, 789)),
+                true,
+                Some(123),
+                &RunStopRequest::NotRequested
+            ),
+            Some((Some("DEADLINE"), Some(789)))
+        );
+    }
+
+    #[test]
+    fn an_attempt_with_no_stop_has_no_stop_request() {
+        assert_eq!(
+            stop_request_of(None, false, None, &RunStopRequest::NotRequested),
+            None
+        );
     }
 }

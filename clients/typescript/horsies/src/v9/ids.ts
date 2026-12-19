@@ -504,7 +504,18 @@ export function knownWorkflowVersion(ref: WorkflowRunRefType<unknown, unknown, u
 
 /** The form of a workflow definition: a graph, or a durable function. */
 function formOf(definition: { readonly kind?: string } | undefined): "DURABLE_FUNCTION" | "GRAPH" {
-  return definition?.kind === "GRAPH" ? "GRAPH" : "DURABLE_FUNCTION";
+  switch (definition?.kind) {
+    case "GRAPH":
+      return "GRAPH";
+    case "DURABLE_FUNCTION":
+      return "DURABLE_FUNCTION";
+    case undefined:
+    default:
+      throw new HorsiesDefect(
+        "WorkflowRunRef",
+        `core fact unknown: the definition of a workflow run ref has kind ${String(definition?.kind)}, which is neither GRAPH nor DURABLE_FUNCTION`,
+      );
+  }
 }
 
 /**

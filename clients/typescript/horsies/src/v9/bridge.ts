@@ -121,19 +121,19 @@ export interface NativeAttemptMeta {
   readonly taskRunId: string;
   readonly taskName: string;
   readonly attempt: number;
-  readonly maxAttempts: number;
+  readonly maxAttempts?: number | null;
   readonly operationKey: string;
   readonly workflowRunId?: string | null;
   readonly workerId?: number | null;
-  readonly retentionClassId: number;
+  readonly retentionClassId?: number | null;
   readonly fencingToken?: bigint | null;
-  readonly originJson: string;
-  readonly rootOriginJson: string;
+  readonly originJson?: string | null;
+  readonly rootOriginJson?: string | null;
 }
 
 export interface NativeStopRequested {
-  readonly cause: string;
-  readonly requestedAtUs: bigint;
+  readonly cause?: string | null;
+  readonly requestedAtUs?: bigint | null;
 }
 
 export interface NativeDurableContextMeta {
@@ -543,6 +543,10 @@ export interface BridgeAddon {
     endUs: bigint,
     limit: number,
   ): NativeEnvelope<NativeFireTimesOutcome>;
+  schedulePatternProblems(
+    scheduleNames: ReadonlyArray<string>,
+    schedulePatterns: ReadonlyArray<string>,
+  ): NativeEnvelope<ReadonlyArray<NativeCheckProblem>>;
   parseGraphBlueprintData(text: string): NativeEnvelope<NativeTextOutcome>;
   baselineSqlFileTexts(): NativeEnvelope<ReadonlyArray<string>>;
   resetInstallationAsync(

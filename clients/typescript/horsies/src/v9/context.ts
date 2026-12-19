@@ -117,11 +117,9 @@ import { getAddon, unwrapAsync, unwrapSync } from "./bridge.ts";
 import type { NativeCoreDurableContext, NativeWireReply } from "./bridge.ts";
 import type {
   DatabaseStepTaskDefinitionInternal,
-  DeadlineInternal,
   DurableFunctionDefinitionInternal,
   EndHookInternal,
   GraphDefinitionInternal,
-  OnceInternal,
   PublishedValueInternal,
   RetentionInternal,
   RunLimitInternal,
@@ -145,6 +143,7 @@ import {
   workflowRunIdToUuid,
 } from "./ids.ts";
 import type { TaskRunRefInternal, WorkflowRunRefInternal } from "./ids.ts";
+import { deadlineFact, onceFact, retentionFact } from "./definitions.ts";
 import { HorsiesDefect, makeInvalidCall, makeRunAlreadyEnded, makeValueUnreadable } from "./results.ts";
 import {
   decodeSchemaBytes,
@@ -380,8 +379,7 @@ interface ChangeMemberInternal<A> extends WaitMember<A, "ChangeOf"> {
   readonly _changeKind: "END" | "STATE" | "PUBLISHED" | "REPLY";
   readonly _isWorkflow: boolean;
   readonly _runUuid: string;
-  readonly _defName: string;
-  readonly _defVersion: number;
+  readonly _defName?: string | undefined;
   readonly _retention?: RetentionInternal | undefined;
   readonly _publishedName?: string | undefined;
   readonly _schema?: Schema<unknown> | undefined;
@@ -462,7 +460,7 @@ function requiredRefFact<T>(value: T | undefined, owner: string, fact: string): 
   return value;
 }
 
-function getWorkflowRefName(run: WorkflowRunRef<unknown, unknown, unknown>): string {
+export function getWorkflowRefName(run: WorkflowRunRef<unknown, unknown, unknown>): string {
   const known = knownWorkflowName(run);
 
   if (known !== undefined) {
@@ -472,10 +470,10 @@ function getWorkflowRefName(run: WorkflowRunRef<unknown, unknown, unknown>): str
   // SAFETY: runtime discriminant and codec validation match the narrowed result type.
   const def = getRefDefinition(run) as { readonly name?: string | undefined } | undefined;
 
-  return def?.name ?? "";
+  return requiredRefFact(def?.name, "a workflow run reference", "workflow name");
 }
 
-function getWorkflowRefVersion(run: WorkflowRunRef<unknown, unknown, unknown>): number {
+export function getWorkflowRefVersion(run: WorkflowRunRef<unknown, unknown, unknown>): number {
   const knownVersion = knownWorkflowVersion(run);
 
   if (knownVersion !== undefined) {
@@ -485,10 +483,10 @@ function getWorkflowRefVersion(run: WorkflowRunRef<unknown, unknown, unknown>): 
   // SAFETY: runtime discriminant and codec validation match the narrowed result type.
   const def = getRefDefinition(run) as { readonly version?: number | undefined } | undefined;
 
-  return def?.version ?? 1;
+  return requiredRefFact(def?.version, "a workflow run reference", "workflow version");
 }
 
-function getTaskRefName(run: TaskRunRef<unknown, unknown, unknown>): string {
+export function getTaskRefName(run: TaskRunRef<unknown, unknown, unknown>): string {
   const knownName = knownTaskName(run);
 
   if (knownName !== undefined) {
@@ -498,7 +496,7 @@ function getTaskRefName(run: TaskRunRef<unknown, unknown, unknown>): string {
   // SAFETY: runtime discriminant and codec validation match the narrowed result type.
   const def = getRefDefinition(run) as { readonly name?: string | undefined } | undefined;
 
-  return def?.name ?? "";
+  return requiredRefFact(def?.name, "a task run reference", "task name");
 }
 
 /** The retention of a run on the wire. A ref that names none (a run known by its id only) is sent with the default retention of `Definitions`. */
@@ -507,14 +505,9 @@ export function encodeCtxRetention(ret: Retention | RetentionInternal | undefine
     return { kind: "days", days: DEFAULT_RETENTION_DAYS };
   }
 
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const internal = ret as RetentionInternal;
+  const fact = retentionFact(ret);
 
-  if (internal._kind === "FOREVER" || internal._days === undefined) {
-    return { kind: "forever" };
-  }
-
-  return { kind: "days", days: internal._days };
+  return fact.kind === "FOREVER" ? { kind: "forever" } : { kind: "days", days: fact.days };
 }
 
 function decodeCtxRetention(wire: CtxRetentionWire): RetentionInternal {
@@ -557,34 +550,18 @@ function encodeEndHooks(hooks: readonly EndHook<never>[] | undefined): CtxEndHoo
   return out;
 }
 
-function encodeStepDeadline(deadline: Deadline | undefined): CtxSendReqDeadline | null {
+export function encodeStepDeadline(deadline: Deadline | undefined): CtxSendReqDeadline | null {
   if (deadline === undefined) {
     return null;
   }
 
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const d = deadline as DeadlineInternal & { readonly _startBy?: Date | Duration | undefined };
+  const fact = deadlineFact(deadline);
 
-  const scope: "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT" =
-    d._scope === "BEFORE_EVERY_ATTEMPT" ? "BEFORE_EVERY_ATTEMPT" : "BEFORE_FIRST_ATTEMPT";
-
-  if (d._kind === "AT" && d._instant !== undefined) {
-    return { kind: "at", instant: dateToMicros(d._instant), scope };
+  if (fact.kind === "AT") {
+    return { kind: "at", instant: dateToMicros(fact.instant), scope: fact.scope };
   }
 
-  if (d._kind === "AFTER" && d._duration !== undefined) {
-    return { kind: "after_due", duration: durationToMicros(d._duration, "deadline"), scope };
-  }
-
-  if (d._startBy instanceof Date) {
-    return { kind: "at", instant: dateToMicros(d._startBy), scope };
-  }
-
-  if (d._startBy !== undefined) {
-    return { kind: "after_due", duration: durationToMicros(d._startBy, "deadline"), scope };
-  }
-
-  return null;
+  return { kind: "after_due", duration: durationToMicros(fact.duration, "deadline"), scope: fact.scope };
 }
 
 function encodeCtxDue(delay: Date | Duration | undefined): CtxSendReqDue {
@@ -599,31 +576,22 @@ function encodeCtxDue(delay: Date | Duration | undefined): CtxSendReqDue {
   return { kind: "after_delay", delay: durationToMicros(delay, "delay") };
 }
 
-function encodeCtxOnce(key: Once | undefined): CtxSendReqOnce | null {
+export function encodeCtxOnce(key: Once | undefined): CtxSendReqOnce | null {
   if (key === undefined) {
     return null;
   }
 
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const k = key as OnceInternal & { readonly _keep?: Duration | null | undefined };
+  const fact = onceFact(key);
 
-  if (k._windowKind === "FOREVER" || (k._window === undefined && (k._keep === undefined || k._keep === null))) {
-    return { key: k._key, keep: { kind: "forever" } };
-  }
-
-  const dur = k._window ?? k._keep;
-
-  if (dur === undefined || dur === null) {
-    throw new HorsiesDefect("key.window", `the key ${k._key} is not FOREVER and names no window and no keep duration`);
-  }
-
-  return {
-    key: k._key,
-    keep: {
-      kind: "after_end",
-      micros: BigInt(durationToMicros(dur, "key.window")),
-    },
-  };
+  return fact.keep.kind === "FOREVER"
+    ? { key: fact.key, keep: { kind: "forever" } }
+    : {
+        key: fact.key,
+        keep: {
+          kind: "after_end",
+          micros: BigInt(durationToMicros(fact.keep.duration, "key.window")),
+        },
+      };
 }
 
 function extractRunLimitName(rl: RunLimitInternal): string {
@@ -643,25 +611,38 @@ function mapRunningStepsToWire(steps: RunningSteps): "WAITING_OR_CLAIMED_ONLY" |
   return steps === "STOP_RUNNING_STEPS" ? "INCLUDE_RUNNING" : "WAITING_OR_CLAIMED_ONLY";
 }
 
-function mapWfWireStateCode(raw: string): WorkflowRunStateCode {
-  if (raw === "COMPLETED" || raw === "FAILED" || raw === "CANCELLED" || raw === "EXPIRED" || raw === "DEADLINE_PASSED") {
-    return "ENDED";
+export function mapWfWireStateCode(raw: string, subject: string): WorkflowRunStateCode {
+  switch (raw) {
+    case "COMPLETED":
+    case "FAILED":
+    case "CANCELLED":
+    case "EXPIRED":
+    case "DEADLINE_PASSED":
+      return "ENDED";
+    case "ACTIVE":
+    case "PAUSED":
+    case "QUARANTINED":
+    case "QUARANTINED_WHILE_PAUSED":
+    case "ENDING":
+    case "QUARANTINED_WHILE_ENDING":
+      return raw;
+    default:
+      throw new HorsiesDefect(subject, `core fact unknown: the workflow run state ${raw} is not in the catalog`);
   }
-
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  return raw as WorkflowRunStateCode;
 }
 
-function mapWfWireStateToEndKind(raw: string): RunEndKind {
-  if (raw === "EXPIRED") {
-    return "DEADLINE_PASSED";
+export function mapWfWireStateToEndKind(raw: string, subject: string): RunEndKind {
+  switch (raw) {
+    case "EXPIRED":
+      return "DEADLINE_PASSED";
+    case "COMPLETED":
+    case "FAILED":
+    case "CANCELLED":
+    case "DEADLINE_PASSED":
+      return raw;
+    default:
+      throw new HorsiesDefect(subject, `core fact unknown: the ended workflow run state ${raw} is not an end kind`);
   }
-
-  if (raw === "COMPLETED" || raw === "FAILED" || raw === "CANCELLED" || raw === "DEADLINE_PASSED") {
-    return raw;
-  }
-
-  return "FAILED";
 }
 
 function makeSubject(call: CallName): ReasonSubject {
@@ -1040,7 +1021,7 @@ function decodeChangeAnswer(
     case "reply_not_coming":
       return makeOutcome(
         "REPLY_NOT_COMING",
-        { cause: answer.cause, receiverEnd: mapWfWireStateToEndKind(answer.receiverEnd) },
+        { cause: answer.cause, receiverEnd: mapWfWireStateToEndKind(answer.receiverEnd, "ctx.WAIT_REPLY") },
         undefined,
         "ChangeOf.reply",
       );
@@ -1315,7 +1296,7 @@ function encodeChangeMember(
           ? ({ kind: "state" } as const)
           : ({
               kind: "published_value",
-              workflowName: cm._defName,
+              workflowName: requiredRefFact(cm._defName, "a PUBLISHED change member", "workflow name"),
               valueName: requiredRefFact(cm._publishedName, "a PUBLISHED change member", "published value name"),
             } as const);
 
@@ -1338,7 +1319,7 @@ function encodeChangeMember(
       ? ({ kind: "end" } as const)
       : ({
           kind: "published_value",
-          taskName: cm._defName,
+          taskName: requiredRefFact(cm._defName, "a PUBLISHED change member", "task name"),
           valueName: requiredRefFact(cm._publishedName, "a PUBLISHED change member", "published value name"),
         } as const);
 
@@ -1705,7 +1686,7 @@ function decodeCtxWorkflowCommandRefusal(
         retry: "AFTER_TARGET_STATE_CHANGE",
         subject,
         detail: `not allowed in ${ref.state}`,
-        state: mapWfWireStateCode(ref.state),
+        state: mapWfWireStateCode(ref.state, `ctx.${call}`),
       };
     case "run_already_ended":
       return {
@@ -1714,7 +1695,7 @@ function decodeCtxWorkflowCommandRefusal(
         retry: "NEVER",
         subject,
         detail: "workflow run already ended",
-        end: mapWfWireStateToEndKind(ref.state),
+        end: mapWfWireStateToEndKind(ref.state, `ctx.${call}`),
         endedAt: microsToDate(ref.endedAt),
       };
     case "not_quarantined":
@@ -1796,8 +1777,6 @@ function makeChangeOfEnd(run: AnyRunRef): WaitMember<unknown, "ChangeOf"> {
     _changeKind: "END",
     _isWorkflow: isWf,
     _runUuid: isWf ? workflowRunIdToUuid(run.id) : taskRunIdToUuid(run.id),
-    _defName: isWf ? getWorkflowRefName(run) : getTaskRefName(run),
-    _defVersion: isWf ? getWorkflowRefVersion(run) : 1,
     _retention: getRefRetention(run),
     _schema: def?._signature?.output,
     _declaredErrors: def?._signature?.errors ?? [],
@@ -1817,8 +1796,6 @@ const changeOfMembers = {
       _changeKind: "STATE",
       _isWorkflow: true,
       _runUuid: workflowRunIdToUuid(run.id),
-      _defName: getWorkflowRefName(run),
-      _defVersion: getWorkflowRefVersion(run),
       _retention: getRefRetention(run),
       _declaredErrors: [],
       _isUntyped: getRefIsUntyped(run),
@@ -1839,7 +1816,6 @@ const changeOfMembers = {
       _isWorkflow: isWf,
       _runUuid: isWf ? workflowRunIdToUuid(run.id) : taskRunIdToUuid(run.id),
       _defName: isWf ? getWorkflowRefName(run) : getTaskRefName(run),
-      _defVersion: isWf ? getWorkflowRefVersion(run) : 1,
       _retention: getRefRetention(run),
       _publishedName: pub.name,
       _schema: /* SAFETY: schema runtime validator guarantees the value conforms to the declared type. */ pub._schema as Schema<unknown>,
@@ -1860,8 +1836,6 @@ const changeOfMembers = {
       _changeKind: "REPLY",
       _isWorkflow: true,
       _runUuid: workflowRunIdToUuid(internal.run),
-      _defName: "",
-      _defVersion: 1,
       _retention: internal._retention,
       _schema: /* SAFETY: schema runtime validator guarantees the value conforms to the declared type. */ internal._replySchema as Schema<unknown> | undefined,
       _declaredErrors: [],
@@ -3531,7 +3505,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
               retry: "AFTER_TARGET_STATE_CHANGE",
               subject: reasonSubject,
               detail: `not allowed in ${ref.state}`,
-              state: mapWfWireStateCode(ref.state),
+              state: mapWfWireStateCode(ref.state, subject),
             } satisfies CommandNotAllowedInState);
           case "run_already_ended":
             return notApplied({
@@ -3540,7 +3514,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
               retry: "NEVER",
               subject: reasonSubject,
               detail: "workflow run already ended",
-              end: mapWfWireStateToEndKind(ref.state),
+              end: mapWfWireStateToEndKind(ref.state, subject),
               endedAt: microsToDate(ref.endedAt),
             } satisfies RunAlreadyEnded);
           case "command_on_own_run":

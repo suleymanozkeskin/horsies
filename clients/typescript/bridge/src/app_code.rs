@@ -691,7 +691,7 @@ impl AsyncTaskFn for JsAsyncTask {
         let input = args.to_vec();
         Box::pin(async move {
             let Ok(attempt_handle) = current_attempt() else {
-                return task_unhandled("no AttemptHandle in task scope");
+                panic!("client defect: no AttemptHandle in task scope");
             };
             let scope = run_task_attempt().ok();
             let cancel_signal = run_cancel_signal().ok();
@@ -826,15 +826,27 @@ struct JsGraphTextBuilder {
     dispatcher: Arc<JsCallback<NativeGraphInvocation, NativeGraphAnswer, GRAPH_BUILDER_QUEUE>>,
 }
 
+/// The plain input of a graph build. A stored input that is opaque has no plain bytes: the build fails instead of
+/// building the graph of empty bytes.
+fn graph_plain_input(plain_input: Option<Vec<u8>>) -> Result<Vec<u8>, GraphBuildUserError> {
+    match plain_input {
+        Some(input) => Ok(input),
+        None => Err(GraphBuildUserError::new(
+            "graph build has no plain input: the stored input is opaque",
+        )),
+    }
+}
+
 impl GraphTextBuilder for JsGraphTextBuilder {
     fn build_text<'a>(&'a self, ctx: &'a GraphBuildContext) -> GraphTextFuture<'a> {
         let workflow_name = ctx.workflow_name.clone();
         let version = i32::from(ctx.version);
-        let input = ctx.plain_input.clone().unwrap_or_default();
+        let input = ctx.plain_input.clone();
         let origin_json = workflow_origin_json(&ctx.origin);
         let root_origin_json = workflow_origin_json(&ctx.root_origin);
         let dispatcher = Arc::clone(&self.dispatcher);
         Box::pin(async move {
+            let input = graph_plain_input(input)?;
             let inv = NativeGraphInvocation {
                 workflow_name,
                 version,
@@ -933,18 +945,48 @@ fn body_outcome_end(kind: &str, names: BodyOutcomeNames) -> Result<BodyOutcomeEn
     }
 }
 
+/// A required text of a body answer. A missing member is a client defect, not an empty text.
+fn answer_text(value: Option<String>, subject: &str, member: &str) -> String {
+    match value {
+        Some(text) => text,
+        None => panic!("client defect: {subject} names no {member}"),
+    }
+}
+
+/// Required bytes of a body answer. A missing member is a client defect, not empty bytes.
+fn answer_bytes(value: Option<Uint8Array>, subject: &str, member: &str) -> Vec<u8> {
+    match value {
+        Some(bytes) => bytes.to_vec(),
+        None => panic!("client defect: {subject} names no {member}"),
+    }
+}
+
+/// The declared-error data of a task answer as strict JSON text. Malformed bytes are a client defect and are never
+/// dropped.
+fn declared_error_data(bytes: Option<Uint8Array>) -> Option<JsonText> {
+    let Some(bytes) = bytes else {
+        return None;
+    };
+    let text = match String::from_utf8(bytes.to_vec()) {
+        Ok(text) => text,
+        Err(err) => panic!("client defect: the error_data of a task answer is not UTF-8: {err}"),
+    };
+    match JsonText::parse(&text) {
+        Ok(parsed) => Some(parsed),
+        Err(err) => panic!("client defect: the error_data of a task answer is not JSON: {err}"),
+    }
+}
+
 fn decode_raw_task_answer(ans: NativeTaskAnswer) -> RawTaskResult {
     match ans.kind.as_str() {
-        "OK" => match ans.output {
-            Some(bytes) => RawTaskResult::Ok(ResultBlocks::from_vec(bytes.to_vec())),
-            None => task_unhandled("task runner OK missing output"),
-        },
+        "OK" => RawTaskResult::Ok(ResultBlocks::from_vec(answer_bytes(
+            ans.output,
+            "task answer OK",
+            "output",
+        ))),
         "DECLARED_ERROR" => {
-            let code = ans.error_code.unwrap_or_default();
-            let data = ans
-                .error_data
-                .and_then(|b| String::from_utf8(b.to_vec()).ok())
-                .and_then(|s| JsonText::parse(&s).ok());
+            let code = answer_text(ans.error_code, "task answer DECLARED_ERROR", "error_code");
+            let data = declared_error_data(ans.error_data);
             if let Some(built_in) = BuiltInCode::from_str_code(&code) {
                 return body_built_in_end(built_in, ans.error_message);
             }
@@ -956,14 +998,16 @@ fn decode_raw_task_answer(ans: NativeTaskAnswer) -> RawTaskResult {
                     message: ans.error_message,
                     kind: TaskErrorKind::Plain,
                 }),
-                Err(refused) => task_unhandled(&format!("invalid custom error code: {refused}")),
+                Err(refused) => panic!(
+                    "client defect: task answer DECLARED_ERROR has an invalid error code: {refused}"
+                ),
             }
         }
-        "UNHANDLED" => task_unhandled(
-            ans.message
-                .as_deref()
-                .unwrap_or("unhandled exception in task body"),
-        ),
+        "UNHANDLED" => task_unhandled(&answer_text(
+            ans.message,
+            "task answer UNHANDLED",
+            "message",
+        )),
         outcome_end @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
         | "FAILED_OUTCOME_RETURNED") => {
@@ -983,20 +1027,21 @@ fn decode_raw_task_answer(ans: NativeTaskAnswer) -> RawTaskResult {
 
 fn decode_stand_in_answer(ans: NativeTaskAnswer) -> StandInResult {
     match ans.kind.as_str() {
-        "OK" => match ans.output {
-            Some(bytes) => StandInResult::Completed(bytes.to_vec()),
-            None => stand_in_unhandled("stand-in OK missing output"),
-        },
+        "OK" => StandInResult::Completed(answer_bytes(ans.output, "stand-in answer OK", "output")),
         "DECLARED_ERROR" => StandInResult::Failed(StandInFailure {
-            error_code: ans.error_code.unwrap_or_default(),
+            error_code: answer_text(
+                ans.error_code,
+                "stand-in answer DECLARED_ERROR",
+                "error_code",
+            ),
             error_message: ans.error_message,
             error_data: ans.error_data.map(|b| b.to_vec()),
         }),
-        "UNHANDLED" => stand_in_unhandled(
-            ans.message
-                .as_deref()
-                .unwrap_or("unhandled exception in stand-in"),
-        ),
+        "UNHANDLED" => stand_in_unhandled(&answer_text(
+            ans.message,
+            "stand-in answer UNHANDLED",
+            "message",
+        )),
         outcome_end @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
         | "FAILED_OUTCOME_RETURNED") => {
@@ -1020,18 +1065,21 @@ fn decode_stand_in_answer(ans: NativeTaskAnswer) -> StandInResult {
 
 fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepBodyError> {
     match ans.kind.as_str() {
-        "OK" => ans.output.map(|b| b.to_vec()).ok_or_else(|| {
-            DatabaseStepBodyError::Unhandled("database step OK missing output".to_owned())
-        }),
+        "OK" => Ok(answer_bytes(ans.output, "database step answer OK", "output")),
         "DECLARED_ERROR" => Err(DatabaseStepBodyError::Declared {
-            error_code: ans.error_code.unwrap_or_default(),
+            error_code: answer_text(
+                ans.error_code,
+                "database step answer DECLARED_ERROR",
+                "error_code",
+            ),
             error_message: ans.error_message,
             error_data: ans.error_data.map(|b| b.to_vec()),
         }),
-        "UNHANDLED" => Err(DatabaseStepBodyError::Unhandled(
-            ans.message
-                .unwrap_or_else(|| "unhandled exception in database step".to_owned()),
-        )),
+        "UNHANDLED" => Err(DatabaseStepBodyError::Unhandled(answer_text(
+            ans.message,
+            "database step answer UNHANDLED",
+            "message",
+        ))),
         outcome_end @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
         | "FAILED_OUTCOME_RETURNED") => {
@@ -1059,21 +1107,42 @@ fn decode_durable_answer(ans: NativeDurableAnswer) -> HostBodyEnd {
     match ans.kind.as_str() {
         "SUSPENDED" => HostBodyEnd::Suspended,
         "RAISED" => HostBodyEnd::Raised {
-            error_type: BoundedText::new(ans.error_type.as_deref().unwrap_or("Error")),
-            message: BoundedText::new(ans.message.as_deref().unwrap_or("")),
+            error_type: BoundedText::new(&answer_text(
+                ans.error_type,
+                "durable answer RAISED",
+                "error_type",
+            )),
+            message: BoundedText::new(&answer_text(
+                ans.message,
+                "durable answer RAISED",
+                "message",
+            )),
         },
-        "COMPLETED" => HostBodyEnd::Returned(DurableBodyResult::Completed(
-            ans.output.map(|b| b.to_vec()).unwrap_or_default(),
-        )),
+        "COMPLETED" => HostBodyEnd::Returned(DurableBodyResult::Completed(answer_bytes(
+            ans.output,
+            "durable answer COMPLETED",
+            "output",
+        ))),
         "FAILED" => HostBodyEnd::Returned(DurableBodyResult::Failed {
-            error_code: ans.error_code.unwrap_or_default(),
+            error_code: answer_text(ans.error_code, "durable answer FAILED", "error_code"),
             error_message: ans.error_message,
             error_data: ans.error_data.map(|b| b.to_vec()),
         }),
-        "NEW_SEGMENT" => HostBodyEnd::Returned(DurableBodyResult::NewSegment {
-            carry_bytes: ans.carry.map(|b| b.to_vec()).unwrap_or_default(),
-            target_version: ans.target_version.and_then(|v| i16::try_from(v).ok()),
-        }),
+        "NEW_SEGMENT" => {
+            let target_version = match ans.target_version {
+                Some(version) => match i16::try_from(version) {
+                    Ok(version) => Some(version),
+                    Err(_) => panic!(
+                        "client defect: durable answer NEW_SEGMENT has a target_version outside i16: {version}"
+                    ),
+                },
+                None => None,
+            };
+            HostBodyEnd::Returned(DurableBodyResult::NewSegment {
+                carry_bytes: answer_bytes(ans.carry, "durable answer NEW_SEGMENT", "carry"),
+                target_version,
+            })
+        }
         outcome_end @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
         | "FAILED_OUTCOME_RETURNED") => {
@@ -1092,7 +1161,11 @@ fn decode_durable_answer(ans: NativeDurableAnswer) -> HostBodyEnd {
         }
         "YIELD" => HostBodyEnd::Returned(DurableBodyResult::Yield),
         "CANCELLED_BY_END_REQUEST" => {
-            let cmd_str = ans.command_id.unwrap_or_default();
+            let cmd_str = answer_text(
+                ans.command_id,
+                "durable answer CANCELLED_BY_END_REQUEST",
+                "command_id",
+            );
             match Uuid::parse_str(&cmd_str) {
                 Ok(command_id) => {
                     let cancelled = EndRequested {
@@ -1148,4 +1221,102 @@ fn stand_in_unhandled(message: &str) -> StandInResult {
         error_message: Some(message.to_owned()),
         error_data: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task_answer(kind: &str) -> NativeTaskAnswer {
+        NativeTaskAnswer {
+            kind: kind.to_owned(),
+            output: None,
+            error_code: None,
+            error_message: None,
+            error_data: None,
+            message: None,
+            call: None,
+            outcome: None,
+            reason_code: None,
+        }
+    }
+
+    fn durable_answer(kind: &str) -> NativeDurableAnswer {
+        NativeDurableAnswer {
+            kind: kind.to_owned(),
+            output: None,
+            error_code: None,
+            error_message: None,
+            error_data: None,
+            carry: None,
+            target_version: None,
+            command_id: None,
+            error_type: None,
+            message: None,
+            call: None,
+            outcome: None,
+            reason_code: None,
+        }
+    }
+
+    #[test]
+    fn a_graph_build_with_no_plain_input_fails_instead_of_building_empty_bytes() {
+        let failed = graph_plain_input(None).expect_err("an opaque input has no plain bytes");
+        assert!(failed.message.contains("no plain input"), "{failed}");
+        assert_eq!(
+            graph_plain_input(Some(b"{}".to_vec())).expect("plain bytes stay"),
+            b"{}".to_vec()
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "task answer DECLARED_ERROR names no error_code")]
+    fn a_task_declared_error_answer_without_a_code_is_a_defect() {
+        let _ = decode_raw_task_answer(task_answer("DECLARED_ERROR"));
+    }
+
+    #[test]
+    #[should_panic(expected = "the error_data of a task answer is not JSON")]
+    fn a_task_declared_error_answer_with_malformed_data_is_a_defect() {
+        let mut answer = task_answer("DECLARED_ERROR");
+        answer.error_code = Some("DECLARED".to_owned());
+        answer.error_data = Some(Uint8Array::new(b"{not json".to_vec()));
+        let _ = decode_raw_task_answer(answer);
+    }
+
+    #[test]
+    #[should_panic(expected = "stand-in answer DECLARED_ERROR names no error_code")]
+    fn a_stand_in_declared_error_answer_without_a_code_is_a_defect() {
+        let _ = decode_stand_in_answer(task_answer("DECLARED_ERROR"));
+    }
+
+    #[test]
+    #[should_panic(expected = "database step answer DECLARED_ERROR names no error_code")]
+    fn a_database_step_declared_error_answer_without_a_code_is_a_defect() {
+        let _ = decode_db_step_answer(task_answer("DECLARED_ERROR"));
+    }
+
+    #[test]
+    #[should_panic(expected = "durable answer COMPLETED names no output")]
+    fn a_durable_completed_answer_without_output_is_a_defect() {
+        let _ = decode_durable_answer(durable_answer("COMPLETED"));
+    }
+
+    #[test]
+    #[should_panic(expected = "durable answer NEW_SEGMENT names no carry")]
+    fn a_durable_new_segment_answer_without_carry_is_a_defect() {
+        let _ = decode_durable_answer(durable_answer("NEW_SEGMENT"));
+    }
+
+    #[test]
+    #[should_panic(expected = "durable answer CANCELLED_BY_END_REQUEST names no command_id")]
+    fn a_durable_cancelled_answer_without_command_id_is_a_defect() {
+        let _ = decode_durable_answer(durable_answer("CANCELLED_BY_END_REQUEST"));
+    }
+
+    #[test]
+    #[should_panic(expected = "durable answer FAILED names no error_code")]
+    fn a_durable_failed_answer_without_error_code_is_a_defect() {
+        let _ = decode_durable_answer(durable_answer("FAILED"));
+    }
 }

@@ -684,7 +684,7 @@ describe("check(definitions) static verification", () => {
     assert.ok(res.error.problems.some((p) => p.code === "RETRY_CODE_NOT_DECLARED_BY_TASK"));
   });
 
-  it("rejects an invalid schedule cron expression and empty schedule timezone", () => {
+  it("rejects an invalid schedule cron expression, a fractional interval and an unknown schedule time zone", () => {
     const { def, impl } = makeBaseTask("sched_target");
 
     const badCron = Schedule({
@@ -699,7 +699,21 @@ describe("check(definitions) static verification", () => {
     const resCron = check(Definitions({ tasks: [impl], schedules: [badCron] }));
 
     assert.equal(resCron.kind, "ERR");
-    assert.ok(resCron.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND" && p.subject.text === "schedule bad_cron_sched"));
+    assert.ok(resCron.error.problems.some((p) => p.code === "CRON_EXPRESSION_MALFORMED" && p.subject.text === "schedule bad_cron_sched"));
+
+    const badInterval = Schedule({
+      name: "bad_interval_sched",
+      target: def,
+      input: { id: "x" },
+      pattern: SchedulePattern.interval(Duration.milliseconds(500)),
+      timezone: "UTC",
+      catchUp: 1,
+    });
+
+    const resInterval = check(Definitions({ tasks: [impl], schedules: [badInterval] }));
+
+    assert.equal(resInterval.kind, "ERR");
+    assert.ok(resInterval.error.problems.some((p) => p.code === "DURATION_NOT_WHOLE_SECONDS" && p.subject.text === "schedule bad_interval_sched"));
 
     const emptyTz = Schedule({
       name: "empty_tz_sched",
@@ -714,6 +728,20 @@ describe("check(definitions) static verification", () => {
 
     assert.equal(resTz.kind, "ERR");
     assert.ok(resTz.error.problems.some((p) => p.code === "NAME_INVALID"));
+
+    const unknownTz = Schedule({
+      name: "unknown_tz_sched",
+      target: def,
+      input: { id: "x" },
+      pattern: SchedulePattern.daily({ hour: 1, minute: 0 }),
+      timezone: "Mars/Olympus_Mons",
+      catchUp: 1,
+    });
+
+    const resUnknownTz = check(Definitions({ tasks: [impl], schedules: [unknownTz] }));
+
+    assert.equal(resUnknownTz.kind, "ERR");
+    assert.ok(resUnknownTz.error.problems.some((p) => p.code === "TIME_ZONE_UNKNOWN" && p.subject.text === "schedule unknown_tz_sched"));
   });
 
   it("reports GRAPH_BUILDER_RAISED_ON_CHECK_INPUT when graph build throws on checkInputs", () => {
