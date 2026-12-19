@@ -2541,7 +2541,13 @@ mod claim_time_tests {
             step_attempt_claimed_at(1, wake_up_claimed_at, began_at),
             wake_up_claimed_at
         );
-        assert_eq!(step_attempt_claimed_at(2, wake_up_claimed_at, began_at), began_at);
-        assert_eq!(step_attempt_claimed_at(7, wake_up_claimed_at, began_at), began_at);
+        assert_eq!(
+            step_attempt_claimed_at(2, wake_up_claimed_at, began_at),
+            began_at
+        );
+        assert_eq!(
+            step_attempt_claimed_at(7, wake_up_claimed_at, began_at),
+            began_at
+        );
     }
 }

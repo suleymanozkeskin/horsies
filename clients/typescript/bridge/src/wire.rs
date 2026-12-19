@@ -95,7 +95,9 @@ mod tests {
 
     impl serde::Serialize for Failing {
         fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
-            Err(serde::ser::Error::custom("planned refusal serialization failure"))
+            Err(serde::ser::Error::custom(
+                "planned refusal serialization failure",
+            ))
         }
     }
 

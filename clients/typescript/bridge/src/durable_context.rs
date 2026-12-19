@@ -501,7 +501,10 @@ mod tests {
         let holder = tokio::spawn(async move {
             let message = receiver.recv().await.expect("the statement message");
             match message {
-                StepTxMsg::Statement { statement: _, reply } => drop(reply),
+                StepTxMsg::Statement {
+                    statement: _,
+                    reply,
+                } => drop(reply),
                 StepTxMsg::CallerWire { .. } => unreachable!("the test sends a statement"),
             }
         });

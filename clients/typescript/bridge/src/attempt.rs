@@ -234,15 +234,16 @@ impl CoreAttempt {
         sync_call("CoreAttempt.stop_request", || {
             let slot = self.stop_slot.get();
             let request = run_stop_request();
-            let signal_request = self.cancel_signal.as_ref().and_then(|signal| {
-                match signal.stop_request() {
-                    RunStopRequest::Requested {
-                        cause,
-                        requested_at,
-                    } => Some((cause, requested_at.timestamp_micros())),
-                    RunStopRequest::NotRequested | RunStopRequest::NotInARun => None,
-                }
-            });
+            let signal_request =
+                self.cancel_signal
+                    .as_ref()
+                    .and_then(|signal| match signal.stop_request() {
+                        RunStopRequest::Requested {
+                            cause,
+                            requested_at,
+                        } => Some((cause, requested_at.timestamp_micros())),
+                        RunStopRequest::NotRequested | RunStopRequest::NotInARun => None,
+                    });
             match stop_request_of(slot, signal_request, &request) {
                 Some((cause, requested_at_us)) => Envelope::Value(Some(NativeStopRequested {
                     cause: Some(cause.to_owned()),
