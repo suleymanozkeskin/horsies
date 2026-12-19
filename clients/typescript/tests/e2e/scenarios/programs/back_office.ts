@@ -84,7 +84,9 @@ export function fireKey(origin: Origin): string {
       return origin.fireTime.toISOString();
     case "SENT_BY_CALLER":
       return "hand";
-    default:
+    case "END_HOOK_OF":
+    case "RERUN_OF":
+    case "SENT_BY_RUN":
       throw new Error(`a run with the origin ${JSON.stringify(origin)}`);
   }
 }

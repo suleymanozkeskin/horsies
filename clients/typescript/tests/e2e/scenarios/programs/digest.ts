@@ -318,7 +318,8 @@ export function program(mode: Mode): Program {
 
     const kept = outerApp();
 
-    await kept.wait(sent.run, { maxWait: WAIT_PROBE }); // the defect: a wait inside a task
+    // eslint-disable-next-line horsies/no-dropped-result -- the call is refused before it gives an outcome: a wait inside a task
+    await kept.wait(sent.run, { maxWait: WAIT_PROBE });
 
     return ok({ day: value.day });
   });

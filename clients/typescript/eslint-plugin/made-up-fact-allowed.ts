@@ -41,7 +41,6 @@ export const MADE_UP_FACT_ALLOWED: Readonly<Record<string, readonly AllowedMadeU
     { text: "options.runs ?? []", reason: API_DEFAULT },
   ],
   "v9/subsurfaces.ts": [
-    { text: "internal?._workflows ?? []", reason: "An app that has no definitions has no registered workflows. The empty list is the true value." },
     { text: "options?.reasons !== undefined ? [...options.reasons] : []", reason: API_DEFAULT },
   ],
   "v9/wire_convert.ts": [],

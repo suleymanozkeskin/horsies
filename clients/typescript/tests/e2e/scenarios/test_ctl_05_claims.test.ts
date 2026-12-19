@@ -254,7 +254,7 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
             }
           }
 
-          starts["settle:C1"] = 1;
+          starts[invariants.pairKey("settle", "C1")] = 1;
           await invariants.checkBodyStarts(url, starts);
 
           for (const [label, run] of [["C1", c1], ["C2", c2], ["C3", c3]] as const) {

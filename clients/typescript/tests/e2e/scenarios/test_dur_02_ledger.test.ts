@@ -422,7 +422,9 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
             await invariants.checkTokensGrow(url, body);
           }
 
-          await helpersL.checkAttemptsMatchLedger(app, url, taskRuns);
+          // compute_fee and quote_fx apply the effects `fee` and `fx` (the program's names); the Python test calls its
+          // check with no map and never reaches it (its strict xfail BUG_RETRY stops it before).
+          await helpersL.checkAttemptsMatchLedger(app, url, taskRuns, new Map([["compute_fee", "fee"], ["quote_fx", "fx"]]));
 
           // The two kills each ended one wake-up of the run, with WORKER_LOST on the killed worker and valid times.
           const events = await invariants.history(app, run);

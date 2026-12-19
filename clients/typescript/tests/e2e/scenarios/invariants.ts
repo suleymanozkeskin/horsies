@@ -844,7 +844,21 @@ export function attemptCodeForWakeUp(code: H.WakeUpEndCode): H.BuiltInCode | und
       return "NEIGHBOUR_STUCK";
     case "LOST_IN_REUSED_CHILD_PROCESS":
       return "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED";
-    default:
+    // The other ends lose no attempt of an inline step with the wake-up (Python `attempt_code_for_wake_up`: None).
+    case "END_NOT_RECORDED":
+    case "KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT":
+    case "NEW_SEGMENT":
+    case "QUARANTINED_WORKFLOW_RUN":
+    case "RE_ARMED":
+    case "SEAT_DEFECT":
+    case "SEAT_OCCUPANT_LEASE_EXPIRED":
+    case "SUSPENDED":
+    case "TIME_LIMIT_ALONE_IN_OWN_CODE":
+    case "TIME_LIMIT_IN_DATABASE_CALL":
+    case "TIME_LIMIT_ON_SHARED_SEAT":
+    case "WORKER_SHUTDOWN_DRAIN_BOUND":
+    case "WORKFLOW_RUN_ENDED":
+    case "YIELDED":
       return undefined;
   }
 }

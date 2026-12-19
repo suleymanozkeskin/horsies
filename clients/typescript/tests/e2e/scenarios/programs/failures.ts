@@ -294,6 +294,7 @@ export function program(mode: Mode): Program {
   });
   const dropsRefusalBody = implement(dropsRefusal, async (attempt, value) => {
     await start(attempt, value);
+    // eslint-disable-next-line horsies/no-dropped-result -- the body drops the outcome on purpose (UNHANDLED_FAILED_OUTCOME)
     void (await attempt.app.send(noop, { name: "noop" }, { priority: INVALID_PRIORITY }));
 
     return ok({ name: value.name });
