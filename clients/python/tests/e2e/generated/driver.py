@@ -213,11 +213,13 @@ def _command_word(answer: object) -> DeliveryOutcome:
             raise AssertionError(f'a command answer that the driver has no word for: {answer!r}')
 
 
-async def _send_event(
-    runtime: horsies.TestRuntime, pal: Palette, index: int, event: Event
+async def send_event(
+    app: horsies.AsyncHorsies, pal: Palette, index: int, event: Event
 ) -> EventReport | EngineFailure:
+    """Sends one outside event of a case through `app` (the test runtime's app, or a live caller's) and gives the model's
+    word for the answer."""
     kind = event.kind
-    indexed = await index_runs(runtime.app, pal)
+    indexed = await index_runs(app, pal)
     if isinstance(indexed, EngineFailure):
         return indexed
     target = indexed.get(kind.path)
@@ -225,10 +227,10 @@ async def _send_event(
         return EventReport(index, event.window, 'not_sent', f'no run at {kind.path}')
     match kind:
         case SendSignal():
-            answer = await _signal(runtime.app, target.workflow_ref, kind)
+            answer = await _signal(app, target.workflow_ref, kind)
             return EventReport(index, event.window, _delivery_of(answer), type(answer).__name__)
         case CancelRun(running_steps=running_steps):
-            answer = await runtime.app.cancel(
+            answer = await app.cancel(
                 target.workflow_ref, running_steps=_running_steps(running_steps), reason='generated case'
             )
             return EventReport(index, event.window, _command_word(answer), type(answer).__name__)
@@ -379,7 +381,7 @@ async def _windows(
                 return failure
         for index, event in enumerate(case.events):
             if event.window == window:
-                sent = await _send_event(runtime, pal, index, event)
+                sent = await send_event(runtime.app, pal, index, event)
                 if isinstance(sent, EngineFailure):
                     return sent
                 events.append(sent)
