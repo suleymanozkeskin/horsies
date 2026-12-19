@@ -740,11 +740,36 @@ pub fn evaluate_retry_with_jitter(
     deadline: Option<DateTime<Utc>>,
     jitter_fraction: f64,
 ) -> RetryDecision {
-    if matches!(
-        seat_end,
-        SeatEndCode::StoppedAtStopRequest | SeatEndCode::StoredInputUnreadable
-    ) {
-        return RetryDecision::Terminal(RetryRejection::NonRetryableSeatEnd(seat_end));
+    // A seat end that a retry cannot change ends the run; every other seat
+    // end leaves the decision to the stored retry policy. A new seat end
+    // names its class here.
+    match seat_end {
+        SeatEndCode::StoppedAtStopRequest | SeatEndCode::StoredInputUnreadable => {
+            return RetryDecision::Terminal(RetryRejection::NonRetryableSeatEnd(seat_end));
+        }
+        SeatEndCode::Suspended
+        | SeatEndCode::ReArmed
+        | SeatEndCode::Yielded
+        | SeatEndCode::WorkflowRunEnded
+        | SeatEndCode::QuarantinedWorkflowRun
+        | SeatEndCode::NewSegment
+        | SeatEndCode::WorkerShutdownDrainBound
+        | SeatEndCode::CrashedAloneInFreshChildProcess
+        | SeatEndCode::TimeLimitAloneInOwnCode
+        | SeatEndCode::WorkerLost
+        | SeatEndCode::LostWithSharedChildProcess
+        | SeatEndCode::KilledAsNeighbourOfBlockedLoop
+        | SeatEndCode::BlockedSharedEventLoop
+        | SeatEndCode::StuckChildKilled
+        | SeatEndCode::EndNotRecorded
+        | SeatEndCode::LostInReusedChildProcess
+        | SeatEndCode::TimeLimitOnSharedSeat
+        | SeatEndCode::TimeLimitInDatabaseCall
+        | SeatEndCode::BodyEnded
+        | SeatEndCode::KilledAsNeighbourOfStuckOccupant
+        | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
+        | SeatEndCode::SeatOccupantLeaseExpired
+        | SeatEndCode::SeatDefect => {}
     }
 
     let rule = match retry {
@@ -763,7 +788,8 @@ pub fn evaluate_retry_with_jitter(
         return RetryDecision::Terminal(RetryRejection::CodeNotListed);
     }
 
-    let retry_attempt = u32::try_from(attempt).unwrap_or(1);
+    // `attempt >= 1` here: its absolute value is the attempt.
+    let retry_attempt = u32::from(attempt.unsigned_abs());
     let computed = rule.retry_delay_with_jitter(retry_attempt, jitter_fraction);
     let delay = match retry_after {
         Some(hint) => computed

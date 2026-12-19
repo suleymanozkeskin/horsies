@@ -1380,8 +1380,11 @@ fn recorded_run_refusal_unkeyed(
     refusal: RecordedRunRefusal,
 ) -> RecordedCallError {
     match refusal {
-        RecordedRunRefusal::RunLimitFull { .. } => RecordedCallError::RunLimitFull(RunLimitFull {
-            limit: limit_name.unwrap_or_default().to_owned(),
+        RecordedRunRefusal::RunLimitFull {
+            limit_name: refused_limit,
+            ..
+        } => RecordedCallError::RunLimitFull(RunLimitFull {
+            limit: refused_limit,
             max_open: 0,
             subject: subject_named(call, target_kind, target_name),
             detail: "run limit is full".to_owned(),
@@ -1422,9 +1425,12 @@ fn recorded_run_refusal_keyed(
             subject: subject_named(call, target_kind, target_name),
             detail: "idempotency key belongs to another request".to_owned(),
         }),
-        RecordedRunRefusal::RunLimitFull { .. } => {
+        RecordedRunRefusal::RunLimitFull {
+            limit_name: refused_limit,
+            ..
+        } => {
             KeyedRecordedCallError::RunLimitFull(RunLimitFull {
-                limit: limit_name.unwrap_or_default().to_owned(),
+                limit: refused_limit,
                 max_open: 0,
                 subject: subject_named(call, target_kind, target_name),
                 detail: "run limit is full".to_owned(),
@@ -1933,9 +1939,12 @@ fn recorded_signal_or_start_refusal_of(
             subject,
             detail: "idempotency key belongs to another request".to_owned(),
         }),
-        RecordedSignalOrStartRefusal::Start(RecordedRunRefusal::RunLimitFull { .. }) => {
+        RecordedSignalOrStartRefusal::Start(RecordedRunRefusal::RunLimitFull {
+            limit_name: refused_limit,
+            ..
+        }) => {
             RecordedSignalOrStartError::RunLimitFull(RunLimitFull {
-                limit: limit_name.unwrap_or_default().to_owned(),
+                limit: refused_limit,
                 max_open: 0,
                 subject,
                 detail: "run limit is full".to_owned(),

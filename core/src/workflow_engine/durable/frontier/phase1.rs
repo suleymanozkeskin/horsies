@@ -189,10 +189,7 @@ async fn load_phase1(
         retention_class_id: begun.retention_class_id,
     };
     lock_open_wait_targets_in_phase1(tx, log, leaves, own_location, deadline).await?;
-    if run.wake_up_state != 2
-        || run.wake_up_worker_id != Some(begun.worker_id)
-        || run.wake_up_generation != Some(begun.claim_generation)
-    {
+    if !run.is_claimed_by(begun) {
         return Ok(Phase1Load::Ended(Phase1Result::LostClaim));
     }
     let (db_now, stored_value_limit) = read_clock_and_limit_in(tx, log, deadline).await?;
@@ -598,8 +595,23 @@ async fn apply_inbox_item(
         1 => apply_step_or_child_end(tx, cx, state, item, DroppedInboxKind::StepEnded).await,
         3 => apply_step_or_child_end(tx, cx, state, item, DroppedInboxKind::ChildEnded).await,
         4 => apply_command(tx, cx, state, item).await,
-        _ => Ok(()),
+        2 | 5 | 6 => Ok(()),
+        _ => Err(inbox_shape_defect(cx, item, "has no kind 1 to 6")),
     }
+}
+
+/// The defect of the inbox item `item` that breaks the CHECK
+/// `horsies_workflow_run_inbox_shape_by_kind`: `what` says how. Pure.
+fn inbox_shape_defect(cx: &Phase1Context<'_>, item: &InboxItemRow, what: &str) -> BrokerError {
+    RowDecodeError::Shape {
+        statement: LOAD_INBOX_ITEMS.name(),
+        reason: format!(
+            "inbox item {} (kind {}) of workflow run {} {what} (CHECK \
+             horsies_workflow_run_inbox_shape_by_kind)",
+            item.seq, item.kind, cx.begun.workflow_run_id
+        ),
+    }
+    .into()
 }
 
 /// Ends the open step that a step task (kind 1) or a child (kind 3) ended.
@@ -611,7 +623,11 @@ async fn apply_step_or_child_end(
     dropped: DroppedInboxKind,
 ) -> Result<(), BrokerError> {
     let (Some(sseq), Some(okind)) = (item.step_seq, item.outcome_kind) else {
-        return Ok(());
+        return Err(inbox_shape_defect(
+            cx,
+            item,
+            "has no step or no outcome kind",
+        ));
     };
     let Some(&idx) = state.step_index_by_seq.get(&sseq) else {
         return Ok(());
@@ -630,8 +646,15 @@ async fn apply_step_or_child_end(
     }
     let new_state = match okind {
         1 => DurableStepState::Succeeded,
+        2 => DurableStepState::Failed,
         3 => DurableStepState::Cancelled,
-        _ => DurableStepState::Failed,
+        _ => {
+            return Err(inbox_shape_defect(
+                cx,
+                item,
+                "has no outcome kind 1, 2 or 3",
+            ))
+        }
     };
     // For child workflow ended (kind = 3), mirror the child's
     // `result_or_error` into `horsies_workflow_run_step_outcomes_<leaf>`
@@ -926,7 +949,11 @@ async fn apply_command(
             resume_run_by_parent(tx, cx, state).await?;
         }
         Some(3) | Some(5) => enter_ending_by_command(tx, cx, state, item).await?,
-        _ => {}
+        // A pause, a resume, an unblock or a parent's cascade that the run's
+        // state does not take, and a pending version move (6), change nothing
+        // here.
+        Some(1 | 2 | 4 | 6 | 7 | 8) => {}
+        Some(_) | None => return Err(inbox_shape_defect(cx, item, "has no command 1 to 8")),
     }
     Ok(())
 }
@@ -1132,7 +1159,13 @@ async fn enter_ending_by_command(
     item: &InboxItemRow,
 ) -> Result<(), BrokerError> {
     let intended: i16 = if item.command == Some(3) { 9 } else { 8 };
-    let pol = item.ending_task_policy.unwrap_or(2);
+    let pol = ending_command_policy(
+        LOAD_INBOX_ITEMS.name(),
+        cx.begun.workflow_run_id,
+        item.seq,
+        item.ending_task_policy,
+    )?
+    .to_db_code();
     let cause: i16 = if item.command == Some(3) {
         if state.run.parent_workflow_run_id.is_some() {
             11
@@ -1146,7 +1179,12 @@ async fn enter_ending_by_command(
     if matches!(run.state, 1 | 2)
         || (run.state == 4 && pol == 2 && run.ending_task_policy == Some(1))
     {
-        let _ = query_in(
+        // Phase 1 holds the run row locked: its state decides the answer.
+        let expected = match run.state == 4 {
+            true => EnterEndingAnswer::PolicyWidened,
+            false => EnterEndingAnswer::Entered,
+        };
+        let rows = query_in(
             tx,
             cx.log,
             &CALL_ENTER_WORKFLOW_ENDING
@@ -1163,9 +1201,22 @@ async fn enter_ending_by_command(
             cx.deadline,
         )
         .await?;
+        EnterEndingAnswer::of_rows(rows, &CALL_ENTER_WORKFLOW_ENDING, cx.begun.workflow_run_id)?
+            .require(
+                expected,
+                CALL_ENTER_WORKFLOW_ENDING.name(),
+                cx.begun.workflow_run_id,
+            )?;
         run.state = 4;
-        run.intended_end = Some(intended);
-        run.ending_task_policy = Some(pol);
+        // `horsies_enter_workflow_ending` keeps the end of a run that is
+        // already ending and only widens its policy.
+        if run.intended_end.is_none() {
+            run.intended_end = Some(intended);
+        }
+        run.ending_task_policy = Some(match run.ending_task_policy {
+            Some(current) => pol.max(current),
+            None => pol,
+        });
     }
     Ok(())
 }
@@ -1228,7 +1279,9 @@ async fn enter_ending_at_end_window(
 ) -> Result<(), BrokerError> {
     let intended_end = WorkflowRunState::Cancelled;
     let cause = WorkflowStateChangeCause::EndingByEndWindow;
-    let _ending_status = query_in(
+    // Phase 1 holds the run row locked, active or paused (`end_window_is_due`):
+    // the run enters its ending.
+    let rows = query_in(
         tx,
         cx.log,
         &CALL_ENTER_WORKFLOW_ENDING
@@ -1245,6 +1298,12 @@ async fn enter_ending_at_end_window(
         cx.deadline,
     )
     .await?;
+    EnterEndingAnswer::of_rows(rows, &CALL_ENTER_WORKFLOW_ENDING, cx.begun.workflow_run_id)?
+        .require(
+            EnterEndingAnswer::Entered,
+            CALL_ENTER_WORKFLOW_ENDING.name(),
+            cx.begun.workflow_run_id,
+        )?;
     state.run.state = WorkflowRunState::Ending.to_db_code();
     state.run.intended_end = Some(intended_end.to_db_code());
     state.run.ending_task_policy = Some(EndingTaskPolicy::IncludeRunning.to_db_code());

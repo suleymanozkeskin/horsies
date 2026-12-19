@@ -41,7 +41,7 @@ use crate::definitions::{
 use crate::error_codec::{EndReasonWire, EndWire};
 use crate::outcomes::{NotCompleted, StepError};
 use crate::reasons::*;
-use crate::registry::{Bound, CallSpecs, EndHookTargetData, KeyFn, RunLimitData, ScopeData};
+use crate::registry::{Bound, CallSpecs, EndHookTargetData, RunLimitData, ScopeData};
 use crate::runs::{ChildOutcome, Origin, RunRef};
 
 /// How a durable body yields control when the core seals or suspends its context.
@@ -187,43 +187,26 @@ pub(crate) fn subject_none(call: CallName) -> ReasonSubject {
 
 fn invalid_from_durable(call: CallName, invalid: &InvalidDurableCall) -> InvalidCall {
     let detail = invalid.to_string();
-    let (code, field) = match invalid {
-        InvalidDurableCall::WireValueRefused { code, field, .. } => (
-            crate::link::invalid_call_code_of_core(*code),
-            format!("{field:?}"),
-        ),
-        InvalidDurableCall::PublishedValueTooLarge { .. } => {
-            (InvalidCallCode::ValueTooLarge, "current".to_owned())
-        }
-        InvalidDurableCall::PublishedValueNotDeclared { .. } => (
-            InvalidCallCode::PublishedValueNotDeclared,
-            "value".to_owned(),
-        ),
-        InvalidDurableCall::RunLimitKeyMissingAtRun { .. } => {
-            (InvalidCallCode::InputRefused, "input".to_owned())
-        }
-        InvalidDurableCall::SignalRefused(refused) => {
-            let (code, field) = refused.invalid_call();
-            (
-                crate::link::invalid_call_code_of_core(code),
-                field.text(horsies_core::client::ClientFamily::Rust),
-            )
-        }
-        _ => (InvalidCallCode::InputRefused, "call".to_owned()),
-    };
+    let coded = invalid.coded_argument();
     InvalidCall {
-        code,
-        field,
+        code: crate::link::invalid_call_code_of_core(coded.code),
+        field: coded.field.text(horsies_core::client::ClientFamily::Rust),
         subject: subject_none(call),
         detail,
     }
 }
 
-/// A refused call of a method that the API gives no failure is a defect of the body.
+/// A refused call of a method that the API gives no failure is a defect of the body. The subject and the cause
+/// have the Python text: `ctx.PUBLISH` and `VALUE_TOO_LARGE (value): <detail>`.
 pub(crate) fn defect_on_invalid(call: CallName, invalid: InvalidCall) -> ! {
     crate::link::defect(
-        format!("{call:?}"),
-        format!("{}: {}", invalid.field, invalid.detail),
+        format!("ctx.{}", call.wire_text()),
+        format!(
+            "{} ({}): {}",
+            invalid.code.text(),
+            invalid.field,
+            invalid.detail
+        ),
     )
 }
 
@@ -439,38 +422,17 @@ fn end_hooks_of<I>(
     Ok(specs)
 }
 
-/// The key text of a run limit that keys by an input field.
-fn limit_key_text_of(
+/// The plain canonical JSON of the key value of a run limit that keys by an input field; `None` for another limit.
+fn limit_key_json_of(
     call: CallName,
     limit: Option<&RunLimitData>,
     input: &dyn std::any::Any,
-) -> Result<Option<String>, InvalidCall> {
-    let Some(limit) = limit else {
-        return Ok(None);
-    };
-    let refused = || {
-        crate::wire::invalid_call(
-            call,
-            InvalidCallCode::InputRefused,
-            "input",
-            format!(
-                "the key function of the run limit `{}` did not match the input",
-                limit.name
-            ),
-        )
-    };
-    match &limit.scope {
-        ScopeData::WholeLimit | ScopeData::CreatingRun => Ok(None),
-        ScopeData::InputField {
-            key: KeyFn::Text(extract),
-            ..
-        } => extract(input).map(Some).ok_or_else(refused),
-        ScopeData::InputField {
-            key: KeyFn::Int(extract),
-            ..
-        } => extract(input)
-            .map(|number| Some(number.to_string()))
-            .ok_or_else(refused),
+) -> Result<Option<Vec<u8>>, InvalidCall> {
+    match limit.map(|limit| &limit.scope) {
+        None | Some(ScopeData::WholeLimit | ScopeData::CreatingRun) => Ok(None),
+        Some(ScopeData::InputField { key, .. }) => {
+            crate::wire::limit_key_json_of(call, key, input).map(Some)
+        }
     }
 }
 
@@ -505,7 +467,7 @@ fn build_task_step_request<In: Value, T, E>(
     let max_attempts = spec
         .map(|spec| crate::link::narrowed::<u32, i16>("max_attempts", spec.max_attempts))
         .unwrap_or(1);
-    let limit_key_text = limit_key_text_of(
+    let limit_key_json = limit_key_json_of(
         name,
         spec.and_then(|spec| spec.run_limit.as_ref()),
         call.input(),
@@ -516,7 +478,7 @@ fn build_task_step_request<In: Value, T, E>(
         queue_override: None,
         priority_override: options.priority.map(i16::from),
         max_attempts,
-        limit_key_text,
+        limit_key_json,
         end_hooks: end_hooks_of(name, hooks)?,
         deadline: options
             .deadline
@@ -649,7 +611,7 @@ fn build_child_request<S: crate::definitions::StartCall>(
     })?;
     let entry = inner.specs.workflow(parts.name, parts.version);
     let limit = entry.and_then(|entry| entry.run_limit.as_ref());
-    let limit_key_text = limit_key_text_of(name, limit, parts.input)?;
+    let limit_key_json = limit_key_json_of(name, limit, parts.input)?;
     Ok(DurableChildRequest {
         workflow_name: parts.name.to_owned(),
         version: Some(version),
@@ -659,7 +621,7 @@ fn build_child_request<S: crate::definitions::StartCall>(
             ChildAtParentEnd::Cancel => CoreChildAtParentEnd::Cancel,
             ChildAtParentEnd::KeepRunning => CoreChildAtParentEnd::KeepRunning,
         },
-        limit_key_text,
+        limit_key_json,
         end_hooks: end_hooks_of(name, hooks)?,
         deadline: crate::wire::workflow_start_deadline_of(name, parts.options.deadline)?,
     })
@@ -773,11 +735,17 @@ pub(crate) async fn record<V: Value>(
                         format!("the computed value does not encode: {cause}"),
                     ),
                 },
-                Err(payload) => RecordComputed::Raised {
-                    error_type: horsies_core::refusal::BoundedText::new("panic"),
-                    message: horsies_core::refusal::BoundedText::new(&panic_payload_text(
-                        payload.as_ref(),
-                    )),
+                Err(payload) => match crate::panics::defect_of_payload(payload.as_ref()) {
+                    Some(defect) => RecordComputed::Raised {
+                        error_type: horsies_core::refusal::BoundedText::new(&defect.error_type),
+                        message: horsies_core::refusal::BoundedText::new(&defect.message),
+                    },
+                    None => RecordComputed::Raised {
+                        error_type: horsies_core::refusal::BoundedText::new("panic"),
+                        message: horsies_core::refusal::BoundedText::new(&panic_payload_text(
+                            payload.as_ref(),
+                        )),
+                    },
                 },
             };
             inner
@@ -1085,14 +1053,33 @@ mod tests {
             actual: 9,
             limit: 4,
         };
-        let invalid = invalid_from_durable(CallName::Published, &refused);
+        let invalid = invalid_from_durable(CallName::Publish, &refused);
         assert_eq!(invalid.code, InvalidCallCode::ValueTooLarge);
-        assert_eq!(invalid.field, "current");
-        assert_eq!(invalid.subject.call, CallName::Published);
+        assert_eq!(invalid.field, "value");
+        assert_eq!(invalid.subject.call, CallName::Publish);
         assert!(
             invalid.detail.contains('9') && invalid.detail.contains('4'),
             "{}",
             invalid.detail
+        );
+    }
+
+    #[test]
+    fn a_defect_of_a_refused_body_call_names_the_call_and_its_code_as_python() {
+        let refused = InvalidDurableCall::PublishedValueTooLarge {
+            actual: 9,
+            limit: 4,
+        };
+        let invalid = invalid_from_durable(CallName::Publish, &refused);
+        let caught = std::panic::catch_unwind(|| defect_on_invalid(CallName::Publish, invalid));
+        let defect = caught
+            .expect_err("a defect")
+            .downcast::<crate::HorsiesDefect>()
+            .expect("a HorsiesDefect");
+        assert_eq!(defect.subject, "ctx.PUBLISH");
+        assert_eq!(
+            defect.cause,
+            "VALUE_TOO_LARGE (value): the published value of 9 bytes is above the limit of 4 bytes"
         );
     }
 

@@ -85,7 +85,7 @@ def test_a_task_with_the_least_or_the_largest_timeout_passes_the_check_and_compi
     task = _task('fs3_timeout_at_a_bound', timeout=timeout)
     checked = horsies.check(Definitions(tasks=(task,)))
     assert isinstance(checked, horsies.Ok), checked
-    compiled, _checks = compile_mod.compile_app_definitions(Definitions(tasks=(task,)))
+    compiled = compile_mod.compile_app_definitions(Definitions(tasks=(task,)))
     (entry,) = compiled['tasks']  # pyright: ignore[reportGeneralTypeIssues]
     assert entry['timeout_micros'] == micros  # pyright: ignore[reportIndexIssue]
 
@@ -110,7 +110,7 @@ def test_a_task_with_a_timeout_outside_its_bounds_is_refused_by_the_check(timeou
 
 def test_an_async_def_task_keeps_its_name_and_compiles_with_its_timeout_its_grace_and_its_execution_mode() -> None:
     task = _task('fs3_async_task', timeout=timedelta(milliseconds=5000), cancel_grace=timedelta(milliseconds=1500))
-    compiled, _checks = compile_mod.compile_app_definitions(Definitions(tasks=(task,)))
+    compiled = compile_mod.compile_app_definitions(Definitions(tasks=(task,)))
     (entry,) = compiled['tasks']  # pyright: ignore[reportGeneralTypeIssues]
     assert task.name == 'fs3_async_task'
     assert entry['name'] == 'fs3_async_task'  # pyright: ignore[reportIndexIssue]
@@ -122,7 +122,7 @@ def test_an_async_def_task_keeps_its_name_and_compiles_with_its_timeout_its_grac
 def test_a_task_with_a_one_character_name_passes_the_check_and_compiles_under_that_name() -> None:
     task = _task('a')
     assert isinstance(horsies.check(Definitions(tasks=(task,))), horsies.Ok)
-    compiled, _checks = compile_mod.compile_app_definitions(Definitions(tasks=(task,)))
+    compiled = compile_mod.compile_app_definitions(Definitions(tasks=(task,)))
     assert [entry['name'] for entry in compiled['tasks']] == ['a']  # pyright: ignore[reportIndexIssue, reportGeneralTypeIssues]
 
 

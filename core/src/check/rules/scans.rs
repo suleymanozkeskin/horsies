@@ -14,9 +14,8 @@
 
 use super::found::Found;
 use super::DefinitionsUnderCheck;
-use crate::broker::registries::{
-    ExecutionMode, TaskDeclaration, WaitTarget, WorkflowVersionDeclaration,
-};
+use crate::broker::registries::{ExecutionMode, WaitTarget};
+use crate::check::declared::{DeclaredTask, DeclaredWorkflowVersion};
 use crate::check::{
     BodyKind, CheckProblemCode, DurableBodyScan, WakeUpTimeLimit, CHECK_INPUT_LIST_MAXIMUM,
 };
@@ -144,7 +143,7 @@ fn call_problems(
     found: &mut Found,
     owner: &str,
     scan: &DurableBodyScan,
-    version: &WorkflowVersionDeclaration,
+    version: &DeclaredWorkflowVersion,
 ) {
     let mut steps: Vec<WaitTarget> = scan.step_calls.clone();
     steps.extend(scan.inline_step_tasks.iter().cloned().map(WaitTarget::Task));
@@ -171,8 +170,8 @@ fn call_problems(
 fn inline_step_problems(
     found: &mut Found,
     owner: &str,
-    version: &WorkflowVersionDeclaration,
-    task: &TaskDeclaration,
+    version: &DeclaredWorkflowVersion,
+    task: &DeclaredTask,
     input: &DefinitionsUnderCheck<'_>,
 ) {
     let subject = format!("{owner} inline step {}", task.name);
@@ -202,23 +201,26 @@ fn inline_step_problems(
             "the task publishes values, and an inline step cannot",
         );
     }
-    timeout_problem(found, &subject, &task.name, input);
+    timeout_problem(found, &subject, task, input.wake_up_time_limit);
 }
 
+/// `INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT` for a task whose timeout
+/// is not below the wake-up time limit of the worker. A timeout outside its
+/// bound is the parse's problem, and is not compared.
 fn timeout_problem(
     found: &mut Found,
     subject: &str,
-    task_name: &str,
-    input: &DefinitionsUnderCheck<'_>,
+    task: &DeclaredTask,
+    wake_up_time_limit: WakeUpTimeLimit,
 ) {
-    let WakeUpTimeLimit::OfWorker(limit) = input.wake_up_time_limit else {
+    let WakeUpTimeLimit::OfWorker(limit) = wake_up_time_limit else {
         return;
     };
-    let timeout = input
-        .task_checks
-        .iter()
-        .find(|check| check.task_name == task_name)
-        .map(|check| check.timeout);
+    let timeout = task
+        .timeout_micros
+        .whole()
+        .and_then(|micros| u64::try_from(micros).ok())
+        .map(std::time::Duration::from_micros);
     if let Some(timeout) = timeout.filter(|timeout| *timeout >= limit) {
         found.add(
             CheckProblemCode::InlineStepTimeoutNotBelowWakeUpTimeLimit,

@@ -1,34 +1,42 @@
-//! Parse JSON definitions, blueprints, task checks, durable body scans, and
-//! host check problems from TypeScript into `horsies_core::definitions` and
-//! `horsies_core::check` boundary structs.
+//! Parse the JSON definitions bundle of the TypeScript client into the input
+//! of the core's check: the definitions as the client declares them
+//! ([`DeclaredDefinitions`]), the graphs that the builders gave, the scans of
+//! the durable bodies, and the problems of the host checks.
+//!
+//! The bridge checks no bound and builds no stored task options. Every number
+//! of a declaration is read wide ([`WideNumber`]) and every task option is
+//! passed as given: the check refuses a number outside the bound of its field
+//! (`VALUE_OUT_OF_BOUND`) and builds the definitions that registration reads.
+//! A bundle that is not of its form is a defect of the package
+//! ([`BundleRefused`]).
 
 use std::time::Duration;
 
 use horsies_core::catalog::BuiltInCode;
 use horsies_core::check::{
     BodyKind, BuiltBlueprint, CheckSubject, ClientCheckCode, ClientCheckCodeRefused,
-    ClientCheckProblem, DurableBodyScan, RetryCodeDeclaration, RetryDeclaration,
-    TaskCheckDeclaration,
+    ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
+    DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredHookTarget,
+    DeclaredMaxDelayMicros, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
+    DeclaredRetentionClass, DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSignal,
+    DeclaredStripes, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody,
+    DeclaredWorkflow, DeclaredWorkflowVersion, DurableBodyScan, RetryCodeDeclaration,
 };
 use horsies_core::definitions::{
-    parse_schedule_pattern, AppDefinitions, ClusterCapDeclaration, ClusterSettingsDeclaration,
-    CodeScheduleDeclaration, DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds,
-    DeclaredRetry, DeclaredTaskOptions, EndHookDeadline, ExecutionMode, HookTargetSpec,
-    QueueDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind, RetryCodeScope,
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec,
-    SegmentStepLimit, SignalDeclaration, TaskDeclaration, TaskOptionsSpec, TaskPlacement,
-    WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
-    WorkflowVersionDeclaration,
+    parse_schedule_pattern, EndHookDeadline, ExecutionMode, RetentionFamily, RunLimitBinding,
+    RunLimitScope, RunLimitWhenFull, WaitTarget, WorkflowForm, WorkflowRunDeadline,
 };
 use horsies_core::host::parse_graph_blueprint_data;
 use serde::Deserialize;
 
 use crate::call::thrown::NativeThrown;
+use crate::declared_number::WideNumber;
 
 /// Why a definitions bundle was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BundleRefused {
-    /// The text is not a bundle, or a value of it is outside its bound.
+    /// The text is not a bundle: a member is missing, of another type, or
+    /// names a kind that the bundle has no form for.
     Malformed(String),
     /// A host problem carries a code that is not a client check code: the
     /// package built a problem that only the core finds. A defect of the
@@ -64,12 +72,9 @@ impl BundleRefused {
 /// Full definitions bundle sent across N-API for `check`, `Horsies.create`,
 /// and `TestRuntime.create`.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DefinitionsBundleDto {
-    pub definitions: AppDefinitionsDto,
-    #[serde(default)]
-    pub queues: Vec<QueueDeclarationDto>,
-    #[serde(default)]
-    pub task_checks: Vec<TaskCheckDto>,
+    pub definitions: DeclaredDefinitionsDto,
     #[serde(default)]
     pub body_scans: Vec<BodyScanDto>,
     #[serde(default)]
@@ -80,16 +85,17 @@ pub struct DefinitionsBundleDto {
 
 /// Parsed bundle ready for `check_definitions`, `check_client`, or `TestRuntimeInputs`.
 pub struct ParsedDefinitionsBundle {
-    /// The definitions with the queues of the bundle as their declared queues.
-    pub definitions: AppDefinitions,
-    pub task_checks: Vec<TaskCheckDeclaration>,
+    /// The definitions as the client declares them.
+    pub definitions: DeclaredDefinitions,
     pub body_scans: Vec<DurableBodyScan>,
     pub blueprints: Vec<BuiltBlueprint>,
     pub host_problems: Vec<ClientCheckProblem>,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct AppDefinitionsDto {
+#[serde(deny_unknown_fields)]
+pub struct DeclaredDefinitionsDto {
+    pub queues: Vec<QueueDto>,
     pub retention_classes: Vec<RetentionClassDto>,
     pub error_codes: Vec<String>,
     pub run_limits: Vec<RunLimitDto>,
@@ -100,31 +106,49 @@ pub struct AppDefinitionsDto {
     pub cluster_settings: ClusterSettingsDto,
 }
 
+/// A cap of running tasks, of a queue or of the cluster.
 #[derive(Debug, Deserialize)]
-pub struct QueueDeclarationDto {
-    pub name: String,
-    pub priority: i16,
-    pub permit_limit: Option<i32>,
-    pub stripe_count: Option<i16>,
+#[serde(tag = "kind", deny_unknown_fields)]
+pub enum CapDto {
+    #[serde(rename = "UNLIMITED")]
+    Unlimited,
+    /// `stripes`: `null` for the default stripes.
+    #[serde(rename = "AT_MOST")]
+    AtMost {
+        limit: WideNumber,
+        stripes: Option<WideNumber>,
+    },
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueueDto {
+    pub name: String,
+    pub priority: WideNumber,
+    pub cap: CapDto,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+pub enum RetentionDto {
+    #[serde(rename = "FOREVER")]
+    Forever,
+    #[serde(rename = "PERIOD")]
+    Period { days: WideNumber },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RetentionClassDto {
     pub family: String,
-    pub kind: String,
-    pub days: Option<i16>,
+    pub retention: RetentionDto,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct RetentionKindDto {
-    pub kind: String,
-    pub days: Option<i16>,
-}
-
-#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RunLimitDto {
     pub name: String,
-    pub initial_max_open: i32,
+    pub initial_max_open: WideNumber,
     pub place_reuse_after_us: Option<u64>,
     pub when_full: String,
     pub key_field: Option<String>,
@@ -132,72 +156,118 @@ pub struct RunLimitDto {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RunLimitBindingDto {
     pub limit_name: String,
     pub scope: String,
 }
 
+/// Where a task runs. `cancel_grace_micros`: `null` when the task names none.
 #[derive(Debug, Deserialize)]
-pub struct RetryDto {
-    pub kind: String,
-    pub max_retries: u32,
-    pub jitter_pct: u8,
-    pub retry_for: Vec<String>,
-    pub intervals_us: Option<Vec<u64>>,
-    pub base_us: Option<u64>,
-    pub max_delay_us: Option<u64>,
+#[serde(tag = "kind", deny_unknown_fields)]
+pub enum TaskPlacementDto {
+    #[serde(rename = "QUEUED")]
+    Queued {
+        queue_name: String,
+        execution_mode: String,
+        run_limit: Option<RunLimitBindingDto>,
+        cancel_grace_micros: Option<WideNumber>,
+    },
+    #[serde(rename = "DATABASE_STEP")]
+    DatabaseStep,
+}
+
+/// A code that retries a task, as the client names it.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+pub enum RetryCodeDto {
+    #[serde(rename = "BUILT_IN")]
+    BuiltIn { code: String },
+    #[serde(rename = "DECLARED")]
+    Declared { code: String },
+}
+
+/// The waits of a retry policy. `max_delay_micros`: `null` for no cap.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+pub enum BackoffDto {
+    #[serde(rename = "FIXED")]
+    Fixed { intervals_micros: Vec<WideNumber> },
+    #[serde(rename = "EXPONENTIAL")]
+    Exponential {
+        base_micros: WideNumber,
+        max_delay_micros: Option<WideNumber>,
+    },
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+pub enum TaskRetryDto {
+    #[serde(rename = "NO_RETRY")]
+    NoRetry,
+    #[serde(rename = "RETRY_ON")]
+    RetryOn {
+        codes: Vec<RetryCodeDto>,
+        max_attempts: WideNumber,
+        jitter_percent: WideNumber,
+        backoff: BackoffDto,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TaskDto {
     pub name: String,
-    pub kind: String,
-    pub queue_name: Option<String>,
-    pub execution_mode: Option<String>,
-    pub run_limit: Option<RunLimitBindingDto>,
-    pub timeout_micros: Option<u64>,
-    pub cancel_grace_micros: Option<u64>,
-    pub retry: Option<RetryDto>,
-    #[serde(default)]
+    pub placement: TaskPlacementDto,
+    pub timeout_micros: WideNumber,
+    pub retry: TaskRetryDto,
+    pub declared_error_codes: Vec<String>,
     pub published_value_names: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SignalDto {
     pub name: String,
-    pub buffer_limit: i32,
+    pub buffer_limit: WideNumber,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkflowDto {
     pub name: String,
     pub form: String,
-    #[serde(default)]
     pub signals: Vec<SignalDto>,
-    #[serde(default)]
     pub published_value_names: Vec<String>,
 }
 
+/// The form of a workflow version, with what only that form carries.
 #[derive(Debug, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+pub enum VersionBodyDto {
+    #[serde(rename = "GRAPH")]
+    Graph,
+    #[serde(rename = "DURABLE_FUNCTION")]
+    DurableFunction {
+        max_steps_per_segment: WideNumber,
+        observed_definitions: Vec<WaitTargetDto>,
+        sent_definitions: Vec<WaitTargetDto>,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkflowVersionDto {
     pub workflow_name: String,
-    pub version: i16,
-    pub form: String,
+    pub version: WideNumber,
     pub wake_up_queue: String,
-    pub wake_up_priority: i16,
+    pub wake_up_priority: WideNumber,
     pub execution_mode: String,
     pub run_limit: Option<RunLimitBindingDto>,
     pub run_deadline_us: Option<u64>,
-    pub max_steps_per_segment: Option<u32>,
-    #[serde(default)]
-    pub observed_definitions: Vec<WaitTargetDto>,
-    #[serde(default)]
-    pub sent_definitions: Vec<WaitTargetDto>,
-    #[serde(default)]
+    pub body: VersionBodyDto,
     pub run_hooks: Vec<HookTargetDto>,
-    #[serde(default)]
     pub step_definitions: Vec<WaitTargetDto>,
-    #[serde(default)]
     pub signals: Vec<String>,
 }
 
@@ -211,7 +281,7 @@ pub enum WaitTargetDto {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(tag = "kind")]
+#[serde(tag = "kind", deny_unknown_fields)]
 pub enum HookTargetDto {
     #[serde(rename = "TASK")]
     Task {
@@ -219,73 +289,60 @@ pub enum HookTargetDto {
         deadline_us: Option<u64>,
     },
     #[serde(rename = "WORKFLOW_VERSION")]
-    WorkflowVersion { workflow_name: String, version: i16 },
+    WorkflowVersion {
+        workflow_name: String,
+        version: WideNumber,
+    },
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CodeScheduleDto {
     pub name: String,
     pub target: ScheduleTargetDto,
     pub pattern_json: String,
     pub time_zone: String,
-    pub catch_up: i32,
+    pub catch_up: WideNumber,
     /// UTF-8 JSON bytes of the schedule's stored plain input.
     pub input_utf8: String,
 }
 
+/// `priority`: `null` for the priority of the task's queue.
 #[derive(Debug, Deserialize)]
-#[serde(tag = "kind")]
+#[serde(tag = "kind", deny_unknown_fields)]
 pub enum ScheduleTargetDto {
     #[serde(rename = "TASK")]
     Task {
         task_name: String,
-        priority: Option<i16>,
+        priority: Option<WideNumber>,
         deadline_after_us: Option<u64>,
-        retention: RetentionKindDto,
+        retention: RetentionDto,
     },
     #[serde(rename = "WORKFLOW")]
     Workflow {
         workflow_name: String,
-        version: i16,
-        retention: RetentionKindDto,
+        version: WideNumber,
+        retention: RetentionDto,
     },
 }
 
 #[derive(Debug, Deserialize)]
-pub struct ClusterCapDto {
-    pub limit: i32,
-    pub stripes: Option<i16>,
-}
-
-#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClusterSettingsDto {
-    pub stored_value_limit: i64,
-    pub cluster_cap: Option<ClusterCapDto>,
-    pub worker_snapshot_days: i16,
-    pub incident_record_days: i16,
-    pub request_record_days: i16,
-    pub batches_at_once: i32,
-    pub lock_entries_for_other_apps: u32,
+    pub stored_value_limit: WideNumber,
+    pub cluster_cap: CapDto,
+    pub worker_snapshot_days: WideNumber,
+    pub incident_record_days: WideNumber,
+    pub request_record_days: WideNumber,
+    pub batches_at_once: WideNumber,
+    pub lock_entries_for_other_apps: WideNumber,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct TaskCheckDto {
-    pub task_name: String,
-    pub timeout_us: u64,
-    pub declared_error_codes: Vec<String>,
-    pub retry_codes: Option<Vec<RetryCodeDto>>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct RetryCodeDto {
-    pub kind: String,
-    pub code: String,
-}
-
-#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BodyScanDto {
     pub workflow_name: String,
-    pub version: i16,
+    pub version: WideNumber,
     pub body_kind: String,
     pub step_calls: Vec<WaitTargetDto>,
     pub observed_calls: Vec<WaitTargetDto>,
@@ -294,9 +351,10 @@ pub struct BodyScanDto {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BlueprintDto {
     pub workflow_name: String,
-    pub version: i16,
+    pub version: WideNumber,
     /// UTF-8 JSON text of the check input.
     pub check_input_utf8: String,
     pub blueprint_json: String,
@@ -311,11 +369,11 @@ pub enum CheckSubjectDto {
     },
     WorkflowVersion {
         name: String,
-        version: i16,
+        version: WideNumber,
     },
     CheckInput {
         name: String,
-        version: i16,
+        version: WideNumber,
         index: u16,
     },
     Schedule {
@@ -339,22 +397,7 @@ pub struct HostProblemDto {
 pub fn parse_definitions_bundle_json(json: &str) -> Result<ParsedDefinitionsBundle, BundleRefused> {
     let dto: DefinitionsBundleDto = serde_json::from_str(json)
         .map_err(|err| format!("invalid definitions bundle JSON: {err}"))?;
-    let queues = dto
-        .queues
-        .into_iter()
-        .map(|q| QueueDeclaration {
-            name: q.name,
-            priority: q.priority,
-            permit_limit: q.permit_limit,
-            stripe_count: q.stripe_count,
-        })
-        .collect();
-    let definitions = convert_app_definitions(dto.definitions, queues)?;
-    let task_checks = dto
-        .task_checks
-        .into_iter()
-        .map(convert_task_check)
-        .collect::<Result<Vec<_>, _>>()?;
+    let definitions = convert_definitions(dto.definitions)?;
     let body_scans = dto
         .body_scans
         .into_iter()
@@ -373,17 +416,13 @@ pub fn parse_definitions_bundle_json(json: &str) -> Result<ParsedDefinitionsBund
         .collect::<Result<Vec<_>, _>>()?;
     Ok(ParsedDefinitionsBundle {
         definitions,
-        task_checks,
         body_scans,
         blueprints,
         host_problems,
     })
 }
 
-fn convert_app_definitions(
-    dto: AppDefinitionsDto,
-    queues: Vec<QueueDeclaration>,
-) -> Result<AppDefinitions, String> {
+fn convert_definitions(dto: DeclaredDefinitionsDto) -> Result<DeclaredDefinitions, String> {
     let retention_classes = dto
         .retention_classes
         .into_iter()
@@ -414,9 +453,8 @@ fn convert_app_definitions(
         .into_iter()
         .map(convert_code_schedule)
         .collect::<Result<Vec<_>, _>>()?;
-    let cluster_settings = convert_cluster_settings(dto.cluster_settings);
-    Ok(AppDefinitions {
-        queues,
+    Ok(DeclaredDefinitions {
+        queues: dto.queues.into_iter().map(convert_queue).collect(),
         retention_classes,
         error_codes: dto.error_codes,
         run_limits,
@@ -424,40 +462,67 @@ fn convert_app_definitions(
         workflows,
         workflow_versions,
         code_schedules,
-        cluster_settings,
+        cluster_settings: convert_cluster_settings(dto.cluster_settings),
     })
 }
 
-fn convert_retention_class(dto: RetentionClassDto) -> Result<RetentionClassDeclaration, String> {
+fn convert_queue(dto: QueueDto) -> DeclaredQueue {
+    DeclaredQueue {
+        name: dto.name,
+        priority: dto.priority.declared(),
+        cap: match convert_cap(dto.cap) {
+            DeclaredClusterCap::Unlimited => DeclaredQueueCap::Unlimited,
+            DeclaredClusterCap::AtMost { limit, stripes } => {
+                DeclaredQueueCap::AtMost { limit, stripes }
+            }
+        },
+    }
+}
+
+/// The cap of the wire, in the form of the cluster cap (a queue cap has the
+/// same members). Pure.
+fn convert_cap(dto: CapDto) -> DeclaredClusterCap {
+    match dto {
+        CapDto::Unlimited => DeclaredClusterCap::Unlimited,
+        CapDto::AtMost { limit, stripes } => DeclaredClusterCap::AtMost {
+            limit: limit.declared(),
+            stripes: match stripes {
+                Some(count) => DeclaredStripes::Count(count.declared()),
+                None => DeclaredStripes::Default,
+            },
+        },
+    }
+}
+
+fn convert_retention(dto: RetentionDto) -> DeclaredRetention {
+    match dto {
+        RetentionDto::Forever => DeclaredRetention::Forever,
+        RetentionDto::Period { days } => DeclaredRetention::Days(days.declared()),
+    }
+}
+
+fn convert_retention_class(dto: RetentionClassDto) -> Result<DeclaredRetentionClass, String> {
     let family = match dto.family.as_str() {
         "TASK" => RetentionFamily::Task,
         "WORKFLOW" => RetentionFamily::Workflow,
         other => return Err(format!("unknown retention family {other:?}")),
     };
-    let kind = convert_retention_kind(&dto.kind, dto.days)?;
-    Ok(RetentionClassDeclaration { family, kind })
+    Ok(DeclaredRetentionClass {
+        family,
+        retention: convert_retention(dto.retention),
+    })
 }
 
-fn convert_retention_kind(kind: &str, days: Option<i16>) -> Result<RetentionKind, String> {
-    match kind {
-        "FOREVER" => Ok(RetentionKind::Forever),
-        "PERIOD" => Ok(RetentionKind::Period {
-            days: days.ok_or_else(|| "PERIOD retention requires days".to_owned())?,
-        }),
-        other => Err(format!("unknown retention kind {other:?}")),
-    }
-}
-
-fn convert_run_limit(dto: RunLimitDto) -> Result<RunLimitDeclaration, String> {
+fn convert_run_limit(dto: RunLimitDto) -> Result<DeclaredRunLimit, String> {
     let when_full = match dto.when_full.as_str() {
         "WAIT" => RunLimitWhenFull::Wait,
         "REFUSE" => RunLimitWhenFull::Refuse,
         other => return Err(format!("unknown when_full {other:?}")),
     };
     let scope = parse_run_limit_scope(&dto.scope)?;
-    Ok(RunLimitDeclaration {
+    Ok(DeclaredRunLimit {
         name: dto.name,
-        initial_max_open: dto.initial_max_open,
+        initial_max_open: dto.initial_max_open.declared(),
         place_reuse_after: dto.place_reuse_after_us.map(Duration::from_micros),
         when_full,
         key_field: dto.key_field,
@@ -495,180 +560,144 @@ fn parse_execution_mode(text: &str) -> Result<ExecutionMode, String> {
     }
 }
 
-fn convert_task(dto: TaskDto) -> Result<TaskDeclaration, String> {
-    let retry = convert_declared_retry(dto.retry)?;
-    let retry_codes = RetryCodeScope::AnyCustomCode;
-    match dto.kind.as_str() {
-        "QUEUED" => {
-            let queue_name = dto
-                .queue_name
-                .ok_or_else(|| format!("QUEUED task {:?} missing queue_name", dto.name))?;
-            let execution_mode =
-                parse_execution_mode(dto.execution_mode.as_deref().ok_or_else(|| {
-                    format!("QUEUED task {:?} missing execution_mode", dto.name)
-                })?)?;
-            let run_limit = convert_run_limit_binding(dto.run_limit)?;
-            let timeout_micros = match dto.timeout_micros {
-                Some(micros) => DeclaredMicroseconds::Set(micros),
-                None => DeclaredMicroseconds::NotSet,
-            };
-            let cancel_grace_micros = match dto.cancel_grace_micros {
-                Some(micros) => DeclaredMicroseconds::Set(micros),
-                None => DeclaredMicroseconds::NotSet,
-            };
-            let options = match TaskOptionsSpec::of_declared(DeclaredTaskOptions {
-                task_name: dto.name.clone(),
-                queue: queue_name.clone(),
-                execution: execution_mode,
-                timeout_micros,
-                cancel_grace_micros,
-                retry,
-                retry_codes,
-            }) {
-                Ok(spec) => spec,
-                Err(_) => TaskOptionsSpec::from_encoded(b"{}".to_vec()),
-            };
-            Ok(TaskDeclaration {
-                name: dto.name,
-                placement: TaskPlacement::Queued {
-                    queue_name,
-                    execution_mode,
-                    run_limit,
-                },
-                options,
-                published_value_names: dto.published_value_names,
-            })
-        }
-        "DATABASE_STEP" => {
-            let timeout_micros = dto.timeout_micros.ok_or_else(|| {
-                format!("DATABASE_STEP task {:?} missing timeout_micros", dto.name)
-            })?;
-            let options =
-                match TaskOptionsSpec::of_declared_database_step(DeclaredDatabaseStepOptions {
-                    task_name: dto.name.clone(),
-                    timeout_micros,
-                    retry,
-                    retry_codes,
-                }) {
-                    Ok(spec) => spec,
-                    Err(_) => TaskOptionsSpec::from_encoded(b"{}".to_vec()),
-                };
-            Ok(TaskDeclaration {
-                name: dto.name,
-                placement: TaskPlacement::DatabaseStep,
-                options,
-                published_value_names: dto.published_value_names,
-            })
-        }
-        other => Err(format!("unknown task kind {other:?}")),
-    }
-}
-
-fn convert_declared_retry(dto: Option<RetryDto>) -> Result<DeclaredRetry, String> {
-    let Some(d) = dto else {
-        return Ok(DeclaredRetry::NoRetry);
+fn convert_task(dto: TaskDto) -> Result<DeclaredTask, String> {
+    let placement = match dto.placement {
+        TaskPlacementDto::Queued {
+            queue_name,
+            execution_mode,
+            run_limit,
+            cancel_grace_micros,
+        } => DeclaredTaskPlacement::Queued {
+            queue_name,
+            execution_mode: parse_execution_mode(&execution_mode)?,
+            run_limit: convert_run_limit_binding(run_limit)?,
+            cancel_grace: match cancel_grace_micros {
+                Some(micros) => DeclaredCancelGrace::Microseconds(micros.declared()),
+                None => DeclaredCancelGrace::NotSet,
+            },
+        },
+        TaskPlacementDto::DatabaseStep => DeclaredTaskPlacement::DatabaseStep,
     };
-    match d.kind.as_str() {
-        "FIXED" => {
-            let intervals = d
-                .intervals_us
-                .unwrap_or_default()
-                .into_iter()
-                .map(Duration::from_micros)
-                .collect();
-            Ok(DeclaredRetry::Fixed {
-                intervals,
-                max_retries: d.max_retries,
-                jitter_percent: d.jitter_pct,
-                retry_for: d.retry_for,
-            })
-        }
-        "EXPONENTIAL" => {
-            let base = Duration::from_micros(
-                d.base_us
-                    .ok_or_else(|| "EXPONENTIAL retry requires base_us".to_owned())?,
-            );
-            let max_delay = match d.max_delay_us {
-                Some(us) => DeclaredMaxDelay::Duration(Duration::from_micros(us)),
-                None => DeclaredMaxDelay::NoCap,
-            };
-            Ok(DeclaredRetry::Exponential {
-                base,
-                max_retries: d.max_retries,
-                jitter_percent: d.jitter_pct,
-                max_delay,
-                retry_for: d.retry_for,
-            })
-        }
-        other => Err(format!("unknown retry kind {other:?}")),
-    }
-}
-
-fn convert_workflow(dto: WorkflowDto) -> Result<WorkflowDeclaration, String> {
-    let form = match dto.form.as_str() {
-        "GRAPH" => WorkflowForm::Graph,
-        "DURABLE_FUNCTION" => WorkflowForm::DurableFunction,
-        other => return Err(format!("unknown workflow form {other:?}")),
-    };
-    let signals = dto
-        .signals
-        .into_iter()
-        .map(|s| SignalDeclaration {
-            name: s.name,
-            buffer_limit: s.buffer_limit,
-        })
-        .collect();
-    Ok(WorkflowDeclaration {
+    Ok(DeclaredTask {
         name: dto.name,
-        form,
-        signals,
+        placement,
+        timeout_micros: dto.timeout_micros.declared(),
+        retry: convert_task_retry(dto.retry)?,
+        declared_error_codes: dto.declared_error_codes,
         published_value_names: dto.published_value_names,
     })
 }
 
-fn convert_workflow_version(dto: WorkflowVersionDto) -> Result<WorkflowVersionDeclaration, String> {
+fn convert_task_retry(dto: TaskRetryDto) -> Result<DeclaredTaskRetry, String> {
+    let (codes, max_attempts, jitter_percent, backoff) = match dto {
+        TaskRetryDto::NoRetry => return Ok(DeclaredTaskRetry::NoRetry),
+        TaskRetryDto::RetryOn {
+            codes,
+            max_attempts,
+            jitter_percent,
+            backoff,
+        } => (codes, max_attempts, jitter_percent, backoff),
+    };
+    let codes = codes
+        .into_iter()
+        .map(convert_retry_code)
+        .collect::<Result<Vec<_>, _>>()?;
+    let backoff = match backoff {
+        BackoffDto::Fixed { intervals_micros } => DeclaredBackoff::Fixed {
+            intervals_micros: intervals_micros
+                .into_iter()
+                .map(WideNumber::declared)
+                .collect(),
+        },
+        BackoffDto::Exponential {
+            base_micros,
+            max_delay_micros,
+        } => DeclaredBackoff::Exponential {
+            base_micros: base_micros.declared(),
+            max_delay: match max_delay_micros {
+                Some(micros) => DeclaredMaxDelayMicros::AtMost(micros.declared()),
+                None => DeclaredMaxDelayMicros::NoCap,
+            },
+        },
+    };
+    Ok(DeclaredTaskRetry::RetryOn {
+        codes,
+        max_attempts: max_attempts.declared(),
+        jitter_percent: jitter_percent.declared(),
+        backoff,
+    })
+}
+
+fn convert_retry_code(dto: RetryCodeDto) -> Result<RetryCodeDeclaration, String> {
+    match dto {
+        RetryCodeDto::BuiltIn { code } => BuiltInCode::ALL
+            .iter()
+            .copied()
+            .find(|built_in| built_in.as_str() == code)
+            .map(RetryCodeDeclaration::BuiltIn)
+            .ok_or_else(|| format!("unknown BuiltInCode {code:?}")),
+        RetryCodeDto::Declared { code } => Ok(RetryCodeDeclaration::Declared(code)),
+    }
+}
+
+fn convert_workflow(dto: WorkflowDto) -> Result<DeclaredWorkflow, String> {
+    Ok(DeclaredWorkflow {
+        name: dto.name,
+        form: parse_workflow_form(&dto.form)?,
+        signals: dto
+            .signals
+            .into_iter()
+            .map(|signal| DeclaredSignal {
+                name: signal.name,
+                buffer_limit: signal.buffer_limit.declared(),
+            })
+            .collect(),
+        published_value_names: dto.published_value_names,
+    })
+}
+
+fn parse_workflow_form(text: &str) -> Result<WorkflowForm, String> {
+    match text {
+        "GRAPH" => Ok(WorkflowForm::Graph),
+        "DURABLE_FUNCTION" => Ok(WorkflowForm::DurableFunction),
+        other => Err(format!("unknown workflow form {other:?}")),
+    }
+}
+
+fn convert_workflow_version(dto: WorkflowVersionDto) -> Result<DeclaredWorkflowVersion, String> {
     let run_deadline = match dto.run_deadline_us {
         Some(us) => WorkflowRunDeadline::AfterDue(Duration::from_micros(us)),
         None => WorkflowRunDeadline::NoDeadline,
     };
-    let body = match dto.form.as_str() {
-        "GRAPH" => WorkflowVersionBody::Graph,
-        "DURABLE_FUNCTION" => {
-            let raw = dto.max_steps_per_segment.unwrap_or(1_000);
-            let segment_limit = SegmentStepLimit::new(raw).map_err(|err| err.to_string())?;
-            WorkflowVersionBody::DurableFunction {
-                segment_limit,
-                observed_definitions: dto
-                    .observed_definitions
-                    .into_iter()
-                    .map(convert_wait_target)
-                    .collect(),
-                sent_definitions: dto
-                    .sent_definitions
-                    .into_iter()
-                    .map(convert_wait_target)
-                    .collect(),
-            }
-        }
-        other => return Err(format!("unknown workflow version form {other:?}")),
+    let body = match dto.body {
+        VersionBodyDto::Graph => DeclaredVersionBody::Graph,
+        VersionBodyDto::DurableFunction {
+            max_steps_per_segment,
+            observed_definitions,
+            sent_definitions,
+        } => DeclaredVersionBody::DurableFunction {
+            segment_limit: max_steps_per_segment.declared(),
+            observed_definitions: convert_wait_targets(observed_definitions),
+            sent_definitions: convert_wait_targets(sent_definitions),
+        },
     };
-    Ok(WorkflowVersionDeclaration {
+    Ok(DeclaredWorkflowVersion {
         workflow_name: dto.workflow_name,
-        version: dto.version,
+        version: dto.version.declared(),
         wake_up_queue: dto.wake_up_queue,
-        wake_up_priority: dto.wake_up_priority,
+        wake_up_priority: dto.wake_up_priority.declared(),
         execution_mode: parse_execution_mode(&dto.execution_mode)?,
         run_limit: convert_run_limit_binding(dto.run_limit)?,
         run_deadline,
         body,
         run_hooks: dto.run_hooks.into_iter().map(convert_hook_target).collect(),
-        step_definitions: dto
-            .step_definitions
-            .into_iter()
-            .map(convert_wait_target)
-            .collect(),
+        step_definitions: convert_wait_targets(dto.step_definitions),
         signals: dto.signals,
     })
+}
+
+fn convert_wait_targets(dtos: Vec<WaitTargetDto>) -> Vec<WaitTarget> {
+    dtos.into_iter().map(convert_wait_target).collect()
 }
 
 fn convert_wait_target(dto: WaitTargetDto) -> WaitTarget {
@@ -678,12 +707,12 @@ fn convert_wait_target(dto: WaitTargetDto) -> WaitTarget {
     }
 }
 
-fn convert_hook_target(dto: HookTargetDto) -> HookTargetSpec {
+fn convert_hook_target(dto: HookTargetDto) -> DeclaredHookTarget {
     match dto {
         HookTargetDto::Task {
             task_name,
             deadline_us,
-        } => HookTargetSpec::Task {
+        } => DeclaredHookTarget::Task {
             task_name,
             deadline: match deadline_us {
                 Some(us) => EndHookDeadline::AfterEnd(Duration::from_micros(us)),
@@ -693,14 +722,14 @@ fn convert_hook_target(dto: HookTargetDto) -> HookTargetSpec {
         HookTargetDto::WorkflowVersion {
             workflow_name,
             version,
-        } => HookTargetSpec::WorkflowVersion {
+        } => DeclaredHookTarget::WorkflowVersion {
             workflow_name,
-            version,
+            version: version.declared(),
         },
     }
 }
 
-fn convert_code_schedule(dto: CodeScheduleDto) -> Result<CodeScheduleDeclaration, String> {
+fn convert_code_schedule(dto: CodeScheduleDto) -> Result<DeclaredCodeSchedule, String> {
     let pattern = parse_schedule_pattern(&dto.pattern_json)
         .map_err(|err| format!("invalid schedule pattern {:?}: {err}", dto.pattern_json))?;
     let target = match dto.target {
@@ -709,78 +738,41 @@ fn convert_code_schedule(dto: CodeScheduleDto) -> Result<CodeScheduleDeclaration
             priority,
             deadline_after_us,
             retention,
-        } => ScheduleTargetSpec::Task {
+        } => DeclaredScheduleTarget::Task {
             task_name,
-            priority,
+            priority: priority.map(WideNumber::declared),
             deadline_after: deadline_after_us.map(Duration::from_micros),
-            retention: convert_retention_kind(&retention.kind, retention.days)?,
+            retention: convert_retention(retention),
         },
         ScheduleTargetDto::Workflow {
             workflow_name,
             version,
             retention,
-        } => ScheduleTargetSpec::Workflow {
+        } => DeclaredScheduleTarget::Workflow {
             workflow_name,
-            version,
-            retention: convert_retention_kind(&retention.kind, retention.days)?,
+            version: version.declared(),
+            retention: convert_retention(retention),
         },
     };
-    Ok(CodeScheduleDeclaration {
+    Ok(DeclaredCodeSchedule {
         name: dto.name,
         target,
         pattern,
         time_zone: dto.time_zone,
-        catch_up: dto.catch_up,
+        catch_up: dto.catch_up.declared(),
         input: dto.input_utf8.into_bytes(),
     })
 }
 
-fn convert_cluster_settings(dto: ClusterSettingsDto) -> ClusterSettingsDeclaration {
-    ClusterSettingsDeclaration {
-        stored_value_limit: dto.stored_value_limit,
-        cluster_cap: dto.cluster_cap.map(|c| ClusterCapDeclaration {
-            limit: c.limit,
-            stripes: c.stripes,
-        }),
-        worker_snapshot_days: dto.worker_snapshot_days,
-        incident_record_days: dto.incident_record_days,
-        request_record_days: dto.request_record_days,
-        batches_at_once: dto.batches_at_once,
-        lock_entries_for_other_apps: dto.lock_entries_for_other_apps,
-    }
-}
-
-fn convert_task_check(dto: TaskCheckDto) -> Result<TaskCheckDeclaration, String> {
-    let retry = match dto.retry_codes {
-        None => RetryDeclaration::NoRetry,
-        Some(list) => {
-            let codes = list
-                .into_iter()
-                .map(convert_retry_code)
-                .collect::<Result<Vec<_>, _>>()?;
-            RetryDeclaration::RetryOn { codes }
-        }
-    };
-    Ok(TaskCheckDeclaration {
-        task_name: dto.task_name,
-        timeout: Duration::from_micros(dto.timeout_us),
-        declared_error_codes: dto.declared_error_codes,
-        retry,
-    })
-}
-
-fn convert_retry_code(dto: RetryCodeDto) -> Result<RetryCodeDeclaration, String> {
-    match dto.kind.as_str() {
-        "BUILT_IN" => {
-            let built_in = BuiltInCode::ALL
-                .iter()
-                .copied()
-                .find(|c| c.as_str() == dto.code)
-                .ok_or_else(|| format!("unknown BuiltInCode {:?}", dto.code))?;
-            Ok(RetryCodeDeclaration::BuiltIn(built_in))
-        }
-        "DECLARED" => Ok(RetryCodeDeclaration::Declared(dto.code)),
-        other => Err(format!("unknown retry code kind {other:?}")),
+fn convert_cluster_settings(dto: ClusterSettingsDto) -> DeclaredClusterSettings {
+    DeclaredClusterSettings {
+        stored_value_limit: dto.stored_value_limit.declared(),
+        cluster_cap: convert_cap(dto.cluster_cap),
+        worker_snapshot_days: dto.worker_snapshot_days.declared(),
+        incident_record_days: dto.incident_record_days.declared(),
+        request_record_days: dto.request_record_days.declared(),
+        batches_at_once: dto.batches_at_once.declared(),
+        lock_entries_for_other_apps: dto.lock_entries_for_other_apps.declared(),
     }
 }
 
@@ -792,37 +784,26 @@ fn convert_body_scan(dto: BodyScanDto) -> Result<DurableBodyScan, String> {
     };
     Ok(DurableBodyScan {
         workflow_name: dto.workflow_name,
-        version: dto.version,
+        version: dto.version.declared(),
         body_kind,
-        step_calls: dto
-            .step_calls
-            .into_iter()
-            .map(convert_wait_target)
-            .collect(),
-        observed_calls: dto
-            .observed_calls
-            .into_iter()
-            .map(convert_wait_target)
-            .collect(),
-        sent_calls: dto
-            .sent_calls
-            .into_iter()
-            .map(convert_wait_target)
-            .collect(),
+        step_calls: convert_wait_targets(dto.step_calls),
+        observed_calls: convert_wait_targets(dto.observed_calls),
+        sent_calls: convert_wait_targets(dto.sent_calls),
         inline_step_tasks: dto.inline_step_tasks,
     })
 }
 
 fn convert_blueprint(dto: BlueprintDto) -> Result<BuiltBlueprint, String> {
+    let version = dto.version.declared();
     let blueprint = parse_graph_blueprint_data(&dto.blueprint_json).map_err(|err| {
         format!(
-            "invalid GraphBlueprintData for {} v{}: {err}",
-            dto.workflow_name, dto.version
+            "invalid GraphBlueprintData for {} v{version}: {err}",
+            dto.workflow_name
         )
     })?;
     Ok(BuiltBlueprint {
         workflow_name: dto.workflow_name,
-        version: dto.version,
+        version,
         check_input: dto.check_input_utf8.into_bytes(),
         blueprint,
     })
@@ -836,16 +817,17 @@ fn convert_host_problem(
         .map_err(|refused| BundleRefused::HostProblemCodeNotOfAClient { index, refused })?;
     let subject = match dto.subject {
         CheckSubjectDto::Task { name } => CheckSubject::Task { name },
-        CheckSubjectDto::WorkflowVersion { name, version } => {
-            CheckSubject::WorkflowVersion { name, version }
-        }
+        CheckSubjectDto::WorkflowVersion { name, version } => CheckSubject::WorkflowVersion {
+            name,
+            version: version.declared(),
+        },
         CheckSubjectDto::CheckInput {
             name,
             version,
             index,
         } => CheckSubject::CheckInput {
             name,
-            version,
+            version: version.declared(),
             index,
         },
         CheckSubjectDto::Schedule { name } => CheckSubject::Schedule { name },
@@ -857,59 +839,114 @@ fn convert_host_problem(
 
 #[cfg(test)]
 mod tests {
+    use horsies_core::check::DeclaredNumber;
+
     use super::*;
 
-    #[test]
-    fn parses_empty_definitions_bundle() {
-        let json = r#"{
-            "definitions": {
-                "retention_classes": [],
-                "error_codes": [],
-                "run_limits": [],
-                "tasks": [],
-                "workflows": [],
-                "workflow_versions": [],
-                "code_schedules": [],
-                "cluster_settings": {
-                    "stored_value_limit": 1048576,
-                    "cluster_cap": null,
-                    "worker_snapshot_days": 7,
-                    "incident_record_days": 30,
-                    "request_record_days": 30,
-                    "batches_at_once": 100,
-                    "lock_entries_for_other_apps": 0
-                }
-            }
-        }"#;
-        let bundle = parse_definitions_bundle_json(json).expect("empty bundle parses");
-        assert!(bundle.definitions.tasks.is_empty());
-        assert!(bundle.blueprints.is_empty());
-    }
+    const CLUSTER_SETTINGS: &str = r#"{
+        "stored_value_limit": 1048576, "cluster_cap": {"kind": "UNLIMITED"},
+        "worker_snapshot_days": 7, "incident_record_days": 30,
+        "request_record_days": 30, "batches_at_once": 100,
+        "lock_entries_for_other_apps": 0
+    }"#;
 
-    fn bundle_with_host_problem(code: &str) -> String {
+    fn bundle_with(queues: &str, tasks: &str, host_problems: &str) -> String {
         format!(
             r#"{{
             "definitions": {{
-                "retention_classes": [], "error_codes": [], "run_limits": [], "tasks": [],
-                "workflows": [], "workflow_versions": [], "code_schedules": [],
-                "cluster_settings": {{
-                    "stored_value_limit": 1048576, "cluster_cap": null,
-                    "worker_snapshot_days": 7, "incident_record_days": 30,
-                    "request_record_days": 30, "batches_at_once": 100,
-                    "lock_entries_for_other_apps": 0
-                }}
+                "queues": [{queues}], "retention_classes": [], "error_codes": [],
+                "run_limits": [], "tasks": [{tasks}], "workflows": [],
+                "workflow_versions": [], "code_schedules": [],
+                "cluster_settings": {CLUSTER_SETTINGS}
             }},
-            "host_problems": [
-                {{"code": "{code}", "subject": {{"kind": "PROGRAM"}}, "detail": "d"}}
-            ]
+            "host_problems": [{host_problems}]
         }}"#
         )
     }
 
     #[test]
+    fn parses_empty_definitions_bundle() {
+        let bundle =
+            parse_definitions_bundle_json(&bundle_with("", "", "")).expect("empty bundle parses");
+        assert!(bundle.definitions.tasks.is_empty());
+        assert!(bundle.blueprints.is_empty());
+    }
+
+    #[test]
+    fn a_number_outside_the_64_bit_range_or_with_a_fraction_reaches_the_check_as_declared() {
+        let queues = r#"{"name": "q", "priority": 1.5,
+            "cap": {"kind": "AT_MOST", "limit": 18446744073709552000, "stripes": null}}"#;
+        let bundle = parse_definitions_bundle_json(&bundle_with(queues, "", ""))
+            .expect("a wide number is a number of the declaration");
+        let queue = &bundle.definitions.queues[0];
+        assert_eq!(
+            queue.priority,
+            DeclaredNumber::NotWhole {
+                text: "1.5".to_owned()
+            }
+        );
+        assert_eq!(
+            queue.cap,
+            DeclaredQueueCap::AtMost {
+                limit: DeclaredNumber::WholeOutside64Bits {
+                    text: "18446744073709552000".to_owned()
+                },
+                stripes: DeclaredStripes::Default,
+            }
+        );
+    }
+
+    #[test]
+    fn a_task_reaches_the_check_with_its_options_as_given() {
+        let task = r#"{"name": "t",
+            "placement": {"kind": "QUEUED", "queue_name": "q", "execution_mode": "SHARED_ASYNC",
+                          "run_limit": null, "cancel_grace_micros": null},
+            "timeout_micros": 1,
+            "retry": {"kind": "RETRY_ON", "codes": [{"kind": "BUILT_IN", "code": "TASK_TIMEOUT"},
+                                                    {"kind": "DECLARED", "code": "BUSY"}],
+                      "max_attempts": 40000, "jitter_percent": 101,
+                      "backoff": {"kind": "FIXED", "intervals_micros": [500000]}},
+            "declared_error_codes": ["BUSY"], "published_value_names": []}"#;
+        let bundle = parse_definitions_bundle_json(&bundle_with("", task, ""))
+            .expect("options outside their bounds are the check's to refuse");
+        let declared = &bundle.definitions.tasks[0];
+        assert_eq!(declared.timeout_micros, DeclaredNumber::Whole(1));
+        assert_eq!(
+            declared.retry,
+            DeclaredTaskRetry::RetryOn {
+                codes: vec![
+                    RetryCodeDeclaration::BuiltIn(BuiltInCode::TaskTimeout),
+                    RetryCodeDeclaration::Declared("BUSY".to_owned()),
+                ],
+                max_attempts: DeclaredNumber::Whole(40_000),
+                jitter_percent: DeclaredNumber::Whole(101),
+                backoff: DeclaredBackoff::Fixed {
+                    intervals_micros: vec![DeclaredNumber::Whole(500_000)],
+                },
+            }
+        );
+        assert_eq!(declared.declared_error_codes, vec!["BUSY".to_owned()]);
+    }
+
+    #[test]
+    fn a_member_of_a_removed_form_is_a_defect_of_the_package() {
+        let stale = r#"{
+            "definitions": {"queues": [], "retention_classes": [], "error_codes": [],
+                "run_limits": [], "tasks": [], "workflows": [], "workflow_versions": [],
+                "code_schedules": [], "cluster_settings": CLUSTER},
+            "task_checks": []
+        }"#
+        .replace("CLUSTER", CLUSTER_SETTINGS);
+        assert!(matches!(
+            parse_definitions_bundle_json(&stale),
+            Err(BundleRefused::Malformed(_))
+        ));
+    }
+
+    #[test]
     fn a_core_code_sent_as_a_host_problem_is_a_defect_of_the_package() {
-        let Err(refused) = parse_definitions_bundle_json(&bundle_with_host_problem("NAME_INVALID"))
-        else {
+        let problem = r#"{"code": "NAME_INVALID", "subject": {"kind": "PROGRAM"}, "detail": "d"}"#;
+        let Err(refused) = parse_definitions_bundle_json(&bundle_with("", "", problem)) else {
             panic!("a core code is not a client check code");
         };
         assert!(matches!(
@@ -925,9 +962,9 @@ mod tests {
 
     #[test]
     fn a_client_code_sent_as_a_host_problem_is_kept() {
-        let bundle =
-            parse_definitions_bundle_json(&bundle_with_host_problem("DURABLE_BODY_READS_CLOCK"))
-                .expect("a client check code parses");
+        let problem = r#"{"code": "DURABLE_BODY_READS_CLOCK", "subject": {"kind": "PROGRAM"}, "detail": "d"}"#;
+        let bundle = parse_definitions_bundle_json(&bundle_with("", "", problem))
+            .expect("a client check code parses");
         assert_eq!(bundle.host_problems.len(), 1);
     }
 }

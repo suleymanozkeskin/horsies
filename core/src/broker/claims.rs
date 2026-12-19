@@ -54,7 +54,8 @@ use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::identity::uuid7::uuid_time_birth_at;
 use crate::core::history::periods::aligned_range_for_date;
-use crate::core::task::AttemptLineage;
+use crate::core::lifecycle::AttemptQueueState;
+use crate::core::task::{AttemptLineage, AttemptStopCause};
 use crate::core::value_codec::{value_tree_root, CodecRoot};
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, RefusalCause, StatementFailure,
@@ -733,8 +734,26 @@ impl BeginAttemptItem {
 /// Stop facts present when an attempt is already in `state = 5` (stop requested).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StopRequestFacts {
-    pub stop_cause: i16,
+    pub stop_cause: AttemptStopCause,
     pub stop_requested_at: DateTime<Utc>,
+}
+
+/// The stop cause `code` of attempt `task_run_id` in state 5, as `statement`
+/// read it. Pure.
+///
+/// Errors: [`RowDecodeError::Shape`] naming the attempt for a code outside
+/// the CHECK `horsies_attempt_queue_stop_by_state` (3, 4, 6, 7).
+fn stop_cause_of(
+    statement: &'static str,
+    task_run_id: Uuid,
+    code: i16,
+) -> Result<AttemptStopCause, RowDecodeError> {
+    AttemptStopCause::from_db_code(code).ok_or_else(|| RowDecodeError::Shape {
+        statement,
+        reason: format!(
+            "attempt {task_run_id} in state 5 has the stop cause {code}, no stop cause"
+        ),
+    })
 }
 
 /// Exact per-item reconciliation outcome of [`begin_attempt_batch`].
@@ -1755,7 +1774,11 @@ async fn classify_unbegun(
                     .into());
                 };
                 Some(StopRequestFacts {
-                    stop_cause,
+                    stop_cause: stop_cause_of(
+                        READ_ATTEMPT_QUEUE_FOR_CLASSIFY.name(),
+                        item.task_run_id,
+                        stop_cause,
+                    )?,
                     stop_requested_at,
                 })
             } else {
@@ -2700,9 +2723,19 @@ pub(crate) async fn poll_attempt_stop_states(
             out.insert((task_run_id, claim_generation), AttemptStopState::ClaimLost);
             continue;
         }
-        let state = match raw.state {
-            3 => AttemptStopState::Running,
-            5 => {
+        let Some(queue_state) = AttemptQueueState::from_db_code(raw.state) else {
+            return Err(RowDecodeError::Shape {
+                statement: POLL_ATTEMPT_STOP_STATES.name(),
+                reason: format!(
+                    "attempt {task_run_id} has the queue state {}, outside its CHECK",
+                    raw.state
+                ),
+            }
+            .into());
+        };
+        let state = match queue_state {
+            AttemptQueueState::Begun => AttemptStopState::Running,
+            AttemptQueueState::StopRequested => {
                 let (Some(stop_cause), Some(stop_requested_at)) =
                     (raw.stop_cause, raw.stop_requested_at)
                 else {
@@ -2715,15 +2748,63 @@ pub(crate) async fn poll_attempt_stop_states(
                     .into());
                 };
                 AttemptStopState::StopRequested(StopRequestFacts {
-                    stop_cause,
+                    stop_cause: stop_cause_of(
+                        POLL_ATTEMPT_STOP_STATES.name(),
+                        task_run_id,
+                        stop_cause,
+                    )?,
                     stop_requested_at,
                 })
             }
-            2 => AttemptStopState::ClaimedNotBegun,
-            _ => AttemptStopState::ClaimLost,
+            AttemptQueueState::Claimed => AttemptStopState::ClaimedNotBegun,
+            // The fence above matched the worker and the generation, which
+            // only a claimed, begun or stopped entry holds
+            // (CHECK `horsies_attempt_queue_worker_by_state`).
+            AttemptQueueState::Waiting
+            | AttemptQueueState::Parked
+            | AttemptQueueState::WaitsForLimitPlace
+            | AttemptQueueState::ArrivesWhenDue => {
+                return Err(RowDecodeError::Shape {
+                    statement: POLL_ATTEMPT_STOP_STATES.name(),
+                    reason: format!(
+                        "attempt {task_run_id} in queue state {} holds a worker and a claim \
+                         generation (CHECK horsies_attempt_queue_worker_by_state)",
+                        raw.state
+                    ),
+                }
+                .into())
+            }
         };
         out.insert((task_run_id, claim_generation), state);
     }
 
     Ok(out)
+}
+
+#[cfg(test)]
+mod stop_cause_tests {
+    use super::*;
+
+    #[test]
+    fn each_stored_stop_cause_decodes_and_another_code_is_a_defect() {
+        let attempt = Uuid::from_u128(5);
+        // The codes of CHECK horsies_attempt_queue_stop_by_state.
+        for (code, cause) in [
+            (3, AttemptStopCause::TaskRunCancel),
+            (4, AttemptStopCause::WorkflowRunEnding),
+            (6, AttemptStopCause::StoppedByWorkflowCode),
+            (7, AttemptStopCause::TaskRunCancelByRun),
+        ] {
+            assert_eq!(stop_cause_of("s", attempt, code).expect("a cause"), cause);
+        }
+        for code in [0, 1, 2, 5, 8, 9] {
+            match stop_cause_of("s", attempt, code) {
+                Err(RowDecodeError::Shape { statement, reason }) => {
+                    assert_eq!(statement, "s");
+                    assert!(reason.contains(&format!("stop cause {code}")), "{reason}");
+                }
+                other => panic!("expected a shape error, got {other:?}"),
+            }
+        }
+    }
 }

@@ -41,8 +41,8 @@ use crate::defect::catch_defect;
 use crate::errors::refusal_error;
 use crate::parse_config::{req_dict, req_list};
 use crate::parse_definitions::{
-    check_problems_to_py, parse_app_definitions, parse_blueprints, parse_body_scans,
-    parse_host_problems, parse_task_checks,
+    check_problems_to_py, parse_blueprints, parse_body_scans, parse_declared_definitions,
+    parse_host_problems,
 };
 use crate::process_core::core_for_call;
 
@@ -204,10 +204,9 @@ fn parse_test_runtime_inputs(
     loop_slot: &EventLoopSlot,
 ) -> PyResult<TestRuntimeInputs> {
     let code = parse_app_code(py, &req_dict(inputs, "code")?, loop_slot)?;
-    let definitions = parse_app_definitions(&req_dict(inputs, "definitions")?)?;
+    let definitions = parse_declared_definitions(&req_dict(inputs, "definitions")?)?;
     let host_problems = parse_host_problems(&req_list(inputs, "host_problems")?)?;
     let blueprints = parse_blueprints(&req_list(inputs, "blueprints")?)?;
-    let task_checks = parse_task_checks(&req_list(inputs, "task_checks")?)?;
     let body_scans = parse_body_scans(&req_list(inputs, "body_scans")?)?;
     Ok(TestRuntimeInputs {
         family: ClientFamily::Python,
@@ -215,7 +214,6 @@ fn parse_test_runtime_inputs(
         code,
         host_problems,
         blueprints,
-        task_checks,
         body_scans,
     })
 }

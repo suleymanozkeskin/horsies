@@ -31,7 +31,7 @@ impl CheckProblemCode {
     /// The origin of this code. Pure.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each of the 139 codes of the closed catalog"
+        reason = "one arm for each of the 143 codes of the closed catalog"
     )]
     pub const fn origin(self) -> CheckOrigin {
         match self {
@@ -165,6 +165,10 @@ impl CheckProblemCode {
             CheckProblemCode::TimeZoneUnknown => CheckOrigin::CoreStatic,
             CheckProblemCode::CronExpressionMalformed => CheckOrigin::CoreStatic,
             CheckProblemCode::DurationNotWholeSeconds => CheckOrigin::CoreStatic,
+            CheckProblemCode::GraphJoinWithoutMembers => CheckOrigin::CoreStatic,
+            CheckProblemCode::GraphJoinMemberRepeated => CheckOrigin::CoreStatic,
+            CheckProblemCode::OutputNodeHasNoValue => CheckOrigin::CoreStatic,
+            CheckProblemCode::NodeValueOfNodeWithoutValue => CheckOrigin::CoreStatic,
             CheckProblemCode::NodeValueNotRequiredByWaitsFor => CheckOrigin::CoreStatic,
             CheckProblemCode::QuorumNotAboveZero => CheckOrigin::CoreStatic,
             CheckProblemCode::PoolerSessionUrlEqualsDatabaseUrl => CheckOrigin::CoreStatic,

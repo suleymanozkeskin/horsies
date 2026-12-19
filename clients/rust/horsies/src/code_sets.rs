@@ -207,9 +207,6 @@ pub enum ReasonCode {
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
-    DeadlinePassedBeforeAttempt,
-    DeadlinePassedWaitingForLimitPlace,
-    DeadlinePassedWhileQueuePaused,
     StepInputRefused,
     ChildDepthLimitReached,
     SignalWaitTimedOut,
@@ -229,6 +226,9 @@ pub enum ReasonCode {
     EndWindowPassedWaitingForLimitPlace,
     EndWindowPassedWhileQueuePaused,
     RefusedByRunLimit,
+    DeadlinePassedBeforeAttempt,
+    DeadlinePassedWaitingForLimitPlace,
+    DeadlinePassedWhileQueuePaused,
     WorkflowRunDeadlinePassed,
     WorkflowRunDeadlinePassedWaitingForLimitPlace,
     WorkflowRunDeadlinePassedWhileQueuePaused,
@@ -423,9 +423,6 @@ impl ReasonCode {
         ReasonCode::NeighbourBlockedLoop,
         ReasonCode::NeighbourStuck,
         ReasonCode::TaskBlockedEventLoop,
-        ReasonCode::DeadlinePassedBeforeAttempt,
-        ReasonCode::DeadlinePassedWaitingForLimitPlace,
-        ReasonCode::DeadlinePassedWhileQueuePaused,
         ReasonCode::StepInputRefused,
         ReasonCode::ChildDepthLimitReached,
         ReasonCode::SignalWaitTimedOut,
@@ -445,6 +442,9 @@ impl ReasonCode {
         ReasonCode::EndWindowPassedWaitingForLimitPlace,
         ReasonCode::EndWindowPassedWhileQueuePaused,
         ReasonCode::RefusedByRunLimit,
+        ReasonCode::DeadlinePassedBeforeAttempt,
+        ReasonCode::DeadlinePassedWaitingForLimitPlace,
+        ReasonCode::DeadlinePassedWhileQueuePaused,
         ReasonCode::WorkflowRunDeadlinePassed,
         ReasonCode::WorkflowRunDeadlinePassedWaitingForLimitPlace,
         ReasonCode::WorkflowRunDeadlinePassedWhileQueuePaused,
@@ -657,11 +657,6 @@ impl ReasonCode {
             ReasonCode::NeighbourBlockedLoop => "NEIGHBOUR_BLOCKED_LOOP",
             ReasonCode::NeighbourStuck => "NEIGHBOUR_STUCK",
             ReasonCode::TaskBlockedEventLoop => "TASK_BLOCKED_EVENT_LOOP",
-            ReasonCode::DeadlinePassedBeforeAttempt => "DEADLINE_PASSED_BEFORE_ATTEMPT",
-            ReasonCode::DeadlinePassedWaitingForLimitPlace => {
-                "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
-            }
-            ReasonCode::DeadlinePassedWhileQueuePaused => "DEADLINE_PASSED_WHILE_QUEUE_PAUSED",
             ReasonCode::StepInputRefused => "STEP_INPUT_REFUSED",
             ReasonCode::ChildDepthLimitReached => "CHILD_DEPTH_LIMIT_REACHED",
             ReasonCode::SignalWaitTimedOut => "SIGNAL_WAIT_TIMED_OUT",
@@ -683,6 +678,11 @@ impl ReasonCode {
             }
             ReasonCode::EndWindowPassedWhileQueuePaused => "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED",
             ReasonCode::RefusedByRunLimit => "REFUSED_BY_RUN_LIMIT",
+            ReasonCode::DeadlinePassedBeforeAttempt => "DEADLINE_PASSED_BEFORE_ATTEMPT",
+            ReasonCode::DeadlinePassedWaitingForLimitPlace => {
+                "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
+            }
+            ReasonCode::DeadlinePassedWhileQueuePaused => "DEADLINE_PASSED_WHILE_QUEUE_PAUSED",
             ReasonCode::WorkflowRunDeadlinePassed => "WORKFLOW_RUN_DEADLINE_PASSED",
             ReasonCode::WorkflowRunDeadlinePassedWaitingForLimitPlace => {
                 "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
@@ -722,9 +722,6 @@ pub enum FailureCause {
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
-    DeadlinePassedBeforeAttempt,
-    DeadlinePassedWaitingForLimitPlace,
-    DeadlinePassedWhileQueuePaused,
     StepInputRefused,
     RunLimitFull,
     ChildDepthLimitReached,
@@ -968,9 +965,6 @@ into_reason_code!(BuiltInCode {
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
-    DeadlinePassedBeforeAttempt,
-    DeadlinePassedWaitingForLimitPlace,
-    DeadlinePassedWhileQueuePaused,
     StepInputRefused,
     RunLimitFull,
     ChildDepthLimitReached,
@@ -1003,9 +997,6 @@ into_reason_code!(FailureCause {
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
-    DeadlinePassedBeforeAttempt,
-    DeadlinePassedWaitingForLimitPlace,
-    DeadlinePassedWhileQueuePaused,
     StepInputRefused,
     RunLimitFull,
     ChildDepthLimitReached,
@@ -1168,9 +1159,8 @@ code_parts!(BuiltInCode => FailureCause {
     TaskStuck, InlineStepStoppedByWakeUpTimeLimit, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    DeadlinePassedBeforeAttempt, DeadlinePassedWaitingForLimitPlace, DeadlinePassedWhileQueuePaused, StepInputRefused,
-    RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome, FailedOutcomeReturned,
-    UnhandledMaybeOutcome,
+    StepInputRefused, RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome,
+    FailedOutcomeReturned, UnhandledMaybeOutcome,
 });
 code_parts!(WorkflowFailureCause => FailureCause {
     FailedByOperator, FailedByRun, EndJoinNotMet,
@@ -4014,13 +4004,14 @@ pub enum ScheduleChangeInvalid {
     DurationOutOfRange,
     TimeZoneMissing,
     NameInvalid,
+    TextFormMalformed,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
 }
 
 code_set!(ScheduleChangeInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, CountOutOfRange, TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, NameInvalid,
-    DurationOverMaximum, DurationNotWholeMicroseconds,
+    TextFormMalformed, DurationOverMaximum, DurationNotWholeMicroseconds,
 });
 
 /// The `TransientError` codes of the calls of profile `schedule_change`.
@@ -4154,13 +4145,14 @@ pub enum ScheduleCreateInvalid {
     DurationOutOfRange,
     TimeZoneMissing,
     NameInvalid,
+    TextFormMalformed,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
 }
 
 code_set!(ScheduleCreateInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, CountOutOfRange, TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, NameInvalid,
-    DurationOverMaximum, DurationNotWholeMicroseconds,
+    TextFormMalformed, DurationOverMaximum, DurationNotWholeMicroseconds,
 });
 
 /// The `TransientError` codes of the calls of profile `schedule_create`.
@@ -7075,7 +7067,7 @@ code_set!(WorkflowRunEndFailure => FailureCause {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// The reasons of `app.send:NotSent`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SendReason {
     InvalidCall(InvalidCall<SendInvalid>),
     RunLimitFull(RunLimitFull),
@@ -7112,7 +7104,7 @@ impl FromAnyRefusal for SendReason {
 }
 
 /// The reasons of `app.send_keyed:NotSent`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum KeyedSendReason {
     InvalidCall(InvalidCall<SendKeyedInvalid>),
     RunLimitFull(RunLimitFull),
@@ -7149,7 +7141,7 @@ impl FromAnyRefusal for KeyedSendReason {
 }
 
 /// The reasons of `app.send_batch:NotSent`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BatchSendReason {
     BatchItemRefused(BatchItemRefused),
     BatchItemRunLimitFull(BatchItemRunLimitFull),
@@ -7191,7 +7183,7 @@ impl FromAnyRefusal for BatchSendReason {
 }
 
 /// The reasons of `app.send_batch_keyed:NotSent`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum KeyedBatchSendReason {
     BatchItemRefused(BatchItemRefused),
     BatchItemKeyConflict(BatchItemKeyConflict),
@@ -7240,7 +7232,7 @@ impl FromAnyRefusal for KeyedBatchSendReason {
 }
 
 /// The reasons of `app.start:NotStarted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum StartReason {
     InvalidCall(InvalidCall<StartInvalid>),
     RunLimitFull(RunLimitFull),
@@ -7277,7 +7269,7 @@ impl FromAnyRefusal for StartReason {
 }
 
 /// The reasons of `app.start_keyed:NotStarted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum KeyedStartReason {
     InvalidCall(InvalidCall<StartKeyedInvalid>),
     RunLimitFull(RunLimitFull),
@@ -7314,7 +7306,7 @@ impl FromAnyRefusal for KeyedStartReason {
 }
 
 /// The reasons of `app.start_batch:NotStarted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BatchStartReason {
     BatchItemRefused(BatchItemRefused),
     BatchItemRunLimitFull(BatchItemRunLimitFull),
@@ -7356,7 +7348,7 @@ impl FromAnyRefusal for BatchStartReason {
 }
 
 /// The reasons of `app.start_batch_keyed:NotStarted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum KeyedBatchStartReason {
     BatchItemRefused(BatchItemRefused),
     BatchItemKeyConflict(BatchItemKeyConflict),
@@ -7405,7 +7397,7 @@ impl FromAnyRefusal for KeyedBatchStartReason {
 }
 
 /// The reasons of `app.signal:NotSignaled`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SignalReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -7473,7 +7465,7 @@ impl FromAnyRefusal for SignalReason {
 }
 
 /// The reasons of `app.signal_or_start:NotSignaledOrStarted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SignalOrStartReason {
     KeyRunEnding(KeyRunEnding),
     KeyRunEndedInsideWindow(KeyRunEndedInsideWindow),
@@ -7531,7 +7523,7 @@ impl FromAnyRefusal for SignalOrStartReason {
 }
 
 /// The reasons of `app.rerun.task:NotRerun`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TaskRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
     RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
@@ -7596,7 +7588,7 @@ impl FromAnyRefusal for TaskRerunReason {
 }
 
 /// The reasons of `app.rerun.workflow:NotRerun`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum WorkflowRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
     RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
@@ -7666,7 +7658,7 @@ impl FromAnyRefusal for WorkflowRerunReason {
 }
 
 /// The reasons of `app.rerun_keyed.task:NotRerun`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum KeyedTaskRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
     RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
@@ -7731,7 +7723,7 @@ impl FromAnyRefusal for KeyedTaskRerunReason {
 }
 
 /// The reasons of `app.rerun_keyed.workflow:NotRerun`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum KeyedWorkflowRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
     RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
@@ -7801,7 +7793,7 @@ impl FromAnyRefusal for KeyedWorkflowRerunReason {
 }
 
 /// The reasons of `app.repeat.send:NotSent`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RepeatSendReason {
     RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
     RunLimitFull(RunLimitFull),
@@ -7837,7 +7829,7 @@ impl FromAnyRefusal for RepeatSendReason {
 }
 
 /// The reasons of `app.repeat.send:MaybeSent`, `app.repeat.send_batch:MaybeBatchSent`, `app.repeat.start:MaybeStarted`, `app.repeat.start_batch:MaybeBatchStarted`, `app.repeat.signal:MaybeSignaled`, `app.repeat.rerun_task:MaybeRerun`, `app.repeat.rerun_workflow:MaybeRerun`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum MaybeReason {
     LostReply(LostReply),
     OutcomeUnknowable(OutcomeUnknowable),
@@ -7859,7 +7851,7 @@ impl FromAnyRefusal for MaybeReason {
 }
 
 /// The reasons of `app.repeat.send_batch:NotSent`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RepeatBatchSendReason {
     RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
     BatchItemRunLimitFull(BatchItemRunLimitFull),
@@ -7897,7 +7889,7 @@ impl FromAnyRefusal for RepeatBatchSendReason {
 }
 
 /// The reasons of `app.repeat.start:NotStarted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RepeatStartReason {
     RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
     RunLimitFull(RunLimitFull),
@@ -7933,7 +7925,7 @@ impl FromAnyRefusal for RepeatStartReason {
 }
 
 /// The reasons of `app.repeat.start_batch:NotStarted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RepeatBatchStartReason {
     RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
     BatchItemRunLimitFull(BatchItemRunLimitFull),
@@ -7971,7 +7963,7 @@ impl FromAnyRefusal for RepeatBatchStartReason {
 }
 
 /// The reasons of `app.repeat.signal:NotSignaled`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RepeatSignalReason {
     RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
     RunNotFound(RunNotFound),
@@ -8038,7 +8030,7 @@ impl FromAnyRefusal for RepeatSignalReason {
 }
 
 /// The reasons of `app.repeat.rerun_task:NotRerun`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RepeatTaskRerunReason {
     RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
@@ -8102,7 +8094,7 @@ impl FromAnyRefusal for RepeatTaskRerunReason {
 }
 
 /// The reasons of `app.repeat.rerun_workflow:NotRerun`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RepeatWorkflowRerunReason {
     RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
@@ -8171,7 +8163,7 @@ impl FromAnyRefusal for RepeatWorkflowRerunReason {
 }
 
 /// The reasons of `app.run_for_key:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RunForKeyReason {
     InvalidCall(InvalidCall<RunForKeyInvalid>),
     DeployError(DeployError<RunForKeyDeploy>),
@@ -8205,7 +8197,7 @@ impl FromAnyRefusal for RunForKeyReason {
 }
 
 /// The reasons of `caller_transaction.send:NotSent`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TransactionSendReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSendCallerCause>),
     InvalidCall(InvalidCall<TxSendInvalid>),
@@ -8239,7 +8231,7 @@ impl FromAnyRefusal for TransactionSendReason {
 }
 
 /// The reasons of `caller_transaction.send_keyed:NotSent`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TransactionKeyedSendReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSendKeyedCallerCause>),
     InvalidCall(InvalidCall<TxSendKeyedInvalid>),
@@ -8273,7 +8265,7 @@ impl FromAnyRefusal for TransactionKeyedSendReason {
 }
 
 /// The reasons of `caller_transaction.send_batch:NotSent`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TransactionBatchSendReason {
     BatchItemRefused(BatchItemRefused),
     CallerTransactionFailed(CallerTransactionFailed<TxSendBatchCallerCause>),
@@ -8312,7 +8304,7 @@ impl FromAnyRefusal for TransactionBatchSendReason {
 }
 
 /// The reasons of `caller_transaction.send_batch_keyed:NotSent`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TransactionKeyedBatchSendReason {
     BatchItemRefused(BatchItemRefused),
     CallerTransactionFailed(CallerTransactionFailed<TxSendBatchKeyedCallerCause>),
@@ -8351,7 +8343,7 @@ impl FromAnyRefusal for TransactionKeyedBatchSendReason {
 }
 
 /// The reasons of `caller_transaction.start:NotStarted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TransactionStartReason {
     CallerTransactionFailed(CallerTransactionFailed<TxStartCallerCause>),
     InvalidCall(InvalidCall<TxStartInvalid>),
@@ -8385,7 +8377,7 @@ impl FromAnyRefusal for TransactionStartReason {
 }
 
 /// The reasons of `caller_transaction.start_keyed:NotStarted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TransactionKeyedStartReason {
     CallerTransactionFailed(CallerTransactionFailed<TxStartKeyedCallerCause>),
     InvalidCall(InvalidCall<TxStartKeyedInvalid>),
@@ -8419,7 +8411,7 @@ impl FromAnyRefusal for TransactionKeyedStartReason {
 }
 
 /// The reasons of `caller_transaction.start_batch:NotStarted`, `caller_transaction.start_batch_keyed:NotStarted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TransactionBatchStartReason {
     BatchItemRefused(BatchItemRefused),
     CallerTransactionFailed(CallerTransactionFailed<TxStartBatchCallerCause>),
@@ -8458,7 +8450,7 @@ impl FromAnyRefusal for TransactionBatchStartReason {
 }
 
 /// The reasons of `caller_transaction.signal:NotSignaled`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TransactionSignalReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSignalCallerCause>),
     InvalidCall(InvalidCall<TxSignalInvalid>),
@@ -8492,7 +8484,7 @@ impl FromAnyRefusal for TransactionSignalReason {
 }
 
 /// The reasons of `caller_transaction.signal_or_start:NotSignaledOrStarted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TransactionSignalOrStartReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSignalOrStartCallerCause>),
     InvalidCall(InvalidCall<TxSignalOrStartInvalid>),
@@ -8526,7 +8518,7 @@ impl FromAnyRefusal for TransactionSignalOrStartReason {
 }
 
 /// The reasons of `caller_transaction.rerun.task:NotRerun`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TransactionTaskRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
     RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
@@ -8588,7 +8580,7 @@ impl FromAnyRefusal for TransactionTaskRerunReason {
 }
 
 /// The reasons of `caller_transaction.rerun.workflow:NotRerun`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TransactionWorkflowRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
     RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
@@ -8657,7 +8649,7 @@ impl FromAnyRefusal for TransactionWorkflowRerunReason {
 }
 
 /// The reasons of `caller_transaction.rerun_keyed:NotRerun`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TransactionKeyedRerunReason {
     CallerTransactionFailed(CallerTransactionFailed<TxRerunKeyedCallerCause>),
     InvalidCall(InvalidCall<TxRerunKeyedInvalid>),
@@ -8691,7 +8683,7 @@ impl FromAnyRefusal for TransactionKeyedRerunReason {
 }
 
 /// The reasons of `outbox_transaction.send:NotSent`, `outbox_transaction.send_keyed:NotSent`, `outbox_transaction.start:NotStarted`, `outbox_transaction.start_keyed:NotStarted`, `outbox_transaction.signal:NotSignaled`, `outbox_transaction.signal_or_start:NotSignaledOrStarted`, `outbox_transaction.rerun:NotRerun`, `outbox_transaction.rerun_keyed:NotRerun`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum OutboxCallReason {
     CallerTransactionFailed(CallerTransactionFailed<OutboxCallCallerCause>),
     InvalidCall(InvalidCall<OutboxCallInvalid>),
@@ -8725,7 +8717,7 @@ impl FromAnyRefusal for OutboxCallReason {
 }
 
 /// The reasons of `outbox_transaction.send_batch:NotSent`, `outbox_transaction.send_batch_keyed:NotSent`, `outbox_transaction.start_batch:NotStarted`, `outbox_transaction.start_batch_keyed:NotStarted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum OutboxBatchReason {
     BatchItemRefused(BatchItemRefused),
     CallerTransactionFailed(CallerTransactionFailed<OutboxCallCallerCause>),
@@ -8762,7 +8754,7 @@ impl FromAnyRefusal for OutboxBatchReason {
 }
 
 /// The reasons of `app.call_answer:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CallAnswerReadReason {
     InvalidCall(InvalidCall<CallAnswerInvalid>),
     DeployError(DeployError<CallAnswerDeploy>),
@@ -8796,7 +8788,7 @@ impl FromAnyRefusal for CallAnswerReadReason {
 }
 
 /// The reasons of `app.state.task:NotRead`, `app.state.workflow:NotRead`, `app.attempts:NotRead`, `app.end_hooks.run:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -8848,7 +8840,7 @@ impl FromAnyRefusal for ReadReason {
 }
 
 /// The reasons of `app.workflow_run:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum WorkflowRunReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -8889,7 +8881,7 @@ impl FromAnyRefusal for WorkflowRunReadReason {
 }
 
 /// The reasons of `app.input:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ValueReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -8944,7 +8936,7 @@ impl FromAnyRefusal for ValueReadReason {
 }
 
 /// The reasons of `app.published:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PublishedReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -8999,7 +8991,7 @@ impl FromAnyRefusal for PublishedReadReason {
 }
 
 /// The reasons of `app.steps.durable:NotRead`, `app.history:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PageReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -9051,7 +9043,7 @@ impl FromAnyRefusal for PageReadReason {
 }
 
 /// The reasons of `app.steps.graph:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum GraphStepsReadReason {
     GraphNotBuiltYet(GraphNotBuiltYet),
     RunNotFound(RunNotFound),
@@ -9108,7 +9100,7 @@ impl FromAnyRefusal for GraphStepsReadReason {
 }
 
 /// The reasons of `app.step.durable:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DurableStepReadReason {
     StepNotRecordedYet(StepNotRecordedYet),
     RunNotFound(RunNotFound),
@@ -9168,7 +9160,7 @@ impl FromAnyRefusal for DurableStepReadReason {
 }
 
 /// The reasons of `app.step.graph:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum GraphStepReadReason {
     StepNotInGraph(StepNotInGraph),
     GraphNotBuiltYet(GraphNotBuiltYet),
@@ -9229,7 +9221,7 @@ impl FromAnyRefusal for GraphStepReadReason {
 }
 
 /// The reasons of `app.end_hooks.durable_step:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DurableStepEndHooksReadReason {
     StepNotRecordedYet(StepNotRecordedYet),
     RunNotFound(RunNotFound),
@@ -9286,7 +9278,7 @@ impl FromAnyRefusal for DurableStepEndHooksReadReason {
 }
 
 /// The reasons of `app.end_hooks.graph_node:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum GraphStepEndHooksReadReason {
     StepNotInGraph(StepNotInGraph),
     GraphNotBuiltYet(GraphNotBuiltYet),
@@ -9348,7 +9340,7 @@ impl FromAnyRefusal for GraphStepEndHooksReadReason {
 }
 
 /// The reasons of `ops.list_runs:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ListRunsReason {
     InvalidCall(InvalidCall<ListRunsInvalid>),
     DeployError(DeployError<ListRunsDeploy>),
@@ -9382,7 +9374,7 @@ impl FromAnyRefusal for ListRunsReason {
 }
 
 /// The reasons of `app.wait.task:NotCompleted`, `change_of.end.task:NotCompleted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TaskRunEndReason {
     SystemFailure(SystemFailure<TaskRunEndFailure>),
     Cancelled(Cancelled<TaskRunEndCancel>),
@@ -9398,7 +9390,7 @@ reason_set!(TaskRunEndReason {
 end_reason_wire! { TaskRunEndReason { SystemFailure, Cancelled, DeadlinePassed } }
 
 /// The reasons of `app.wait.task:NotRead`, `app.wait.durable:NotRead`, `app.wait.graph:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum WaitReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -9453,7 +9445,7 @@ impl FromAnyRefusal for WaitReadReason {
 }
 
 /// The reasons of `app.wait.durable:NotCompleted`, `change_of.end.durable:NotCompleted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DurableRunEndReason {
     SystemFailure(SystemFailure<WorkflowRunEndFailure>),
     Cancelled(Cancelled<WorkflowRunEndCancel>),
@@ -9469,7 +9461,7 @@ reason_set!(DurableRunEndReason {
 end_reason_wire! { DurableRunEndReason { SystemFailure, Cancelled, DeadlinePassed } }
 
 /// The reasons of `app.wait.graph:NotCompleted`, `change_of.end.graph:NotCompleted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum GraphRunEndReason {
     SystemFailure(SystemFailure<WorkflowRunEndFailure>),
     Cancelled(Cancelled<WorkflowRunEndCancel>),
@@ -9487,7 +9479,7 @@ reason_set!(GraphRunEndReason {
 end_reason_wire! { GraphRunEndReason { SystemFailure, Cancelled, DeadlinePassed, EndJoinNotMet } }
 
 /// The reasons of `app.wait_change:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum StateWaitReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -9539,7 +9531,7 @@ impl FromAnyRefusal for StateWaitReason {
 }
 
 /// The reasons of `app.wait_change.after_token:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum StateWaitAfterReason {
     TokenOfAnotherRun(TokenOfAnotherRun),
     RunNotFound(RunNotFound),
@@ -9596,7 +9588,7 @@ impl FromAnyRefusal for StateWaitAfterReason {
 }
 
 /// The reasons of `app.wait_reply:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ReplyWaitReason {
     RunDroppedByRetention(RunDroppedByRetention),
     ValueErased(ValueErased),
@@ -9638,7 +9630,7 @@ impl FromAnyRefusal for ReplyWaitReason {
 }
 
 /// The reasons of `app.wait_published:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PublishedWaitReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -9693,7 +9685,7 @@ impl FromAnyRefusal for PublishedWaitReason {
 }
 
 /// The reasons of `app.wait_published.after_token:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PublishedWaitAfterReason {
     TokenOfAnotherRun(TokenOfAnotherRun),
     RunNotFound(RunNotFound),
@@ -9753,7 +9745,7 @@ impl FromAnyRefusal for PublishedWaitAfterReason {
 }
 
 /// The reasons of `app.wait_output:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum OutputWaitReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -9808,7 +9800,7 @@ impl FromAnyRefusal for OutputWaitReason {
 }
 
 /// The reasons of `app.cancel.task:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TaskCancelReason {
     CancelRefusedTaskRunning(CancelRefusedTaskRunning),
     TaskRunIsStepOfWorkflowRun(TaskRunIsStepOfWorkflowRun),
@@ -9873,7 +9865,7 @@ impl FromAnyRefusal for TaskCancelReason {
 }
 
 /// The reasons of `no_wait_app.cancel.task:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum NoWaitTaskCancelReason {
     CancelRefusedTaskRunning(CancelRefusedTaskRunning),
     TaskRunIsStepOfWorkflowRun(TaskRunIsStepOfWorkflowRun),
@@ -9945,7 +9937,7 @@ impl FromAnyRefusal for NoWaitTaskCancelReason {
 }
 
 /// The reasons of `workflow_context.cancel.task:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RecordedTaskCancelReason {
     CancelRefusedTaskRunning(CancelRefusedTaskRunning),
     TaskRunIsStepOfWorkflowRun(TaskRunIsStepOfWorkflowRun),
@@ -10005,7 +9997,7 @@ impl FromAnyRefusal for RecordedTaskCancelReason {
 }
 
 /// The reasons of `app.cancel.workflow:NotApplied`, `app.pause:NotApplied`, `app.resume:NotApplied`, `app.fail:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum WorkflowCommandReason {
     CommandNotAllowedInState(CommandNotAllowedInState),
     RunAlreadyEnded(RunAlreadyEnded),
@@ -10065,7 +10057,7 @@ impl FromAnyRefusal for WorkflowCommandReason {
 }
 
 /// The reasons of `no_wait_app.cancel.workflow:NotApplied`, `no_wait_app.pause:NotApplied`, `no_wait_app.resume:NotApplied`, `no_wait_app.fail:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum NoWaitWorkflowCommandReason {
     CommandNotAllowedInState(CommandNotAllowedInState),
     CommandOnOwnRun(CommandOnOwnRun),
@@ -10132,7 +10124,7 @@ impl FromAnyRefusal for NoWaitWorkflowCommandReason {
 }
 
 /// The reasons of `workflow_context.cancel.workflow:NotApplied`, `workflow_context.pause:NotApplied`, `workflow_context.resume:NotApplied`, `workflow_context.fail:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RecordedWorkflowCommandReason {
     CommandNotAllowedInState(CommandNotAllowedInState),
     CommandOnOwnRun(CommandOnOwnRun),
@@ -10187,7 +10179,7 @@ impl FromAnyRefusal for RecordedWorkflowCommandReason {
 }
 
 /// The reasons of `app.unblock:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum UnblockReason {
     CommandNotAllowedInState(CommandNotAllowedInState),
     NotQuarantined(NotQuarantined),
@@ -10255,7 +10247,7 @@ impl FromAnyRefusal for UnblockReason {
 }
 
 /// The reasons of `no_wait_app.unblock:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum NoWaitUnblockReason {
     CommandNotAllowedInState(CommandNotAllowedInState),
     NotQuarantined(NotQuarantined),
@@ -10326,7 +10318,7 @@ impl FromAnyRefusal for NoWaitUnblockReason {
 }
 
 /// The reasons of `workflow_context.unblock:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RecordedUnblockReason {
     CommandNotAllowedInState(CommandNotAllowedInState),
     NotQuarantined(NotQuarantined),
@@ -10385,7 +10377,7 @@ impl FromAnyRefusal for RecordedUnblockReason {
 }
 
 /// The reasons of `app.request_end:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RequestEndReason {
     CommandNotAllowedInState(CommandNotAllowedInState),
     RunAlreadyEnded(RunAlreadyEnded),
@@ -10445,7 +10437,7 @@ impl FromAnyRefusal for RequestEndReason {
 }
 
 /// The reasons of `no_wait_app.request_end:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum NoWaitRequestEndReason {
     CommandNotAllowedInState(CommandNotAllowedInState),
     CommandOnOwnRun(CommandOnOwnRun),
@@ -10512,7 +10504,7 @@ impl FromAnyRefusal for NoWaitRequestEndReason {
 }
 
 /// The reasons of `workflow_context.request_end:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RecordedRequestEndReason {
     CommandNotAllowedInState(CommandNotAllowedInState),
     CommandOnOwnRun(CommandOnOwnRun),
@@ -10567,7 +10559,7 @@ impl FromAnyRefusal for RecordedRequestEndReason {
 }
 
 /// The reasons of `app.move_to_version:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum VersionMoveReason {
     CommandNotAllowedInState(CommandNotAllowedInState),
     VersionMoveChangesRunLimit(VersionMoveChangesRunLimit),
@@ -10637,7 +10629,7 @@ impl FromAnyRefusal for VersionMoveReason {
 }
 
 /// The reasons of `no_wait_app.move_to_version:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum NoWaitVersionMoveReason {
     CommandNotAllowedInState(CommandNotAllowedInState),
     VersionMoveChangesRunLimit(VersionMoveChangesRunLimit),
@@ -10714,7 +10706,7 @@ impl FromAnyRefusal for NoWaitVersionMoveReason {
 }
 
 /// The reasons of `workflow_context.move_to_version:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RecordedVersionMoveReason {
     CommandNotAllowedInState(CommandNotAllowedInState),
     VersionMoveChangesRunLimit(VersionMoveChangesRunLimit),
@@ -10779,7 +10771,7 @@ impl FromAnyRefusal for RecordedVersionMoveReason {
 }
 
 /// The reasons of `schedules.create:NotCreated`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ScheduleCreateReason {
     InvalidCall(InvalidCall<ScheduleCreateInvalid>),
     DeployError(DeployError<ScheduleCreateDeploy>),
@@ -10813,7 +10805,7 @@ impl FromAnyRefusal for ScheduleCreateReason {
 }
 
 /// The reasons of `schedules.change:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ScheduleChangeReason {
     ScheduleOwnedByCode(ScheduleOwnedByCode),
     ScheduleWasRemoved(ScheduleWasRemoved),
@@ -10857,7 +10849,7 @@ impl FromAnyRefusal for ScheduleChangeReason {
 }
 
 /// The reasons of `schedules.remove:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ScheduleRemoveReason {
     ScheduleOwnedByCode(ScheduleOwnedByCode),
     ScheduleWasRemoved(ScheduleWasRemoved),
@@ -10901,7 +10893,7 @@ impl FromAnyRefusal for ScheduleRemoveReason {
 }
 
 /// The reasons of `schedules.pause:NotApplied`, `schedules.resume:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SchedulePauseReason {
     ScheduleWasRemoved(ScheduleWasRemoved),
     InvalidCall(InvalidCall<ScheduleCommandInvalid>),
@@ -10940,7 +10932,7 @@ impl FromAnyRefusal for SchedulePauseReason {
 }
 
 /// The reasons of `schedules.fire:NotFired`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ScheduleFireReason {
     FireTimeTakenByAnotherRun(FireTimeTakenByAnotherRun),
     RunLimitFull(RunLimitFull),
@@ -10990,7 +10982,7 @@ impl FromAnyRefusal for ScheduleFireReason {
 }
 
 /// The reasons of `schedules.state:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ScheduleReadReason {
     ScheduleWasRemoved(ScheduleWasRemoved),
     InvalidCall(InvalidCall<ScheduleReadInvalid>),
@@ -11029,7 +11021,7 @@ impl FromAnyRefusal for ScheduleReadReason {
 }
 
 /// The reasons of `schedules.fires:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ScheduleFiresReadReason {
     ScheduleWasRemoved(ScheduleWasRemoved),
     InvalidCall(InvalidCall<ScheduleFiresInvalid>),
@@ -11068,7 +11060,7 @@ impl FromAnyRefusal for ScheduleFiresReadReason {
 }
 
 /// The reasons of `queues.state:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum QueueReadReason {
     InvalidCall(InvalidCall<QueueReadInvalid>),
     DeployError(DeployError<QueueReadDeploy>),
@@ -11102,7 +11094,7 @@ impl FromAnyRefusal for QueueReadReason {
 }
 
 /// The reasons of `queues.pause:NotApplied`, `queues.resume:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum QueueCommandReason {
     InvalidCall(InvalidCall<QueueCommandInvalid>),
     DeployError(DeployError<QueueCommandDeploy>),
@@ -11136,7 +11128,7 @@ impl FromAnyRefusal for QueueCommandReason {
 }
 
 /// The reasons of `limits.set_max_open:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LimitCommandReason {
     InvalidCall(InvalidCall<LimitCommandInvalid>),
     DeployError(DeployError<LimitCommandDeploy>),
@@ -11170,7 +11162,7 @@ impl FromAnyRefusal for LimitCommandReason {
 }
 
 /// The reasons of `limits.state:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LimitReadReason {
     InvalidCall(InvalidCall<LimitReadInvalid>),
     DeployError(DeployError<LimitReadDeploy>),
@@ -11204,7 +11196,7 @@ impl FromAnyRefusal for LimitReadReason {
 }
 
 /// The reasons of `limits.list_runs:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LimitRunsReadReason {
     InvalidCall(InvalidCall<LimitListInvalid>),
     DeployError(DeployError<LimitListDeploy>),
@@ -11238,7 +11230,7 @@ impl FromAnyRefusal for LimitRunsReadReason {
 }
 
 /// The reasons of `feed.register:NotRegistered`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FeedRegisterReason {
     InvalidCall(InvalidCall<FeedRegisterInvalid>),
     DeployError(DeployError<FeedRegisterDeploy>),
@@ -11272,7 +11264,7 @@ impl FromAnyRefusal for FeedRegisterReason {
 }
 
 /// The reasons of `feed.unregister:NotRemoved`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FeedUnregisterReason {
     InvalidCall(InvalidCall<FeedUnregisterInvalid>),
     DeployError(DeployError<FeedUnregisterDeploy>),
@@ -11306,7 +11298,7 @@ impl FromAnyRefusal for FeedUnregisterReason {
 }
 
 /// The reasons of `feed.read:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FeedReadReason {
     FeedGap(FeedGap),
     FeedReaderNotRegistered(FeedReaderNotRegistered),
@@ -11353,7 +11345,7 @@ impl FromAnyRefusal for FeedReadReason {
 }
 
 /// The reasons of `feed.current_position:NotRead`, `ops.health:NotRead`, `ops.database_time:NotRead`, `ops.check_live:NotChecked`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum OpsReadReason {
     DeployError(DeployError<OpsReadDeploy>),
     TransientError(TransientError<OpsReadTransient>),
@@ -11381,7 +11373,7 @@ impl FromAnyRefusal for OpsReadReason {
 }
 
 /// The reasons of `ops.drain_worker:NotApplied`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DrainReason {
     WorkerNotFound(WorkerNotFound),
     WorkerAlreadyDeclaredDead(WorkerAlreadyDeclaredDead),
@@ -11423,7 +11415,7 @@ impl FromAnyRefusal for DrainReason {
 }
 
 /// The reasons of `ops.registered_workflow:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RegisteredWorkflowReason {
     InvalidCall(InvalidCall<OpsRegisteredWorkflowInvalid>),
     DeployError(DeployError<OpsRegisteredWorkflowDeploy>),
@@ -11457,7 +11449,7 @@ impl FromAnyRefusal for RegisteredWorkflowReason {
 }
 
 /// The reasons of `ops.replay_test:NotTested`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ReplayTestReason {
     InvalidCall(InvalidCall<ReplayTestInvalid>),
     DeployError(DeployError<ReplayTestDeploy>),
@@ -11491,7 +11483,7 @@ impl FromAnyRefusal for ReplayTestReason {
 }
 
 /// The reasons of `attempt.read_published:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AttemptReadReason {
     ValueErased(ValueErased),
     InvalidCall(InvalidCall<ReadPublishedInvalid>),
@@ -11528,7 +11520,7 @@ impl FromAnyRefusal for AttemptReadReason {
 }
 
 /// The reasons of `workflow_context.run_step:NotCompleted`, `workflow_context.run_inline_step:NotCompleted`, `workflow_context.run_database_step:NotCompleted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum StepEndReason {
     SystemFailure(SystemFailure<StepEndFailure>),
     Cancelled(Cancelled<StepEndCancel>),
@@ -11544,7 +11536,7 @@ reason_set!(StepEndReason {
 end_reason_wire! { StepEndReason { SystemFailure, Cancelled, DeadlinePassed } }
 
 /// The reasons of `workflow_context.run_child.durable:NotCompleted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DurableChildEndReason {
     SystemFailure(SystemFailure<ChildEndFailure>),
     Cancelled(Cancelled<ChildEndCancel>),
@@ -11560,7 +11552,7 @@ reason_set!(DurableChildEndReason {
 end_reason_wire! { DurableChildEndReason { SystemFailure, Cancelled, DeadlinePassed } }
 
 /// The reasons of `workflow_context.run_child.graph:NotCompleted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum GraphChildEndReason {
     SystemFailure(SystemFailure<ChildEndFailure>),
     Cancelled(Cancelled<ChildEndCancel>),
@@ -11578,7 +11570,7 @@ reason_set!(GraphChildEndReason {
 end_reason_wire! { GraphChildEndReason { SystemFailure, Cancelled, DeadlinePassed, EndJoinNotMet } }
 
 /// The reasons of `workflow_context.send:NotSent`, `workflow_context.start:NotStarted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RecordedNewRunReason {
     InvalidCall(InvalidCall<RecordedSendInvalid>),
     RunLimitFull(RunLimitFull),
@@ -11603,7 +11595,7 @@ impl FromAnyRefusal for RecordedNewRunReason {
 }
 
 /// The reasons of `workflow_context.send_keyed:NotSent`, `workflow_context.start_keyed:NotStarted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RecordedKeyedNewRunReason {
     InvalidCall(InvalidCall<RecordedSendKeyedInvalid>),
     RunLimitFull(RunLimitFull),
@@ -11628,7 +11620,7 @@ impl FromAnyRefusal for RecordedKeyedNewRunReason {
 }
 
 /// The reasons of `workflow_context.signal:NotSignaled`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RecordedSignalReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -11686,7 +11678,7 @@ impl FromAnyRefusal for RecordedSignalReason {
 }
 
 /// The reasons of `workflow_context.signal_or_start:NotSignaledOrStarted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RecordedSignalOrStartReason {
     KeyRunEnding(KeyRunEnding),
     KeyRunEndedInsideWindow(KeyRunEndedInsideWindow),
@@ -11734,7 +11726,7 @@ impl FromAnyRefusal for RecordedSignalOrStartReason {
 }
 
 /// The reasons of `workflow_context.state.task:NotRead`, `workflow_context.state.workflow:NotRead`, `change_of.state:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RecordedReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -11774,7 +11766,7 @@ impl FromAnyRefusal for RecordedReadReason {
 }
 
 /// The reasons of `workflow_context.published:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RecordedValueReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -11817,7 +11809,7 @@ impl FromAnyRefusal for RecordedValueReadReason {
 }
 
 /// The reasons of `change_of.end.task:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ChangeOfTaskEndReason {
     WaitTargetRunsInsideWakeUp(WaitTargetRunsInsideWakeUp),
     ValueErased(ValueErased),
@@ -11865,7 +11857,7 @@ impl FromAnyRefusal for ChangeOfTaskEndReason {
 }
 
 /// The reasons of `change_of.end.durable:NotRead`, `change_of.end.graph:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ChangeOfWorkflowEndReason {
     ValueErased(ValueErased),
     RunNotFound(RunNotFound),
@@ -11908,7 +11900,7 @@ impl FromAnyRefusal for ChangeOfWorkflowEndReason {
 }
 
 /// The reasons of `change_of.state:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ChangeOfStateAfterReason {
     TokenOfAnotherRun(TokenOfAnotherRun),
     RunNotFound(RunNotFound),
@@ -11953,7 +11945,7 @@ impl FromAnyRefusal for ChangeOfStateAfterReason {
 }
 
 /// The reasons of `change_of.published:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ChangeOfPublishedAfterReason {
     TokenOfAnotherRun(TokenOfAnotherRun),
     WaitTargetRunsInsideWakeUp(WaitTargetRunsInsideWakeUp),
@@ -12006,7 +11998,7 @@ impl FromAnyRefusal for ChangeOfPublishedAfterReason {
 }
 
 /// The reasons of `change_of.published:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ChangeOfPublishedReason {
     WaitTargetRunsInsideWakeUp(WaitTargetRunsInsideWakeUp),
     ValueErased(ValueErased),
@@ -12054,7 +12046,7 @@ impl FromAnyRefusal for ChangeOfPublishedReason {
 }
 
 /// The reasons of `change_of.reply:NotRead`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ChangeOfReplyReason {
     RunDroppedByRetention(RunDroppedByRetention),
     ValueErased(ValueErased),
@@ -12078,7 +12070,7 @@ impl FromAnyRefusal for ChangeOfReplyReason {
 }
 
 /// The reasons of `work_node.outcome:NotCompleted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum NodeEndReason {
     SystemFailure(SystemFailure<NodeEndFailure>),
     Cancelled(Cancelled<NodeEndCancel>),
@@ -12096,7 +12088,7 @@ reason_set!(NodeEndReason {
 end_reason_wire! { NodeEndReason { SystemFailure, Cancelled, DeadlinePassed, NodeSkipped } }
 
 /// The reasons of `graph_child_node.outcome:NotCompleted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum GraphNodeEndReason {
     SystemFailure(SystemFailure<NodeEndFailure>),
     Cancelled(Cancelled<NodeEndCancel>),
@@ -12116,7 +12108,7 @@ reason_set!(GraphNodeEndReason {
 end_reason_wire! { GraphNodeEndReason { SystemFailure, Cancelled, DeadlinePassed, NodeSkipped, EndJoinNotMet } }
 
 /// The reasons of `app.serve:Err`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ServeReason {
     InvalidCall(InvalidCall<ServeInvalid>),
     DeployError(DeployError<ServeDeploy>),
@@ -12150,7 +12142,7 @@ impl FromAnyRefusal for ServeReason {
 }
 
 /// The reasons of `test_runtime.create:Err`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TestRuntimeReason {
     InvalidConfig(InvalidConfig),
     InvalidCall(InvalidCall<TestCreateInvalid>),
@@ -12186,7 +12178,7 @@ impl FromAnyRefusal for TestRuntimeReason {
 }
 
 /// The reasons of `test_clock.advance:Err`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ClockAdvanceReason {
     InvalidCall(InvalidCall<TestClockAdvanceInvalid>),
     DeployError(DeployError<TestClockAdvanceDeploy>),
@@ -12220,7 +12212,7 @@ impl FromAnyRefusal for ClockAdvanceReason {
 }
 
 /// The reasons of `test_clock.now:Err`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ClockNowReason {
     DeployError(DeployError<TestClockNowDeploy>),
     TransientError(TransientError<TestClockNowTransient>),
@@ -12248,7 +12240,7 @@ impl FromAnyRefusal for ClockNowReason {
 }
 
 /// The reasons of `test_runtime.run_until_idle:Err`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RunUntilIdleReason {
     StepLimitReached(StepLimitReached),
     InvalidCall(InvalidCall<TestRunUntilIdleInvalid>),
@@ -12285,7 +12277,7 @@ impl FromAnyRefusal for RunUntilIdleReason {
 }
 
 /// The reasons of `test_runtime.step:Err`, `test_runtime.lose_worker:Err`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TestServiceReason {
     DeployError(DeployError<TestRunDeploy>),
     TransientError(TransientError<TestRunTransient>),
@@ -12313,7 +12305,7 @@ impl FromAnyRefusal for TestServiceReason {
 }
 
 /// The reasons of `held.send:NotSent`, `held.send_keyed:NotSent`, `held.start:NotStarted`, `held.start_keyed:NotStarted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum HeldNewRunReason {
     RunLimitFull(RunLimitFull),
     IdRangeClosed(IdRangeClosed),
@@ -12338,7 +12330,7 @@ impl FromAnyRefusal for HeldNewRunReason {
 }
 
 /// The reasons of `held.send_batch:NotSent`, `held.start_batch:NotStarted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum HeldBatchReason {
     BatchItemRunLimitFull(BatchItemRunLimitFull),
     IdRangeClosed(IdRangeClosed),
@@ -12365,7 +12357,7 @@ impl FromAnyRefusal for HeldBatchReason {
 }
 
 /// The reasons of `held.send_batch_keyed:NotSent`, `held.start_batch_keyed:NotStarted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum HeldKeyedBatchReason {
     BatchItemKeyConflict(BatchItemKeyConflict),
     BatchItemRunLimitFull(BatchItemRunLimitFull),
@@ -12397,7 +12389,7 @@ impl FromAnyRefusal for HeldKeyedBatchReason {
 }
 
 /// The reasons of `held.signal:NotSignaled`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum HeldSignalReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -12453,7 +12445,7 @@ impl FromAnyRefusal for HeldSignalReason {
 }
 
 /// The reasons of `held.signal_or_start:NotSignaledOrStarted`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum HeldSignalOrStartReason {
     KeyRunEnding(KeyRunEnding),
     KeyRunEndedInsideWindow(KeyRunEndedInsideWindow),
@@ -12504,7 +12496,7 @@ impl FromAnyRefusal for HeldSignalOrStartReason {
 }
 
 /// The reasons of `held.rerun:NotRerun`, `held.rerun_keyed:NotRerun`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum HeldRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
     RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
@@ -12555,7 +12547,7 @@ impl FromAnyRefusal for HeldRerunReason {
 }
 
 /// The reasons of `value.ChildStepEndReason`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ChildStepEndReason {
     SystemFailure(SystemFailure<ChildEndFailure>),
     Cancelled(Cancelled<ChildEndCancel>),
@@ -12575,7 +12567,7 @@ reason_set!(ChildStepEndReason {
 end_reason_wire! { ChildStepEndReason { SystemFailure, Cancelled, DeadlinePassed, NodeSkipped, ChildStepReleased } }
 
 /// The reasons of `value.GraphChildStepEndReason`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum GraphChildStepEndReason {
     SystemFailure(SystemFailure<ChildEndFailure>),
     Cancelled(Cancelled<ChildEndCancel>),

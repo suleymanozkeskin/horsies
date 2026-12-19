@@ -38,7 +38,7 @@ async fn replay_test_then_serve(app: &Client) -> u8 {
     match app.ops().replay_test(REPLAY_MAX_RUNS).await {
         // ReplayClean: every open run replays on this build with no problem.
         Ok(ReplayAnswer::ReplayClean { .. }) => serve(app).await,
-        Ok(ReplayAnswer::ReplayFoundProblems { groups }) => {
+        Ok(ReplayAnswer::ReplayFoundProblems { groups, .. }) => {
             eprintln!("this build would quarantine open runs: {groups:?}");
             EXIT_FAILED
         }

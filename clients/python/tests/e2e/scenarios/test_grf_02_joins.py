@@ -182,19 +182,9 @@ async def test_grf_02_join_edge_cases_skip_fail_and_complete_as_the_joins_say(sc
         await inv.check_no_stuck_run(app)
 
 
-BUG_NODE_DEADLINE: Final = (
-    'BUG: a graph node whose start-by deadline passed before a claim reads NotCompleted(SystemFailure(code '
-    'BuiltInCode.DEADLINE_PASSED_BEFORE_ATTEMPT)); the API (_codes.pyi NodeEndDeadline, _reasons.pyi DeadlinePassed) '
-    'gives NotCompleted(DeadlinePassed(code DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT)); the step facts read end '
-    'FAILED, not DEADLINE_PASSED. Suspected place: the decode of a node outcome and of a step end in '
-    'clients/python/horsies (reason and end of a deadline end).'
-)
-
-
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODE_PARAMS)
-@pytest.mark.xfail(strict=True, reason=BUG_NODE_DEADLINE)
 async def test_grf_02_repro_a_node_that_misses_its_start_by_time_reads_deadline_passed(
     scenario: Scenario, mode: Mode
 ) -> None:

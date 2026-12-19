@@ -9,6 +9,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::check::declared::DeclaredNumber;
 use crate::workflow_engine::graph_runtime::GraphBlueprint;
 
 /// A graph blueprint that the builder of a graph version gave for a check
@@ -16,7 +17,8 @@ use crate::workflow_engine::graph_runtime::GraphBlueprint;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuiltBlueprint {
     pub workflow_name: String,
-    pub version: i16,
+    /// The version as the client declares it.
+    pub version: DeclaredNumber,
     /// The check input that the builder ran with, in the stored form that a
     /// child start of this graph holds as its static input.
     pub check_input: Vec<u8>,

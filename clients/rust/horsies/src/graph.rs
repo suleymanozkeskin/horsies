@@ -10,7 +10,7 @@ use crate::definitions::{
 };
 use crate::error_codec::{OUTCOME_PLACEHOLDER_KEY, OutcomePlaceholderMarker, PlaceholderOf};
 use crate::graph_build::{GraphBuilderInner, JoinData, JoinRuleData};
-use crate::outcomes::{NodeOutcome, StepError};
+use crate::outcomes::{NodeNotEnded, NodeOutcome, StepError};
 use crate::runs::{Origin, RunRef};
 use crate::sealed::Sealed;
 
@@ -18,13 +18,13 @@ use crate::sealed::Sealed;
 /// real value here before the later node runs. A stand-in is only for a field of a node input; any other use is a
 /// defect (`NODE_VALUE_USED_OUTSIDE_INPUT`).
 // The Rust form of a node value is `NodeValue<T>`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NodeValue<T> {
     form: NodeValueForm<T>,
 }
 
 /// A node value is a stand-in while the graph is built, and the real value in the body of the later node.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum NodeValueForm<T> {
     StandIn {
         builder_id: u64,
@@ -94,17 +94,16 @@ impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for NodeValue<
 
 /// The outcome of an earlier node in the input of a later node (`WorkNode::outcome`, `outcomes_of`). The builder puts a
 /// stand-in here, and horsies puts the core's outcome JSON here before the later node runs
-/// (`{"kind": "ok" | "err" | "cancelled" | "skipped" | "released", ...}`). It is a type of its own, not
-/// `NodeValue<NodeOutcome<..>>`: a `Result` reads only the `{"Ok": ..}` / `{"Err": ..}` form of serde, and a decoder
-/// that tries one form and then the other guesses.
+/// (`{"kind": "ok" | "err" | "not_ended" | "cancelled" | "skipped" | "released", ...}`). It is a type of its own,
+/// not `NodeValue<NodeOutcome<..>>`: a decoder that tries one form and then the other guesses.
 // The form of a node value comes from the type. Stub change: `WorkNode::outcome`
 // and `outcomes_of` answer `NodeOutcomeValue<T, E, N>` in place of `NodeValue<NodeOutcome<T, E, N>>`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NodeOutcomeValue<T, E, N = NodeEndReason> {
     form: NodeOutcomeValueForm<T, E, N>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum NodeOutcomeValueForm<T, E, N> {
     StandIn {
         builder_id: u64,
@@ -145,10 +144,32 @@ impl<T: serde::Serialize, E: Send + Sync + 'static, N: crate::error_codec::EndRe
 {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match &self.form {
-            NodeOutcomeValueForm::Real(Ok(value)) => {
-                serde_json::json!({ "kind": "ok", "value": value }).serialize(serializer)
+            NodeOutcomeValueForm::Real(NodeOutcome::Completed(value)) => {
+                #[derive(serde::Serialize)]
+                struct OkWire<'a, V: serde::Serialize> {
+                    kind: &'static str,
+                    value: &'a V,
+                }
+                OkWire { kind: "ok", value }.serialize(serializer)
             }
-            NodeOutcomeValueForm::Real(Err(error)) => error.serialize(serializer),
+            NodeOutcomeValueForm::Real(NodeOutcome::Failed(error)) => {
+                crate::error_codec::serialize_failed_error(error, serializer)
+            }
+            NodeOutcomeValueForm::Real(NodeOutcome::NotCompleted(not_completed)) => {
+                crate::error_codec::serialize_end(&not_completed.reason, serializer)
+            }
+            NodeOutcomeValueForm::Real(NodeOutcome::NodeNotEnded(not_ended)) => {
+                #[derive(serde::Serialize)]
+                struct NotEndedWire<'a> {
+                    kind: &'static str,
+                    node_id: &'a str,
+                }
+                NotEndedWire {
+                    kind: "not_ended",
+                    node_id: &not_ended.node,
+                }
+                .serialize(serializer)
+            }
             NodeOutcomeValueForm::StandIn {
                 builder_id,
                 step_seq,
@@ -165,7 +186,8 @@ impl<T: serde::Serialize, E: Send + Sync + 'static, N: crate::error_codec::EndRe
     }
 }
 
-/// Reads the core's outcome JSON. A `kind` that the core does not write is refused.
+/// Reads the core's outcome JSON from the raw text, so wide integers keep their digits. A `kind` that the core does
+/// not write is refused.
 impl<
     'de,
     T: serde::de::DeserializeOwned,
@@ -175,21 +197,41 @@ impl<
 {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error as _;
-        let raw = serde_json::Value::deserialize(deserializer)?;
-        let kind = raw
-            .get("kind")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned);
-        let outcome = match kind.as_deref() {
+        #[derive(serde::Deserialize)]
+        struct OutcomeHeader {
+            #[serde(default)]
+            kind: Option<String>,
+            #[serde(default)]
+            value: Option<Box<serde_json::value::RawValue>>,
+            #[serde(default)]
+            node_id: Option<String>,
+        }
+        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+        let header: OutcomeHeader = serde_json::from_str(raw.get()).map_err(D::Error::custom)?;
+        let outcome = match header.kind.as_deref() {
             Some("ok") => {
-                let value = raw
-                    .get("value")
-                    .cloned()
+                let value = header
+                    .value
                     .ok_or_else(|| D::Error::custom("an `ok` outcome has no `value`"))?;
-                Ok(serde_json::from_value::<T>(value).map_err(D::Error::custom)?)
+                NodeOutcome::Completed(
+                    serde_json::from_str::<T>(value.get()).map_err(D::Error::custom)?,
+                )
+            }
+            Some("not_ended") => {
+                let node = header
+                    .node_id
+                    .ok_or_else(|| D::Error::custom("a `not_ended` outcome has no `node_id`"))?;
+                NodeOutcome::NodeNotEnded(NodeNotEnded { node })
             }
             Some("err" | "cancelled" | "skipped" | "released") => {
-                Err(serde_json::from_value::<StepError<E, N>>(raw).map_err(D::Error::custom)?)
+                match serde_json::from_str::<StepError<E, N>>(raw.get())
+                    .map_err(D::Error::custom)?
+                {
+                    StepError::Failed(error) => NodeOutcome::Failed(error),
+                    StepError::NotCompleted(not_completed) => {
+                        NodeOutcome::NotCompleted(not_completed)
+                    }
+                }
             }
             Some(other) => {
                 return Err(D::Error::custom(format!(
@@ -667,7 +709,6 @@ mod node_value_tests {
     use super::*;
     use crate::code_sets::NodeEndReason;
     use crate::error_codec::register_error;
-    use crate::outcomes::StepError;
 
     #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
     #[serde(tag = "code", content = "data")]
@@ -695,7 +736,35 @@ mod node_value_tests {
         let outcome = read(r#"{"kind":"ok","value":7}"#)
             .expect("reads")
             .into_inner();
-        assert_eq!(outcome.expect("completed"), 7);
+        match outcome {
+            NodeOutcome::Completed(value) => assert_eq!(value, 7),
+            other => panic!("another outcome: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_node_value_of_an_outcome_reads_wide_integers_from_raw_bytes() {
+        register_error::<Declined>();
+        let max = r#"{"kind":"ok","value":340282366920938463463374607431768211455}"#;
+        let outcome = serde_json::from_str::<NodeOutcomeValue<u128, Declined>>(max)
+            .expect("reads")
+            .into_inner();
+        match outcome {
+            NodeOutcome::Completed(value) => assert_eq!(value, u128::MAX),
+            other => panic!("another outcome: {other:?}"),
+        }
+        let wide = NodeOutcomeValue::<u128, Declined> {
+            form: NodeOutcomeValueForm::Real(NodeOutcome::Completed(u128::MAX)),
+        };
+        assert_eq!(serde_json::to_string(&wide).expect("writes"), max);
+        let below = r#"{"kind":"ok","value":-9223372036854775809}"#;
+        let outcome = serde_json::from_str::<NodeOutcomeValue<i128, Declined>>(below)
+            .expect("reads")
+            .into_inner();
+        match outcome {
+            NodeOutcome::Completed(value) => assert_eq!(value, -9223372036854775809i128),
+            other => panic!("another outcome: {other:?}"),
+        }
     }
 
     #[test]
@@ -709,7 +778,7 @@ mod node_value_tests {
         })
         .to_string();
         match read(&text).expect("reads").into_inner() {
-            Err(StepError::Failed(found)) => assert_eq!(found, error),
+            NodeOutcome::Failed(found) => assert_eq!(found, error),
             other => panic!("another outcome: {other:?}"),
         }
     }
@@ -721,12 +790,42 @@ mod node_value_tests {
             .expect("reads")
             .into_inner()
         {
-            Err(StepError::NotCompleted(not_completed)) => {
+            NodeOutcome::NotCompleted(not_completed) => {
                 assert!(
                     matches!(not_completed.reason, NodeEndReason::NodeSkipped(_)),
                     "{not_completed:?}"
                 );
             }
+            other => panic!("another outcome: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_node_value_of_an_outcome_reads_a_node_that_has_not_ended_and_names_it() {
+        register_error::<Declined>();
+        let outcome = read(r#"{"kind":"not_ended","node_id":"held"}"#)
+            .expect("reads")
+            .into_inner();
+        match outcome {
+            NodeOutcome::NodeNotEnded(not_ended) => assert_eq!(not_ended.node, "held"),
+            other => panic!("another outcome: {other:?}"),
+        }
+        let refused = read(r#"{"kind":"not_ended"}"#).expect_err("the node id is required");
+        assert!(refused.to_string().contains("node_id"), "{refused}");
+    }
+
+    #[test]
+    fn a_not_ended_outcome_writes_with_the_node_id() {
+        register_error::<Declined>();
+        let outcome = NodeOutcomeValue::<u32, Declined> {
+            form: NodeOutcomeValueForm::Real(NodeOutcome::NodeNotEnded(NodeNotEnded {
+                node: "held".to_owned(),
+            })),
+        };
+        let written = serde_json::to_string(&outcome).expect("writes");
+        assert_eq!(written, r#"{"kind":"not_ended","node_id":"held"}"#);
+        match read(&written).expect("reads").into_inner() {
+            NodeOutcome::NodeNotEnded(not_ended) => assert_eq!(not_ended.node, "held"),
             other => panic!("another outcome: {other:?}"),
         }
     }
@@ -774,11 +873,11 @@ mod node_value_tests {
             reason: "no funds".into(),
         };
         let written = serde_json::to_string(&Outcome {
-            form: NodeOutcomeValueForm::Real(Err(StepError::Failed(error.clone()))),
+            form: NodeOutcomeValueForm::Real(NodeOutcome::Failed(error.clone())),
         })
         .expect("writes");
         match read(&written).expect("reads").into_inner() {
-            Err(StepError::Failed(found)) => assert_eq!(found, error),
+            NodeOutcome::Failed(found) => assert_eq!(found, error),
             other => panic!("another outcome: {other:?}"),
         }
     }

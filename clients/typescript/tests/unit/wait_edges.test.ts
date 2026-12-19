@@ -22,10 +22,11 @@ interface WireTarget {
   readonly name: string;
 }
 
+/** A workflow version of the bundle: a durable function holds its observed runs in its body; a graph observes none. */
 interface WireVersion {
   readonly workflow_name: string;
   readonly step_definitions: readonly WireTarget[];
-  readonly observed_definitions: readonly WireTarget[];
+  readonly body: { readonly kind: "GRAPH" } | { readonly kind: "DURABLE_FUNCTION"; readonly observed_definitions: readonly WireTarget[] };
 }
 
 function sentEdges(definitions: Definitions): Readonly<Record<string, SentEdges>> {
@@ -37,7 +38,10 @@ function sentEdges(definitions: Definitions): Readonly<Record<string, SentEdges>
   return Object.fromEntries(
     bundle.definitions.workflow_versions.map((version) => [
       version.workflow_name,
-      { step: version.step_definitions.map((target) => target.name), observed: version.observed_definitions.map((target) => target.name) },
+      {
+        step: version.step_definitions.map((target) => target.name),
+        observed: version.body.kind === "DURABLE_FUNCTION" ? version.body.observed_definitions.map((target) => target.name) : [],
+      },
     ]),
   );
 }

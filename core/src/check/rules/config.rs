@@ -14,15 +14,14 @@ use super::found::{repeated, Found};
 use super::names::name_in_bounds;
 use crate::broker::registries::QUEUE_NAME_MAX_BYTES;
 use crate::broker::PoolProfile;
+use crate::check::declared::DeclaredDefinitions;
 use crate::check::CheckProblemCode;
 use crate::client::config::CheckedWorker;
 use crate::client::{ClientConfigData, ConnectInputs, ConnectInputsRefused, WorkerChoice};
 use crate::core::PostgresConfigError;
-use crate::worker::from_manifest::AppDefinitions;
 use crate::worker_manifest::{
-    ClusterWideCap, CustomQueueManifest, Isolated, QueueConcurrency, Queues, SharedAsync,
-    SharedThread, WakeUpCrashLimitChoice, WorkerManifest, WorkerManifestParts,
-    WorkerProfileManifest,
+    ClusterWideCap, CustomQueueManifest, Isolated, Queues, SharedAsync, SharedThread,
+    WakeUpCrashLimitChoice, WorkerManifest, WorkerManifestParts, WorkerProfileManifest,
 };
 
 /// The code of a refusal of the database settings. A URL that cannot be parsed
@@ -76,24 +75,38 @@ pub(crate) fn database_problems(
 ///
 /// `connect` is the database settings of the config, parsed. A setting
 /// that has no form in the manifest is `VALUE_OUT_OF_BOUND`, and the worker
-/// is none.
+/// is none. The worker serves the queues of the definitions. With queues or
+/// cluster settings that the definitions rules refuse, the manifest (which
+/// reads them) is not built and the worker is none: those rules report the
+/// cause.
 pub(crate) fn worker_problems(
     config: &ClientConfigData,
     connect: &ConnectInputs,
-    defs: &AppDefinitions,
+    defs: &DeclaredDefinitions,
     found: &mut Found,
 ) -> Option<CheckedWorker> {
     let WorkerChoice::Worker(settings) = &config.worker else {
         return Some(CheckedWorker::NoWorker);
     };
+    // The definitions rules parse the same queues and cluster settings and
+    // report each refusal; this parse only reads them, so one cause gives one
+    // problem.
+    let mut reported_by_the_definitions_rules = Found::none();
+    let queues = super::parse::checked_queues(&defs.queues, &mut reported_by_the_definitions_rules);
+    let cluster = super::parse::checked_cluster_settings(
+        &defs.cluster_settings,
+        &mut reported_by_the_definitions_rules,
+    );
+    let (queues, cluster) = (queues?, cluster?);
     let parts = WorkerManifestParts {
         worker: settings,
+        queues: &queues,
         database: &config.database,
         connect: connect.config(),
         app_databases: &config.app_databases,
         scheduler: &config.scheduler,
         telemetry: &config.telemetry,
-        cluster: &defs.cluster_settings,
+        cluster: &cluster,
     };
     match WorkerManifest::of_settings(&parts) {
         Ok(manifest) => {
@@ -116,7 +129,7 @@ pub(crate) fn worker_problems(
     }
 }
 
-fn recovery_problems(manifest: &WorkerManifest, defs: &AppDefinitions, found: &mut Found) {
+fn recovery_problems(manifest: &WorkerManifest, defs: &DeclaredDefinitions, found: &mut Found) {
     let recovery = &manifest.recovery;
     let beat = recovery.beat_interval_micros.0.get();
     let self_stop = recovery.self_stop_after_micros.0.get();
@@ -170,8 +183,9 @@ fn claim_problems(manifest: &WorkerManifest, found: &mut Found) {
     }
 }
 
-/// The problems of the custom queues that the worker serves: no queue, a name
-/// outside its bound, a name declared twice, and a cap of 0.
+/// The problems of the queues that the worker serves: no queue, a name
+/// outside its bound, and a name declared twice. The parse of the
+/// definitions owns the bounds of a priority and a cap.
 fn served_queue_problems(queues: &[CustomQueueManifest], found: &mut Found) {
     if queues.is_empty() {
         found.add(
@@ -190,16 +204,6 @@ fn served_queue_problems(queues: &[CustomQueueManifest], found: &mut Found) {
     for queue in queues {
         let owner = format!("queue {}", queue.name);
         name_in_bounds(found, &owner, &queue.name, QUEUE_NAME_MAX_BYTES);
-        if let QueueConcurrency::Tasks { tasks } = queue.max_concurrency {
-            if tasks.0.get() == 0 {
-                found.add(
-                    CheckProblemCode::ValueOutOfBound,
-                    &owner,
-                    "`max_concurrency` is 0 tasks; a cap is at least 1, and a queue pause stops \
-                     the claims of a queue",
-                );
-            }
-        }
     }
 }
 

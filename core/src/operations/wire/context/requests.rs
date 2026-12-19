@@ -31,16 +31,15 @@ use crate::operations::wire::context::members::{
     ReceivedSignalWire, RunLocationWire, TaskLocationWire, TimerWire,
 };
 use crate::operations::wire::context::request_members::{
-    CommandActionWire, ComputedWire, DeclaredLimitWire, DedupWire, DueWire, DurationMicros,
-    HookTargetWire, OnceWire, PlainTextSlot, ReadTargetWire, ReadWhatWire, RetryWire,
-    SignalArrivalWire, SignalNameText, StartDeadlineWire, StepDatumWire, TaskDeadlineWire,
-    TraceWire, WaitMemberWire, WaitUntilWire,
+    CommandActionWire, ComputedWire, DedupWire, DueWire, DurationMicros, HookTargetWire, OnceWire,
+    PlainTextSlot, ReadTargetWire, ReadWhatWire, RetryWire, SignalArrivalWire, SignalNameText,
+    StartDeadlineWire, StepDatumWire, TaskDeadlineWire, TraceWire, WaitMemberWire, WaitUntilWire,
 };
 use crate::operations::wire::context::scalars::{
     Count, EngineList, SlotNumber, Small, StepPriority,
 };
 use crate::operations::wire::context::STEP_STATEMENT_PARAMS_MAXIMUM;
-use crate::operations::wire::families::sends::values::RetentionWire;
+use crate::operations::wire::families::sends::values::{RetentionWire, RunLimitWire};
 use crate::operations::wire::scalars::{Decimal, Items, Text, UserJson};
 use crate::workflow_engine::durable::database_step::DatabaseStepConfig;
 use crate::workflow_engine::durable::recorded_calls::DurableSignalOrStartRequest;
@@ -73,7 +72,9 @@ context_record! {
         queue_override: Option<QueueText>,
         priority_override: Option<StepPriority> => Priority,
         max_attempts: Small,
-        limit_key_text: Option<PlainTextSlot>,
+        /// The plain canonical JSON of the key value of a run limit keyed by
+        /// an input field, as a send carries it; `null` for another limit.
+        limit_key: Option<UserJson> => Input,
         end_hooks: EndHooks => EndHooks,
         deadline: Option<TaskDeadlineWire> => Deadline,
     }
@@ -87,7 +88,7 @@ impl From<TaskStepCall> for DurableTaskRequest {
             queue_override: call.queue_override.map(String::from),
             priority_override: call.priority_override.map(|priority| priority.0),
             max_attempts: call.max_attempts.0,
-            limit_key_text: call.limit_key_text.map(|text| text.0),
+            limit_key_json: call.limit_key.map(UserJson::into_bytes),
             end_hooks: hook_specs(call.end_hooks),
             deadline: call.deadline.map(Into::into),
         }
@@ -216,7 +217,9 @@ context_record! {
         plain_input: UserJson => Input,
         priority_override: Option<StepPriority> => Priority,
         when_parent_ends: ChildAtParentEndWire => WhenParentEnds,
-        limit_key_text: Option<PlainTextSlot>,
+        /// The plain canonical JSON of the key value of a run limit keyed by
+        /// an input field, as a send carries it; `null` for another limit.
+        limit_key: Option<UserJson> => Input,
         end_hooks: EndHooks => EndHooks,
         deadline: Option<StartDeadlineWire> => Deadline,
     }
@@ -230,7 +233,7 @@ impl From<ChildCall> for DurableChildRequest {
             plain_input: call.plain_input.0,
             priority_override: call.priority_override.map(|priority| priority.0),
             when_parent_ends: call.when_parent_ends.into(),
-            limit_key_text: call.limit_key_text.map(|text| text.0),
+            limit_key_json: call.limit_key.map(UserJson::into_bytes),
             end_hooks: hook_specs(call.end_hooks),
             deadline: call
                 .deadline
@@ -298,7 +301,10 @@ context_record! {
         due: DueWire => Delay,
         deadline: Option<TaskDeadlineWire> => Deadline,
         once: Option<OnceWire> => Key,
-        declared_run_limit: Option<DeclaredLimitWire>,
+        /// The run limit that the definition of the target declares, in the
+        /// form of a send: the core makes its key, with the recording run as
+        /// the creating run.
+        run_limit: Option<RunLimitWire>,
         trace: Option<TraceWire>,
         sent_at: Option<DateTime<Utc>>,
     }
@@ -306,8 +312,9 @@ context_record! {
 
 impl SendCall {
     /// Converts this call into a [`TaskSendItem`] with its resolved retention
-    /// class id.
-    pub fn into_item(self, retention_class_id: i16) -> TaskSendItem {
+    /// class id, recorded by the durable run `recording_run` (the creating run
+    /// of the sent run).
+    pub fn into_item(self, retention_class_id: i16, recording_run: Uuid) -> TaskSendItem {
         TaskSendItem {
             task_run_id: self.task_run_id,
             task_name: self.task_name.0,
@@ -319,7 +326,9 @@ impl SendCall {
             due: self.due.into(),
             deadline: self.deadline.map(Into::into),
             once: self.once.map(Into::into),
-            declared_run_limit: self.declared_run_limit.map(Into::into),
+            declared_run_limit: self
+                .run_limit
+                .map(|limit| limit.declared(Some(recording_run))),
             trace: self.trace.map(Into::into),
             sent_at: self.sent_at,
         }
@@ -338,7 +347,10 @@ context_record! {
         due: DueWire => Delay,
         deadline: StartDeadlineWire => Deadline,
         once: Option<OnceWire> => Key,
-        declared_run_limit: Option<DeclaredLimitWire>,
+        /// The run limit that the definition of the target declares, in the
+        /// form of a send: the core makes its key, with the recording run as
+        /// the creating run.
+        run_limit: Option<RunLimitWire>,
         trace: Option<TraceWire>,
         started_at: Option<DateTime<Utc>>,
     }
@@ -346,8 +358,9 @@ context_record! {
 
 impl StartCall {
     /// Converts this call into a [`WorkflowStartItem`] with its resolved
-    /// retention class id.
-    pub fn into_item(self, retention_class_id: i16) -> WorkflowStartItem {
+    /// retention class id, recorded by the durable run `recording_run` (the
+    /// creating run of the started run).
+    pub fn into_item(self, retention_class_id: i16, recording_run: Uuid) -> WorkflowStartItem {
         WorkflowStartItem {
             workflow_run_id: self.workflow_run_id,
             workflow_name: self.workflow_name.0,
@@ -358,7 +371,9 @@ impl StartCall {
             due: self.due.into(),
             deadline: self.deadline.into(),
             once: self.once.map(Into::into),
-            declared_run_limit: self.declared_run_limit.map(Into::into),
+            declared_run_limit: self
+                .run_limit
+                .map(|limit| limit.declared(Some(recording_run))),
             trace: self.trace.map(Into::into),
             started_at: self.started_at,
         }
@@ -408,10 +423,17 @@ context_record! {
 
 impl SignalOrStartCall {
     /// Converts this call into a [`DurableSignalOrStartRequest`] with the
-    /// resolved retention class id for its start.
-    pub fn into_request(self, start_retention_class_id: i16) -> DurableSignalOrStartRequest {
+    /// resolved retention class id for its start, recorded by the durable run
+    /// `recording_run`.
+    pub fn into_request(
+        self,
+        start_retention_class_id: i16,
+        recording_run: Uuid,
+    ) -> DurableSignalOrStartRequest {
         DurableSignalOrStartRequest {
-            start: self.start.into_item(start_retention_class_id),
+            start: self
+                .start
+                .into_item(start_retention_class_id, recording_run),
             signal_name: self.signal_name.0,
             payload: self.payload.0,
             match_key: self.match_key.into(),

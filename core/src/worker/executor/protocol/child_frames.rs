@@ -497,7 +497,10 @@ impl WakeUpPhase {
     /// Whether a time limit firing in this phase happened inside a horsies
     /// database call (maps to unblamed code `18`, `TimeLimitInDatabaseCall`).
     pub const fn is_database_call_phase(self) -> bool {
-        matches!(self, Self::HorsiesDbCall | Self::FinalCommit)
+        match self {
+            Self::HorsiesDbCall | Self::FinalCommit => true,
+            Self::ReplayOrUserCode | Self::InlineStep | Self::DatabaseStepUserSql => false,
+        }
     }
 }
 

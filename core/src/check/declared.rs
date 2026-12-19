@@ -1,0 +1,716 @@
+//! The definitions of an app as a client declares them: the input of the
+//! check. Every number is wide ([`DeclaredNumber`]) and every task option is
+//! as given, so a value outside its bound reaches the check, which refuses it
+//! with its code and text and only then builds the narrow
+//! [`AppDefinitions`](crate::worker::from_manifest::AppDefinitions) that
+//! registration reads.
+//!
+//! The bridges fill these types from the declarations of their client and
+//! check nothing; the check is the one owner of every bound.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::fmt;
+use std::time::Duration;
+
+use crate::broker::registries::{
+    wait_edges_of, EndHookDeadline, ExecutionMode, HookTargetSpec, RetentionFamily,
+    RunLimitBinding, RunLimitScope, RunLimitWhenFull, TaskKind, WaitEdgeSpec, WaitTarget,
+    WorkflowForm, WorkflowRunDeadline,
+};
+use crate::check::RetryCodeDeclaration;
+use crate::core::config::schedule::SchedulePattern;
+
+/// A whole number as a client declares it, before the check reads it against
+/// the bound of its field. Each client reads its own number into one of the
+/// variants; the check refuses a number outside the bound of its field with
+/// `VALUE_OUT_OF_BOUND`, whatever its variant.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum DeclaredNumber {
+    /// A whole number of the signed 64-bit range.
+    Whole(i64),
+    /// A whole number outside the signed 64-bit range (a Python `int`, or a
+    /// TypeScript number that is whole), as the client writes it.
+    WholeOutside64Bits { text: String },
+    /// A number that is not whole (a TypeScript number with a fraction), as
+    /// the client writes it.
+    NotWhole { text: String },
+}
+
+impl DeclaredNumber {
+    /// The number when it is whole and inside the signed 64-bit range. Pure.
+    pub const fn whole(&self) -> Option<i64> {
+        match self {
+            Self::Whole(value) => Some(*value),
+            Self::WholeOutside64Bits { .. } | Self::NotWhole { .. } => None,
+        }
+    }
+
+    /// `true` when the number is the whole number `value`. Pure.
+    pub const fn is(&self, value: i64) -> bool {
+        match self {
+            Self::Whole(whole) => *whole == value,
+            Self::WholeOutside64Bits { .. } | Self::NotWhole { .. } => false,
+        }
+    }
+}
+
+impl fmt::Display for DeclaredNumber {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Whole(value) => write!(formatter, "{value}"),
+            Self::WholeOutside64Bits { text } | Self::NotWhole { text } => {
+                formatter.write_str(text)
+            }
+        }
+    }
+}
+
+impl From<i64> for DeclaredNumber {
+    fn from(value: i64) -> Self {
+        Self::Whole(value)
+    }
+}
+
+impl From<i32> for DeclaredNumber {
+    fn from(value: i32) -> Self {
+        Self::Whole(i64::from(value))
+    }
+}
+
+impl From<i16> for DeclaredNumber {
+    fn from(value: i16) -> Self {
+        Self::Whole(i64::from(value))
+    }
+}
+
+impl From<u32> for DeclaredNumber {
+    fn from(value: u32) -> Self {
+        Self::Whole(i64::from(value))
+    }
+}
+
+impl From<u8> for DeclaredNumber {
+    fn from(value: u8) -> Self {
+        Self::Whole(i64::from(value))
+    }
+}
+
+/// A queue that a task or a workflow names, with its priority and its cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredQueue {
+    pub name: String,
+    /// 1 to 100 (1 is the highest).
+    pub priority: DeclaredNumber,
+    /// The cap of the queue's running tasks; none for no cap.
+    pub cap: DeclaredQueueCap,
+}
+
+/// The cap of a queue's running tasks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredQueueCap {
+    /// No cap.
+    Unlimited,
+    /// At most `limit` running tasks (1 to 2,147,483,647), in a permit pool
+    /// of `stripes` stripes, or of the default stripes.
+    AtMost {
+        limit: DeclaredNumber,
+        stripes: DeclaredStripes,
+    },
+}
+
+/// The stripes of a permit pool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredStripes {
+    /// The default: `min(64, limit)`.
+    Default,
+    /// This many stripes: 1 to `min(64, limit)`.
+    Count(DeclaredNumber),
+}
+
+/// How long the records of a run are kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredRetention {
+    /// A number of whole days: 1 to 18,250.
+    Days(DeclaredNumber),
+    /// For ever.
+    Forever,
+}
+
+/// One retention class that the definitions use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredRetentionClass {
+    pub family: RetentionFamily,
+    pub retention: DeclaredRetention,
+}
+
+/// A run limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredRunLimit {
+    pub name: String,
+    /// The open places of a new limit: 1 to `RUN_LIMIT_MAXIMUM`.
+    pub initial_max_open: DeclaredNumber,
+    pub place_reuse_after: Option<Duration>,
+    pub when_full: RunLimitWhenFull,
+    /// The top-level input field that keys the limit; `Some` exactly when
+    /// `scope` is [`RunLimitScope::InputField`].
+    pub key_field: Option<String>,
+    pub scope: RunLimitScope,
+}
+
+/// Where a task runs, by its kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredTaskPlacement {
+    /// A task that a worker claims from a queue.
+    Queued {
+        queue_name: String,
+        execution_mode: ExecutionMode,
+        run_limit: Option<RunLimitBinding>,
+        cancel_grace: DeclaredCancelGrace,
+    },
+    /// A task that runs inside the transaction of its workflow's wake-up.
+    DatabaseStep,
+}
+
+/// The cancel grace of a queued task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredCancelGrace {
+    /// The task names none: the execution mode decides.
+    NotSet,
+    /// This many microseconds.
+    Microseconds(DeclaredNumber),
+}
+
+/// The waits of a retry policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredBackoff {
+    /// One wait per retry, or one wait for every retry, in microseconds:
+    /// each at least 1 second.
+    Fixed {
+        intervals_micros: Vec<DeclaredNumber>,
+    },
+    /// A base wait in microseconds (at least 1 second) that doubles with each
+    /// retry, up to a cap.
+    Exponential {
+        base_micros: DeclaredNumber,
+        max_delay: DeclaredMaxDelayMicros,
+    },
+}
+
+/// The longest wait of an exponential policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredMaxDelayMicros {
+    /// No cap: the wait doubles with each retry.
+    NoCap,
+    /// At most this many microseconds (above 0).
+    AtMost(DeclaredNumber),
+}
+
+/// The retry policy of a task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredTaskRetry {
+    /// The first failed attempt ends the run.
+    NoRetry,
+    /// These failures start a new attempt, up to `max_attempts` attempts.
+    RetryOn {
+        /// The codes that retry the task, as the client names them.
+        codes: Vec<RetryCodeDeclaration>,
+        /// The first attempt and its retries: 2 to 32,767.
+        max_attempts: DeclaredNumber,
+        /// 0 to 100.
+        jitter_percent: DeclaredNumber,
+        backoff: DeclaredBackoff,
+    },
+}
+
+/// One task as a client declares it: where it runs, its options as given,
+/// and the error codes that it declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredTask {
+    pub name: String,
+    pub placement: DeclaredTaskPlacement,
+    /// The timeout in microseconds: 1 second to about 49.7 days.
+    pub timeout_micros: DeclaredNumber,
+    pub retry: DeclaredTaskRetry,
+    /// The error codes that the task declares.
+    pub declared_error_codes: Vec<String>,
+    pub published_value_names: Vec<String>,
+}
+
+impl DeclaredTask {
+    /// The kind of the task.
+    pub const fn kind(&self) -> TaskKind {
+        match self.placement {
+            DeclaredTaskPlacement::Queued { .. } => TaskKind::Queued,
+            DeclaredTaskPlacement::DatabaseStep => TaskKind::DatabaseStep,
+        }
+    }
+
+    /// The queue of a queued task; none for a database step task.
+    pub fn queue_name(&self) -> Option<&str> {
+        match &self.placement {
+            DeclaredTaskPlacement::Queued { queue_name, .. } => Some(queue_name),
+            DeclaredTaskPlacement::DatabaseStep => None,
+        }
+    }
+
+    /// The execution mode of a queued task; none for a database step task.
+    pub const fn execution_mode(&self) -> Option<ExecutionMode> {
+        match &self.placement {
+            DeclaredTaskPlacement::Queued { execution_mode, .. } => Some(*execution_mode),
+            DeclaredTaskPlacement::DatabaseStep => None,
+        }
+    }
+
+    /// The run limit binding of a queued task; none for a task with no limit
+    /// and for a database step task.
+    pub const fn run_limit(&self) -> Option<&RunLimitBinding> {
+        match &self.placement {
+            DeclaredTaskPlacement::Queued { run_limit, .. } => run_limit.as_ref(),
+            DeclaredTaskPlacement::DatabaseStep => None,
+        }
+    }
+}
+
+/// A signal that a workflow declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredSignal {
+    pub name: String,
+    /// The most buffered signals of a run: 1 to `MAX_SIGNAL_BUFFER_LIMIT`.
+    pub buffer_limit: DeclaredNumber,
+}
+
+/// A workflow, by its name, with its form, signals and published values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredWorkflow {
+    pub name: String,
+    pub form: WorkflowForm,
+    pub signals: Vec<DeclaredSignal>,
+    pub published_value_names: Vec<String>,
+}
+
+/// The form of a workflow version, with what only that form carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredVersionBody {
+    /// A graph version: it has no segments.
+    Graph,
+    /// A durable function version.
+    DurableFunction {
+        /// The most steps of one segment: 1 to `MAX_STEPS_PER_SEGMENT_MAXIMUM`.
+        segment_limit: DeclaredNumber,
+        /// The runs that the version waits on by reference.
+        observed_definitions: Vec<WaitTarget>,
+        /// The runs that the version starts and does not wait on.
+        sent_definitions: Vec<WaitTarget>,
+    },
+}
+
+impl DeclaredVersionBody {
+    /// The form of the version.
+    pub const fn form(&self) -> WorkflowForm {
+        match self {
+            Self::Graph => WorkflowForm::Graph,
+            Self::DurableFunction { .. } => WorkflowForm::DurableFunction,
+        }
+    }
+}
+
+/// The target of one end hook of a workflow version.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DeclaredHookTarget {
+    /// A queued task with the deadline of its run.
+    Task {
+        task_name: String,
+        deadline: EndHookDeadline,
+    },
+    /// A workflow version.
+    WorkflowVersion {
+        workflow_name: String,
+        version: DeclaredNumber,
+    },
+}
+
+impl From<&HookTargetSpec> for DeclaredHookTarget {
+    /// The declared form of a hook target that a graph node names: its
+    /// version is a number inside its bound.
+    fn from(hook: &HookTargetSpec) -> Self {
+        match hook {
+            HookTargetSpec::Task {
+                task_name,
+                deadline,
+            } => Self::Task {
+                task_name: task_name.clone(),
+                deadline: *deadline,
+            },
+            HookTargetSpec::WorkflowVersion {
+                workflow_name,
+                version,
+            } => Self::WorkflowVersion {
+                workflow_name: workflow_name.clone(),
+                version: DeclaredNumber::from(*version),
+            },
+        }
+    }
+}
+
+/// One version of a workflow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredWorkflowVersion {
+    pub workflow_name: String,
+    /// 1 to 32,767.
+    pub version: DeclaredNumber,
+    pub wake_up_queue: String,
+    /// 1 to 100.
+    pub wake_up_priority: DeclaredNumber,
+    pub execution_mode: ExecutionMode,
+    pub run_limit: Option<RunLimitBinding>,
+    pub run_deadline: WorkflowRunDeadline,
+    pub body: DeclaredVersionBody,
+    pub run_hooks: Vec<DeclaredHookTarget>,
+    pub step_definitions: Vec<WaitTarget>,
+    /// The names of the signals that this version accepts.
+    pub signals: Vec<String>,
+}
+
+impl DeclaredWorkflowVersion {
+    /// The runs that the version waits on by reference; none for a graph.
+    pub fn observed_definitions(&self) -> &[WaitTarget] {
+        match &self.body {
+            DeclaredVersionBody::Graph => &[],
+            DeclaredVersionBody::DurableFunction {
+                observed_definitions,
+                ..
+            } => observed_definitions,
+        }
+    }
+
+    /// The runs that the version starts and does not wait on; none for a
+    /// graph.
+    pub fn sent_definitions(&self) -> &[WaitTarget] {
+        match &self.body {
+            DeclaredVersionBody::Graph => &[],
+            DeclaredVersionBody::DurableFunction {
+                sent_definitions, ..
+            } => sent_definitions,
+        }
+    }
+
+    /// The deduplicated static wait edges of the version: its steps and the
+    /// runs that it observes. The runs that it sends make no wait edge.
+    pub fn wait_edges(&self) -> Vec<WaitEdgeSpec> {
+        wait_edges_of(&self.step_definitions, self.observed_definitions())
+    }
+}
+
+/// The target of a code schedule, with the retention of the runs it fires.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredScheduleTarget {
+    Task {
+        task_name: String,
+        /// 1 to 100; none for the priority of the task's queue.
+        priority: Option<DeclaredNumber>,
+        deadline_after: Option<Duration>,
+        retention: DeclaredRetention,
+    },
+    Workflow {
+        workflow_name: String,
+        /// The version that every fire starts: 1 to 32,767.
+        version: DeclaredNumber,
+        retention: DeclaredRetention,
+    },
+}
+
+impl DeclaredScheduleTarget {
+    /// The retention class of the runs that the schedule fires: the
+    /// retention of the target, in the family of the target.
+    pub fn retention_class(&self) -> DeclaredRetentionClass {
+        match self {
+            Self::Task { retention, .. } => DeclaredRetentionClass {
+                family: RetentionFamily::Task,
+                retention: retention.clone(),
+            },
+            Self::Workflow { retention, .. } => DeclaredRetentionClass {
+                family: RetentionFamily::Workflow,
+                retention: retention.clone(),
+            },
+        }
+    }
+}
+
+/// A schedule that the code of the app declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredCodeSchedule {
+    pub name: String,
+    pub target: DeclaredScheduleTarget,
+    pub pattern: SchedulePattern,
+    pub time_zone: String,
+    /// The most missed fires that one pass fires: 1 to 2,147,483,647.
+    pub catch_up: DeclaredNumber,
+    /// Plain input bytes (UTF-8 JSON).
+    pub input: Vec<u8>,
+}
+
+/// The cap of the running tasks of the whole cluster.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredClusterCap {
+    /// No cap.
+    Unlimited,
+    /// At most `limit` running tasks (1 to 2,147,483,647) in a permit pool of
+    /// `stripes` stripes, or of the default stripes.
+    AtMost {
+        limit: DeclaredNumber,
+        stripes: DeclaredStripes,
+    },
+}
+
+/// The settings of the whole cluster.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredClusterSettings {
+    /// The most bytes of one stored value.
+    pub stored_value_limit: DeclaredNumber,
+    pub cluster_cap: DeclaredClusterCap,
+    /// 1 to `MAX_CLUSTER_WINDOW_DAYS`.
+    pub worker_snapshot_days: DeclaredNumber,
+    /// 1 to `MAX_CLUSTER_WINDOW_DAYS`.
+    pub incident_record_days: DeclaredNumber,
+    /// 1 to `MAX_CLUSTER_WINDOW_DAYS`.
+    pub request_record_days: DeclaredNumber,
+    /// 0 to `BATCHES_AT_ONCE_MAXIMUM`.
+    pub batches_at_once: DeclaredNumber,
+    /// The shared lock table entries that the live check keeps free for the
+    /// applications of the server that are not horsies apps.
+    pub lock_entries_for_other_apps: DeclaredNumber,
+}
+
+/// Every definition of an app as its client declares them: the input of the
+/// check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredDefinitions {
+    /// The queues that the tasks and the workflows of the app name.
+    pub queues: Vec<DeclaredQueue>,
+    pub retention_classes: Vec<DeclaredRetentionClass>,
+    pub error_codes: Vec<String>,
+    pub run_limits: Vec<DeclaredRunLimit>,
+    pub tasks: Vec<DeclaredTask>,
+    pub workflows: Vec<DeclaredWorkflow>,
+    pub workflow_versions: Vec<DeclaredWorkflowVersion>,
+    pub code_schedules: Vec<DeclaredCodeSchedule>,
+    pub cluster_settings: DeclaredClusterSettings,
+}
+
+#[cfg(test)]
+mod widened_for_tests {
+    use super::*;
+    use crate::broker::registries::{
+        ClusterCapDeclaration, RetentionKind, ScheduleTargetSpec, TaskPlacement,
+        WorkflowVersionBody,
+    };
+    use crate::worker::from_manifest::AppDefinitions;
+
+    /// The timeout of a widened task: 30 seconds, below the wake-up time
+    /// limit of the test workers, so an inline step of it is allowed.
+    const WIDENED_TIMEOUT_MICROS: i64 = 30_000_000;
+
+    fn retention_of(kind: RetentionKind) -> DeclaredRetention {
+        match kind {
+            RetentionKind::Period { days } => DeclaredRetention::Days(days.into()),
+            RetentionKind::Forever => DeclaredRetention::Forever,
+        }
+    }
+
+    fn cap_of(limit: Option<i32>, stripes: Option<i16>) -> DeclaredClusterCap {
+        match limit {
+            None => DeclaredClusterCap::Unlimited,
+            Some(limit) => DeclaredClusterCap::AtMost {
+                limit: limit.into(),
+                stripes: stripes.map_or(DeclaredStripes::Default, |count| {
+                    DeclaredStripes::Count(count.into())
+                }),
+            },
+        }
+    }
+
+    fn queue_cap_of(limit: Option<i32>, stripes: Option<i16>) -> DeclaredQueueCap {
+        match cap_of(limit, stripes) {
+            DeclaredClusterCap::Unlimited => DeclaredQueueCap::Unlimited,
+            DeclaredClusterCap::AtMost { limit, stripes } => {
+                DeclaredQueueCap::AtMost { limit, stripes }
+            }
+        }
+    }
+
+    fn task_of(task: &crate::broker::registries::TaskDeclaration) -> DeclaredTask {
+        let placement = match &task.placement {
+            TaskPlacement::Queued {
+                queue_name,
+                execution_mode,
+                run_limit,
+            } => DeclaredTaskPlacement::Queued {
+                queue_name: queue_name.clone(),
+                execution_mode: *execution_mode,
+                run_limit: run_limit.clone(),
+                cancel_grace: DeclaredCancelGrace::NotSet,
+            },
+            TaskPlacement::DatabaseStep => DeclaredTaskPlacement::DatabaseStep,
+        };
+        DeclaredTask {
+            name: task.name.clone(),
+            placement,
+            timeout_micros: DeclaredNumber::Whole(WIDENED_TIMEOUT_MICROS),
+            retry: DeclaredTaskRetry::NoRetry,
+            declared_error_codes: Vec::new(),
+            published_value_names: task.published_value_names.clone(),
+        }
+    }
+
+    fn version_of(
+        version: &crate::broker::registries::WorkflowVersionDeclaration,
+    ) -> DeclaredWorkflowVersion {
+        let body = match &version.body {
+            WorkflowVersionBody::Graph => DeclaredVersionBody::Graph,
+            WorkflowVersionBody::DurableFunction {
+                segment_limit,
+                observed_definitions,
+                sent_definitions,
+            } => DeclaredVersionBody::DurableFunction {
+                segment_limit: segment_limit.get().into(),
+                observed_definitions: observed_definitions.clone(),
+                sent_definitions: sent_definitions.clone(),
+            },
+        };
+        DeclaredWorkflowVersion {
+            workflow_name: version.workflow_name.clone(),
+            version: version.version.into(),
+            wake_up_queue: version.wake_up_queue.clone(),
+            wake_up_priority: version.wake_up_priority.into(),
+            execution_mode: version.execution_mode,
+            run_limit: version.run_limit.clone(),
+            run_deadline: version.run_deadline,
+            body,
+            run_hooks: version
+                .run_hooks
+                .iter()
+                .map(DeclaredHookTarget::from)
+                .collect(),
+            step_definitions: version.step_definitions.clone(),
+            signals: version.signals.clone(),
+        }
+    }
+
+    fn schedule_of(
+        schedule: &crate::broker::registries::CodeScheduleDeclaration,
+    ) -> DeclaredCodeSchedule {
+        let target = match &schedule.target {
+            ScheduleTargetSpec::Task {
+                task_name,
+                priority,
+                deadline_after,
+                retention,
+            } => DeclaredScheduleTarget::Task {
+                task_name: task_name.clone(),
+                priority: priority.map(DeclaredNumber::from),
+                deadline_after: *deadline_after,
+                retention: retention_of(*retention),
+            },
+            ScheduleTargetSpec::Workflow {
+                workflow_name,
+                version,
+                retention,
+            } => DeclaredScheduleTarget::Workflow {
+                workflow_name: workflow_name.clone(),
+                version: (*version).into(),
+                retention: retention_of(*retention),
+            },
+        };
+        DeclaredCodeSchedule {
+            name: schedule.name.clone(),
+            target,
+            pattern: schedule.pattern.clone(),
+            time_zone: schedule.time_zone.clone(),
+            catch_up: schedule.catch_up.into(),
+            input: schedule.input.clone(),
+        }
+    }
+
+    impl DeclaredDefinitions {
+        /// The declared form of `defs` for a test that builds the narrow
+        /// definitions. Every number and name is the same; a task declares
+        /// a timeout of 30 seconds, no retry, no cancel grace and no error code
+        /// (the narrow form holds only the stored text of its options).
+        pub(crate) fn widened_for_test(defs: &AppDefinitions) -> Self {
+            let cluster = &defs.cluster_settings;
+            let (cap_limit, cap_stripes) = match cluster.cluster_cap {
+                Some(ClusterCapDeclaration { limit, stripes }) => (Some(limit), stripes),
+                None => (None, None),
+            };
+            Self {
+                queues: defs
+                    .queues
+                    .iter()
+                    .map(|queue| DeclaredQueue {
+                        name: queue.name.clone(),
+                        priority: queue.priority.into(),
+                        cap: queue_cap_of(queue.permit_limit, queue.stripe_count),
+                    })
+                    .collect(),
+                retention_classes: defs
+                    .retention_classes
+                    .iter()
+                    .map(|class| DeclaredRetentionClass {
+                        family: class.family,
+                        retention: retention_of(class.kind),
+                    })
+                    .collect(),
+                error_codes: defs.error_codes.clone(),
+                run_limits: defs
+                    .run_limits
+                    .iter()
+                    .map(|limit| DeclaredRunLimit {
+                        name: limit.name.clone(),
+                        initial_max_open: limit.initial_max_open.into(),
+                        place_reuse_after: limit.place_reuse_after,
+                        when_full: limit.when_full,
+                        key_field: limit.key_field.clone(),
+                        scope: limit.scope,
+                    })
+                    .collect(),
+                tasks: defs.tasks.iter().map(task_of).collect(),
+                workflows: defs
+                    .workflows
+                    .iter()
+                    .map(|workflow| DeclaredWorkflow {
+                        name: workflow.name.clone(),
+                        form: workflow.form,
+                        signals: workflow
+                            .signals
+                            .iter()
+                            .map(|signal| DeclaredSignal {
+                                name: signal.name.clone(),
+                                buffer_limit: signal.buffer_limit.into(),
+                            })
+                            .collect(),
+                        published_value_names: workflow.published_value_names.clone(),
+                    })
+                    .collect(),
+                workflow_versions: defs.workflow_versions.iter().map(version_of).collect(),
+                code_schedules: defs.code_schedules.iter().map(schedule_of).collect(),
+                cluster_settings: DeclaredClusterSettings {
+                    stored_value_limit: cluster.stored_value_limit.into(),
+                    cluster_cap: cap_of(cap_limit, cap_stripes),
+                    worker_snapshot_days: cluster.worker_snapshot_days.into(),
+                    incident_record_days: cluster.incident_record_days.into(),
+                    request_record_days: cluster.request_record_days.into(),
+                    batches_at_once: cluster.batches_at_once.into(),
+                    lock_entries_for_other_apps: cluster.lock_entries_for_other_apps.into(),
+                },
+            }
+        }
+    }
+}

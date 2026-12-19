@@ -1,6 +1,6 @@
 //! The facts that only the host can read and that the static rules of the core
-//! need: what a task declares about its retry and its timeout, what the body
-//! of a durable function calls, and the wake-up time limit of the config.
+//! need: the kind of each retry code of a task, what the body of a durable
+//! function calls, and the wake-up time limit of the config.
 //!
 //! Each client reads these facts from its own definitions and bodies. The core
 //! never reads host code to find them.
@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use crate::broker::registries::WaitTarget;
 use crate::catalog::BuiltInCode;
+use crate::check::declared::DeclaredNumber;
 
 /// The most retry codes that one task names, and the most calls of one kind
 /// that one durable body makes. It is the bound of the lists of a workflow
@@ -50,26 +51,6 @@ pub enum RetryCodeDeclaration {
     Declared(String),
 }
 
-/// What the retry policy of a task is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RetryDeclaration {
-    /// The first failed attempt ends the run.
-    NoRetry,
-    /// These failures start a new attempt.
-    RetryOn { codes: Vec<RetryCodeDeclaration> },
-}
-
-/// The facts of one task that the rules about retry, timeout and inline steps
-/// read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskCheckDeclaration {
-    pub task_name: String,
-    pub timeout: Duration,
-    /// The error codes that this task declares.
-    pub declared_error_codes: Vec<String>,
-    pub retry: RetryDeclaration,
-}
-
 /// The form of the body of a durable function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyKind {
@@ -82,7 +63,7 @@ pub enum BodyKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DurableBodyScan {
     pub workflow_name: String,
-    pub version: i16,
+    pub version: DeclaredNumber,
     pub body_kind: BodyKind,
     /// The tasks and workflows that the body runs or starts as steps.
     pub step_calls: Vec<WaitTarget>,

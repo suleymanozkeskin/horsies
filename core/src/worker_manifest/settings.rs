@@ -47,12 +47,11 @@ use super::{
     WorkerDatabaseManifest, WorkerEndedSpans, WorkerManifest, WorkerManifestVersion,
     WorkerProfileManifest,
 };
-use crate::broker::registries::ClusterSettingsDeclaration;
+use crate::broker::registries::{ClusterSettingsDeclaration, QueueDeclaration, MAX_PRIORITY};
 use crate::client::worker_settings::{
     ChildLaunchSettings, ChildProcessStartSettings, IsolatedProcessesSettings, PreloadImports,
-    PreloadSettings, QueueCapSettings, QueueSettings, RecycleAboveMemory, RecycleAfterCount,
-    RecycleSettings, SchedulerSettings, SharedProcessSettings, SharedProcessesSettings,
-    WorkerSettings, WorkflowPolicySettings,
+    PreloadSettings, RecycleAboveMemory, RecycleAfterCount, RecycleSettings, SchedulerSettings,
+    SharedProcessSettings, SharedProcessesSettings, WorkerSettings, WorkflowPolicySettings,
 };
 use crate::client::{
     DatabaseSettings, MetricsPort, OtlpEndpoint, SessionConnection, TelemetrySettings,
@@ -243,9 +242,13 @@ pub(crate) struct WorkerSettingRefused {
     pub(crate) cause: WorkerSettingCause,
 }
 
-/// The parts of the config of a client that its worker manifest is built of.
+/// The parts of the config of a client that its worker manifest is built of,
+/// with the parts of the definitions that it reads: the queues (a worker
+/// serves every queue of its app) and the cluster settings.
 pub(crate) struct WorkerManifestParts<'a> {
     pub(crate) worker: &'a WorkerSettings,
+    /// The queues of the definitions, after the check of their numbers.
+    pub(crate) queues: &'a [QueueDeclaration],
     pub(crate) database: &'a DatabaseSettings,
     /// The broker config that the check parsed of `database`.
     pub(crate) connect: &'a PostgresConfig,
@@ -629,27 +632,34 @@ fn recovery_of(worker: &WorkerSettings) -> Result<RecoveryManifest, WorkerSettin
     })
 }
 
-/// The served queues of the settings, in their order. Pure.
-fn queues_of(queues: &[QueueSettings]) -> Result<Queues, WorkerSettingRefused> {
+/// The served queues: the queues of the definitions, in their order. Pure.
+fn queues_of(queues: &[QueueDeclaration]) -> Result<Queues, WorkerSettingRefused> {
     let manifests = queues
         .iter()
         .enumerate()
         .map(|(position, queue)| {
             let field = |field| WorkerSettingField::Queue { position, field };
+            let priority_field = field(QueueSettingField::Priority);
+            let priority = u64::try_from(queue.priority)
+                .map_err(|_| outside(priority_field, 1, u64::from(MAX_PRIORITY.unsigned_abs())))
+                .and_then(|priority| bounded(priority, priority_field))?;
             Ok(CustomQueueManifest {
                 name: queue.name.clone(),
-                priority: QueuePriority(bounded(
-                    u64::from(queue.priority),
-                    field(QueueSettingField::Priority),
-                )?),
-                max_concurrency: match queue.cap {
-                    QueueCapSettings::Unlimited => QueueConcurrency::NoLimit,
-                    QueueCapSettings::AtMost(tasks) => QueueConcurrency::Tasks {
-                        tasks: QueueConcurrencyLimit(bounded(
-                            u64::from(tasks),
-                            field(QueueSettingField::Cap),
-                        )?),
-                    },
+                priority: QueuePriority(priority),
+                max_concurrency: match queue.permit_limit {
+                    None => QueueConcurrency::NoLimit,
+                    Some(limit) => {
+                        let cap_field = field(QueueSettingField::Cap);
+                        QueueConcurrency::Tasks {
+                            tasks: QueueConcurrencyLimit(
+                                u64::try_from(limit)
+                                    .map_err(|_| {
+                                        outside(cap_field, 1, u64::from(i32::MAX.unsigned_abs()))
+                                    })
+                                    .and_then(|limit| bounded(limit, cap_field))?,
+                            ),
+                        }
+                    }
                 },
             })
         })
@@ -661,11 +671,12 @@ fn queues_of(queues: &[QueueSettings]) -> Result<Queues, WorkerSettingRefused> {
 /// definitions. Pure.
 fn claim_of(
     worker: &WorkerSettings,
+    queues: &[QueueDeclaration],
     cluster: &ClusterSettingsDeclaration,
 ) -> Result<WorkerClaimManifest, WorkerSettingRefused> {
     let cap_field = WorkerSettingField::Cluster(ClusterSettingField::ClusterCap);
     Ok(WorkerClaimManifest {
-        queues: queues_of(&worker.queues)?,
+        queues: queues_of(queues)?,
         prefetch_buffer: ClaimCount(bounded(
             u64::from(worker.prefetch_buffer),
             WorkerSettingField::PrefetchBuffer,
@@ -881,7 +892,7 @@ impl WorkerManifest {
             },
             metrics_endpoint: metrics_of(parts.telemetry.metrics),
             recovery: recovery_of(worker)?,
-            claim: claim_of(worker, parts.cluster)?,
+            claim: claim_of(worker, parts.queues, parts.cluster)?,
             retention: retention_of(parts.cluster)?,
             payload: payload_default(),
             idempotency_key_horizon: default_inside(

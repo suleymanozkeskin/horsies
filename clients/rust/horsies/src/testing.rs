@@ -208,7 +208,6 @@ impl TestRuntime {
             compiled.parts,
         );
         inputs.host_problems = compiled.client_problems;
-        inputs.task_checks = compiled.task_checks;
         inputs.blueprints = compiled.blueprints;
         let created = crate::link::with_defects(
             horsies_core::testing::TestRuntime::create(inputs, &settings.database_url)

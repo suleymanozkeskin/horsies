@@ -691,15 +691,6 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
         BuiltInCode::TaskBlockedEventLoop => {
             horsies_core::catalog::BuiltInCode::TaskBlockedEventLoop
         }
-        BuiltInCode::DeadlinePassedBeforeAttempt => {
-            horsies_core::catalog::BuiltInCode::DeadlinePassedBeforeAttempt
-        }
-        BuiltInCode::DeadlinePassedWaitingForLimitPlace => {
-            horsies_core::catalog::BuiltInCode::DeadlinePassedWaitingForLimitPlace
-        }
-        BuiltInCode::DeadlinePassedWhileQueuePaused => {
-            horsies_core::catalog::BuiltInCode::DeadlinePassedWhileQueuePaused
-        }
         BuiltInCode::StepInputRefused => horsies_core::catalog::BuiltInCode::StepInputRefused,
         BuiltInCode::RunLimitFull => horsies_core::catalog::BuiltInCode::RunLimitFull,
         BuiltInCode::ChildDepthLimitReached => {
@@ -761,15 +752,6 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
         horsies_core::catalog::BuiltInCode::NeighbourStuck => BuiltInCode::NeighbourStuck,
         horsies_core::catalog::BuiltInCode::TaskBlockedEventLoop => {
             BuiltInCode::TaskBlockedEventLoop
-        }
-        horsies_core::catalog::BuiltInCode::DeadlinePassedBeforeAttempt => {
-            BuiltInCode::DeadlinePassedBeforeAttempt
-        }
-        horsies_core::catalog::BuiltInCode::DeadlinePassedWaitingForLimitPlace => {
-            BuiltInCode::DeadlinePassedWaitingForLimitPlace
-        }
-        horsies_core::catalog::BuiltInCode::DeadlinePassedWhileQueuePaused => {
-            BuiltInCode::DeadlinePassedWhileQueuePaused
         }
         horsies_core::catalog::BuiltInCode::StepInputRefused => BuiltInCode::StepInputRefused,
         horsies_core::catalog::BuiltInCode::RunLimitFull => BuiltInCode::RunLimitFull,
@@ -1845,6 +1827,18 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::DurationNotWholeSeconds => {
             Some(horsies_core::check::CheckProblemCode::DurationNotWholeSeconds)
         }
+        CheckProblemCode::GraphJoinWithoutMembers => {
+            Some(horsies_core::check::CheckProblemCode::GraphJoinWithoutMembers)
+        }
+        CheckProblemCode::GraphJoinMemberRepeated => {
+            Some(horsies_core::check::CheckProblemCode::GraphJoinMemberRepeated)
+        }
+        CheckProblemCode::OutputNodeHasNoValue => {
+            Some(horsies_core::check::CheckProblemCode::OutputNodeHasNoValue)
+        }
+        CheckProblemCode::NodeValueOfNodeWithoutValue => {
+            Some(horsies_core::check::CheckProblemCode::NodeValueOfNodeWithoutValue)
+        }
     }
 }
 
@@ -2261,6 +2255,18 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::DurationNotWholeSeconds => {
             Some(CheckProblemCode::DurationNotWholeSeconds)
+        }
+        horsies_core::check::CheckProblemCode::GraphJoinWithoutMembers => {
+            Some(CheckProblemCode::GraphJoinWithoutMembers)
+        }
+        horsies_core::check::CheckProblemCode::GraphJoinMemberRepeated => {
+            Some(CheckProblemCode::GraphJoinMemberRepeated)
+        }
+        horsies_core::check::CheckProblemCode::OutputNodeHasNoValue => {
+            Some(CheckProblemCode::OutputNodeHasNoValue)
+        }
+        horsies_core::check::CheckProblemCode::NodeValueOfNodeWithoutValue => {
+            Some(CheckProblemCode::NodeValueOfNodeWithoutValue)
         }
     }
 }

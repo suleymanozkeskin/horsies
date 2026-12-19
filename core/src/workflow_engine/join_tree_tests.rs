@@ -410,11 +410,11 @@ fn v2_nested_doc() -> serde_json::Value {
         "publish_as": null,
         "end_hooks": [],
         "run_limit_key_field": null,
-        "static_limit_key_text": null,
+        "limit_key_json": null,
         "deadline": null,
     }});
     json!({
-        "data_version": 2,
+        "data_version": crate::workflow_engine::graph_blueprint_data::GRAPH_BLUEPRINT_DATA_VERSION,
         "nodes": [
             {"step_seq": 1, "node_id": "a", "waits_for": null, "body": task_body},
             {"step_seq": 2, "node_id": "b", "waits_for": null, "body": task_body},

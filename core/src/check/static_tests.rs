@@ -21,19 +21,19 @@ use super::*;
 use crate::broker::client_family::ClientFamily;
 use crate::broker::registries::{
     test_durable_body, ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration,
-    EndHookDeadline, ExecutionMode, HookTargetSpec, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-    ScheduleTargetSpec, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
-    TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
-    WorkflowVersionBody, WorkflowVersionDeclaration, RESERVED_END_REQUEST_SIGNAL,
-    TEST_DURABLE_SEGMENT_STEPS,
+    EndHookDeadline, ExecutionMode, HookTargetSpec, QueueDeclaration, RetentionClassDeclaration,
+    RetentionFamily, RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
+    RunLimitWhenFull, ScheduleTargetSpec, SignalDeclaration, TaskDeclaration, TaskKind,
+    TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm,
+    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+    RESERVED_END_REQUEST_SIGNAL, TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::catalog::BuiltInCode;
 use crate::client::SchedulerSettings;
 use crate::client::{
-    ChildLaunchSettings, IsolatedProcessesSettings, PreloadSettings, QueueCapSettings,
-    QueueSettings, RecycleSettings, SharedProcessSettings, SharedProcessesSettings,
-    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
+    ChildLaunchSettings, IsolatedProcessesSettings, PreloadSettings, RecycleSettings,
+    SharedProcessSettings, SharedProcessesSettings, TelemetrySettings, WorkerChoice,
+    WorkerSettings, WorkflowPolicySettings,
 };
 use crate::client::{ClientConfigData, LogFormat, MetricsPort, OtlpEndpoint, SendsAndStarts};
 use crate::core::config::app_databases::AppDatabasesManifest;
@@ -108,8 +108,9 @@ fn version(name: &str, steps: Vec<WaitTarget>, signals: &[&str]) -> WorkflowVers
 }
 
 /// The worker of the clean fixture: two isolated child processes and one
-/// shared async child process of 20 seats, a workflow policy, the queues
-/// `high` and `low`, and child processes that start as the host program.
+/// shared async child process of 20 seats, a workflow policy, and child
+/// processes that start as the host program. It serves the queues of the
+/// definitions.
 fn clean_worker() -> WorkerSettings {
     let launch = ChildLaunchSettings {
         command: crate::host::ChildCommand {
@@ -120,18 +121,6 @@ fn clean_worker() -> WorkerSettings {
         preload: PreloadSettings::NoPreload,
         log_level: crate::worker_manifest::WorkerLogLevel::Info,
     };
-    let queues = vec![
-        QueueSettings {
-            name: "high".to_owned(),
-            priority: 1,
-            cap: QueueCapSettings::AtMost(3),
-        },
-        QueueSettings {
-            name: "low".to_owned(),
-            priority: 100,
-            cap: QueueCapSettings::Unlimited,
-        },
-    ];
     WorkerSettings {
         isolated: IsolatedProcessesSettings::Processes {
             count: 2,
@@ -143,7 +132,7 @@ fn clean_worker() -> WorkerSettings {
             Duration::from_secs(15),
         )),
         workflows: WorkflowPolicySettings::with_defaults(5),
-        ..WorkerSettings::with_defaults("batch".to_owned(), queues, launch)
+        ..WorkerSettings::with_defaults("batch".to_owned(), launch)
     }
 }
 
@@ -151,7 +140,7 @@ fn clean_definitions() -> AppDefinitions {
     let mut durable = version("wf.d", vec![WaitTarget::Task("t.a".to_owned())], &[]);
     durable.body = test_durable_body();
     AppDefinitions {
-        queues: Vec::new(),
+        queues: vec![queue_of("high", 1, Some(3)), queue_of("low", 100, None)],
         retention_classes: Vec::new(),
         error_codes: vec!["MY_ERROR".to_owned()],
         run_limits: Vec::new(),
@@ -266,10 +255,44 @@ fn code_of(defs: &AppDefinitions) -> AppCode {
     })
 }
 
+/// The options of one task of a fixture, as its client declares them: they
+/// replace the options of the task of that name in the declared form of the
+/// fixture's definitions.
+struct TaskFacts {
+    task_name: String,
+    timeout: Duration,
+    declared_error_codes: Vec<String>,
+    retry: DeclaredTaskRetry,
+}
+
+impl TaskFacts {
+    /// Writes the facts into the task of their name in `declared`. Panics
+    /// when no task has the name: the test has a bug.
+    fn apply_to(self, declared: &mut DeclaredDefinitions) {
+        let Some(task) = declared
+            .tasks
+            .iter_mut()
+            .find(|task| task.name == self.task_name)
+        else {
+            panic!("the fixture lists the task `{}`", self.task_name);
+        };
+        task.timeout_micros = DeclaredNumber::Whole(
+            i64::try_from(self.timeout.as_micros()).expect("a test timeout fits an i64"),
+        );
+        task.declared_error_codes = self.declared_error_codes;
+        task.retry = self.retry;
+    }
+}
+
+/// A change of the declared form of the fixture's definitions: a number that
+/// the narrow form cannot hold.
+type DeclaredEdit = Box<dyn FnOnce(&mut DeclaredDefinitions)>;
+
 struct Fixture {
     defs: AppDefinitions,
     blueprints: Vec<BuiltBlueprint>,
-    task_checks: Vec<TaskCheckDeclaration>,
+    task_facts: Vec<TaskFacts>,
+    declared_edits: Vec<DeclaredEdit>,
     body_scans: Vec<DurableBodyScan>,
     family: ClientFamily,
     code: Option<AppCode>,
@@ -286,11 +309,12 @@ impl Fixture {
             defs: clean_definitions(),
             blueprints: vec![BuiltBlueprint {
                 workflow_name: "wf.g".to_owned(),
-                version: 1,
+                version: 1.into(),
                 check_input: Vec::new(),
                 blueprint: one_task_blueprint(),
             }],
-            task_checks: Vec::new(),
+            task_facts: Vec::new(),
+            declared_edits: Vec::new(),
             body_scans: Vec::new(),
             family: ClientFamily::Python,
             code: None,
@@ -344,14 +368,20 @@ impl Fixture {
             process_exit: crate::process_exit::ProcessExit::default(),
             give_up_after: crate::client::GiveUpAfter::default(),
         };
+        let mut declared = DeclaredDefinitions::widened_for_test(&self.defs);
+        for facts in self.task_facts {
+            facts.apply_to(&mut declared);
+        }
+        for edit in self.declared_edits {
+            edit(&mut declared);
+        }
         let inputs = ClientInputs {
             family: self.family,
             config,
-            definitions: self.defs,
+            definitions: declared,
             code,
             host_problems: self.host_problems,
             blueprints: self.blueprints,
-            task_checks: self.task_checks,
             body_scans: self.body_scans,
         };
         check_client(inputs)
@@ -930,16 +960,25 @@ rule_case!(
     }
 );
 
-fn retry_check(
-    task: &str,
-    declared: &[&str],
-    codes: Vec<RetryCodeDeclaration>,
-) -> TaskCheckDeclaration {
-    TaskCheckDeclaration {
+/// A retry policy of `max_attempts` attempts on `codes`, with a fixed wait of
+/// one minute.
+fn retry_on(codes: Vec<RetryCodeDeclaration>, max_attempts: DeclaredNumber) -> DeclaredTaskRetry {
+    DeclaredTaskRetry::RetryOn {
+        codes,
+        max_attempts,
+        jitter_percent: 0.into(),
+        backoff: DeclaredBackoff::Fixed {
+            intervals_micros: vec![60_000_000.into()],
+        },
+    }
+}
+
+fn retry_check(task: &str, declared: &[&str], codes: Vec<RetryCodeDeclaration>) -> TaskFacts {
+    TaskFacts {
         task_name: task.to_owned(),
         timeout: Duration::from_secs(30),
         declared_error_codes: declared.iter().map(|code| (*code).to_owned()).collect(),
-        retry: RetryDeclaration::RetryOn { codes },
+        retry: retry_on(codes, 3.into()),
     }
 }
 
@@ -947,11 +986,49 @@ fn declared(code: &str) -> RetryCodeDeclaration {
     RetryCodeDeclaration::Declared(code.to_owned())
 }
 
+/// The problems of the clean fixture whose one task declares a retry policy
+/// of `max_attempts` attempts.
+fn attempts_problems(max_attempts: i64) -> Vec<CheckProblemCode> {
+    let mut fixture = Fixture::clean();
+    fixture.task_facts = vec![TaskFacts {
+        task_name: "t.a".to_owned(),
+        timeout: Duration::from_secs(30),
+        declared_error_codes: vec!["MY_ERROR".to_owned()],
+        retry: retry_on(vec![declared("MY_ERROR")], max_attempts.into()),
+    }];
+    fixture.problems()
+}
+
+#[test]
+fn retry_attempts_outside_2_to_32767_are_value_out_of_bound() {
+    use crate::core::task::options::{
+        RETRY_POLICY_ATTEMPTS_MAXIMUM, RETRY_POLICY_ATTEMPTS_MINIMUM,
+    };
+    for refused in [
+        i64::MIN,
+        -5,
+        0,
+        RETRY_POLICY_ATTEMPTS_MINIMUM - 1,
+        RETRY_POLICY_ATTEMPTS_MAXIMUM + 1,
+        40_000,
+        i64::MAX,
+    ] {
+        assert_eq!(
+            attempts_problems(refused),
+            vec![CheckProblemCode::ValueOutOfBound],
+            "{refused}"
+        );
+    }
+    for accepted in [RETRY_POLICY_ATTEMPTS_MINIMUM, RETRY_POLICY_ATTEMPTS_MAXIMUM] {
+        assert_eq!(attempts_problems(accepted), Vec::new(), "{accepted}");
+    }
+}
+
 rule_case!(
     a_retry_code_that_the_task_does_not_declare_is_retry_code_not_declared_by_task,
     RetryCodeNotDeclaredByTask,
     |f| {
-        f.task_checks = vec![retry_check("t.a", &[], vec![declared("MY_ERROR")])];
+        f.task_facts = vec![retry_check("t.a", &[], vec![declared("MY_ERROR")])];
     }
 );
 
@@ -960,7 +1037,7 @@ rule_case!(
     RetryCodeNotDeclaredByTask,
     |f| {
         let code = RetryCodeDeclaration::BuiltIn(BuiltInCode::StepInputRefused);
-        f.task_checks = vec![retry_check("t.a", &[], vec![code])];
+        f.task_facts = vec![retry_check("t.a", &[], vec![code])];
     }
 );
 
@@ -969,7 +1046,7 @@ rule_case!(
     RetryOnUnhandledMaybeOutcome,
     |f| {
         let code = RetryCodeDeclaration::BuiltIn(BuiltInCode::UnhandledMaybeOutcome);
-        f.task_checks = vec![retry_check("t.a", &[], vec![code])];
+        f.task_facts = vec![retry_check("t.a", &[], vec![code])];
     }
 );
 
@@ -977,7 +1054,7 @@ rule_case!(
     a_retry_code_named_twice_is_retry_code_named_twice,
     RetryCodeNamedTwice,
     |f| {
-        f.task_checks = vec![retry_check(
+        f.task_facts = vec![retry_check(
             "t.a",
             &["MY_ERROR"],
             vec![declared("MY_ERROR"), declared("MY_ERROR")],
@@ -989,7 +1066,7 @@ rule_case!(
     a_retry_policy_that_names_no_code_is_retry_policy_has_no_codes,
     RetryPolicyHasNoCodes,
     |f| {
-        f.task_checks = vec![retry_check("t.a", &[], Vec::new())];
+        f.task_facts = vec![retry_check("t.a", &[], Vec::new())];
     }
 );
 
@@ -998,15 +1075,7 @@ rule_case!(
     CertainCrashRetryWithoutLossCodes,
     |f| {
         let crash = RetryCodeDeclaration::BuiltIn(BuiltInCode::AttemptCrashedItsChildProcess);
-        f.task_checks = vec![retry_check("t.a", &[], vec![crash])];
-    }
-);
-
-rule_case!(
-    a_task_check_of_a_task_that_the_definitions_do_not_list_is_definition_referenced_not_listed,
-    DefinitionReferencedNotListed,
-    |f| {
-        f.task_checks = vec![retry_check("t.gone", &[], Vec::new())];
+        f.task_facts = vec![retry_check("t.a", &[], vec![crash])];
     }
 );
 
@@ -1346,7 +1415,7 @@ rule_case!(
     a_worker_with_no_isolated_children_and_an_isolated_task_is_worker_has_no_seat_for_task_mode,
     WorkerHasNoSeatForTaskMode,
     |f| {
-        f.worker.queues = vec![queue_of("default", QueueCapSettings::Unlimited)];
+        f.defs.queues = vec![queue_of("default", 5, None)];
         f.worker.isolated = IsolatedProcessesSettings::NoProcesses;
     }
 );
@@ -1354,7 +1423,7 @@ rule_case!(
 #[test]
 fn a_shared_task_with_no_shared_children_is_served_by_the_isolated_children() {
     let mut fixture = Fixture::clean();
-    fixture.worker.queues = vec![queue_of("default", QueueCapSettings::Unlimited)];
+    fixture.defs.queues = vec![queue_of("default", 5, None)];
     fixture.worker.shared_async = SharedProcessesSettings::NoProcesses;
     assert!(!fixture
         .problems()
@@ -1365,7 +1434,7 @@ fn a_shared_task_with_no_shared_children_is_served_by_the_isolated_children() {
 fn a_task_on_a_queue_that_the_worker_does_not_serve_needs_no_seat() {
     let mut fixture = Fixture::clean();
     fixture.worker.isolated = IsolatedProcessesSettings::NoProcesses;
-    fixture.worker.queues = vec![queue_of("other", QueueCapSettings::Unlimited)];
+    fixture.defs.queues = vec![queue_of("other", 5, None)];
     assert!(!fixture
         .problems()
         .contains(&CheckProblemCode::WorkerHasNoSeatForTaskMode));
@@ -1403,12 +1472,8 @@ rule_case!(
     a_queue_declared_twice_is_queue_name_repeated,
     QueueNameRepeated,
     |f| {
-        let queue = QueueSettings {
-            name: "q".to_owned(),
-            priority: 5,
-            cap: QueueCapSettings::Unlimited,
-        };
-        f.worker.queues = vec![queue.clone(), queue];
+        let queue = queue_of("q", 5, None);
+        f.defs.queues = vec![queue.clone(), queue];
     }
 );
 
@@ -1490,6 +1555,143 @@ fn a_quorum_of_zero_is_not_the_above_dependency_count_code() {
     assert!(!fixture
         .problems()
         .contains(&CheckProblemCode::QuorumAboveDependencyCount));
+}
+
+// --- graph blueprints that a builder makes: each cause has its own code ---
+
+/// The check problems of the clean fixture with `blueprint`.
+fn blueprint_problems_of(blueprint: GraphBlueprint) -> Vec<CheckProblemCode> {
+    let mut fixture = Fixture::clean();
+    set_blueprint(&mut fixture, blueprint);
+    fixture.problems()
+}
+
+fn one_second_sleep(seq: i32, id: &str, dependencies: Vec<GraphEdge>) -> GraphNodeSpec {
+    GraphNodeSpec::sleep(
+        seq,
+        id,
+        GraphTimerTarget::after_duration(Duration::from_secs(1)),
+        dependencies,
+    )
+}
+
+#[test]
+fn an_end_join_without_members_is_graph_join_without_members() {
+    let found = blueprint_problems_of(bp(
+        vec![node(1, "a", vec![])],
+        GraphEndRule::all_of(None, vec![]),
+    ));
+    assert_eq!(found, vec![CheckProblemCode::GraphJoinWithoutMembers]);
+}
+
+#[test]
+fn a_join_node_without_members_is_graph_join_without_members() {
+    let empty_join = GraphNodeSpec::join(
+        2,
+        "j",
+        crate::workflow_engine::graph_runtime::GraphJoinRule::AllOf,
+        vec![],
+    );
+    let found = blueprint_problems_of(bp(vec![node(1, "a", vec![]), empty_join], both_end()));
+    assert_eq!(found, vec![CheckProblemCode::GraphJoinWithoutMembers]);
+}
+
+#[test]
+fn a_dependency_named_twice_is_graph_join_member_repeated() {
+    let twice = node(
+        2,
+        "b",
+        vec![GraphEdge::succeeded(1), GraphEdge::succeeded(1)],
+    );
+    let found = blueprint_problems_of(bp(
+        vec![node(1, "a", vec![]), twice],
+        GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+    ));
+    assert_eq!(found, vec![CheckProblemCode::GraphJoinMemberRepeated]);
+}
+
+#[test]
+fn an_end_join_member_named_twice_is_graph_join_member_repeated() {
+    let found = blueprint_problems_of(bp(
+        vec![node(1, "a", vec![])],
+        GraphEndRule::all_of(
+            Some(1),
+            vec![GraphEdge::succeeded(1), GraphEdge::succeeded(1)],
+        ),
+    ));
+    assert_eq!(found, vec![CheckProblemCode::GraphJoinMemberRepeated]);
+}
+
+#[test]
+fn an_output_node_without_a_value_is_output_node_has_no_value() {
+    let found = blueprint_problems_of(bp(
+        vec![node(1, "a", vec![]), one_second_sleep(2, "s", vec![])],
+        GraphEndRule::all_of(
+            Some(2),
+            vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
+        ),
+    ));
+    assert_eq!(found, vec![CheckProblemCode::OutputNodeHasNoValue]);
+}
+
+#[test]
+fn a_value_of_a_node_without_a_value_is_node_value_of_node_without_value() {
+    let found = blueprint_problems_of(bp(
+        vec![
+            one_second_sleep(1, "s", vec![]),
+            value_reader(vec![GraphEdge::succeeded(1)]),
+        ],
+        GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+    ));
+    assert_eq!(found, vec![CheckProblemCode::NodeValueOfNodeWithoutValue]);
+}
+
+#[test]
+fn a_step_number_that_is_no_node_of_the_graph_is_a_defect_of_the_client() {
+    let not_found = [
+        GraphValidationProblem::DependencyNotFound {
+            step_seq: 1,
+            dep_step_seq: 9,
+        },
+        GraphValidationProblem::EndJoinMemberNotFound { member_step_seq: 9 },
+        GraphValidationProblem::OutputNodeNotFound { output_step_seq: 9 },
+        GraphValidationProblem::BindingSourceNotFound {
+            step_seq: 1,
+            field: "x".to_owned(),
+            source_step_seq: 9,
+        },
+    ];
+    for problem in &not_found {
+        assert_eq!(
+            crate::check::rules::route_of(problem),
+            crate::check::rules::BlueprintProblemRoute::ClientDefect,
+            "{problem:?}"
+        );
+    }
+}
+
+#[test]
+fn a_binding_of_a_step_number_that_is_no_node_is_binding_source_not_found() {
+    let mut reader = value_reader(vec![GraphEdge::succeeded(1)]);
+    if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut reader.kind {
+        spec.input_bindings = vec![NodeInputBinding::NodeValue {
+            field: "x".to_owned(),
+            source_step_seq: 9,
+        }];
+    }
+    let problems = crate::workflow_engine::graph_runtime::validate_graph_blueprint(&bp(
+        vec![node(1, "a", vec![]), reader],
+        GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+    ))
+    .expect_err("a binding of step 9 is refused");
+    assert_eq!(
+        problems,
+        vec![GraphValidationProblem::BindingSourceNotFound {
+            step_seq: 2,
+            field: "x".to_owned(),
+            source_step_seq: 9,
+        }]
+    );
 }
 
 rule_case!(
@@ -1661,7 +1863,7 @@ fn a_graph_that_starts_another_graph_is_not_reported() {
 fn scan_of(fixture: &mut Fixture) -> &mut DurableBodyScan {
     fixture.body_scans.push(DurableBodyScan {
         workflow_name: "wf.d".to_owned(),
-        version: 1,
+        version: 1.into(),
         body_kind: BodyKind::Async,
         step_calls: vec![WaitTarget::Task("t.a".to_owned())],
         observed_calls: Vec::new(),
@@ -1706,7 +1908,7 @@ rule_case!(
     a_scan_of_a_version_that_the_definitions_do_not_list_is_definition_referenced_not_listed,
     DefinitionReferencedNotListed,
     |f| {
-        scan_of(&mut f).version = 9;
+        scan_of(&mut f).version = 9.into();
     }
 );
 
@@ -1749,11 +1951,11 @@ rule_case!(
     an_inline_step_with_a_timeout_not_below_the_wake_up_limit_is_inline_step_timeout_not_below_wake_up_time_limit,
     InlineStepTimeoutNotBelowWakeUpTimeLimit,
     |f| {
-        f.task_checks = vec![TaskCheckDeclaration {
+        f.task_facts = vec![TaskFacts {
             task_name: "t.a".to_owned(),
             timeout: Duration::from_secs(3_600),
             declared_error_codes: Vec::new(),
-            retry: RetryDeclaration::NoRetry,
+            retry: DeclaredTaskRetry::NoRetry,
         }];
         scan_of(&mut f).inline_step_tasks = vec!["t.a".to_owned()];
     }
@@ -1798,7 +2000,7 @@ fn a_retry_policy_of_declared_and_retryable_codes_with_every_loss_code_is_clean(
             .map(RetryCodeDeclaration::BuiltIn),
     );
     let mut fixture = Fixture::clean();
-    fixture.task_checks = vec![retry_check("t.a", &["MY_ERROR"], codes)];
+    fixture.task_facts = vec![retry_check("t.a", &["MY_ERROR"], codes)];
     assert_eq!(fixture.problems(), Vec::new());
 }
 
@@ -1842,12 +2044,14 @@ fn database_step_task(name: &str) -> TaskDeclaration {
     }
 }
 
-/// A served queue named `name` with `cap`.
-fn queue_of(name: &str, cap: QueueCapSettings) -> QueueSettings {
-    QueueSettings {
+/// A queue named `name` with `priority` and the cap `permit_limit` (none:
+/// no cap). The worker serves every queue of the definitions.
+fn queue_of(name: &str, priority: i16, permit_limit: Option<i32>) -> QueueDeclaration {
+    QueueDeclaration {
         name: name.to_owned(),
-        priority: 5,
-        cap,
+        priority,
+        permit_limit,
+        stripe_count: None,
     }
 }
 
@@ -1855,7 +2059,7 @@ rule_case!(
     a_worker_that_lists_no_queue_is_worker_serves_no_queue,
     WorkerServesNoQueue,
     |f| {
-        f.worker.queues = Vec::new();
+        f.defs.queues = Vec::new();
     }
 );
 
@@ -1863,7 +2067,7 @@ rule_case!(
     a_served_queue_with_an_empty_name_is_name_invalid,
     NameInvalid,
     |f| {
-        f.worker.queues = vec![queue_of("", QueueCapSettings::Unlimited)];
+        f.defs.queues = vec![queue_of("", 5, None)];
     }
 );
 
@@ -1872,7 +2076,7 @@ rule_case!(
     NameInvalid,
     |f| {
         let name = "q".repeat(crate::broker::registries::QUEUE_NAME_MAX_BYTES + 1);
-        f.worker.queues = vec![queue_of(&name, QueueCapSettings::Unlimited)];
+        f.defs.queues = vec![queue_of(&name, 5, None)];
     }
 );
 
@@ -1880,7 +2084,7 @@ rule_case!(
     a_served_queue_with_a_cap_of_zero_is_value_out_of_bound,
     ValueOutOfBound,
     |f| {
-        f.worker.queues = vec![queue_of("capped", QueueCapSettings::AtMost(0))];
+        f.defs.queues = vec![queue_of("capped", 5, Some(0))];
     }
 );
 
@@ -1975,7 +2179,7 @@ fn unreadable_body_problem(
         code,
         crate::check::CheckSubject::WorkflowVersion {
             name: "wf.g".to_owned(),
-            version: 1,
+            version: 1.into(),
         },
         "no source",
     )
@@ -2008,8 +2212,9 @@ fn a_finding_of_the_host_does_not_stop_create() {
 
 #[test]
 fn check_definitions_answers_a_list_of_findings_alone_as_passed_with_the_findings() {
-    let defs = clean_definitions();
-    let code = code_of(&defs);
+    let narrow = clean_definitions();
+    let code = code_of(&narrow);
+    let defs = DeclaredDefinitions::widened_for_test(&narrow);
     let findings = [unreadable_body_problem(
         crate::check::ClientCheckCode::BodySourceNotAvailable,
     )];
@@ -2018,7 +2223,6 @@ fn check_definitions_answers_a_list_of_findings_alone_as_passed_with_the_finding
         definitions: &defs,
         code: &code,
         blueprints: &[],
-        task_checks: &[],
         body_scans: &[],
         host_problems: &findings,
     };
@@ -2036,8 +2240,9 @@ fn check_definitions_answers_a_list_of_findings_alone_as_passed_with_the_finding
 
 #[test]
 fn check_definitions_lists_a_finding_beside_a_blocking_problem_in_invalid_config() {
-    let defs = clean_definitions();
-    let code = code_of(&defs);
+    let narrow = clean_definitions();
+    let code = code_of(&narrow);
+    let defs = DeclaredDefinitions::widened_for_test(&narrow);
     let found = [
         unreadable_body_problem(crate::check::ClientCheckCode::BodySourceNotAvailable),
         unreadable_body_problem(crate::check::ClientCheckCode::DurableBodyReadsClock),
@@ -2047,7 +2252,6 @@ fn check_definitions_lists_a_finding_beside_a_blocking_problem_in_invalid_config
         definitions: &defs,
         code: &code,
         blueprints: &[],
-        task_checks: &[],
         body_scans: &[],
         host_problems: &found,
     };
@@ -2069,15 +2273,15 @@ fn a_discarded_outcome_is_a_finding_and_does_not_stop_create() {
     fixture.host_problems = vec![problem.clone()];
     assert_eq!(fixture.problems(), Vec::new());
 
-    let defs = clean_definitions();
-    let code = code_of(&defs);
+    let narrow = clean_definitions();
+    let code = code_of(&narrow);
+    let defs = DeclaredDefinitions::widened_for_test(&narrow);
     let findings = [problem];
     let inputs = crate::check::DefinitionInputs {
         family: ClientFamily::Python,
         definitions: &defs,
         code: &code,
         blueprints: &[],
-        task_checks: &[],
         body_scans: &[],
         host_problems: &findings,
     };
@@ -2121,7 +2325,6 @@ fn the_two_python_only_client_codes_that_block_are_listed_with_their_subject() {
 
 #[test]
 fn a_queue_priority_outside_1_to_100_is_value_out_of_bound() {
-    use crate::broker::registries::QueueDeclaration;
     let queue = |priority: i16| QueueDeclaration {
         name: "q".to_owned(),
         priority,
@@ -2143,6 +2346,376 @@ fn a_queue_priority_outside_1_to_100_is_value_out_of_bound() {
     for priority in [1, 50, 100] {
         assert_eq!(problems_of(priority), Vec::new(), "priority {priority}");
     }
+}
+
+/// Numbers that no field holds: below every lower bound, outside the signed
+/// 64-bit range, and with a fraction.
+fn numbers_outside_every_bound() -> Vec<DeclaredNumber> {
+    vec![
+        DeclaredNumber::Whole(-1),
+        DeclaredNumber::Whole(i64::MIN),
+        DeclaredNumber::WholeOutside64Bits {
+            text: "18446744073709551616".to_owned(),
+        },
+        DeclaredNumber::WholeOutside64Bits {
+            text: "-9223372036854775809".to_owned(),
+        },
+        DeclaredNumber::NotWhole {
+            text: "1.5".to_owned(),
+        },
+    ]
+}
+
+/// A change of one declared number of the clean fixture.
+type NumberEdit = fn(&mut DeclaredDefinitions, DeclaredNumber);
+
+/// The declared numbers of the definitions, each with the change that sets
+/// it in the clean fixture.
+fn definition_number_fields() -> Vec<(&'static str, NumberEdit)> {
+    vec![
+        ("queue priority", |d, n| d.queues[0].priority = n),
+        ("queue cap", |d, n| {
+            d.queues[0].cap = DeclaredQueueCap::AtMost {
+                limit: n,
+                stripes: DeclaredStripes::Default,
+            };
+        }),
+        ("queue cap stripes", |d, n| {
+            d.queues[0].cap = DeclaredQueueCap::AtMost {
+                limit: 3.into(),
+                stripes: DeclaredStripes::Count(n),
+            };
+        }),
+        ("wake-up priority", |d, n| {
+            d.workflow_versions[1].wake_up_priority = n;
+        }),
+        ("segment limit", |d, n| {
+            d.workflow_versions[1].body = DeclaredVersionBody::DurableFunction {
+                segment_limit: n,
+                observed_definitions: Vec::new(),
+                sent_definitions: Vec::new(),
+            };
+        }),
+        ("signal buffer limit", |d, n| {
+            d.workflows[0].signals[0].buffer_limit = n;
+        }),
+        ("retention days", |d, n| {
+            d.retention_classes.push(DeclaredRetentionClass {
+                family: RetentionFamily::Task,
+                retention: DeclaredRetention::Days(n),
+            });
+        }),
+        ("stored value limit", |d, n| {
+            d.cluster_settings.stored_value_limit = n;
+        }),
+        ("worker snapshot days", |d, n| {
+            d.cluster_settings.worker_snapshot_days = n;
+        }),
+        ("batches at once", |d, n| {
+            d.cluster_settings.batches_at_once = n;
+        }),
+        ("free lock entries", |d, n| {
+            d.cluster_settings.lock_entries_for_other_apps = n;
+        }),
+        ("cluster cap", |d, n| {
+            d.cluster_settings.cluster_cap = DeclaredClusterCap::AtMost {
+                limit: n,
+                stripes: DeclaredStripes::Default,
+            };
+        }),
+    ]
+}
+
+/// The declared numbers of the options of the task `t.a` (shared async),
+/// each with the change that sets it.
+fn task_option_number_fields() -> Vec<(&'static str, NumberEdit)> {
+    vec![
+        ("timeout", |d, n| d.tasks[0].timeout_micros = n),
+        ("cancel grace", |d, n| {
+            if let DeclaredTaskPlacement::Queued { cancel_grace, .. } = &mut d.tasks[0].placement {
+                *cancel_grace = DeclaredCancelGrace::Microseconds(n);
+            }
+        }),
+        ("retry attempts", |d, n| {
+            d.tasks[0].retry = retry_on(retryable_codes(), n);
+        }),
+        ("retry jitter", |d, n| {
+            d.tasks[0].retry = DeclaredTaskRetry::RetryOn {
+                codes: retryable_codes(),
+                max_attempts: 3.into(),
+                jitter_percent: n,
+                backoff: DeclaredBackoff::Fixed {
+                    intervals_micros: vec![60_000_000.into()],
+                },
+            };
+        }),
+        ("retry interval", |d, n| {
+            d.tasks[0].retry = DeclaredTaskRetry::RetryOn {
+                codes: retryable_codes(),
+                max_attempts: 3.into(),
+                jitter_percent: 0.into(),
+                backoff: DeclaredBackoff::Fixed {
+                    intervals_micros: vec![n],
+                },
+            };
+        }),
+        ("retry base", |d, n| {
+            d.tasks[0].retry = exponential_retry(n, DeclaredMaxDelayMicros::NoCap);
+        }),
+        ("retry cap", |d, n| {
+            let cap = DeclaredMaxDelayMicros::AtMost(n);
+            d.tasks[0].retry = exponential_retry(1_000_000.into(), cap);
+        }),
+    ]
+}
+
+/// An exponential retry policy of 3 attempts on [`retryable_codes`].
+fn exponential_retry(
+    base_micros: DeclaredNumber,
+    max_delay: DeclaredMaxDelayMicros,
+) -> DeclaredTaskRetry {
+    DeclaredTaskRetry::RetryOn {
+        codes: retryable_codes(),
+        max_attempts: 3.into(),
+        jitter_percent: 0.into(),
+        backoff: DeclaredBackoff::Exponential {
+            base_micros,
+            max_delay,
+        },
+    }
+}
+
+/// The change of the task option `label` of [`task_option_number_fields`].
+fn task_option_edit(label: &str) -> NumberEdit {
+    match task_option_number_fields()
+        .into_iter()
+        .find(|(name, _)| *name == label)
+    {
+        Some((_, edit)) => edit,
+        None => panic!("the task option fields name `{label}`"),
+    }
+}
+
+/// A retry code that every task may name: a built-in code that a policy
+/// retries.
+fn retryable_codes() -> Vec<RetryCodeDeclaration> {
+    vec![RetryCodeDeclaration::BuiltIn(
+        BuiltInCode::UnhandledException,
+    )]
+}
+
+/// A declared number outside the width of its narrow field (beyond 16, 32 or
+/// 64 bits, or with a fraction) reaches the check, which refuses it with one
+/// `VALUE_OUT_OF_BOUND`: the bridges read every number wide and the parse of
+/// the check owns each bound.
+#[test]
+fn every_declared_number_outside_its_bound_is_one_value_out_of_bound() {
+    let fields = definition_number_fields()
+        .into_iter()
+        .chain(task_option_number_fields());
+    for (label, edit) in fields {
+        for number in numbers_outside_every_bound() {
+            let shown = number.to_string();
+            let mut fixture = Fixture::clean();
+            fixture
+                .declared_edits
+                .push(Box::new(move |d| edit(d, number)));
+            let checked = fixture.checked();
+            let Err(invalid) = checked else {
+                panic!("{label} {shown}: the check refuses the number");
+            };
+            let problems = invalid.problems.problems();
+            assert_eq!(problems.len(), 1, "{label} {shown}: {problems:?}");
+            assert_eq!(
+                problems[0].code,
+                CheckProblemCode::ValueOutOfBound,
+                "{label} {shown}"
+            );
+            assert!(
+                problems[0].detail.as_str().contains(&shown),
+                "{label}: the detail names the number as declared: {}",
+                problems[0].detail.as_str()
+            );
+        }
+    }
+}
+
+/// An option of a task that is a number of its width but outside the bound
+/// of its rule is one `VALUE_OUT_OF_BOUND` of the task: the check owns every
+/// refusal of the declared options (a bridge never turns a refused
+/// declaration into other options).
+#[test]
+fn a_task_option_outside_its_rule_is_one_value_out_of_bound_of_the_task() {
+    let below_one_second = DeclaredNumber::Whole(999_999);
+    let cases: Vec<(&str, NumberEdit, DeclaredNumber)> = vec![
+        (
+            "timeout below 1 s",
+            |d, n| d.tasks[0].timeout_micros = n,
+            below_one_second.clone(),
+        ),
+        (
+            "timeout above 49.7 days",
+            |d, n| d.tasks[0].timeout_micros = n,
+            DeclaredNumber::Whole(4_294_967_295_001),
+        ),
+        (
+            "cancel grace of 0",
+            task_option_edit("cancel grace"),
+            DeclaredNumber::Whole(0),
+        ),
+        (
+            "one attempt",
+            task_option_edit("retry attempts"),
+            DeclaredNumber::Whole(1),
+        ),
+        (
+            "jitter above 100",
+            task_option_edit("retry jitter"),
+            DeclaredNumber::Whole(101),
+        ),
+        (
+            "interval below 1 s",
+            task_option_edit("retry interval"),
+            below_one_second.clone(),
+        ),
+        (
+            "base below 1 s",
+            task_option_edit("retry base"),
+            below_one_second,
+        ),
+        (
+            "cap of 0",
+            task_option_edit("retry cap"),
+            DeclaredNumber::Whole(0),
+        ),
+    ];
+    for (label, edit, number) in cases {
+        let mut fixture = Fixture::clean();
+        fixture
+            .declared_edits
+            .push(Box::new(move |d| edit(d, number)));
+        let Err(invalid) = fixture.checked() else {
+            panic!("{label}: the check refuses the option");
+        };
+        let problems = invalid.problems.problems();
+        assert_eq!(problems.len(), 1, "{label}: {problems:?}");
+        assert_eq!(
+            problems[0].code,
+            CheckProblemCode::ValueOutOfBound,
+            "{label}"
+        );
+        assert_eq!(problems[0].subject.as_str(), "task t.a", "{label}");
+    }
+}
+
+/// The check builds the stored options of a task from its declaration: the
+/// stored options are those that the options constructor makes of the
+/// declared values.
+#[test]
+fn the_check_builds_the_stored_options_of_the_declared_task() {
+    use crate::core::task::declared_options::{
+        DeclaredMicroseconds, DeclaredRetry, DeclaredTaskOptions, RetryCodeScope,
+    };
+    let mut fixture = Fixture::clean();
+    fixture.declared_edits.push(Box::new(|d| {
+        d.tasks[0].timeout_micros = 45_000_000.into();
+        d.tasks[0].retry = retry_on(retryable_codes(), 4.into());
+    }));
+    let checked = fixture.checked().expect("the declaration passes the check");
+    let expected = TaskOptionsSpec::of_declared(DeclaredTaskOptions {
+        task_name: "t.a".to_owned(),
+        queue: "default".to_owned(),
+        execution: ExecutionMode::SharedAsync,
+        timeout_micros: DeclaredMicroseconds::Set(45_000_000),
+        cancel_grace_micros: DeclaredMicroseconds::NotSet,
+        retry: DeclaredRetry::Fixed {
+            intervals: vec![Duration::from_secs(60)],
+            max_attempts: 4,
+            jitter_percent: 0,
+            retry_for: vec!["UNHANDLED_EXCEPTION".to_owned()],
+        },
+        retry_codes: RetryCodeScope::Declared(Vec::new()),
+    })
+    .expect("the expected options build");
+    let stored = &checked.definitions().tasks[0].options;
+    assert_eq!(stored, &expected);
+}
+
+/// A durable function whose segment limit is outside its bound is one
+/// `VALUE_OUT_OF_BOUND`: a client registers no body under a limit that the
+/// code registry cannot hold, and the check does not report the missing body
+/// as a second problem.
+#[test]
+fn a_segment_limit_outside_its_bound_is_one_problem_without_its_body() {
+    for limit in [0_i64, 10_001, i64::MAX] {
+        let mut fixture = Fixture::clean();
+        let mut without_the_durable_body = fixture.defs.clone();
+        without_the_durable_body
+            .workflow_versions
+            .retain(|version| version.workflow_name != "wf.d");
+        fixture.code = Some(code_of(&without_the_durable_body));
+        fixture.declared_edits.push(Box::new(move |d| {
+            d.workflow_versions[1].body = DeclaredVersionBody::DurableFunction {
+                segment_limit: limit.into(),
+                observed_definitions: Vec::new(),
+                sent_definitions: Vec::new(),
+            };
+        }));
+        assert_eq!(
+            fixture.problems(),
+            vec![CheckProblemCode::ValueOutOfBound],
+            "limit {limit}"
+        );
+    }
+}
+
+/// A queue priority outside its bound is one problem, with or without a
+/// worker: the worker serves the queues of the definitions and does not
+/// report their numbers again.
+#[test]
+fn a_queue_priority_outside_its_bound_is_one_problem_with_a_worker() {
+    let mut fixture = Fixture::clean();
+    fixture.defs.queues[0].priority = 0;
+    let Err(invalid) = fixture.checked() else {
+        panic!("the check refuses the priority");
+    };
+    let problems = invalid.problems.problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].code, CheckProblemCode::ValueOutOfBound);
+    assert_eq!(problems[0].subject.as_str(), "queue high");
+}
+
+/// The worker serves the queues of the definitions, with their priority and
+/// their cap.
+#[test]
+fn the_worker_serves_the_queues_of_the_definitions() {
+    use crate::worker_manifest::{QueueConcurrency, Queues};
+    let checked = Fixture::clean()
+        .checked()
+        .expect("the clean fixture passes");
+    let crate::client::config::CheckedWorker::Worker(manifest) = checked.config().worker() else {
+        panic!("the clean fixture has a worker");
+    };
+    let Queues::Custom { queues } = &manifest.claim.queues else {
+        panic!("the worker serves the queues of the definitions");
+    };
+    let served: Vec<(String, u32, Option<u32>)> = queues
+        .iter()
+        .map(|queue| {
+            let cap = match queue.max_concurrency {
+                QueueConcurrency::NoLimit => None,
+                QueueConcurrency::Tasks { tasks } => Some(tasks.0.get()),
+            };
+            (queue.name.clone(), queue.priority.0.get(), cap)
+        })
+        .collect();
+    assert_eq!(
+        served,
+        vec![
+            ("high".to_owned(), 1, Some(3)),
+            ("low".to_owned(), 100, None)
+        ]
+    );
 }
 
 #[test]

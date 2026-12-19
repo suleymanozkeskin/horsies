@@ -748,8 +748,8 @@ async fn decision_of(
 /// - The time limit stopped the engine: the body waits for the host's own
 ///   time limit, which ends the wake-up with the code of its phase and drops
 ///   this decision.
-/// - The claim or the run was gone: the host's yield finds it gone and
-///   writes nothing.
+/// - The claim, the entry or the run was gone, or the release found the run
+///   ended: the host's yield finds it gone and writes nothing.
 async fn decision_without_end(
     outcome: &DurableTurnOutcome,
     context: &WakeUpTurnContext,
@@ -761,11 +761,12 @@ async fn decision_without_end(
                 steps_recorded: *steps_recorded,
             }
         }
-        DurableTurnOutcome::LostClaim | DurableTurnOutcome::RunAbsent => {
-            WakeUpBodyDecision::Yield {
-                steps_recorded: context.steps_recorded_before,
-            }
-        }
+        DurableTurnOutcome::LostClaim
+        | DurableTurnOutcome::WakeUpAbsent
+        | DurableTurnOutcome::RunEndedAtRelease
+        | DurableTurnOutcome::RunAbsent => WakeUpBodyDecision::Yield {
+            steps_recorded: context.steps_recorded_before,
+        },
         committed @ (DurableTurnOutcome::Suspend { .. }
         | DurableTurnOutcome::Lingering { .. }
         | DurableTurnOutcome::Yield { .. }
@@ -863,10 +864,11 @@ impl GraphBuilder for UserCodePhase {
 }
 
 /// The host's decision for the graph engine's `outcome`. Every end but a
-/// lost claim, an absent run or an ended run was committed by the engine;
-/// those three end as a yield that the host commits, which writes nothing
-/// for a claim or a run that is gone and puts the entry of an ended run
-/// back for its end hooks.
+/// lost claim, an absent entry or run, or a run that the engine found ended
+/// (at its read or at its release) was committed by the engine; those end as
+/// a yield that the host commits, which writes nothing for a claim, an entry
+/// or a run that is gone and puts the entry of an ended run back for its end
+/// hooks.
 fn graph_decision(
     outcome: &GraphWakeUpOutcome,
     turn: &WakeUpTurn,
@@ -899,6 +901,8 @@ fn graph_decision(
         }
         GraphWakeUpOutcome::AlreadyEnded { .. }
         | GraphWakeUpOutcome::LostClaim
+        | GraphWakeUpOutcome::WakeUpAbsent
+        | GraphWakeUpOutcome::RunEndedAtRelease
         | GraphWakeUpOutcome::RunAbsent => WakeUpBodyDecision::Yield { steps_recorded },
     }
 }

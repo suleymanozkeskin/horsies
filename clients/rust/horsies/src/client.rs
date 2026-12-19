@@ -815,6 +815,15 @@ pub enum CheckProblemCode {
     CronExpressionMalformed,
     /// A duration is not a whole number of seconds (the interval of a schedule).
     DurationNotWholeSeconds,
+    /// A join of a graph has no member (a join node with no `waits_for`, or an empty join in a `waits_for`, a nested
+    /// join or the end join).
+    GraphJoinWithoutMembers,
+    /// One level of a join of a graph (a `waits_for` or the end join) names the same node twice.
+    GraphJoinMemberRepeated,
+    /// The output of the end of a graph is a node that gives no value (a sleep or a join).
+    OutputNodeHasNoValue,
+    /// A node input reads the value of a node that gives no value (a sleep or a join).
+    NodeValueOfNodeWithoutValue,
 }
 
 impl CheckProblemCode {
@@ -852,7 +861,7 @@ pub enum CheckSeverity {
 }
 
 /// One problem or finding: its code, its severity, its subject (a definition or a setting) and what to fix.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ConfigProblem {
     pub code: CheckProblemCode,
@@ -881,7 +890,7 @@ impl std::fmt::Display for CheckSubject {
 /// `check` passed: the definitions checked and the graph builders run on their check inputs. `findings` lists what it
 /// could not check (each with `CheckSeverity::Finding`, for example a body with no source). `Display` lists every
 /// default that a definition uses: queue, retry, retention, cancel grace.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct CheckPassed {
     pub definitions: u32,

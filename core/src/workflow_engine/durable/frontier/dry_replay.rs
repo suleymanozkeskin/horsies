@@ -251,7 +251,12 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         origin,
         root_origin,
     } = parts;
-    let state = WorkflowRunState::from_db_code(row.state);
+    let Some(state) = WorkflowRunState::from_db_code(row.state) else {
+        panic!(
+            "durable run {} has the state {}, outside its CHECK",
+            inputs.run.workflow_run_id, row.state
+        );
+    };
     DurableContext {
         pool: Arc::clone(inputs.pool),
         log: inputs.log,
@@ -291,7 +296,7 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
 fn begun_of(
     row: &super::DurableRunRow,
     run: WorkflowRunLocation,
-    state: Option<WorkflowRunState>,
+    state: WorkflowRunState,
 ) -> BegunWakeUp {
     BegunWakeUp {
         workflow_run_id: run.workflow_run_id,
@@ -299,7 +304,7 @@ fn begun_of(
         worker_id: 0,
         claim_generation: 0,
         began_at: chrono::Utc::now(),
-        run_state: state.unwrap_or(WorkflowRunState::Active),
+        run_state: state,
         workflow_version_id: row.workflow_version_id,
         pending_version_id: None,
         form: crate::broker::registries::WorkflowForm::DurableFunction,

@@ -10,10 +10,10 @@ use horsies_core::client::{
     AppDatabaseManifest, AppDatabasesManifest, ChildLaunchSettings, ChildProcessStartSettings,
     ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat, MetricsPort,
     OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports, PreloadSettings,
-    ProcessExit, QueueCapSettings, QueueSettings, RecycleAboveMemory, RecycleAfterCount,
-    RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings, SendsAndStarts,
-    SessionConnection, SharedProcessSettings, SharedProcessesSettings, TelemetrySettings,
-    WorkerChoice, WorkerSettings, WorkflowPolicySettings,
+    ProcessExit, RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
+    RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection, SharedProcessSettings,
+    SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
+    WorkflowPolicySettings,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::core_database_url;
@@ -70,10 +70,11 @@ pub enum RelayWakeDto {
     Poll { every_micros: u64 },
 }
 
+/// The worker of the config. It serves every queue of the definitions: the
+/// queues are part of the definitions bundle, never of the worker.
 #[derive(Debug, Deserialize)]
 pub struct WorkerDto {
     pub name: String,
-    pub queues: Vec<QueueDto>,
     pub launch: ChildLaunchDto,
     pub isolated: Option<IsolatedDto>,
     pub shared_async: Option<SharedDto>,
@@ -87,13 +88,6 @@ pub struct WorkerDto {
     pub liveness_margin_us: u64,
     pub shutdown_wait_limit_us: u64,
     pub parent_cpu: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct QueueDto {
-    pub name: String,
-    pub priority: u32,
-    pub cap: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -264,20 +258,8 @@ fn convert_app_databases(
 }
 
 fn convert_worker_settings(dto: WorkerDto) -> Result<WorkerSettings, String> {
-    let queues = dto
-        .queues
-        .into_iter()
-        .map(|q| QueueSettings {
-            name: q.name,
-            priority: q.priority,
-            cap: match q.cap {
-                Some(n) => QueueCapSettings::AtMost(n),
-                None => QueueCapSettings::Unlimited,
-            },
-        })
-        .collect();
     let launch = convert_child_launch(dto.launch)?;
-    let mut settings = WorkerSettings::with_defaults(dto.name, queues, launch);
+    let mut settings = WorkerSettings::with_defaults(dto.name, launch);
     settings.isolated = match dto.isolated {
         Some(iso) => IsolatedProcessesSettings::Processes {
             count: iso.count,

@@ -37,7 +37,7 @@ use crate::broker::workflow_start::{
     prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
     StartWorkflowItemOutcome, WorkflowStartItem,
 };
-use crate::catalog::{AttemptEndedBy, BuiltInCode, CancelCause, SeatEndCode};
+use crate::catalog::{AttemptEndedBy, BuiltInCode, CancelCause, DeadlineCause, SeatEndCode};
 use crate::core::history::commands::CoverageOptions;
 use crate::core::lifecycle::attempt::AttemptFence;
 use crate::core::value_codec::{
@@ -458,8 +458,12 @@ fn registration_request(
         .iter()
         .map(|c| c.as_str().to_owned())
         .collect();
-    for c in CancelCause::ALL {
-        let s = c.as_str().to_owned();
+    let causes = CancelCause::ALL
+        .iter()
+        .map(|cause| cause.as_str())
+        .chain(DeadlineCause::ALL.iter().map(|cause| cause.as_str()));
+    for cause in causes {
+        let s = cause.to_owned();
         if !error_codes.contains(&s) {
             error_codes.push(s);
         }

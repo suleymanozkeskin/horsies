@@ -114,7 +114,7 @@ fn task_facts_with_no_optional_fact() -> PublicTaskRunFacts {
     PublicTaskRunFacts {
         task_run_id: id(1),
         task_name: "orders.charge".to_owned(),
-        queue: RunQueue::NotQueued,
+        queue: RunQueue::InlineStep,
         operation_key: OperationKey::of_chain_root(id(1)),
         idempotency_key: None,
         priority: 0,

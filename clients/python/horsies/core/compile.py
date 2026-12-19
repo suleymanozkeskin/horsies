@@ -41,7 +41,7 @@ from horsies.core.codec import (
     encode_value,
     extract_declared_error_payload,
 )
-from horsies.core.retry_wire import retry_dict, retry_entry_code, td_us
+from horsies.core.retry_wire import retry_declaration, td_us
 from horsies.core.worker.child_entry import child_launch_arguments
 from horsies.core.worker.rerun_entry import read_worker_entry
 from horsies.core.settings import app_locator_from_environment
@@ -69,8 +69,8 @@ if TYPE_CHECKING:
         EndHook,
         Graph,
         KeyedRunLimit,
+        Queue,
         Retention,
-        Retry,
         RunLimit,
         Schedule,
         Task,
@@ -86,15 +86,6 @@ def _retention_dict(ret: Retention) -> BridgeDict:
     if ret._days is None:
         return {'kind': 'FOREVER'}
     return {'kind': 'PERIOD', 'days': ret._days}
-
-
-def _retry_check_entries(retry: Retry | None) -> list[dict[str, str]] | None:
-    if retry is None or retry._kind == 'NONE':
-        return None
-    return [
-        {'kind': 'BUILT_IN' if isinstance(item, BuiltInCode) else 'DECLARED', 'code': retry_entry_code(item)}
-        for item in retry._on
-    ]
 
 
 def _run_limit_binding(rl: RunLimit | KeyedRunLimit | None) -> dict[str, str] | None:
@@ -145,42 +136,40 @@ def _compile_cluster_settings(cluster: Cluster | None) -> BridgeDict:
     }
 
 
-def _collect_queues(definitions: Definitions) -> list[BridgeDict]:
+def _queue_declaration(queue: Queue) -> BridgeDict:
+    """A queue as the definitions declare it: its priority and its cap as given (the check of the core refuses a number
+    outside its bound). A Python cap names no stripes: the permit pool has the default stripes."""
+    limit = queue._cap._limit
+    return {
+        'name': queue.name,
+        'priority': queue._priority,
+        'cap': None if limit is None else {'limit': limit, 'stripes': None},
+    }
+
+
+def _queue_declarations(definitions: Definitions) -> list[BridgeDict]:
+    """The queues that the tasks and the workflows of `definitions` name, each name once (the first queue of a name)."""
     from horsies._definitions import Task
 
     seen: dict[str, BridgeDict] = {}
     for t in definitions._tasks:
-        if isinstance(t, Task):
-            q = t._execution.queue
-            if q.name not in seen:
-                seen[q.name] = {'name': q.name, 'priority': q._priority, 'cap': q._cap._limit}
+        if isinstance(t, Task) and t._execution.queue.name not in seen:
+            seen[t._execution.queue.name] = _queue_declaration(t._execution.queue)
     for wf in definitions._workflows:
         # SAFETY: `AnyWorkflow` has one subclass, `_WorkflowBase`, whose subclasses are `DurableFunction` and `Graph`; `WorkflowDefinition` is that union.
         wf_impl = cast('WorkflowDefinition', wf)
-        q = wf_impl._execution.queue
-        if q.name not in seen:
-            seen[q.name] = {'name': q.name, 'priority': q._priority, 'cap': q._cap._limit}
+        if wf_impl._execution.queue.name not in seen:
+            seen[wf_impl._execution.queue.name] = _queue_declaration(wf_impl._execution.queue)
     return list(seen.values())
-
-
-def _collect_queue_declarations(definitions: Definitions) -> list[BridgeDict]:
-    return [
-        {
-            'name': q['name'],
-            'priority': q['priority'],
-            'permit_limit': q['cap'],
-            'stripe_count': None,
-        }
-        for q in _collect_queues(definitions)
-    ]
 
 
 def compile_app_definitions(
     definitions: Definitions,
     *,
     cluster: Cluster | None = None,
-) -> tuple[BridgeDict, list[BridgeDict]]:
-    """Compile `Definitions` into `(app_definitions_dict, task_checks_list)` for core."""
+) -> BridgeDict:
+    """The definitions as the client declares them, for the check of the core: every number and every task option as
+    given (the check owns each bound), the retry codes and the declared error codes with each task. Pure."""
     from horsies._definitions import DatabaseStepTask, DurableFunction, RunLimit, Task, retention_of
 
     ret_seen: set[tuple[str, str, int | None]] = set()
@@ -188,7 +177,6 @@ def compile_app_definitions(
     error_codes_seen: set[str] = set()
     run_limits_seen: dict[str, BridgeDict] = {}
     tasks_list: list[BridgeDict] = []
-    task_checks: list[BridgeDict] = []
     workflows_by_name: dict[str, BridgeDict] = {}
     workflow_versions: list[BridgeDict] = []
     code_schedules: list[BridgeDict] = []
@@ -236,17 +224,9 @@ def compile_app_definitions(
                     'run_limit': _run_limit_binding(t._run_limit),
                     'timeout_micros': td_us(t._timeout),
                     'cancel_grace_micros': None if t._execution._cancel_grace is None else td_us(t._execution._cancel_grace),
-                    'retry': retry_dict(t._retry),
+                    'retry': retry_declaration(t._retry),
                     'declared_error_codes': decl_codes,
                     'published_value_names': [p.name for p in t._published],
-                }
-            )
-            task_checks.append(
-                {
-                    'task_name': t.name,
-                    'timeout_us': td_us(t._timeout),
-                    'declared_error_codes': decl_codes,
-                    'retry_codes': _retry_check_entries(t._retry),
                 }
             )
         elif isinstance(t, DatabaseStepTask):
@@ -257,17 +237,9 @@ def compile_app_definitions(
                     'kind': 'DATABASE_STEP',
                     'name': t.name,
                     'timeout_micros': td_us(t._timeout),
-                    'retry': retry_dict(t._retry),
+                    'retry': retry_declaration(t._retry),
                     'declared_error_codes': decl_codes,
                     'published_value_names': [],
-                }
-            )
-            task_checks.append(
-                {
-                    'task_name': t.name,
-                    'timeout_us': td_us(t._timeout),
-                    'declared_error_codes': decl_codes,
-                    'retry_codes': _retry_check_entries(t._retry),
                 }
             )
 
@@ -330,7 +302,7 @@ def compile_app_definitions(
             code_schedules.append(code_schedule)
 
     app_defs: BridgeDict = {
-        'queues': _collect_queue_declarations(definitions),
+        'queues': _queue_declarations(definitions),
         'retention_classes': retention_classes,
         'error_codes': sorted(error_codes_seen),
         'run_limits': list(run_limits_seen.values()),
@@ -340,7 +312,7 @@ def compile_app_definitions(
         'code_schedules': code_schedules,
         'cluster_settings': _compile_cluster_settings(cluster),
     }
-    return app_defs, task_checks
+    return app_defs
 
 
 def _declared_buffer_limit(signal_cls: type[object]) -> int:
@@ -727,7 +699,6 @@ def _default_child_launch() -> BridgeDict:
 
 
 def compile_client_config(
-    definitions: Definitions,
     *,
     database: Database,
     worker: Worker | None,
@@ -761,7 +732,6 @@ def compile_client_config(
     if worker is not None:
         worker_dict = {
             'name': worker._name,
-            'queues': _collect_queues(definitions),
             'launch': _default_child_launch(),
             'isolated': None
             if worker._isolated is None
@@ -975,7 +945,7 @@ def _enrich_workflow_version_targets(
 
 
 def compile_check_inputs(definitions: Definitions) -> BridgeDict:
-    app_defs, task_checks = compile_app_definitions(definitions)
+    app_defs = compile_app_definitions(definitions)
     found = run_client_checks(definitions)
     blueprints, body_scans, host_problems = found.blueprints, found.body_scans, found.host_problems
     _enrich_workflow_version_targets(app_defs, definitions, blueprints, body_scans)
@@ -985,7 +955,6 @@ def compile_check_inputs(definitions: Definitions) -> BridgeDict:
         'definitions': app_defs,
         'host_problems': host_problems,
         'blueprints': blueprints,
-        'task_checks': task_checks,
         'body_scans': body_scans,
     }
 
@@ -1003,13 +972,12 @@ def compile_client_inputs(
     give_up_after: timedelta | None,
 ) -> BridgeDict:
     cluster = worker._cluster if worker is not None else None
-    app_defs, task_checks = compile_app_definitions(definitions, cluster=cluster)
+    app_defs = compile_app_definitions(definitions, cluster=cluster)
     found = run_client_checks(definitions)
     blueprints, body_scans, host_problems = found.blueprints, found.body_scans, found.host_problems
     _enrich_workflow_version_targets(app_defs, definitions, blueprints, body_scans)
     code = compile_app_code(definitions, worker=worker, value_codec=value_codec)
     config = compile_client_config(
-        definitions,
         database=database,
         worker=worker,
         scheduler=scheduler,
@@ -1024,13 +992,12 @@ def compile_client_inputs(
         'definitions': app_defs,
         'host_problems': host_problems,
         'blueprints': blueprints,
-        'task_checks': task_checks,
         'body_scans': body_scans,
     }
 
 
 def compile_test_runtime_inputs(definitions: Definitions) -> BridgeDict:
-    app_defs, task_checks = compile_app_definitions(definitions)
+    app_defs = compile_app_definitions(definitions)
     found = run_client_checks(definitions)
     blueprints, body_scans, host_problems = found.blueprints, found.body_scans, found.host_problems
     _enrich_workflow_version_targets(app_defs, definitions, blueprints, body_scans)
@@ -1040,7 +1007,6 @@ def compile_test_runtime_inputs(definitions: Definitions) -> BridgeDict:
         'definitions': app_defs,
         'host_problems': host_problems,
         'blueprints': blueprints,
-        'task_checks': task_checks,
         'body_scans': body_scans,
     }
 
@@ -1142,13 +1108,16 @@ def client_refusal(
     give_up_after: timedelta | None = None,
     settings: ClientSettings | None = None,
 ) -> InvalidConfig | None:
-    """`InvalidConfig` when a value is outside the bound the core stores, else `None`.
+    """`InvalidConfig` for a problem that the core check cannot see, else `None`.
 
-    It checks `give_up_after`, the bounds of the tasks and queues of `definitions` (`definition_bound_problems`), and,
-    when `settings` is given, the bounds of the settings of the app (`config_bound_problems`). Every problem is in
-    the one refusal, after the problems that the core finds in the definitions, so the definitions are refused all at
-    once. A schedule pattern that the core cannot parse is refused with these bounds and without the core check of the
-    definitions (`schedule_pattern_refusal`): the core builds its checks from parsed patterns. A host problem is not decided here: `create` sends it, and the core gives it its severity. Pure, no I/O.
+    It checks `give_up_after`, the definitions that the core cannot read (`definition_bounds`: a name that UTF-8 cannot
+    encode, an error code that is not text), and, when `settings` is given, the settings of the app that the bridge
+    reads in a fixed width (`config_bound_problems`). The core owns every bound of the definitions: it reads each
+    declared number wide and refuses it at its check. Every problem is in the one refusal, after the problems that the
+    core finds in the definitions, so the definitions are refused all at once. A schedule pattern that the core cannot
+    parse is refused with these problems and without the core check of the definitions (`schedule_pattern_refusal`):
+    the core builds its checks from parsed patterns. A host problem is not decided here: `create` sends it, and the
+    core gives it its severity. Pure, no I/O.
     """
     from horsies._app import InvalidConfig as PublicInvalidConfig
 
@@ -1156,11 +1125,10 @@ def client_refusal(
     given_up = give_up_after_problem(give_up_after)
     if given_up is not None:
         bounds.append(given_up)
-    worker_configured = settings is not None and settings.config['worker'] is not None
-    definition_found = definition_bounds(definitions, queues_checked_by_core=worker_configured)
+    definition_found = definition_bounds(definitions)
     bounds.extend(definition_found.problems)
     if settings is not None:
-        bounds.extend(config_bound_problems(settings.config, settings.cluster_settings))
+        bounds.extend(config_bound_problems(settings.config))
     pattern_refusal = schedule_pattern_refusal(definitions, call)
     if pattern_refusal is not None:
         refused = (*pattern_refusal.problems, *bounds)
@@ -1178,15 +1146,13 @@ def client_refusal(
 
 @dataclasses.dataclass(frozen=True)
 class ClientSettings:
-    """The compiled settings of an app, as the bound check reads them: the config of the client and the cluster
-    settings of its worker."""
+    """The compiled settings of an app, as the bound check reads them: the config of the client. The cluster settings
+    are part of the definitions, whose bounds the core checks."""
 
     config: Mapping[str, object]
-    cluster_settings: Mapping[str, object]
 
 
 def client_settings_of(
-    definitions: Definitions,
     *,
     database: Database,
     worker: Worker | None,
@@ -1199,7 +1165,6 @@ def client_settings_of(
     """The compiled settings of the arguments of `create`. Pure."""
     return ClientSettings(
         config=compile_client_config(
-            definitions,
             database=database,
             worker=worker,
             scheduler=scheduler,
@@ -1208,7 +1173,6 @@ def client_settings_of(
             refuse_sends_and_starts=refuse_sends_and_starts,
             give_up_after=give_up_after,
         ),
-        cluster_settings=_compile_cluster_settings(worker._cluster if worker is not None else None),
     )
 
 

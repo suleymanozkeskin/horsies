@@ -18,8 +18,8 @@ use horsies_core::client::{
     AppDatabaseManifest, AppDatabasesManifest, ChildLaunchSettings, ChildProcessStartSettings,
     ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat, MetricsPort,
     OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports, PreloadSettings,
-    ProcessExit, QueueCapSettings, QueueSettings, RecycleAboveMemory, RecycleAfterCount,
-    RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings, SendsAndStarts,
+    ProcessExit, RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
+    RelayWakeManifest, SchedulerSettings, SendsAndStarts,
     SessionConnection, SharedProcessSettings, SharedProcessesSettings, TelemetrySettings,
     WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
@@ -136,9 +136,8 @@ fn parse_relay_wake(dict: &Bound<'_, PyDict>) -> PyResult<RelayWakeManifest> {
 
 fn parse_worker_settings(dict: &Bound<'_, PyDict>) -> PyResult<WorkerSettings> {
     let name = req_str(dict, "name")?;
-    let queues = parse_queue_settings(&req_list(dict, "queues")?)?;
     let launch = parse_child_launch(&req_dict(dict, "launch")?)?;
-    let mut settings = WorkerSettings::with_defaults(name, queues, launch);
+    let mut settings = WorkerSettings::with_defaults(name, launch);
     settings.isolated = parse_isolated(opt_dict(dict, "isolated")?.as_ref())?;
     settings.shared_async = parse_shared(opt_dict(dict, "shared_async")?.as_ref())?;
     settings.shared_thread = parse_shared(opt_dict(dict, "shared_thread")?.as_ref())?;
@@ -214,25 +213,6 @@ fn parse_workflow_policy(dict: Option<&Bound<'_, PyDict>>) -> PyResult<WorkflowP
         wake_up_time_slice: micros_duration(req_u64(dict, "wake_up_time_slice_us")?),
         linger: micros_duration(req_u64(dict, "linger_us")?),
     })
-}
-
-fn parse_queue_settings(list: &Bound<'_, PyList>) -> PyResult<Vec<QueueSettings>> {
-    let mut out = Vec::with_capacity(list.len());
-    for item in list.iter() {
-        let d = item
-            .cast::<PyDict>()
-            .map_err(|_| PyValueError::new_err("queue entry must be dict"))?;
-        let cap = match opt_u32(d, "cap")? {
-            Some(n) => QueueCapSettings::AtMost(n),
-            None => QueueCapSettings::Unlimited,
-        };
-        out.push(QueueSettings {
-            name: req_str(d, "name")?,
-            priority: req_u32(d, "priority")?,
-            cap,
-        });
-    }
-    Ok(out)
 }
 
 fn parse_child_launch(dict: &Bound<'_, PyDict>) -> PyResult<ChildLaunchSettings> {

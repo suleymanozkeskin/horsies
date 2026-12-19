@@ -573,10 +573,11 @@ COMMENT ON CONSTRAINT horsies_workflow_runs_pending_move ON horsies_workflow_run
 COMMENT ON CONSTRAINT horsies_workflow_runs_fire_by_origin ON horsies_workflow_runs IS 'readable form: (origin = 2) = (fired_by IS NOT NULL) AND (origin = 2) = (skipped_before IS NOT NULL) AND (fired_by IS NULL OR fired_by IN (1, 2)) AND (fired_by IS NOT NULL AND fired_by = 2) = (fire_command_id IS NOT NULL) AND (skipped_before IS NULL OR skipped_before >= 0)';
 COMMENT ON CONSTRAINT horsies_workflow_runs_origin_shape ON horsies_workflow_runs IS 'readable form: origin IN (1, 2, 3, 4, 5, 6, 7) AND (origin = 3) = (parent_workflow_run_id IS NOT NULL) AND (origin <> 2 OR key_digest IS NULL) AND (origin = 4) = (rerun_of_workflow_run_id IS NOT NULL) AND (rerun_of_workflow_run_id IS NULL) = (rerun_root_workflow_run_id IS NULL) AND (origin IN (5, 7)) = (started_by_workflow_run_id IS NOT NULL) AND (origin = 5) = (started_by_step_seq IS NOT NULL) AND (origin = 6) = (hook_of_workflow_run_id IS NOT NULL) AND (origin = 6) = (hook_index IS NOT NULL) AND (hook_of_step_seq IS NULL OR origin = 6) AND (hook_index IS NULL OR hook_index BETWEEN 1 AND 8)';
 
--- horsies_workflow_run_steps: 15 of 27 CHECKs in form A
+-- horsies_workflow_run_steps: 16 of 28 CHECKs in form A
 ALTER TABLE horsies_workflow_run_steps
     DROP CONSTRAINT horsies_workflow_run_steps_task_by_kind,
     DROP CONSTRAINT horsies_workflow_run_steps_target_by_kind,
+    DROP CONSTRAINT horsies_workflow_run_steps_limit_key_by_kind,
     DROP CONSTRAINT horsies_workflow_run_steps_due_by_kind,
     DROP CONSTRAINT horsies_workflow_run_steps_signals_by_kind,
     DROP CONSTRAINT horsies_workflow_run_steps_durable_wait_kinds,
@@ -594,6 +595,8 @@ ALTER TABLE horsies_workflow_run_steps
     ADD CONSTRAINT horsies_workflow_run_steps_task_by_kind CHECK (task_run_id IS NULL OR kind = ANY ('{1,2,3,7,18}'::smallint[])),
     -- readable: target_workflow_run_id IS NULL OR kind IN (7, 12, 16, 19)
     ADD CONSTRAINT horsies_workflow_run_steps_target_by_kind CHECK (target_workflow_run_id IS NULL OR kind = ANY ('{7,12,16,19}'::smallint[])),
+    -- readable: limit_key_digest IS NULL OR (kind IN (1, 4) AND segment IS NULL)
+    ADD CONSTRAINT horsies_workflow_run_steps_limit_key_by_kind CHECK (limit_key_digest IS NULL OR (kind = ANY ('{1,4}'::smallint[]) AND segment IS NULL)),
     -- readable: due_at IS NULL OR kind IN (5, 6, 13, 14)
     ADD CONSTRAINT horsies_workflow_run_steps_due_by_kind CHECK (due_at IS NULL OR kind = ANY ('{5,6,13,14}'::smallint[])),
     -- readable: signal_name_ids IS NULL OR kind IN (6, 13, 14)
@@ -694,6 +697,7 @@ ALTER TABLE horsies_workflow_run_steps
                        AND static_input IS NULL));
 COMMENT ON CONSTRAINT horsies_workflow_run_steps_task_by_kind ON horsies_workflow_run_steps IS 'readable form: task_run_id IS NULL OR kind IN (1, 2, 3, 7, 18)';
 COMMENT ON CONSTRAINT horsies_workflow_run_steps_target_by_kind ON horsies_workflow_run_steps IS 'readable form: target_workflow_run_id IS NULL OR kind IN (7, 12, 16, 19)';
+COMMENT ON CONSTRAINT horsies_workflow_run_steps_limit_key_by_kind ON horsies_workflow_run_steps IS 'readable form: limit_key_digest IS NULL OR (kind IN (1, 4) AND segment IS NULL)';
 COMMENT ON CONSTRAINT horsies_workflow_run_steps_due_by_kind ON horsies_workflow_run_steps IS 'readable form: due_at IS NULL OR kind IN (5, 6, 13, 14)';
 COMMENT ON CONSTRAINT horsies_workflow_run_steps_signals_by_kind ON horsies_workflow_run_steps IS 'readable form: signal_name_ids IS NULL OR kind IN (6, 13, 14)';
 COMMENT ON CONSTRAINT horsies_workflow_run_steps_durable_wait_kinds ON horsies_workflow_run_steps IS 'readable form: kind NOT IN (7, 10, 11, 12, 13, 14, 15, 16, 18, 19) OR segment IS NOT NULL';

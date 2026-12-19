@@ -48,6 +48,8 @@ pub mod replay;
 #[cfg(test)]
 mod replay_test_op_tests;
 #[cfg(test)]
+mod return_settle_tests;
+#[cfg(test)]
 mod run_end_tests;
 pub mod segments;
 #[cfg(test)]
@@ -101,7 +103,7 @@ pub(crate) use frontier::{
 };
 pub use frontier::{
     DurableChildRequest, DurableSleepRequest, DurableTaskRequest, DurableWakeUpReport, RecordBegun,
-    RecordComputed, RecordSlot,
+    RecordComputed, RecordSlot, SegmentLoad,
 };
 pub(crate) use inline_step::{execute_inline_step, reconcile_lost_inline_steps_in_tx};
 pub use inline_step::{
@@ -169,6 +171,31 @@ pub enum DurableStepKind {
 impl DurableStepKind {
     pub const fn to_db_code(self) -> i16 {
         self as i16
+    }
+
+    /// Whether a step of this kind succeeds with no outcome row: a sleep and
+    /// a `stop_steps` end with no value. Pure.
+    pub const fn succeeds_without_outcome_row(self) -> bool {
+        match self {
+            Self::Sleep | Self::StopSteps => true,
+            Self::QueuedTask
+            | Self::InlineTask
+            | Self::DatabaseTask
+            | Self::ChildWorkflow
+            | Self::SignalWait
+            | Self::RecordedCommand
+            | Self::PublishedValue
+            | Self::RecordedValue
+            | Self::SignalReply
+            | Self::RecordedRead
+            | Self::SignalOrStart
+            | Self::WaitFirst
+            | Self::WaitAll
+            | Self::Signal
+            | Self::JoinNode
+            | Self::Send
+            | Self::Start => false,
+        }
     }
 
     pub const fn from_db_code(code: i16) -> Option<Self> {
@@ -673,6 +700,11 @@ pub enum DurableTurnOutcome {
         steps_recorded: i32,
     },
     LostClaim,
+    /// The release of the wake-up found its entry gone.
+    WakeUpAbsent,
+    /// The release of the wake-up found the run ended: it deleted the
+    /// claimed entry and returned its permits.
+    RunEndedAtRelease,
     RunAbsent,
 }
 

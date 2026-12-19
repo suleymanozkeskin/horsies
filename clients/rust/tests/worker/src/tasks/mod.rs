@@ -15,6 +15,7 @@ pub mod cancel;
 pub mod classes;
 pub mod custom;
 pub mod fencing;
+pub mod limits;
 pub mod recovery;
 pub mod retry;
 pub mod scheduled;
@@ -27,6 +28,7 @@ pub fn definitions(instance: Instance) -> Definitions {
         Instance::CustomQueues => custom_definitions(),
         Instance::RecoveryQueues => recovery_queue_definitions(),
         Instance::Scheduler => add_scheduler_definitions(default_definitions()),
+        Instance::QueuePriorityOutOfBound => Definitions::new().task::<custom::PriorityZeroTask>(),
         Instance::Default
         | Instance::ClusterCap
         | Instance::Recovery
@@ -110,6 +112,9 @@ fn default_definitions() -> Definitions {
         .graph::<subworkflow::ParentGraph>()
         .graph::<subworkflow::GrandparentGraph>()
         .durable_function::<subworkflow::DurableParentWf>()
+        // A run limit keyed by an input field, on a send and on a durable step
+        .task::<limits::KeyedWork>()
+        .durable_function::<limits::KeyedStepFlow>()
 }
 
 fn custom_definitions() -> Definitions {

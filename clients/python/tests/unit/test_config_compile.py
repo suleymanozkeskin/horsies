@@ -121,7 +121,6 @@ def test_database_repr_does_not_leak_password() -> None:
 
 
 def _compile_cfg(
-    defs: Definitions | None = None,
     *,
     database: Database | None = None,
     worker: Worker | None = None,
@@ -131,7 +130,6 @@ def _compile_cfg(
     refuse_sends_and_starts: bool = False,
 ) -> BridgeDict:
     return compile_mod.compile_client_config(
-        defs or _sample_defs(),
         database=database or Database(url=_VALID_URL),
         worker=worker,
         scheduler=scheduler,
@@ -243,7 +241,7 @@ def test_compile_cluster_settings_and_cap(cap: Cap, expected_cap: int | None) ->
         batches_at_once=64,
         lock_entries_for_other_apps=128,
     )
-    app_defs, _checks = compile_mod.compile_app_definitions(_sample_defs(), cluster=cluster)
+    app_defs = compile_mod.compile_app_definitions(_sample_defs(), cluster=cluster)
     cl_cfg: Any = app_defs['cluster_settings']
     assert cl_cfg['stored_value_limit'] == 2 * 1024 * 1024
     if expected_cap is None:
@@ -319,23 +317,20 @@ def test_compile_app_definitions_microsecond_retry() -> None:
         _ = attempt
         return Ok(x)
 
-    app_defs, _checks = compile_mod.compile_app_definitions(Definitions(tasks=(t_fixed, t_exp)))
+    app_defs = compile_mod.compile_app_definitions(Definitions(tasks=(t_fixed, t_exp)))
     tasks: Any = app_defs['tasks']
     by_name = {t['name']: t for t in tasks}
     assert by_name['fixed_retry']['retry'] == {
-        'kind': 'FIXED',
-        'intervals_us': [1_250_000],
-        'max_retries': 3,
-        'jitter_pct': 10,
-        'retry_for': ['TEMP_FAIL'],
+        'codes': [{'kind': 'DECLARED', 'code': 'TEMP_FAIL'}],
+        'max_attempts': 4,
+        'jitter_percent': 10,
+        'backoff': {'kind': 'FIXED', 'intervals_micros': [1_250_000]},
     }
     assert by_name['exp_retry']['retry'] == {
-        'kind': 'EXPONENTIAL',
-        'base_us': 1_500_000,
-        'max_retries': 4,
-        'jitter_pct': 25,
-        'max_delay_us': 20_500_000,
-        'retry_for': ['TEMP_FAIL'],
+        'codes': [{'kind': 'DECLARED', 'code': 'TEMP_FAIL'}],
+        'max_attempts': 5,
+        'jitter_percent': 25,
+        'backoff': {'kind': 'EXPONENTIAL', 'base_micros': 1_500_000, 'max_delay_micros': 20_500_000},
     }
 
 

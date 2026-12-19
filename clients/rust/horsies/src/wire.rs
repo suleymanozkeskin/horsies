@@ -489,37 +489,42 @@ pub(crate) fn run_limit_wire_of(
     Ok(Some(match &limit.scope {
         ScopeData::WholeLimit => RunLimitWire::Whole { limit: name },
         ScopeData::CreatingRun => RunLimitWire::CreatingRun { limit: name },
-        ScopeData::InputField { field, key } => {
-            let value = match key {
-                KeyFn::Text(key) => key(input).map(|text| serde_json::to_vec(&text)),
-                KeyFn::Int(key) => key(input).map(|number| serde_json::to_vec(&number)),
-            };
-            let bytes = match value {
-                Some(Ok(bytes)) => bytes,
-                Some(Err(cause)) => {
-                    return Err(invalid_call(
-                        call,
-                        InvalidCallCode::InputRefused,
-                        "input",
-                        cause.to_string(),
-                    ));
-                }
-                None => {
-                    return Err(invalid_call(
-                        call,
-                        InvalidCallCode::InputRefused,
-                        "input",
-                        "the run limit key reads another input type",
-                    ));
-                }
-            };
-            RunLimitWire::InputField {
-                limit: name,
-                field: text(call, "input", field)?,
-                value: user_json(call, "input", bytes)?,
-            }
-        }
+        ScopeData::InputField { field, key } => RunLimitWire::InputField {
+            limit: name,
+            field: text(call, "input", field)?,
+            value: user_json(call, "input", limit_key_json_of(call, key, input)?)?,
+        },
     }))
+}
+
+/// The plain canonical JSON of the key value that the key function `key` of a run limit gives for `input`: the bytes
+/// of every path that keys a run by an input field (a send, a recorded call, a durable step, a graph node).
+///
+/// Errors: `INPUT_REFUSED` when the key function reads another input type, or its text has no JSON form.
+pub(crate) fn limit_key_json_of(
+    call: CallName,
+    key: &KeyFn,
+    input: &dyn Any,
+) -> Result<Vec<u8>, InvalidCall> {
+    let value = match key {
+        KeyFn::Text(key) => key(input).map(|text| serde_json::to_vec(&text)),
+        KeyFn::Int(key) => key(input).map(|number| serde_json::to_vec(&number)),
+    };
+    match value {
+        Some(Ok(bytes)) => Ok(bytes),
+        Some(Err(cause)) => Err(invalid_call(
+            call,
+            InvalidCallCode::InputRefused,
+            "input",
+            cause.to_string(),
+        )),
+        None => Err(invalid_call(
+            call,
+            InvalidCallCode::InputRefused,
+            "input",
+            "the run limit key reads another input type",
+        )),
+    }
 }
 
 /// The encoded input of a call as a stored-value request member, or why it does not encode.
@@ -609,7 +614,7 @@ pub(crate) fn send_task_request<In: 'static, T, E>(
     let (task, item) = task_target_and_item(specs, call, key, name_of_call)?;
     Ok(SendTaskRequest {
         task,
-        trace: None,
+        trace: crate::trace_context::send_trace(name_of_call, "input")?,
         item,
     })
 }
@@ -641,7 +646,7 @@ pub(crate) fn send_task_batch_request<In: 'static, T, E>(
     match target {
         Some(task) => Ok(SendTaskBatchRequest {
             task,
-            trace: None,
+            trace: crate::trace_context::send_trace(call_name, "input")?,
             items: self::items(call_name, "items", items)?,
         }),
         None => Err(invalid_call(
@@ -718,7 +723,7 @@ pub(crate) fn start_workflow_request<S: StartCall>(
     let (workflow, item) = workflow_target_and_item(specs, call, key, name_of_call)?;
     Ok(StartWorkflowRequest {
         workflow,
-        trace: None,
+        trace: crate::trace_context::send_trace(name_of_call, "input")?,
         item,
     })
 }
@@ -751,7 +756,7 @@ pub(crate) fn start_workflow_batch_request<S: StartCall>(
     match target {
         Some(workflow) => Ok(StartWorkflowBatchRequest {
             workflow,
-            trace: None,
+            trace: crate::trace_context::send_trace(call_name, "input")?,
             items: self::items(call_name, "items", items)?,
         }),
         None => Err(invalid_call(
@@ -828,7 +833,7 @@ pub(crate) fn signal_or_start_request<S: StartCall, P: Value, R, K>(
     let signal = signal_wire(call_name, signal)?;
     Ok(SignalOrStartWorkflowRequest {
         workflow,
-        trace: None,
+        trace: crate::trace_context::send_trace(call_name, "input")?,
         item,
         signal,
     })
@@ -847,7 +852,7 @@ pub(crate) fn rerun_task_request(
         source: source.to_core(),
         reason,
         key,
-        trace: None,
+        trace: crate::trace_context::send_trace(call, "reason")?,
         run: None,
     })
 }
@@ -865,7 +870,7 @@ pub(crate) fn rerun_workflow_request(
         source: source.to_core(),
         reason,
         key,
-        trace: None,
+        trace: crate::trace_context::send_trace(call, "reason")?,
         run: None,
     })
 }

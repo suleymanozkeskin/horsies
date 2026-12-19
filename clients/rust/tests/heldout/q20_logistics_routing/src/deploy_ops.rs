@@ -44,7 +44,7 @@ pub async fn run_pre_deploy_checks(
 
     let replay = match app.ops().replay_test(max_replay_runs).await.map_err(|reason| to_ops_error(&reason))? {
         ReplayAnswer::ReplayClean { report } => ReplayVerdict::Clean { tested: report.tested },
-        ReplayAnswer::ReplayFoundProblems { groups } => ReplayVerdict::FoundProblems {
+        ReplayAnswer::ReplayFoundProblems { groups, .. } => ReplayVerdict::FoundProblems {
             mismatches: groups
                 .iter()
                 .map(|group| ReplayMismatchSummary {

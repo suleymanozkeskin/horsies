@@ -42,14 +42,11 @@ use crate::broker::terminalization::{
 };
 use crate::broker::workflow_reads::{WorkflowRunLocation, WorkflowStepState};
 use crate::catalog::{
-    AttemptEndedBy, BuiltInCode, CancelCause, DeployCode, InvalidCallCode, QuarantineReason,
-    WorkflowEventKind, WorkflowOrigin, WorkflowRunState,
+    AttemptEndedBy, BuiltInCode, CancelCause, DeployCode, EndingTaskPolicy, InvalidCallCode,
+    QuarantineReason, WorkflowEventKind, WorkflowOrigin, WorkflowRunState,
 };
 use crate::core::defaults::{
     DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN,
-};
-use crate::core::history::identity::keys::{
-    creating_run_limit_key_digest, input_field_limit_key_digest, whole_limit_key_digest,
 };
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRoot, ValueCodec, CODEC_HEADER_PLAIN,
@@ -85,17 +82,19 @@ use crate::workflow_engine::hooks::target_ids::{
 use crate::workflow_engine::join_tree::{
     collect_unsatisfied_leaf_steps, evaluate_join_tree, JoinEval,
 };
+use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, TargetRunLimit};
 use crate::workflow_engine::quarantine::{
     self, quarantine_run_in, CodePlace, DetailProblem, DetailText, QuarantineDetail,
     QuarantineRequest, QuarantineWrite, StepCallKind, UnreadableRecord, WakeUpFence,
 };
+use crate::workflow_engine::run_ending::{ending_command_policy, EndingFacts, EnterEndingAnswer};
 use crate::workflow_engine::step_events::{
     events_leaf_of, record_duplicate_inbox_item_in, DroppedInboxKind, StepEventScope,
 };
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 use crate::workflow_engine::wake_up::{
-    rearm_wake_up, suspend_wake_up, yield_wake_up, BegunWakeUp, RearmWakeUpRequest,
-    SuspendWakeUpRequest, WakeUpReleaseOutcome, YieldWakeUpRequest,
+    rearm_wake_up, suspend_wake_up, yield_wake_up, BegunWakeUp, CleanReleaseOutcome,
+    RearmWakeUpRequest, SuspendWakeUpRequest, WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
 pub(crate) use root_dispatch::owe_start_notices_on_routes_in;
 #[cfg(test)]
@@ -280,6 +279,7 @@ static LOAD_TASK_DISPATCH_META: TypedStatement = TypedStatement::new(
          tn.run_limit_id, \
          tn.run_limit_scope, \
          rl.name AS run_limit_name, \
+         rl.key_field AS run_limit_key_field, \
          q.priority AS queue_priority \
      FROM horsies.horsies_task_names tn \
      LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
@@ -318,6 +318,7 @@ static LOAD_CHILD_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
          wv.run_limit_id, \
          wv.run_limit_scope, \
          rl.name AS run_limit_name, \
+         rl.key_field AS run_limit_key_field, \
          r.route_id, \
          wv.run_deadline_kind, \
          (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000)::int8 AS run_deadline_micros \
@@ -568,6 +569,11 @@ pub enum GraphWakeUpOutcome {
         state: WorkflowRunState,
     },
     LostClaim,
+    /// The release of the wake-up found its entry gone.
+    WakeUpAbsent,
+    /// The release of the wake-up found the run ended: it deleted the
+    /// claimed entry and returned its permits; the end state is not read.
+    RunEndedAtRelease,
     RunAbsent,
 }
 
@@ -603,6 +609,27 @@ struct WorkflowRunLeafRow {
     /// The name of the schedule that fired the run (origin 2).
     schedule_name: Option<String>,
     lineage: crate::workflow_engine::durable::origin::RunLineage,
+}
+
+/// The statement that reads a [`WorkflowRunLeafRow`].
+const LOAD_RUN_LEAF: &str = "graph_steps_load_run_leaf";
+
+impl WorkflowRunLeafRow {
+    /// The end and the task policy of this run in ending (state 4 or 5), as
+    /// read or as the slice changed them with the state. Pure.
+    ///
+    /// Errors: [`BrokerError::RowDecode`] naming the run when the state is no
+    /// ending state or a fact is missing (see [`EndingFacts::of_run`]).
+    fn ending_facts(&self) -> Result<EndingFacts, BrokerError> {
+        EndingFacts::of_run(
+            LOAD_RUN_LEAF,
+            self.id,
+            self.state,
+            self.intended_end,
+            self.ending_task_policy,
+        )
+        .map_err(BrokerError::from)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -644,6 +671,11 @@ struct StepRow {
     succeeded_dependencies: i16,
     failed_dependencies: i16,
     static_input: Option<Vec<u8>>,
+    /// The key of the step's run under a run limit keyed by an input field,
+    /// made at the build from the key value that the graph gives for the
+    /// node; `None` for a step whose target names another limit or none.
+    /// The build writes it with the row; no slice changes it.
+    limit_key_digest: Option<Uuid>,
     signal_wait: Option<StepSignalWait>,
     dirty: bool,
 }
@@ -664,6 +696,25 @@ struct TaskDispatchMeta {
     run_limit_id: Option<i32>,
     run_limit_scope: Option<i16>,
     run_limit_name: Option<String>,
+    run_limit_key_field: Option<String>,
+}
+
+impl TaskDispatchMeta {
+    /// The run limit that the task names, read once from its registry
+    /// columns. Pure.
+    ///
+    /// Errors: the [`TargetRunLimit::of_columns`] contract errors.
+    fn run_limit(&self, task_name: &str) -> Result<Option<TargetRunLimit<'_>>, BrokerError> {
+        TargetRunLimit::of_columns(
+            &format!("task {task_name:?}"),
+            RegisteredLimitColumns {
+                run_limit_id: self.run_limit_id,
+                scope: self.run_limit_scope,
+                name: self.run_limit_name.as_deref(),
+                key_field: self.run_limit_key_field.as_deref(),
+            },
+        )
+    }
 }
 
 /// The queue that a task is registered on, with the priority of that queue.
@@ -698,8 +749,27 @@ struct ChildVersionDispatchMeta {
     run_limit_id: Option<i32>,
     run_limit_scope: Option<i16>,
     run_limit_name: Option<String>,
+    run_limit_key_field: Option<String>,
     route_id: i32,
     run_deadline: WorkflowRunDeadline,
+}
+
+impl ChildVersionDispatchMeta {
+    /// The run limit that the version names, read once from its registry
+    /// columns. Pure.
+    ///
+    /// Errors: the [`TargetRunLimit::of_columns`] contract errors.
+    fn run_limit(&self, workflow_name: &str) -> Result<Option<TargetRunLimit<'_>>, BrokerError> {
+        TargetRunLimit::of_columns(
+            &format!("version {} of workflow {workflow_name:?}", self.version),
+            RegisteredLimitColumns {
+                run_limit_id: self.run_limit_id,
+                scope: self.run_limit_scope,
+                name: self.run_limit_name.as_deref(),
+                key_field: self.run_limit_key_field.as_deref(),
+            },
+        )
+    }
 }
 
 #[derive(Debug, Default)]
@@ -923,18 +993,21 @@ pub async fn execute_graph_wake_up(
         // A run that is ending (a cancel or a fail moved it there) or that a parent's
         // cascade cancels is never built: it ends at once.
         let pre_inbox = load_inbox_on(&mut conn, log, begun.workflow_run_id, deadline).await?;
-        let pre_has_cascade_cancel = pre_inbox
-            .iter()
-            .any(|item| item.kind == 4 && item.command == Some(3));
-        if initial_run.state == 4 || pre_has_cascade_cancel {
-            // The ending event was written when the run entered ending; a parent's
-            // cascade cancel ends the unbuilt child cancelled.
-            let (end_state, cause) = if initial_run.state == 4 {
-                (initial_run.intended_end.unwrap_or(9), 18)
-            } else {
-                (9, 11)
-            };
-            let ending_policy = initial_run.ending_task_policy.unwrap_or(2);
+        let cascade_cancel_policy =
+            widest_cascade_cancel_policy(begun.workflow_run_id, &pre_inbox)?;
+        let unbuilt_end = match (initial_run.state, cascade_cancel_policy) {
+            // The ending event was written when the run entered ending: the run
+            // ends with its stored end and policy.
+            (4, _) => {
+                let ending = initial_run.ending_facts()?;
+                Some((ending.intended_end().to_db_code(), ending.task_policy(), 18))
+            }
+            // A parent's cascade cancel ends the unbuilt child cancelled, with the
+            // policy that the parent's cancel gave.
+            (_, Some(policy)) => Some((WorkflowRunState::Cancelled.to_db_code(), policy, 11)),
+            (_, None) => None,
+        };
+        if let Some((end_state, ending_policy, cause)) = unbuilt_end {
             drop(conn);
             return Box::pin(finish_end_workflow_run(
                 pool,
@@ -942,7 +1015,7 @@ pub async fn execute_graph_wake_up(
                 begun,
                 end_state,
                 None,
-                Some(ending_policy),
+                Some(ending_policy.to_db_code()),
                 cause,
                 0,
                 notice_pump,
@@ -1003,8 +1076,16 @@ pub async fn execute_graph_wake_up(
             }
         };
 
-        let origin_code =
-            WorkflowOrigin::from_db_code(initial_run.origin).unwrap_or(WorkflowOrigin::CallerStart);
+        let Some(origin_code) = WorkflowOrigin::from_db_code(initial_run.origin) else {
+            return Err(RowDecodeError::Shape {
+                statement: LOAD_RUN_LEAF,
+                reason: format!(
+                    "workflow run {} has origin {}, outside its CHECK (1 to 7)",
+                    initial_run.id, initial_run.origin
+                ),
+            }
+            .into());
+        };
         let origin = crate::workflow_engine::durable::origin::OriginFacts {
             run: initial_run.id,
             origin: origin_code,
@@ -1506,55 +1587,59 @@ async fn commit_stage2_build_and_dispatch_in(
         ));
     }
 
-    // 4. Pre-acquire limit key locks (1213354828) in ascending order for any limited root steps
-    //    BEFORE touching any in-flight row!
-    let mut static_inputs_by_seq: HashMap<i32, Vec<u8>> = HashMap::new();
-    let mut static_limit_keys_by_seq: HashMap<i32, String> = HashMap::new();
-    for node in &blueprint.nodes {
-        if let Some(s) = node.kind.static_input() {
-            static_inputs_by_seq.insert(node.step_seq, s.to_vec());
+    // 4. The key of every node under a run limit keyed by an input field, from the key value
+    //    that the graph gives: the step rows store it for every slice that starts the step.
+    let input_field_keys = match limit_keys::input_field_keys_of(blueprint, &reg)? {
+        Ok(keys) => keys,
+        Err(detail) => {
+            return Ok((
+                PostSliceAction::Quarantine {
+                    detail,
+                    steps_recorded: 0,
+                },
+                Vec::new(),
+                false,
+            ));
         }
-        match &node.kind {
-            GraphNodeKind::Task(spec) => {
-                if let Some(k) = &spec.static_limit_key_text {
-                    static_limit_keys_by_seq.insert(node.step_seq, k.clone());
-                }
-            }
-            GraphNodeKind::ChildWorkflow(spec) => {
-                if let Some(k) = &spec.static_limit_key_text {
-                    static_limit_keys_by_seq.insert(node.step_seq, k.clone());
-                }
-            }
-            _ => {}
-        }
-    }
+    };
+    let static_inputs_by_seq: HashMap<i32, Vec<u8>> = blueprint
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            node.kind
+                .static_input()
+                .map(|input| (node.step_seq, input.to_vec()))
+        })
+        .collect();
 
+    // 5. The step of every node, pending, in memory (state = 1, remaining_dependencies =
+    //    deps.len()). The flush at the end of the build inserts every row in one statement, in
+    //    its state at that point, so no step row is written twice.
+    let mut steps = initial_steps(&shape, &reg, &static_inputs_by_seq, &input_field_keys)?;
+    let mut initial_ready: BTreeSet<i32> = steps
+        .values()
+        .filter(|step| step.remaining_dependencies == 0)
+        .map(|step| step.step_seq)
+        .collect();
+
+    // 6. Pre-acquire limit key locks (1213354828) in ascending order for any limited root steps
+    //    BEFORE touching any in-flight row!
     prelock_dispatch_limit_keys_in(
         tx,
         log,
         begun.workflow_run_id,
         &shape,
         &reg,
-        &static_limit_keys_by_seq,
+        &steps,
         &[],
         deadline,
     )
     .await?;
 
-    // 5. Freeze `build_stage = 1, shape_id = $shape_id`: in memory now; the flush at the end
-    //    of the build writes it with the step counters, in the build's one run row update.
+    // Freeze `build_stage = 1, shape_id = $shape_id`: in memory now; the flush at the end of
+    // the build writes it with the step counters, in the build's one run row update.
     run.build_stage = Some(1);
     run.shape_id = Some(shape_id);
-
-    // 6. The step of every node, pending, in memory (state = 1, remaining_dependencies =
-    //    deps.len()). The flush at the end of the build inserts every row in one statement, in
-    //    its state at that point, so no step row is written twice.
-    let mut steps = initial_steps(&shape, &reg, &static_inputs_by_seq)?;
-    let mut initial_ready: BTreeSet<i32> = steps
-        .values()
-        .filter(|step| step.remaining_dependencies == 0)
-        .map(|step| step.step_seq)
-        .collect();
 
     // 7. Run root dispatch + propagation + end evaluation inside the build transaction!
     let mut outcomes: HashMap<i32, StepOutcomeRow> = HashMap::new();
@@ -1592,7 +1677,6 @@ async fn commit_stage2_build_and_dispatch_in(
         &mut run,
         &shape,
         &reg,
-        &static_limit_keys_by_seq,
         &mut steps,
         &mut outcomes,
         &mut open_waits,
@@ -1750,14 +1834,13 @@ async fn execute_stage1_slice_in(
     extra_limit_keys.extend(step_hooks.limit_keys());
 
     // 3. Acquire ALL 1213354828 limit key locks in ascending order BEFORE writing any in-flight row.
-    let empty_static_limit_keys: HashMap<i32, String> = HashMap::new();
     prelock_dispatch_limit_keys_in(
         tx,
         log,
         begun.workflow_run_id,
         &shape,
         &reg,
-        &empty_static_limit_keys,
+        &steps,
         &extra_limit_keys,
         deadline,
     )
@@ -1785,7 +1868,11 @@ async fn execute_stage1_slice_in(
             // Kind 1: Task step ended.
             1 => {
                 let Some(seq) = item.step_seq else {
-                    continue;
+                    return Err(inbox_shape_defect(
+                        begun.workflow_run_id,
+                        item,
+                        "has no step",
+                    ));
                 };
                 let Some(step) = steps.get_mut(&seq) else {
                     continue;
@@ -1805,8 +1892,15 @@ async fn execute_stage1_slice_in(
                 }
                 let new_state = match item.outcome_kind {
                     Some(1) => 4_i16,
+                    Some(2) => 5_i16,
                     Some(3) => 7_i16,
-                    _ => 5_i16,
+                    Some(_) | None => {
+                        return Err(inbox_shape_defect(
+                            begun.workflow_run_id,
+                            item,
+                            "has no step outcome kind 1, 2 or 3",
+                        ))
+                    }
                 };
                 step.state = new_state;
                 step.ended_at = Some(db_now);
@@ -1846,7 +1940,11 @@ async fn execute_stage1_slice_in(
             // Kind 3: Child workflow ended.
             3 => {
                 let Some(seq) = item.step_seq else {
-                    continue;
+                    return Err(inbox_shape_defect(
+                        begun.workflow_run_id,
+                        item,
+                        "has no step",
+                    ));
                 };
                 let Some(step) = steps.get_mut(&seq) else {
                     continue;
@@ -1864,27 +1962,37 @@ async fn execute_stage1_slice_in(
                     .await?;
                     continue;
                 }
-                let child_id = step.child_workflow_run_id;
-                let (child_state, child_payload) = match child_id {
-                    Some(cid) => {
-                        match load_run_row_in(
-                            tx,
-                            log,
-                            run_leaf,
-                            cid,
-                            begun.retention_class_id,
-                            false,
-                            deadline,
-                        )
-                        .await?
-                        {
-                            RunRowProbe::Found(cr) => (cr.state, cr.result_or_error),
-                            RunRowProbe::Absent => {
-                                (if item.outcome_kind == Some(1) { 7 } else { 8 }, None)
-                            }
-                        }
+                // The end of a child writes this item in the transaction that
+                // ends the child: the step names its child, and the child's row
+                // is in the tree's range, which cannot close while the parent
+                // runs. A missing child is a defect, never an end made up from
+                // the item's outcome kind.
+                let Some(cid) = step.child_workflow_run_id else {
+                    return Err(inbox_shape_defect(
+                        begun.workflow_run_id,
+                        item,
+                        "names a step that holds no child run",
+                    ));
+                };
+                let (child_state, child_payload) = match load_run_row_in(
+                    tx,
+                    log,
+                    run_leaf,
+                    cid,
+                    begun.retention_class_id,
+                    false,
+                    deadline,
+                )
+                .await?
+                {
+                    RunRowProbe::Found(cr) => (cr.state, cr.result_or_error),
+                    RunRowProbe::Absent => {
+                        return Err(BrokerError::HistoryReadContract(format!(
+                            "the child run {cid} of step {seq} of graph run {} has ended and has \
+                             no row",
+                            begun.workflow_run_id
+                        )))
                     }
-                    None => (if item.outcome_kind == Some(1) { 7 } else { 8 }, None),
                 };
 
                 if child_state == 7 {
@@ -1919,15 +2027,21 @@ async fn execute_stage1_slice_in(
                     let (err_code_str, envelope) = match child_payload {
                         Some(raw) if is_step_error_envelope(&raw) => {
                             let code = decode_step_error_envelope(&raw)
-                                .map(|e| e.code)
-                                .unwrap_or_else(|_| "END_JOIN_NOT_MET".to_owned());
+                                .map_err(|err| RowDecodeError::Shape {
+                                    statement: LOAD_RUN_LEAF,
+                                    reason: format!(
+                                        "child workflow run {cid} of step {seq} stores an \
+                                         error envelope that does not decode: {err}"
+                                    ),
+                                })?
+                                .code;
                             (code, raw)
                         }
                         _ => {
                             resolve_graph_child_error_in(
                                 tx,
                                 log,
-                                child_id,
+                                cid,
                                 begun.retention_class_id,
                                 child_state,
                                 deadline,
@@ -2220,7 +2334,13 @@ async fn execute_stage1_slice_in(
                     } else {
                         8_i16
                     };
-                    let pol = item.ending_task_policy.unwrap_or(2);
+                    let pol = ending_command_policy(
+                        LOAD_INBOX_ITEMS.name(),
+                        begun.workflow_run_id,
+                        item.seq,
+                        item.ending_task_policy,
+                    )?
+                    .to_db_code();
                     let cause = if item.command == Some(3) {
                         if run.parent_workflow_run_id.is_some() {
                             11_i16
@@ -2233,7 +2353,12 @@ async fn execute_stage1_slice_in(
                     if matches!(run.state, 1 | 2)
                         || (run.state == 4 && pol == 2 && run.ending_task_policy == Some(1))
                     {
-                        let _ = query_in(
+                        // The slice holds the run row locked: its state decides the answer.
+                        let expected = match run.state == 4 {
+                            true => EnterEndingAnswer::PolicyWidened,
+                            false => EnterEndingAnswer::Entered,
+                        };
+                        let rows = query_in(
                             tx,
                             log,
                             &CALL_ENTER_WORKFLOW_ENDING
@@ -2250,16 +2375,50 @@ async fn execute_stage1_slice_in(
                             deadline,
                         )
                         .await?;
+                        EnterEndingAnswer::of_rows(
+                            rows,
+                            &CALL_ENTER_WORKFLOW_ENDING,
+                            begun.workflow_run_id,
+                        )?
+                        .require(
+                            expected,
+                            CALL_ENTER_WORKFLOW_ENDING.name(),
+                            begun.workflow_run_id,
+                        )?;
                         run.state = 4;
+                        // `horsies_enter_workflow_ending` keeps the end of a run that is
+                        // already ending and only widens its policy.
                         if run.intended_end.is_none() {
                             run.intended_end = Some(intended);
                         }
-                        run.ending_task_policy = Some(pol.max(run.ending_task_policy.unwrap_or(1)));
+                        run.ending_task_policy = Some(match run.ending_task_policy {
+                            Some(current) => pol.max(current),
+                            None => pol,
+                        });
                     }
                 }
-                _ => {}
+                // A pause, a resume, an unblock or a parent's cascade that the
+                // run's state does not take, and a pending version move (6),
+                // change nothing here.
+                Some(1 | 2 | 4 | 6 | 7 | 8) => {}
+                Some(_) | None => {
+                    return Err(inbox_shape_defect(
+                        begun.workflow_run_id,
+                        item,
+                        "has no command 1 to 8",
+                    ))
+                }
             },
-            _ => {}
+            // A change (5) or a reply (6) answers a durable function's wait; the
+            // graph consumes it.
+            5 | 6 => {}
+            _ => {
+                return Err(inbox_shape_defect(
+                    begun.workflow_run_id,
+                    item,
+                    "has no kind 1 to 6",
+                ))
+            }
         }
     }
 
@@ -2404,7 +2563,6 @@ async fn execute_stage1_slice_in(
         &mut run,
         &shape,
         &reg,
-        &empty_static_limit_keys,
         &mut steps,
         &mut outcomes,
         &mut open_waits,
@@ -2636,7 +2794,6 @@ async fn advance_graph_state_in(
     run: &mut WorkflowRunLeafRow,
     shape: &DecodedGraphShape,
     reg: &RegistryLookup,
-    static_limit_keys_by_seq: &HashMap<i32, String>,
     steps: &mut BTreeMap<i32, StepRow>,
     outcomes: &mut HashMap<i32, StepOutcomeRow>,
     open_waits: &mut BTreeMap<i32, (i16, Option<DateTime<Utc>>)>,
@@ -2659,7 +2816,6 @@ async fn advance_graph_state_in(
         begun,
         shape,
         reg,
-        static_limit_keys_by_seq,
         db_now,
         stored_value_limit,
         deadline,
@@ -2740,7 +2896,8 @@ async fn advance_graph_state_in(
             if end_eval == JoinEval::Impossible {
                 let fail_env = build_graph_failure_envelope(shape, steps, outcomes);
                 if run.open_steps > 0 {
-                    let _ = query_in(
+                    // The slice holds the run row locked, active: the run enters its ending.
+                    let rows = query_in(
                         tx,
                         log,
                         &CALL_ENTER_WORKFLOW_ENDING
@@ -2757,6 +2914,16 @@ async fn advance_graph_state_in(
                         deadline,
                     )
                     .await?;
+                    EnterEndingAnswer::of_rows(
+                        rows,
+                        &CALL_ENTER_WORKFLOW_ENDING,
+                        begun.workflow_run_id,
+                    )?
+                    .require(
+                        EnterEndingAnswer::Entered,
+                        CALL_ENTER_WORKFLOW_ENDING.name(),
+                        begun.workflow_run_id,
+                    )?;
                     run.state = 4;
                     run.intended_end = Some(8);
                     run.ending_task_policy = Some(2);
@@ -3094,7 +3261,8 @@ async fn advance_graph_state_in(
 
     // D. Phase 3: ENDING drain (`state == 4`).
     if run.state == 4 {
-        let policy = run.ending_task_policy.unwrap_or(2);
+        let ending = run.ending_facts()?;
+        let policy = ending.task_policy().to_db_code();
         skip_all_unstarted_steps(run, steps, ready_set, db_now, steps_recorded);
 
         // Cancel open sleeps & signal waits immediately.
@@ -3260,18 +3428,17 @@ async fn advance_graph_state_in(
         }
 
         // Handle open child workflow steps during ENDING drain.
-        let open_child_steps: Vec<(i32, Uuid, ChildAtParentEnd)> = steps
-            .values()
-            .filter(|s| s.kind == 4 && s.state == 3)
-            .filter_map(|s| {
-                let cid = s.child_workflow_run_id?;
-                let child_policy = match shape.node(s.step_seq).map(|n| &n.kind) {
-                    Some(GraphNodeKind::ChildWorkflow(cs)) => cs.when_parent_ends,
-                    _ => ChildAtParentEnd::Cancel,
-                };
-                Some((s.step_seq, cid, child_policy))
-            })
-            .collect();
+        let mut open_child_steps: Vec<(i32, Uuid, ChildAtParentEnd)> = Vec::new();
+        for s in steps.values().filter(|s| s.kind == 4 && s.state == 3) {
+            let Some(cid) = s.child_workflow_run_id else {
+                continue;
+            };
+            open_child_steps.push((
+                s.step_seq,
+                cid,
+                child_at_parent_end_of(shape, run.id, s.step_seq)?,
+            ));
+        }
 
         for (seq, cid, child_policy) in open_child_steps {
             match child_policy {
@@ -3301,7 +3468,7 @@ async fn advance_graph_state_in(
 
         // Only transition to terminal state once every open step/child is terminal.
         if run.open_steps == 0 {
-            let end_state = run.intended_end.unwrap_or(9);
+            let end_state = ending.intended_end().to_db_code();
             let final_payload = if end_state == 8 {
                 Some(
                     run.result_or_error
@@ -3314,7 +3481,7 @@ async fn advance_graph_state_in(
             return Ok(PostSliceAction::EndRun {
                 end_state,
                 result_or_error: final_payload,
-                ending_task_policy: run.ending_task_policy,
+                ending_task_policy: Some(policy),
                 ending_cause: 18,
                 steps_recorded: *steps_recorded,
             });
@@ -3505,7 +3672,7 @@ fn build_graph_failure_envelope(
 async fn resolve_graph_child_error_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    child_id: Option<Uuid>,
+    cid: Uuid,
     retention_class_id: i16,
     child_state: i16,
     deadline: WorkDeadline,
@@ -3522,7 +3689,7 @@ async fn resolve_graph_child_error_in(
         10 => Some(RunEndKind::DeadlinePassed),
         _ => None,
     };
-    if let (Some(cid), Some(kind)) = (child_id, end_kind) {
+    if let Some(kind) = end_kind {
         let child_loc = WorkflowRunLocation {
             workflow_run_id: cid,
             retention_class_id,
@@ -3597,10 +3764,20 @@ fn build_upstream_outcome_map(
                     }
                 }
                 5 => {
-                    let env = outcomes
+                    // Every writer of a failed step writes its outcome row with its
+                    // error envelope (CHECK horsies_workflow_run_step_outcomes_code_by_kind).
+                    let Some(env) = outcomes
                         .get(&node.step_seq)
                         .and_then(|o| o.envelope.clone())
-                        .unwrap_or_else(|| encode_step_error_envelope("STEP_FAILED", None, None));
+                    else {
+                        return Err(QuarantineDetail::record_unreadable(
+                            UnreadableRecord::StepOutcome,
+                            &format!(
+                                "failed step {} ({}) has no stored error envelope",
+                                node.step_seq, node.node_id
+                            ),
+                        ));
+                    };
                     let decoded = decode_step_error_envelope(&env).ok();
                     let cancel_cause = decoded
                         .as_ref()
@@ -3645,15 +3822,48 @@ fn build_upstream_outcome_map(
                         released_at,
                     }
                 }
-                _ => UpstreamStepOutcome::NotEnded {
-                    node_id: node.node_id.clone(),
-                    step_seq: node.step_seq,
-                },
+                // `visible_ended` holds a state of at least 4; the CHECK
+                // horsies_workflow_run_steps_state_known holds 1 to 8.
+                other => {
+                    return Err(QuarantineDetail::record_unreadable(
+                        UnreadableRecord::StepOutcome,
+                        &format!(
+                            "step {} ({}) has the state {other}, outside 1 to 8",
+                            node.step_seq, node.node_id
+                        ),
+                    ))
+                }
             }
         };
         map.insert(node.step_seq, val);
     }
     Ok(map)
+}
+
+/// What the end of run `workflow_run_id` does to the child of its child step
+/// `step_seq`: the `when_parent_ends` of the step's node in `shape`. Pure.
+///
+/// Errors: [`BrokerError::HistoryReadContract`] naming the run and the step
+/// when the shape holds no child workflow node at the step: the build writes
+/// a child step only for such a node, so the step row and the shape disagree.
+fn child_at_parent_end_of(
+    shape: &DecodedGraphShape,
+    workflow_run_id: Uuid,
+    step_seq: i32,
+) -> Result<ChildAtParentEnd, BrokerError> {
+    match shape.node(step_seq).map(|node| &node.kind) {
+        Some(GraphNodeKind::ChildWorkflow(spec)) => Ok(spec.when_parent_ends),
+        Some(
+            GraphNodeKind::Task(_)
+            | GraphNodeKind::Sleep(_)
+            | GraphNodeKind::SignalWait(_)
+            | GraphNodeKind::Join,
+        )
+        | None => Err(BrokerError::HistoryReadContract(format!(
+            "child step {step_seq} of workflow run {workflow_run_id} has no child workflow node \
+             in the run's graph shape"
+        ))),
+    }
 }
 
 fn skip_all_unstarted_steps(
@@ -3725,7 +3935,7 @@ async fn finalize_release_action(
             if let Some(open_pools) = notice_pump {
                 NoticePump::poke(open_pools);
             }
-            Ok(map_release_outcome(rel, GraphWakeUpOutcome::Yielded))
+            outcome_of_release(begun, rel, GraphWakeUpOutcome::Yielded)
         }
         PostSliceAction::ReArm {
             next_due_at,
@@ -3748,10 +3958,7 @@ async fn finalize_release_action(
             if let Some(open_pools) = notice_pump {
                 NoticePump::poke(open_pools);
             }
-            Ok(map_release_outcome(
-                rel,
-                GraphWakeUpOutcome::ReArmed { next_due_at },
-            ))
+            outcome_of_release(begun, rel, GraphWakeUpOutcome::ReArmed { next_due_at })
         }
         PostSliceAction::Suspend { steps_recorded } => {
             let rel = suspend_wake_up(
@@ -3771,7 +3978,7 @@ async fn finalize_release_action(
             if let Some(open_pools) = notice_pump {
                 NoticePump::poke(open_pools);
             }
-            Ok(map_release_outcome(rel, GraphWakeUpOutcome::Suspended))
+            outcome_of_release(begun, rel, GraphWakeUpOutcome::Suspended)
         }
         PostSliceAction::Quarantine {
             detail,
@@ -3793,15 +4000,25 @@ async fn finalize_release_action(
     }
 }
 
-fn map_release_outcome(
-    rel: WakeUpReleaseOutcome,
-    normal: GraphWakeUpOutcome,
-) -> GraphWakeUpOutcome {
-    match rel {
-        WakeUpReleaseOutcome::LostClaim => GraphWakeUpOutcome::LostClaim,
-        WakeUpReleaseOutcome::RunAbsent => GraphWakeUpOutcome::RunAbsent,
-        _ => normal,
-    }
+/// The outcome of the wake-up `begun` after its clean release answered
+/// `released`: `applied` when the release applied its end. Pure.
+///
+/// Errors: [`BrokerError::ClaimContract`] for an answer that a clean release
+/// of a held claim never gives (see [`CleanReleaseOutcome::of_release`]).
+fn outcome_of_release(
+    begun: &BegunWakeUp,
+    released: WakeUpReleaseOutcome,
+    applied: GraphWakeUpOutcome,
+) -> Result<GraphWakeUpOutcome, BrokerError> {
+    let release =
+        CleanReleaseOutcome::of_release(begun.workflow_run_id, begun.claim_generation, released)?;
+    Ok(match release {
+        CleanReleaseOutcome::Applied => applied,
+        CleanReleaseOutcome::LostClaim => GraphWakeUpOutcome::LostClaim,
+        CleanReleaseOutcome::WakeUpAbsent => GraphWakeUpOutcome::WakeUpAbsent,
+        CleanReleaseOutcome::RunAbsent => GraphWakeUpOutcome::RunAbsent,
+        CleanReleaseOutcome::RunEnded => GraphWakeUpOutcome::RunEndedAtRelease,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4051,7 +4268,7 @@ fn decode_run_row(row: &crate::db::Row) -> Result<WorkflowRunLeafRow, BrokerErro
     let col = |name: &'static str| {
         move |cause: tokio_postgres::Error| {
             BrokerError::RowDecode(RowDecodeError::Column {
-                statement: "graph_steps_load_run_leaf",
+                statement: LOAD_RUN_LEAF,
                 column: name,
                 cause,
             })
@@ -4104,10 +4321,7 @@ fn decode_run_row(row: &crate::db::Row) -> Result<WorkflowRunLeafRow, BrokerErro
             .try_get("result_or_error")
             .map_err(col("result_or_error"))?,
         schedule_name: row.try_get("schedule_name").map_err(col("schedule_name"))?,
-        lineage: crate::workflow_engine::durable::origin::RunLineage::of_row(
-            row,
-            "graph_steps_load_run_leaf",
-        )?,
+        lineage: crate::workflow_engine::durable::origin::RunLineage::of_row(row, LOAD_RUN_LEAF)?,
     })
 }
 
@@ -4337,6 +4551,55 @@ fn decode_inbox_rows(rows: &[crate::db::Row]) -> Result<Vec<InboxRow>, BrokerErr
     Ok(out)
 }
 
+/// The defect of the inbox item `item` of run `workflow_run_id` that breaks
+/// the CHECK `horsies_workflow_run_inbox_shape_by_kind`: `what` says how. Pure.
+fn inbox_shape_defect(workflow_run_id: Uuid, item: &InboxRow, what: &str) -> BrokerError {
+    RowDecodeError::Shape {
+        statement: LOAD_INBOX_ITEMS.name(),
+        reason: format!(
+            "inbox item {} (kind {}) of workflow run {workflow_run_id} {what} (CHECK \
+             horsies_workflow_run_inbox_shape_by_kind)",
+            item.seq, item.kind
+        ),
+    }
+    .into()
+}
+
+/// The widest task policy of the cascade cancels (kind 4, command 3) among
+/// the inbox `items` of run `workflow_run_id`: `IncludeRunning` when one
+/// cancel includes running steps, as the slice widens an ending; `None`
+/// when no item is a cascade cancel. Pure.
+///
+/// Errors: [`BrokerError::RowDecode`] when a cascade cancel holds no policy
+/// (see [`ending_command_policy`]).
+fn widest_cascade_cancel_policy(
+    workflow_run_id: Uuid,
+    items: &[InboxRow],
+) -> Result<Option<EndingTaskPolicy>, BrokerError> {
+    let mut widest: Option<EndingTaskPolicy> = None;
+    for item in items
+        .iter()
+        .filter(|item| item.kind == 4 && item.command == Some(3))
+    {
+        let policy = ending_command_policy(
+            LOAD_INBOX_ITEMS.name(),
+            workflow_run_id,
+            item.seq,
+            item.ending_task_policy,
+        )?;
+        widest = Some(match (widest, policy) {
+            (Some(EndingTaskPolicy::IncludeRunning), _) | (_, EndingTaskPolicy::IncludeRunning) => {
+                EndingTaskPolicy::IncludeRunning
+            }
+            (
+                None | Some(EndingTaskPolicy::WaitingOrClaimedOnly),
+                EndingTaskPolicy::WaitingOrClaimedOnly,
+            ) => EndingTaskPolicy::WaitingOrClaimedOnly,
+        });
+    }
+    Ok(widest)
+}
+
 async fn load_open_waits_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -4393,7 +4656,7 @@ async fn load_all_steps_in(
              step_seq, kind, state, task_run_id, child_workflow_run_id, due_at, \
              started_at, ended_at, ended_rank, input_rank_bound, \
              remaining_dependencies, succeeded_dependencies, failed_dependencies, \
-             static_input, signal_name_ids, signal_match_key_digests \
+             static_input, limit_key_digest, signal_name_ids, signal_match_key_digests \
          FROM horsies.{steps_leaf} \
          WHERE workflow_run_id = $1 AND retention_class_id = $2 \
          ORDER BY step_seq ASC"
@@ -4437,6 +4700,19 @@ async fn load_all_steps_in(
         let match_key_digests: Option<Vec<Option<Uuid>>> = row
             .try_get("signal_match_key_digests")
             .map_err(col("signal_match_key_digests"))?;
+        // The step flush writes the three counters of every graph step.
+        let (Some(remaining_dependencies), Some(succeeded_dependencies), Some(failed_dependencies)) =
+            (rem, succ, fail)
+        else {
+            return Err(RowDecodeError::Shape {
+                statement: "graph_steps_load_all_steps",
+                reason: format!(
+                    "graph step {step_seq} of workflow run {workflow_run_id} has the dependency \
+                     counters {rem:?}, {succ:?}, {fail:?}: the step flush writes all three"
+                ),
+            }
+            .into());
+        };
         map.insert(
             step_seq,
             StepRow {
@@ -4455,10 +4731,13 @@ async fn load_all_steps_in(
                 input_rank_bound: row
                     .try_get("input_rank_bound")
                     .map_err(col("input_rank_bound"))?,
-                remaining_dependencies: rem.unwrap_or(0),
-                succeeded_dependencies: succ.unwrap_or(0),
-                failed_dependencies: fail.unwrap_or(0),
+                remaining_dependencies,
+                succeeded_dependencies,
+                failed_dependencies,
                 static_input: row.try_get("static_input").map_err(col("static_input"))?,
+                limit_key_digest: row
+                    .try_get("limit_key_digest")
+                    .map_err(col("limit_key_digest"))?,
                 signal_wait: StepSignalWait::from_columns(
                     step_seq,
                     signal_name_ids.as_deref(),
@@ -4559,8 +4838,9 @@ impl StepSignalWait {
 }
 
 /// The steps of every node of `shape` as the build begins them, in memory:
-/// pending, with the node's kind, its dependency count, its static input and
-/// the signal it waits for. The flush of the build writes their rows. Pure.
+/// pending, with the node's kind, its dependency count, its static input, its
+/// run limit key from `input_field_keys` and the signal it waits for. The
+/// flush of the build writes their rows. Pure.
 ///
 /// Errors: a signal wait node whose signal `reg` does not hold (the registry
 /// check of the build refuses such a graph first).
@@ -4568,6 +4848,7 @@ fn initial_steps(
     shape: &DecodedGraphShape,
     reg: &RegistryLookup,
     static_inputs_by_seq: &HashMap<i32, Vec<u8>>,
+    input_field_keys: &HashMap<i32, Uuid>,
 ) -> Result<BTreeMap<i32, StepRow>, BrokerError> {
     shape
         .nodes
@@ -4610,6 +4891,7 @@ fn initial_steps(
                 succeeded_dependencies: 0,
                 failed_dependencies: 0,
                 static_input: static_inputs_by_seq.get(&node.step_seq).cloned(),
+                limit_key_digest: input_field_keys.get(&node.step_seq).copied(),
                 signal_wait,
                 dirty: false,
             };
@@ -4811,7 +5093,7 @@ async fn load_registry_lookup_in(
             GraphNodeKind::ChildWorkflow(spec) => {
                 child_wf_names.insert(spec.workflow_name.clone());
             }
-            _ => {}
+            GraphNodeKind::Sleep(_) | GraphNodeKind::SignalWait(_) | GraphNodeKind::Join => {}
         }
     }
 
@@ -4843,6 +5125,11 @@ async fn load_registry_lookup_in(
                     run_limit_id: column(row, &LOAD_TASK_DISPATCH_META, "run_limit_id")?,
                     run_limit_scope: column(row, &LOAD_TASK_DISPATCH_META, "run_limit_scope")?,
                     run_limit_name: column(row, &LOAD_TASK_DISPATCH_META, "run_limit_name")?,
+                    run_limit_key_field: column(
+                        row,
+                        &LOAD_TASK_DISPATCH_META,
+                        "run_limit_key_field",
+                    )?,
                 },
             );
         }
@@ -4929,6 +5216,11 @@ async fn load_registry_lookup_in(
                     run_limit_id: column(row, &LOAD_CHILD_WORKFLOW_VERSIONS, "run_limit_id")?,
                     run_limit_scope: column(row, &LOAD_CHILD_WORKFLOW_VERSIONS, "run_limit_scope")?,
                     run_limit_name: column(row, &LOAD_CHILD_WORKFLOW_VERSIONS, "run_limit_name")?,
+                    run_limit_key_field: column(
+                        row,
+                        &LOAD_CHILD_WORKFLOW_VERSIONS,
+                        "run_limit_key_field",
+                    )?,
                     route_id: column(row, &LOAD_CHILD_WORKFLOW_VERSIONS, "route_id")?,
                     run_deadline: child_run_deadline(row)?,
                 });
@@ -4977,7 +5269,9 @@ async fn load_registry_lookup_in(
         BuiltInCode::SignalWaitTimedOut.as_str().to_owned(),
         CancelCause::CancelledByWorkflowEnding.as_str().to_owned(),
         CancelCause::CancelledByOperator.as_str().to_owned(),
-        BuiltInCode::DeadlinePassedBeforeAttempt.as_str().to_owned(),
+        crate::catalog::DeadlineCause::DeadlinePassedBeforeAttempt
+            .as_str()
+            .to_owned(),
         "END_JOIN_NOT_MET".to_owned(),
     ];
     let code_rows = query_in(
@@ -5062,6 +5356,15 @@ fn validate_registry_targets(
     None
 }
 
+/// Takes the limit key lock of every limited node of `shape` that this slice
+/// may start, and of `extra_limit_keys`, in ascending order, before the slice
+/// writes any in-flight row. The key of a node is the one that its start
+/// takes ([`limit_keys::step_limit_key`]): from the limit, the run, or the key
+/// that the build stored on its step row in `steps`. A node with no key takes
+/// no lock: its start refuses before it arrives.
+///
+/// Errors: the registry contract errors of a target's limit; the lock
+/// statement failed.
 #[allow(clippy::too_many_arguments)]
 async fn prelock_dispatch_limit_keys_in(
     tx: &mut Transaction<'_>,
@@ -5069,49 +5372,37 @@ async fn prelock_dispatch_limit_keys_in(
     owner_workflow_run_id: Uuid,
     shape: &DecodedGraphShape,
     reg: &RegistryLookup,
-    static_limit_keys_by_seq: &HashMap<i32, String>,
+    steps: &BTreeMap<i32, StepRow>,
     extra_limit_keys: &[(i32, Uuid)],
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let mut keys: BTreeSet<(i32, Uuid)> = extra_limit_keys.iter().copied().collect();
 
     for node in &shape.nodes {
-        match &node.kind {
-            GraphNodeKind::Task(spec) => {
-                if let Some(meta) = reg.tasks.get(&spec.task_name) {
-                    if let Some(lim_id) = meta.run_limit_id {
-                        let lim_name = meta.run_limit_name.as_deref().unwrap_or("");
-                        let kd = compute_step_limit_key_digest(
-                            meta.run_limit_scope,
-                            lim_name,
-                            spec.run_limit_key_field.as_deref(),
-                            static_limit_keys_by_seq
-                                .get(&node.step_seq)
-                                .map(String::as_str),
-                            owner_workflow_run_id,
-                        );
-                        keys.insert((lim_id, kd));
-                    }
-                }
-            }
+        let limit = match &node.kind {
+            GraphNodeKind::Task(spec) => match reg.tasks.get(&spec.task_name) {
+                Some(meta) => meta.run_limit(&spec.task_name)?,
+                None => None,
+            },
             GraphNodeKind::ChildWorkflow(spec) => {
-                if let Some(cmeta) = reg.resolve_child_version(&spec.workflow_name, spec.version) {
-                    if let Some(lim_id) = cmeta.run_limit_id {
-                        let lim_name = cmeta.run_limit_name.as_deref().unwrap_or("");
-                        let kd = compute_step_limit_key_digest(
-                            cmeta.run_limit_scope,
-                            lim_name,
-                            spec.run_limit_key_field.as_deref(),
-                            static_limit_keys_by_seq
-                                .get(&node.step_seq)
-                                .map(String::as_str),
-                            owner_workflow_run_id,
-                        );
-                        keys.insert((lim_id, kd));
-                    }
+                match reg.resolve_child_version(&spec.workflow_name, spec.version) {
+                    Some(meta) => meta.run_limit(&spec.workflow_name)?,
+                    None => None,
                 }
             }
-            _ => {}
+            GraphNodeKind::Sleep(_) | GraphNodeKind::SignalWait(_) | GraphNodeKind::Join => None,
+        };
+        let Some(limit) = limit else {
+            continue;
+        };
+        let stored_key = steps
+            .get(&node.step_seq)
+            .and_then(|step| step.limit_key_digest);
+        match limit_keys::step_limit_key(limit, stored_key, owner_workflow_run_id) {
+            limit_keys::StepLimitKey::Known(digest) => {
+                let _ = keys.insert((limit.run_limit_id, digest));
+            }
+            limit_keys::StepLimitKey::InputFieldKeyNotStored { .. } => {}
         }
     }
 
@@ -5132,24 +5423,6 @@ async fn prelock_dispatch_limit_keys_in(
         .await?;
     }
     Ok(())
-}
-
-fn compute_step_limit_key_digest(
-    scope: Option<i16>,
-    limit_name: &str,
-    field_name: Option<&str>,
-    static_key_text: Option<&str>,
-    owner_workflow_run_id: Uuid,
-) -> Uuid {
-    match scope.and_then(|c| RunLimitScope::from_i16(c).ok()) {
-        Some(RunLimitScope::CreatingRun) => creating_run_limit_key_digest(owner_workflow_run_id),
-        Some(RunLimitScope::InputField) => {
-            let field = field_name.unwrap_or("");
-            let key_val = static_key_text.unwrap_or("");
-            input_field_limit_key_digest(limit_name, field, key_val.as_bytes())
-        }
-        _ => whole_limit_key_digest(limit_name),
-    }
 }
 
 async fn resolve_wake_up_route_in(
@@ -5753,8 +6026,12 @@ async fn load_signal_payload_in(
     Ok(Some(payload))
 }
 
+mod limit_keys;
 mod root_dispatch;
 mod step_flush;
+
+#[cfg(test)]
+mod missing_facts_tests;
 
 #[cfg(test)]
 mod root_dispatch_tests;
@@ -5809,6 +6086,7 @@ mod upstream_outcome_tests {
             succeeded_dependencies: 0,
             failed_dependencies: 0,
             static_input: None,
+            limit_key_digest: None,
             signal_wait: None,
             dirty: false,
         };
@@ -5843,6 +6121,29 @@ mod upstream_outcome_tests {
                 released_at,
             }
         );
+    }
+
+    /// The engine once gave a downstream step the made-up code `STEP_FAILED`.
+    #[test]
+    fn a_failed_step_without_its_error_envelope_is_an_unreadable_record_not_step_failed() {
+        let ended_at = DateTime::from_timestamp_micros(1_700_000_000_000_001).expect("time");
+        let mut steps = released_step(None, Some(ended_at));
+        let step = steps.get_mut(&1).expect("the step");
+        step.kind = 1;
+        step.state = 5;
+        step.state_in_leaf = 5;
+        let refused = outcomes_of(&steps).expect_err("a refusal");
+        match refused {
+            QuarantineDetail::RecordUnreadable {
+                record: UnreadableRecord::StepOutcome,
+                cause,
+            } => assert!(
+                cause.as_str().contains("failed step 1"),
+                "{}",
+                cause.as_str()
+            ),
+            other => panic!("expected an unreadable step outcome, got {other:?}"),
+        }
     }
 
     #[test]

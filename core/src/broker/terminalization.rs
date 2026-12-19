@@ -35,7 +35,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::run_limits::acquire_limit_key_locks;
-use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
+use crate::catalog::{AttemptEndedBy, BuiltInCode, DeadlineCause, RunEndKind, SeatEndCode};
 use crate::core::defaults::{
     DECLARED_ERROR_CODE_MAX_BYTES, END_BATCH_MAXIMUM, ERROR_MESSAGE_MAXIMUM, LOCK_NS_WORKFLOW_RUN,
 };
@@ -376,12 +376,13 @@ impl EndTaskRunItem {
     }
 
     /// Constructs a deadline expiration item (`ended_by = DeadlineExpiry`,
-    /// `outcome = DeadlinePassed`).
+    /// `outcome = DeadlinePassed`), whose end code is the deadline cause:
+    /// where the run waited when its deadline passed.
     pub fn deadline_passed(
         task_run_id: Uuid,
         retention_class_id: i16,
         fence: Option<AttemptFence>,
-        error_code: BuiltInCode,
+        error_code: DeadlineCause,
     ) -> Self {
         Self {
             task_run_id,

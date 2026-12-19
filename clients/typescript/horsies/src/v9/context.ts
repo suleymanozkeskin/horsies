@@ -1,7 +1,7 @@
 // Durable workflow runtime context (`WorkflowContext`), `ChangeOf` wait-member
 // builders, and `HorsiesSuspendSignal` internal control-flow exception.
 
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 
 function generateUuidV7(): string {
   const bytes = randomBytes(16);
@@ -22,6 +22,7 @@ function generateUuidV7(): string {
 }
 
 import { CLUSTER_STORED_VALUE_LIMIT_BYTES } from "../_catalog/defaults.ts";
+import { runLimitWireOf, stepLimitKey } from "./run_limit_key.ts";
 import {
   decodeCtxAwaitStepAnswer,
   decodeCtxCancelTaskRunAnswer,
@@ -90,7 +91,6 @@ import type {
   CtxRunInlineStepAns,
   CtxRunStepAns,
   CtxSendReqDeadline,
-  CtxSendReqDeclaredRunLimit,
   CtxSendReqDue,
   CtxSendReqOnce,
   CtxSignalAns,
@@ -310,8 +310,6 @@ import {
 
 // Keep unused wire type reference clean if needed only for type alignment.
 type _UnusedStepAns = CtxStepStatementAns;
-
-const ZERO_UUID = "00000000-0000-0000-0000-000000000000";
 
 /**
  * Thrown internally whenever `CoreDurableContext` returns an unanswered reply
@@ -637,38 +635,6 @@ function extractRunLimitName(rl: RunLimitInternal): string {
   }
 
   return name;
-}
-
-function limitKeyBytes(runLimit: RunLimitInternal | undefined, input: unknown): Uint8Array | null {
-  if (runLimit === undefined || runLimit._scope !== "INPUT_FIELD" || runLimit._keyFn === undefined) {
-    return null;
-  }
-
-  return UTF8_ENCODER.encode(String(runLimit._keyFn(input)));
-}
-
-function sha256UuidDigest(bytes: Uint8Array): string {
-  const hash = createHash("sha256").update(bytes).digest();
-  const hex = hash.subarray(0, 16).toString("hex");
-
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
-}
-
-function encodeCtxDeclaredLimit(
-  runLimit: RunLimitInternal | undefined,
-  input: unknown,
-): CtxSendReqDeclaredRunLimit | null {
-  if (runLimit === undefined) {
-    return null;
-  }
-
-  const keyBytes = limitKeyBytes(runLimit, input);
-
-  return {
-    limitName: extractRunLimitName(runLimit),
-    scope: runLimit._scope,
-    limitKeyDigest: keyBytes !== null ? sha256UuidDigest(keyBytes) : ZERO_UUID,
-  };
 }
 
 function mapRunningStepsToWire(steps: RunningSteps): "WAITING_OR_CLAIMED_ONLY" | "INCLUDE_RUNNING" {
@@ -2043,7 +2009,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       queueOverride: null,
       priorityOverride: options?.priority ?? null,
       maxAttempts: def._maxAttempts,
-      limitKeyText: limitKeyBytes(def._runLimit, input),
+      limitKey: stepLimitKey(def._runLimit, input, "ctx.runStep"),
       endHooks: encodeEndHooks(options?.endHooks),
       deadline: encodeStepDeadline(options?.deadline),
     });
@@ -2075,7 +2041,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       queueOverride: null,
       priorityOverride: options?.priority ?? null,
       maxAttempts: def._maxAttempts,
-      limitKeyText: limitKeyBytes(def._runLimit, input),
+      limitKey: stepLimitKey(def._runLimit, input, "ctx.startStep"),
       endHooks: encodeEndHooks(options?.endHooks),
       deadline: encodeStepDeadline(options?.deadline),
     });
@@ -2183,7 +2149,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       plainInput,
       priorityOverride: options?.priority ?? null,
       whenParentEnds: "CANCEL",
-      limitKeyText: limitKeyBytes(def._runLimit, input),
+      limitKey: stepLimitKey(def._runLimit, input, "ctx.runChild"),
       endHooks: encodeEndHooks(options?.endHooks),
       deadline:
         options?.deadline !== undefined
@@ -2234,7 +2200,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       plainInput,
       priorityOverride: options.priority ?? null,
       whenParentEnds: options.whenParentEnds,
-      limitKeyText: limitKeyBytes(def._runLimit, input),
+      limitKey: stepLimitKey(def._runLimit, input, "ctx.startChild"),
       endHooks: encodeEndHooks(options.endHooks),
       deadline:
         options.deadline !== undefined
@@ -2304,7 +2270,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         due: encodeCtxDue(options?.delay),
         deadline: encodeStepDeadline(options?.deadline),
         once: encodeCtxOnce(options !== undefined && "key" in options ? options.key : undefined),
-        declaredRunLimit: encodeCtxDeclaredLimit(def._runLimit, input),
+        runLimit: def._runLimit === undefined ? null : runLimitWireOf(def._runLimit, input, "ctx.send"),
         trace: null,
         sentAt: null,
       }),
@@ -2424,7 +2390,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
             ? { kind: "after_due", duration: durationToMicros(options.deadline, "deadline") }
             : { kind: "of_version" },
         once: encodeCtxOnce(options?.key),
-        declaredRunLimit: encodeCtxDeclaredLimit(def._runLimit, input),
+        runLimit: def._runLimit === undefined ? null : runLimitWireOf(def._runLimit, input, "ctx.start"),
         trace: null,
         startedAt: null,
       }),
@@ -2636,7 +2602,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
               ? { kind: "after_due", duration: durationToMicros(options.deadline, "deadline") }
               : { kind: "of_version" },
           once: encodeCtxOnce(options.key),
-          declaredRunLimit: encodeCtxDeclaredLimit(def._runLimit, input),
+          runLimit: def._runLimit === undefined ? null : runLimitWireOf(def._runLimit, input, "ctx.signalOrStart"),
           trace: null,
           startedAt: null,
         },

@@ -28,8 +28,8 @@ use horsies_core::operations::wire::context::request_members::{
     CommandActionWire, DedupWire, ReadTargetWire, ReadWhatWire,
 };
 use horsies_core::operations::wire::context::request_members::{
-    DeadlineScopeWire, DeclaredLimitWire, DueWire as ContextDueWire, KeepWire,
-    OnceWire as ContextOnceWire, StartDeadlineWire, TaskDeadlineWire as ContextDeadlineWire,
+    DeadlineScopeWire, DueWire as ContextDueWire, KeepWire, OnceWire as ContextOnceWire,
+    StartDeadlineWire, TaskDeadlineWire as ContextDeadlineWire,
 };
 use horsies_core::operations::wire::context::requests::{
     CancelTaskCall, CommandCall, ReadOtherRunCall, RequestEndCall, SignalCall as WireSignalCall,
@@ -38,7 +38,7 @@ use horsies_core::operations::wire::context::requests::{
 use horsies_core::operations::wire::context::requests::{SendCall, StartCall as WireStartCall};
 use horsies_core::operations::wire::context::scalars::{Small, StepPriority};
 use horsies_core::operations::wire::families::sends::values::{
-    DeadlineScope, RunLimitWire, TaskSendDeadline, TaskSendDue, WorkflowStartDeadline,
+    DeadlineScope, TaskSendDeadline, TaskSendDue, WorkflowStartDeadline,
 };
 use horsies_core::operations::wire::scalars::Decimal;
 use horsies_core::values::{
@@ -67,23 +67,6 @@ use crate::runs::{
     TaskRunRef, TaskRunState, WorkflowRef, WorkflowRunId, WorkflowRunState,
 };
 use crate::wire;
-
-fn declared_limit_of(
-    call: CallName,
-    limit: Option<&RunLimitWire>,
-    creating_run: Uuid,
-) -> Result<Option<DeclaredLimitWire>, InvalidCall> {
-    limit
-        .map(|limit| {
-            let declared = limit.declared(Some(creating_run));
-            Ok(DeclaredLimitWire {
-                limit_name: wire::text(call, "limit", &declared.limit_name)?,
-                scope: declared.scope.into(),
-                limit_key_digest: declared.limit_key_digest,
-            })
-        })
-        .transpose()
-}
 
 fn due_of(due: TaskSendDue) -> ContextDueWire {
     match due {
@@ -177,12 +160,8 @@ fn send_call_of<In: Value, T, E>(
         due: due_of(item.due.0),
         deadline,
         once: key.map(|key| once_of(name, key)).transpose()?,
-        declared_run_limit: declared_limit_of(
-            name,
-            item.run_limit.as_ref(),
-            inner.handle.workflow_run_id(),
-        )?,
-        trace: None,
+        run_limit: item.run_limit,
+        trace: crate::trace_context::context_trace(name, "input")?,
         sent_at: None,
     })
 }
@@ -235,12 +214,8 @@ fn start_call_named<S: StartCall>(
         due: due_of(item.due.0),
         deadline,
         once: key.map(|key| once_of(name, key)).transpose()?,
-        declared_run_limit: declared_limit_of(
-            name,
-            item.run_limit.as_ref(),
-            inner.handle.workflow_run_id(),
-        )?,
-        trace: None,
+        run_limit: item.run_limit,
+        trace: crate::trace_context::context_trace(name, "input")?,
         started_at: None,
     })
 }

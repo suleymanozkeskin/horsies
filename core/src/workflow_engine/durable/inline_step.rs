@@ -32,8 +32,8 @@ use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, execute_unnamed_in, query_in, query_unnamed_in, roll_back,
-    RowDecodeError, StatementLog,
+    checkout_batch, column, execute_in, execute_unnamed_in, one_row, query_in, query_unnamed_in,
+    roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::terminalization::{
@@ -762,11 +762,9 @@ async fn begin_inline_attempt_tx(
         }
 
         let now_rows = query_in(&mut tx, log, &READ_DB_NOW.bind().finish(), deadline).await?;
-        let db_now: DateTime<Utc> = now_rows
-            .first()
-            .map(|r| column(r, &READ_DB_NOW, "db_now"))
-            .transpose()?
-            .unwrap_or_else(Utc::now);
+        // A select with no `FROM`: one row always.
+        let db_now: DateTime<Utc> =
+            column(&one_row(now_rows, &READ_DB_NOW)?, &READ_DB_NOW, "db_now")?;
         let began_at = db_now.max(req.wake_up_claimed_at);
 
         // Count prior superseded attempts (0 for attempt 1).

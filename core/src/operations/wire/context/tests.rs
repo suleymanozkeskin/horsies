@@ -286,7 +286,7 @@ fn a_value_refused_in_the_start_of_a_signal_or_start_names_the_argument_of_the_s
         "due": {"kind": "now"},
         "deadline": {"kind": "none"},
         "once": null,
-        "declared_run_limit": null,
+        "run_limit": null,
         "trace": null,
         "started_at": null,
     });
@@ -345,7 +345,7 @@ fn a_priority_outside_one_to_one_hundred_of_a_child_run_is_refused() {
         "plain_input": input,
         "priority_override": 0,
         "when_parent_ends": "CANCEL",
-        "limit_key_text": null,
+        "limit_key": null,
         "end_hooks": [],
     });
     assert_eq!(
@@ -714,4 +714,68 @@ fn an_ended_fact_with_a_failure_writes_its_code_and_its_message_state() {
     assert_eq!(task["failure"]["error_code"], "TASK_TIMEOUT");
     assert_eq!(task["failure"]["message"]["kind"], "not_given");
     assert_eq!(task["failure"]["stored_error_data"]["length"], 3);
+}
+
+/// The members of a recorded send of the task `t` with the run limit
+/// `run_limit` (a send's run limit form), and the slots that they name.
+fn recorded_send(run_limit: impl FnOnce(&mut WireOut) -> Value) -> (Value, WireOut) {
+    let mut out = WireOut::new();
+    let input = out.slot(br#"{"tenant":"acme"}"#);
+    let run_limit = run_limit(&mut out);
+    let members = json!({
+        "task_run_id": null,
+        "task_name": "t",
+        "queue_override": null,
+        "priority": 50,
+        "max_attempts": 1,
+        "retention": {"kind": "days", "days": 14},
+        "plain_input": input,
+        "due": {"kind": "immediate"},
+        "deadline": null,
+        "once": null,
+        "run_limit": run_limit,
+        "trace": null,
+        "sent_at": null,
+    });
+    (members, out)
+}
+
+/// A recorded send names its run limit as a send does, and the core makes its
+/// key with the recording run as the creating run: the key of a send of the
+/// same limit and key value. The Python and TypeScript clients once sent their
+/// own digest (the nil UUID for a whole and a creating-run limit, SHA-256 of
+/// the key text for a keyed limit), so a recorded run shared no place with a
+/// sent run of the same key.
+#[test]
+fn a_recorded_send_takes_the_key_of_a_send_with_the_recording_run_as_its_creating_run() {
+    use super::requests::SendCall;
+    use crate::core::history::enqueue::DeclaredRunLimit;
+
+    let recording_run = uuid::Uuid::from_u128(0x0193_0000_0000_7000_8000_0000_0000_00aa);
+    type RunLimitMembers = Box<dyn FnOnce(&mut WireOut) -> Value>;
+    let cases: [(RunLimitMembers, DeclaredRunLimit); 3] = [
+        (
+            Box::new(|_| json!({"kind": "whole", "limit": "lim"})),
+            DeclaredRunLimit::whole("lim"),
+        ),
+        (
+            Box::new(|_| json!({"kind": "creating_run", "limit": "lim"})),
+            DeclaredRunLimit::creating_run("lim", Some(recording_run)),
+        ),
+        (
+            Box::new(|out: &mut WireOut| {
+                let value = out.slot(br#""acme""#);
+                json!({"kind": "input_field", "limit": "lim", "field": "tenant", "value": value})
+            }),
+            DeclaredRunLimit::input_field("lim", "tenant", br#""acme""#),
+        ),
+    ];
+    for (run_limit, expected) in cases {
+        let (members, out) = recorded_send(run_limit);
+        let values = out.into_values();
+        let root = Reader::root(&members, ValueArea::new(&values));
+        let call = SendCall::read_arguments(&root).expect("a recorded send");
+        let item = call.into_item(1, recording_run);
+        assert_eq!(item.declared_run_limit, Some(expected));
+    }
 }

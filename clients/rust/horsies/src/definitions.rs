@@ -247,8 +247,16 @@ impl<E> Clone for ErrorCode<E> {
 
 impl<E> Copy for ErrorCode<E> {}
 
+impl<E> PartialEq for ErrorCode<E> {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+    }
+}
+
+impl<E> Eq for ErrorCode<E> {}
+
 /// The failure codes that horsies writes for task runs, attempts and steps. A retry policy names the codes that
-/// retry; the `DeadlinePassed…` codes appear in attempt history only and never retry.
+/// retry. A passed deadline is no failure: its codes are a `DeadlineCause`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BuiltInCode {
     /// A panic in a task body.
@@ -270,9 +278,6 @@ pub enum BuiltInCode {
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
-    DeadlinePassedBeforeAttempt,
-    DeadlinePassedWaitingForLimitPlace,
-    DeadlinePassedWhileQueuePaused,
     StepInputRefused,
     /// A step or a child start met a full `WhenFull::Refuse` run limit.
     RunLimitFull,
@@ -315,9 +320,6 @@ impl BuiltInCode {
         BuiltInCode::NeighbourBlockedLoop,
         BuiltInCode::NeighbourStuck,
         BuiltInCode::TaskBlockedEventLoop,
-        BuiltInCode::DeadlinePassedBeforeAttempt,
-        BuiltInCode::DeadlinePassedWaitingForLimitPlace,
-        BuiltInCode::DeadlinePassedWhileQueuePaused,
         BuiltInCode::StepInputRefused,
         BuiltInCode::RunLimitFull,
         BuiltInCode::ChildDepthLimitReached,
@@ -2886,17 +2888,24 @@ mod tests {
             BuiltInCode::NeighbourBlockedLoop => 15,
             BuiltInCode::NeighbourStuck => 16,
             BuiltInCode::TaskBlockedEventLoop => 17,
-            BuiltInCode::DeadlinePassedBeforeAttempt => 18,
-            BuiltInCode::DeadlinePassedWaitingForLimitPlace => 19,
-            BuiltInCode::DeadlinePassedWhileQueuePaused => 20,
-            BuiltInCode::StepInputRefused => 21,
-            BuiltInCode::RunLimitFull => 22,
-            BuiltInCode::ChildDepthLimitReached => 23,
-            BuiltInCode::SignalWaitTimedOut => 24,
-            BuiltInCode::UnhandledFailedOutcome => 25,
-            BuiltInCode::FailedOutcomeReturned => 26,
-            BuiltInCode::UnhandledMaybeOutcome => 27,
+            BuiltInCode::StepInputRefused => 18,
+            BuiltInCode::RunLimitFull => 19,
+            BuiltInCode::ChildDepthLimitReached => 20,
+            BuiltInCode::SignalWaitTimedOut => 21,
+            BuiltInCode::UnhandledFailedOutcome => 22,
+            BuiltInCode::FailedOutcomeReturned => 23,
+            BuiltInCode::UnhandledMaybeOutcome => 24,
         }
+    }
+
+    #[test]
+    fn process_loss_codes_match_the_core_list() {
+        let client: Vec<&str> = PROCESS_LOSS_CODES.iter().map(|code| code.text()).collect();
+        let core: Vec<&str> = horsies_core::catalog::PROCESS_LOSS_CODES
+            .iter()
+            .map(|code| code.as_str())
+            .collect();
+        assert_eq!(client, core);
     }
 
     #[test]
@@ -2904,7 +2913,7 @@ mod tests {
         for (index, code) in BuiltInCode::ALL.iter().enumerate() {
             assert_eq!(position_in_all(*code), index);
         }
-        assert_eq!(BuiltInCode::ALL.len(), 28);
+        assert_eq!(BuiltInCode::ALL.len(), 25);
     }
 
     #[test]

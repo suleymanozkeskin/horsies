@@ -54,7 +54,7 @@ export interface CtxRunStepReq {
   readonly queueOverride?: string | null | undefined;
   readonly priorityOverride?: number | null | undefined;
   readonly maxAttempts: number;
-  readonly limitKeyText?: Uint8Array | null | undefined;
+  readonly limitKey?: Uint8Array | null | undefined;
   readonly endHooks: ReadonlyArray<CtxRunStepReqEndHooksItem>;
   readonly deadline?: CtxRunStepReqDeadline | null | undefined;
 }
@@ -143,7 +143,7 @@ export interface CtxStartStepReq {
   readonly queueOverride?: string | null | undefined;
   readonly priorityOverride?: number | null | undefined;
   readonly maxAttempts: number;
-  readonly limitKeyText?: Uint8Array | null | undefined;
+  readonly limitKey?: Uint8Array | null | undefined;
   readonly endHooks: ReadonlyArray<CtxStartStepReqEndHooksItem>;
   readonly deadline?: CtxStartStepReqDeadline | null | undefined;
 }
@@ -625,7 +625,7 @@ export interface CtxRunChildReq {
   readonly plainInput: Uint8Array;
   readonly priorityOverride?: number | null | undefined;
   readonly whenParentEnds: "CANCEL" | "KEEP_RUNNING";
-  readonly limitKeyText?: Uint8Array | null | undefined;
+  readonly limitKey?: Uint8Array | null | undefined;
   readonly endHooks: ReadonlyArray<CtxRunChildReqEndHooksItem>;
   readonly deadline?: CtxRunChildReqDeadline | null | undefined;
 }
@@ -722,7 +722,7 @@ export interface CtxStartChildReq {
   readonly plainInput: Uint8Array;
   readonly priorityOverride?: number | null | undefined;
   readonly whenParentEnds: "CANCEL" | "KEEP_RUNNING";
-  readonly limitKeyText?: Uint8Array | null | undefined;
+  readonly limitKey?: Uint8Array | null | undefined;
   readonly endHooks: ReadonlyArray<CtxStartChildReqEndHooksItem>;
   readonly deadline?: CtxStartChildReqDeadline | null | undefined;
 }
@@ -950,11 +950,27 @@ export interface CtxSendReqOnce {
   readonly keep: CtxSendReqOnceKeep;
 }
 
-export interface CtxSendReqDeclaredRunLimit {
-  readonly limitName: string;
-  readonly scope: "WHOLE_LIMIT" | "INPUT_FIELD" | "CREATING_RUN";
-  readonly limitKeyDigest: string;
+export interface CtxSendReqRunLimitWhole {
+  readonly kind: "whole";
+  readonly limit: string;
 }
+
+export interface CtxSendReqRunLimitInputField {
+  readonly kind: "input_field";
+  readonly limit: string;
+  readonly field: string;
+  readonly value: Uint8Array;
+}
+
+export interface CtxSendReqRunLimitCreatingRun {
+  readonly kind: "creating_run";
+  readonly limit: string;
+}
+
+export type CtxSendReqRunLimit =
+  | CtxSendReqRunLimitWhole
+  | CtxSendReqRunLimitInputField
+  | CtxSendReqRunLimitCreatingRun;
 
 export interface CtxSendReqTrace {
   readonly traceId: string;
@@ -972,7 +988,7 @@ export interface CtxSendReq {
   readonly due: CtxSendReqDue;
   readonly deadline?: CtxSendReqDeadline | null | undefined;
   readonly once?: CtxSendReqOnce | null | undefined;
-  readonly declaredRunLimit?: CtxSendReqDeclaredRunLimit | null | undefined;
+  readonly runLimit?: CtxSendReqRunLimit | null | undefined;
   readonly trace?: CtxSendReqTrace | null | undefined;
   readonly sentAt?: number | null | undefined;
 }
@@ -1179,11 +1195,27 @@ export interface CtxStartReqOnce {
   readonly keep: CtxStartReqOnceKeep;
 }
 
-export interface CtxStartReqDeclaredRunLimit {
-  readonly limitName: string;
-  readonly scope: "WHOLE_LIMIT" | "INPUT_FIELD" | "CREATING_RUN";
-  readonly limitKeyDigest: string;
+export interface CtxStartReqRunLimitWhole {
+  readonly kind: "whole";
+  readonly limit: string;
 }
+
+export interface CtxStartReqRunLimitInputField {
+  readonly kind: "input_field";
+  readonly limit: string;
+  readonly field: string;
+  readonly value: Uint8Array;
+}
+
+export interface CtxStartReqRunLimitCreatingRun {
+  readonly kind: "creating_run";
+  readonly limit: string;
+}
+
+export type CtxStartReqRunLimit =
+  | CtxStartReqRunLimitWhole
+  | CtxStartReqRunLimitInputField
+  | CtxStartReqRunLimitCreatingRun;
 
 export interface CtxStartReqTrace {
   readonly traceId: string;
@@ -1200,7 +1232,7 @@ export interface CtxStartReq {
   readonly due: CtxStartReqDue;
   readonly deadline: CtxStartReqDeadline;
   readonly once?: CtxStartReqOnce | null | undefined;
-  readonly declaredRunLimit?: CtxStartReqDeclaredRunLimit | null | undefined;
+  readonly runLimit?: CtxStartReqRunLimit | null | undefined;
   readonly trace?: CtxStartReqTrace | null | undefined;
   readonly startedAt?: number | null | undefined;
 }
@@ -1581,11 +1613,27 @@ export interface CtxSignalOrStartReqStartOnce {
   readonly keep: CtxSignalOrStartReqStartOnceKeep;
 }
 
-export interface CtxSignalOrStartReqStartDeclaredRunLimit {
-  readonly limitName: string;
-  readonly scope: "WHOLE_LIMIT" | "INPUT_FIELD" | "CREATING_RUN";
-  readonly limitKeyDigest: string;
+export interface CtxSignalOrStartReqStartRunLimitWhole {
+  readonly kind: "whole";
+  readonly limit: string;
 }
+
+export interface CtxSignalOrStartReqStartRunLimitInputField {
+  readonly kind: "input_field";
+  readonly limit: string;
+  readonly field: string;
+  readonly value: Uint8Array;
+}
+
+export interface CtxSignalOrStartReqStartRunLimitCreatingRun {
+  readonly kind: "creating_run";
+  readonly limit: string;
+}
+
+export type CtxSignalOrStartReqStartRunLimit =
+  | CtxSignalOrStartReqStartRunLimitWhole
+  | CtxSignalOrStartReqStartRunLimitInputField
+  | CtxSignalOrStartReqStartRunLimitCreatingRun;
 
 export interface CtxSignalOrStartReqStartTrace {
   readonly traceId: string;
@@ -1602,7 +1650,7 @@ export interface CtxSignalOrStartReqStart {
   readonly due: CtxSignalOrStartReqStartDue;
   readonly deadline: CtxSignalOrStartReqStartDeadline;
   readonly once?: CtxSignalOrStartReqStartOnce | null | undefined;
-  readonly declaredRunLimit?: CtxSignalOrStartReqStartDeclaredRunLimit | null | undefined;
+  readonly runLimit?: CtxSignalOrStartReqStartRunLimit | null | undefined;
   readonly trace?: CtxSignalOrStartReqStartTrace | null | undefined;
   readonly startedAt?: number | null | undefined;
 }
@@ -2562,7 +2610,7 @@ export interface CtxReadOtherRunAnsWorkflowStateStateEndFailed {
 
 export interface CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn {
   readonly kind: "built_in";
-  readonly code: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME";
+  readonly code: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME";
 }
 
 export interface CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeWorkflowFailureCause {
@@ -2662,13 +2710,18 @@ export interface CtxReadOtherRunAnsTaskStateStateRunQueueNamed {
   readonly name: string;
 }
 
-export interface CtxReadOtherRunAnsTaskStateStateRunQueueNotQueued {
-  readonly kind: "not_queued";
+export interface CtxReadOtherRunAnsTaskStateStateRunQueueInlineStep {
+  readonly kind: "inline_step";
+}
+
+export interface CtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep {
+  readonly kind: "database_step";
 }
 
 export type CtxReadOtherRunAnsTaskStateStateRunQueue =
   | CtxReadOtherRunAnsTaskStateStateRunQueueNamed
-  | CtxReadOtherRunAnsTaskStateStateRunQueueNotQueued;
+  | CtxReadOtherRunAnsTaskStateStateRunQueueInlineStep
+  | CtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep;
 
 export interface CtxReadOtherRunAnsTaskStateStateRunIdempotencyKeyDecoded {
   readonly kind: "decoded";
@@ -2805,7 +2858,7 @@ export interface CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseNoCause {
 
 export interface CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn {
   readonly kind: "built_in";
-  readonly code: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME";
+  readonly code: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME";
 }
 
 export interface CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseCancel {
@@ -2940,7 +2993,7 @@ export interface CtxReadOtherRunAnsTaskStateStateStateEndedEnd {
   readonly workerId: number | null;
   readonly claimedAt: number | null;
   readonly beganAt: number | null;
-  readonly endedHow: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | null;
+  readonly endedHow: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | null;
   readonly exitKind: "OS_SIGNAL" | "CORE_STOPPED" | "EXIT_CODE" | "PROTOCOL_VIOLATION" | "NOT_SEEN" | null;
   readonly exitValue: number | null;
   readonly cause: CtxReadOtherRunAnsTaskStateStateStateEndedEndCause;
@@ -3598,7 +3651,7 @@ export interface CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndFa
 
 export interface CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn {
   readonly kind: "built_in";
-  readonly code: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME";
+  readonly code: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME";
 }
 
 export interface CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFailureCodeWorkflowFailureCause {
@@ -4372,7 +4425,7 @@ export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflo
 
 export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn {
   readonly kind: "built_in";
-  readonly code: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME";
+  readonly code: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME";
 }
 
 export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateEndSystemFailureCodeWorkflowFailureCause {
@@ -4921,9 +4974,9 @@ function encCtxRunStepReq(val: CtxRunStepReq, enc: WireEncoder): Record<string, 
 
   obj["max_attempts"] = val.maxAttempts;
 
-  if (val.limitKeyText !== undefined && val.limitKeyText !== null) {
-    const vLimitKeyText = val.limitKeyText;
-    obj["limit_key_text"] = enc.slot(vLimitKeyText);
+  if (val.limitKey !== undefined && val.limitKey !== null) {
+    const vLimitKey = val.limitKey;
+    obj["limit_key"] = enc.slot(vLimitKey);
   }
 
   obj["end_hooks"] = val.endHooks.map((item0) => encCtxRunStepReqEndHooksItem(item0, enc));
@@ -5126,9 +5179,9 @@ function encCtxStartStepReq(val: CtxStartStepReq, enc: WireEncoder): Record<stri
 
   obj["max_attempts"] = val.maxAttempts;
 
-  if (val.limitKeyText !== undefined && val.limitKeyText !== null) {
-    const vLimitKeyText = val.limitKeyText;
-    obj["limit_key_text"] = enc.slot(vLimitKeyText);
+  if (val.limitKey !== undefined && val.limitKey !== null) {
+    const vLimitKey = val.limitKey;
+    obj["limit_key"] = enc.slot(vLimitKey);
   }
 
   obj["end_hooks"] = val.endHooks.map((item0) => encCtxStartStepReqEndHooksItem(item0, enc));
@@ -6272,9 +6325,9 @@ function encCtxRunChildReq(val: CtxRunChildReq, enc: WireEncoder): Record<string
 
   obj["when_parent_ends"] = val.whenParentEnds;
 
-  if (val.limitKeyText !== undefined && val.limitKeyText !== null) {
-    const vLimitKeyText = val.limitKeyText;
-    obj["limit_key_text"] = enc.slot(vLimitKeyText);
+  if (val.limitKey !== undefined && val.limitKey !== null) {
+    const vLimitKey = val.limitKey;
+    obj["limit_key"] = enc.slot(vLimitKey);
   }
 
   obj["end_hooks"] = val.endHooks.map((item0) => encCtxRunChildReqEndHooksItem(item0, enc));
@@ -6488,9 +6541,9 @@ function encCtxStartChildReq(val: CtxStartChildReq, enc: WireEncoder): Record<st
 
   obj["when_parent_ends"] = val.whenParentEnds;
 
-  if (val.limitKeyText !== undefined && val.limitKeyText !== null) {
-    const vLimitKeyText = val.limitKeyText;
-    obj["limit_key_text"] = enc.slot(vLimitKeyText);
+  if (val.limitKey !== undefined && val.limitKey !== null) {
+    const vLimitKey = val.limitKey;
+    obj["limit_key"] = enc.slot(vLimitKey);
   }
 
   obj["end_hooks"] = val.endHooks.map((item0) => encCtxStartChildReqEndHooksItem(item0, enc));
@@ -7018,13 +7071,38 @@ function encCtxSendReqOnce(val: CtxSendReqOnce, enc: WireEncoder): Record<string
   return obj;
 }
 
-function encCtxSendReqDeclaredRunLimit(val: CtxSendReqDeclaredRunLimit, _enc: WireEncoder): Record<string, WireJson> {
+function encCtxSendReqRunLimitWhole(val: CtxSendReqRunLimitWhole, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["limit_name"] = val.limitName;
-  obj["scope"] = val.scope;
-  obj["limit_key_digest"] = val.limitKeyDigest;
+  obj["limit"] = val.limit;
 
   return obj;
+}
+
+function encCtxSendReqRunLimitInputField(val: CtxSendReqRunLimitInputField, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["limit"] = val.limit;
+  obj["field"] = val.field;
+  obj["value"] = enc.slot(val.value);
+
+  return obj;
+}
+
+function encCtxSendReqRunLimitCreatingRun(val: CtxSendReqRunLimitCreatingRun, _enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["limit"] = val.limit;
+
+  return obj;
+}
+
+function encCtxSendReqRunLimit(val: CtxSendReqRunLimit, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "whole":
+      return { kind: "whole", ...encCtxSendReqRunLimitWhole(val, enc) };
+    case "input_field":
+      return { kind: "input_field", ...encCtxSendReqRunLimitInputField(val, enc) };
+    case "creating_run":
+      return { kind: "creating_run", ...encCtxSendReqRunLimitCreatingRun(val, enc) };
+  }
 }
 
 function encCtxSendReqTrace(val: CtxSendReqTrace, _enc: WireEncoder): Record<string, WireJson> {
@@ -7066,9 +7144,9 @@ function encCtxSendReq(val: CtxSendReq, enc: WireEncoder): Record<string, WireJs
     obj["once"] = encCtxSendReqOnce(vOnce, enc);
   }
 
-  if (val.declaredRunLimit !== undefined && val.declaredRunLimit !== null) {
-    const vDeclaredRunLimit = val.declaredRunLimit;
-    obj["declared_run_limit"] = encCtxSendReqDeclaredRunLimit(vDeclaredRunLimit, enc);
+  if (val.runLimit !== undefined && val.runLimit !== null) {
+    const vRunLimit = val.runLimit;
+    obj["run_limit"] = encCtxSendReqRunLimit(vRunLimit, enc);
   }
 
   if (val.trace !== undefined && val.trace !== null) {
@@ -7628,13 +7706,38 @@ function encCtxStartReqOnce(val: CtxStartReqOnce, enc: WireEncoder): Record<stri
   return obj;
 }
 
-function encCtxStartReqDeclaredRunLimit(val: CtxStartReqDeclaredRunLimit, _enc: WireEncoder): Record<string, WireJson> {
+function encCtxStartReqRunLimitWhole(val: CtxStartReqRunLimitWhole, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["limit_name"] = val.limitName;
-  obj["scope"] = val.scope;
-  obj["limit_key_digest"] = val.limitKeyDigest;
+  obj["limit"] = val.limit;
 
   return obj;
+}
+
+function encCtxStartReqRunLimitInputField(val: CtxStartReqRunLimitInputField, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["limit"] = val.limit;
+  obj["field"] = val.field;
+  obj["value"] = enc.slot(val.value);
+
+  return obj;
+}
+
+function encCtxStartReqRunLimitCreatingRun(val: CtxStartReqRunLimitCreatingRun, _enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["limit"] = val.limit;
+
+  return obj;
+}
+
+function encCtxStartReqRunLimit(val: CtxStartReqRunLimit, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "whole":
+      return { kind: "whole", ...encCtxStartReqRunLimitWhole(val, enc) };
+    case "input_field":
+      return { kind: "input_field", ...encCtxStartReqRunLimitInputField(val, enc) };
+    case "creating_run":
+      return { kind: "creating_run", ...encCtxStartReqRunLimitCreatingRun(val, enc) };
+  }
 }
 
 function encCtxStartReqTrace(val: CtxStartReqTrace, _enc: WireEncoder): Record<string, WireJson> {
@@ -7675,9 +7778,9 @@ function encCtxStartReq(val: CtxStartReq, enc: WireEncoder): Record<string, Wire
     obj["once"] = encCtxStartReqOnce(vOnce, enc);
   }
 
-  if (val.declaredRunLimit !== undefined && val.declaredRunLimit !== null) {
-    const vDeclaredRunLimit = val.declaredRunLimit;
-    obj["declared_run_limit"] = encCtxStartReqDeclaredRunLimit(vDeclaredRunLimit, enc);
+  if (val.runLimit !== undefined && val.runLimit !== null) {
+    const vRunLimit = val.runLimit;
+    obj["run_limit"] = encCtxStartReqRunLimit(vRunLimit, enc);
   }
 
   if (val.trace !== undefined && val.trace !== null) {
@@ -8723,13 +8826,38 @@ function encCtxSignalOrStartReqStartOnce(val: CtxSignalOrStartReqStartOnce, enc:
   return obj;
 }
 
-function encCtxSignalOrStartReqStartDeclaredRunLimit(val: CtxSignalOrStartReqStartDeclaredRunLimit, _enc: WireEncoder): Record<string, WireJson> {
+function encCtxSignalOrStartReqStartRunLimitWhole(val: CtxSignalOrStartReqStartRunLimitWhole, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["limit_name"] = val.limitName;
-  obj["scope"] = val.scope;
-  obj["limit_key_digest"] = val.limitKeyDigest;
+  obj["limit"] = val.limit;
 
   return obj;
+}
+
+function encCtxSignalOrStartReqStartRunLimitInputField(val: CtxSignalOrStartReqStartRunLimitInputField, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["limit"] = val.limit;
+  obj["field"] = val.field;
+  obj["value"] = enc.slot(val.value);
+
+  return obj;
+}
+
+function encCtxSignalOrStartReqStartRunLimitCreatingRun(val: CtxSignalOrStartReqStartRunLimitCreatingRun, _enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["limit"] = val.limit;
+
+  return obj;
+}
+
+function encCtxSignalOrStartReqStartRunLimit(val: CtxSignalOrStartReqStartRunLimit, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "whole":
+      return { kind: "whole", ...encCtxSignalOrStartReqStartRunLimitWhole(val, enc) };
+    case "input_field":
+      return { kind: "input_field", ...encCtxSignalOrStartReqStartRunLimitInputField(val, enc) };
+    case "creating_run":
+      return { kind: "creating_run", ...encCtxSignalOrStartReqStartRunLimitCreatingRun(val, enc) };
+  }
 }
 
 function encCtxSignalOrStartReqStartTrace(val: CtxSignalOrStartReqStartTrace, _enc: WireEncoder): Record<string, WireJson> {
@@ -8770,9 +8898,9 @@ function encCtxSignalOrStartReqStart(val: CtxSignalOrStartReqStart, enc: WireEnc
     obj["once"] = encCtxSignalOrStartReqStartOnce(vOnce, enc);
   }
 
-  if (val.declaredRunLimit !== undefined && val.declaredRunLimit !== null) {
-    const vDeclaredRunLimit = val.declaredRunLimit;
-    obj["declared_run_limit"] = encCtxSignalOrStartReqStartDeclaredRunLimit(vDeclaredRunLimit, enc);
+  if (val.runLimit !== undefined && val.runLimit !== null) {
+    const vRunLimit = val.runLimit;
+    obj["run_limit"] = encCtxSignalOrStartReqStartRunLimit(vRunLimit, enc);
   }
 
   if (val.trace !== undefined && val.trace !== null) {
@@ -11646,7 +11774,7 @@ function decCtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn(raw:
   }
 
   const rawCode = obj["code"];
-  const fCode = dec.expectChoice(rawCode, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "DEADLINE_PASSED_BEFORE_ATTEMPT", "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", "DEADLINE_PASSED_WHILE_QUEUE_PAUSED", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME"] as const, "CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn.code");
+  const fCode = dec.expectChoice(rawCode, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME"] as const, "CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn.code");
 
   return {
     kind: "built_in",
@@ -11997,10 +12125,16 @@ function decCtxReadOtherRunAnsTaskStateStateRunQueueNamed(raw: WireJson | undefi
   };
 }
 
-function decCtxReadOtherRunAnsTaskStateStateRunQueueNotQueued(raw: WireJson | undefined, dec: WireDecoder): CtxReadOtherRunAnsTaskStateStateRunQueueNotQueued {
-  dec.expectObject(raw, "CtxReadOtherRunAnsTaskStateStateRunQueueNotQueued");
+function decCtxReadOtherRunAnsTaskStateStateRunQueueInlineStep(raw: WireJson | undefined, dec: WireDecoder): CtxReadOtherRunAnsTaskStateStateRunQueueInlineStep {
+  dec.expectObject(raw, "CtxReadOtherRunAnsTaskStateStateRunQueueInlineStep");
 
-  return { kind: "not_queued" };
+  return { kind: "inline_step" };
+}
+
+function decCtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep(raw: WireJson | undefined, dec: WireDecoder): CtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep {
+  dec.expectObject(raw, "CtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep");
+
+  return { kind: "database_step" };
 }
 
 function decCtxReadOtherRunAnsTaskStateStateRunQueue(raw: WireJson | undefined, dec: WireDecoder): CtxReadOtherRunAnsTaskStateStateRunQueue {
@@ -12010,8 +12144,10 @@ function decCtxReadOtherRunAnsTaskStateStateRunQueue(raw: WireJson | undefined, 
   switch (tagVal) {
     case "named":
       return decCtxReadOtherRunAnsTaskStateStateRunQueueNamed(obj, dec);
-    case "not_queued":
-      return decCtxReadOtherRunAnsTaskStateStateRunQueueNotQueued(obj, dec);
+    case "inline_step":
+      return decCtxReadOtherRunAnsTaskStateStateRunQueueInlineStep(obj, dec);
+    case "database_step":
+      return decCtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxReadOtherRunAnsTaskStateStateRunQueue`);
   }
@@ -12529,7 +12665,7 @@ function decCtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn(raw: WireJ
   }
 
   const rawCode = obj["code"];
-  const fCode = dec.expectChoice(rawCode, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "DEADLINE_PASSED_BEFORE_ATTEMPT", "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", "DEADLINE_PASSED_WHILE_QUEUE_PAUSED", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME"] as const, "CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn.code");
+  const fCode = dec.expectChoice(rawCode, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME"] as const, "CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn.code");
 
   return {
     kind: "built_in",
@@ -12978,7 +13114,7 @@ function decCtxReadOtherRunAnsTaskStateStateStateEndedEnd(raw: WireJson | undefi
   const rawBeganAt = obj["began_at"];
   const fBeganAt = rawBeganAt === undefined || rawBeganAt === null ? null : dec.expectEpochMicros(rawBeganAt, "CtxReadOtherRunAnsTaskStateStateStateEndedEnd.began_at");
   const rawEndedHow = obj["ended_how"];
-  const fEndedHow = rawEndedHow === undefined || rawEndedHow === null ? null : dec.expectChoice(rawEndedHow, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "DEADLINE_PASSED_BEFORE_ATTEMPT", "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", "DEADLINE_PASSED_WHILE_QUEUE_PAUSED", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME"] as const, "CtxReadOtherRunAnsTaskStateStateStateEndedEnd.ended_how");
+  const fEndedHow = rawEndedHow === undefined || rawEndedHow === null ? null : dec.expectChoice(rawEndedHow, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME"] as const, "CtxReadOtherRunAnsTaskStateStateStateEndedEnd.ended_how");
   const rawExitKind = obj["exit_kind"];
   const fExitKind = rawExitKind === undefined || rawExitKind === null ? null : dec.expectChoice(rawExitKind, ["OS_SIGNAL", "CORE_STOPPED", "EXIT_CODE", "PROTOCOL_VIOLATION", "NOT_SEEN"] as const, "CtxReadOtherRunAnsTaskStateStateStateEndedEnd.exit_kind");
   const rawExitValue = obj["exit_value"];
@@ -14914,7 +15050,7 @@ function decCtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemF
   }
 
   const rawCode = obj["code"];
-  const fCode = dec.expectChoice(rawCode, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "DEADLINE_PASSED_BEFORE_ATTEMPT", "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", "DEADLINE_PASSED_WHILE_QUEUE_PAUSED", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME"] as const, "CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code");
+  const fCode = dec.expectChoice(rawCode, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME"] as const, "CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code");
 
   return {
     kind: "built_in",
@@ -17190,7 +17326,7 @@ function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStat
   }
 
   const rawCode = obj["code"];
-  const fCode = dec.expectChoice(rawCode, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "DEADLINE_PASSED_BEFORE_ATTEMPT", "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", "DEADLINE_PASSED_WHILE_QUEUE_PAUSED", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME"] as const, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code");
+  const fCode = dec.expectChoice(rawCode, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME"] as const, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code");
 
   return {
     kind: "built_in",

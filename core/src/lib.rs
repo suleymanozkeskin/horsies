@@ -327,7 +327,7 @@ pub(crate) use crate::workflow_engine::durable::{
     DurableWakeUpReport, InlineStepBodyError, InlineStepConfig, InlineStepOutcome,
     InlineStepRequest, LostInlineRecoveryReport, NewSegmentError, NewSegmentRequest,
     RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor, ReplayDecision, ReplayMismatch,
-    SegmentTransitionOutcome, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
+    SegmentLoad, SegmentTransitionOutcome, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
     ERROR_CODE_STOPPED_BY_WORKFLOW_CODE, ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
     ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
 };

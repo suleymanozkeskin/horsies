@@ -47,9 +47,6 @@ pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResu
         | BuiltInCode::NeighbourBlockedLoop
         | BuiltInCode::NeighbourStuck
         | BuiltInCode::TaskBlockedEventLoop
-        | BuiltInCode::DeadlinePassedBeforeAttempt
-        | BuiltInCode::DeadlinePassedWaitingForLimitPlace
-        | BuiltInCode::DeadlinePassedWhileQueuePaused
         | BuiltInCode::StepInputRefused
         | BuiltInCode::RunLimitFull
         | BuiltInCode::ChildDepthLimitReached

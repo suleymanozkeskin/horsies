@@ -43,7 +43,9 @@ use crate::broker::error::BrokerError;
 use crate::catalog::QuarantineReason;
 use crate::db::{IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::worker::executor::protocol::WakeUpPhase;
-use crate::workflow_engine::durable::frontier::{DurableContext, VersionMeta};
+use crate::workflow_engine::durable::frontier::{
+    turn_outcome_of_release, DurableContext, VersionMeta,
+};
 use crate::workflow_engine::durable::replay::{ReplayCursor, ReplayDecision, ReplayMismatch};
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult, DurableTurnOutcome};
 use crate::workflow_engine::wake_up::{yield_wake_up, BegunWakeUp, YieldWakeUpRequest};
@@ -470,8 +472,8 @@ pub(in crate::workflow_engine::durable) async fn end_wake_up_of_unsettled_move(
         steps_recorded,
         next_route_id,
     };
-    let _release = yield_wake_up(&ctx.pool, ctx.log, &request).await?;
-    Ok(outcome)
+    let released = yield_wake_up(&ctx.pool, ctx.log, &request).await?;
+    turn_outcome_of_release(&ctx.begun, released, outcome)
 }
 
 /// What the refusal's transaction wrote.

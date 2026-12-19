@@ -8,6 +8,7 @@ import { CHILD_MODE_FLAG } from "./child_flag.ts";
 import { readChildProcessState } from "./child_process_state.ts";
 import { workerEntryOf, type ProcessCommand } from "./worker_entry.ts";
 import { firstSendOptionRefusal } from "./send_option_checks.ts";
+import { runLimitWireOf } from "./run_limit_key.ts";
 import { whileRunning } from "./detached_failures.ts";
 import { scheduleProblems } from "./schedule_checks.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
@@ -150,7 +151,6 @@ import type {
   GraphDefinitionInternal,
   OnceInternal,
   PublishedValueInternal,
-  QueueInternal,
   RetentionInternal,
   RunLimitInternal,
   SignalDefinitionInternal,
@@ -1285,26 +1285,7 @@ function encodeRunLimitOption(
   limit: RunLimitInternal | undefined,
   input: unknown,
 ): SendTaskReqItemRunLimit | null {
-  if (limit === undefined) {
-    return null;
-  }
-
-  if (limit._scope === "WHOLE_LIMIT") {
-    return { kind: "whole", limit: limit.name };
-  }
-
-  if (limit._scope === "CREATING_RUN") {
-    return { kind: "creating_run", limit: limit.name };
-  }
-
-  const keyValue = limit._keyFn !== undefined ? limit._keyFn(input) : "";
-
-  return {
-    kind: "input_field",
-    limit: limit.name,
-    field: limit._keyField ?? "key",
-    value: UTF8_ENCODER.encode(JSON.stringify(keyValue)),
-  };
+  return limit === undefined ? null : runLimitWireOf(limit, input, "send");
 }
 
 type WireOriginLike =
@@ -2340,7 +2321,8 @@ function durationOrDefaultUs(value: Duration | undefined, defaultSeconds: number
   return value !== undefined ? durationToMicros(value, field) : defaultSeconds * MICROS_PER_SECOND;
 }
 
-/** The JSON client configuration that the bridge reads. `giveUpAfterMicros`: the `giveUpAfter` of the app (`null`: none named). */
+/** The JSON client configuration that the bridge reads. `giveUpAfterMicros`: the `giveUpAfter` of the app (`null`: none
+ * named). The worker serves every queue of the definitions: the queues travel in the definitions bundle, not here. */
 export function serializeAppConfigForBridge(
   config: {
     readonly database: Database;
@@ -2350,7 +2332,6 @@ export function serializeAppConfigForBridge(
     readonly telemetry?: Telemetry | undefined;
     readonly refuseSendsAndStarts?: boolean | undefined;
   },
-  definitions: Definitions,
   giveUpAfterMicros: number | null,
 ): string {
   const appDatabases: Record<string, unknown> = {};
@@ -2377,24 +2358,6 @@ export function serializeAppConfigForBridge(
 
   if (config.worker !== undefined) {
     const w = config.worker;
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    const defs = definitions as unknown as DefinitionsInternal;
-    const queueMap = new Map<string, QueueInternal>();
-
-    for (const t of defs._tasks) {
-      if (t._kind === "TASK") {
-        const qi = (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ t._definition as TaskDefinitionInternal<unknown, unknown, unknown>)._execution
-          ._queue;
-
-        queueMap.set(qi.name, qi);
-      }
-    }
-
-    for (const wf of defs._workflows) {
-      const qi = wf._definition._execution._queue;
-
-      queueMap.set(qi.name, qi);
-    }
 
     const serializeShared = (
       s: Worker["sharedAsync"] | Worker["sharedThread"],
@@ -2415,11 +2378,6 @@ export function serializeAppConfigForBridge(
 
     workerDto = {
       name: w.name,
-      queues: [...queueMap.values()].map((q) => ({
-        name: q.name,
-        priority: q._priority,
-        cap: q._cap._limit,
-      })),
       launch: {
         command: launchCommandOfProcess(),
         preload: null,
@@ -4646,7 +4604,7 @@ export const Horsies: HorsiesApi = Object.freeze({
       codeManifestJson = withChildStartHook(codeManifestJson);
     }
 
-    const configJson = encodingDurations(() => serializeAppConfigForBridge(config, definitions, giveUpAfterMicros));
+    const configJson = encodingDurations(() => serializeAppConfigForBridge(config, giveUpAfterMicros));
 
     if (configJson instanceof DurationNotWholeMicroseconds) {
       return makeErr(invalidConfigOfFractionalDuration(configJson.message, "CREATE"), undefined, "Horsies.create");

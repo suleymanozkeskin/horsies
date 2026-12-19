@@ -2063,7 +2063,7 @@ pub async fn read_task_run_attempts(
                         let mut end = decode_task_run_end_row(end_row, codec, codec_root)?;
                         complete_step_end_in(&mut tx, log, &owned, &mut end, codec, deadline)
                             .await?;
-                        attempts.extend(final_attempt_entry(end));
+                        attempts.extend(final_attempt_entry(end).map_err(BrokerError::from)?);
                     }
                     None => {
                         let owner = step_owner_of(task_run_id, facts)?;
@@ -2173,13 +2173,30 @@ fn claimed_attempt_entry(live: &LiveAttemptFacts) -> Option<TaskRunAttemptEntry>
 }
 
 /// The entry of the last attempt of an ended run: none for a run that ended
-/// before any attempt began.
-fn final_attempt_entry(end: TaskRunEndRecord) -> Option<TaskRunAttemptEntry> {
-    let final_attempt = end.final_attempt?;
-    Some(TaskRunAttemptEntry {
+/// before any attempt began. Pure.
+///
+/// Errors: [`RowDecodeError::Shape`] for a final attempt without its claim
+/// count (CHECK `horsies_task_run_ends_attempt_group` holds them together).
+fn final_attempt_entry(
+    end: TaskRunEndRecord,
+) -> Result<Option<TaskRunAttemptEntry>, RowDecodeError> {
+    let Some(final_attempt) = end.final_attempt else {
+        return Ok(None);
+    };
+    let Some(claims) = end.claims else {
+        return Err(RowDecodeError::Shape {
+            statement: "history_reads_task_run_end_by_id",
+            reason: format!(
+                "the end of task run {} names final attempt {final_attempt} and no claim count \
+                 (CHECK horsies_task_run_ends_attempt_group)",
+                end.task_run_id
+            ),
+        });
+    };
+    Ok(Some(TaskRunAttemptEntry {
         attempt: final_attempt,
         status: TaskAttemptEntryStatus::Final(end.outcome),
-        claims: end.claims.unwrap_or(1),
+        claims,
         worker_id: end.worker_id,
         claim_generation: end.claim_generation,
         claimed_at: end.claimed_at,
@@ -2195,7 +2212,7 @@ fn final_attempt_entry(end: TaskRunEndRecord) -> Option<TaskRunAttemptEntry> {
         error_message: end.error_message,
         cause: end.cause,
         error_data: end.error_data,
-    })
+    }))
 }
 
 /// Reads output chunks for a task run attempt, classifying missing leaves
@@ -3640,6 +3657,42 @@ mod tests {
             let reason = shape_reason(refused);
             assert!(reason.contains(expected), "{expected}: {reason}");
         }
+    }
+
+    /// The final attempt of an ended run carries the claim count of its end
+    /// row; a final attempt without one is a row of the wrong shape, never an
+    /// attempt with one claim. A run that ended before any attempt began has
+    /// no final attempt entry.
+    #[tokio::test]
+    async fn the_final_attempt_entry_takes_its_claim_count_from_the_end_row() {
+        let pool = crate::test_support::migrated_pool().await;
+        let client = crate::test_support::connect(pool.url()).await;
+        let root = CodecRoot::task_run(Uuid::new_v4());
+        let decoded = decode_task_run_end_row(&EndWire::completed().row(&client).await, None, root)
+            .expect("a completed end row");
+        assert_eq!(final_attempt_entry(decoded.clone()).ok(), Some(None));
+
+        let claimed_twice = TaskRunEndRecord {
+            final_attempt: Some(1),
+            claims: Some(2),
+            ..decoded.clone()
+        };
+        let entry = final_attempt_entry(claimed_twice)
+            .expect("an end row with its attempt group")
+            .expect("a final attempt entry");
+        assert_eq!((entry.attempt, entry.claims), (1, 2));
+
+        let without_claims = TaskRunEndRecord {
+            final_attempt: Some(1),
+            claims: None,
+            ..decoded
+        };
+        let refused = final_attempt_entry(without_claims);
+        let Err(RowDecodeError::Shape { statement, reason }) = &refused else {
+            panic!("a final attempt without its claim count is refused, got {refused:?}");
+        };
+        assert_eq!(*statement, "history_reads_task_run_end_by_id");
+        assert!(reason.contains("no claim count"), "{reason}");
     }
 
     /// The stored code `TASK_CANCELLED` of a cancelled end names no cause: the

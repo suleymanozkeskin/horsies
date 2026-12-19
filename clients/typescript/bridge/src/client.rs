@@ -180,7 +180,6 @@ pub fn create_core_client(
             code: AppCode::new(code_parts),
             host_problems: bundle.host_problems,
             blueprints: bundle.blueprints,
-            task_checks: bundle.task_checks,
             body_scans: bundle.body_scans,
         };
         match check_client(inputs) {

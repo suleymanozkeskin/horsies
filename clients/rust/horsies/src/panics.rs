@@ -1,0 +1,170 @@
+//! Reading the text of a panic payload and catching the panic of a body future.
+//!
+//! A client or core defect is a [`HorsiesDefect`](crate::HorsiesDefect) or a
+//! core `HorsiesDefect` payload. Its text is its type name and its message, as
+//! Python's `exception_end_text` writes them (`HorsiesDefect: subject: cause`).
+//! A body future is polled inside [`CaughtPanic`], so its panic becomes a value
+//! that the caller turns into the end of the body.
+
+use std::any::Any;
+use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+/// The type name and message of a defect payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RaisedDefect {
+    pub(crate) error_type: String,
+    pub(crate) message: String,
+}
+
+impl RaisedDefect {
+    /// The Python form of the stored end text: `HorsiesDefect: subject: cause`.
+    pub(crate) fn text(&self) -> String {
+        format!("{}: {}", self.error_type, self.message)
+    }
+}
+
+/// The defect payload of `payload`, or `None` when the payload is no defect.
+pub(crate) fn defect_of_payload(payload: &(dyn Any + Send)) -> Option<RaisedDefect> {
+    if let Some(defect) = payload.downcast_ref::<crate::HorsiesDefect>() {
+        return Some(RaisedDefect {
+            error_type: "HorsiesDefect".to_owned(),
+            message: format!("{}: {}", defect.subject, defect.cause),
+        });
+    }
+    payload
+        .downcast_ref::<horsies_core::refusal::HorsiesDefect>()
+        .map(|defect| RaisedDefect {
+            error_type: "HorsiesDefect".to_owned(),
+            message: format!("{}: {}", defect.subject.text(), defect.cause.text()),
+        })
+}
+
+/// The text of a panic payload: its text when it is text, the text of its
+/// defect when it is a defect, else a fixed text that says it is not.
+pub(crate) fn payload_text(payload: &(dyn Any + Send)) -> String {
+    match (
+        payload.downcast_ref::<&str>(),
+        payload.downcast_ref::<String>(),
+    ) {
+        (Some(text), _) => (*text).to_owned(),
+        (None, Some(text)) => text.clone(),
+        (None, None) => match defect_of_payload(payload) {
+            Some(defect) => defect.text(),
+            None => "the panic payload is not text".to_owned(),
+        },
+    }
+}
+
+/// Runs `body` and catches its panic; a defect payload becomes its
+/// [`RaisedDefect`], any other panic is resumed.
+pub(crate) fn catch_defect<R>(body: impl FnOnce() -> R) -> Result<R, RaisedDefect> {
+    match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(value) => Ok(value),
+        Err(payload) => match defect_of_payload(payload.as_ref()) {
+            Some(defect) => Err(defect),
+            None => std::panic::resume_unwind(payload),
+        },
+    }
+}
+
+/// A future whose panic is caught in the poll that panicked.
+pub(crate) struct CaughtPanic<F> {
+    future: Pin<Box<F>>,
+}
+
+/// `future`, with its panic caught in the poll that panicked.
+pub(crate) fn caught_panic<F: Future>(future: F) -> CaughtPanic<F> {
+    CaughtPanic {
+        future: Box::pin(future),
+    }
+}
+
+impl<F: Future> Future for CaughtPanic<F> {
+    type Output = Result<F::Output, Box<dyn Any + Send>>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let future = self.future.as_mut();
+        match catch_unwind(AssertUnwindSafe(|| future.poll(cx))) {
+            Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(payload) => Poll::Ready(Err(payload)),
+        }
+    }
+}
+
+/// A future whose defect panic becomes a [`RaisedDefect`]; any other panic is
+/// resumed as it is.
+pub(crate) struct CaughtDefect<F> {
+    future: Pin<Box<F>>,
+    defect: Option<RaisedDefect>,
+}
+
+/// `future`, with a defect payload caught in the poll that panicked. A future
+/// that is polled after its defect panic answers the defect again.
+pub(crate) fn caught_defect<F: Future>(future: F) -> CaughtDefect<F> {
+    CaughtDefect {
+        future: Box::pin(future),
+        defect: None,
+    }
+}
+
+impl<F: Future> Future for CaughtDefect<F> {
+    type Output = Result<F::Output, RaisedDefect>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if let Some(defect) = &self.defect {
+            return Poll::Ready(Err(defect.clone()));
+        }
+        let future = self.future.as_mut();
+        match catch_unwind(AssertUnwindSafe(|| future.poll(cx))) {
+            Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(payload) => match defect_of_payload(payload.as_ref()) {
+                Some(defect) => {
+                    self.defect = Some(defect.clone());
+                    Poll::Ready(Err(defect))
+                }
+                None => std::panic::resume_unwind(payload),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_defect_payload_gives_its_defect_text_and_a_text_payload_its_text() {
+        let plain: Box<dyn Any + Send> = Box::new("bad_entry raises on purpose".to_owned());
+        assert_eq!(payload_text(plain.as_ref()), "bad_entry raises on purpose");
+        let defect = crate::HorsiesDefect {
+            subject: "ctx.PUBLISH".to_owned(),
+            cause: "VALUE_TOO_LARGE (value): too large".to_owned(),
+        };
+        let payload: Box<dyn Any + Send> = Box::new(defect);
+        let found = defect_of_payload(payload.as_ref()).expect("a defect");
+        assert_eq!(found.error_type, "HorsiesDefect");
+        assert_eq!(
+            found.message,
+            "ctx.PUBLISH: VALUE_TOO_LARGE (value): too large"
+        );
+        assert_eq!(
+            found.text(),
+            "HorsiesDefect: ctx.PUBLISH: VALUE_TOO_LARGE (value): too large"
+        );
+        assert_eq!(
+            payload_text(payload.as_ref()),
+            "HorsiesDefect: ctx.PUBLISH: VALUE_TOO_LARGE (value): too large"
+        );
+    }
+
+    #[test]
+    fn a_non_defect_payload_has_no_defect() {
+        assert!(defect_of_payload(&7_u32).is_none());
+        assert_eq!(payload_text(&7_u32), "the panic payload is not text");
+    }
+}

@@ -15,6 +15,7 @@
 )]
 
 use crate::catalog::CodeEnum;
+use crate::check::declared::DeclaredNumber;
 use crate::check::problem_code::CheckProblemCode;
 use crate::check::types::{CheckProblem, CheckSeverity, CheckText};
 
@@ -233,13 +234,16 @@ impl ClientCheckCode {
 pub enum CheckSubject {
     /// A task, by its name.
     Task { name: String },
-    /// A version of a workflow.
-    WorkflowVersion { name: String, version: i16 },
+    /// A version of a workflow, with the version as the client declares it.
+    WorkflowVersion {
+        name: String,
+        version: DeclaredNumber,
+    },
     /// One check input of the graph builder of a workflow version, by its
     /// position in the list of check inputs.
     CheckInput {
         name: String,
-        version: i16,
+        version: DeclaredNumber,
         index: u16,
     },
     /// A code schedule, by its name.

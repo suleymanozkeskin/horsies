@@ -321,9 +321,12 @@ pub struct GraphTaskNodeSpec {
     pub end_hooks: Vec<HookTargetSpec>,
     /// Optional run-limit input field name (forbidden to reference another node).
     pub run_limit_key_field: Option<String>,
-    /// Optional resolved run-limit key text (for `InputField` scope limits).
+    /// The plain canonical JSON of the key value of the task's run limit when
+    /// the limit is keyed by an input field: the bytes that a send of the
+    /// node's input carries. Per run, like the static input: not in the shape;
+    /// the build stores the key digest on the step row.
     #[serde(default, skip_serializing)]
-    pub static_limit_key_text: Option<String>,
+    pub limit_key_json: Option<Vec<u8>>,
     /// Optional deadline before which an attempt of the task step may begin.
     #[serde(default)]
     pub deadline: Option<TaskSendDeadline>,
@@ -342,7 +345,7 @@ impl GraphTaskNodeSpec {
             publish_as: None,
             end_hooks: Vec::new(),
             run_limit_key_field: None,
-            static_limit_key_text: None,
+            limit_key_json: None,
             deadline: None,
         }
     }
@@ -370,8 +373,10 @@ pub struct GraphChildNodeSpec {
     pub when_parent_ends: ChildAtParentEnd,
     /// Optional run-limit input field name (forbidden to reference another node).
     pub run_limit_key_field: Option<String>,
+    /// The plain canonical JSON of the key value of the child version's run
+    /// limit when the limit is keyed by an input field, as for a task node.
     #[serde(default, skip_serializing)]
-    pub static_limit_key_text: Option<String>,
+    pub limit_key_json: Option<Vec<u8>>,
     /// Run deadline override of the child workflow (`OfVersion` uses the
     /// child version's run deadline).
     #[serde(default)]
@@ -391,7 +396,7 @@ impl GraphChildNodeSpec {
             end_hooks: Vec::new(),
             when_parent_ends: ChildAtParentEnd::Cancel,
             run_limit_key_field: None,
-            static_limit_key_text: None,
+            limit_key_json: None,
             deadline: WorkflowStartDeadline::OfVersion,
         }
     }
@@ -898,6 +903,13 @@ pub enum GraphValidationProblem {
         field: String,
         source_step_seq: i32,
     },
+    /// An input binding names a step number that is no node of this graph.
+    /// Only a node of another builder run gives one.
+    BindingSourceNotFound {
+        step_seq: i32,
+        field: String,
+        source_step_seq: i32,
+    },
     /// `node.value()` or `values_of(...)` references a node that produces no
     /// value (a sleep or a join).
     ValueBindingOfNodeWithoutValue {
@@ -928,12 +940,19 @@ pub enum GraphValidationProblem {
     SignalWaitNameEmpty { step_seq: i32 },
     /// Run-limit key field names a field bound from another node.
     RunLimitFieldIsNodeReference { step_seq: i32, field: String },
-    /// `g.end(output=...)` references a missing or non-value-producing node.
-    OutputNodeInvalid { output_step_seq: i32 },
+    /// `g.end(output=...)` names a step number that is no node of this
+    /// graph. Only a node of another builder run gives one.
+    OutputNodeNotFound { output_step_seq: i32 },
+    /// `g.end(output=...)` names a node that gives no value (a sleep or a
+    /// join).
+    OutputNodeHasNoValue { output_step_seq: i32 },
     /// `g.end(output=...)` is not guaranteed to succeed when `completes_when` is met.
     OutputNodeNotRequiredByEndJoin { output_step_seq: i32 },
-    /// `g.end(completes_when=...)` references a missing or duplicate member.
-    EndJoinMemberInvalid { member_step_seq: i32 },
+    /// `g.end(completes_when=...)` names a step number that is no node of
+    /// this graph. Only a node of another builder run gives one.
+    EndJoinMemberNotFound { member_step_seq: i32 },
+    /// One level of `g.end(completes_when=...)` names the same node twice.
+    EndJoinMemberRepeated { member_step_seq: i32 },
     /// Sink node (out-degree 0) is not covered by `g.end(completes_when=...)`.
     SinkNodeNotInEndJoin { step_seq: i32, node_id: String },
     /// Static input bytes had an invalid codec header or malformed plain JSON.
@@ -984,6 +1003,7 @@ impl GraphValidationProblem {
             Self::ValueBindingNotGuaranteedSucceeded { .. } => {
                 "GRAPH_VALUE_BINDING_NOT_GUARANTEED_SUCCEEDED"
             }
+            Self::BindingSourceNotFound { .. } => "GRAPH_BINDING_SOURCE_NOT_FOUND",
             Self::ValueBindingOfNodeWithoutValue { .. } => {
                 "GRAPH_VALUE_BINDING_OF_NODE_WITHOUT_VALUE"
             }
@@ -996,9 +1016,11 @@ impl GraphValidationProblem {
             Self::SignalWaitEndRequestForbidden { .. } => "GRAPH_SIGNAL_WAIT_END_REQUEST_FORBIDDEN",
             Self::SignalWaitNameEmpty { .. } => "GRAPH_SIGNAL_WAIT_NAME_EMPTY",
             Self::RunLimitFieldIsNodeReference { .. } => "RUN_LIMIT_FIELD_IS_NODE_REFERENCE",
-            Self::OutputNodeInvalid { .. } => "GRAPH_OUTPUT_NODE_INVALID",
+            Self::OutputNodeNotFound { .. } => "GRAPH_OUTPUT_NODE_NOT_FOUND",
+            Self::OutputNodeHasNoValue { .. } => "GRAPH_OUTPUT_NODE_HAS_NO_VALUE",
             Self::OutputNodeNotRequiredByEndJoin { .. } => "OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN",
-            Self::EndJoinMemberInvalid { .. } => "GRAPH_END_JOIN_MEMBER_INVALID",
+            Self::EndJoinMemberNotFound { .. } => "GRAPH_END_JOIN_MEMBER_NOT_FOUND",
+            Self::EndJoinMemberRepeated { .. } => "GRAPH_END_JOIN_MEMBER_REPEATED",
             Self::SinkNodeNotInEndJoin { .. } => "SINK_NODE_NOT_IN_END_JOIN",
             Self::InvalidStaticInput { .. } => "GRAPH_INVALID_STATIC_INPUT",
             Self::BuilderRaised { .. } => "GRAPH_BUILDER_RAISED",
@@ -1246,10 +1268,16 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                 }
 
                 for src in binding.source_step_seqs() {
+                    let Some(source) = node_by_seq.get(&src) else {
+                        problems.push(GraphValidationProblem::BindingSourceNotFound {
+                            step_seq: node.step_seq,
+                            field: field.to_owned(),
+                            source_step_seq: src,
+                        });
+                        continue;
+                    };
                     if binding.requires_succeeded() {
-                        let produces = node_by_seq
-                            .get(&src)
-                            .is_some_and(|n| n.kind.produces_value());
+                        let produces = source.kind.produces_value();
                         let is_dependency =
                             direct_deps.contains(&src) || expanded_join_deps.contains(&src);
                         let problem = match (produces, is_dependency) {
@@ -1320,10 +1348,19 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
             }
         }
 
-        // Validate `output_step_seq` is value-producing AND guaranteed to succeed by `completes_when`.
+        // Validate `output_step_seq` is a node of this graph, is value-producing AND is
+        // guaranteed to succeed by `completes_when`.
         if let Some(out_seq) = bp.end.output_step_seq {
             match node_by_seq.get(&out_seq) {
-                Some(out_node) if out_node.kind.produces_value() => {
+                None => problems.push(GraphValidationProblem::OutputNodeNotFound {
+                    output_step_seq: out_seq,
+                }),
+                Some(out_node) if !out_node.kind.produces_value() => {
+                    problems.push(GraphValidationProblem::OutputNodeHasNoValue {
+                        output_step_seq: out_seq,
+                    });
+                }
+                Some(_) => {
                     if is_acyclic {
                         let required = required_succeeded_nodes_in_tree(
                             &bp.end.completes_when,
@@ -1336,11 +1373,6 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                             });
                         }
                     }
-                }
-                _ => {
-                    problems.push(GraphValidationProblem::OutputNodeInvalid {
-                        output_step_seq: out_seq,
-                    });
                 }
             }
         }
@@ -1525,13 +1557,13 @@ pub fn encode_graph_shape(
             GraphNodeKind::Task(spec) => {
                 let mut cloned = spec.clone();
                 cloned.static_input = None;
-                cloned.static_limit_key_text = None;
+                cloned.limit_key_json = None;
                 GraphNodeKind::Task(cloned)
             }
             GraphNodeKind::ChildWorkflow(spec) => {
                 let mut cloned = spec.clone();
                 cloned.static_input = None;
-                cloned.static_limit_key_text = None;
+                cloned.limit_key_json = None;
                 GraphNodeKind::ChildWorkflow(cloned)
             }
             GraphNodeKind::Sleep(spec) => GraphNodeKind::Sleep(*spec),
