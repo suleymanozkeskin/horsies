@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use super::calls::{CALL_TAG, CONTEXT_CALL_SCHEMAS};
 use super::members::{RunEndKindWire, TaskRunStateWire, WorkflowRunStateWire};
 use super::request_members::StepDatumWire;
-use super::requests::{ChildCall, PublishCall, SignalOrStartCall, TaskStepCall};
+use super::requests::{ChildCall, PublishCall, SendCall, SignalOrStartCall, TaskStepCall};
 use super::scalars::ReadArguments;
 use super::CONTEXT_WIRE_META_MAXIMUM;
 use crate::catalog::{InvalidCallCode, RunEndKind, TaskRunStateCode, WorkflowRunState};
@@ -177,13 +177,34 @@ fn a_member_that_the_call_lacks_is_a_shape_failure_with_its_path() {
 }
 
 #[test]
+fn a_task_step_call_has_no_max_attempts_member_and_the_old_form_is_refused_at_it() {
+    assert!(!TaskStepCall::NAMES.contains(&"max_attempts"));
+    let mut out = WireOut::new();
+    let input = out.slot(b"1");
+    let members = json!({
+        "task_name": "t",
+        "plain_input": input,
+        "max_attempts": 1,
+        "end_hooks": [],
+    });
+    let failure = read_record::<TaskStepCall>(&members, &out.into_values())
+        .expect_err("the old form with max_attempts is refused");
+    match failure {
+        ReadFailure::Shape(shape) => {
+            assert_eq!(shape.path, "args.max_attempts");
+            assert_eq!(shape.cause, ShapeCause::MemberUnknown);
+        }
+        ReadFailure::Value(value) => panic!("a shape failure was expected, got {value:?}"),
+    }
+}
+
+#[test]
 fn a_name_over_its_bound_is_a_value_refusal_and_not_a_shape_failure() {
     let mut out = WireOut::new();
     let input = out.slot(b"1");
     let members = json!({
         "task_name": "t".repeat(256),
         "plain_input": input,
-        "max_attempts": 1,
         "end_hooks": [],
     });
     let failure = read_record::<TaskStepCall>(&members, &out.into_values())
@@ -257,16 +278,16 @@ fn a_value_refused_in_a_member_that_states_an_argument_names_that_argument() {
 
 #[test]
 fn a_value_refused_in_a_member_that_the_engine_writes_names_no_argument() {
-    let mut out = WireOut::new();
-    let input = out.slot(b"1");
+    let out = WireOut::new();
     let members = json!({
+        "task_run_id": null,
         "task_name": "t",
-        "plain_input": input,
+        "queue_override": null,
+        "priority": 50,
         "max_attempts": 32_768,
-        "end_hooks": [],
     });
     assert_eq!(
-        refused_field::<TaskStepCall>(&members, &out.into_values()),
+        refused_field::<SendCall>(&members, &out.into_values()),
         None
     );
 }
@@ -312,7 +333,6 @@ fn a_priority_outside_one_to_one_hundred_of_a_task_step_is_refused_and_never_cla
             "task_name": "t",
             "plain_input": input,
             "priority_override": priority,
-            "max_attempts": 1,
             "end_hooks": [],
         });
         assert_eq!(
@@ -327,7 +347,6 @@ fn a_priority_outside_one_to_one_hundred_of_a_task_step_is_refused_and_never_cla
         "task_name": "t",
         "plain_input": input,
         "priority_override": 100,
-        "max_attempts": 1,
         "end_hooks": [],
     });
     let values = out.into_values();

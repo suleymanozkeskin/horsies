@@ -766,8 +766,7 @@ core/src/worker/from_manifest/feed_sequencer.rs	57	PENDING_READ_INTERVAL	Duratio
 core/src/worker/from_manifest/serve.rs	113	CLAIM_STEP_ALLOWANCE	Duration	Duration::from_secs(60)	no
 core/src/worker/from_manifest/snapshots.rs	64	PINNED_READ_INTERVAL	Duration	Duration::from_secs(60)	no
 core/src/worker/from_manifest/test_child/app_relay_bodies.rs	41	DELAY_MICROS	i64	3_600_000_000	no
-core/src/worker/from_manifest/test_child/loss_bodies.rs	83	INLINE_STEP_OPTIONS	&[u8]	br#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#	no
-core/src/worker/from_manifest/test_child/loss_bodies.rs	87	STEP_ATTEMPTS	i16	2	no
+core/src/worker/from_manifest/test_child/loss_bodies.rs	81	INLINE_STEP_OPTIONS	&[u8]	br#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#	no
 core/src/worker/from_manifest/test_child.rs	75	STEP_INPUT	&[u8]	br#"{"n":1}"#	no
 core/src/worker/from_manifest/test_child.rs	77	FLOW_SLEEP	Duration	Duration::from_secs(1)	no
 core/src/worker/from_manifest/test_child.rs	145	BOOT_FAILURE_EXIT_CODE	i32	3	no

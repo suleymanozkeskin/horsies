@@ -53,7 +53,6 @@ export interface CtxRunStepReq {
   readonly plainInput: Uint8Array;
   readonly queueOverride?: string | null | undefined;
   readonly priorityOverride?: number | null | undefined;
-  readonly maxAttempts: number;
   readonly limitKey?: Uint8Array | null | undefined;
   readonly endHooks: ReadonlyArray<CtxRunStepReqEndHooksItem>;
   readonly deadline?: CtxRunStepReqDeadline | null | undefined;
@@ -142,7 +141,6 @@ export interface CtxStartStepReq {
   readonly plainInput: Uint8Array;
   readonly queueOverride?: string | null | undefined;
   readonly priorityOverride?: number | null | undefined;
-  readonly maxAttempts: number;
   readonly limitKey?: Uint8Array | null | undefined;
   readonly endHooks: ReadonlyArray<CtxStartStepReqEndHooksItem>;
   readonly deadline?: CtxStartStepReqDeadline | null | undefined;
@@ -4972,8 +4970,6 @@ function encCtxRunStepReq(val: CtxRunStepReq, enc: WireEncoder): Record<string, 
     obj["priority_override"] = vPriorityOverride;
   }
 
-  obj["max_attempts"] = val.maxAttempts;
-
   if (val.limitKey !== undefined && val.limitKey !== null) {
     const vLimitKey = val.limitKey;
     obj["limit_key"] = enc.slot(vLimitKey);
@@ -5176,8 +5172,6 @@ function encCtxStartStepReq(val: CtxStartStepReq, enc: WireEncoder): Record<stri
     const vPriorityOverride = val.priorityOverride;
     obj["priority_override"] = vPriorityOverride;
   }
-
-  obj["max_attempts"] = val.maxAttempts;
 
   if (val.limitKey !== undefined && val.limitKey !== null) {
     const vLimitKey = val.limitKey;

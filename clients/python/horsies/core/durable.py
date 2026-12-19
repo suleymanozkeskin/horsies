@@ -1089,7 +1089,6 @@ class DurableContextEngine:
             plain_input=_encoded_or_defect(input_val, 'ctx.run_step', 'the step input'),
             queue_override=None,
             priority_override=priority,
-            max_attempts=1 if task._retry._kind == 'NONE' else task._retry._max_attempts,
             limit_key=_step_limit_key(task._run_limit, input_val, 'ctx.run_step'),
             end_hooks=_encode_hooks_for(
                 end_hooks,
@@ -1116,7 +1115,6 @@ class DurableContextEngine:
             plain_input=_encoded_or_defect(input_val, 'ctx.start_step', 'the step input'),
             queue_override=None,
             priority_override=priority,
-            max_attempts=1 if task._retry._kind == 'NONE' else task._retry._max_attempts,
             limit_key=_step_limit_key(task._run_limit, input_val, 'ctx.start_step'),
             end_hooks=_encode_hooks_for(
                 end_hooks,
