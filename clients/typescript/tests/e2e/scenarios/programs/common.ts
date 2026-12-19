@@ -3,8 +3,10 @@
 
 import {
   Duration,
+  PROCESS_LOSS_CODES,
   Retention,
   type ExecutionKind,
+  type RetryableBuiltInCode,
   type Worker,
 } from "../../../../horsies/src/index.ts";
 
@@ -101,3 +103,10 @@ export function factsOf(attempt: {
     fencingToken: attempt.fencingToken,
   };
 }
+
+/** The process-loss codes that a step retries when the scenario says it retries a loss: the whole family, as
+ * `horsies check` requires of a policy that retries a crash. */
+export const LOSS_CODES: readonly RetryableBuiltInCode[] = Object.freeze([
+  ...PROCESS_LOSS_CODES,
+  "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+]);

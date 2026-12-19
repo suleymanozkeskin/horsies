@@ -28,6 +28,12 @@ import { BUILD_VARIABLE as LOANS_BUILD_VARIABLE, program as loansProgram, worker
 import { BUILD_VARIABLE as MONTHLY_REPORT_BUILD_VARIABLE, program as monthlyReportProgram, workerName as monthlyReportWorkerName, workerProfile as monthlyReportWorkerProfile } from "./programs/monthly_report.ts";
 import { program as orgChartProgram, workerName as orgChartWorkerName, workerProfile as orgChartWorkerProfile } from "./programs/org_chart.ts";
 import { VERSIONS_VARIABLE as PRICING_VERSIONS_VARIABLE, program as pricingProgram, workerName as pricingWorkerName, workerProfile as pricingWorkerProfile } from "./programs/pricing.ts";
+import { program as drainingNodesProgram, workerName as drainingNodesWorkerName, workerProfile as drainingNodesWorkerProfile } from "./programs/draining_nodes.ts";
+import { program as poisonWakeUpProgram, workerName as poisonWakeUpWorkerName, workerProfile as poisonWakeUpWorkerProfile } from "./programs/poison_wake_up.ts";
+import { program as recoveryBoundProgram, workerName as recoveryBoundWorkerName, workerProfile as recoveryBoundWorkerProfile } from "./programs/recovery_bound.ts";
+import { program as recoveryChainProgram, workerName as recoveryChainWorkerName, workerProfile as recoveryChainWorkerProfile } from "./programs/recovery_chain.ts";
+import { program as regionSyncProgram, workerName as regionSyncWorkerName, workerProfile as regionSyncWorkerProfile } from "./programs/region_sync.ts";
+import { program as rollingRestartProgram, workerName as rollingRestartWorkerName, workerProfile as rollingRestartWorkerProfile } from "./programs/rolling_restart.ts";
 
 interface Built {
   readonly definitions: Definitions;
@@ -255,6 +261,54 @@ function build(locator: string): Built {
       const prog = deployCheckProgram(DEPLOY_CHECK_PERMIT_BUILD);
 
       return { definitions: prog.definitions, worker: deployCheckRegistrarWorker() };
+    }
+    case "recovery_chain": {
+      const prog = recoveryChainProgram(mode);
+
+      definitions = prog.definitions;
+      profile = recoveryChainWorkerProfile(mode);
+      workerName = recoveryChainWorkerName(mode);
+      break;
+    }
+    case "draining_nodes": {
+      const prog = drainingNodesProgram(mode);
+
+      definitions = prog.definitions;
+      profile = drainingNodesWorkerProfile(mode);
+      workerName = drainingNodesWorkerName(mode);
+      break;
+    }
+    case "region_sync": {
+      const prog = regionSyncProgram(mode);
+
+      definitions = prog.definitions;
+      profile = regionSyncWorkerProfile(mode);
+      workerName = regionSyncWorkerName(mode);
+      break;
+    }
+    case "rolling_restart": {
+      const prog = rollingRestartProgram(mode);
+
+      definitions = prog.definitions;
+      profile = rollingRestartWorkerProfile(mode);
+      workerName = rollingRestartWorkerName(mode);
+      break;
+    }
+    case "poison_wake_up": {
+      const prog = poisonWakeUpProgram(mode);
+
+      definitions = prog.definitions;
+      profile = poisonWakeUpWorkerProfile(mode);
+      workerName = poisonWakeUpWorkerName(mode);
+      break;
+    }
+    case "recovery_bound": {
+      const prog = recoveryBoundProgram();
+
+      definitions = prog.definitions;
+      profile = recoveryBoundWorkerProfile("isolated");
+      workerName = recoveryBoundWorkerName();
+      break;
     }
     default:
       throw new Error(`no scenario program ${JSON.stringify(name)}`);
