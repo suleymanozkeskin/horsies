@@ -8,6 +8,7 @@ import { CHILD_MODE_FLAG } from "./child_flag.ts";
 import { readChildProcessState } from "./child_process_state.ts";
 import { workerEntryOf, type ProcessCommand } from "./worker_entry.ts";
 import { firstSendOptionRefusal } from "./send_option_checks.ts";
+import { callGiveUpMicros, withCallGiveUp } from "./call_give_up.ts";
 import { runLimitWireOf } from "./run_limit_key.ts";
 import { whileRunning } from "./detached_failures.ts";
 import { scheduleProblems } from "./schedule_checks.ts";
@@ -117,7 +118,9 @@ import type {
   WaitTaskRunAnsEndedEnd,
   WaitWorkflowRunAnsEndedDetail,
 } from "../_catalog/wire_ops.ts";
-import { failureTextOf, judgeBodyEnd, unhandledMaybeOutcomeAnswer } from "./body_end.ts";
+import { bodyOutcomeEndAnswer, judgeBodyEnd, thrownEndText } from "./body_end.ts";
+import { LOOP_MARKS_OFF } from "./loop_marks.ts";
+import type { LoopMarks } from "./loop_marks.ts";
 import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type {
@@ -332,7 +335,8 @@ import type {
   InvalidCallCode,
   KeyedSendBatchOutcome,
   KeyedSendItem,
-  KeyedSendOptions,
+  AppKeyedSendOptions,
+  AppSendOptions,
   QuarantineId,
   KeyedSendOutcome,
   KeyedStartItem,
@@ -341,7 +345,6 @@ import type {
   RunningSteps,
   SendBatchOutcome,
   SendItem,
-  SendOptions,
   SendOutcome,
   SignalOrStartOptions,
   StartItem,
@@ -392,15 +395,20 @@ function makeValueErased(call: CallName): ValueErased {
   });
 }
 
-function convertNativeProblems(
-  raw: ReadonlyArray<NativeCheckProblem> | null | undefined,
-): readonly [ConfigProblem, ...ConfigProblem[]] {
-  const list: ConfigProblem[] = (raw ?? []).map((p) => ({
+/** The `ConfigProblem` of one problem that the core reported. */
+function configProblemOf(p: NativeCheckProblem): ConfigProblem {
+  return {
     severity: p.severity === "FINDING" ? "FINDING" : "PROBLEM",
     code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ p.code as CheckProblemCode,
     subject: checkSubject(p.subject),
     detail: p.detail,
-  }));
+  };
+}
+
+function convertNativeProblems(
+  raw: ReadonlyArray<NativeCheckProblem> | null | undefined,
+): readonly [ConfigProblem, ...ConfigProblem[]] {
+  const list: ConfigProblem[] = (raw ?? []).map(configProblemOf);
 
   const first = list[0];
 
@@ -543,13 +551,18 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
   );
 
   if (outcome.ok) {
-    if (outcome.definitions === undefined || outcome.definitions === null || outcome.buildersRun === undefined || outcome.buildersRun === null) {
-      throw new HorsiesDefect("app.check", "core fact missing: a passed check names no definition count or builder count");
+    if (
+      outcome.definitions === undefined || outcome.definitions === null
+      || outcome.buildersRun === undefined || outcome.buildersRun === null
+      || outcome.findings === undefined || outcome.findings === null
+    ) {
+      throw new HorsiesDefect("app.check", "core fact missing: a passed check names no definition count, builder count or findings");
     }
 
     return ok({
       definitions: outcome.definitions,
       buildersRun: outcome.buildersRun,
+      findings: outcome.findings.map(configProblemOf),
     });
   }
 
@@ -655,12 +668,8 @@ export function encodeTaskResultToNativeAnswer(
 ): NativeTaskAnswer {
   const verdict = judgeBodyEnd(result, ledger);
 
-  if (verdict.kind === "UNLOOKED_MAYBE_OUTCOME") {
-    return unhandledMaybeOutcomeAnswer(verdict);
-  }
-
   if (verdict.kind !== "CLEAN") {
-    return { kind: "UNHANDLED", message: failureTextOf(verdict) };
+    return bodyOutcomeEndAnswer(verdict);
   }
 
   if (result === null || typeof result !== "object") {
@@ -712,12 +721,8 @@ function encodeDurableResultToNativeAnswer(
 ): NativeDurableAnswer {
   const verdict = judgeBodyEnd(result, ledger);
 
-  if (verdict.kind === "UNLOOKED_MAYBE_OUTCOME") {
-    return unhandledMaybeOutcomeAnswer(verdict);
-  }
-
   if (verdict.kind !== "CLEAN") {
-    return { kind: "RAISED", errorType: "HorsiesFailedOutcome", message: failureTextOf(verdict) };
+    return bodyOutcomeEndAnswer(verdict);
   }
 
   if (result === null || typeof result !== "object") {
@@ -821,8 +826,21 @@ function parseCodecRootText(rootText: string): CodecRoot {
 // =============================================================================
 
 /** Build all native host callbacks wiring JS task/db-step/durable/graph/codec/type-check handlers. */
+/** Calls a task body with its run held by the host-loop marks when the process has a loop. Gives what `call` gives. */
+function heldBodyCall<T>(loopMarks: LoopMarks, taskRunId: string, sharedAsync: boolean, call: () => T): T {
+  switch (loopMarks.kind) {
+    case "OFF":
+      return call();
+    case "ON":
+      return loopMarks.heldCall(taskRunId, sharedAsync, call);
+  }
+}
+
+/** The callbacks of the app code for the core. `loopMarks`: the run marks of the host-loop watch (`ON` in a served
+ * child, `OFF` where the process has no loop). */
 export function createHostCallbacks(
   definitions: Definitions,
+  loopMarks: LoopMarks,
   valueCodec?: ValueCodec,
   childStartHook?: () => Promise<void>,
 ): NativeHostCallbacks {
@@ -892,7 +910,11 @@ export function createHostCallbacks(
               return storedInputUnreadableAnswer(decodedInput.error);
             }
 
-            const result = await whileRunning(taskRunId, () => impl._body(attempt, decodedInput.value));
+            const sharedAsync = def._execution._mode === "SHARED_ASYNC";
+
+            const result = await whileRunning(taskRunId, () =>
+              heldBodyCall(loopMarks, taskRunId, sharedAsync, () => impl._body(attempt, decodedInput.value)),
+            );
 
             return encodeTaskResultToNativeAnswer(
               result,
@@ -903,7 +925,7 @@ export function createHostCallbacks(
           } catch (err) {
             return {
               kind: "UNHANDLED",
-              message: err instanceof Error ? err.message : String(err),
+              message: thrownEndText(err),
             };
           }
         })
@@ -944,7 +966,7 @@ export function createHostCallbacks(
           } catch (err) {
             return {
               kind: "UNHANDLED",
-              message: err instanceof Error ? err.message : String(err),
+              message: thrownEndText(err),
             };
           }
         })
@@ -2648,10 +2670,10 @@ export function createHorsiesApp(
 ): HorsiesApp {
   const ledger: LedgerSlot = options.ledger;
   const noticeHandlers = new Map<string, (event: FeedEvent) => void>();
-  const schedules = createSchedules(client, { valueCodec: options.valueCodec });
-  const queues = createQueues(client);
-  const limits = createLimits(client);
-  const feed = createFeed(client);
+  const schedules = createSchedules(client, { valueCodec: options.valueCodec }, ledger);
+  const queues = createQueues(client, ledger);
+  const limits = createLimits(client, definitions, ledger);
+  const feed = createFeed(client, ledger);
 
   const ops = createOps(client, definitions, {
     webUiHost: options.webUiHost,
@@ -2660,7 +2682,7 @@ export function createHorsiesApp(
     onNoticeRegister: (name, handler) => {
       noticeHandlers.set(name, handler);
     },
-  });
+  }, ledger);
 
   // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const defaultRetention = (definitions as unknown as DefinitionsInternal)._defaultRetention;
@@ -2675,7 +2697,7 @@ export function createHorsiesApp(
   const writeTask = async <I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: I,
-    sendOptions: SendOptions | KeyedSendOptions | undefined,
+    sendOptions: AppSendOptions | AppKeyedSendOptions | undefined,
     key: Once | undefined,
   ): Promise<object> => {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
@@ -2709,6 +2731,23 @@ export function createHorsiesApp(
 
     if (optionRefusal !== undefined) {
       return notWritten(spec, optionRefusal.code, "SEND", optionRefusal.message, optionRefusal.field);
+    }
+
+    const giveUpMicros = callGiveUpMicros(sendOptions?.giveUpAfter);
+
+    if (typeof giveUpMicros === "object") {
+      switch (giveUpMicros.kind) {
+        case "NOT_WHOLE_MICROSECONDS":
+          return notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "SEND", giveUpMicros.refusal, "giveUpAfter");
+        case "NEGATIVE":
+          return notWritten(
+            spec,
+            "DURATION_OUT_OF_RANGE",
+            "SEND",
+            `giveUpAfter of ${String(giveUpMicros.micros)} microseconds is below zero`,
+            "giveUpAfter",
+          );
+      }
     }
 
     let inputBytes: Uint8Array;
@@ -2748,7 +2787,7 @@ export function createHorsiesApp(
       return notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "SEND", encoded, encoded.field);
     }
 
-    const call = encoded;
+    const call = giveUpMicros === undefined ? encoded : withCallGiveUp(encoded, giveUpMicros);
 
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
@@ -3379,7 +3418,7 @@ export function createHorsiesApp(
     async send<I, O, E>(
       task: TaskDefinition<I, O, E>,
       input: NoInfer<I>,
-      sendOptions?: SendOptions,
+      sendOptions?: AppSendOptions,
     ) {
       // SAFETY: the result is the exact `SendOutcome` of the call; the engine builds it from the reply.
       return (await writeTask(task, input, sendOptions, undefined)) as SendOutcome<TaskRunRef<I, O, E>>;
@@ -3388,7 +3427,7 @@ export function createHorsiesApp(
     async sendKeyed<I, O, E>(
       task: TaskDefinition<I, O, E>,
       input: NoInfer<I>,
-      sendOptions: KeyedSendOptions,
+      sendOptions: AppKeyedSendOptions,
     ) {
       // SAFETY: the result is the exact `KeyedSendOutcome` of the call; the engine builds it from the reply.
       return (await writeTask(task, input, sendOptions, sendOptions.key)) as KeyedSendOutcome<TaskRunRef<I, O, E>>;
@@ -4610,8 +4649,10 @@ export const Horsies: HorsiesApi = Object.freeze({
       return makeErr(invalidConfigOfFractionalDuration(configJson.message, "CREATE"), undefined, "Horsies.create");
     }
 
+    // The worker process runs no body and has no host loop: the marks are off.
     const callbacks = createHostCallbacks(
       definitions,
+      LOOP_MARKS_OFF,
       config.valueCodec,
       config.worker?.childProcessStart?.run,
     );

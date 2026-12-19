@@ -1,5 +1,5 @@
-// Smallest reproduction of the TypeScript finding in VER-02: ReplayFoundProblems has no report field (tested,
-// notTested, couldNotTest). The Python result has `report` on found-problems outcomes.
+// Regression test of the TypeScript gap that VER-02 found: ReplayFoundProblems carries the report of the test (tested,
+// notTested, couldNotTest) beside its groups, as the model and the Python result have it.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -7,11 +7,20 @@ import { describe, test } from "bun:test";
 import { Horsies, TestRuntime } from "../../../horsies/src/index.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 
+import * as ledger from "./ledger.ts";
+
 import { FIRST_BUILD, REORDERED_BUILD, program } from "./programs/claim_flow.ts";
 
 describe("TypeScript finding: replayTest found-problems result", () => {
-  test.failing("ReplayFoundProblems carries the replay report", async () => {
+  test("ReplayFoundProblems carries the replay report", async () => {
     await withTempDatabase("ts_bug_replay_report", async (url) => {
+      // The bodies of the claim flow write the ledger of the scenario database (`DATABASE_URL`): with no ledger they
+      // fail, the run ends, and the replay has no open run to test.
+      await ledger.install(url);
+      const previousUrl = process.env[ledger.DATABASE_URL_VARIABLE];
+
+      process.env[ledger.DATABASE_URL_VARIABLE] = url;
+
       const first = program("shared_async", FIRST_BUILD);
       const reordered = program("shared_async", REORDERED_BUILD);
       const created = await TestRuntime.create(first.definitions, { url });
@@ -29,6 +38,7 @@ describe("TypeScript finding: replayTest found-problems result", () => {
 
       if (other.kind !== "OK") {
         await runtime.close();
+
         return;
       }
 
@@ -52,12 +62,18 @@ describe("TypeScript finding: replayTest found-problems result", () => {
           return;
         }
 
-        const report = (replay as unknown as { readonly report?: unknown }).report;
-
-        assert.ok(report !== undefined, "ReplayFoundProblems has no report");
+        // The one open run was tested (the reorder breaks it); none was above maxRuns or could not be tested.
+        assert.deepEqual(replay.report, { tested: 1, notTested: 0, couldNotTest: [] }, JSON.stringify(replay));
+        assert.equal(replay.groups.length, 1, JSON.stringify(replay));
       } finally {
         await other.value.close();
         await runtime.close();
+
+        if (previousUrl === undefined) {
+          delete process.env[ledger.DATABASE_URL_VARIABLE];
+        } else {
+          process.env[ledger.DATABASE_URL_VARIABLE] = previousUrl;
+        }
       }
     });
   }, 60_000);

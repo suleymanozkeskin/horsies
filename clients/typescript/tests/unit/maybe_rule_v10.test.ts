@@ -20,7 +20,7 @@ import {
   Retry,
 } from "../../horsies/src/index.ts";
 import { FAILED_OUTCOME_KINDS, makeOutcome, MAYBE_OUTCOME_KINDS, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { failureTextOf, judgeBodyEnd, unhandledMaybeOutcomeAnswer } from "../../horsies/src/v9/body_end.ts";
+import { bodyOutcomeEndAnswer, judgeBodyEnd } from "../../horsies/src/v9/body_end.ts";
 import type { BodyEndVerdict } from "../../horsies/src/v9/body_end.ts";
 
 const REASON = {
@@ -34,11 +34,10 @@ const REASON = {
 const CERTAIN_REASON = { ...REASON, kind: "TRANSIENT_ERROR", code: "DATABASE_UNREACHABLE", retry: "LATER" };
 const COMPLETED = { kind: "OK", value: 1 };
 
-function textOf(verdict: BodyEndVerdict): string {
+function answerOf(verdict: BodyEndVerdict): ReturnType<typeof bodyOutcomeEndAnswer> {
   assert.notEqual(verdict.kind, "CLEAN");
-  assert.notEqual(verdict.kind, "UNLOOKED_MAYBE_OUTCOME");
 
-  return failureTextOf(verdict as Exclude<BodyEndVerdict, { kind: "CLEAN" | "UNLOOKED_MAYBE_OUTCOME" }>);
+  return bodyOutcomeEndAnswer(verdict as Exclude<BodyEndVerdict, { kind: "CLEAN" }>);
 }
 
 describe("the looked-at ledger: a Maybe that nobody looked at", () => {
@@ -51,7 +50,7 @@ describe("the looked-at ledger: a Maybe that nobody looked at", () => {
     assert.equal(verdict.kind, "UNLOOKED_MAYBE_OUTCOME");
 
     if (verdict.kind === "UNLOOKED_MAYBE_OUTCOME") {
-      assert.deepEqual(unhandledMaybeOutcomeAnswer(verdict), {
+      assert.deepEqual(bodyOutcomeEndAnswer(verdict), {
         kind: "UNHANDLED_MAYBE_OUTCOME",
         call: "app.send",
         outcome: "MAYBE_SENT",
@@ -106,7 +105,7 @@ describe("the looked-at ledger: a Maybe that nobody looked at", () => {
     const verdict = judgeBodyEnd(COMPLETED, ledger);
 
     assert.equal(verdict.kind, "UNLOOKED_FAILED_OUTCOME");
-    assert.match(textOf(verdict), /^UNHANDLED_FAILED_OUTCOME: NOT_SENT of app\.send/);
+    assert.deepEqual(answerOf(verdict), { kind: "UNHANDLED_FAILED_OUTCOME", call: "app.send", outcome: "NOT_SENT" });
   });
 
   it("a Maybe that nobody looked at and that the body returns is FAILED_OUTCOME_RETURNED (a keyed Maybe is returnable)", () => {

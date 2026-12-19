@@ -138,14 +138,13 @@ class AttemptOutputWriter implements OutputWriter {
   }
 }
 
+/** The `StopCause` of the stop cause name that the bridge gives (`cancel_cause_name`: one name per cause of the core). */
 function mapStopCause(raw: string): StopCause {
   switch (raw) {
-    case "TIMEOUT":
+    case "DEADLINE":
       return "TIMEOUT_PASSED";
-    case "CANCELLED":
+    case "OPERATOR":
       return "TASK_RUN_CANCEL";
-    case "WORKER_SHUTDOWN":
-      return "WORKER_DRAINING";
     case "TASK_RUN_CANCEL":
     case "TASK_RUN_CANCEL_BY_RUN":
     case "WORKFLOW_RUN_ENDING":

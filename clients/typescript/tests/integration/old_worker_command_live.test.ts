@@ -79,7 +79,7 @@ function runBin(args: readonly string[], databaseUrl: string): { readonly status
 const UNREACHABLE_DATABASE = "postgresql://postgres@127.0.0.1:1/horsies_tsr2_nothing_listens";
 
 describe("the check command: the end of the command", () => {
-  test("a module that throws a text instead of an error is written, and the command ends with 1", async () => {
+  test("a module that throws a text instead of an error is written, and the command ends with 5 (APP_IMPORT_RAISED)", async () => {
     await inFolder("check-throw", (directory) => {
       const modulePath = path.join(directory, "throws.ts");
 
@@ -87,12 +87,12 @@ describe("the check command: the end of the command", () => {
 
       const result = runBin(["check", modulePath], UNREACHABLE_DATABASE);
 
-      assert.equal(result.status, 1, result.stderr);
+      assert.equal(result.status, 5, result.stderr);
       assert.match(result.stderr, /plain text/u);
     });
   });
 
-  test("a module that throws an error writes its stack, and the command ends with 1", async () => {
+  test("a module that throws an error writes its stack, and the command ends with 5 (APP_IMPORT_RAISED)", async () => {
     await inFolder("check-throw-error", (directory) => {
       const modulePath = path.join(directory, "throws_error.ts");
 
@@ -100,7 +100,7 @@ describe("the check command: the end of the command", () => {
 
       const result = runBin(["check", modulePath], UNREACHABLE_DATABASE);
 
-      assert.equal(result.status, 1, result.stderr);
+      assert.equal(result.status, 5, result.stderr);
       assert.match(result.stderr, /RangeError: out of range/u);
     });
   });

@@ -2364,9 +2364,11 @@ export interface ReplayReport {
 export interface ReplayClean extends Outcome<"REPLAY_CLEAN"> {
   readonly report: ReplayReport;
 }
-/** This build would quarantine open runs. It wins over `REPLAY_INCOMPLETE` when both hold. */
+/** This build would quarantine open runs (`groups`). It wins over `REPLAY_INCOMPLETE` when both hold. `report` holds
+ * the counts of the test. */
 export interface ReplayFoundProblems extends Outcome<"REPLAY_FOUND_PROBLEMS"> {
   readonly groups: readonly [ReplayQuarantineGroup, ...ReplayQuarantineGroup[]];
+  readonly report: ReplayReport;
 }
 /** No problem found, but some runs could not be tested or were above `maxRuns`. */
 export interface ReplayIncomplete extends Outcome<"REPLAY_INCOMPLETE"> {
@@ -3859,6 +3861,17 @@ export interface SendOptions {
 export interface KeyedSendOptions extends Omit<SendOptions, "key"> {
   readonly key: Once;
 }
+/** The options of a send of the app or of `attempt.app` (`WriteCalls`): the options of a send and the bound of this
+ * call. `giveUpAfter`: how long this call repeats a lost write and retries a passing fault (whole microseconds; zero:
+ * one try). Absent: the `giveUpAfter` of the app. A send inside a transaction or a durable body has no bound of its
+ * own. */
+export interface AppSendOptions extends SendOptions {
+  readonly giveUpAfter?: Duration | undefined;
+}
+/** The options of a keyed send of the app or of `attempt.app`, with the bound of this call (`AppSendOptions`). */
+export interface AppKeyedSendOptions extends KeyedSendOptions {
+  readonly giveUpAfter?: Duration | undefined;
+}
 /** The options of a start. A key makes a keyed call: use `startKeyed`. */
 export interface StartOptions {
   /** > 0. Absent: the deadline of the version. */
@@ -3902,13 +3915,13 @@ export interface WriteCalls {
   send<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: SendOptions,
+    options?: AppSendOptions,
   ): Promise<SendOutcome<TaskRunRef<I, O, E>>>;
   /** Sends a task run with a key: `KEY_CONFLICT` is one more outcome, and a lost reply is repaired by the same call. */
   sendKeyed<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options: KeyedSendOptions,
+    options: AppKeyedSendOptions,
   ): Promise<KeyedSendOutcome<TaskRunRef<I, O, E>>>;
   /** Sends every item in one transaction, or none (1 to 1,000 items). An item has no key. */
   sendBatch<I, O, E>(
@@ -4246,8 +4259,8 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   /** Runs `compute` once and records its value with `value`; a replay gives the recorded value. For a value that is not
    * the same in every run (a random number). `compute` does no I/O and calls no horsies. */
   record<V>(value: Schema<V>, compute: () => V): Promise<Ok<V> | Err<InvalidCall<RecordedValueInvalid>>>;
-  /** The recorded time of the database. */
-  now(): Promise<Date>;
+  /** The recorded time of the database, with the microseconds that the core records. */
+  now(): Promise<Instant>;
   /** A recorded new unique id text. */
   newId(): Promise<string>;
   /** Recorded: true in runs that reached this point after `patch` was deployed, false in older runs. */
@@ -4751,9 +4764,11 @@ export interface ConfigProblem {
   readonly detail: string;
 }
 /** What a check that found no problem counted. */
+/** `check` found no problem. `findings` lists what it could not check (for example a body with no source). */
 export interface CheckPassed {
   readonly definitions: number;
   readonly buildersRun: number;
+  readonly findings: readonly ConfigProblem[];
 }
 
 // =====================================================================================================================

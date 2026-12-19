@@ -7,6 +7,7 @@ import { installDetachedFailureHandlers } from "./detached_failures.ts";
 import { createHostCallbacks } from "./app.ts";
 import { withChildStartHook } from "./child_start_hook.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
+import { loopMarksOn, runtimeCulpritMethod } from "./loop_marks.ts";
 import type { NativeNoticeAnswer, NativeNoticeInvocation } from "./bridge.ts";
 import { serializeDefinitions } from "./serialize.ts";
 import { decodeFeedEventJson } from "./subsurfaces.ts";
@@ -105,7 +106,9 @@ export async function serveChildProcess(options: {
       ? serialized.codeManifestJson
       : withChildStartHook(serialized.codeManifestJson);
 
-  const callbacks = createHostCallbacks(options.definitions, options.valueCodec, options.childProcessStart);
+  // The serve below makes the loop of this process before any body runs, so the run marks are on.
+  const loopMarks = loopMarksOn(addon, runtimeCulpritMethod());
+  const callbacks = createHostCallbacks(options.definitions, loopMarks, options.valueCodec, options.childProcessStart);
 
   const noticeHandlerNames: string[] =
     options.noticeHandlers !== undefined ? [...options.noticeHandlers.keys()] : [];

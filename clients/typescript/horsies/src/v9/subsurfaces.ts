@@ -735,10 +735,10 @@ export type WorkflowFormLookup = (name: string, version: number | null) => "DURA
 
 /** The lookup over the implementations of `definitions`. The core's run summary names no form, so a workflow that
  * this build does not register has no known form: listing its run is a defect. */
-export function workflowFormLookup(definitions: Definitions | undefined): WorkflowFormLookup {
+export function workflowFormLookup(definitions: Definitions): WorkflowFormLookup {
   // SAFETY: a `Definitions` value is built by this package with its internal fields.
-  const internal = definitions as unknown as DefinitionsInternal | undefined;
-  const workflows = internal?._workflows ?? [];
+  const internal = definitions as unknown as DefinitionsInternal;
+  const workflows = internal._workflows;
 
   return (name, version) =>
     workflows.find((w) => w.name === name && (version === null || w.version === version))?._kind;
@@ -1098,7 +1098,7 @@ function parseSchedulePatternDoc(pattern: SchedulePattern): WireJson {
 export function createSchedules(
   client: NativeCoreClient,
   _options: { readonly valueCodec?: ValueCodec | undefined },
-  ledger?: LedgerSlot,
+  ledger: LedgerSlot,
 ): Schedules {
   return {
     async create(declaration) {
@@ -1532,7 +1532,7 @@ export function createSchedules(
 // Queues
 // =============================================================================
 
-export function createQueues(client: NativeCoreClient, ledger?: LedgerSlot): Queues {
+export function createQueues(client: NativeCoreClient, ledger: LedgerSlot): Queues {
   return {
     async state(name) {
       const notUtf8 = firstTextNotUtf8({ name });
@@ -1651,7 +1651,9 @@ function encodeLimitKey(
   return { kind: "creating_run", run: { kind: "workflow", id: workflowRunIdToUuid(key) } };
 }
 
-export function createLimits(client: NativeCoreClient, ledger?: LedgerSlot, definitions?: Definitions): Limits {
+/** The limits of the app: `definitions` names the form of each workflow run that a limit lists; `ledger` is the body
+ * ledger of an app inside a body (`undefined` outside a body). */
+export function createLimits(client: NativeCoreClient, definitions: Definitions, ledger: LedgerSlot): Limits {
   return {
     async setMaxOpen(name, options) {
       const notUtf8 = firstTextNotUtf8({ name, reason: options.reason });
@@ -1787,7 +1789,7 @@ function encodeFeedStart(start: FeedStart | FeedPosition): RegisterFeedReaderReq
   return { kind: "after", position: start.toText() };
 }
 
-export function createFeed(client: NativeCoreClient, ledger?: LedgerSlot): Feed {
+export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
   return {
     async register(name, options) {
       const notUtf8 = firstTextNotUtf8({ name });
@@ -2110,7 +2112,7 @@ export function createOps(
       | undefined;
     readonly onNoticeRegister?: ((name: string, handler: (event: FeedEvent) => void) => void) | undefined;
   },
-  ledger?: LedgerSlot,
+  ledger: LedgerSlot,
 ): Ops {
   let noticeCount = 0;
 
@@ -2381,17 +2383,16 @@ export function createOps(
       }));
 
       const firstGroup = groups[0];
+      const report: ReplayReport = { tested: ans.tested, notTested: ans.notTested, couldNotTest };
 
       if (firstGroup !== undefined) {
         return makeOutcome(
           "REPLAY_FOUND_PROBLEMS",
-          { groups: [firstGroup, ...groups.slice(1)] as const },
+          { groups: [firstGroup, ...groups.slice(1)] as const, report },
           ledger,
           "ops.replayTest",
         );
       }
-
-      const report: ReplayReport = { tested: ans.tested, notTested: ans.notTested, couldNotTest };
 
       return ans.notTested === 0 && couldNotTest.length === 0
         ? makeOutcome("REPLAY_CLEAN", { report }, ledger, "ops.replayTest")

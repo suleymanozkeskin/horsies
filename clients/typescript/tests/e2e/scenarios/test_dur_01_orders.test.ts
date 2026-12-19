@@ -1,8 +1,6 @@
 // Scenario DUR-01 (durable): order fulfilment on live workers, a worker killed while one order sleeps and another ships.
-// TypeScript product finding: order D returns the NOT_COMPLETED outcome of its lost ship step from the durable body;
-// the TypeScript client encodes that as RAISED (HorsiesFailedOutcome), so the engine quarantines the run with
-// WORKFLOW_CODE_RAISED instead of ending FAILED with FAILED_OUTCOME_RETURNED. Smallest reproduction:
-// test_ts_bug_returned_failed_outcome.test.ts. The scenario test stays faithful (test.failing) until the client fixes it.
+// A durable body here returns the NOT_COMPLETED outcome of a step: the run ends FAILED with FAILED_OUTCOME_RETURNED
+// (regression test of the returned failed outcome: test_ts_bug_returned_failed_outcome.test.ts).
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -107,7 +105,7 @@ function lostAttemptIsRecovered(
 
 describe("DUR-01 orders pay, cool off and ship through a kill with compensation", () => {
   for (const mode of MODES) {
-    test.failing(`dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensation [${mode}]`, async () => {
+    test(`dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensation [${mode}]`, async () => {
       await harness.withScenario("dur01_orders", async ({ url, workers }) => {
         const prog = program(mode);
         const first = workers.start(`orders:${mode}`, { name: "w1" });

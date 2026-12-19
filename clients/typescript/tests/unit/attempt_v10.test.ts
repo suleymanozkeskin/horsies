@@ -4,7 +4,14 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { ignoreOutcome, makeDeclaredError, makeOutcome, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { failureTextOf, judgeBodyEnd } from "../../horsies/src/v9/body_end.ts";
+import { bodyOutcomeEndAnswer, judgeBodyEnd } from "../../horsies/src/v9/body_end.ts";
+import type { BodyEndVerdict } from "../../horsies/src/v9/body_end.ts";
+
+function answerOf(verdict: BodyEndVerdict): ReturnType<typeof bodyOutcomeEndAnswer> {
+  assert.notEqual(verdict.kind, "CLEAN");
+
+  return bodyOutcomeEndAnswer(verdict as Exclude<BodyEndVerdict, { kind: "CLEAN" }>);
+}
 
 const REASON = {
   kind: "TRANSIENT_ERROR",
@@ -29,7 +36,7 @@ describe("end of body", () => {
     const verdict = judgeBodyEnd({ kind: "OK", value: 1 }, ledger);
 
     assert.equal(verdict.kind, "UNLOOKED_FAILED_OUTCOME");
-    assert.match(failureTextOf(verdict as Exclude<typeof verdict, { kind: "CLEAN" | "UNLOOKED_MAYBE_OUTCOME" }>), /^UNHANDLED_FAILED_OUTCOME: NOT_SENT of app\.send/);
+    assert.deepEqual(answerOf(verdict), { kind: "UNHANDLED_FAILED_OUTCOME", call: "app.send", outcome: "NOT_SENT" });
   });
 
   it("a declared error that nobody looked at is UNHANDLED_FAILED_OUTCOME, like an unlooked NOT_COMPLETED", () => {
@@ -39,7 +46,11 @@ describe("end of body", () => {
     const verdict = judgeBodyEnd({ kind: "OK", value: 1 }, ledger);
 
     assert.equal(verdict.kind, "UNLOOKED_FAILED_OUTCOME");
-    assert.match(failureTextOf(verdict as Exclude<typeof verdict, { kind: "CLEAN" | "UNLOOKED_MAYBE_OUTCOME" }>), /^UNHANDLED_FAILED_OUTCOME: OUT_OF_STOCK of STEP/);
+    assert.deepEqual(answerOf(verdict), {
+      kind: "UNHANDLED_FAILED_OUTCOME",
+      call: "STEP (declared error OUT_OF_STOCK)",
+      outcome: "OUT_OF_STOCK",
+    });
   });
 
   it("a declared error that the body looked at is clean", () => {
@@ -65,22 +76,56 @@ describe("end of body", () => {
     assert.deepEqual(judgeBodyEnd({ kind: "OK", value: 1 }, ledger), { kind: "CLEAN" });
   });
 
-  it("a returned failed outcome is FAILED_OUTCOME_RETURNED and names its call", () => {
+  it("a returned failed outcome is FAILED_OUTCOME_RETURNED and names the call that made it and its reason code", () => {
     const ledger = new OutcomeLedger();
     const outcome = makeOutcome("NOT_SENT", { reason: REASON }, ledger, "app.send");
     const verdict = judgeBodyEnd(outcome, ledger);
 
-    assert.deepEqual(verdict, { kind: "RETURNED_FAILED_OUTCOME", outcomeKind: "NOT_SENT", call: "SEND" });
-    assert.match(failureTextOf(verdict as Exclude<typeof verdict, { kind: "CLEAN" | "UNLOOKED_MAYBE_OUTCOME" }>), /^FAILED_OUTCOME_RETURNED: .*NOT_SENT of SEND/);
+    assert.deepEqual(verdict, {
+      kind: "RETURNED_FAILED_OUTCOME",
+      outcomeKind: "NOT_SENT",
+      call: "app.send",
+      reasonCode: "DATABASE_UNREACHABLE",
+    });
+    assert.deepEqual(answerOf(verdict), {
+      kind: "FAILED_OUTCOME_RETURNED",
+      call: "app.send",
+      outcome: "NOT_SENT",
+      reasonCode: "DATABASE_UNREACHABLE",
+    });
   });
 
-  it("a returned failed outcome wins over an unlooked one", () => {
+  it("a returned NOT_COMPLETED whose system failure has no detail names its reason code", () => {
+    const ledger = new OutcomeLedger();
+    const reason = { kind: "SYSTEM_FAILURE", code: "UNHANDLED_EXCEPTION", retry: "NEVER", subject: {}, endedAt: new Date(0) };
+    const outcome = makeOutcome("NOT_COMPLETED", { reason }, ledger, "ctx.runStep");
+
+    assert.deepEqual(judgeBodyEnd(outcome, ledger), {
+      kind: "RETURNED_FAILED_OUTCOME",
+      outcomeKind: "NOT_COMPLETED",
+      call: "ctx.runStep",
+      reasonCode: "UNHANDLED_EXCEPTION",
+    });
+  });
+
+  it("an unlooked failed outcome wins over a returned one, as in the Python client", () => {
     const ledger = new OutcomeLedger();
 
     makeOutcome("NOT_READ", { reason: REASON }, ledger, "app.input");
-    const returned = makeOutcome("MAYBE_SENT", { reason: REASON }, ledger, "app.send");
+    const returned = makeOutcome("NOT_SENT", { reason: REASON }, ledger, "app.send");
+    const verdict = judgeBodyEnd(returned, ledger);
 
-    assert.equal(judgeBodyEnd(returned, ledger).kind, "RETURNED_FAILED_OUTCOME");
+    assert.equal(verdict.kind, "UNLOOKED_FAILED_OUTCOME");
+    assert.deepEqual(answerOf(verdict), { kind: "UNHANDLED_FAILED_OUTCOME", call: "app.input", outcome: "NOT_READ" });
+  });
+
+  it("an unlooked Maybe wins over a returned failed outcome, as in the Python client", () => {
+    const ledger = new OutcomeLedger();
+
+    makeOutcome("MAYBE_SENT", { reason: REASON }, ledger, "app.send");
+    const returned = makeOutcome("NOT_READ", { reason: REASON }, ledger, "app.input");
+
+    assert.equal(judgeBodyEnd(returned, ledger).kind, "UNLOOKED_MAYBE_OUTCOME");
   });
 
   it("an Err with a declared error ends the body as the author chose", () => {

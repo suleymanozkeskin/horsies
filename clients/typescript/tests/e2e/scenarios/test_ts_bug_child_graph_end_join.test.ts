@@ -1,6 +1,6 @@
-// Smallest reproduction of the TypeScript finding in OBS-01: ctx.runChild of a child graph that ends EndJoinNotMet
-// gives a NOT_COMPLETED outcome with reason SystemFailure (code END_JOIN_NOT_MET), not the EndJoinNotMet reason that
-// GraphChildOutcome declares and the Python client returns.
+// Regression test of the TypeScript defect that OBS-01 found: ctx.runChild of a child graph that ends EndJoinNotMet gives
+// NOT_COMPLETED with the EndJoinNotMet reason that GraphChildOutcome declares (as the Python client does), read from the
+// detail that the core stores with the child's end; never SystemFailure with code END_JOIN_NOT_MET.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -91,7 +91,7 @@ const DEFINITIONS = Definitions({
 });
 
 describe("TypeScript finding: ctx.runChild of a graph with EndJoinNotMet", () => {
-  test.failing("ctx.runChild gives the EndJoinNotMet reason", async () => {
+  test("ctx.runChild gives the EndJoinNotMet reason", async () => {
     await withTempDatabase("ts_bug_ejn", async (url) => {
       const created = await TestRuntime.create(DEFINITIONS, { url });
 

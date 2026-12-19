@@ -104,6 +104,8 @@ export interface NativeCheckOutcome {
   readonly ok: boolean;
   readonly definitions?: number | null;
   readonly buildersRun?: number | null;
+  /** The findings of a check that passed; none for a check that failed. */
+  readonly findings?: ReadonlyArray<NativeCheckProblem> | null;
   readonly problems?: ReadonlyArray<NativeCheckProblem> | null;
 }
 
@@ -231,8 +233,12 @@ export interface NativeTaskAnswer {
   readonly errorMessage?: string | null;
   readonly errorData?: Uint8Array | null;
   readonly message?: string | null;
+  /** The call and the outcome kind of a failed body end (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME`,
+   * `FAILED_OUTCOME_RETURNED`). */
   readonly call?: string | null;
   readonly outcome?: string | null;
+  /** The reason code of the returned outcome of a `FAILED_OUTCOME_RETURNED` end. */
+  readonly reasonCode?: string | null;
 }
 
 export interface NativeDurableInvocation {
@@ -252,8 +258,12 @@ export interface NativeDurableAnswer {
   readonly commandId?: string | null;
   readonly errorType?: string | null;
   readonly message?: string | null;
+  /** The call and the outcome kind of a failed body end (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME`,
+   * `FAILED_OUTCOME_RETURNED`). */
   readonly call?: string | null;
   readonly outcome?: string | null;
+  /** The reason code of the returned outcome of a `FAILED_OUTCOME_RETURNED` end. */
+  readonly reasonCode?: string | null;
 }
 
 export interface NativeGraphInvocation {

@@ -1,7 +1,6 @@
-// Smallest reproduction of the TypeScript product finding that DUR-06 hits: a task body that drops a failed outcome
-// or returns one is answered with kind UNHANDLED carrying the verdict text, and bridge/src/app_code.rs
-// decode_raw_task_answer maps every UNHANDLED to UNHANDLED_EXCEPTION. The step ends UNHANDLED_EXCEPTION instead of
-// UNHANDLED_FAILED_OUTCOME (an outcome nobody looked at) or FAILED_OUTCOME_RETURNED (an outcome the body returned).
+// Regression test of the TypeScript defect that DUR-06 found: a task body that drops a failed outcome ends the step
+// UNHANDLED_FAILED_OUTCOME, and one that returns it ends the step FAILED_OUTCOME_RETURNED (the bridge answers of the
+// Python bridge), never UNHANDLED_EXCEPTION.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -142,11 +141,11 @@ async function stepEndCode(name: string, bodyKind: "drops" | "returns"): Promise
 }
 
 describe("TypeScript finding: task bodies that drop or return a failed outcome", () => {
-  test.failing("smallest reproduction: a dropped failed outcome ends the step UNHANDLED_FAILED_OUTCOME", async () => {
+  test("smallest reproduction: a dropped failed outcome ends the step UNHANDLED_FAILED_OUTCOME", async () => {
     assert.equal(await stepEndCode("ts_bug_dropped_outcome", "drops"), "UNHANDLED_FAILED_OUTCOME");
   }, 60_000);
 
-  test.failing("smallest reproduction: a returned failed outcome ends the step FAILED_OUTCOME_RETURNED", async () => {
+  test("smallest reproduction: a returned failed outcome ends the step FAILED_OUTCOME_RETURNED", async () => {
     assert.equal(await stepEndCode("ts_bug_returned_outcome", "returns"), "FAILED_OUTCOME_RETURNED");
   }, 60_000);
 });

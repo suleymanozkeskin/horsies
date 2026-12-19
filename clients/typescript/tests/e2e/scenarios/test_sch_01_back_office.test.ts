@@ -1,9 +1,8 @@
 // Scenario SCH-01 (schedules): one scheduler fires a graph, a durable function and a limited durable flow; catch-up
 // after downtime; a refused fire; an end hook that starts a durable function.
 //
-// TypeScript finding: the faithful test is `test.failing` because `limits.listRuns` of the held `quota_check` run
-// throws `HorsiesDefect: ops.listRuns` (the `createLimits` definitions defect; see `test_lim_02_dock.test.ts` and the
-// smallest reproduction `test_ts_bug_limits_list_runs_workflow_summary.test.ts`).
+// `limits.listRuns` reads the held `quota_check` workflow run (regression test of the limits read:
+// `test_ts_bug_limits_list_runs_workflow_summary.test.ts`).
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -69,7 +68,7 @@ async function waitRunsEnded(app: H.Horsies): Promise<void> {
 }
 
 describe("SCH-01 a scheduler fires a graph a durable and a limited flow with catch-up a refusal and an end hook", () => {
-  test.failing("sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catch_up_a_refusal_and_an_end_hook", async () => {
+  test("sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catch_up_a_refusal_and_an_end_hook", async () => {
     await harness.withScenario("sch01_back_office", async ({ url, workers }) => {
       const prog = program("shared_async");
       const locator = "back_office:shared_async";

@@ -1,11 +1,7 @@
 // Scenario OBS-01: an operations console reads one composed program through a feed reader that stops and resumes,
 // two notice handlers, every list filter, and ids that no run has.
-// TypeScript finding: ctx.runChild of a child graph that ends EndJoinNotMet returns a NOT_COMPLETED outcome whose
-// reason is SystemFailure with code END_JOIN_NOT_MET, not the EndJoinNotMet reason that GraphChildOutcome declares
-// and Python returns. The fulfilment order o3 therefore returns the child NOT_COMPLETED outcome, which the client
-// encodes as RAISED (HorsiesFailedOutcome), and the order is quarantined instead of ending FAILED PACK_FAILED; the
-// batch root then waits for the child that cannot end. Smallest reproduction: test_ts_bug_child_graph_end_join.test.ts.
-// The scenario test stays faithful (test.failing) until the client fixes it.
+// The fulfilment order o3 reads its child graph's EndJoinNotMet reason and ends FAILED PACK_FAILED (regression tests:
+// test_ts_bug_child_graph_end_join.test.ts and test_ts_bug_returned_failed_outcome.test.ts).
 
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -453,7 +449,7 @@ function unknownTaskRunRef(born: Date): H.TaskRunRef<any, any, any> {
   return H.TaskRunRef.ofId(parsed.value);
 }
 
-test.failing("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_absent_ids", async () => {
+test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_absent_ids", async () => {
   await harness.withScenario("obs01_console", async ({ url, workers }) => {
     const prog = program(PLAN);
     const noticesPath = path.join(workers.logFolder, "notices.txt");

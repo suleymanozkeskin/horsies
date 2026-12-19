@@ -1,11 +1,8 @@
 // Scenario LIM-02 (limits): WAIT limits in arrival order, deadlines while waiting, a live bound change, a reuse delay,
 // per-key limits and a quarantined holder.
 //
-// TypeScript finding: `app.limits.listRuns` decodes a workflow run summary with `workflowFormLookup(definitions)`, but
-// `createHorsiesApp` calls `createLimits(client)` with no definitions (`horsies/src/v9/app.ts` line 2695), so a limit
-// list that holds a durable or graph run throws `HorsiesDefect: ops.listRuns` instead of returning the waiters. The
-// faithful scenario test is `test.failing` with that cause; the smallest reproduction is
-// `test_ts_bug_limits_list_runs_workflow_summary.test.ts`.
+// The limit lists hold durable and graph runs (regression test of the limits read of a workflow run summary:
+// `test_ts_bug_limits_list_runs_workflow_summary.test.ts`).
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -522,10 +519,8 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
 }
 
 describe("LIM-02 wait limits keep arrival order and honour deadlines bounds delays keys and quarantine", () => {
-  // The faithful scenario is test.failing for the limits.listRuns workflow-summary defect; its smallest reproduction is
-  // test_ts_bug_limits_list_runs_workflow_summary.test.ts.
   for (const mode of MODES) {
-    test.failing(`lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds_delays_keys_and_quarantine [${mode}]`, async () => {
+    test(`lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds_delays_keys_and_quarantine [${mode}]`, async () => {
       await harness.withScenario("lim02_dock", async ({ url, workers }) => {
         const prog = program(mode);
         const worker = workers.start(`dock:${mode}`, { name: "w1" });

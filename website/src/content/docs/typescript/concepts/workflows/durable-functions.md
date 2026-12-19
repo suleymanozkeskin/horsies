@@ -128,7 +128,7 @@ export const checkoutBody = implement(checkout, async (ctx, input): Promise<Chec
 
   await ctx.sleep(Duration.seconds(1));
   await ctx.publish(STAGE, "done");
-  return ok({ receiptId, totalCents: priced.value, startedAt: Instant.fromDate(startedAt), approvedBy: approval.value.payload.by });
+  return ok({ receiptId, totalCents: priced.value, startedAt, approvedBy: approval.value.payload.by });
 });
 ```
 
@@ -293,7 +293,7 @@ A **patch** is a named change inside a version. `await ctx.patchApplies(PATCH)` 
 `workflow_v2.ts` declares the second version of `checkout` with a patch:
 
 ```ts title="workflow_v2.ts"
-import { defineDurableFunction, Duration, err, h, implement, Instant, ok, Patch, Retention, type WorkflowResult } from "horsies";
+import { defineDurableFunction, Duration, err, h, implement, ok, Patch, Retention, type WorkflowResult } from "horsies";
 
 import { checkStock, priceItem } from "./tasks.ts";
 import {
@@ -348,7 +348,7 @@ export const checkoutV2Body = implement(
     await ctx.sleep(Duration.seconds(1));
     // Runs that reach this line after the patch was deployed publish the new text. Older runs keep the old one.
     await ctx.publish(STAGE, (await ctx.patchApplies(FINAL_STAGE)) ? "done (version 2)" : "done");
-    return ok({ receiptId, totalCents: priced.value, startedAt: Instant.fromDate(startedAt), approvedBy: approval.value.payload.by });
+    return ok({ receiptId, totalCents: priced.value, startedAt, approvedBy: approval.value.payload.by });
   },
 );
 ```

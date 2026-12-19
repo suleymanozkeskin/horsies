@@ -300,6 +300,8 @@ import type {
 import { makeErr, makeOk, makeOutcome, OutcomeLedger } from "../api/outcomes.ts";
 import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
 import { DurationNotWholeMicroseconds, durationToMicros, encodingDurations, wholeMicrosOrRefusal } from "./units.ts";
+import { Instant } from "./value_kinds.ts";
+import type { Instant as InstantType } from "./value_kinds.ts";
 import {
   dateToMicros,
   decodeTaskRunState,
@@ -3194,11 +3196,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     return makeErr(reason as InvalidCall<RecordedValueInvalid>, this.ledger, "ctx.record");
   }
 
-  async now(): Promise<Date> {
+  async now(): Promise<InstantType> {
     const call = encodeCtxNow({});
     const micros = await this.#dispatch(call, decodeCtxNowAnswer, "DATABASE_TIME");
 
-    return microsToDate(micros);
+    // The core records the time of the database in whole microseconds; the `Instant` keeps them (a `Date` would drop
+    // the microseconds).
+    return Instant.fromEpochMicroseconds(BigInt(micros));
   }
 
   async newId(): Promise<string> {

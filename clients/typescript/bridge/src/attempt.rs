@@ -232,7 +232,7 @@ impl CoreAttempt {
         sync_call("CoreAttempt.stop_request", || {
             if let Some((cause, ts)) = self.stop_slot.get() {
                 return Envelope::Value(Some(NativeStopRequested {
-                    cause: cancel_cause_text(cause).to_owned(),
+                    cause: cancel_cause_name(cause).to_owned(),
                     requested_at_us: bigint_of_i64(ts),
                 }));
             }
@@ -244,7 +244,7 @@ impl CoreAttempt {
                 let ts = requested_at.timestamp_micros();
                 self.stop_slot.record(cause, ts);
                 return Envelope::Value(Some(NativeStopRequested {
-                    cause: cancel_cause_text(cause).to_owned(),
+                    cause: cancel_cause_name(cause).to_owned(),
                     requested_at_us: bigint_of_i64(ts),
                 }));
             }
@@ -283,13 +283,15 @@ impl CoreAttempt {
     }
 }
 
-fn cancel_cause_text(cause: CancelCause) -> &'static str {
+/// The name of a stop cause, one per cause (the names of the Python bridge): the package maps
+/// each to its `StopCause`.
+fn cancel_cause_name(cause: CancelCause) -> &'static str {
     match cause {
-        CancelCause::Deadline => "TIMEOUT",
-        CancelCause::Operator => "CANCELLED",
+        CancelCause::Deadline => "DEADLINE",
+        CancelCause::Operator => "OPERATOR",
         CancelCause::ClaimLost => "CLAIM_LOST",
-        CancelCause::WakeUpTimeLimit => "TIMEOUT",
-        CancelCause::WorkerDraining => "WORKER_SHUTDOWN",
+        CancelCause::WakeUpTimeLimit => "WAKE_UP_TIME_LIMIT",
+        CancelCause::WorkerDraining => "WORKER_DRAINING",
     }
 }
 

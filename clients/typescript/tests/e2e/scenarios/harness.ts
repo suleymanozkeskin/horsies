@@ -162,6 +162,28 @@ export function exitStatus(code: number | null, signal: NodeJS.Signals | null): 
   return -(number as number);
 }
 
+/** The runtime of a worker process (and of the child processes that it starts): the runtime of this test process, or
+ * Node. Node has the Promise hooks that name the culprit of a loop blocked after an `await`; Bun has none. */
+export type WorkerRuntime = "THIS_RUNTIME" | "NODE";
+
+/** The path of the binary of `runtime`. Node is the `node` of the PATH; its child processes load the dev addon through
+ * `NODE_OPTIONS`, which the preload of the tests sets. */
+function runtimePath(runtime: WorkerRuntime): string {
+  switch (runtime) {
+    case "THIS_RUNTIME":
+      return process.execPath;
+    case "NODE": {
+      const found = spawnSync("which", ["node"], { encoding: "utf8" });
+
+      if (found.status !== 0 || found.stdout.trim().length === 0) {
+        throw new Error(`no node binary on the PATH: ${found.stderr}`);
+      }
+
+      return found.stdout.trim();
+    }
+  }
+}
+
 export class WorkerProcess {
   readonly name: string;
   readonly databaseUrl: string;
@@ -178,6 +200,7 @@ export class WorkerProcess {
     logPath: string,
     locator: string,
     extraEnv: Readonly<Record<string, string>> = {},
+    runtime: WorkerRuntime = "THIS_RUNTIME",
   ) {
     this.name = name;
     this.databaseUrl = databaseUrl;
@@ -185,7 +208,7 @@ export class WorkerProcess {
     const fd = openSync(logPath, "a");
 
     try {
-      this.child = spawn(process.execPath, [BIN_PATH, "worker", SERVE_ENTRY], {
+      this.child = spawn(runtimePath(runtime), [BIN_PATH, "worker", SERVE_ENTRY], {
         cwd: TS_ROOT,
         env: {
           ...process.env,
@@ -382,9 +405,12 @@ export class Workers {
     this.logFolder = logFolder;
   }
 
-  start(locator: string, options: { readonly name: string; readonly env?: Readonly<Record<string, string>> }): WorkerProcess {
+  start(
+    locator: string,
+    options: { readonly name: string; readonly env?: Readonly<Record<string, string>>; readonly runtime?: WorkerRuntime },
+  ): WorkerProcess {
     const logPath = path.join(this.logFolder, `${options.name}-${Math.trunc(monotonicMs())}-${this.started.length}.log`);
-    const worker = new WorkerProcess(options.name, this.databaseUrl, logPath, locator, options.env ?? {});
+    const worker = new WorkerProcess(options.name, this.databaseUrl, logPath, locator, options.env ?? {}, options.runtime);
 
     this.started.push(worker);
 

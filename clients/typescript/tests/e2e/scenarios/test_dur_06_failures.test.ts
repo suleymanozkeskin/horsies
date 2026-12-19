@@ -170,12 +170,9 @@ async function checkSteps(
 
 describe("DUR-06 every built-in end of a step body reaches the durable body typed", () => {
   for (const mode of MODES) {
-    // TypeScript finding: the bridge has no answer kind for a task body that drops a failed outcome or returns one
-    // (bridge/src/app_code.rs decode_raw_task_answer maps UNHANDLED to UNHANDLED_EXCEPTION; horsies/src/v9/body_end.ts
-    // sends the verdict as an UNHANDLED message), so drops_refusal and returns_refusal end UNHANDLED_EXCEPTION instead of
-    // UNHANDLED_FAILED_OUTCOME and FAILED_OUTCOME_RETURNED. Smallest reproduction:
-    // test_ts_bug_task_failed_outcome.test.ts.
-    test.failing(`dur_06_every_built_in_end_of_a_step_body_reaches_the_durable_body_typed [${mode}]`, async () => {
+    // drops_refusal ends UNHANDLED_FAILED_OUTCOME and returns_refusal ends FAILED_OUTCOME_RETURNED (regression test of
+    // the task failed outcome: test_ts_bug_task_failed_outcome.test.ts).
+    test(`dur_06_every_built_in_end_of_a_step_body_reaches_the_durable_body_typed [${mode}]`, async () => {
       await harness.withScenario(`dur06_failures_${mode}`, async ({ url, workers }) => {
         const prog = program(mode);
         const worker = workers.start(`failures:${mode}`, { name: "w1" });

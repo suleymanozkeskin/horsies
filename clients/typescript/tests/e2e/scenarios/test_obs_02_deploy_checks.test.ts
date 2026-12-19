@@ -1,11 +1,7 @@
 // Scenario OBS-02: deploy checks. `ops.checkLive` and `horsies check --live` with open runs that a deploy would break,
 // a database URL that the configuration refuses, a port with no server, and work that no live worker serves.
-// TypeScript finding: the TypeScript `horsies check --live` command returns 1 when the check has a PROBLEM (Python
-// returns 2), returns 0 for findings only (Python returns 1), prints a live problem as
-// `[SEVERITY] [CODE] subject: detail` (Python `[SEVERITY] CODE (subject): detail`), and returns 1 for an app import
-// error (Python returns 5). The CLI assertions are placed last so the rest of the scenario runs. Smallest
-// reproduction: test_ts_bug_check_cli_contract.test.ts. The scenario test stays faithful (test.failing) until the CLI
-// follows the contract.
+// The `horsies check --live` command follows the table and the line form of the Python command (regression test:
+// test_ts_bug_check_cli_contract.test.ts).
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -132,7 +128,7 @@ function expectedExit(server: readonly Problem[]): number {
   return server.length > 0 ? EXIT_FINDINGS : EXIT_OK;
 }
 
-test.failing("obs_02_check_live_names_what_a_deploy_would_break_and_the_command_exits_by_the_kind_of_problem", async () => {
+test("obs_02_check_live_names_what_a_deploy_would_break_and_the_command_exits_by_the_kind_of_problem", async () => {
   await harness.withScenario("obs02_deploy_checks", async ({ url, workers: manager }) => {
     const permit = program(PERMIT_BUILD);
     const notice = program(NOTICE_BUILD);

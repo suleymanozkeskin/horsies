@@ -1,9 +1,7 @@
 // Scenario CMP-09 (composition): runs that runs make and never wait for. A durable run sends and starts, a task body
 // sends and starts, and none of them waits; a worker kill replays the durable run and makes no second run of any of them.
-// TypeScript finding: the kept-app wait inside the aggregate task body is refused and its attempt ends
-// UNHANDLED_EXCEPTION, but the failure detail is the bridge panic text "WAIT: the app was called inside a worker child
-// process; a body uses its attempt or its context" and does not contain "HorsiesDefect". The scenario test stays
-// faithful (test.failing) until that check holds. Smallest reproduction: test_ts_bug_digest_findings.test.ts.
+// The kept-app wait inside the aggregate task body is refused, its attempt ends UNHANDLED_EXCEPTION, and the detail
+// names HorsiesDefect (regression test: test_ts_bug_digest_findings.test.ts).
 // The lost wake-up check is mode-dependent, as the Python oracle is: both Python and TypeScript have no lost root
 // wake-up on isolated and one lost root wake-up on shared_async. At the kill the mark_sent body stands at the gate
 // digest; on shared_async the root wake-up shares the killed shared child process and ends WORKER_LOST, while on
@@ -37,7 +35,7 @@ const MARK_STEP = EMAILS + 2;
 
 describe("CMP-09 runs that runs make and never wait for survive a kill and a replay", () => {
   for (const mode of MODES) {
-    test.failing(`cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_a_replay [${mode}]`, async () => {
+    test(`cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_a_replay [${mode}]`, async () => {
       await harness.withScenario("cmp09_digest", async ({ url, workers }) => {
         const prog = program(mode);
         const locator = `digest:${mode}`;

@@ -9,7 +9,6 @@
 import {
   Definitions,
   Duration,
-  Instant,
   Retry,
   defineDurableFunction,
   defineError,
@@ -236,7 +235,7 @@ export function program(mode: Mode): Program {
     );
 
     if (first.kind === "FIRST") {
-      await ctx.reply(first.value, { recordedAt: Instant.fromDate(await ctx.now()) });
+      await ctx.reply(first.value, { recordedAt: await ctx.now() });
     } else if (first.kind === "TIME_REACHED") {
       const released = await ctx.runStep(releaseStock, order);
 

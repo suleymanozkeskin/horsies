@@ -38,6 +38,8 @@ import type { WireRefusal } from "./results.ts";
 import { decodeSchemaBytes } from "./schema.ts";
 import { parseWithAcorn } from "../check/acorn_parser.ts";
 import { serializeDefinitions } from "./serialize.ts";
+import { thrownEndText } from "./body_end.ts";
+import { LOOP_MARKS_OFF } from "./loop_marks.ts";
 import { DurationNotWholeMicroseconds, durationToMicros, encodingDurations } from "./units.ts";
 import { microsToDate } from "./wire_convert.ts";
 import type {
@@ -162,12 +164,11 @@ function buildTestRuntimeInstance(
     const tested = res.tested;
     const notTested = res.notTested;
     const firstGroup = groups[0];
+    const report: ReplayReport = { tested, notTested, couldNotTest };
 
     if (firstGroup !== undefined) {
-      return makeOutcome("REPLAY_FOUND_PROBLEMS", { groups: [firstGroup, ...groups.slice(1)] as const }, undefined, "ops.replayTest");
+      return makeOutcome("REPLAY_FOUND_PROBLEMS", { groups: [firstGroup, ...groups.slice(1)] as const, report }, undefined, "ops.replayTest");
     }
-
-    const report: ReplayReport = { tested, notTested, couldNotTest };
 
     return notTested === 0 && couldNotTest.length === 0
       ? makeOutcome("REPLAY_CLEAN", { report }, undefined, "ops.replayTest")
@@ -251,7 +252,7 @@ function buildTestRuntimeInstance(
         } catch (err) {
           return {
             kind: "UNHANDLED",
-            message: err instanceof Error ? err.message : String(err),
+            message: thrownEndText(err),
           };
         }
       });
@@ -290,7 +291,7 @@ function buildTestRuntimeInstance(
       } catch (err) {
         return {
           kind: "UNHANDLED",
-          message: err instanceof Error ? err.message : String(err),
+          message: thrownEndText(err),
         };
       }
     });
@@ -394,7 +395,8 @@ export const TestRuntime: TestRuntimeApi = Object.freeze({
       return makeErr(invalidConfigOfFractionalDuration(serialized.message, "TEST_RUNTIME"), undefined, "TestRuntime.create");
     }
 
-    const callbacks = createHostCallbacks(definitions);
+    // The test runtime serves no child and has no host loop: the marks are off.
+    const callbacks = createHostCallbacks(definitions, LOOP_MARKS_OFF);
     const crashLimit = options.wakeUpCrashLimit ?? DEFAULT_WAKE_UP_CRASH_LIMIT;
 
     const outcome = await unwrapAsync("createTestRuntime", () =>

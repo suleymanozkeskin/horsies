@@ -481,37 +481,23 @@ describe("FLT-08 lost replies", () => {
     });
   }, 120_000);
 
-  // TypeScript finding: `H.SendOptions` has no `giveUpAfter` field; Python calls
-  // `send(..., give_up_after=timedelta(seconds=2))`, while TypeScript uses the runtime default (5 s). The faithful
-  // call with the 2 s bound cannot be expressed; an extra option is ignored. Smallest reproduction: this test.
-  test.failing("flt_08_repro_a_reply_lost_until_give_up_gives_the_maybe_outcome", async () => {
+  // The send names its own bound (`AppSendOptions.giveUpAfter`, 2 s, as Python's `give_up_after`): the Maybe outcome
+  // comes when that bound passes, not at the 5 s bound of the app.
+  test("flt_08_repro_a_reply_lost_until_give_up_gives_the_maybe_outcome", async () => {
     const prog = program();
 
     await harness.withScenario("flt08_give_up", async ({ url }) => {
       await withTestRuntime(prog, url, async (rt) => {
         rt.loseReplyUntilGiveUp("SEND");
-        const sendWithGiveUpAfter = rt.app.send as unknown as (
-          task: unknown,
-          input: unknown,
-          options: H.SendOptions & { readonly giveUpAfter: H.Duration },
-        ) => Promise<{
-          readonly kind: string;
-          readonly reason?: { readonly kind?: string; readonly code?: string };
-        }>;
         const began = performance.now();
-        const lost = await sendWithGiveUpAfter.call(
-          rt.app,
-          prog.echo,
-          { label: "until-give-up" },
-          { giveUpAfter: H.Duration.seconds(2) },
-        );
+        const lost = await rt.app.send(prog.echo, { label: "until-give-up" }, { giveUpAfter: H.Duration.seconds(2) });
         const elapsedMs = performance.now() - began;
 
         assert.equal(lost.kind, "MAYBE_SENT", JSON.stringify(lost));
         assert.equal(lost.reason?.kind, "LOST_REPLY", JSON.stringify(lost));
         assert.ok(
           elapsedMs < 3_000,
-          `send honored giveUpAfter=2s only after ${String(Math.round(elapsedMs))} ms: H.SendOptions has no giveUpAfter`,
+          `send honored giveUpAfter=2s only after ${String(Math.round(elapsedMs))} ms`,
         );
       });
     });

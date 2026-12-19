@@ -1,9 +1,7 @@
 // Scenario VER-02: an unsafe deploy of a claims flow. `replayTest` names the runs that a reorder breaks, they
 // quarantine, a fixed build and the operator's unblock restore them, a changed step input quarantines too, and a run
 // that stays quarantined reaches its deadline.
-// TypeScript finding: ReplayFoundProblems has no `report` field (no tested/notTested/couldNotTest counts), while
-// the Python result has one. The scenario test stays faithful (test.failing) until the client result carries the
-// report. Smallest reproduction: test_ts_bug_replay_report.test.ts.
+// ReplayFoundProblems carries its report (regression test: test_ts_bug_replay_report.test.ts).
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -41,7 +39,7 @@ const PAST_BOTH_STEPS = [R1, R2, R4] as const;
 
 describe("VER-02 a reorder quarantines the runs past it and a fixed build and an unblock restore them", () => {
   for (const mode of MODES) {
-    test.failing(`ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_and_an_unblock_restores_them [${mode}]`, async () => {
+    test(`ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_and_an_unblock_restores_them [${mode}]`, async () => {
       await harness.withScenario("ver02_claims", async ({ url, workers: manager }) => {
         const builds = new Map<number, ReturnType<typeof program>>();
 

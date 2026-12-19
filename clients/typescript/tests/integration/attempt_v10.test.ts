@@ -87,6 +87,15 @@ const WORK_BODY = implement(Work, async (attempt, input): Promise<TaskResult<num
   }
 });
 
+/** The code and the detail of the system failure of a `NOT_COMPLETED` answer text of `runMode`. */
+function failureOf(text: string): { readonly code: string; readonly detail: string } {
+  const answer = JSON.parse(text) as { readonly reason?: { readonly kind?: string; readonly code?: string; readonly detail?: string } };
+
+  assert.equal(answer.reason?.kind, "SYSTEM_FAILURE", text);
+
+  return { code: String(answer.reason?.code), detail: String(answer.reason?.detail) };
+}
+
 async function runMode(
   mode: string,
   options: { readonly loseReplyOfBodySend: boolean } = { loseReplyOfBodySend: false },
@@ -130,7 +139,10 @@ describe("task body on the test runtime", () => {
     const result = await runMode("unlooked");
 
     assert.equal(result.kind, "NOT_COMPLETED");
-    assert.match(result.text, /UNHANDLED_FAILED_OUTCOME: NOT_SENT of/);
+    const failure = failureOf(result.text);
+
+    assert.equal(failure.code, "UNHANDLED_FAILED_OUTCOME", result.text);
+    assert.equal(failure.detail, "the code did not look at the failed outcome NOT_SENT of the call app.send");
   });
 
   test("a Maybe outcome that the body never looked at ends the run as UNHANDLED_MAYBE_OUTCOME", async () => {
@@ -166,7 +178,10 @@ describe("task body on the test runtime", () => {
     const result = await runMode("returned");
 
     assert.equal(result.kind, "NOT_COMPLETED");
-    assert.match(result.text, /FAILED_OUTCOME_RETURNED: the body returned NOT_SENT of/);
+    const failure = failureOf(result.text);
+
+    assert.equal(failure.code, "FAILED_OUTCOME_RETURNED", result.text);
+    assert.match(failure.detail, /^the code returned the failed outcome NOT_SENT \([A-Z_]+\) of the call app\.send$/);
   });
 
   test("an attempt of the test runtime names the test runtime as its worker", async () => {

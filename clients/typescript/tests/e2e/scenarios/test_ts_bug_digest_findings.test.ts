@@ -1,115 +1,99 @@
-// Smallest reproduction of the TypeScript product finding that CMP-09 hits: a task body that waits through an app it
-// keeps is refused, and the attempt ends UNHANDLED_EXCEPTION, but the failure detail is the bridge panic text and does
-// not name HorsiesDefect as the Python client does.
+// Regression test of the TypeScript difference that CMP-09 found, on a live worker: a task body that waits through an
+// app that its module keeps is refused (the app was called inside a worker child process), its attempt ends
+// UNHANDLED_EXCEPTION, and the detail is `HorsiesDefect: WAIT: <the defect text of the core>`: the `Type: message` that
+// the Python client stores for the same body (`tests/e2e/test_pt_child_calls_live.py`). The refusal exists only in a
+// worker child process (the test runtime runs bodies in its own process), so the test runs a worker.
 
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, test } from "bun:test";
 
-import {
-  Definitions,
-  Duration,
-  Horsies,
-  Retention,
-  Retry,
-  TestRuntime,
-  defineTask,
-  h,
-  implement,
-  ok,
-  type Definitions as DefinitionsType,
-} from "../../../horsies/src/index.ts";
-
+import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from "../../../horsies/src/index.ts";
+import { BIN_PATH, endedWithin, spawnWorker, untilLive, workerModuleSource } from "../../support/cli_worker.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 
-const ARCHIVE = defineTask({
-  name: "ts_bug_digest_archive",
-  input: h.object({ tag: h.string() }),
-  output: h.object({ tag: h.string() }),
-  execution: "SHARED_ASYNC",
-  timeout: Duration.seconds(30),
-  retry: Retry.none(),
-  retention: Retention.days(1),
-});
+/** The text of the core's defect `AppCallInsideWorkerChildProcess` (`core/src/refusal/defect.rs`). */
+const DEFECT_TEXT = "the app was called inside a worker child process; a body uses its attempt or its context";
 
-const AGGREGATE = defineTask({
-  name: "ts_bug_digest_aggregate",
-  input: h.object({ tag: h.string() }),
-  output: h.object({ tag: h.string() }),
-  execution: "SHARED_ASYNC",
-  timeout: Duration.seconds(30),
-  retry: Retry.none(),
-  retention: Retention.days(1),
-});
+const TASK_OPTIONS = { execution: "SHARED_ASYNC", timeout: Duration.seconds(20), retention: Retention.days(1) } as const;
+const ARCHIVE = defineTask({ name: "ts_bug_digest_archive", input: h.int(), output: h.int(), ...TASK_OPTIONS });
+const AGGREGATE = defineTask({ name: "ts_bug_digest_aggregate", input: h.int(), output: h.int(), ...TASK_OPTIONS });
 
-let definitions: DefinitionsType | undefined;
-let databaseUrl = "";
+const SENDER = Definitions({ tasks: [ARCHIVE, AGGREGATE].map((task) => implement(task, async () => ok(0))) });
 
-const AGGREGATE_BODY = implement(AGGREGATE, async (attempt, value) => {
-  const sent = await attempt.app.send(ARCHIVE, value);
+/** The worker module: `aggregate` sends `archive`, then waits for it through the app that the module keeps. */
+const TASKS_SOURCE = `
+const options = { execution: "SHARED_ASYNC", timeout: Duration.seconds(20), retention: Retention.days(1) };
+const archive = defineTask({ name: "ts_bug_digest_archive", input: h.int(), output: h.int(), ...options });
+const aggregate = defineTask({ name: "ts_bug_digest_aggregate", input: h.int(), output: h.int(), ...options });
+let kept;
+const implementations = [
+  implement(archive, async (_attempt, input) => ok(input)),
+  implement(aggregate, async (attempt, input) => {
+    const sent = await attempt.app.send(archive, input);
+    if (sent.kind !== "SENT") { throw new Error(JSON.stringify(sent)); }
+    await kept.wait(sent.run, { maxWait: Duration.milliseconds(1) });
+    return ok(input);
+  }),
+];
+`;
 
-  assert.equal(sent.kind, "SENT", JSON.stringify(sent));
+const KEPT_APP_SOURCE = `
+kept = created.value;
+`;
 
-  if (sent.kind !== "SENT" || definitions === undefined) {
-    throw new Error("the send failed or the definitions are not built");
-  }
+describe("a kept app called in a task body", () => {
+  test("ends the attempt UNHANDLED_EXCEPTION with the HorsiesDefect text of Python", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "horsies-kept-app-"));
 
-  const created = Horsies.create(definitions, { database: { url: databaseUrl } });
+    try {
+      await withTempDatabase("digest_finding_detail", async (url) => {
+        const modulePath = path.join(directory, "worker_module.ts");
 
-  assert.equal(created.kind, "OK", JSON.stringify(created));
+        writeFileSync(modulePath, `${workerModuleSource(TASKS_SOURCE)}${KEPT_APP_SOURCE}`, "utf8");
 
-  if (created.kind !== "OK") {
-    throw new Error(JSON.stringify(created));
-  }
+        const worker = spawnWorker([BIN_PATH, "worker", modulePath], url);
+        const created = Horsies.create(SENDER, { database: { url } });
 
-  await created.value.wait(sent.run, { maxWait: Duration.milliseconds(1) });
+        assert.equal(created.kind, "OK", JSON.stringify(created));
 
-  return ok({ tag: value.tag });
-});
-
-definitions = Definitions({
-  tasks: [implement(ARCHIVE, async (_attempt, value) => ok({ tag: value.tag })), AGGREGATE_BODY],
-  workflows: [],
-});
-
-describe("TypeScript product findings of CMP-09", () => {
-  test.failing("smallest reproduction: the kept-app wait failure detail names HorsiesDefect", async () => {
-    await withTempDatabase("digest_finding_detail", async (url) => {
-      databaseUrl = url;
-      const created = await TestRuntime.create(definitions, { url });
-
-      assert.equal(created.kind, "OK", JSON.stringify(created));
-
-      if (created.kind !== "OK") {
-        return;
-      }
-
-      const rt = created.value;
-
-      try {
-        const sent = await rt.app.send(AGGREGATE, { tag: "x" });
-
-        assert.equal(sent.kind, "SENT", JSON.stringify(sent));
-
-        if (sent.kind !== "SENT") {
+        if (created.kind !== "OK") {
           return;
         }
 
-        const idle = await rt.runUntilIdle({ maxSteps: 200 });
+        const client = created.value;
 
-        assert.equal(idle.kind, "OK", JSON.stringify(idle));
-        const outcome = await rt.app.wait(sent.run, { maxWait: Duration.seconds(5) });
+        try {
+          await untilLive(client, worker.stderr);
+          const sent = await client.send(AGGREGATE, 1);
 
-        assert.equal(outcome.kind, "NOT_COMPLETED", JSON.stringify(outcome));
+          assert.equal(sent.kind, "SENT", JSON.stringify(sent));
 
-        if (outcome.kind === "NOT_COMPLETED") {
-          const reason = outcome.reason as unknown as { readonly kind: string; readonly detail?: string };
+          if (sent.kind !== "SENT") {
+            return;
+          }
 
-          assert.equal(reason.kind, "SYSTEM_FAILURE", JSON.stringify(outcome));
-          assert.ok(reason.detail?.includes("HorsiesDefect") === true, JSON.stringify(outcome));
+          const outcome = await client.wait(sent.run, { maxWait: Duration.seconds(30) });
+
+          assert.equal(outcome.kind, "NOT_COMPLETED", JSON.stringify(outcome));
+
+          if (outcome.kind === "NOT_COMPLETED") {
+            const reason = outcome.reason as unknown as { readonly kind: string; readonly code: string; readonly detail?: string };
+
+            assert.equal(reason.kind, "SYSTEM_FAILURE", JSON.stringify(outcome));
+            assert.equal(reason.code, "UNHANDLED_EXCEPTION", JSON.stringify(outcome));
+            assert.equal(reason.detail, `HorsiesDefect: WAIT: ${DEFECT_TEXT}`, JSON.stringify(outcome));
+          }
+        } finally {
+          worker.child.kill("SIGTERM");
+          await endedWithin(worker.ended);
+          await client.close();
         }
-      } finally {
-        await rt.close();
-      }
-    });
-  }, 30_000);
+      });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

@@ -1,10 +1,7 @@
 // Scenario CMP-07: an org-chart walk that reaches the tree depth limit and unwinds typed, a walk within the limit that
 // completes, and a chain of end hooks that stops at the same limit.
-// TypeScript finding: the walk at the depth limit returns the NOT_COMPLETED outcome of its child step from the durable
-// body; the TypeScript client encodes that as RAISED (HorsiesFailedOutcome), so the engine quarantines the run with
-// WORKFLOW_CODE_RAISED instead of ending FAILED with FAILED_OUTCOME_RETURNED. Its parent then waits for a child that
-// cannot end. The same product finding has the smallest reproduction test_ts_bug_returned_failed_outcome.test.ts. The
-// scenario test stays faithful (test.failing) until the client fixes it.
+// A durable body here returns the NOT_COMPLETED outcome of a step: the run ends FAILED with FAILED_OUTCOME_RETURNED
+// (regression test of the returned failed outcome: test_ts_bug_returned_failed_outcome.test.ts).
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -25,7 +22,7 @@ const MODE = "shared_async" as const;
 const END_BOUND = H.Duration.seconds(120);
 
 describe("CMP-07 a recursive family unwinds typed at the depth limit and an end hook chain stops there", () => {
-  test.failing("cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an_end_hook_chain_stops_there", async () => {
+  test("cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an_end_hook_chain_stops_there", async () => {
     await harness.withScenario("cmp07_org_chart", async ({ url, workers }) => {
       const prog = program(MODE);
       const worker = workers.start(`org_chart:${MODE}`, { name: "w1" });

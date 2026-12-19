@@ -848,7 +848,9 @@ export function reviveCancelledStep(
 /**
  * Revive a failed step from its error and ended facts. A declared error is
  * returned as declared. A cancel or deadline cause makes it `CANCELLED` or
- * `DEADLINE_PASSED`. Any other code is a `SYSTEM_FAILURE`; it needs `endedAt`.
+ * `DEADLINE_PASSED`. A child graph whose end join did not hold (`END_JOIN_NOT_MET`) is `NOT_COMPLETED` with the
+ * `EndJoinNotMet` reason, read from the detail that the core stores with it (the Python client reads the same
+ * detail). Any other code is a `SYSTEM_FAILURE`; it needs `endedAt`.
  */
 export function reviveFailedStep(
   site: string,
@@ -865,6 +867,16 @@ export function reviveFailedStep(
 
   if (facts.cancelCause !== undefined || facts.deadlineCause !== undefined) {
     return schemaOk(reviveCancelledStep(site, facts, ledger));
+  }
+
+  if (code === "END_JOIN_NOT_MET") {
+    // The core always stores the detail of an unmet end join (`EndJoinNotMetDetail`): data that does not hold it does
+    // not fit, and the caller names the defect.
+    const unmet = endJoinNotMetOfDetail(rawData, requireEndedAt(site, "a child graph whose end join did not hold", facts));
+
+    return unmet === undefined
+      ? doesNotFit("EndJoinNotMet", "the stored detail of an unmet end join")
+      : schemaOk(notCompleted(unmet, ledger));
   }
 
   // SAFETY: the core writes only catalog codes for a failure that is not declared.
@@ -917,7 +929,20 @@ function endJoinNotMetOfErrorObject(code: string, obj: Record<string, unknown>):
   const data = obj["data"];
   const facts = nodeEndedFacts(obj);
 
-  if (code !== "END_JOIN_NOT_MET" || data === null || typeof data !== "object" || Array.isArray(data) || facts.endedAt === undefined) {
+  if (code !== "END_JOIN_NOT_MET" || facts.endedAt === undefined) {
+    return undefined;
+  }
+
+  return endJoinNotMetOfDetail(data, facts.endedAt);
+}
+
+/**
+ * The unmet end join of a failed child graph from the detail that the core stores with it (`EndJoinNotMetDetail`):
+ * the members that did not complete (`not_completed_node_ids`) and how many (`total_not_completed`, past the cap
+ * too). `undefined` for a value that is not such a detail.
+ */
+function endJoinNotMetOfDetail(data: unknown, endedAt: Date): EndJoinNotMet | undefined {
+  if (data === null || typeof data !== "object" || Array.isArray(data)) {
     return undefined;
   }
 
@@ -938,7 +963,7 @@ function endJoinNotMetOfErrorObject(code: string, obj: Record<string, unknown>):
     detail: "every node ended and the completion join did not hold",
     notCompleted: ids.map(String),
     total,
-    endedAt: facts.endedAt,
+    endedAt,
   };
 }
 

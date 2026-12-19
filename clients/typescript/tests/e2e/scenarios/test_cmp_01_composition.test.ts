@@ -155,13 +155,12 @@ async function packTaskRuns(
   return runs;
 }
 
-// TypeScript finding: ctx.runChild of the pack child graph whose end join is not met gives NOT_COMPLETED with reason
-// SystemFailure (code END_JOIN_NOT_MET), not the EndJoinNotMet reason that GraphChildOutcome declares; fulfil_order
-// then returns that failed outcome, which the client encodes as RAISED and quarantines the order, so the batch root
-// waits forever. Smallest reproduction: test_ts_bug_child_graph_end_join.test.ts.
+// fulfil_order reads the EndJoinNotMet reason of the pack child graph whose end join is not met, and returns it; the
+// order ends FAILED (regression tests: test_ts_bug_child_graph_end_join.test.ts and
+// test_ts_bug_returned_failed_outcome.test.ts).
 describe("CMP-01 a graph of durable orders packing through child graphs survives a worker kill", () => {
   for (const plan of PLANS) {
-    test.failing(`cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill [${plan.label}]`, async () => {
+    test(`cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill [${plan.label}]`, async () => {
       await harness.withScenario(`cmp01_${plan.label}`, async ({ url, workers }) => {
         const prog = program(plan);
         const locator = `fulfilment:${plan.label}`;
