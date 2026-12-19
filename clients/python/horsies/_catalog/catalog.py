@@ -773,6 +773,9 @@ class RefusalCode(Enum):
     by a failed statement of the caller.
     """
 
+    COMMAND_ID_REUSED = 'COMMAND_ID_REUSED'
+    """The code of a domain or recovery class of refusal."""
+
 
 class DefectCauseCode(Enum):
     """The catalog of the defect causes, as the variant names of [`DefectCause`].

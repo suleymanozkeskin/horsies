@@ -3189,6 +3189,7 @@ export function createHorsiesApp(
     }
 
     const workflowName = knownWorkflowName(run) ?? getWorkflowRefMeta(run).expected;
+
     const call = encodeSignalWorkflow({
       run: workflowRunIdToUuid(run.id),
       workflow: workflowName,

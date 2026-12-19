@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1486,6 +1486,75 @@ async fn durable_inline_step_replays_once_and_emits_code_22_on_wake_up_time_limi
         BuiltInCode::InlineStepStoppedByWakeUpTimeLimit.as_str()
     );
     let _events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
+}
+
+#[tokio::test]
+async fn a_database_step_pokes_the_notice_pump_when_it_commits() {
+    let fx = DurableFixture::new().await;
+    fx.db
+        .client()
+        .batch_execute("CREATE TABLE app_ledger (id integer PRIMARY KEY, label text NOT NULL)")
+        .await
+        .unwrap();
+    let target = DatabaseStepTarget {
+        pool: Arc::clone(&fx.pool),
+        app_database: AppDatabaseName::parse("main_db").unwrap(),
+        ids: crate::client::IdClock::Wall,
+    };
+    let _run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let pump = Arc::clone(&options.notice_pump);
+    let pokes_before = Arc::new(AtomicU64::new(0));
+    let pokes_after = Arc::new(AtomicU64::new(0));
+    let before_in_body = Arc::clone(&pokes_before);
+    let after_in_body = Arc::clone(&pokes_after);
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begun,
+        &options,
+        move |ctx| {
+            Box::pin(async move {
+                before_in_body.store(pump.notices().counts().pokes, Ordering::SeqCst);
+                let _step = ctx
+                    .database_step(
+                        &target,
+                        "work.db",
+                        b"{}".to_vec(),
+                        DatabaseStepConfig::default(),
+                        &[],
+                        |mut db_tx| {
+                            Box::pin(async move {
+                                db_tx
+                                    .execute_sql(
+                                        "ledger",
+                                        "INSERT INTO app_ledger VALUES (1, 'committed')",
+                                        &[],
+                                        &[],
+                                    )
+                                    .await?;
+                                Ok(b"\"done\"".to_vec())
+                            })
+                        },
+                    )
+                    .await?;
+                after_in_body.store(pump.notices().counts().pokes, Ordering::SeqCst);
+                Ok(DurableBodyResult::Completed(b"{}".to_vec()))
+            })
+        },
+    )
+    .await
+    .expect("the turn runs");
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    assert_eq!(
+        pokes_after.load(Ordering::SeqCst),
+        pokes_before.load(Ordering::SeqCst) + 1,
+        "the database step pokes the notice pump once when it commits"
+    );
 }
 
 #[tokio::test]

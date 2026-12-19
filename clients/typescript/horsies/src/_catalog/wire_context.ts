@@ -8299,10 +8299,12 @@ function encCtxSignalReqDedup(val: CtxSignalReqDedup, enc: WireEncoder): Record<
 function encCtxSignalReq(val: CtxSignalReq, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["target"] = encCtxSignalReqTarget(val.target, enc);
+
   if (val.expectedWorkflowName !== undefined && val.expectedWorkflowName !== null) {
     const vExpectedWorkflowName = val.expectedWorkflowName;
     obj["expected_workflow_name"] = vExpectedWorkflowName;
   }
+
   obj["signal_name"] = val.signalName;
   obj["payload"] = enc.slot(val.payload);
   obj["match_key"] = encCtxSignalReqMatchKey(val.matchKey, enc);

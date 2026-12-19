@@ -9,7 +9,7 @@ limit stores, so every path of one key value takes one key, and `limits.list_run
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from horsies._outcomes import Err, Ok
 from horsies._reasons import HorsiesDefect
@@ -19,6 +19,9 @@ from horsies.core.codec_failures import KeyKindNotCanonical
 if TYPE_CHECKING:
     from horsies._definitions import KeyedRunLimit
     from horsies.core.codec_failures import EncodeFailure
+
+_KEY_INTEGER_MINIMUM: Final[int] = -(2**63)
+_KEY_INTEGER_MAXIMUM: Final[int] = 2**63 - 1
 
 
 # SAFETY: `input_val` is the caller's input of any type; it goes unchanged to the key function that the run limit declared for that input, and `encode_value` refuses a key value that cannot cross the wire.
@@ -35,8 +38,8 @@ def limit_key_json(run_limit: KeyedRunLimit, input_val: object, subject: str) ->
     key = key_fn(input_val)
     if isinstance(key, str):
         return encode_value(key)
-    if isinstance(key, int) and not isinstance(key, bool):
-        if -(1 << 63) <= key < (1 << 63):
+    if type(key) is int:
+        if _KEY_INTEGER_MINIMUM <= key <= _KEY_INTEGER_MAXIMUM:
             return encode_value(key)
         return Err(KeyKindNotCanonical('an integer outside the signed 64-bit range'))
     return Err(KeyKindNotCanonical(type(key).__name__))

@@ -51,6 +51,7 @@ export default defineConfig({
         "horsies/src/v9/value_kinds.ts",
         "horsies/src/v9/wire_convert.ts",
         "horsies/src/v9/results.ts",
+        "horsies/src/v9/run_limit_key.ts",
         "horsies/src/v9/caller_tx.ts",
         "horsies/src/v9/graph.ts",
         "horsies/src/v9/serialize.ts",
