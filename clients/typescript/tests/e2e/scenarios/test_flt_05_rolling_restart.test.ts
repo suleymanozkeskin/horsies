@@ -1,0 +1,289 @@
+// Scenario FLT-05: a rolling restart (a remote drain, then a SIGTERM drain) under a durable run.
+
+import assert from "node:assert/strict";
+import { describe, test } from "bun:test";
+
+import * as H from "../../../horsies/src/index.ts";
+
+import * as helpers from "./helpers.ts";
+import * as helpersH from "./helpers_h.ts";
+import * as helpersI from "./helpers_i.ts";
+import * as harness from "./harness.ts";
+import * as invariants from "./invariants.ts";
+import * as ledger from "./ledger.ts";
+import * as mix from "./mix.ts";
+import { MODES, type Mode } from "./programs/common.ts";
+import {
+  DRAIN_KEY,
+  HELD_KEYS,
+  LONG_KEY,
+  QUICK_KEYS,
+  STEP_ORDER,
+  holdGate,
+  program,
+  type BatchDone,
+  type Program,
+  type StepDone,
+  type StepIn,
+} from "./programs/rolling_restart.ts";
+
+const BATCH = "batch-1";
+const CLEAN_EXIT = 0;
+const NOT_LOST_WAKE_UP_ENDS: ReadonlySet<H.WakeUpEndCode> = new Set([
+  "SUSPENDED",
+  "RE_ARMED",
+  "YIELDED",
+  "WORKFLOW_RUN_ENDED",
+  "WORKER_SHUTDOWN_DRAIN_BOUND",
+]);
+const EXPECTED_DONE: BatchDone = { batchId: BATCH, keys: [...STEP_ORDER] };
+
+function isHeldKey(key: string): boolean {
+  return key === DRAIN_KEY || key === LONG_KEY;
+}
+
+function stepRunIdOf(step: H.StepFacts, subject: string): H.TaskRunId {
+  if (!("run" in step)) {
+    assert.fail(`${subject}: step has no run`);
+  }
+
+  assert.equal(step.run.kind, "RUN", `${subject}: step has no run: ${JSON.stringify(step)}`);
+
+  if (step.run.kind !== "RUN") {
+    throw new Error(`${subject}: step has no run: ${JSON.stringify(step)}`);
+  }
+
+  return step.run.run as H.TaskRunId;
+}
+
+async function stepRefs(
+  app: H.Horsies,
+  prog: Program,
+  run: H.DurableRunRef<{ readonly batchId: string }, BatchDone, never>,
+): Promise<Map<string, H.TaskRunRef<StepIn, StepDone, never>>> {
+  const tasks = (await invariants.steps(app, run))
+    .filter((step) => step.kind === "TASK")
+    .sort((left, right) => left.number - right.number);
+
+  assert.equal(tasks.length, STEP_ORDER.length, `${String(tasks.length)} task steps: ${JSON.stringify(tasks)}`);
+  const refs = new Map<string, H.TaskRunRef<StepIn, StepDone, never>>();
+
+  for (const [index, key] of STEP_ORDER.entries()) {
+    const step = helpersH.must(tasks[index], `missing step ${key}`);
+    const definition = isHeldKey(key) ? prog.held : prog.quick;
+    const id = stepRunIdOf(step, `step of ${key}`);
+
+    refs.set(key, definition.ref(id));
+  }
+
+  return refs;
+}
+
+function workersOf(facts: readonly H.AttemptFacts[]): H.WorkerId[] {
+  return facts.map((attempt) => attempt.worker);
+}
+
+function workersEqual(actual: readonly H.WorkerId[], expected: readonly H.WorkerId[]): boolean {
+  return actual.length === expected.length
+    && expected.every((worker, index) => {
+      const found = actual[index];
+
+      return found !== undefined && invariants.isSameId(found, worker);
+    });
+}
+
+describe("FLT-05 rolling restart", () => {
+  for (const mode of MODES) {
+    test(`flt_05_a_remote_drain_and_a_sigterm_drain_lose_no_step_and_no_effect [${mode}]`, async () => {
+      await harness.withScenario(`flt05_${mode}`, async ({ url, workers }) => {
+        const prog = program(mode);
+        const locator = `rolling_restart:${mode}`;
+        const workerA = workers.start(locator, { name: "wA" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          const idA = await helpersH.liveWorkerId(app, workerA.pid);
+          const run = await helpersH.startWorkflow(app, prog.onboardingBatch, { batchId: BATCH });
+
+          await mix.waitBodyStarts(url, "held", DRAIN_KEY, 1);
+
+          // Step 1: the remote drain of A. Its running step is let finish; it claims nothing new; B takes the rest.
+          const drained = await app.ops.drainWorker(idA, { reason: "flt05: rolling restart" });
+
+          assert.equal(drained.kind, "APPLIED", JSON.stringify(drained));
+
+          if (drained.kind !== "APPLIED") {
+            throw new Error(JSON.stringify(drained));
+          }
+
+          const workerB = workers.start(locator, { name: "wB" });
+          const idB = await helpersH.liveWorkerId(app, workerB.pid);
+
+          await helpersI.waitWorkerState(app, workerA.pid, "DRAIN_REQUESTED", { what: "A in DRAIN_REQUESTED" });
+          assert.ok(
+            !(await ledger.effects(url)).some((effect) => effect.effect === "held"),
+            "the step of A ended before its gate opened",
+          );
+          await ledger.openGate(url, holdGate(DRAIN_KEY));
+          const aExit = await harness.waitUntil(
+            async () => (workerA.alive() ? undefined : await workerA.waitForExit(1000)),
+            { bound: harness.WORKER_STOP_BOUND, what: "worker A to stop after its drain" },
+          );
+
+          assert.equal(aExit, CLEAN_EXIT, `worker A exit code ${String(aExit)}: ${workerA.logTail()}`);
+          await helpersI.waitWorkerState(app, workerA.pid, "STOPPED", { what: "A in STOPPED" });
+
+          // Step 2: B runs the steps after the drain and holds the long step; A2 starts; B gets SIGTERM with the step
+          // still at its gate, longer than its shutdown_wait_limit: the attempt is lost at the shutdown and runs on A2.
+          await mix.waitBodyStarts(url, "held", LONG_KEY, 1);
+          const workerA2 = workers.start(locator, { name: "wA2" });
+          const idA2 = await helpersH.liveWorkerId(app, workerA2.pid);
+          const bExit = await workerB.terminate();
+
+          assert.equal(bExit, CLEAN_EXIT, `worker B exit code ${String(bExit)}: ${workerB.logTail()}`);
+          await mix.waitBodyStarts(url, "held", LONG_KEY, 2);
+          await ledger.openGate(url, holdGate(LONG_KEY));
+          const end = await helpersH.waitForEnd(app, run, { bound: helpersI.RECOVERED_WORK_BOUND });
+
+          assert.deepEqual(
+            end,
+            { kind: "COMPLETED", value: EXPECTED_DONE },
+            `${JSON.stringify(end)}: ${await helpers.describeRun(app, run)}`,
+          );
+          await invariants.checkWorkflowEnd(app, run, "COMPLETED", end);
+          await invariants.checkEffectsOnce(url, {
+            quick: new Set(QUICK_KEYS),
+            held: new Set(HELD_KEYS),
+          });
+          await helpersH.checkBodyStarts(url, [
+            ...QUICK_KEYS.map((key) => ({ body: "quick", key, count: 1 })),
+            { body: "held", key: DRAIN_KEY, count: 1 },
+            { body: "held", key: LONG_KEY, count: 2 },
+          ]);
+
+          const refs = await stepRefs(app, prog, run);
+          const attempts = new Map<string, readonly H.AttemptFacts[]>();
+
+          for (const [key, ref] of refs) {
+            attempts.set(key, await invariants.attempts(app, ref));
+          }
+
+          const attemptOf = (key: string): readonly H.AttemptFacts[] =>
+            helpersH.must(attempts.get(key), `missing attempts of ${key}`);
+
+          assert.ok(workersEqual(workersOf(attemptOf("k1")), [idA]), JSON.stringify(workersOf(attemptOf("k1"))));
+          assert.ok(workersEqual(workersOf(attemptOf("k2")), [idA]), JSON.stringify(workersOf(attemptOf("k2"))));
+          assert.ok(
+            workersEqual(workersOf(attemptOf(DRAIN_KEY)), [idA]),
+            `the step that A held at the drain did not finish on A: ${JSON.stringify(workersOf(attemptOf(DRAIN_KEY)))}`,
+          );
+
+          for (const key of ["k4", "k5"] as const) {
+            assert.ok(
+              workersEqual(workersOf(attemptOf(key)), [idB]),
+              `${key} ran on ${JSON.stringify(workersOf(attemptOf(key)))}, not on B: A claimed work after its drain`,
+            );
+          }
+
+          assert.ok(
+            workersEqual(workersOf(attemptOf(LONG_KEY)), [idB, idA2]),
+            JSON.stringify(workersOf(attemptOf(LONG_KEY))),
+          );
+
+          for (const key of ["k7", "k8"] as const) {
+            assert.ok(workersEqual(workersOf(attemptOf(key)), [idA2]), `${key}: ${JSON.stringify(workersOf(attemptOf(key)))}`);
+          }
+
+          const longAttempts = attemptOf(LONG_KEY);
+          const firstLong = helpersH.must(longAttempts[0], "missing first long attempt");
+          const secondLong = helpersH.must(longAttempts[1], "missing second long attempt");
+
+          assert.equal(firstLong.kind, "ENDED", JSON.stringify(firstLong));
+          assert.equal(secondLong.kind, "ENDED", JSON.stringify(secondLong));
+
+          if (firstLong.kind !== "ENDED" || secondLong.kind !== "ENDED") {
+            throw new Error(JSON.stringify(longAttempts));
+          }
+
+          assert.equal(firstLong.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(firstLong));
+
+          if (firstLong.end.kind !== "ATTEMPT_ENDED_BY_HORSIES") {
+            throw new Error(JSON.stringify(firstLong));
+          }
+
+          assert.equal(firstLong.end.code, "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", JSON.stringify(firstLong));
+          assert.equal(secondLong.end.kind, "ATTEMPT_COMPLETED", JSON.stringify(secondLong));
+          const retryBegan = helpersI.attemptInterval(secondLong)[0];
+
+          assert.ok(
+            retryBegan.getTime() >= firstLong.end.endedAt.getTime(),
+            "the retry began before the shutdown loss ended",
+          );
+
+          for (const key of [...QUICK_KEYS, DRAIN_KEY]) {
+            const facts = attemptOf(key);
+
+            assert.equal(facts.length, 1, `${key}: ${JSON.stringify(facts)}`);
+            const only = helpersH.must(facts[0], `${key}: no attempt`);
+
+            assert.equal(only.kind, "ENDED", `${key}: ${JSON.stringify(facts)}`);
+            assert.equal(only.kind === "ENDED" ? only.end.kind : undefined, "ATTEMPT_COMPLETED", `${key}: ${JSON.stringify(facts)}`);
+          }
+
+          await invariants.checkTokensGrow(url, "held");
+          await helpersH.checkAttemptsMatchLedger(app, url, [
+            ...QUICK_KEYS.map((key) => ({
+              body: "quick",
+              key,
+              run: helpersH.must(refs.get(key), `missing ref ${key}`),
+            })),
+            ...HELD_KEYS.map((key) => ({
+              body: "held",
+              key,
+              run: helpersH.must(refs.get(key), `missing ref ${key}`),
+            })),
+          ]);
+
+          // The wake-ups: none was lost; each ended by a suspend or the end of the run, or by the drain bound.
+          const events = await invariants.history(app, run);
+
+          assert.deepEqual(mix.lostWakeUpCodes(events), [], `a wake-up was lost: ${JSON.stringify(mix.lostWakeUpCodes(events))}`);
+
+          const wakeUps = invariants.eventsOf(events, "WAKE_UP_ENDED_EVENT");
+          const ends = wakeUps.map((event) => event.endedHow);
+
+          assert.ok(ends.every((code) => NOT_LOST_WAKE_UP_ENDS.has(code)), `wake-up ends ${JSON.stringify(ends)}`);
+
+          const onA = wakeUps.filter((event) => invariants.isSameId(event.worker, idA));
+
+          assert.ok(onA.length > 0, "no wake-up ran on A");
+          assert.ok(
+            onA.every((event) => event.beganAt.getTime() <= drained.appliedAt.getTime()),
+            `A began a wake-up after its drain request at ${drained.appliedAt.toISOString()}: ${JSON.stringify(onA)}`,
+          );
+
+          const lastOnA = helpersH.must(onA[onA.length - 1], "missing last wake-up on A");
+
+          assert.ok(
+            lastOnA.endedHow === "SUSPENDED" || lastOnA.endedHow === "WORKER_SHUTDOWN_DRAIN_BOUND",
+            JSON.stringify(onA),
+          );
+
+          const wakeWorkers: H.WorkerId[] = [];
+
+          for (const event of wakeUps) {
+            if (!wakeWorkers.some((worker) => invariants.isSameId(worker, event.worker))) {
+              wakeWorkers.push(event.worker);
+            }
+          }
+
+          assert.ok(
+            helpersH.sameIdSet(wakeWorkers, [idA, idB, idA2]),
+            `wake-ups ran on ${JSON.stringify(wakeUps.map((event) => event.worker.toText()))}`,
+          );
+          await invariants.checkNoStuckRun(app);
+          await helpers.checkFreshAppReads(prog.definitions, url, [[run, end]]);
+        });
+      });
+    }, 240_000);
+  }
+});

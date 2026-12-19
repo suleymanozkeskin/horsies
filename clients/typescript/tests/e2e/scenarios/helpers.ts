@@ -132,12 +132,36 @@ export async function stepNumbersOfKind(
   return (await invariants.steps(app, run)).filter((step) => step.kind === kind).map((step) => step.number);
 }
 
+/** One expected task run of a ledger body and key, as a list item (the map form keys the same run by
+ * `invariants.pairKey(body, key)`). */
+export interface ExpectedAttemptRun {
+  readonly body: string;
+  readonly key: string;
+  readonly run: invariants.AnyTaskRunRef;
+}
+
+function attemptRunMap(expected: readonly ExpectedAttemptRun[]): Map<string, invariants.AnyTaskRunRef> {
+  const runs = new Map<string, invariants.AnyTaskRunRef>();
+
+  for (const item of expected) {
+    const label = invariants.pairKey(item.body, item.key);
+
+    assert.ok(!runs.has(label), `two expected runs for ${item.body} ${item.key}`);
+    runs.set(label, item.run);
+  }
+
+  return runs;
+}
+
 export async function checkAttemptsMatchLedger(
   app: H.Horsies,
   url: string,
-  runs: ReadonlyMap<string, invariants.AnyTaskRunRef>,
+  expectedRuns: ReadonlyMap<string, invariants.AnyTaskRunRef> | readonly ExpectedAttemptRun[],
   effectOfBody?: ReadonlyMap<string, string>,
 ): Promise<void> {
+  const runs = Array.isArray(expectedRuns)
+    ? attemptRunMap(expectedRuns as readonly ExpectedAttemptRun[])
+    : expectedRuns as ReadonlyMap<string, invariants.AnyTaskRunRef>;
   const effects = new Set((await ledger.effects(url)).map((effect) => invariants.pairKey(effect.effect, effect.key)));
   const starts = new Map<string, number>();
 
@@ -185,17 +209,20 @@ export async function checkFreshAppReads(
 
 export async function waitForEnd(
   app: H.Horsies,
-  run: invariants.AnyWorkflowRunRef,
+  run: invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef,
   options: { readonly bound: H.Duration },
-): Promise<unknown> {
+): Promise<invariants.WaitLike> {
   const outcome = await invariants.waitWorkflow(app, run, options.bound);
 
   if (outcome.kind !== "STILL_OPEN") {
     return outcome;
   }
 
-  const state = await app.state(run);
-  const kinds = (await invariants.history(app, run)).map((entry) => entry.event.kind);
+  const readState = app.state as unknown as (
+    run: invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef,
+  ) => Promise<{ readonly kind: string }>;
+  const state = await readState.call(app, run);
+  const kinds = (await invariants.history(app, run as invariants.AnyWorkflowRunRef)).map((entry) => entry.event.kind);
   const bound = durationMs(options.bound) / 1000;
 
   assert.fail(

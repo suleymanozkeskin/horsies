@@ -7,6 +7,8 @@ import {
   PROCESS_LOSS_CODES,
   Retention,
   type ExecutionKind,
+  type JoinMember,
+  type JoinMembers,
   type RetryableBuiltInCode,
   type Worker,
 } from "../../../../horsies/src/index.ts";
@@ -30,12 +32,24 @@ export function sharedExecutionOf(_mode: Mode): ExecutionKind {
   return "SHARED_ASYNC";
 }
 
+/** The process-loss codes that a step retries when the scenario retries a loss: the whole crash family, as the Python
+ * scenario `LOSS_CODES` and `horsies check` require of a policy that retries a crash. */
 export const LOSS_CODES: readonly RetryableBuiltInCode[] = Object.freeze([
   ...PROCESS_LOSS_CODES,
   "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
 ]);
-/** The process-loss codes that a step retries when the scenario retries a loss: the whole crash family, as the Python
- * scenario `LOSS_CODES` and `horsies check` require of a policy that retries a crash. */
+
+/** The members of a join that a program builds from a list (`JoinMembers` holds at least one member). Each list of a
+ * scenario program has at least one member, so an empty list is a defect of the program. */
+export function membersOf(members: readonly JoinMember[]): JoinMembers {
+  const [first, ...rest] = members;
+
+  if (first === undefined) {
+    throw new Error("a join of the scenario program has no member");
+  }
+
+  return [first, ...rest];
+}
 
 export const RETRY_DELAY = Duration.seconds(1);
 

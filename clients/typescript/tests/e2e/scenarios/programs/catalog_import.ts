@@ -38,6 +38,7 @@ import {
   WORKFLOW_DEADLINE,
   executionOf,
   factsOf,
+  membersOf,
   type Mode,
   type WorkerProfileOptions,
 } from "./common.ts";
@@ -322,7 +323,7 @@ export function program(mode: Mode): Program {
         "collect",
         collectTask,
         { label: value.label, parts: valuesOf(shards) },
-        { waitsFor: AllOf(shards) },
+        { waitsFor: AllOf(membersOf(shards)) },
       );
 
       return g.end({ output: collect, completesWhen: AllOf([collect]) });
@@ -338,7 +339,7 @@ export function program(mode: Mode): Program {
         "report",
         reportTask,
         { catalogId: value.catalogId, items: valuesOf(items), sharded: shards.value() },
-        { waitsFor: AllOf([...items, shards]) },
+        { waitsFor: AllOf(membersOf([...items, shards])) },
       );
 
       return g.end({ output: report, completesWhen: AllOf([report]) });

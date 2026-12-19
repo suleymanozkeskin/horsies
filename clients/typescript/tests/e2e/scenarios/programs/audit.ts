@@ -39,6 +39,7 @@ import {
   WORKFLOW_DEADLINE,
   executionOf,
   factsOf,
+  membersOf,
   type Mode,
   type WorkerProfileOptions,
 } from "./common.ts";
@@ -359,10 +360,10 @@ export function program(mode: Mode): Program {
           durableOutcomes: outcomesOf(durableNodes),
         },
         {
-          waitsFor: AllOf([
+          waitsFor: AllOf(membersOf([
             ...graphNodes.map((node) => node.ended()),
             ...durableNodes.map((node) => node.ended()),
-          ]),
+          ])),
         },
       );
 

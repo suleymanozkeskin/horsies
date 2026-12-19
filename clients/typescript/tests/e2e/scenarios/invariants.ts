@@ -109,6 +109,30 @@ export function assertSameIds(
   }
 }
 
+/** Whether two ID lists hold the same typed IDs, each matched once, in any order. */
+export function sameIdSet(left: Iterable<{ toText(): string }>, right: Iterable<{ toText(): string }>): boolean {
+  const first = [...left];
+  const second = [...right];
+
+  if (first.length !== second.length) {
+    return false;
+  }
+
+  const used = new Set<number>();
+
+  for (const item of first) {
+    const index = second.findIndex((other, position) => !used.has(position) && isSameId(item, other));
+
+    if (index < 0) {
+      return false;
+    }
+
+    used.add(index);
+  }
+
+  return true;
+}
+
 /** The key of a pair of texts (a body and its key, an effect and its key) as a map key that cannot collide. */
 export function pairKey(first: string, second: string): string {
   return JSON.stringify([first, second]);
@@ -291,7 +315,33 @@ export async function checkEffectsOnce(
   assert.deepEqual(repeats, [], `effects applied a second time: ${JSON.stringify(repeats)}`);
 }
 
-export async function checkBodyStarts(url: string, expected: Readonly<Record<string, number>>): Promise<void> {
+/** One expected body-start count, as a list item (the record form keys the same count by `pairKey(body, key)`). */
+export interface ExpectedBodyStart {
+  readonly body: string;
+  readonly key: string;
+  readonly count: number;
+}
+
+function bodyStartRecord(expected: readonly ExpectedBodyStart[]): Record<string, number> {
+  const wanted: Record<string, number> = {};
+
+  for (const item of expected) {
+    const label = pairKey(item.body, item.key);
+
+    assert.ok(!(label in wanted), `two expected counts for ${item.body} ${item.key}`);
+    wanted[label] = item.count;
+  }
+
+  return wanted;
+}
+
+export async function checkBodyStarts(
+  url: string,
+  expectedStarts: Readonly<Record<string, number>> | readonly ExpectedBodyStart[],
+): Promise<void> {
+  const expected = Array.isArray(expectedStarts)
+    ? bodyStartRecord(expectedStarts as readonly ExpectedBodyStart[])
+    : expectedStarts as Readonly<Record<string, number>>;
   const counted = new Map<string, number>();
 
   for (const start of await ledger.bodyStarts(url)) {
