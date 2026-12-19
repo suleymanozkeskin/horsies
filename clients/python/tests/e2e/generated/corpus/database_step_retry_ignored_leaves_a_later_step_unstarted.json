@@ -1,0 +1,114 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 3,
+    "mode": "isolated",
+    "program": {
+      "body": [
+        {
+          "kind": "database",
+          "on_fail": {
+            "code": "ERR_C",
+            "t": "OnFailReturnErr"
+          },
+          "t": "RunStep",
+          "work": {
+            "palette_task": "gen_db_step_retry",
+            "path": "r.s6",
+            "script": [
+              {
+                "code": "ERR_C",
+                "t": "ScriptDeclaredError"
+              },
+              {
+                "t": "ScriptOk"
+              }
+            ],
+            "t": "Work"
+          }
+        },
+        {
+          "kind": "queued",
+          "on_fail": {
+            "t": "OnFailContinue"
+          },
+          "t": "RunStep",
+          "work": {
+            "palette_task": "gen_task_none",
+            "path": "r.s7",
+            "script": [
+              {
+                "t": "ScriptOk"
+              }
+            ],
+            "t": "Work"
+          }
+        }
+      ],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "runtime": "test_runtime",
+    "seed": "0000000000000005",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": null,
+      "engine_code": "ReadTaskStateAnsRunQueueNotQueued",
+      "invariant": "engine_clean",
+      "subject_kind": "app.state PATH"
+    },
+    {
+      "difference": "/end",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": "/class",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": "",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "effects_once",
+      "subject_kind": "database PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "effects_once",
+      "subject_kind": "queued PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "bodies_bounded",
+      "subject_kind": "PATH"
+    }
+  ],
+  "name": "database_step_retry_ignored_leaves_a_later_step_unstarted",
+  "reason": "A database step whose retry policy would give it a second attempt ends with its first error (gen_db_step_retry, same cause as database_step_ignores_retry_policy); the body returns its declared error at once, so a later step that the model starts never starts: the model has a task run that the engine never made. This entry knows the missing-task-run surface (no difference path) of the finding.",
+  "saved_on": "2026-12-19",
+  "status": "open",
+  "target": {
+    "difference": "",
+    "engine_code": null,
+    "invariant": "model_end",
+    "subject_kind": "PATH"
+  }
+}

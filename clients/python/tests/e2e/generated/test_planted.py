@@ -1,7 +1,8 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 """Package 6 check: the layer must be able to fail (design 7). A product-like fault is planted in the bodies of the palette: a
 queued task applies its effect twice on its second attempt. The landing set must find it, the shrinker must reduce the case
-to a few statements, and without the fault the shrunk case passes. Runs on the test runtime and needs the test database.
+to a few statements, and without the fault the shrunk case does not show the planted finding (it passes, or it shows only
+findings that an open corpus entry knows). Runs on the test runtime and needs the test database.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from tests.e2e.generated.generate import generate
 from tests.e2e.generated.listing import listing
 from tests.e2e.generated.moves import case_size
 from tests.e2e.generated.palette_types import GenError, WorkIn, WorkOut
-from tests.e2e.generated.runner import Failed, NewFindings, Passed, classify, judge_case, signatures_after_running
+from tests.e2e.generated.runner import Failed, KnownFindings, NewFindings, NotObserved, Passed, classify, judge_case, signatures_after_running
 from tests.e2e.generated.sets import load_sets, seeds_of
 from tests.e2e.generated.shrink import ByCaseSize, Shrunk, shrink
 from tests.e2e.generated.validate import iter_runs
@@ -81,6 +82,7 @@ async def test_a_planted_double_effect_is_found_by_the_landing_set_and_shrinks_t
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     landing = seeds_of(load_sets()['landing'], datetime.date.today())
+    corpus = load_corpus()
     plant_double_effect(monkeypatch)
     case, ran = await first_new_effect_finding(landing)
     print(f'planted fault found by seed {case.seed} after {ran} of {len(landing)} landing cases')
@@ -96,4 +98,11 @@ async def test_a_planted_double_effect_is_found_by_the_landing_set_and_shrinks_t
     assert target in await signatures_after_running(result.case)
     monkeypatch.undo()
     judged = await judge_case(result.case)
-    assert isinstance(judged, Passed), 'the shrunk case must pass without the planted fault'
+    match judged:
+        case Passed():
+            pass
+        case Failed(signatures=signatures):
+            assert target not in signatures, 'the shrunk case must not show the planted finding without the planted fault'
+            assert isinstance(classify(signatures, corpus), KnownFindings), 'without the fault only findings of the open corpus remain'
+        case NotObserved():
+            raise AssertionError('the shrunk case was not observed without the planted fault')

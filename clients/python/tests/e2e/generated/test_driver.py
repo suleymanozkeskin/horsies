@@ -8,6 +8,10 @@ import dataclasses
 import pytest
 from tests.e2e.generated.bounds import GEN_VERSION
 from tests.e2e.generated.case import (
+    Graph,
+    StartChild,
+    StartStep,
+    StartStepList,
     Case,
     Durable,
     Event,
@@ -26,6 +30,7 @@ from tests.e2e.generated.case_runner import CaseObserved, run_case
 from tests.e2e.generated.checks import format_report, judge
 from tests.e2e.generated.generate import generate
 from tests.e2e.generated.observe import observation_text
+from tests.e2e.generated.validate import iter_runs
 from tests.e2e.generated.views import JsonObject
 
 
@@ -95,11 +100,20 @@ async def test_a_fault_is_armed_before_its_step_and_reported() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('seed', [2, 3, 7, 9])
+@pytest.mark.parametrize('seed', [3, 6, 8, 13])
 async def test_one_seed_gives_one_observation_when_no_two_siblings_race(seed: int) -> None:
     case = generate(seed)
+    assert not _has_siblings(case), 'a case with siblings races: the order of their begins is the engine pick'
     first, second = await _observed(case), await _observed(case)
     assert observation_text(first.observation) == observation_text(second.observation)
+
+
+def _has_siblings(case: Case) -> bool:
+    """True when a run of the case can have two things start at once: a graph, or a body that starts steps or children."""
+    runs = [run for run, _ in iter_runs(case.program)]
+    return any(
+        isinstance(run, Graph) or any(isinstance(stmt, (StartChild, StartStep, StartStepList)) for stmt in run.body) for run in runs
+    )
 
 
 def _assert_judged(case: Case, observation: JsonObject) -> None:
