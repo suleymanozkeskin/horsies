@@ -648,6 +648,12 @@ impl Ops {
     pub fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason> {
         self.runtime.run(self.inner.check_live())
     }
+    /// Installs the outbox table and its queue index in the separate app database `database` (idempotent; one
+    /// transaction). The schema must exist. The answer is `OutboxInstalled`, `OutboxAlreadyCurrent` or
+    /// `OutboxNotInstalled(reason)`.
+    pub fn install_outbox(&self, database: &str) -> OutboxInstallOutcome {
+        self.runtime.run(self.inner.install_outbox(database))
+    }
     /// Runs this build's durable-function code against the records of its open runs, with no side effect.
     /// `max_runs`: 1 to 1,000,000.
     pub fn replay_test(&self, max_runs: u32) -> Result<ReplayAnswer, ReplayTestReason> {

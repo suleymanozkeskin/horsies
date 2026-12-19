@@ -23,6 +23,7 @@ import {
   decodeCreateScheduleAnswer,
   decodeDrainWorkerAnswer,
   decodeFireScheduleAnswer,
+  decodeInstallOutboxAnswer,
   decodeListLimitRunsAnswer,
   decodeListRunsAnswer,
   decodeListScheduleFiresAnswer,
@@ -48,6 +49,7 @@ import {
   encodeCreateSchedule,
   encodeDrainWorker,
   encodeFireSchedule,
+  encodeInstallOutbox,
   encodeListLimitRuns,
   encodeListRuns,
   encodeListScheduleFires,
@@ -187,6 +189,7 @@ import type {
   Applied,
   AlreadyInTargetState,
   Found,
+  OutboxInstallOutcome,
   ReplayTestOutcome,
 } from "./types.ts";
 
@@ -2390,6 +2393,27 @@ export function createOps(
         ledger,
         "ops.checkLive",
       );
+    },
+
+    async installOutbox(database): Promise<OutboxInstallOutcome> {
+      const call = encodeInstallOutbox({ database });
+
+      const reply = await unwrapAsync("ops.installOutbox", () =>
+        client.runWire(call.meta, call.values),
+      );
+
+      if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
+        return failedOutcome(decodeWireRefusal(reply.meta), "OUTBOX_NOT_INSTALLED", undefined, ledger, "ops.installOutbox");
+      }
+
+      const ans = decodeInstallOutboxAnswer(reply.meta, reply.values);
+
+      if (ans.kind === "installed") {
+        return makeOutcome("OUTBOX_INSTALLED", {}, ledger, "ops.installOutbox");
+      }
+
+      return makeOutcome("OUTBOX_ALREADY_CURRENT", {}, ledger, "ops.installOutbox");
     },
 
     async replayTest(replayOptions) {

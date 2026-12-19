@@ -141,6 +141,7 @@ macro_rules! wire_union {
                 &self,
                 out: &mut $crate::operations::wire::write::WireOut,
             ) -> serde_json::Value {
+                let _ = &out;
                 let mut members = serde_json::Map::new();
                 match self {
                     $(

@@ -64,6 +64,10 @@ impl RefusalOf for OutboxError {
                 RefusalKind::Deploy(DeployCode::DatabaseSchemaObjectMissing),
                 &detail,
             ),
+            OutboxError::AppOutboxSchemaOld { .. } => Failure::refused(
+                RefusalKind::Deploy(DeployCode::AppDatabaseOutboxSchemaOld),
+                &detail,
+            ),
             OutboxError::CallOfAnotherDatabase { .. } | OutboxError::CallStorageMismatch { .. } => {
                 invalid_call(
                     InvalidCallCode::CallOfAnotherDatabase,

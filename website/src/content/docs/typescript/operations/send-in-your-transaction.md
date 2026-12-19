@@ -179,29 +179,19 @@ appDatabases: [{ name: "orders", url, relayWake: { kind: "POLL", every: Duration
 
 Every call in a transaction on an app database writes one outbox row in that database, in your transaction. A rollback writes nothing. The relay of each worker reads the rows after the commit and applies them. All calls are held.
 
-The application creates the outbox table before the worker starts. The schema must exist.
+The application installs the outbox table before the worker starts with `app.ops.installOutbox("orders")`. The call is idempotent and works in the app database. `OUTBOX_INSTALLED` created the outbox table and its queue index, `OUTBOX_ALREADY_CURRENT` found them current, and `OUTBOX_NOT_INSTALLED` carries the reason and left the database unchanged. A name that is not a separate app database is `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)`; an app database that is the horsies database is `DeployError(APP_DATABASE_IS_HORSIES_DATABASE)`; an outbox table of another build is `DeployError(APP_DATABASE_OUTBOX_SCHEMA_OLD)` (pre-1.0 has no migration: drop the old table and call `installOutbox` again). The schema must exist.
 
-`install_outbox.ts`:
-
+<!-- ts-check: skip partial -- uses app -->
 ```ts title="install_outbox.ts"
-import { Client } from "pg";
+import { app } from "./app.ts";
 
-// The outbox table of horsies in the schema of the app database. Run it once, before the worker starts.
-const ordersDatabase = new Client({ connectionString: process.env["ORDERS_DATABASE_URL"] ?? "" });
-await ordersDatabase.connect();
-await ordersDatabase.query(`
-  CREATE TABLE IF NOT EXISTS public.horsies_app_outbox (
-    command_id uuid NOT NULL,
-    queued_at timestamptz NOT NULL DEFAULT now(),
-    kind smallint NOT NULL,
-    payload bytea NOT NULL,
-    CONSTRAINT horsies_app_outbox_pkey PRIMARY KEY (command_id),
-    CONSTRAINT horsies_app_outbox_kind_known CHECK (kind BETWEEN 1 AND 8),
-    CONSTRAINT horsies_app_outbox_payload_length CHECK (octet_length(payload) BETWEEN 1 AND 269484032)
-  ) WITH (fillfactor = 90, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000)
-`);
-await ordersDatabase.query("CREATE INDEX IF NOT EXISTS horsies_app_outbox_queued ON public.horsies_app_outbox (queued_at, command_id)");
-await ordersDatabase.end();
+const outcome = await app.ops.installOutbox("orders");
+
+if (outcome.kind === "OUTBOX_INSTALLED" || outcome.kind === "OUTBOX_ALREADY_CURRENT") {
+  console.log(outcome.kind);
+} else {
+  throw new Error(`${outcome.reason.code}: ${outcome.reason.detail}`);
+}
 ```
 
 `held.ts` writes an order row and a keyed send in the transaction of the `orders` database. It then reads the answer until the relay has applied the call:

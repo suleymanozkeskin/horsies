@@ -1289,6 +1289,37 @@ pub(crate) async fn check_live(shared: &ClientShared) -> Result<LiveCheckAnswer,
     }
 }
 
+/// `Ops::install_outbox`.
+pub(crate) async fn install_outbox(shared: &ClientShared, database: &str) -> OutboxInstallOutcome {
+    use horsies_core::client::APP_DATABASE_NAME_MAX_BYTES;
+    use horsies_core::operations::ops::install_outbox::{
+        InstallOutbox, OutboxInstallAnswer as Core,
+    };
+    use horsies_core::operations::wire::families::feed_ops::InstallOutboxRequest;
+    let database = match wire::text::<{ APP_DATABASE_NAME_MAX_BYTES }>(
+        CallName::InstallOutbox,
+        "database",
+        database,
+    ) {
+        Ok(text) => text,
+        Err(invalid) => {
+            let reason: OutboxInstallReason = reason_of_invalid(invalid);
+            return OutboxInstallOutcome::OutboxNotInstalled(reason);
+        }
+    };
+    match shared
+        .link
+        .run::<InstallOutbox>(InstallOutboxRequest { database })
+        .await
+    {
+        Ok(Core::Installed) => OutboxInstallOutcome::OutboxInstalled,
+        Ok(Core::AlreadyCurrent) => OutboxInstallOutcome::OutboxAlreadyCurrent,
+        Err(refusal) => {
+            OutboxInstallOutcome::OutboxNotInstalled(refusal_of::<OutboxInstallReason>(refusal))
+        }
+    }
+}
+
 /// `Ops::replay_test`.
 pub(crate) async fn replay_test(
     shared: &ClientShared,

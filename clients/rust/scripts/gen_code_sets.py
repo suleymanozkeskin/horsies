@@ -164,6 +164,7 @@ NAMES: dict[str, str] = {
     "ops.drain_worker:NotApplied": "DrainReason",
     "ops.registered_workflow:NotRead": "RegisteredWorkflowReason",
     "ops.replay_test:NotTested": "ReplayTestReason",
+    "ops.install_outbox:OutboxNotInstalled": "OutboxInstallReason",
     "attempt.read_published:NotRead": "AttemptReadReason",
     "workflow_context.run_step:NotCompleted": "StepEndReason",
     "workflow_context.run_child.durable:NotCompleted": "DurableChildEndReason",

@@ -1284,6 +1284,7 @@ fn classify_outbox_failure(error: OutboxError, backend_cancelled: bool) -> BodyE
         | OutboxError::AnswerDetailOverMaximum { .. }
         | OutboxError::SeparateDatabaseIsHorsiesDatabase { .. }
         | OutboxError::AppOutboxTableMissing
+        | OutboxError::AppOutboxSchemaOld { .. }
         | OutboxError::CallOfAnotherDatabase { .. }
         | OutboxError::CallStorageMismatch { .. }
         | OutboxError::MalformedPayload { .. }

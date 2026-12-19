@@ -298,6 +298,10 @@ fn codes_of_class(class: &str) -> Vec<crate::refusal::RefusalCode> {
     }
 }
 
+/// The operations of v10 that have no v9 refusal union: their exact refusal
+/// set is the v10 call profile, not a union of whole v9 classes.
+const OPERATIONS_WITHOUT_V9_UNION: [&str; 1] = ["InstallOutbox"];
+
 /// The classes of the refusal union of `rust_type` in v9. `Repeat` holds the
 /// fixed part of v9 `repeat` and the refusal `R` of every repeatable call:
 /// the `RepeatOf*` entries.
@@ -325,6 +329,9 @@ const CLASS_GROUPS: [&str; 3] = ["InvalidCall", "DeployError", "TransientError"]
 fn the_refusal_set_of_every_operation_equals_its_v9_union() {
     use crate::operations::refusal_sets::INVALID_CALL_CODES;
     for schema in OPERATION_SCHEMAS {
+        if OPERATIONS_WITHOUT_V9_UNION.contains(&schema.rust_type) {
+            continue;
+        }
         let classes = v9_classes_of(schema.rust_type);
         let held: HashSet<_> = schema.refusals.iter().copied().collect();
         // A domain class is one code: the set holds exactly the codes of the

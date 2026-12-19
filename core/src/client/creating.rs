@@ -85,6 +85,7 @@ pub const fn run_creation_of(call: CallName) -> RunCreation {
         | CallName::DatabaseTime
         | CallName::CheckLive
         | CallName::ReplayTest
+        | CallName::InstallOutbox
         | CallName::Serve
         | CallName::Parse
         | CallName::TestRuntime => RunCreation::CreatesNoRuns,

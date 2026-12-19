@@ -1435,6 +1435,16 @@ pub enum LiveCheckAnswer {
     },
 }
 
+/// The answer of `ops().install_outbox`: the call created the outbox table and its queue index, or the table and
+/// index were already those of this build. A refusal is `OutboxNotInstalled`.
+#[derive(Debug, Clone)]
+#[must_use = "install_outbox answers OutboxInstalled, OutboxAlreadyCurrent or OutboxNotInstalled"]
+pub enum OutboxInstallOutcome {
+    OutboxInstalled,
+    OutboxAlreadyCurrent,
+    OutboxNotInstalled(OutboxInstallReason),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkerStopCause {
     StopSignal,
@@ -1549,6 +1559,9 @@ pub enum OutcomeKind {
     LiveCheckPassed,
     LiveCheckFoundProblems,
     NotChecked,
+    OutboxInstalled,
+    OutboxAlreadyCurrent,
+    OutboxNotInstalled,
     TimeReached,
     SignalReceived,
     EndRequested,
@@ -1660,6 +1673,9 @@ impl OutcomeKind {
             Self::LiveCheckPassed => "LIVE_CHECK_PASSED",
             Self::LiveCheckFoundProblems => "LIVE_CHECK_FOUND_PROBLEMS",
             Self::NotChecked => "NOT_CHECKED",
+            Self::OutboxInstalled => "OUTBOX_INSTALLED",
+            Self::OutboxAlreadyCurrent => "OUTBOX_ALREADY_CURRENT",
+            Self::OutboxNotInstalled => "OUTBOX_NOT_INSTALLED",
             Self::TimeReached => "TIME_REACHED",
             Self::SignalReceived => "SIGNAL_RECEIVED",
             Self::EndRequested => "END_REQUESTED",

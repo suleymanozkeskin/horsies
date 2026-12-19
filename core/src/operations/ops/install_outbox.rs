@@ -1,0 +1,207 @@
+//! The operation `InstallOutbox` (v10 `ops.install_outbox`): installs the
+//! outbox table and its queue index in a declared separate app database.
+//!
+//! - The call names the app database by its configured name. It uses the
+//!   entry's URL and schema.
+//! - The install is idempotent: a missing table is created with its queue
+//!   index in one transaction (`OutboxInstalled`); a current table and index
+//!   are left alone (`OutboxAlreadyCurrent`). An existing table that is not
+//!   this build's table is refused (`APP_DATABASE_OUTBOX_SCHEMA_OLD`) without
+//!   a write, with a detail that tells the user what to do.
+//! - A name that the app does not declare is `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)`.
+//!   An entry that shares the horsies database, or an app database whose
+//!   installation id is the horsies database's, is
+//!   `DeployError(APP_DATABASE_IS_HORSIES_DATABASE)`. The schema must exist;
+//!   the install does not create it.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::broker::outbox::{install_app_outbox, AppOutbox, OutboxError, OutboxInstallState};
+use crate::broker::pools::{app_outbox_relay_pool, PoolSettingsError};
+use crate::catalog::{DeployCode, InvalidCallCode};
+use crate::check::CheckedClient;
+use crate::client::Connected;
+use crate::core::config::app_databases::{
+    AppDatabaseLocation, AppDatabaseName, SeparateAppDatabase,
+};
+use crate::core::PostgresConfig;
+use crate::db::{ConnectionEnvironment, LoopWork};
+use crate::operations::commands::support::{command_site, open_pools};
+use crate::operations::{
+    sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
+};
+use crate::refusal::{CallField, Failure, RefusalCode, RefusalKind, RefusalOf, SubjectTarget};
+
+/// What the install did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutboxInstallAnswer {
+    /// The call created the outbox table and its queue index.
+    Installed,
+    /// The outbox table and its queue index were already those of this build.
+    AlreadyCurrent,
+}
+
+/// The settings and the declared app database of one install.
+#[derive(Debug, Clone)]
+pub struct InstallOutbox {
+    database: AppDatabaseName,
+    declared: SeparateAppDatabase,
+    database_config: PostgresConfig,
+}
+
+impl sealed::Sealed for InstallOutbox {}
+
+impl InstallOutbox {
+    /// The install of the declared app database `name` of the client of
+    /// `checked`. Pure: reads no file and opens no connection.
+    ///
+    /// Errors: `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)` for a name that the
+    /// app does not declare, and `DeployError(APP_DATABASE_IS_HORSIES_DATABASE)`
+    /// for an entry that is the horsies database itself.
+    pub fn of_client(checked: &CheckedClient, name: &str) -> Result<Self, Failure> {
+        let databases = checked.config().app_databases.app_databases();
+        let declared = databases.declared(name).map_err(|error| {
+            Failure::refused(
+                RefusalKind::InvalidCall {
+                    code: InvalidCallCode::AppDatabaseNotInConfig,
+                    field: CallField::Database,
+                },
+                &error.to_string(),
+            )
+        })?;
+        match declared.location() {
+            AppDatabaseLocation::SameAsHorsiesDatabase => Err(Failure::refused(
+                RefusalKind::Deploy(DeployCode::AppDatabaseIsHorsiesDatabase),
+                &format!(
+                    "app database {:?} shares the horsies database; it has no outbox table to install",
+                    declared.name().as_str()
+                ),
+            )),
+            AppDatabaseLocation::Separate(separate) => Ok(Self {
+                database: declared.name().clone(),
+                declared: separate.clone(),
+                database_config: checked.config().connect().config().clone(),
+            }),
+        }
+    }
+
+    async fn install(self, on: &Connected) -> Result<OutboxInstallAnswer, Failure> {
+        let site = command_site(CallName::InstallOutbox, LostReplyRepair::ReadOnly);
+        let pools = open_pools(on, &site)?;
+        let environment = ConnectionEnvironment::capture()
+            .map_err(|cause| PoolSettingsError::Environment(cause).failure(&site))?;
+        let outbox = AppOutbox::of_declaration(self.database.clone(), &self.declared);
+        let app_pool = app_outbox_relay_pool(
+            self.declared.database_url(),
+            &self.database_config,
+            LoopWork::NoLoops,
+            &environment,
+        )
+        .map_err(|cause| cause.failure(&site))?;
+        let installed =
+            install_app_outbox(pools.main(), &app_pool, &outbox, on.statement_log()).await;
+        app_pool.close();
+        let state = installed.map_err(|error| install_failure(error, &site))?;
+        Ok(match state {
+            OutboxInstallState::Installed => OutboxInstallAnswer::Installed,
+            OutboxInstallState::AlreadyCurrent => OutboxInstallAnswer::AlreadyCurrent,
+        })
+    }
+}
+
+/// The failure of an install.
+///
+/// Errors: the code sets of the call's refusal set.
+fn install_failure(error: OutboxError, site: &crate::operations::CallSite) -> Failure {
+    match error {
+        OutboxError::SeparateDatabaseIsHorsiesDatabase { .. } => Failure::refused(
+            RefusalKind::Deploy(DeployCode::AppDatabaseIsHorsiesDatabase),
+            &error.to_string(),
+        ),
+        OutboxError::AppOutboxSchemaOld { detail } => Failure::refused(
+            RefusalKind::Deploy(DeployCode::AppDatabaseOutboxSchemaOld),
+            &detail,
+        ),
+        error @ (OutboxError::Send(_)
+        | OutboxError::Start(_)
+        | OutboxError::HeldSignal(_)
+        | OutboxError::Validation(_)
+        | OutboxError::Broker(_)
+        | OutboxError::StatementBuild(_)
+        | OutboxError::Installation(_)
+        | OutboxError::InvalidCommandId { .. }
+        | OutboxError::PayloadOverMaximum { .. }
+        | OutboxError::AnswerDetailOverMaximum { .. }
+        | OutboxError::AppOutboxTableMissing
+        | OutboxError::CallOfAnotherDatabase { .. }
+        | OutboxError::CallStorageMismatch { .. }
+        | OutboxError::MalformedPayload { .. }
+        | OutboxError::CorruptCommandRecord { .. }) => error.failure(site),
+    }
+}
+
+/// The exact refusal set of `ops.install_outbox` (profile `outbox_install`
+/// of the v10 model, without the client-only `TEXT_NOT_UTF8`).
+const REFUSALS: &[RefusalCode] = &[
+    RefusalCode::DatabaseUnreachable,
+    RefusalCode::DatabaseConnectionLost,
+    RefusalCode::DatabasePoolWaitTimedOut,
+    RefusalCode::DatabaseConnectionLimitReached,
+    RefusalCode::DatabaseServerResourcesExhausted,
+    RefusalCode::DatabaseServerOutOfMemory,
+    RefusalCode::DatabaseTransactionConflict,
+    RefusalCode::DatabaseTransactionRolledBack,
+    RefusalCode::DatabaseLockWaitTimedOut,
+    RefusalCode::DatabaseStatementTimedOut,
+    RefusalCode::DatabaseServerUnavailable,
+    RefusalCode::DatabaseServerInternalError,
+    RefusalCode::AppDatabaseUnreachable,
+    RefusalCode::DatabaseServerDiskFull,
+    RefusalCode::DatabasePermissionDenied,
+    RefusalCode::DatabaseSchemaObjectMissing,
+    RefusalCode::DatabaseConfigurationLimitReached,
+    RefusalCode::DatabaseDropped,
+    RefusalCode::DatabaseDataCorrupted,
+    RefusalCode::DatabaseReadOnly,
+    RefusalCode::DatabaseAuthenticationRefused,
+    RefusalCode::DatabaseConnectionSettingsUnreadable,
+    RefusalCode::DatabaseSchemaNewerThanClient,
+    RefusalCode::DatabaseSchemaOlderThanClient,
+    RefusalCode::DatabaseSchemaNotOwnChain,
+    RefusalCode::DatabaseSchemaVersionDiffersFromClient,
+    RefusalCode::DatabaseOfOtherClientFamily,
+    RefusalCode::AppDatabaseReadRefused,
+    RefusalCode::AppDatabaseIsHorsiesDatabase,
+    RefusalCode::AppDatabaseOutboxSchemaOld,
+    RefusalCode::TextSizeOutOfRange,
+    RefusalCode::AppDatabaseNotInConfig,
+];
+
+impl CoreOperation for InstallOutbox {
+    const CALL: CallName = CallName::InstallOutbox;
+    const REFUSALS: &'static [RefusalCode] = REFUSALS;
+    type Answer = OutboxInstallAnswer;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(
+        self,
+        on: &'a Connected,
+        _mode: CallMode,
+    ) -> OperationFuture<'a, OutboxInstallAnswer> {
+        Box::pin(self.install(on))
+    }
+}

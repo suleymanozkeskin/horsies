@@ -93,6 +93,7 @@ const fn field_of(call: CallName) -> CallField {
         | CallName::DatabaseTime
         | CallName::CheckLive
         | CallName::ReplayTest
+        | CallName::InstallOutbox
         | CallName::Serve
         | CallName::TestRuntime => CallField::Text,
     }

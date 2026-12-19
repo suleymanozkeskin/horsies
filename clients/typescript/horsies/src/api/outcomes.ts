@@ -42,6 +42,7 @@ export const FAILED_OUTCOME_KINDS: ReadonlySet<string> = new Set([
   "NOT_READ",
   "NOT_TESTED",
   "NOT_CHECKED",
+  "OUTBOX_NOT_INSTALLED",
   "NOT_COMMITTED",
   "MAYBE_COMMITTED",
 ]);

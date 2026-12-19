@@ -181,6 +181,10 @@ pub enum DeployCode {
     /// The process listener holds the most subscriptions it takes.
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    /// The separate app database points to the horsies database itself.
+    AppDatabaseIsHorsiesDatabase,
+    /// The outbox table of the app database is not the table of this build (pre-1.0: no migration).
+    AppDatabaseOutboxSchemaOld,
 }
 
 /// The causes of an [`InvalidCall`]: a value refused at the boundary. Nothing was written.
@@ -302,6 +306,7 @@ pub enum CallName {
     DatabaseTime,
     CheckLive,
     ReplayTest,
+    InstallOutbox,
     Serve,
     Create,
     Check,
@@ -427,6 +432,7 @@ impl CallName {
         CallName::DatabaseTime,
         CallName::CheckLive,
         CallName::ReplayTest,
+        CallName::InstallOutbox,
         CallName::Serve,
         CallName::Create,
         CallName::Check,

@@ -21,7 +21,8 @@ mod runs;
 // The requests of the feed and ops calls.
 pub use kit::NoArguments;
 pub use ops::{
-    DrainWorkerRequest, ReasonWire, RegisteredWorkflowRequest, ReplayTestRequest, VersionWire,
+    DrainWorkerRequest, InstallOutboxRequest, ReasonWire, RegisteredWorkflowRequest,
+    ReplayTestRequest, VersionWire,
 };
 pub use runs::ListRunsRequest;
 
@@ -36,6 +37,7 @@ use crate::operations::feed::{
     ReadFeed, ReadFeedPosition, RegisterFeedReader, UnregisterFeedReader,
 };
 use crate::operations::ops::check_live::CheckLive;
+use crate::operations::ops::install_outbox::InstallOutbox;
 use crate::operations::ops::replay_test::ReplayTest;
 use crate::operations::ops::{
     DrainWorker, ListRuns, ReadDatabaseTime, ReadHealth, ReadRegisteredWorkflow,
@@ -255,6 +257,27 @@ impl WireOperation for CheckLive {
     }
 }
 
+impl WireOperation for InstallOutbox {
+    const NAME: &'static str = "install_outbox";
+    const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
+    type Request = InstallOutboxRequest;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(_request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
+
+    /// The call resolves the declared separate app database of the client.
+    fn build<'a>(
+        request: InstallOutboxRequest,
+        context: &'a BuildContext<'a>,
+    ) -> BuildFuture<'a, Self> {
+        let operation = InstallOutbox::of_client(context.checked, request.database.as_str())
+            .map_err(BuildFailure::Failed);
+        Box::pin(std::future::ready(operation))
+    }
+}
+
 crate::wire_family!(
     RegisterFeedReader,
     UnregisterFeedReader,
@@ -267,4 +290,5 @@ crate::wire_family!(
     ReadDatabaseTime,
     ReplayTest,
     CheckLive,
+    InstallOutbox,
 );

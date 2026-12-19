@@ -701,7 +701,11 @@ fn client_schemas() -> Vec<(&'static str, CallName)> {
         .filter(|schema| {
             !matches!(
                 schema.name,
-                "write_output" | "publish_from_attempt" | "read_published_from_attempt" | "repeat"
+                "write_output"
+                    | "publish_from_attempt"
+                    | "read_published_from_attempt"
+                    | "repeat"
+                    | "install_outbox"
             )
         })
         .map(|schema| (schema.name, schema.call))
@@ -740,6 +744,105 @@ fn every_operation_of_the_client_wire_answers_its_lost_reply_form() {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
         assert_eq!(covered.len(), client_schemas().len());
         fx.runtime.close().await.expect("close");
+    });
+}
+
+/// The lost reply of `install_outbox` on a client with a declared separate
+/// app database. The test runtime of `Fx` declares no app database, so this
+/// one uses a client of its own and a small hooks seam.
+struct InstallOutboxLostReply {
+    table: super::faults::LostReplyTable,
+}
+
+impl crate::operations::sealed::Sealed for InstallOutboxLostReply {}
+
+impl crate::client::TestFaultHooks for InstallOutboxLostReply {
+    fn guard_crash<'a>(
+        &'a self,
+        apply: crate::operations::OperationFuture<'a, crate::client::AnyAnswer>,
+    ) -> crate::operations::OperationFuture<'a, crate::client::CrashOr<crate::client::AnyAnswer>>
+    {
+        Box::pin(async move { Ok(crate::client::CrashOr::Completed(apply.await?)) })
+    }
+
+    fn take_lost_reply(&self, call: CallName) -> crate::client::LostReplyArm {
+        self.table.take(call)
+    }
+
+    fn end_of_call(&self, call: CallName) {
+        self.table.end_of_call(call);
+    }
+
+    fn recover_after_crash(&self, point: CrashPoint) -> crate::client::RecoveryFuture<'_> {
+        Box::pin(async move {
+            Err(crate::client::RecoveryFailure {
+                point,
+                cause: "not used by install_outbox".to_owned(),
+            })
+        })
+    }
+}
+
+#[test]
+fn a_lost_reply_of_install_outbox_answers_a_lost_connection_and_installs_once() {
+    use std::collections::BTreeMap;
+
+    use crate::client::GiveUpAfter;
+    use crate::core::config::app_databases::{AppDatabaseManifest, AppDatabasesManifest};
+    use crate::operations::wire::families::sends::test_support::client_giving_up_after;
+    use crate::test_support::task_send_fixture::TaskSendFixture;
+
+    on_big_stack(|| async {
+        let main = TaskSendFixture::new().await;
+        let app = TestDatabase::create_empty().await;
+        let entry: AppDatabaseManifest = serde_json::from_value(json!({
+            "kind": "SEPARATE",
+            "database_url": app.url(),
+            "schema": "public",
+            "relay_wake": { "kind": "LISTEN_ON_DATABASE_URL" },
+        }))
+        .expect("an entry of a separate database");
+        let manifest =
+            AppDatabasesManifest::try_from(BTreeMap::from([("orders".to_owned(), entry)]))
+                .expect("one separate database is a valid set");
+        let hooks = std::sync::Arc::new(InstallOutboxLostReply {
+            table: super::faults::LostReplyTable::default(),
+        });
+        hooks.table.arm(
+            CallName::InstallOutbox,
+            super::faults::LostReplyReach::UntilGiveUp,
+        );
+        let trait_hooks: std::sync::Arc<dyn crate::client::TestFaultHooks> =
+            std::sync::Arc::<InstallOutboxLostReply>::clone(&hooks);
+        let client = client_giving_up_after(
+            main.pool.url(),
+            manifest,
+            crate::client::FaultSeam::TestRuntime(trait_hooks),
+            GiveUpAfter::from_micros(SHORT_GIVE_UP_MICROS),
+        );
+        let call = WireCall {
+            meta: serde_json::to_vec(&json!({
+                "op": "install_outbox",
+                "args": {"database": "orders"},
+            }))
+            .expect("the metadata writes"),
+            values: Vec::new(),
+        };
+        let record = refused(client.run_wire(call, crate::client::CallForm::Async).await);
+        assert_lost_form(&record, Lost::Read, "install_outbox");
+        assert_eq!(hooks.table.armed(), None, "the lost reply fired");
+        let row = app
+            .client()
+            .query_one(
+                "SELECT to_regclass('public.horsies_app_outbox') IS NOT NULL",
+                &[],
+            )
+            .await
+            .expect("the outbox table check reads");
+        let installed: bool = row.get(0);
+        assert!(installed, "the first try installed the outbox table");
+        let _closed = client.close().await;
+        app.drop().await;
     });
 }
 

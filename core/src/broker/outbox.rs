@@ -1349,6 +1349,8 @@ pub enum OutboxError {
     SeparateDatabaseIsHorsiesDatabase { installation_id: InstallationId },
     #[error("separate app database is missing table horsies_app_outbox")]
     AppOutboxTableMissing,
+    #[error("{detail}")]
+    AppOutboxSchemaOld { detail: String },
     #[error("deferred call belongs to app database {actual}, not {expected}")]
     CallOfAnotherDatabase {
         expected: AppDatabaseName,
@@ -1403,6 +1405,160 @@ pub(crate) async fn ensure_app_outbox_schema(
     }
     tx.commit(deadline).await.map_err(BrokerError::from)?;
     Ok(())
+}
+
+/// The columns of the outbox table of this build, in order.
+const OUTBOX_COLUMNS: &str = "command_id,queued_at,kind,payload";
+
+/// The definition of the check of the call kinds, as the server prints it.
+const OUTBOX_KIND_CHECK: &str = "CHECK (((kind >= 1) AND (kind <= 8)))";
+
+/// The definition of the check of the payload size, as the server prints it.
+const OUTBOX_PAYLOAD_CHECK: &str =
+    "CHECK (((octet_length(payload) >= 1) AND (octet_length(payload) <= 269484032)))";
+
+/// What an outbox table of this build must be, read in one statement.
+fn outbox_schema_statement() -> TypedStatement {
+    TypedStatement::with_text(
+        "check_live_outbox_schema",
+        "SELECT (SELECT string_agg(a.attname, ',' ORDER BY a.attnum) FROM pg_attribute a \
+                 WHERE a.attrelid = to_regclass($1::text) AND a.attnum > 0 \
+                   AND NOT a.attisdropped) AS columns, \
+                (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c \
+                 WHERE c.conrelid = to_regclass($1::text) \
+                   AND c.conname = 'horsies_app_outbox_kind_known') AS kind_check, \
+                (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c \
+                 WHERE c.conrelid = to_regclass($1::text) \
+                   AND c.conname = 'horsies_app_outbox_payload_length') AS payload_check"
+            .to_owned(),
+        &[ParameterType::Text],
+    )
+}
+
+/// What differs between the stored outbox table and the table of this build,
+/// in the order: columns, call kinds, payload size. Pure.
+pub(crate) fn outbox_schema_difference(
+    columns: Option<&str>,
+    kind_check: Option<&str>,
+    payload_check: Option<&str>,
+) -> Option<String> {
+    let differences: Vec<String> = [
+        ("columns", OUTBOX_COLUMNS, columns),
+        ("call kind check", OUTBOX_KIND_CHECK, kind_check),
+        ("payload size check", OUTBOX_PAYLOAD_CHECK, payload_check),
+    ]
+    .into_iter()
+    .filter(|(_, expected, found)| *found != Some(*expected))
+    .map(|(what, expected, found)| format!("{what}: expected {expected}, found {found:?}"))
+    .collect();
+    match differences.is_empty() {
+        true => None,
+        false => Some(differences.join("; ")),
+    }
+}
+
+/// The columns and the two checks of the outbox table, as the server holds them.
+pub(crate) type OutboxSchemaFacts = (Option<String>, Option<String>, Option<String>);
+
+/// Reads the columns and the two checks of the outbox table of `outbox`.
+pub(crate) async fn read_outbox_schema(
+    pool: &CorePool,
+    outbox: &AppOutbox,
+    log: StatementLog,
+) -> Result<OutboxSchemaFacts, BrokerError> {
+    let statement = outbox_schema_statement();
+    let table = format!("{}.horsies_app_outbox", outbox.schema().quoted());
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &statement, deadline).await?;
+    let rows = query_on(
+        &mut conn,
+        log,
+        &statement.bind().value(&table).finish(),
+        deadline,
+    )
+    .await?;
+    let row = one_row(rows, &statement)?;
+    Ok((
+        column(&row, &statement, "columns")?,
+        column(&row, &statement, "kind_check")?,
+        column(&row, &statement, "payload_check")?,
+    ))
+}
+
+/// Whether the outbox table of `outbox` exists on `pool`.
+async fn app_outbox_table_exists(
+    pool: &CorePool,
+    outbox: &AppOutbox,
+    log: StatementLog,
+) -> Result<bool, OutboxError> {
+    let check_table = &outbox.statements().check_table;
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, check_table, deadline).await?;
+    match query_on(&mut conn, log, &check_table.bind().finish(), deadline).await {
+        Ok(_) => Ok(true),
+        Err(failure) if failure.names_a_missing_object() => Ok(false),
+        Err(failure) => Err(BrokerError::from(failure).into()),
+    }
+}
+
+/// What the install of an outbox did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutboxInstallState {
+    /// The call created the outbox table and its queue index.
+    Installed,
+    /// The outbox table and its queue index were already those of this build.
+    AlreadyCurrent,
+}
+
+/// Installs the outbox table and its queue index on `app_pool`, or reports
+/// that they were already current. The databases must be distinct (not the
+/// same horsies installation). A missing schema is left to the server: the
+/// install does not create it. An existing table that is not this build's
+/// table is refused without a write, and the detail says what to do.
+///
+/// Errors: [`OutboxError::SeparateDatabaseIsHorsiesDatabase`] for one
+/// installation id on both databases, [`OutboxError::AppOutboxSchemaOld`] for
+/// an existing table that is not this build's table,
+/// [`OutboxError::Broker`] or [`OutboxError::Installation`] for a failed read
+/// or write (nothing committed).
+pub(crate) async fn install_app_outbox(
+    horsies_pool: &CorePool,
+    app_pool: &CorePool,
+    outbox: &AppOutbox,
+    log: StatementLog,
+) -> Result<OutboxInstallState, OutboxError> {
+    let horsies_install = read_installation_on(horsies_pool).await?;
+    let app_install = read_installation_on(app_pool).await?;
+    if let (RecordedInstallation::Recorded(horsies_id), RecordedInstallation::Recorded(app_id)) =
+        (horsies_install, app_install)
+    {
+        if horsies_id == app_id {
+            return Err(OutboxError::SeparateDatabaseIsHorsiesDatabase {
+                installation_id: app_id,
+            });
+        }
+    }
+    if !app_outbox_table_exists(app_pool, outbox, log).await? {
+        ensure_app_outbox_schema(app_pool, outbox, log).await?;
+        return Ok(OutboxInstallState::Installed);
+    }
+    let (columns, kind_check, payload_check) = read_outbox_schema(app_pool, outbox, log).await?;
+    match outbox_schema_difference(
+        columns.as_deref(),
+        kind_check.as_deref(),
+        payload_check.as_deref(),
+    ) {
+        None => Ok(OutboxInstallState::AlreadyCurrent),
+        Some(difference) => {
+            let table = format!("{}.horsies_app_outbox", outbox.schema().quoted());
+            Err(OutboxError::AppOutboxSchemaOld {
+                detail: format!(
+                    "{table} is not the outbox table of this build ({difference}); pre-1.0 has no \
+                     migration of the outbox table: drop the old table and call install_outbox again"
+                ),
+            })
+        }
+    }
 }
 
 /// Verifies that `app_pool` is a distinct database from `horsies_pool` (not
@@ -4095,5 +4251,56 @@ mod tests {
                 .expect("call_answer past sweep mark"),
             CallAnswerOutcome::OutcomeUnknowable(OutcomeUnknowableReason::SweptPastMark { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn install_app_outbox_creates_once_reports_current_and_refuses_an_old_table_and_the_horsies_database(
+    ) {
+        let fx = TaskSendFixture::new().await;
+        let app_db = TestDatabase::create_empty().await;
+        let app_pool = session_core_pool_for_test_url(app_db.url(), 2);
+        let db_name = AppDatabaseName::parse("storefront").expect("valid db name");
+        let outbox = AppOutbox::in_public_schema_without_notice(db_name);
+
+        let first = install_app_outbox(&fx.core, &app_pool, &outbox, StatementLog::Off)
+            .await
+            .expect("the first install creates the outbox table");
+        assert_eq!(first, OutboxInstallState::Installed);
+        let second = install_app_outbox(&fx.core, &app_pool, &outbox, StatementLog::Off)
+            .await
+            .expect("the second install finds the current outbox table");
+        assert_eq!(second, OutboxInstallState::AlreadyCurrent);
+
+        let same = install_app_outbox(&fx.core, &fx.core, &outbox, StatementLog::Off)
+            .await
+            .expect_err("the horsies database has no separate outbox table");
+        assert!(
+            matches!(same, OutboxError::SeparateDatabaseIsHorsiesDatabase { .. }),
+            "{same:?}"
+        );
+
+        app_db
+            .client()
+            .batch_execute(
+                "DROP TABLE public.horsies_app_outbox; \
+                 CREATE TABLE public.horsies_app_outbox \
+                 (command_id uuid PRIMARY KEY, kind smallint NOT NULL)",
+            )
+            .await
+            .expect("replace the table with an old one");
+        let old = install_app_outbox(&fx.core, &app_pool, &outbox, StatementLog::Off)
+            .await
+            .expect_err("an old table is refused");
+        match old {
+            OutboxError::AppOutboxSchemaOld { detail } => {
+                assert!(detail.contains("pre-1.0"), "{detail}");
+                assert!(detail.contains("drop the old table"), "{detail}");
+                assert!(detail.contains("install_outbox"), "{detail}");
+            }
+            other => panic!("expected AppOutboxSchemaOld, got {other:?}"),
+        }
+
+        app_pool.close();
+        app_db.drop().await;
     }
 }

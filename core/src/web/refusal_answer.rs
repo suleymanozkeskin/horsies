@@ -194,6 +194,8 @@ fn deploy_answer(code: DeployCode) -> (StatusCode, ApiCode) {
         | DeployCode::SessionUrlKeepsNoSessionState
         | DeployCode::AppDatabaseRelayListenNotDelivered
         | DeployCode::DatabaseDataCorrupted
+        | DeployCode::AppDatabaseIsHorsiesDatabase
+        | DeployCode::AppDatabaseOutboxSchemaOld
         | DeployCode::ListenerSubscriptionLimitReached => (SERVER_ERROR, ApiCode::ReadFailed),
         DeployCode::TaskNotRegistered
         | DeployCode::NameNeverRegistered

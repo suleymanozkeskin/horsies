@@ -190,6 +190,7 @@ impl RelayError {
                 | OutboxError::AnswerDetailOverMaximum { .. }
                 | OutboxError::SeparateDatabaseIsHorsiesDatabase { .. }
                 | OutboxError::AppOutboxTableMissing
+                | OutboxError::AppOutboxSchemaOld { .. }
                 | OutboxError::CallOfAnotherDatabase { .. }
                 | OutboxError::CallStorageMismatch { .. }
                 | OutboxError::MalformedPayload { .. }

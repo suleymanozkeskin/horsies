@@ -147,6 +147,8 @@ pub enum ReasonCode {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    AppDatabaseIsHorsiesDatabase,
+    AppDatabaseOutboxSchemaOld,
     InputRefused,
     PayloadRefused,
     ValueTooLarge,
@@ -364,6 +366,8 @@ impl ReasonCode {
         ReasonCode::AppDatabaseRelayListenNotDelivered,
         ReasonCode::ListenerSubscriptionLimitReached,
         ReasonCode::DatabaseDataCorrupted,
+        ReasonCode::AppDatabaseIsHorsiesDatabase,
+        ReasonCode::AppDatabaseOutboxSchemaOld,
         ReasonCode::InputRefused,
         ReasonCode::PayloadRefused,
         ReasonCode::ValueTooLarge,
@@ -593,6 +597,8 @@ impl ReasonCode {
             }
             ReasonCode::ListenerSubscriptionLimitReached => "LISTENER_SUBSCRIPTION_LIMIT_REACHED",
             ReasonCode::DatabaseDataCorrupted => "DATABASE_DATA_CORRUPTED",
+            ReasonCode::AppDatabaseIsHorsiesDatabase => "APP_DATABASE_IS_HORSIES_DATABASE",
+            ReasonCode::AppDatabaseOutboxSchemaOld => "APP_DATABASE_OUTBOX_SCHEMA_OLD",
             ReasonCode::InputRefused => "INPUT_REFUSED",
             ReasonCode::PayloadRefused => "PAYLOAD_REFUSED",
             ReasonCode::ValueTooLarge => "VALUE_TOO_LARGE",
@@ -823,6 +829,8 @@ pub enum CallerStatementCause {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    AppDatabaseIsHorsiesDatabase,
+    AppDatabaseOutboxSchemaOld,
     TransactionAlreadyAborted,
 }
 
@@ -904,6 +912,8 @@ into_reason_code!(DeployCode {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    AppDatabaseIsHorsiesDatabase,
+    AppDatabaseOutboxSchemaOld,
 });
 into_reason_code!(InvalidCallCode {
     InputRefused,
@@ -1089,6 +1099,8 @@ into_reason_code!(CallerStatementCause {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    AppDatabaseIsHorsiesDatabase,
+    AppDatabaseOutboxSchemaOld,
     TransactionAlreadyAborted,
 });
 into_reason_code!(CancelCause {
@@ -1191,7 +1203,7 @@ code_parts!(DeployCode => CallerStatementCause {
     WorkerTooFewCoresForOwnCore, WorkerCpuTopologyUnreadable, WorkerThreadsUnlisted, WorkerThreadsAboveMaximum,
     WorkerThreadCpusRefused, ChildStartHookFailed, ChildBootAttemptsExhausted, ChildSlotDefectsRepeated,
     ChildBaselineOverLimit, SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered,
-    ListenerSubscriptionLimitReached, DatabaseDataCorrupted,
+    ListenerSubscriptionLimitReached, DatabaseDataCorrupted, AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld,
 });
 code_parts!(CallerTransactionCode => CallerStatementCause {
     TransactionAlreadyAborted,
@@ -2336,6 +2348,72 @@ code_set!(OutboxCallInvalid => InvalidCallCode {
     TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, NameInvalid, CallerTransactionNotOpen, SignalNotDeclared,
     DurationOverMaximum, AppDatabaseNotInConfig, KeyRepeatedInBatch, BatchItemOfAnotherDefinition, TimeBeforeMinimum,
     TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+});
+
+/// The `DeployError` codes of the calls of profile `outbox_install`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutboxInstallDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    AppDatabaseReadRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    AppDatabaseIsHorsiesDatabase,
+    AppDatabaseOutboxSchemaOld,
+}
+
+code_set!(OutboxInstallDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, AppDatabaseReadRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted, AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld,
+});
+
+/// The `InvalidCall` codes of the calls of profile `outbox_install`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutboxInstallInvalid {
+    TextSizeOutOfRange,
+    AppDatabaseNotInConfig,
+}
+
+code_set!(OutboxInstallInvalid => InvalidCallCode {
+    TextSizeOutOfRange, AppDatabaseNotInConfig,
+});
+
+/// The `TransientError` codes of the calls of profile `outbox_install`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutboxInstallTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    AppDatabaseUnreachable,
+    DatabaseServerInternalError,
+}
+
+code_set!(OutboxInstallTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    AppDatabaseUnreachable, DatabaseServerInternalError,
 });
 
 /// The `InvalidCall` codes of the calls of profile `parse_deferred`.
@@ -11466,6 +11544,40 @@ impl FromAnyRefusal for RegisteredWorkflowReason {
     }
 }
 
+/// The reasons of `ops.install_outbox:OutboxNotInstalled`.
+#[derive(Debug, Clone)]
+pub enum OutboxInstallReason {
+    InvalidCall(InvalidCall<OutboxInstallInvalid>),
+    DeployError(DeployError<OutboxInstallDeploy>),
+    TransientError(TransientError<OutboxInstallTransient>),
+}
+
+reason_set!(OutboxInstallReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
+impl FromAnyRefusal for OutboxInstallReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(OutboxInstallReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(OutboxInstallReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            AnyRefusal::TransientError(found) => found
+                .narrow()
+                .map(OutboxInstallReason::TransientError)
+                .map_err(AnyRefusal::TransientError),
+            other => Err(other),
+        }
+    }
+}
+
 /// The reasons of `ops.replay_test:NotTested`.
 #[derive(Debug, Clone)]
 pub enum ReplayTestReason {
@@ -12895,6 +13007,10 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
         "RegisteredWorkflowReason",
         &["ops.registered_workflow:NotRead"],
     ),
+    (
+        "OutboxInstallReason",
+        &["ops.install_outbox:OutboxNotInstalled"],
+    ),
     ("ReplayTestReason", &["ops.replay_test:NotTested"]),
     ("AttemptReadReason", &["attempt.read_published:NotRead"]),
     (
@@ -13383,6 +13499,27 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
         (
             "OutboxCallInvalid",
             OutboxCallInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "OutboxInstallDeploy",
+            OutboxInstallDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "OutboxInstallInvalid",
+            OutboxInstallInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "OutboxInstallTransient",
+            OutboxInstallTransient::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
