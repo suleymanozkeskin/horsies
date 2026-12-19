@@ -17,7 +17,7 @@ from typing import Any, Final
 import pytest
 import pytest_asyncio
 
-from horsies import Succeeded, is_ok
+import horsies
 
 from faults.tier1.app import instance
 from faults.tier1.app.config import (
@@ -395,19 +395,22 @@ class FaultEnv:
         deadline = time.monotonic() + timeout_s
         last_err: object = None
         while time.monotonic() < deadline:
-            sent = await instance.fault_healthcheck.send_async()
-            if not is_ok(sent):
-                last_err = sent.err_value
+            sent = await instance.app.send(instance.fault_healthcheck, {})
+            if not isinstance(sent, horsies.Sent):
+                last_err = sent
                 await asyncio.sleep(HEALTHCHECK_RETRY_SLEEP_S)
                 continue
-            handle = sent.ok_value
+            run = sent.run
             remaining_ms = max(
                 HEALTHCHECK_MIN_SLICE_MS,
                 int((deadline - time.monotonic()) * 1_000),
             )
-            read = await handle.get_async(wait_ms=min(HEALTHCHECK_SLICE_MS, remaining_ms))
-            if is_ok(read) and isinstance(read.ok_value, Succeeded):
-                return str(handle.task_id)
+            read = await instance.app.wait(
+                run,
+                max_wait=timedelta(milliseconds=min(HEALTHCHECK_SLICE_MS, remaining_ms)),
+            )
+            if isinstance(read, horsies.Completed):
+                return run.id.to_text()
             last_err = read
             await asyncio.sleep(HEALTHCHECK_RETRY_SLEEP_S)
         raise TimeoutError(f'Worker did not complete healthcheck within {timeout_s}s: {last_err}')
@@ -853,14 +856,8 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
     toxiproxy.ensure_proxy('worker-session-pg', listen='0.0.0.0:15434', upstream='postgres:5432')
     toxiproxy.ensure_proxy('web-pg', listen='0.0.0.0:15435', upstream='postgres:5432')
 
-    check_report = instance.app.check(live=False)
-    assert not check_report.refusals, (
-        f'App failed static check(live=False):\n{check_report.format_diagnostic()}'
-    )
-
-    broker = instance.app.get_broker()
-    schema = await instance.app.install_schema_async()
-    assert is_ok(schema), f'Failed to initialize Horsies schema: {schema}'
+    check_report = horsies.check(instance.definitions)
+    assert isinstance(check_report, horsies.Ok), f'App failed static check: {check_report}'
     ensure_external_tables(direct_db_url)
 
     global _ACTIVE_ENV
@@ -904,10 +901,6 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
             ka_err = exc
         try:
             toxiproxy.reset_all()
-        except Exception:
-            pass
-        try:
-            await broker.close_async()
         except Exception:
             pass
         reporter.flush()
