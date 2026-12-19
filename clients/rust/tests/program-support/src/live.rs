@@ -6,7 +6,7 @@ use horsies::{Client, InvalidConfig};
 
 use crate::database::ScratchDatabase;
 use crate::error::SupportError;
-use crate::worker::{READY_WAIT, WorkerProcess, wait_for_worker};
+use crate::worker::{READY_WAIT, WorkerProcess, wait_for_worker, wait_for_workers};
 
 /// What can fail when a live app starts or stops. Each variant leaves nothing running: the worker is killed and the
 /// database is dropped when the start fails.
@@ -83,10 +83,10 @@ impl LiveApp {
     /// Stops the worker with `SIGTERM` and keeps the producer client and the database, so the test reads what the
     /// stop left. A worker that does not exit with code 0 is an error. `StoppedApp::close` ends the rest.
     pub fn stop_worker(self) -> Result<StoppedApp, LiveAppError> {
-        let LiveApp { app, database_url: _, worker, _database } = self;
+        let LiveApp { app, database_url, worker, _database } = self;
         let status = worker.stop()?;
         match status.success() {
-            true => Ok(StoppedApp { app, _database }),
+            true => Ok(StoppedApp { app, database_url, _database }),
             false => Err(LiveAppError::WorkerExit { status: status.to_string() }),
         }
     }
@@ -95,10 +95,36 @@ impl LiveApp {
 /// The producer client and the database of a live app whose worker stopped.
 pub struct StoppedApp {
     pub app: Client,
+    database_url: String,
     _database: ScratchDatabase,
 }
 
 impl StoppedApp {
+    /// The URL of the database, for the tables of the app itself while no worker runs.
+    pub fn database_url(&self) -> &str {
+        &self.database_url
+    }
+
+    /// Starts `worker_binary` with `env` again on the same database, and waits until the health report lists one
+    /// worker more than before the start. The producer client stays. On a failure the new worker is killed and the
+    /// database is dropped.
+    pub async fn start_worker(self, worker_binary: &Path, env: &[(&str, &str)]) -> Result<LiveApp, LiveAppError> {
+        let StoppedApp { app, database_url, _database } = self;
+        let listed = match app.ops().health().await {
+            Ok(report) => report.workers.len(),
+            Err(reason) => {
+                let cause = format!("{reason:?}");
+                return Err(LiveAppError::Support(SupportError::Server { subject: "the health report before the start".to_owned(), cause }));
+            }
+        };
+        let worker = WorkerProcess::spawn(worker_binary, &database_url, env)?;
+        if let Err(error) = wait_for_workers(&app, listed.saturating_add(1), READY_WAIT).await {
+            let subject = format!("{error}; the worker wrote:\n{}", worker.log_tail());
+            return Err(LiveAppError::Support(SupportError::TimedOut { subject }));
+        }
+        Ok(LiveApp { app, database_url, worker, _database })
+    }
+
     /// Closes the producer client, then drops the database.
     pub async fn close(self) {
         self.app.close().await;
