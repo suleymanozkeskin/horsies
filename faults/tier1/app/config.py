@@ -19,28 +19,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final, Literal
 
-from pydantic import SecretStr
-
-from horsies import (
-    AppConfig,
-    AppDatabase,
-    ByteSize,
-    ChildPreload,
-    IsolatedChildren,
-    IsolatedRecycle,
-    NoTaskLimit,
-    OutageTolerance,
-    OutageToleranceSetting,
-    PostgresConfig,
-    RecoveryConfig,
-    SessionDatabaseSameAsDatabaseUrl,
-    SessionDatabaseSeparate,
-    SharedAsyncChildren,
-    SharedRecycle,
-    SharedThreadChildren,
-    WorkerProfile,
-    WorkerResilienceConfig,
-)
+import horsies
 
 ProfileName = Literal['fast', 'default-bounds']
 
@@ -111,7 +90,7 @@ SPAWNER_STOP_WAIT_MS: Final = CHILD_KILL_WAIT_MS
 MAX_SETTLED_CLAIMS: Final = 1_000
 MAX_RELEASED_CLAIMS: Final = 1_000
 RECOVERY_BATCH_LIMIT: Final = 10_000
-LIVENESS_LOCK_LOST_EXIT_CODE: Final = 79
+LIVENESS_LOCK_LOST_EXIT_CODE: Final = 5
 RUN_LEASE_ENDED_EXIT_CODE: Final = 83
 ACCEPTED_PG_SCHEMES: Final[frozenset[str]] = frozenset({'postgresql', 'postgres'})
 WEB_POOL_TIMEOUT_FAST_S: Final = 5
@@ -244,13 +223,6 @@ class ProfileTiming:
     connect_timeout_s: int | None
     drain_timeout_s: int
     workflow_recovery_failure_limit: int
-
-    def outage_tolerance(self) -> OutageToleranceSetting:
-        """The declared outage tolerance of this profile."""
-        return OutageTolerance.tolerate(
-            duration=timedelta(milliseconds=self.outage_tolerance_ms),
-            held_results_budget=ByteSize.mebibytes(self.held_results_budget_mib),
-        )
 
     @property
     def outage_tolerance_s(self) -> float:
@@ -402,14 +374,14 @@ class ProfileTiming:
 
     @property
     def liveness_fail_closed_isolated(self) -> bool:
-        """Whether liveness exit-79 is deterministically isolated from runner-heartbeat fail-closed.
+        """Whether the liveness exit code 5 is deterministically isolated from runner-heartbeat fail-closed.
 
         Liveness probes every 5 s (firing at ``[RB - 5, RB]``) while runner heartbeats beat every
         ``I`` (firing at ``[W - I, W]``). When ``W == RB`` (as in ``fast``: 25 s == 25 s), a probe
         that confirmed more recently than the last beat lets the heartbeat watchdog fire first,
-        empty ``LiveDispatches``, and exit 1/77 instead of 79. Requiring ``W - I > RB`` (computed
+        empty ``LiveDispatches``, and a fail-closed exit instead of 5. Requiring ``W - I > RB`` (computed
         in exact integer milliseconds as ``running_stale_threshold_ms > 2 * (I + RB)``) isolates
-        exit 79 without phase-alignment races.
+        exit code 5 without phase-alignment races.
         """
         return self.running_stale_threshold_ms > 2 * (
             self.runner_heartbeat_interval_ms + self.liveness_regain_bound_ms
@@ -428,7 +400,7 @@ class ProfileTiming:
             f'(recorded regain_bound + {OWNER_GONE_MARGIN_MS // 1_000}s OWNER_GONE_MARGIN), '
             f'fail_closed_window={self.fail_closed_window_s:g}s, '
             f'runner_heartbeat={self.runner_heartbeat_s:g}s '
-            f'(liveness exit-79 {isolation}).'
+            f'(liveness exit code 5 {isolation}).'
         )
 
 
@@ -613,64 +585,105 @@ def validate_session_url_for_profile(
         )
 
 
-def fault_worker_profiles(timing: ProfileTiming) -> dict[str, WorkerProfile]:
-    """Worker profiles used by the ``worker`` and ``reaper`` containers, with
-    the drain timeout of ``timing``."""
-    return {
-        'fault-worker': WorkerProfile(
-            isolated=IsolatedChildren(
-                count=WORKER_ISOLATED_COUNT,
-                recycle=IsolatedRecycle(after=NoTaskLimit()),
-            ),
-            shared_async=SharedAsyncChildren(
-                count=WORKER_SHARED_ASYNC_COUNT,
-                seats=WORKER_SHARED_ASYNC_SEATS,
-                recycle=SharedRecycle(after_per_seat=NoTaskLimit()),
-            ),
-            shared_thread=SharedThreadChildren(
-                count=WORKER_SHARED_THREAD_COUNT,
-                seats=WORKER_SHARED_THREAD_SEATS,
-                recycle=SharedRecycle(after_per_seat=NoTaskLimit()),
-            ),
-            drain_timeout=timedelta(seconds=timing.drain_timeout_s),
-            preload=ChildPreload.LIBRARY,
+@dataclass(frozen=True, slots=True)
+class Tier1RecoveryConfig:
+    """Recovery values that the harness reads from the active profile."""
+
+    workflow_recovery_failure_limit: int
+
+
+@dataclass(frozen=True, slots=True)
+class Tier1AppConfig:
+    """The redesigned public configuration for one Tier 1 fault process."""
+
+    timing: ProfileTiming
+    database: horsies.Database
+    worker_profiles: dict[str, horsies.Worker]
+    recovery: Tier1RecoveryConfig
+    telemetry: horsies.Telemetry
+
+    @property
+    def worker(self) -> horsies.Worker:
+        return self.worker_profiles['fault-worker']
+
+    @property
+    def reaper(self) -> horsies.Worker:
+        return self.worker_profiles['fault-reaper']
+
+
+def _worker_profile(
+    name: str,
+    timing: ProfileTiming,
+    *,
+    isolated_count: int,
+    shared_async_count: int,
+    shared_async_seats: int,
+    shared_thread_count: int,
+    shared_thread_seats: int,
+    running_stale_ms: int,
+) -> horsies.Worker:
+    """Build one redesigned worker profile for ``name`` from the timing values."""
+    claim_lease_ms = timing.claim_lease_ms if timing.claim_lease_ms is not None else 60_000
+    return horsies.Worker(
+        name,
+        isolated=horsies.IsolatedProcesses(count=isolated_count),
+        shared_async=horsies.SharedAsyncProcesses(
+            count=shared_async_count,
+            seats_per_process=shared_async_seats,
+            max_drain_time=timedelta(seconds=timing.drain_timeout_s),
         ),
-        'fault-reaper': WorkerProfile(
-            isolated=IsolatedChildren(
-                count=REAPER_ISOLATED_COUNT,
-                recycle=IsolatedRecycle(after=NoTaskLimit()),
-            ),
-            shared_async=SharedAsyncChildren(
-                count=REAPER_SHARED_ASYNC_COUNT,
-                seats=REAPER_SHARED_ASYNC_SEATS,
-                recycle=SharedRecycle(after_per_seat=NoTaskLimit()),
-            ),
-            shared_thread=SharedThreadChildren(
-                count=REAPER_SHARED_THREAD_COUNT,
-                seats=REAPER_SHARED_THREAD_SEATS,
-                recycle=SharedRecycle(after_per_seat=NoTaskLimit()),
-            ),
-            drain_timeout=timedelta(seconds=timing.drain_timeout_s),
-            preload=ChildPreload.LIBRARY,
+        shared_thread=horsies.SharedThreadProcesses(
+            count=shared_thread_count,
+            seats_per_process=shared_thread_seats,
+            max_drain_time=timedelta(seconds=timing.drain_timeout_s),
+        ),
+        workflows=horsies.WorkflowPolicy(
+            wake_up_crash_limit=timing.workflow_recovery_failure_limit,
+        ),
+        claim_lease=timedelta(milliseconds=claim_lease_ms),
+        beat_interval=timedelta(milliseconds=timing.runner_heartbeat_interval_ms),
+        self_stop_after=timedelta(milliseconds=running_stale_ms // FAIL_CLOSED_WINDOW_DIVISOR),
+        liveness_margin=timedelta(milliseconds=timing.crashed_worker_recovery_grace_ms),
+        shutdown_wait_limit=timedelta(seconds=timing.drain_timeout_s),
+    )
+
+
+def fault_worker_profiles(
+    timing: ProfileTiming,
+    *,
+    running_stale_ms: int | None = None,
+) -> dict[str, horsies.Worker]:
+    """Worker profiles used by the ``worker`` and ``reaper`` containers."""
+    effective_running_stale_ms = (
+        timing.running_stale_threshold_ms if running_stale_ms is None else running_stale_ms
+    )
+    return {
+        'fault-worker': _worker_profile(
+            'fault-worker',
+            timing,
+            isolated_count=WORKER_ISOLATED_COUNT,
+            shared_async_count=WORKER_SHARED_ASYNC_COUNT,
+            shared_async_seats=WORKER_SHARED_ASYNC_SEATS,
+            shared_thread_count=WORKER_SHARED_THREAD_COUNT,
+            shared_thread_seats=WORKER_SHARED_THREAD_SEATS,
+            running_stale_ms=effective_running_stale_ms,
+        ),
+        'fault-reaper': _worker_profile(
+            'fault-reaper',
+            timing,
+            isolated_count=REAPER_ISOLATED_COUNT,
+            shared_async_count=REAPER_SHARED_ASYNC_COUNT,
+            shared_async_seats=REAPER_SHARED_ASYNC_SEATS,
+            shared_thread_count=REAPER_SHARED_THREAD_COUNT,
+            shared_thread_seats=REAPER_SHARED_THREAD_SEATS,
+            running_stale_ms=effective_running_stale_ms,
         ),
     }
 
 
 def resolve_web_pool_timeout_s(timing: ProfileTiming) -> int:
-    """Resolve ``pool_timeout_seconds`` for monitoring web/metrics services under ``timing``. Pure."""
+    """Resolve the monitoring web pool timeout under ``timing``. Pure."""
     return WEB_POOL_TIMEOUT_DEFAULT_S if timing.name == 'default-bounds' else WEB_POOL_TIMEOUT_FAST_S
-
-
-def _resolve_pool_timeout_override(timing: ProfileTiming) -> int | None:
-    raw = os.environ.get('FAULT_POOL_TIMEOUT_S', '').strip()
-    if raw:
-        val = int(raw)
-        if val < 0:
-            raise ValueError(f'FAULT_POOL_TIMEOUT_S must be non-negative, got {raw!r}')
-        return val
-    if os.environ.get('FAULT_WEB_MODE', '').strip() == '1':
-        return resolve_web_pool_timeout_s(timing)
-    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -720,25 +733,9 @@ def resolve_l18_role_config(timing: ProfileTiming, role: str) -> L18RoleConfig:
     raise ValueError(f'Unknown FAULT_L18_ROLE={role!r}; expected "owner" or "peer"')
 
 
-def _resolve_outage_tolerance(
-    timing: ProfileTiming,
-    override: OutageToleranceSetting | None,
-    *,
-    l18_role: L18RoleConfig | None = None,
-) -> OutageToleranceSetting:
-    if override is not None:
-        return override
-    raw = os.environ.get('FAULT_OUTAGE_TOLERANCE', '').strip().lower()
-    if raw == 'none':
-        return OutageTolerance.none()
-    if raw:
-        raise ValueError(f'Unknown FAULT_OUTAGE_TOLERANCE={raw!r}; expected "" or "none"')
-    if l18_role is not None:
-        return OutageTolerance.tolerate(
-            duration=timedelta(milliseconds=l18_role.outage_tolerance_ms),
-            held_results_budget=ByteSize.mebibytes(timing.held_results_budget_mib),
-        )
-    return timing.outage_tolerance()
+def _metrics_port() -> int | None:
+    raw = os.environ.get('FAULT_METRICS_PORT', '').strip()
+    return int(raw) if raw else None
 
 
 def build_app_config(
@@ -751,21 +748,25 @@ def build_app_config(
     pool_size: int = 5,
     max_overflow: int = 5,
     pool_timeout_seconds: int | None = None,
-    outage_tolerance: OutageToleranceSetting | None = None,
+    outage_tolerance: object | None = None,
     l18_role: str | None = None,
-    app_databases: dict[str, AppDatabase] | None = None,
+    app_databases: dict[str, object] | None = None,
     retain_rerun_input_default: bool = False,
-) -> AppConfig:
-    """Build an ``AppConfig`` for the Tier 1 harness without altering product code."""
-    timing = load_profile_timing(profile_name)
-    raw_role = (
-        l18_role if l18_role is not None else os.environ.get('FAULT_L18_ROLE', '')
-    ).strip()
-    resolved_l18 = resolve_l18_role_config(timing, raw_role) if raw_role else None
-    resolved_tolerance = _resolve_outage_tolerance(
-        timing, outage_tolerance, l18_role=resolved_l18,
+) -> Tier1AppConfig:
+    """Build the redesigned Tier 1 harness configuration from ``FAULT_PROFILE``."""
+    _ = (
+        pgbouncer_transaction_mode,
+        pool_pre_ping,
+        max_overflow,
+        pool_timeout_seconds,
+        outage_tolerance,
+        app_databases,
+        retain_rerun_input_default,
     )
-    resolved_running_stale_ms = (
+    timing = load_profile_timing(profile_name)
+    raw_role = (l18_role if l18_role is not None else os.environ.get('FAULT_L18_ROLE', '')).strip()
+    resolved_l18 = resolve_l18_role_config(timing, raw_role) if raw_role else None
+    running_stale_ms = (
         resolved_l18.running_stale_threshold_ms
         if resolved_l18 is not None
         else timing.running_stale_threshold_ms
@@ -774,89 +775,29 @@ def build_app_config(
         db_url or os.environ.get('FAULT_DB_URL', DEFAULT_DB_URL),
         timing.connect_timeout_s,
     )
-    resolved_session_url = with_connect_timeout(
-        (
-            session_db_url
-            if session_db_url is not None
-            else os.environ.get('FAULT_SESSION_DB_URL', '')
-        ),
-        timing.connect_timeout_s,
-    ) if (session_db_url or os.environ.get('FAULT_SESSION_DB_URL', '')) else ''
-
-    session_db = (
-        SessionDatabaseSeparate(url=SecretStr(resolved_session_url))
-        if resolved_session_url and resolved_session_url != resolved_db_url
-        else SessionDatabaseSameAsDatabaseUrl()
+    raw_session = (
+        session_db_url
+        if session_db_url is not None
+        else os.environ.get('FAULT_SESSION_DB_URL', '')
     )
-
-    resolved_pool_timeout = (
-        pool_timeout_seconds
-        if pool_timeout_seconds is not None
-        else _resolve_pool_timeout_override(timing)
+    resolved_session_url = with_connect_timeout(raw_session, timing.connect_timeout_s) if raw_session else ''
+    database = horsies.Database(
+        url=resolved_db_url,
+        pool_size=pool_size,
+        pooler_session_url=resolved_session_url or None,
     )
-    if resolved_pool_timeout is not None:
-        database = PostgresConfig(
-            database_url=SecretStr(resolved_db_url),
-            session_database=session_db,
-            pgbouncer_transaction_mode=pgbouncer_transaction_mode,
-            pool_pre_ping=pool_pre_ping,
-            pool_size=pool_size,
-            max_overflow=max_overflow,
-            pool_timeout_seconds=resolved_pool_timeout,
-            retain_rerun_input_default=retain_rerun_input_default,
-        )
-    else:
-        database = PostgresConfig(
-            database_url=SecretStr(resolved_db_url),
-            session_database=session_db,
-            pgbouncer_transaction_mode=pgbouncer_transaction_mode,
-            pool_pre_ping=pool_pre_ping,
-            pool_size=pool_size,
-            max_overflow=max_overflow,
-            retain_rerun_input_default=retain_rerun_input_default,
-        )
-
-    resolved_app_databases = dict(app_databases) if app_databases is not None else {}
-
-    if timing.name == 'default-bounds':
-        if resolved_running_stale_ms != timing.running_stale_threshold_ms:
-            return AppConfig(
-                database_outage_tolerance=resolved_tolerance,
-                idempotency_key_horizon=timedelta(days=1),
-                database=database,
-                recovery=RecoveryConfig(
-                    running_stale_threshold_ms=resolved_running_stale_ms,
-                ),
-                worker_profiles=fault_worker_profiles(timing),
-            )
-        return AppConfig(
-            database_outage_tolerance=resolved_tolerance,
-            idempotency_key_horizon=timedelta(days=1),
-            database=database,
-            app_databases=resolved_app_databases,
-            worker_profiles=fault_worker_profiles(timing),
-        )
-
-    return AppConfig(
-        database_outage_tolerance=resolved_tolerance,
-        idempotency_key_horizon=timedelta(days=1),
+    profiles = fault_worker_profiles(timing, running_stale_ms=running_stale_ms)
+    metrics = _metrics_port()
+    telemetry = horsies.Telemetry(
+        logs=horsies.LogFormat.TEXT,
+        metrics_port=metrics,
+    )
+    return Tier1AppConfig(
+        timing=timing,
         database=database,
-        app_databases=resolved_app_databases,
-        claim_lease_ms=timing.claim_lease_ms,
-        max_claim_renew_age_ms=timing.max_claim_renew_age_ms,
-        recovery=RecoveryConfig(
-            runner_heartbeat_interval_ms=timing.runner_heartbeat_interval_ms,
-            claimer_heartbeat_interval_ms=timing.claimer_heartbeat_interval_ms,
-            running_stale_threshold_ms=resolved_running_stale_ms,
-            finalizing_stale_threshold_ms=timing.finalizing_stale_threshold_ms,
-            claimed_stale_threshold_ms=timing.claimed_stale_threshold_ms,
-            check_interval_ms=timing.check_interval_ms,
-            crashed_worker_recovery_grace_ms=timing.crashed_worker_recovery_grace_ms,
-            worker_state_snapshot_interval_ms=timing.worker_state_snapshot_interval_ms,
+        worker_profiles=profiles,
+        recovery=Tier1RecoveryConfig(
             workflow_recovery_failure_limit=timing.workflow_recovery_failure_limit,
         ),
-        resilience=WorkerResilienceConfig(
-            notify_poll_interval_ms=timing.notify_poll_interval_ms,
-        ),
-        worker_profiles=fault_worker_profiles(timing),
+        telemetry=telemetry,
     )

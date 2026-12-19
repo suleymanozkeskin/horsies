@@ -1,41 +1,27 @@
-"""Horsies application and tasks for all 10 Tier 1 durability fault rows."""
+"""Horsies Tier 1 fault tasks and application definitions on the redesigned public API."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import hashlib
+import inspect
 import json
 import os
 import socket
 import threading
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import timedelta
+from enum import Enum
 from pathlib import Path
-from typing import Final
+from typing import Any, Final, TypeAlias
 
 import psycopg
 from pydantic import BaseModel
 
-from horsies import (
-    CancelRequested,
-    Err,
-    Execution,
-    Failed,
-    Horsies,
-    Ok,
-    OperationalCode,
-    Result,
-    RetryPolicy,
-    Succeeded,
-    TaskError,
-    TaskOutcome,
-    TaskRuntime,
-)
-from horsies.telemetry import (
-    AttemptRecordCompleted,
-    AttemptRecorded,
-    AttemptRecordEndWriteSpanEnded,
-)
+import horsies
 
 from faults.tier1.app.config import build_app_config
 
@@ -49,50 +35,187 @@ DIRECT_DB_URL: Final = os.environ.get(
 )
 
 config = build_app_config()
-app = Horsies(config)
 
 EVENTS_DIR_NAME: Final = '_events'
 END_WRITE_SPAN_ENDED_EVENTS_FILE: Final = 'end_write_span_ended.jsonl'
 ATTEMPT_COMPLETED_EVENTS_FILE: Final = 'attempt_completed.jsonl'
 
+Ok = horsies.Ok
+Err = horsies.Err
+Succeeded = horsies.Completed
+Failed = horsies.Err
+CancelRequested = horsies.StopRequested
 
-@app.on_event(AttemptRecorded)
-def _record_end_write_span_ended(event: AttemptRecorded) -> None:
-    """Persist public ``AttemptRecorded`` span-ended and completed events for fault verification."""
-    match event.record:
-        case AttemptRecordEndWriteSpanEnded(last_send=last_send):
-            _append_jsonl(
-                EVENTS_DIR_NAME,
-                END_WRITE_SPAN_ENDED_EVENTS_FILE,
-                {
-                    'task_id': str(event.task_id),
-                    'task_name': event.task_name,
-                    'queue': event.queue,
-                    'attempt': event.attempt,
-                    'last_send': last_send,
-                    'at': event.at.isoformat(),
-                    'record_duration_s': event.record_duration.total_seconds(),
-                    'worker_host': socket.gethostname(),
-                    'ts_wall': time.time(),
-                },
-            )
-        case AttemptRecordCompleted():
-            _append_jsonl(
-                EVENTS_DIR_NAME,
-                ATTEMPT_COMPLETED_EVENTS_FILE,
-                {
-                    'task_id': str(event.task_id),
-                    'task_name': event.task_name,
-                    'queue': event.queue,
-                    'attempt': event.attempt,
-                    'at': event.at.isoformat(),
-                    'record_duration_s': event.record_duration.total_seconds(),
-                    'worker_host': socket.gethostname(),
-                    'ts_wall': time.time(),
-                },
-            )
-        case _:
-            return
+
+@dataclass(frozen=True, slots=True)
+class TaskError:
+    """The old fault task error value kept for the task bodies' return values."""
+
+    code: str
+    message: str
+
+
+class L48SeedFailure(horsies.Error, code='L48_SEED_FAILURE'):
+    """Deterministic seed failure of the L48 rerun source task."""
+
+    message: str
+
+
+Result: TypeAlias = Any
+TaskOutcome: TypeAlias = Any
+
+
+class Execution(Enum):
+    """Legacy decorator seat names mapped to the redesigned two execution modes."""
+
+    SHARED_ASYNC = 'SHARED_ASYNC'
+    SHARED_THREAD = 'SHARED_THREAD'
+    ISOLATED = 'ISOLATED'
+
+
+class OperationalCode(Enum):
+    """Legacy retry code used by the fault task decorators."""
+
+    WORKER_CRASHED = 'WORKER_CRASHED'
+
+
+@dataclass(frozen=True, slots=True)
+class _LegacyRetryPolicy:
+    max_attempts: int
+
+
+class RetryPolicy:
+    """The old decorator's retry helper, converted to a redesigned `Retry`."""
+
+    @staticmethod
+    def fixed(delays: list[int], *, retry_for: list[OperationalCode], jitter: bool = False) -> _LegacyRetryPolicy:
+        _ = jitter
+        if not delays:
+            raise ValueError('a fixed retry policy needs at least one delay')
+        if OperationalCode.WORKER_CRASHED not in retry_for:
+            raise ValueError('the fault tasks retry only on the worker-crash condition')
+        return _LegacyRetryPolicy(max_attempts=len(delays) + 1)
+
+
+class _AttemptNumberView:
+    __slots__ = ('value',)
+    value: int
+
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+
+@dataclass(frozen=True, slots=True)
+class _LegacyRuntime:
+    """The facts of one redesigned attempt under the old fault-task field names."""
+
+    task_id: str
+    attempt: _AttemptNumberView
+    fencing_token: _AttemptNumberView
+    _stop_request: Callable[[], Any]
+
+    def cancel_state(self) -> Any:
+        return self._stop_request()
+
+
+TaskRuntime: TypeAlias = _LegacyRuntime
+
+
+def _runtime_of(attempt: horsies.Attempt | horsies.AsyncAttempt) -> _LegacyRuntime:
+    return _LegacyRuntime(
+        task_id=str(attempt.run),
+        attempt=_AttemptNumberView(attempt.number),
+        fencing_token=_AttemptNumberView(attempt.fencing_token),
+        _stop_request=attempt.stop_request,
+    )
+
+
+def _redesigned_retry(policy: _LegacyRetryPolicy | None) -> horsies.Retry:
+    if policy is None:
+        return horsies.Retry.none()
+    _ = policy
+    return horsies.Retry.fixed(
+        max_attempts=policy.max_attempts,
+        delay=timedelta(seconds=1),
+        on=(horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER,),
+    )
+
+
+def _redesigned_execution(execution: Execution) -> horsies.Execution:
+    match execution:
+        case Execution.ISOLATED:
+            return horsies.Execution.ISOLATED
+        case Execution.SHARED_ASYNC | Execution.SHARED_THREAD:
+            return horsies.Execution.SHARED
+
+
+def _has_runtime_parameter(body: Any) -> bool:
+    parameters = list(inspect.signature(body).parameters.values())
+    return bool(parameters) and parameters[0].name == 'runtime'
+
+
+class _TaskBuilder:
+    """Collects the fault task bodies and registers them on redesigned task definitions."""
+
+    __slots__ = ('tasks',)
+
+    def __init__(self) -> None:
+        self.tasks: list[horsies.Task[Any, Any, Any]] = []
+
+    def task(
+        self,
+        *,
+        name: str,
+        execution: Execution = Execution.ISOLATED,
+        timeout_ms: int | None = None,
+        cancel_grace_ms: int | None = None,
+        retry_policy: _LegacyRetryPolicy | None = None,
+    ) -> Any:
+        timeout = timedelta(seconds=60) if timeout_ms is None else timedelta(milliseconds=timeout_ms)
+        new_execution = _redesigned_execution(execution)
+        retry = _redesigned_retry(retry_policy)
+        cancel_grace = None if cancel_grace_ms is None else timedelta(milliseconds=cancel_grace_ms)
+
+        def decorate(body: Any) -> horsies.Task[Any, Any, Any]:
+            takes_runtime = _has_runtime_parameter(body)
+            if inspect.iscoroutinefunction(body):
+                async def async_wrapped(
+                    attempt: horsies.AsyncAttempt,
+                    payload: dict[str, Any],
+                ) -> horsies.TaskResult[Any]:
+                    if takes_runtime:
+                        return await body(_runtime_of(attempt), **payload)
+                    return await body(**payload)
+                async_wrapped.__name__ = body.__name__
+                async_wrapped.__qualname__ = body.__qualname__
+                async_wrapped.__doc__ = body.__doc__
+                body_to_register: Any = async_wrapped
+            else:
+                def sync_wrapped(
+                    attempt: horsies.Attempt,
+                    payload: dict[str, Any],
+                ) -> horsies.TaskResult[Any]:
+                    if takes_runtime:
+                        return body(_runtime_of(attempt), **payload)
+                    return body(**payload)
+                sync_wrapped.__name__ = body.__name__
+                sync_wrapped.__qualname__ = body.__qualname__
+                sync_wrapped.__doc__ = body.__doc__
+                body_to_register = sync_wrapped
+            task: horsies.Task[Any, Any, Any] = horsies.task(
+                name,
+                execution=new_execution,
+                timeout=timeout,
+                retry=retry,
+                cancel_grace=cancel_grace,
+            )(body_to_register)
+            self.tasks.append(task)
+            return task
+
+        return decorate
+
+
+app = _TaskBuilder()
 
 
 class AttemptOutcomePayload(BaseModel):
@@ -1449,17 +1572,9 @@ def fault_l36_wf_join(
     left: TaskOutcome[str, TaskError],
     right: TaskOutcome[str, TaskError],
 ) -> Result[str, TaskError]:
-    match left:
-        case Succeeded(left_val):
-            pass
-        case Failed(err):
-            return Err(err)
-    match right:
-        case Succeeded(right_val):
-            pass
-        case Failed(err):
-            return Err(err)
-    return Ok(f'{wf_label}:joined:{left_val}+{right_val}')
+    if not isinstance(left, horsies.Completed) or not isinstance(right, horsies.Completed):
+        raise RuntimeError(f'{wf_label}: join input did not complete: left={left!r}, right={right!r}')
+    return Ok(f'{wf_label}:joined:{left.value}+{right.value}')
 
 
 @app.task(name='fault_l45_cpu_burn')
@@ -2093,7 +2208,134 @@ def fault_l48_rerun_source(
         return Ok(f'l48_rerun_ok:{label}')
     with os.fdopen(fd, 'w', encoding='utf-8') as handle:
         handle.write(label)
-    return Err(TaskError(code='L48_SEED_FAILURE', message=f'seed failure for {label}'))
+    return Err(L48SeedFailure(message=f'seed failure for {label}'))
 
 
-app.discover_tasks(['faults.tier1.app.instance'])
+@dataclass(frozen=True, slots=True)
+class L36DiamondInput:
+    """Input of the L36 four-node workflow diamond."""
+
+    run_id: str
+    wf_label: str
+    step_a_gate: str
+    step_b_gate: str = ''
+    step_c_gate: str = ''
+
+
+_L36_CHECK_INPUT = L36DiamondInput(run_id='check', wf_label='check', step_a_gate='')
+
+
+def _l36_diamond_nodes(
+    g: horsies.GraphBuilder,
+    value: L36DiamondInput,
+    step_a: Any,
+    step_c_task: Any,
+) -> horsies.GraphEnd[str]:
+    node_a = g.task(
+        'step_a',
+        step_a,
+        {
+            'run_id': value.run_id,
+            'wf_label': value.wf_label,
+            'step': 'A',
+            'gate_name': value.step_a_gate,
+            'sleep_ms': 0,
+            'hold_timeout_s': 60.0,
+        },
+    )
+    node_b = g.task(
+        'step_b',
+        fault_l36_wf_step_isolated,
+        {
+            'run_id': value.run_id,
+            'wf_label': value.wf_label,
+            'step': 'B',
+            'gate_name': value.step_b_gate,
+            'sleep_ms': 0,
+            'hold_timeout_s': 60.0,
+        },
+        waits_for=horsies.AllOf(node_a),
+    )
+    node_c = g.task(
+        'step_c',
+        step_c_task,
+        {
+            'run_id': value.run_id,
+            'wf_label': value.wf_label,
+            'step': 'C',
+            'gate_name': value.step_c_gate,
+            'sleep_ms': 0,
+            'hold_timeout_s': 60.0,
+        },
+        waits_for=horsies.AllOf(node_a),
+    )
+    node_d = g.task(
+        'step_d',
+        fault_l36_wf_join,
+        {'wf_label': value.wf_label, 'left': node_b.outcome(), 'right': node_c.outcome()},
+        waits_for=horsies.AllOf(node_b, node_c),
+    )
+    return g.end(output=node_d, completes_when=horsies.AllOf(node_d))
+
+
+@horsies.graph(
+    'fault_l36_diamond_promote_async',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=timedelta(minutes=15),
+    check_inputs=(_L36_CHECK_INPUT,),
+)
+def fault_l36_diamond_promote_async(g: horsies.GraphBuilder, value: L36DiamondInput) -> horsies.GraphEnd[str]:
+    return _l36_diamond_nodes(g, value, fault_l36_wf_step_shared_async, fault_l36_wf_step_isolated)
+
+
+@horsies.graph(
+    'fault_l36_diamond_promote_thread',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=timedelta(minutes=15),
+    check_inputs=(_L36_CHECK_INPUT,),
+)
+def fault_l36_diamond_promote_thread(g: horsies.GraphBuilder, value: L36DiamondInput) -> horsies.GraphEnd[str]:
+    return _l36_diamond_nodes(g, value, fault_l36_wf_step_shared_thread, fault_l36_wf_step_isolated)
+
+
+@horsies.graph(
+    'fault_l36_diamond_isolated_step',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=timedelta(minutes=15),
+    check_inputs=(
+        L36DiamondInput(run_id='check', wf_label='check', step_a_gate='', step_b_gate='b_go', step_c_gate='c_go'),
+    ),
+)
+def fault_l36_diamond_isolated_step(g: horsies.GraphBuilder, value: L36DiamondInput) -> horsies.GraphEnd[str]:
+    return _l36_diamond_nodes(g, value, fault_l36_wf_step_shared_async, fault_l36_wf_step_shared_async)
+
+
+definitions = horsies.Definitions(
+    tasks=tuple(app.tasks),
+    workflows=(
+        fault_l36_diamond_promote_async,
+        fault_l36_diamond_promote_thread,
+        fault_l36_diamond_isolated_step,
+    ),
+)
+
+
+def _create_app(worker: horsies.Worker | None = None) -> horsies.AsyncHorsies:
+    cfg = build_app_config()
+    created = horsies.AsyncHorsies.create(
+        definitions,
+        database=cfg.database,
+        worker=worker,
+        telemetry=cfg.telemetry,
+    )
+    if not isinstance(created, horsies.Ok):
+        raise RuntimeError(f'fault app create refused: {created.error}')
+    return created.value
+
+
+app = _create_app()
+worker_app = _create_app(build_app_config().worker)
+reaper_app = _create_app(build_app_config().reaper)
