@@ -768,7 +768,6 @@ CROSS_BUILDER_DEFECT: Final = (
     'a node of another builder in `waits_for`: the core routes `DependencyNotFound` as a client defect and the Python '
     'builder makes it (the code `NODE_OF_ANOTHER_BUILDER` is only given for `values_of` and `outcomes_of`)'
 )
-ATTEMPTS_SPEC: Final = '`Retry.fixed` `max_attempts` is 2 to 32,767 (`R/api/v10/capability-table.md` DEF-7)'
 
 
 def _m(name: str, build: Callable[[], Extra], expected: DefinitionExpectation) -> DefinitionMutation:
@@ -794,16 +793,9 @@ def _retry_and_name_mutations() -> tuple[DefinitionMutation, ...]:
             retry_on_a_crash_without_the_other_loss_codes,
             check_refuses('CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES'),
         ),
-        _m(
-            'retry_with_attempts_below_the_range',
-            retry_with_attempts_below_the_range,
-            AcceptedAgainstSpec(frozenset({'VALUE_OUT_OF_BOUND'}), ATTEMPTS_SPEC),
-        ),
-        _m(
-            'retry_with_attempts_above_the_range',
-            retry_with_attempts_above_the_range,
-            AcceptedAgainstSpec(frozenset({'VALUE_OUT_OF_BOUND'}), ATTEMPTS_SPEC),
-        ),
+        # `Retry.fixed` `max_attempts` is 2 to 32,767 (`R/api/v10/capability-table.md` DEF-7).
+        _m('retry_with_attempts_below_the_range', retry_with_attempts_below_the_range, check_refuses('VALUE_OUT_OF_BOUND')),
+        _m('retry_with_attempts_above_the_range', retry_with_attempts_above_the_range, check_refuses('VALUE_OUT_OF_BOUND')),
         _m('task_name_listed_twice', task_name_listed_twice, check_refuses('TASK_NAME_REPEATED')),
         _m('task_name_empty', task_name_empty, check_refuses('NAME_INVALID')),
         _m('task_name_above_the_name_bound', task_name_above_the_name_bound, check_refuses('NAME_INVALID')),
