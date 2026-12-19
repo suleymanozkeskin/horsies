@@ -169,3 +169,46 @@ def test_m7_the_two_refusals_of_a_signal_to_a_run_that_is_ending_or_ended_are_tw
     ended = horsies.NotSignaled(reason=horsies.RunAlreadyEnded(end=next(iter(horsies.RunEndKind)), ended_at=datetime.now(UTC), subject=subject, detail='ended'))
     assert _delivery_of(ending) == 'run_ending'
     assert _delivery_of(ended) == 'run_ended'
+
+
+@pytest.mark.asyncio
+async def test_m8_a_run_that_raised_is_quarantined_with_its_reason_and_a_run_that_did_not_is_never_quarantined() -> None:
+    """D34, R40: the history of a raising run holds one `WorkflowRunQuarantined` with `WORKFLOW_CODE_RAISED`."""
+    from tests.e2e.generated.case import BodyRaises, CancelRun, Event, Sleep
+
+    case = case_of(Durable('r', 1, (Sleep(1),), BodyRaises()), Event(2, CancelRun('r', 'LET_RUNNING_STEPS_FINISH')))
+    ran = await run_case(case)
+    assert isinstance(ran, CaseObserved), ran
+    observation: JsonObject = ran.observation
+    assert judge(case, observation).passed, format_report(judge(case, observation))
+
+    missing = copy.deepcopy(observation)
+    missing['runs']['r']['history'] = [e for e in missing['runs']['r']['history'] if e['event'] != 'WorkflowRunQuarantined']
+    assert judge(case, missing).broken == ('history_consistent',)
+
+    other_reason = copy.deepcopy(observation)
+    next(e for e in other_reason['runs']['r']['history'] if e['event'] == 'WorkflowRunQuarantined')['reason'] = 'OTHER'
+    assert judge(case, other_reason).broken == ('history_consistent',)
+
+    plain = case_of(Durable('r', 1, (Sleep(1),), ReturnOk()))
+    ran_plain = await run_case(plain)
+    assert isinstance(ran_plain, CaseObserved), ran_plain
+    invented = copy.deepcopy(ran_plain.observation)
+    invented['runs']['r']['history'].append({'event': 'WorkflowRunQuarantined', 'reason': 'WORKFLOW_CODE_RAISED'})
+    assert 'history_consistent' in judge(plain, invented).broken
+
+
+def test_m9_a_pick_that_the_model_defaulted_is_a_finding_when_the_observation_holds_its_subject() -> None:
+    """Design 2.3: the model never guesses the engine's choice. The stop of a step in the window of its end is a pick; with no
+    answer read, the model takes the first option. A step that the observation holds must have shown its end."""
+    from tests.e2e.generated.case import StartStep, StopSteps
+    from tests.e2e.generated.checks import choice_allowed
+    from tests.e2e.generated.test_model import durable, result, work
+
+    case = case_of(durable('r', StartStep('L1', work('r.s0')), StopSteps(('L1',))))
+    expectation = result(case)
+    held: JsonObject = {'runs': {'r': {}}, 'works': {'r.s0': {}}}
+    found = choice_allowed(None, expectation, held)
+    assert [f.subject for f in found] == ['cancel_race:r.s0']
+    absent: JsonObject = {'runs': {'r': {}}, 'works': {}}
+    assert choice_allowed(None, expectation, absent) == []

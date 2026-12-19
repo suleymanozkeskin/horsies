@@ -433,6 +433,22 @@ PublishedExpectation: TypeAlias = PublishedLatest | PublishedNone | PublishedAny
 
 
 @dataclass(frozen=True, slots=True)
+class NeverQuarantined:
+    """No `WorkflowRunQuarantined` event stands in the history of the run."""
+
+
+@dataclass(frozen=True, slots=True)
+class QuarantinedByRaisedBody:
+    """The body raised after its last statement: the run is quarantined with `WORKFLOW_CODE_RAISED` (D34, R39) and ends only by
+    the outside cancel (R33); the history holds exactly one `WorkflowRunQuarantined` event, with that reason."""
+
+    reason: str = 'WORKFLOW_CODE_RAISED'
+
+
+QuarantineExpectation: TypeAlias = NeverQuarantined | QuarantinedByRaisedBody
+
+
+@dataclass(frozen=True, slots=True)
 class RunExpectation:
     """What must hold for one run. `possible`: a cancel in the window the run started may have stopped it first."""
 
@@ -446,6 +462,7 @@ class RunExpectation:
     maker: str | None
     published: PublishedExpectation
     reads: tuple[tuple[int, str], ...]
+    quarantine: QuarantineExpectation
 
 
 @dataclass(frozen=True, slots=True)
@@ -508,6 +525,10 @@ Q_DEDUP_REFUSED: Final[str] = 'Q-DEDUP-AFTER-REFUSED-SEND'
 Q_DUPLICATE_AFTER_END: Final[str] = 'Q-DUPLICATE-AFTER-RUN-END'
 """A send whose dedup key was accepted before, to a run that has ended since: the engine answers `duplicate` (the key is
 known), not `run_ended`. Found by landing seed 125; no promise orders the two answers."""
+Q_DELIVERED_LOSES_TO_MEMBER: Final[str] = 'Q-DELIVERED-SIGNAL-LOSES-TO-ENDED-MEMBER'
+"""A signal that an event delivered to an open wait, and a member of that wait that ends in the same window: the engine answers a
+wait with an ended member before any signal (`answered_first`), so the signal may stay unconsumed although the caller was told
+`delivered`. No promise says which comes first."""
 Q_START_ORDER_ACROSS_KINDS: Final[str] = 'Q-GRAPH-START-ORDER-ACROSS-NODE-KINDS'
 """One wake-up of a graph makes ready nodes of more than one kind (a task node and a child, a sleep or a signal wait). The model
 begins the non-task nodes in node order and then the task nodes in the engine's order (`start_ranks`); no promise orders a task
@@ -721,6 +742,7 @@ class _Run:
     delivered_groups: set[int] = field(default_factory=lambda: set())
     published: list[str] = field(default_factory=lambda: [])
     published_windows: list[int] = field(default_factory=lambda: [])
+    quarantined: bool = False
     reads: list[tuple[int, str]] = field(default_factory=lambda: [])
     children_started: list[_Run] = field(default_factory=lambda: [])
     steps: list[_Step] = field(default_factory=lambda: [])
@@ -1233,6 +1255,7 @@ class _World:
                 # window, `KEEP_RUNNING` children go on.
                 self.assumptions.add(Q_OPEN_HANDLES_OF_BLOCKED_RUN)
                 run.block = _QuarantineBlock(self.window)
+                run.quarantined = True
                 run.consumers = []
                 self.cancel_open_handles(run)
 
@@ -1406,14 +1429,15 @@ class _World:
         run.block = _WaitBlock(stmt, self.window, consumers, entry, self.next_group)
 
     def wait_allowed(self, run: _Run, block: _WaitBlock) -> frozenset[str]:
-        """Members that can answer the wait now: every member ready by the end of this window (design 2.4)."""
+        """Members that can answer the wait now: every member ready by the end of this window, and the signal that an event
+        delivered to the wait (design 2.4). The engine matches a signal to the wait when it is accepted, and answers the wait
+        with an ended member first when one is unconsumed at the wake-up (`answered_first`): so a delivered signal and a member
+        that ends later in the window are both candidates (`Q-DELIVERED-SIGNAL-LOSES-TO-ENDED-MEMBER`)."""
         w = self.window
         due = w >= block.opened_at + block.stmt.until
-        delivered = [c.label for c in block.consumers.values() if c.delivered_event is not None]
-        if delivered:
-            first: frozenset[str] = frozenset(delivered[:1])
-            return first | frozenset({TIME_REACHED}) if due else first
         ready: set[str] = set()
+        delivered = [c.label for c in block.consumers.values() if c.delivered_event is not None]
+        ready.update(delivered[:1])
         for member in block.stmt.members:
             match member:
                 case PendingMember(label=label):
@@ -1459,6 +1483,9 @@ class _World:
                     self.demote_delivery(run, consumer)
             case label if label in block.consumers:
                 consumer = block.consumers[label]
+                for other in delivered:
+                    if other is not consumer:
+                        self.return_delivery_to_buffer(run, other)
                 entry['signal'] = consumer.signal
                 if consumer.delivered_event is not None:
                     entry['payload'] = self.event_payload(consumer.delivered_event)
@@ -1468,6 +1495,8 @@ class _World:
                     entry['payload'] = taken.payload
                     self.facts[taken.event_index].consumed_by = label
             case label:
+                for consumer in delivered:
+                    self.return_delivery_to_buffer(run, consumer)
                 handle = run.handles[label]
                 handle.consumed = True
                 entry['view'] = view_json(self.handle_view(handle))
@@ -1476,6 +1505,18 @@ class _World:
         run.block = None
         run.pc += 1
         run.wakes += 1
+
+    def return_delivery_to_buffer(self, run: _Run, consumer: _Consumer) -> None:
+        """A signal that an event delivered to the wait lost the answer to a member that ended in the same window: it stays
+        unconsumed and waits in the buffer for a later wait. The caller's answer (`delivered`) was given when the signal was
+        accepted, so the fact keeps its word."""
+        assert consumer.delivered_event is not None
+        self.assumptions.add(Q_DELIVERED_LOSES_TO_MEMBER)
+        index = consumer.delivered_event
+        fact = self.facts[index]
+        kind = self.signal_event(index)
+        fact.consumed_by = None
+        run.buffer.setdefault(kind.signal, []).append(_Buffered(index, kind.payload, kind.match_key))
 
     def demote_delivery(self, run: _Run, consumer: _Consumer) -> None:
         """A timer that fires first turns a delivered signal into a buffered one (open question)."""
@@ -1995,7 +2036,17 @@ class _World:
             form: Literal['durable', 'graph'] = 'durable' if isinstance(run.spec, Durable) else 'graph'
             maker = run.starter.path if run.starter is not None else (None if run.parent is None else run.parent.path)
             runs[run.path] = RunExpectation(
-                run.path, form, run.start, end, run.end_window, run.possible, wakes, maker, self.published_of(run, end), tuple(run.reads)
+                run.path,
+                form,
+                run.start,
+                end,
+                run.end_window,
+                run.possible,
+                wakes,
+                maker,
+                self.published_of(run, end),
+                tuple(run.reads),
+                QuarantinedByRaisedBody() if run.quarantined else NeverQuarantined(),
             )
             for step in run.steps:
                 works[step.work.path] = self.work_expectation(step)

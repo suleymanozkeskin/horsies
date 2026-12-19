@@ -33,9 +33,13 @@ from tests.e2e.generated.model import (
     EndCancelled,
     Expectation,
     WAKE_UP_LOSS_POINTS,
+    NeverQuarantined,
+    PickChoice,
     PublishedAnyPrefix,
     PublishedLatest,
     PublishedNone,
+    QuarantinedByRaisedBody,
+    QuarantineExpectation,
     RunExpectation,
     ViewCancelled,
     end_json,
@@ -593,7 +597,24 @@ def history_consistent(expectation: Expectation, observation: JsonObject) -> lis
         window = expectation.runs[path].end_window if path in expectation.runs else None
         for what, wanted, seen in _history_problems(events, ended) + _signal_order_problems(events):
             found.append(Finding('history_consistent', f'{path}: {what}', wanted, seen, window))
+        if path in expectation.runs:
+            found.extend(_quarantine_findings(path, expectation.runs[path].quarantine, events, window))
     return found
+
+
+def _quarantine_findings(path: str, wanted: QuarantineExpectation, events: list[JsonObject], window: int | None) -> list[Finding]:
+    """The quarantine events of a run equal the model's (D34: a raising body quarantines its run with `WORKFLOW_CODE_RAISED`;
+    R40: a run that the model does not quarantine is never quarantined)."""
+    quarantines = [e for e in events if e['event'] == 'WorkflowRunQuarantined']
+    match wanted:
+        case NeverQuarantined():
+            expected: list[object] = []
+        case QuarantinedByRaisedBody(reason=reason):
+            expected = [reason]
+    seen = [e.get('reason') for e in quarantines]
+    if seen != expected:
+        return [Finding('history_consistent', f'{path}: quarantine events', expected, seen, window)]
+    return []
 
 
 def replay_stable_reads(case: Case, expectation: Expectation, observation: JsonObject) -> list[Finding]:
@@ -702,11 +723,25 @@ def _consumer_groups(consumed: Iterable[tuple[str, object]]) -> dict[str, list[i
     return {signal: sorted(counts) for signal, counts in groups.items()}
 
 
-def choice_allowed(refusal: ChoiceRefused | None) -> list[Finding]:
-    """Each choice read from the run is in the model's allowed set."""
-    if refusal is None:
+def choice_allowed(refusal: ChoiceRefused | None, expectation: Expectation | None, observation: JsonObject) -> list[Finding]:
+    """Each choice read from the run is in the model's allowed set, and the model guessed no choice that the observation could
+    show (design 2.3: the model never guesses these). A pick with several options that no surface gave is defaulted by the
+    model; that is accepted only for the `cancel_race` of a step or run that the observation does not hold (a step that a
+    cancel kept from being made has no end to read)."""
+    if refusal is not None:
+        return [Finding('choice_allowed', refusal.subject, 'an allowed choice', refusal.cause, None)]
+    if expectation is None:
         return []
-    return [Finding('choice_allowed', refusal.subject, 'an allowed choice', refusal.cause, None)]
+    held = set(_runs(observation)) | set(_works(observation))
+    found: list[Finding] = []
+    for point in expectation.choice_points:
+        if not isinstance(point, PickChoice) or not point.defaulted:
+            continue
+        kind, _, subject = point.key.partition(':')
+        if kind == 'cancel_race' and subject not in held:
+            continue
+        found.append(Finding('choice_allowed', point.key, 'a choice read from the observation', f'defaulted to {point.taken}', None))
+    return found
 
 
 def wake_ups_bounded(expectation: Expectation, observation: JsonObject) -> list[Finding]:
@@ -807,7 +842,13 @@ def check(case: Case, observation: JsonObject, expectation: Expectation | Choice
         found.extend(signals_once(case, expectation, observation))
         found.extend(wake_ups_bounded(expectation, observation))
         found.extend(no_stuck_run(expectation, observation))
-    found.extend(choice_allowed(expectation if isinstance(expectation, ChoiceRefused) else None))
+    found.extend(
+        choice_allowed(
+            expectation if isinstance(expectation, ChoiceRefused) else None,
+            expectation if isinstance(expectation, Expectation) else None,
+            observation,
+        )
+    )
     found.extend(crash_traceable(case, observation))
     if isinstance(expectation, Expectation):
         found.extend(lineage(expectation, observation))

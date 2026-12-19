@@ -110,3 +110,23 @@ def test_m6_a_live_case_of_a_shared_mode_may_meet_the_shared_child_code() -> Non
     assert 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS' not in loss_codes_of_mode('isolated', points, 'live')
 
 
+
+
+def test_m1_a_signal_that_an_event_delivered_and_a_member_that_ends_in_the_same_window_may_both_answer_the_wait() -> None:
+    """D24, D25: no promise orders a member and a signal. The engine answers a wait with an ended member before any signal
+    (`answered_first`), so a signal that was delivered at the start of the window and a member that ends later in it are both
+    candidates. The slow task fails in window 0 and its retry ends in window 1, the window of the signal."""
+    from tests.e2e.generated.case import ArrivalMember, PendingMember, StartStep, WaitFirst
+    from tests.e2e.generated.model import Q_DELIVERED_LOSES_TO_MEMBER
+    from tests.e2e.generated.test_model import entries, signal
+
+    step = StartStep('L1', work('r.s0', 'gen_task_slow', declared('ERR_A'), ScriptOk()))
+    wait = WaitFirst((PendingMember('L1'), ArrivalMember('L2', 'GenNote', None)), 3)
+    case = case_of(durable('r', step, wait), signal(1, 'r', 'GenNote', 'p0'))
+    by_signal = result(case, Choices(picks={'wait_first:r:1': 'L2'}))
+    assert entries(by_signal)[0]['winner'] == 'L2' and by_signal.left_buffered == {}
+    by_member = result(case, Choices(picks={'wait_first:r:1': 'L1'}))
+    assert entries(by_member)[0]['winner'] == 'L1'
+    assert [f.outcome for f in by_member.signals['r']] == ['delivered']
+    assert by_member.left_buffered == {'r': (0,)}
+    assert Q_DELIVERED_LOSES_TO_MEMBER in by_member.assumptions
