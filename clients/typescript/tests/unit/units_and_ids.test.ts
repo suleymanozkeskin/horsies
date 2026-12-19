@@ -161,6 +161,7 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     0, 0, 0, 3,
     0, 0, 0, 0,
   ]);
+
   const sampleChangeToken = encodeOpaqueTextForm("ct_", 1, 6, stateChangeTokenBody);
   const samplePageCursor = encodeOpaqueTextForm("pc_", 1, 7, Uint8Array.from([5, 6, 7, 8]));
   // The current form of a held call text (version 4) with a storage tag that no storage has, and a newer form.

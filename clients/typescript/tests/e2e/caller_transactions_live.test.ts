@@ -18,6 +18,7 @@ import {
   DeferredCall,
   Duration,
   Horsies,
+  ignore,
   Once,
   type CallerTransaction,
   type TaskRunRef,
@@ -128,7 +129,7 @@ async function waitForLiveWorker(app: Horsies, exited: () => boolean, markerDir:
   assert.equal(started.kind, "STARTED");
 
   if (sent.kind === "SENT") {
-    await app.wait(sent.run, { maxWait: RUN_WAIT });
+    ignore(await app.wait(sent.run, { maxWait: RUN_WAIT }));
   }
 }
 
@@ -563,7 +564,7 @@ describe("caller transactions on a live worker", () => {
               const label = labels[index] ?? "";
 
               if (commit) {
-                await app.wait(run, { maxWait: RUN_WAIT });
+                ignore(await app.wait(run, { maxWait: RUN_WAIT }));
                 assert.equal(await taskRunRows(taskRunIdToUuid(run.id)), 1);
                 assert.equal(markers(label).length, 1);
               } else {
