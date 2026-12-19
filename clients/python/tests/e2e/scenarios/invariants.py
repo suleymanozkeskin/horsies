@@ -224,9 +224,78 @@ async def _check_feed_end(app: horsies.AsyncHorsies, run: Any, history_end: Any)
     )
 
 
+GRAPH_STEP_END_STATES: Final = frozenset({
+    horsies.StepStateCode.SUCCEEDED,
+    horsies.StepStateCode.FAILED,
+    horsies.StepStateCode.SKIPPED,
+    horsies.StepStateCode.CANCELLED,
+    horsies.StepStateCode.RELEASED,
+})
+"""StepRecorded states that end a graph node step."""
+
+
+async def check_graph_end_order(app: horsies.AsyncHorsies, run: Any) -> None:
+    """graph_ends_after_nodes (promise G4): a graph run ends only after every node is terminal. The run end event
+    time is at or after each node's step end in the history and each node task run's last attempt end. No node
+    attempt begins after the run end."""
+    events = await history(app, run)
+    ends = [
+        (at, event) for at, event in events
+        if isinstance(event, horsies.WorkflowRunEndedEvent) and event.run == run.id
+    ]
+    assert len(ends) == 1, f'{run.id}: {len(ends)} end events'
+    end_at = ends[0][0]
+    step_events = [
+        (at, event) for at, event in events
+        if isinstance(event, horsies.StepRecordedEvent) and event.run == run.id
+    ]
+    for step in await steps(app, run):
+        subject = f'{run.id} node {step.number} ({step.node})'
+        assert not isinstance(step, horsies.StepOpen), f'{subject} is open at the run end: {step}'
+        terminal_times = [
+            at for at, event in step_events
+            if event.step == step.number and event.state in GRAPH_STEP_END_STATES
+        ]
+        if terminal_times:
+            assert max(terminal_times) <= end_at, (
+                f'{subject} step ended at {max(terminal_times)}, after the run end at {end_at}'
+            )
+        match step:
+            case horsies.StepReleased():
+                assert step.released_at <= end_at, (
+                    f'{subject} released at {step.released_at}, after the run end at {end_at}'
+                )
+            case horsies.StepEnded():
+                match step.kind:
+                    case horsies.StepKind.TASK:
+                        if isinstance(step.run, horsies.StepHasRun):
+                            facts = await attempts(app, horsies.TaskRunRef.of_id(step.run.run))
+                            for attempt in facts:
+                                began = getattr(attempt, 'began_at', None)
+                                if isinstance(began, datetime):
+                                    assert began <= end_at, (
+                                        f'{subject} attempt {attempt.number} began at {began}, after the run end at {end_at}'
+                                    )
+                            if facts:
+                                last = facts[-1]
+                                assert isinstance(last, horsies.AttemptEnded), (
+                                    f'{subject}: last attempt is not ended at the run end: {last}'
+                                )
+                                assert last.end.ended_at <= end_at, (
+                                    f'{subject}: last attempt ended at {last.end.ended_at}, after the run end at {end_at}'
+                                )
+                    case _:
+                        assert terminal_times, f'{subject}: no step end event in the history for ended step {step}'
+            case horsies.StepSkipped():
+                if step.kind is not horsies.StepKind.TASK:
+                    assert terminal_times, f'{subject}: no skipped step event in the history for step {step}'
+            case _:
+                raise AssertionError(f'{subject}: unexpected step facts {step}')
+
+
 async def check_workflow_end(app: horsies.AsyncHorsies, run: Any, end: horsies.RunEndKind, outcome: object) -> None:
     """outcome_everywhere, for one workflow run: app.wait, app.state, the history end event and the feed end event
-    agree."""
+    agree. A graph run also checks its end order against its nodes."""
     waited = await app.wait(run, max_wait=timedelta(0))
     assert waited == outcome, f'{run.id}: wait read {waited}, expected {outcome}'
     state = await app.state(run)
@@ -235,6 +304,8 @@ async def check_workflow_end(app: horsies.AsyncHorsies, run: Any, end: horsies.R
     event = await end_event(app, run)
     assert event.end is end, f'{run.id}: end event {event}, expected {end}'
     await _check_feed_end(app, run, event)
+    if isinstance(run, horsies.GraphRunRef):
+        await check_graph_end_order(app, run)
 
 
 def check_attempt_sequence(facts: tuple[Any, ...], *, subject: str) -> None:
@@ -399,8 +470,8 @@ async def check_end_reads(
 ) -> Any:
     """outcome_everywhere, for a run whose outcome carries a reason that has no equality (a refusal, an end join, a
     cancel cause): `app.wait` gives an outcome that `matches` accepts, `app.state` reads the end, and a workflow run's
-    history end event reads the same end. Gives the waited outcome. (New beside `check_workflow_end`, which compares
-    the outcome by equality.)"""
+    history end event reads the same end. Gives the waited outcome. A graph run also checks its end order against its
+    nodes. (New beside `check_workflow_end`, which compares the outcome by equality.)"""
     waited = await app.wait(run, max_wait=timedelta(0))
     assert matches(waited), f'{subject}: wait read {waited}'
     state = await app.state(run)
@@ -410,6 +481,8 @@ async def check_end_reads(
         event = await end_event(app, run)
         assert event.end is end, f'{subject}: end event {event}, expected {end}'
         await _check_feed_end(app, run, event)
+        if isinstance(run, horsies.GraphRunRef):
+            await check_graph_end_order(app, run)
     return waited
 
 
@@ -495,7 +568,8 @@ async def check_workflow_not_completed(
     app: horsies.AsyncHorsies, run: Any, end: horsies.RunEndKind, reason_kind: type, code: object
 ) -> None:
     """outcome_everywhere, for a workflow run that ended with no output: `app.wait` reads `NotCompleted(reason)` with a
-    reason of type `reason_kind` and the code `code`, `app.state` reads `RunEnded(end)`, and the one end event agrees."""
+    reason of type `reason_kind` and the code `code`, `app.state` reads `RunEnded(end)`, and the one end event agrees.
+    A graph run also checks its end order against its nodes."""
     waited = await app.wait(run, max_wait=timedelta(0))
     assert isinstance(waited, horsies.NotCompleted), f'{run.id}: wait read {waited}, expected NotCompleted'
     reason = waited.reason
@@ -507,6 +581,8 @@ async def check_workflow_not_completed(
     event = await end_event(app, run)
     assert event.end is end, f'{run.id}: end event {event}, expected {end}'
     await _check_feed_end(app, run, event)
+    if isinstance(run, horsies.GraphRunRef):
+        await check_graph_end_order(app, run)
 
 
 async def state_causes(app: horsies.AsyncHorsies, run: Any) -> list[horsies.StateChangeCause]:
