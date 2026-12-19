@@ -429,8 +429,8 @@ def one_limit_with_two_scopes() -> Extra:
 
 
 def end_hook_target_with_a_limit_of_a_shared_name() -> Extra:
-    """The hook target holds a limit that another task holds by input field: the limit has two scopes, and a limit of an end
-    hook target may not be keyed."""
+    """The hook target holds per creating run a limit that another task holds by input field: two declarations of one
+    name, one `RUN_LIMIT_NAME_REPEATED` (the hook target's binding is per creating run, not keyed by an input field)."""
     shared = RunLimit('inv_limit', initial_max_open=2, when_full=WhenFull.WAIT)
 
     @horsies.task(
@@ -453,6 +453,29 @@ def end_hook_target_with_a_limit_of_a_shared_name() -> Extra:
 
     workflow = make_workflow('inv_flow', plain_body, end_hooks=(EndHook.task(hook),))
     return Extra(tasks=(keyed, hook), workflows=(workflow,))
+
+
+def end_hook_target_with_a_keyed_limit() -> Extra:
+    """The hook target holds a run limit by input field, and no other task holds that limit: a limit of an end hook target
+    may not be keyed."""
+    keyed_limit = RunLimit('inv_hook_limit', initial_max_open=2, when_full=WhenFull.WAIT)
+
+    def hook_key(ended: RunEndHookInput[int, int, object]) -> str:
+        return str(ended.run)
+
+    @horsies.task(
+        'inv_hook',
+        execution=Execution.SHARED,
+        timeout=TASK_TIMEOUT,
+        retry=Retry.none(),
+        run_limit=keyed_limit.per_key(hook_key, field='run'),
+    )
+    async def hook(attempt: AsyncAttempt, ended: RunEndHookInput[int, int, object]) -> TaskResult[None]:
+        _ = (attempt, ended)
+        return Ok(None)
+
+    workflow = make_workflow('inv_flow', plain_body, end_hooks=(EndHook.task(hook),))
+    return Extra(tasks=(hook,), workflows=(workflow,))
 
 
 def task_on_a_queue_with_an_empty_name() -> Extra:
@@ -770,11 +793,6 @@ def body_without_a_source() -> Extra:
 
 # --- The table -----------------------------------------------------------------------------------------------------------
 
-CROSS_BUILDER_DEFECT: Final = (
-    'a node of another builder in `waits_for`: the core routes `DependencyNotFound` as a client defect and the Python '
-    'builder makes it (the code `NODE_OF_ANOTHER_BUILDER` is only given for `values_of` and `outcomes_of`)'
-)
-
 
 def _m(name: str, build: Callable[[], Extra], expected: DefinitionExpectation) -> DefinitionMutation:
     return DefinitionMutation(name, build, expected)
@@ -817,7 +835,7 @@ def _retry_and_name_mutations() -> tuple[DefinitionMutation, ...]:
         _m(
             'workflow_listed_under_two_forms',
             workflow_listed_under_two_forms,
-            check_refuses('WORKFLOW_FORM_MISMATCH', 'IMPLEMENTATION_NOT_LISTED'),
+            check_refuses('WORKFLOW_FORM_MISMATCH'),
         ),
     )
 
@@ -854,11 +872,16 @@ def _option_mutations() -> tuple[DefinitionMutation, ...]:
         _m('end_hook_target_not_listed', end_hook_target_not_listed, check_refuses('DEFINITION_REFERENCED_NOT_LISTED')),
         _m('end_hook_input_of_another_type', end_hook_input_of_another_type, check_refuses('END_HOOK_INPUT_TYPE_MISMATCH')),
         _m('end_hook_target_is_a_database_step', end_hook_target_is_a_database_step, check_refuses('END_HOOK_TARGET_NOT_QUEUED_TASK')),
-        _m('one_limit_with_two_scopes', one_limit_with_two_scopes, check_refuses('RUN_LIMIT_SCOPE_INVALID')),
+        _m('one_limit_with_two_scopes', one_limit_with_two_scopes, check_refuses('RUN_LIMIT_NAME_REPEATED')),
         _m(
             'end_hook_target_with_a_limit_of_a_shared_name',
             end_hook_target_with_a_limit_of_a_shared_name,
-            check_refuses('RUN_LIMIT_SCOPE_INVALID', 'RUN_LIMIT_KEY_ON_END_HOOK_TARGET'),
+            check_refuses('RUN_LIMIT_NAME_REPEATED'),
+        ),
+        _m(
+            'end_hook_target_with_a_keyed_limit',
+            end_hook_target_with_a_keyed_limit,
+            check_refuses('RUN_LIMIT_KEY_ON_END_HOOK_TARGET'),
         ),
         _m('task_on_a_queue_with_an_empty_name', task_on_a_queue_with_an_empty_name, check_refuses('NAME_INVALID')),
         _m('error_code_with_a_space', error_code_with_a_space, check_refuses('ERROR_CODE_TEXT_INVALID')),
@@ -926,7 +949,7 @@ def _graph_builder_mutations() -> tuple[DefinitionMutation, ...]:
         ),
         _m('graph_reads_a_value_in_a_condition', graph_reads_a_value_in_a_condition, check_refuses('NODE_VALUE_USED_OUTSIDE_INPUT')),
         _m('graph_reads_the_clock', graph_reads_the_clock, check_refuses('GRAPH_BUILDER_READS_CLOCK')),
-        _m('graph_waits_for_a_node_of_another_builder', graph_waits_for_a_node_of_another_builder, Panics(CROSS_BUILDER_DEFECT)),
+        _m('graph_waits_for_a_node_of_another_builder', graph_waits_for_a_node_of_another_builder, check_refuses('NODE_OF_ANOTHER_BUILDER')),
     )
 
 

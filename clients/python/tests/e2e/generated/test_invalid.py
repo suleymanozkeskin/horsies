@@ -195,11 +195,11 @@ def test_the_spec_refuses_a_definition_that_the_engine_accepts(mutation: Definit
     _assert_check(_checked(mutation), Refuses(mutation.expected.codes))
 
 
-CREATE_NEVER_ANSWERS: Final = frozenset({'workflow_listed_under_two_forms'})
-"""`TestRuntime.create` of a workflow name that is listed under two forms panics in Rust (`PanicException` in a callback) and
-the awaited call never returns, while `horsies.check` answers with two codes. Open defect, tested below."""
+TWO_FORMS_MUTATION: Final = 'workflow_listed_under_two_forms'
+"""The mutation whose `TestRuntime.create` once never answered (a panic in a callback); its test waits with a bound."""
 CREATE_ANSWER_BOUND_SECONDS: Final = 20.0
-"""Engine tuning: the longest wait for a `create` that is expected to hang; a create that answers returns in well under one second."""
+"""Engine tuning: the longest wait for that `create`; a create that answers returns in well under one second, so the bound
+only turns a hang into a failure and decides no outcome."""
 
 
 @pytest.mark.parametrize(
@@ -207,7 +207,7 @@ CREATE_ANSWER_BOUND_SECONDS: Final = 20.0
     [
         m
         for m in DEFINITION_MUTATIONS
-        if isinstance(m.expected, (Refuses, Panics, Passes)) and m.name not in CREATE_NEVER_ANSWERS
+        if isinstance(m.expected, (Refuses, Panics, Passes))
     ],
     ids=lambda m: m.name,
 )
@@ -220,10 +220,9 @@ async def test_create_gives_the_refusal_of_check_for_a_defective_definition(
     await _assert_create(definitions, mutation.expected, database_url)
 
 
-@pytest.mark.xfail(strict=True, reason='create of a workflow name under two forms panics in Rust and never answers')
 @pytest.mark.asyncio
 async def test_create_answers_for_a_workflow_name_listed_under_two_forms(database_url: str) -> None:
-    mutation = next(m for m in DEFINITION_MUTATIONS if m.name in CREATE_NEVER_ANSWERS)
+    mutation = next(m for m in DEFINITION_MUTATIONS if m.name == TWO_FORMS_MUTATION)
     assert isinstance(mutation.expected, Refuses)
     definitions = with_extra(palette('isolated'), mutation.build())
     created = await asyncio.wait_for(horsies.TestRuntime.create(definitions, url=database_url), CREATE_ANSWER_BOUND_SECONDS)
@@ -271,7 +270,7 @@ def test_every_graph_validation_variant_is_met_by_a_mutation_or_listed_with_a_re
     variants = frozenset(graph_problem_variants())
     met = graph_variants_met()
     listed = frozenset(NOT_MET_GRAPH_VARIANTS)
-    assert len(variants) == 35, 'the core list of variants changed: update the reasons'
+    assert len(variants) == 38, 'the core list of variants changed: update the reasons'
     assert met & listed == frozenset(), f'met and listed: {sorted(met & listed)}'
     assert variants - met - listed == frozenset(), f'neither met nor listed: {sorted(variants - met - listed)}'
     assert listed - variants == frozenset(), f'listed but not a variant: {sorted(listed - variants)}'
@@ -288,7 +287,7 @@ def test_every_check_problem_code_is_met_by_a_mutation_or_listed_with_a_reason()
     met = check_codes_met()
     live = frozenset(code for code in codes if origins[code] == 'Live')
     listed = frozenset(NOT_MET_CHECK_CODES)
-    assert len(codes) == 137, 'the Python list of codes changed: update the reasons'
+    assert len(codes) == 144, 'the Python list of codes changed: update the reasons'
     assert set(origins) - codes == set(RUST_ONLY_CODES), 'the codes of the core that the Python enum lacks'
     assert codes <= set(origins), f'a code with no origin: {sorted(codes - set(origins))}'
     assert met & listed == frozenset(), f'met and listed: {sorted(met & listed)}'

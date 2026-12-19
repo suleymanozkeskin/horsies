@@ -27,7 +27,7 @@ CHECK_ORIGIN: Final = REPOSITORY / 'core/src/check/origin.rs'
 
 VARIANT_LINE: Final = re.compile(r'^    ([A-Z][A-Za-z]+)(?: \{|,)', re.MULTILINE)
 CODE_ARM: Final = re.compile(r'Self::([A-Z][A-Za-z]+)(?: \{ \.\. \})? =>\s*\{?\s*"([A-Z_]+)"', re.MULTILINE)
-ORIGIN_ARM: Final = re.compile(r'CheckProblemCode::([A-Za-z]+) => CheckOrigin::([A-Za-z]+)')
+ORIGIN_ARM: Final = re.compile(r'CheckProblemCode::([A-Za-z0-9]+) => CheckOrigin::([A-Za-z]+)')
 CAMEL_WORD: Final = re.compile(r'(?<!^)(?=[A-Z])')
 
 
@@ -87,7 +87,10 @@ NOT_MET_GRAPH_VARIANTS: Final[dict[str, str]] = {
     'CheckInputsEmpty': 'the check input list is the one input of the mutated graph; a palette with no check input is a palette, not a generated program',
     'GraphEmpty': BUILDER_NEVER_MAKES + '`g.end` needs an output node, so a graph with no node cannot be ended; the interpreter raises (see `dependency_on_a_node_that_is_not_there_yet`)',
     'InvalidStepSeq': BUILDER_NEVER_MAKES + 'the native builder numbers the nodes itself',
-    'DependencyNotFound': BUILDER_NEVER_MAKES + 'a dependency is a node object of the builder; the case text names an earlier node, and a name that is not there makes the interpreter raise. A node of another builder gives it (`graph_waits_for_a_node_of_another_builder`, definition mutation, where `check` panics)',
+    'DependencyNotFound': BUILDER_NEVER_MAKES + 'a dependency is a node object of the builder; the case text names an earlier node, and a name that is not there makes the interpreter raise. Only a node of another builder run gives it, and the Python builder refuses such a node first (`NODE_OF_ANOTHER_BUILDER`, `graph_waits_for_a_node_of_another_builder`)',
+    'BindingSourceNotFound': BUILDER_NEVER_MAKES + 'only a node of another builder run gives it, and the Python builder refuses such a node first (`NODE_OF_ANOTHER_BUILDER`)',
+    'OutputNodeNotFound': BUILDER_NEVER_MAKES + 'only a node of another builder run gives it, and the Python builder refuses such a node first (`NODE_OF_ANOTHER_BUILDER`)',
+    'EndJoinMemberNotFound': BUILDER_NEVER_MAKES + 'only a node of another builder run gives it, and the Python builder refuses such a node first (`NODE_OF_ANOTHER_BUILDER`)',
     'GraphCycleDetected': BUILDER_NEVER_MAKES + 'a node waits only for nodes that exist, so the dependencies point to earlier nodes',
     'InvalidEndHooks': GRAMMAR_HAS_NONE + 'end hooks on nodes (a node of the grammar has no hook list)',
     'DuplicateInputField': BUILDER_NEVER_MAKES + 'the node input of the palette has one `values` and one `outcomes` field, each bound once',
@@ -125,8 +128,13 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
             'WORKFLOW_POLICY_MISSING',
             'QUEUE_NAME_REPEATED',
             'INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT',
+            'COMMAND_NOT_UTF8',
+            'DURATION_NOT_WHOLE_DAYS',
         )
     },
+    'RETRY_WAIT_COUNT_MISMATCH': PYTHON_CANNOT + '`Retry.fixed` takes one `delay`, so no Python retry policy lists another count of waits',
+    'RUN_LIMIT_SCOPE_INVALID': PYTHON_CANNOT + 'each binding sends its own declaration (the scope and key field that `per_key` or `per_creating_run` gives), so a binding fits its declaration; one limit bound in two scopes is two declarations of one name (`RUN_LIMIT_NAME_REPEATED`, met by `one_limit_with_two_scopes`)',
+    'IMPLEMENTATION_NOT_LISTED': PYTHON_CANNOT + 'the client registers the body of every workflow version it declares; a workflow name under two forms is one `WORKFLOW_FORM_MISMATCH` (`workflow_listed_under_two_forms`)',
     'DEFINITION_LIST_ABOVE_MAXIMUM': NOT_BUILT + '; a workflow that lists more step definitions than the list maximum',
     'DEFINITION_NOT_LISTED': PYTHON_CANNOT + 'the client lists every object it reads, and an object that is not listed gives `DEFINITION_REFERENCED_NOT_LISTED` or `STEP_CALL_NOT_IN_DEFINITIONS`',
     'DURATION_NOT_WHOLE_MICROSECONDS': PYTHON_CANNOT + 'a `timedelta` is a whole number of microseconds',
@@ -140,7 +148,6 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     'GRAPH_TOO_LARGE': 'a blueprint text above 64 MiB; `NODE_INPUT_TOO_LARGE` and `GRAPH_TOO_MANY_NODES` are given first by every graph the grammar can make that large',
     'OBSERVED_RUN_NOT_IN_DEFINITIONS': 'tried: the unlisted run of a child (`start_child`, `run_child`) gives `STEP_CALL_NOT_IN_DEFINITIONS`; the observed-run code needs a read of another run that the client scan does not name',
     'RUN_LIMIT_KEY_IS_NODE_REFERENCE': GRAMMAR_HAS_NONE + 'a graph task keyed by an input field (the palette has no field-keyed limit)',
-    'RUN_LIMIT_NAME_REPEATED': NOT_BUILT + '; two limits of one name on two tasks (the Python client gives the code since it sends each limit object)',
     'RUN_LIMIT_WAIT_CYCLE': NOT_BUILT + '; limits that wait for each other through runs',
     'SCHEDULE_INPUT_TOO_LARGE': NOT_BUILT + '; a schedule input above the stored value limit',
     'WORKFLOW_NAME_REPEATED': PYTHON_CANNOT + 'the client merges the versions of one name into one declaration; a name under two forms gives `WORKFLOW_FORM_MISMATCH`',
@@ -153,7 +160,6 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
         for code in ('CRON_EXPRESSION_MALFORMED', 'DURATION_NOT_WHOLE_SECONDS', 'TIME_ZONE_UNKNOWN')
     },
     'NEW_SEGMENT_OF_ANOTHER_WORKFLOW': GRAMMAR_HAS_NONE + '`new_segment` (a later grammar extension adds it)',
-    'NODE_OF_ANOTHER_BUILDER': 'a node of another builder in `values_of` or `outcomes_of` gives this code; the palette binds only nodes of its own builder, and a node of another builder in `waits_for` makes `check` panic (`graph_waits_for_a_node_of_another_builder`)',
     'RECORD_FUNCTION_CALLS_HORSIES': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',
     'RECORD_FUNCTION_DOES_IO': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',
     'RUN_LIMIT_KEY_OF_ANOTHER_INPUT': NOT_BUILT + '; a limit key function that reads another input type',
@@ -161,6 +167,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
 RUST_ONLY_CODES: Final[dict[str, str]] = {
     'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND': RUST_ONLY,
     'PANIC_STRATEGY_IS_ABORT': RUST_ONLY,
+    'SCHEDULE_OPTION_NOT_FOR_TARGET': RUST_ONLY,
 }
 
 

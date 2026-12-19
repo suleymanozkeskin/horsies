@@ -286,10 +286,6 @@ def node_of_a_task_that_the_version_does_not_list(graph: Graph) -> Graph:
 
 
 NONE_OMITTED: Final[frozenset[str]] = frozenset()
-EMPTY_JOIN_DEFECT: Final = (
-    'an empty join: the core routes `EmptyJoin` as a client defect, the Python builder makes it, and the v10 catalog has '
-    'no check code for it (`R/reports/core-e2e-bugs.md` open item 3; planned code `GRAPH_JOIN_WITHOUT_MEMBERS`)'
-)
 
 
 def refused_at_build(*codes: str) -> StartQuarantined:
@@ -361,7 +357,7 @@ def _binding_mutations() -> tuple[GraphMutation, ...]:
         mutation(
             'value_of_a_node_that_has_no_value',
             value_of_a_node_that_has_no_value,
-            Panics('the core routes `ValueBindingOfNodeWithoutValue` as a client defect; the Python builder makes it'),
+            check_refuses('NODE_VALUE_OF_NODE_WITHOUT_VALUE'),
             refused_at_build('GRAPH_VALUE_BINDING_OF_NODE_WITHOUT_VALUE'),
         ),
     )
@@ -396,23 +392,33 @@ def _builder_and_definition_mutations() -> tuple[GraphMutation, ...]:
         mutation(
             'dependency_named_twice',
             dependency_named_twice,
-            Panics('the core routes `DuplicateDependency` as a client defect; the Python builder makes it'),
+            check_refuses('GRAPH_JOIN_MEMBER_REPEATED'),
             refused_at_build('GRAPH_DUPLICATE_DEPENDENCY'),
         ),
         mutation(
             'end_join_member_named_twice',
             end_join_member_named_twice,
-            Panics('the core routes `EndJoinMemberInvalid` as a client defect; the Python builder makes it'),
-            refused_at_build('GRAPH_END_JOIN_MEMBER_INVALID'),
+            check_refuses('GRAPH_JOIN_MEMBER_REPEATED'),
+            refused_at_build('GRAPH_END_JOIN_MEMBER_REPEATED'),
         ),
         mutation(
             'output_that_has_no_value',
             output_that_has_no_value,
-            Panics('the core routes `OutputNodeInvalid` as a client defect; the Python builder makes it'),
-            refused_at_build('GRAPH_OUTPUT_NODE_INVALID'),
+            check_refuses('OUTPUT_NODE_HAS_NO_VALUE'),
+            refused_at_build('GRAPH_OUTPUT_NODE_HAS_NO_VALUE'),
         ),
-        mutation('join_node_with_no_member', join_node_with_no_member, Panics(EMPTY_JOIN_DEFECT), refused_at_build('GRAPH_EMPTY_JOIN')),
-        mutation('end_join_with_no_member', end_join_with_no_member, Panics(EMPTY_JOIN_DEFECT), refused_at_build('GRAPH_EMPTY_JOIN')),
+        mutation(
+            'join_node_with_no_member',
+            join_node_with_no_member,
+            check_refuses('GRAPH_JOIN_WITHOUT_MEMBERS'),
+            refused_at_build('GRAPH_EMPTY_JOIN'),
+        ),
+        mutation(
+            'end_join_with_no_member',
+            end_join_with_no_member,
+            check_refuses('GRAPH_JOIN_WITHOUT_MEMBERS'),
+            refused_at_build('GRAPH_EMPTY_JOIN'),
+        ),
         mutation(
             'node_of_a_task_that_the_version_does_not_list',
             node_of_a_task_that_the_version_does_not_list,
