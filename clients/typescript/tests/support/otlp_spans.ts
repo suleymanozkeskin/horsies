@@ -8,6 +8,7 @@ import type { AddressInfo } from "node:net";
 /** The facts of one span that the tests look at. */
 export interface SpanFacts {
   readonly traceId: string;
+  readonly spanId: string;
   readonly parentSpanId: string;
   readonly name: string;
   readonly attributes: ReadonlyMap<string, string | number>;
@@ -105,6 +106,7 @@ function attributeOf(entry: Buffer): readonly [string, string | number] {
 
 function spanOf(data: Buffer): SpanFacts {
   let traceId = "";
+  let spanId = "";
   let parentSpanId = "";
   let name = "";
   let statusCode = 0;
@@ -113,6 +115,8 @@ function spanOf(data: Buffer): SpanFacts {
   for (const field of readFields(data)) {
     if (field.number === 1) {
       traceId = field.bytes.toString("hex");
+    } else if (field.number === 2) {
+      spanId = field.bytes.toString("hex");
     } else if (field.number === 4) {
       parentSpanId = field.bytes.toString("hex");
     } else if (field.number === 5) {
@@ -130,7 +134,7 @@ function spanOf(data: Buffer): SpanFacts {
     }
   }
 
-  return { traceId, parentSpanId, name, attributes, statusCode };
+  return { traceId, spanId, parentSpanId, name, attributes, statusCode };
 }
 
 /** The spans of one `ExportTraceServiceRequest` body: resource spans (1), scope spans (2), spans (2). */

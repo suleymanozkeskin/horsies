@@ -95,6 +95,7 @@ export interface WorkerProfileOptions {
   readonly databaseStepConnections?: number;
   readonly storedValueLimitBytes?: number;
   readonly clusterCap?: number | undefined;
+  readonly shutdownWaitLimit?: Duration | undefined;
 }
 
 export function mixedWorker(name: string, options: WorkerProfileOptions): Worker {
@@ -127,7 +128,7 @@ export function mixedWorker(name: string, options: WorkerProfileOptions): Worker
     beatInterval: BEAT_INTERVAL,
     selfStopAfter: SELF_STOP_AFTER,
     livenessMargin: LIVENESS_MARGIN,
-    shutdownWaitLimit: SHUTDOWN_WAIT_LIMIT,
+    shutdownWaitLimit: options.shutdownWaitLimit ?? SHUTDOWN_WAIT_LIMIT,
   };
 }
 

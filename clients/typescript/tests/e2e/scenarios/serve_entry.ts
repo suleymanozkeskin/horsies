@@ -2,8 +2,14 @@
 // HORSIES_SCENARIO_APP (`<program>:<mode>`). The TypeScript client supports the seat modes `isolated` and
 // `shared_async`; it has no `shared_thread` seat.
 
-import { Horsies, type Definitions, type Scheduler, type Worker } from "../../../horsies/src/index.ts";
+import { Horsies, type Definitions, type Scheduler, type Telemetry, type Worker } from "../../../horsies/src/index.ts";
 
+import { program as batchImportProgram, workerName as batchImportWorkerName, workerProfile as batchImportWorkerProfile } from "./programs/batch_import.ts";
+import { program as intakeProgram, workerName as intakeWorkerName, workerProfile as intakeWorkerProfile } from "./programs/intake.ts";
+import { OTLP_ENDPOINT_VARIABLE, program as observedFulfilmentProgram } from "./programs/observed_fulfilment.ts";
+import { program as workerBatchProgram, workerName as workerBatchWorkerName, workerProfile as workerBatchWorkerProfile } from "./programs/worker_batch.ts";
+import { program as workerLifecycleProgram, workerName as workerLifecycleWorkerName, workerProfile as workerLifecycleWorkerProfile } from "./programs/worker_lifecycle.ts";
+import { program as workerOptionsProbeProgram, workerName as workerOptionsProbeWorkerName, workerProfile as workerOptionsProbeWorkerProfile } from "./programs/worker_options_probe.ts";
 import { program as fleetProgram, workerName as fleetWorkerName, workerProfile as fleetWorkerProfile } from "./programs/fleet.ts";
 import { program as invoicesProgram, workerName as invoicesWorkerName, workerProfile as invoicesWorkerProfile } from "./programs/invoices.ts";
 import { program as joinsProgram, workerName as joinsWorkerName, workerProfile as joinsWorkerProfile } from "./programs/joins.ts";
@@ -13,6 +19,7 @@ import { program as mixClaimsProgram, workerName as mixClaimsWorkerName, workerP
 import { program as mixBooksProgram, workerName as mixBooksWorkerName, workerProfile as mixBooksWorkerProfile } from "./programs/books.ts";
 import { program as mixStopsProgram, workerName as mixStopsWorkerName, workerProfile as mixStopsWorkerProfile } from "./programs/stops.ts";
 import { program as claimsDeskProgram, workerName as claimsDeskWorkerName, workerProfile as claimsDeskWorkerProfile } from "./programs/claims_desk.ts";
+import { program as settlementProgram, workerName as settlementWorkerName, workerProfile as settlementWorkerProfile } from "./programs/settlement.ts";
 import { program as failuresProgram, workerName as failuresWorkerName, workerProfile as failuresWorkerProfile } from "./programs/failures.ts";
 import { program as ledgerPostingProgram, worker as ledgerPostingWorker } from "./programs/ledger_posting.ts";
 import { program as notificationsProgram, workerName as notificationsWorkerName, workerProfile as notificationsWorkerProfile } from "./programs/notifications.ts";
@@ -69,6 +76,7 @@ interface Built {
   readonly worker?: Worker;
   readonly scheduler?: Scheduler;
   readonly setup?: (app: Horsies) => void;
+  readonly telemetry?: Telemetry;
 }
 
 function integerEnvironment(name: string): number {
@@ -108,8 +116,74 @@ function build(locator: string): Built {
   let workerName: string;
   let scheduler: Scheduler | undefined;
   let setup: ((app: Horsies) => void) | undefined;
+  let telemetry: Telemetry | undefined;
 
   switch (name) {
+    case "worker_lifecycle": {
+      const prog = workerLifecycleProgram(mode);
+
+      definitions = prog.definitions;
+      profile = workerLifecycleWorkerProfile(mode);
+      workerName = workerLifecycleWorkerName(mode);
+      break;
+    }
+
+    case "worker_batch": {
+      const prog = workerBatchProgram(mode);
+
+      definitions = prog.definitions;
+      profile = workerBatchWorkerProfile(mode);
+      workerName = workerBatchWorkerName(mode);
+      break;
+    }
+
+    case "worker_options_probe": {
+      const prog = workerOptionsProbeProgram();
+
+      definitions = prog.definitions;
+      profile = workerOptionsProbeWorkerProfile(mode);
+      workerName = workerOptionsProbeWorkerName();
+      break;
+    }
+
+    case "intake": {
+      const prog = intakeProgram();
+
+      definitions = prog.definitions;
+      profile = intakeWorkerProfile(mode);
+      workerName = intakeWorkerName();
+      break;
+    }
+
+    case "observed_fulfilment": {
+      const prog = observedFulfilmentProgram();
+      const endpoint = process.env[OTLP_ENDPOINT_VARIABLE];
+
+      definitions = prog.definitions;
+      profile = fulfilmentWorkerProfile("shared_async");
+      workerName = "cmp01-observed-shared_async";
+      telemetry = endpoint === undefined ? {} : { otlpTraceEndpoint: endpoint };
+      break;
+    }
+
+    case "batch_import": {
+      const prog = batchImportProgram(mode);
+
+      definitions = prog.definitions;
+      profile = batchImportWorkerProfile(mode);
+      workerName = batchImportWorkerName(mode);
+      break;
+    }
+
+    case "settlement": {
+      const prog = settlementProgram(mode);
+
+      definitions = prog.definitions;
+      profile = settlementWorkerProfile(mode);
+      workerName = settlementWorkerName(mode);
+      break;
+    }
+
     case "limits": {
       const prog = limitsProgram(mode);
 
@@ -690,6 +764,7 @@ function build(locator: string): Built {
     worker: mixedWorker(workerName, profile),
     ...(scheduler === undefined ? {} : { scheduler }),
     ...(setup === undefined ? {} : { setup }),
+    ...(telemetry === undefined ? {} : { telemetry }),
   };
 }
 
@@ -708,6 +783,7 @@ const created = Horsies.create(definitions, {
   database: { url: databaseUrl },
   ...(built.worker === undefined ? {} : { worker: built.worker }),
   ...(built.scheduler === undefined ? {} : { scheduler: built.scheduler }),
+  ...(built.telemetry === undefined ? {} : { telemetry: built.telemetry }),
 });
 
 if (created.kind !== "OK") {

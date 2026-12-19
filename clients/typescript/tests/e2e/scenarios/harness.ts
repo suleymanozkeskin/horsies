@@ -75,6 +75,20 @@ export const LOG_TAIL_BYTES = 16_384;
 /** Bytes of a worker log printed when a scenario fails or a worker exits early. */
 
 const SERVE_ENTRY = path.resolve(import.meta.dirname, "serve_entry.ts");
+const SCENARIO_SERVE = path.resolve(import.meta.dirname, "scenario_serve.ts");
+
+/** How a worker starts (catalog dimension `entry`). The TypeScript client is async-only: it has the command entry and
+ * a user program that awaits `app.serve()`; it has no blocking entry. */
+export type WorkerEntry = "CLI" | "SERVE_ASYNC";
+
+function workerCommand(entry: WorkerEntry, interpreterOptions: readonly string[]): readonly string[] {
+  switch (entry) {
+    case "CLI":
+      return [...interpreterOptions, BIN_PATH, "worker", SERVE_ENTRY];
+    case "SERVE_ASYNC":
+      return [...interpreterOptions, SCENARIO_SERVE];
+  }
+}
 
 export function durationMs(value: Duration): number {
   return value.microseconds / 1000;
@@ -202,6 +216,8 @@ export class WorkerProcess {
     locator: string,
     extraEnv: Readonly<Record<string, string>> = {},
     runtime: WorkerRuntime = "THIS_RUNTIME",
+    entry: WorkerEntry = "CLI",
+    interpreterOptions: readonly string[] = [],
   ) {
     this.name = name;
     this.databaseUrl = databaseUrl;
@@ -209,7 +225,7 @@ export class WorkerProcess {
     const fd = openSync(logPath, "a");
 
     try {
-      this.child = spawn(runtimePath(runtime), [BIN_PATH, "worker", SERVE_ENTRY], {
+      this.child = spawn(runtimePath(runtime), workerCommand(entry, interpreterOptions), {
         cwd: TS_ROOT,
         env: {
           ...process.env,
@@ -409,10 +425,26 @@ export class Workers {
 
   start(
     locator: string,
-    options: { readonly name: string; readonly env?: Readonly<Record<string, string>>; readonly runtime?: WorkerRuntime },
+    options: {
+      readonly name: string;
+      readonly env?: Readonly<Record<string, string>>;
+      readonly runtime?: WorkerRuntime;
+      readonly entry?: WorkerEntry;
+      readonly interpreterOptions?: readonly string[];
+    },
   ): WorkerProcess {
     const logPath = path.join(this.logFolder, `${options.name}-${Math.trunc(monotonicMs())}-${this.started.length}.log`);
-    const worker = new WorkerProcess(options.name, this.databaseUrl, logPath, locator, options.env ?? {}, options.runtime);
+
+    const worker = new WorkerProcess(
+      options.name,
+      this.databaseUrl,
+      logPath,
+      locator,
+      options.env ?? {},
+      options.runtime,
+      options.entry ?? "CLI",
+      options.interpreterOptions ?? [],
+    );
 
     this.started.push(worker);
 
