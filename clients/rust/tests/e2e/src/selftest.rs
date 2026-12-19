@@ -671,3 +671,88 @@ async fn the_leak_check_finds_a_child_that_outlives_its_worker_and_close_names_i
     let _removed = std::fs::remove_dir_all(&logs);
     scenario.finish().expect("no leak");
 }
+
+// --- the bounds and the faults of the mix
+
+#[test]
+fn the_recovery_bounds_follow_from_the_named_liveness_constants() {
+    use crate::liveness::{
+        BEAT_INTERVAL, CHILD_KILL_WAIT, DEATH_SPAN, LIVENESS_MARGIN, REAPER_PASS_INTERVAL,
+        RECOVERY_BOUND, SELF_STOP_AFTER,
+    };
+    // The death span of the core: self_stop_after + beat_interval + child kill wait + liveness_margin.
+    assert_eq!(
+        SELF_STOP_AFTER + BEAT_INTERVAL + CHILD_KILL_WAIT + LIVENESS_MARGIN,
+        DEATH_SPAN
+    );
+    assert_eq!(DEATH_SPAN, Duration::from_secs(10));
+    assert_eq!(REAPER_PASS_INTERVAL, Duration::from_secs(30));
+    // helpers: the death span, three reaper passes, the boot of the new worker.
+    assert_eq!(RECOVERY_BOUND, Duration::from_secs(10 + 3 * 30 + 30));
+    // mix: the death span, two reaper passes, the boot of the new worker.
+    assert_eq!(
+        crate::mix::RECOVERY_BOUND,
+        Duration::from_secs(10 + 2 * 30 + 30)
+    );
+}
+
+#[test]
+fn the_loss_codes_of_the_scenarios_are_the_process_loss_codes_and_the_child_crash() {
+    use crate::programs::common::LOSS_CODES;
+    for code in horsies::PROCESS_LOSS_CODES {
+        assert!(
+            LOSS_CODES.contains(code),
+            "{code:?} is a process loss code that the scenarios do not retry"
+        );
+    }
+    assert!(LOSS_CODES.contains(&BuiltInCode::AttemptCrashedItsChildProcess));
+    let distinct: BTreeSet<String> = LOSS_CODES
+        .iter()
+        .map(|code| code.text().to_owned())
+        .collect();
+    assert_eq!(
+        distinct.len(),
+        LOSS_CODES.len(),
+        "a loss code is listed twice"
+    );
+    assert_eq!(LOSS_CODES.len(), horsies::PROCESS_LOSS_CODES.len() + 1);
+}
+
+#[tokio::test]
+async fn kill_child_kills_a_child_of_the_worker_and_refuses_a_process_that_is_not_one() {
+    let scenario = scratch("st_kill_child").await;
+    let logs = folder("kill_child");
+    let mut workers = plain_workers(&scenario, &logs);
+    let tree = workers
+        .start_program(
+            "tree",
+            Path::new("/bin/sh"),
+            &["-c", "sleep 300 & wait"],
+            &[],
+        )
+        .expect("start");
+    let process = workers.get(tree);
+    let read = async || {
+        let found = process_children(process);
+        (!found.is_empty()).then_some(found)
+    };
+    let children = wait_until(read, Duration::from_secs(10), "a child of the worker").await;
+    let child = *children.iter().next().expect("a child");
+    crate::mix::kill_child(process, child);
+    let gone = async || {
+        let table_has_child = process_children(process).contains(&child);
+        (!table_has_child).then_some(())
+    };
+    wait_until(gone, Duration::from_secs(10), "the child gone").await;
+    let refusal = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::mix::kill_child(process, std::process::id())
+    }));
+    assert!(
+        refusal.is_err(),
+        "kill_child signalled the test process, which is no child of the worker"
+    );
+    let _exit = process.kill_tree().expect("the kill of the tree");
+    assert!(workers.close().expect("close").is_empty());
+    let _removed = std::fs::remove_dir_all(&logs);
+    scenario.finish().expect("no leak");
+}

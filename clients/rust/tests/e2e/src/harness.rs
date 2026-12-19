@@ -117,6 +117,9 @@ enum Delivery {
     Delivered,
     /// No process or group has this id (it exited before the signal).
     NoSuchProcess,
+    /// The system refuses the signal. macOS answers so for a process that has exited and awaits its parent (a zombie),
+    /// and for a group that holds only zombies. A process that runs is never refused: it belongs to the harness.
+    NotPermitted,
 }
 
 fn send_signal(target: libc::pid_t, signal: Signal) -> Result<Delivery, HarnessError> {
@@ -128,6 +131,7 @@ fn send_signal(target: libc::pid_t, signal: Signal) -> Result<Delivery, HarnessE
     let error = std::io::Error::last_os_error();
     match error.raw_os_error() {
         Some(libc::ESRCH) => Ok(Delivery::NoSuchProcess),
+        Some(libc::EPERM) => Ok(Delivery::NotPermitted),
         _ => Err(system_error(&format!("send {signal:?} to {target}"), error)),
     }
 }
@@ -266,11 +270,7 @@ impl WorkerProcess {
 
     /// SIGKILL the worker and every process of its tree at once: no drain, no release of any claim.
     pub fn kill_tree(&mut self) -> Result<WorkerExit, HarnessError> {
-        let members = self.descendants()?;
-        let _group = send_signal(-pid_as_target(self.pid())?, Signal::Kill)?;
-        for member in members {
-            let _member = send_signal(pid_as_target(member)?, Signal::Kill)?;
-        }
+        self.signal_tree(Signal::Kill)?;
         match self.wait_for_exit(WORKER_STOP_BOUND)? {
             Some(exit) => Ok(exit),
             None => Err(HarnessError::ProcessNotGone {
@@ -283,9 +283,15 @@ impl WorkerProcess {
     /// Send `signal` to every process of the tree (SIGSTOP, SIGCONT).
     pub fn signal_tree(&mut self, signal: Signal) -> Result<(), HarnessError> {
         let members = self.descendants()?;
-        let _group = send_signal(-pid_as_target(self.pid())?, signal)?;
+        let group = send_signal(-pid_as_target(self.pid())?, signal)?;
+        if group == Delivery::NotPermitted && self.alive()? {
+            return Err(system_error(
+                &format!("send {signal:?} to the group of worker {}", self.name),
+                "the system refuses the signal while the worker runs",
+            ));
+        }
         for member in members {
-            let _member = send_signal(pid_as_target(member)?, signal)?;
+            let _delivery = send_signal(pid_as_target(member)?, signal)?;
         }
         Ok(())
     }
@@ -334,9 +340,17 @@ impl WorkerProcess {
 }
 
 impl Drop for WorkerProcess {
-    /// A worker that a failed scenario left running is killed with its group.
+    /// A worker that a failed scenario left running is killed with its group and with the processes below it now (a
+    /// child process may have left the group).
     fn drop(&mut self) {
         if matches!(self.child.try_wait(), Ok(None)) {
+            if let Ok(table) = ProcessTable::read() {
+                for member in table.descendants(self.pid()) {
+                    if let Ok(target) = pid_as_target(member) {
+                        let _delivery = send_signal(target, Signal::Kill);
+                    }
+                }
+            }
             if let Ok(target) = pid_as_target(self.pid()) {
                 let _group = send_signal(-target, Signal::Kill);
                 let _worker = send_signal(target, Signal::Kill);
