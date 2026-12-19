@@ -179,7 +179,9 @@ async def test_the_checker_refuses_a_start_answer_that_the_model_does_not_allow(
         wrong = copy.deepcopy(seen.observation)
         wrong['drive']['started_how'] = word  # type: ignore[index]
         report = judge(case, wrong)
-        assert report.broken[0] == 'choice_allowed', format_report(report)
+        assert report.broken == ('signals_once',), format_report(report)
+        first = report.first
+        assert first is not None and first.subject == 'the answer of the root start', format_report(report)
 
 
 @pytest.mark.asyncio
