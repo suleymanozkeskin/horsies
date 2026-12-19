@@ -102,8 +102,10 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         )
         await wait_starts(scenario.url, 'unload', 2, 'two unload bodies at the gate')
         assert {s.key for s in ledger.body_starts(scenario.url, 'unload')} == {'u1', 'u2'}
-        assert await place_of(app, unloads[0]) is horsies.LimitPlace.HOLDS_PLACE
-        assert await place_of(app, unloads[2]) is horsies.LimitPlace.WAITS_FOR_PLACE
+        for run in unloads[:2]:
+            assert await place_of(app, run) is horsies.LimitPlace.HOLDS_PLACE
+        for run in unloads[2:]:
+            assert await place_of(app, run) is horsies.LimitPlace.WAITS_FOR_PLACE
 
         # limit_where set_max_open|caller_send: a live bound of three lets the next waiting unload begin at once.
         raised = await app.limits.set_max_open(DOCK_NAME, max_open=DOCK_RAISED_MAX_OPEN, reason='scenario')
@@ -113,6 +115,10 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         )
         await wait_starts(scenario.url, 'unload', 3, 'the third unload at the gate')
         assert {s.key for s in ledger.body_starts(scenario.url, 'unload')} == {'u1', 'u2', 'u3'}
+        for run in unloads[:3]:
+            assert await place_of(app, run) is horsies.LimitPlace.HOLDS_PLACE
+        for run in unloads[3:]:
+            assert await place_of(app, run) is horsies.LimitPlace.WAITS_FOR_PLACE
         state = await app.limits.state(DOCK_NAME)
         assert isinstance(state, horsies.Found) and state.value.max_open == DOCK_RAISED_MAX_OPEN, state
 
@@ -154,9 +160,16 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         ledger.open_gate(scenario.url, dock_gate('u1'))
         await wait_until(lambda: began('unload', 'u4'), bound=STEP_BOUND, what='u4 begins when u1 ends')
         assert not await began('unload', 'u5') and not await began('session', 'pd')
+        await wait_starts(scenario.url, 'unload', 4, 'u1 released and u4 holds')
+        assert await place_of(app, unloads[0]) is horsies.LimitPlace.PLACE_RELEASED
+        assert await place_of(app, unloads[3]) is horsies.LimitPlace.HOLDS_PLACE
+        assert await place_of(app, unloads[4]) is horsies.LimitPlace.WAITS_FOR_PLACE
         ledger.open_gate(scenario.url, dock_gate('u2'))
         await wait_until(lambda: began('unload', 'u5'), bound=STEP_BOUND, what='u5 begins when u2 ends')
         assert not await began('session', 'pd') and not await began('session', 'pg')
+        await wait_starts(scenario.url, 'unload', 5, 'u2 released and u5 holds')
+        assert await place_of(app, unloads[1]) is horsies.LimitPlace.PLACE_RELEASED
+        assert await place_of(app, unloads[4]) is horsies.LimitPlace.HOLDS_PLACE
         ledger.open_gate(scenario.url, dock_gate('u3'))
         await wait_until(lambda: began('session', 'pd'), bound=STEP_BOUND, what='the parent child session begins when u3 ends')
         await wait_until(lambda: began('session', 'pg'), bound=STEP_BOUND, what='the graph child session begins after it')
@@ -184,8 +197,13 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         await wait_places(app, DOOR_NAME, holding=[doors['B:1']], waiting=[], key='B', what='door B holds its own place')
         await wait_starts(scenario.url, 'door', 2, 'the first run of each door at its gate')
         assert {s.key for s in ledger.body_starts(scenario.url, 'door')} == {'A:1', 'B:1'}
+        assert await place_of(app, doors['A:1']) is horsies.LimitPlace.HOLDS_PLACE
+        assert await place_of(app, doors['A:2']) is horsies.LimitPlace.WAITS_FOR_PLACE
+        assert await place_of(app, doors['B:1']) is horsies.LimitPlace.HOLDS_PLACE
         ledger.open_gate(scenario.url, door_gate('A', 1))
         await wait_starts(scenario.url, 'door', 3, 'the second run of door A begins after the first ended')
+        assert await place_of(app, doors['A:1']) is horsies.LimitPlace.PLACE_RELEASED
+        assert await place_of(app, doors['A:2']) is horsies.LimitPlace.HOLDS_PLACE
         ledger.open_gate(scenario.url, door_gate('A', 2))
         ledger.open_gate(scenario.url, door_gate('B', 1))
         for label, run in doors.items():

@@ -20,6 +20,7 @@ from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.digest import (
     DIGEST_GATE,
     EMAILS,
+    Archived,
     CleanedUp,
     DigestIn,
     Digested,
@@ -118,6 +119,22 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         failure = node.value.outcome
         assert isinstance(failure, horsies.NotCompleted) and isinstance(failure.reason, horsies.SystemFailure), failure
         assert 'HorsiesDefect' in failure.reason.detail, failure.reason.detail
+
+        # The archive task run that the aggregate body sent ended COMPLETED, with its origin on the aggregate run.
+        archive_starts = [s for s in ledger.detailed_body_starts(scenario.url) if s.start.body == 'archive']
+        assert len(archive_starts) == 1 and archive_starts[0].task_run_id is not None, archive_starts
+        parsed_archive = horsies.TaskRunId.parse(archive_starts[0].task_run_id)
+        assert isinstance(parsed_archive, horsies.Ok), parsed_archive
+        archive = prog.archive_task.ref(parsed_archive.value)
+        archive_end = await app.wait(archive, max_wait=timedelta(0))
+        assert archive_end == horsies.Completed(Archived(day=DAY)), archive_end
+        archive_state = await app.state(archive)
+        assert isinstance(archive_state, horsies.Found) and archive_state.value.state == horsies.RunEnded(
+            end=horsies.RunEndKind.COMPLETED
+        ), archive_state
+        await inv.check_origin(app, archive, horsies.SentByRun(run=aggregate_run.id, step=None))
+        reads.append((archive, archive_end))
+        await check_fresh_app_reads(prog.definitions, scenario.url, reads)
 
         # Lineage of the runs that a task body made: their origin is the aggregate attempt's run, with no step; their
         # root origin is the caller that started the digest.

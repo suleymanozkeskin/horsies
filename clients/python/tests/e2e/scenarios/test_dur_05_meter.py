@@ -94,6 +94,10 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         assert len(first_try) == 1 and first_try[0].pid in pids_of(first), first_try
         billed_before_roll = {e.key for e in ledger.effects(scenario.url) if e.effect == 'bill'}
         assert billed_before_roll == {f'u{n}' for n in range(1, USAGES_IN_FIRST_SEGMENT + 1)}, billed_before_roll
+        run_id_before_roll = run.id
+        before_roll = await inv.history(app, run)
+        assert before_roll and all(e.run == run_id_before_roll for _, e in before_roll), before_roll
+        assert len(inv.events_of(before_roll, horsies.WorkflowRunStartedEvent)) == 1, before_roll
         first.kill_tree()
         second = scenario.workers.start(locator, name='w2')
         await live_worker_id(app, second.pid)
@@ -113,6 +117,9 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
 
         # history_matches_effects: one roll; no quarantine; the wake-ups that the kill ended name the killed worker.
         events = await inv.history(app, run)
+        assert run.id == run_id_before_roll
+        assert events and all(e.run == run.id for _, e in events), events
+        assert len(inv.events_of(events, horsies.WorkflowRunStartedEvent)) == 1, events
         wake_ups = inv.events_of(events, horsies.WakeUpEndedEvent)
         rolls = [w for w in wake_ups if w.ended_how is horsies.WakeUpEndCode.NEW_SEGMENT]
         assert len(rolls) == 1, [w.ended_how for w in wake_ups]
@@ -153,7 +160,9 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         assert isinstance(second_inline_attempts[0].end, horsies.AttemptCompleted), second_inline_attempts[0]
 
         # signals_once: the 20 accepted usages, in order, each consumed once; the repeats are not accepted.
-        await inv.check_signals_once(app, run, deliveries)
+        await inv.check_signals_once(
+            app, run, [(delivery, inv.SignalResolution.CONSUMED) for delivery in deliveries]
+        )
         assert len(inv.events_of(events, horsies.SignalConsumedEvent)) == TOTAL_USAGES, events
         assert inv.events_of(events, horsies.SignalNotConsumedAtEndEvent) == [], events
         await inv.check_origin(app, run, horsies.SentByCaller())

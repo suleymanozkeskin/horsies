@@ -200,7 +200,9 @@ async def test_cmp_08_release_train_joins_skips_and_nested_failures_through_a_wo
 
         # crash_traceable: the two gated tasks lost one attempt on the killed worker; no wake-up read a loss elsewhere.
         break_run = await child_run(app, children['build_c'], 'broken', prog.break_task, what='the run of broken')
-        lost = inv.check_lost_then_retried(await inv.attempts(app, break_run), worker=killed_worker, subject='build_c broken')
+        lost = inv.check_lost_then_retried(
+            await inv.attempts(app, break_run), worker=killed_worker, subject='build_c broken', last_completed=False
+        )
         assert lost == 1
         x_step = await child_run(app, children['test_x'], 1, prog.test_gated_step, what='the step of test_x')
         lost = inv.check_lost_then_retried(await inv.attempts(app, x_step), worker=killed_worker, subject='test_x step')
@@ -209,7 +211,9 @@ async def test_cmp_08_release_train_joins_skips_and_nested_failures_through_a_wo
             await inv.check_lost_wake_ups(app, run, killed_worker)
 
         # signals_once, lineage, no_stuck_run.
-        await inv.check_signals_once(app, children['build_b'], [horsies.SignalDelivery.DELIVERED])
+        await inv.check_signals_once(
+            app, children['build_b'], [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)]
+        )
         await inv.check_origin(app, root, horsies.SentByCaller())
         for node, child in children.items():
             number = (await app.step(root, node, definitions[node])).value.facts.number

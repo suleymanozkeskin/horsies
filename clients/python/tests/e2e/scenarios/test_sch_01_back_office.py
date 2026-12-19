@@ -155,15 +155,24 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
                 await inv.check_origin(app, ref, horsies.ScheduledFire(schedule=name, fire_time=fire.fire_time))
                 waited = await app.wait(ref, max_wait=STEP_BOUND)
                 assert isinstance(waited, horsies.Completed), (name, fire, waited)
-        ended_quota_runs = {f.run.to_text() for f in fired['quota']} | {held.run.id.to_text()}
+        ended_quota_map = {f.run.to_text(): f.run for f in fired['quota']} | {held.run.id.to_text(): held.run.id}
+        ended_quota_runs = set(ended_quota_map)
         assert applied['report'] == ended_quota_runs, (applied['report'], ended_quota_runs)
         hooks = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.quota_report), page_size=inv.PAGE_SIZE)
         assert isinstance(hooks, horsies.Found), hooks
         assert len(hooks.value.items) == len(ended_quota_runs), (len(hooks.value.items), len(ended_quota_runs))
         origins = set()
         for item in hooks.value.items:
-            state = await app.state(prog.quota_report.ref(item.run))
+            ref = prog.quota_report.ref(item.run)
+            state = await app.state(ref)
             assert isinstance(state, horsies.Found) and isinstance(state.value.origin, horsies.EndHookOf), state
-            origins.add(state.value.origin.run.to_text() if hasattr(state.value.origin.run, 'to_text') else str(state.value.origin.run))
+            origin = state.value.origin
+            run_id = origin.run.to_text() if hasattr(origin.run, 'to_text') else str(origin.run)
+            assert run_id in ended_quota_map, origin
+            assert origin == horsies.EndHookOf(run=ended_quota_map[run_id], step=None), origin
+            origins.add(run_id)
+            hook_end = await app.wait(ref, max_wait=STEP_BOUND)
+            assert hook_end == horsies.Completed(Done(label=run_id)), (run_id, hook_end)
+            await inv.check_workflow_end(app, ref, horsies.RunEndKind.COMPLETED, hook_end)
         assert origins == ended_quota_runs, (origins, ended_quota_runs)
         await inv.check_no_stuck_run(app)

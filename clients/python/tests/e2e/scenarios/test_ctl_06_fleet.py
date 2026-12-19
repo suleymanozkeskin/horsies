@@ -130,15 +130,24 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
         await inv.check_workflow_end(app, sweeper, horsies.RunEndKind.COMPLETED, swept)
         await wait_for_end(app, listener, bound=RECOVERY_BOUND)
         await check_cancelled_by_reads(app, listener, horsies.CancelCause.CANCELLED_BY_RUN)
+        listener_causes = await inv.state_causes(app, listener)
+        assert listener_causes.count(horsies.StateChangeCause.ENDING_BY_RUN_CANCEL) == 1, f'listener: {listener_causes}'
+        listener_accepted = inv.events_of(await inv.history(app, listener), horsies.SignalAcceptedEvent)
+        assert len(listener_accepted) == 1 and listener_accepted[0].delivery in (
+            horsies.SignalDelivery.DELIVERED, horsies.SignalDelivery.BUFFERED,
+        ), listener_accepted
+        await inv.check_signals_once(app, listener, [(listener_accepted[0].delivery, inv.SignalResolution.CONSUMED)])
         ledger.open_gate(url, f'hold:{LISTENER}')
         await wait_for_end(app, idler, bound=RECOVERY_BOUND)
         await check_cancelled_by_reads(app, idler, horsies.CancelCause.END_WINDOW_PASSED)
+        idler_causes = await inv.state_causes(app, idler)
+        assert idler_causes.count(horsies.StateChangeCause.ENDING_BY_END_WINDOW) == 1, f'idler: {idler_causes}'
+        assert len(inv.events_of(await inv.history(app, idler), horsies.EndRequestedEvent)) == 1, 'the end request was recorded twice'
 
         # Each command appears once in the history of its target, with the cause of a command of a run.
         sweeper_causes = await inv.state_causes(app, sweeper)
         wanted = [horsies.StateChangeCause.PAUSED_BY_RUN, horsies.StateChangeCause.RESUMED_BY_RUN]
         assert [c for c in sweeper_causes if c in wanted] == wanted, f'sweeper: {sweeper_causes}'
-        # (The history of a run that the supervisor cancelled or asked to end is read in the bug test below.)
         assert await count_events(app, sweeper, horsies.CommandAppliedEvent) == 0, 'a command that changed state'
 
         # The steps read of the supervisor: one step of each recorded kind, all ended; the read decodes every step.
@@ -161,7 +170,9 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
         hold_run = prog.hold.ref(hold_step.run.run)
         attempts = await inv.attempts(app, hold_run)
         assert len(attempts) == 2, attempts
-        assert inv.check_lost_then_retried(attempts, worker=killed_worker, subject='hold') == 1
+        assert inv.check_lost_then_retried(
+            attempts, worker=killed_worker, subject='hold', last_completed=False
+        ) == 1
 
         # effects_once, bodies_bounded, no_overlap, lineage, outcome_everywhere on a fresh app, no_stuck_run.
         inv.check_effects_once(url, {'tidy': {SWEEPER}, 'checkpoint': {LABEL}})

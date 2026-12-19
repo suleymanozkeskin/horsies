@@ -6,6 +6,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any, Final
 
+import psycopg
 import pytest
 
 import horsies
@@ -124,9 +125,9 @@ async def test_lim_01_a_full_refuse_limit_refuses_every_way_of_making_a_run_and_
 
         # R08: the caller refusals, with the limit and its live bound. S1/D20: nothing is written.
         refused_send = await app.send(prog.call_vendor, CallIn(ref='caller-send', hold=False))
-        assert is_run_limit_full(refused_send), refused_send
+        assert isinstance(refused_send, horsies.NotSent) and is_run_limit_full(refused_send), refused_send
         refused_start = await app.start(prog.vendor_session, SessionIn(ref='caller-start'))
-        assert is_run_limit_full(refused_start), refused_start
+        assert isinstance(refused_start, horsies.NotStarted) and is_run_limit_full(refused_start), refused_start
         delayed = await app.send(prog.call_vendor, CallIn(ref='delayed', hold=False), delay=DELAY)
         assert isinstance(delayed, horsies.Sent), delayed
 
@@ -207,6 +208,9 @@ async def test_lim_01_a_full_refuse_limit_refuses_every_way_of_making_a_run_and_
         )
         assert isinstance(refused_tasks, horsies.Found)
         assert [item.run for item in refused_tasks.value.items] == [delayed.run.id], refused_tasks.value.items
+        with psycopg.connect(scenario.url, autocommit=True) as connection:
+            task_rows = connection.execute('SELECT count(*) FROM horsies.horsies_task_runs').fetchone()
+        assert task_rows is not None and task_rows[0] == 2, f'task run rows written: {task_rows} (only holder and delayed)'
 
         # no_stuck_run, and the kill left no lost wake-up (the run was suspended, not running).
         await inv.check_no_stuck_run(app)

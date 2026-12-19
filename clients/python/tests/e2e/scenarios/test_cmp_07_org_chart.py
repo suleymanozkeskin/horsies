@@ -69,10 +69,10 @@ async def test_cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an
             await inv.check_workflow_end(app, run, horsies.RunEndKind.FAILED, waited)
             if level == TREE_DEPTH_LIMIT:
                 assert horsies.BuiltInCode.CHILD_DEPTH_LIMIT_REACHED.value in waited.reason.detail, waited.reason.detail
+            else:
+                assert horsies.BuiltInCode.FAILED_OUTCOME_RETURNED.value in waited.reason.detail, (level, waited.reason.detail)
             if level > 0:
                 await inv.check_origin(app, run, horsies.SentByRun(run=walk_runs[level - 1].id, step=2))
-            if 0 < level < TREE_DEPTH_LIMIT:
-                assert horsies.BuiltInCode.FAILED_OUTCOME_RETURNED.value in waited.reason.detail, (level, waited.reason.detail)
 
         # A walk that starts at level 30 stays within the limit (ten levels below it) and completes at level 40.
         started = await when_range_open(lambda: app.start(prog.walk, Walk(label='shallow', level=SHALLOW_START_LEVEL)))

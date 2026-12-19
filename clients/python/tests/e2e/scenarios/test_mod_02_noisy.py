@@ -13,7 +13,7 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import live_worker_id, open_app
 from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads
-from tests.e2e.scenarios.helpers_j import attempts_of_run, starts_of
+from tests.e2e.scenarios.helpers_j import attempts_of_run, starts_of, wait_child_modes
 from tests.e2e.scenarios.mix import LOOP_BLOCK_BOUND, send_task, start_run, task_step_run, wait_body_starts
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.noisy import HOLD_GATE, Held, Hold, InlineLost, Spoil, Spoiled, Watched, program
@@ -77,6 +77,11 @@ async def test_mod_02_a_spoiled_shared_child_kills_its_neighbours_and_the_durabl
         assert len(set(first.values())) == 1, f'the three bodies did not share one child: {first}'
         assert second['culprit'] != second['step'], f'the culprit retried in the neighbours child: {second}'
         assert second['culprit'] != first['culprit'], 'the culprit retried in the child that was killed'
+        if mode is Mode.SHARED_ASYNC:
+            await wait_child_modes(
+                app, worker.pid, {second['culprit']}, horsies.ExecutionKind.ISOLATED,
+                what='shared_async: the async culprit retries on an isolated seat',
+            )
 
         ledger.open_gate(scenario.url, HOLD_GATE)
         end = await app.wait(root, max_wait=LOOP_BLOCK_BOUND)
@@ -107,6 +112,11 @@ async def test_mod_02_a_spoiled_shared_child_kills_its_neighbours_and_the_durabl
         ends = [e.ended_how for e in inv.events_of(events, horsies.WakeUpEndedEvent)]
         hurt = [code for code in ends if code not in ENDINGS_THAT_ARE_NOT_LOSSES]
         assert hurt == [wake_up_code], f'the wake-up ends that a spoiled child caused: {hurt}, expected one {wake_up_code}'
-        # The kill was not counted: the worker's crash limit is 1, so a counted crash would quarantine the run, and
-        # no_stuck_run (below) reads no quarantined run.
+        # The kill was not counted: the worker's crash limit is 1, so a counted crash would quarantine the run; the
+        # root ended COMPLETED with no quarantine event, and no_stuck_run (below) reads no quarantined run.
+        assert inv.events_of(events, horsies.WorkflowRunQuarantinedEvent) == [], events
+        root_state = await app.state(root)
+        assert isinstance(root_state, horsies.Found) and root_state.value.state == horsies.RunEnded(
+            end=horsies.RunEndKind.COMPLETED
+        ), root_state
         await inv.check_no_stuck_run(app)

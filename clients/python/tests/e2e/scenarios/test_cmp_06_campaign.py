@@ -117,6 +117,16 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
             await inv.check_workflow_end(app, children[label], horsies.RunEndKind.COMPLETED, done)
             finished.append((children[label], done))
         await check_fresh_app_reads(prog.definitions, scenario.url, finished)
+        # The released steps of the parent stay RELEASED after their children complete.
+        for label in KEPT:
+            released_after = await app.step(root, STEP_OF[label], definition_of(prog, label))
+            assert isinstance(released_after, horsies.Found), released_after
+            assert isinstance(released_after.value.facts, horsies.StepReleased), released_after.value.facts
+            assert released_after.value.facts.child == children[label].id
+            assert released_after.value.facts.state is horsies.StepStateCode.RELEASED
+            outcome = released_after.value.outcome
+            assert isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.ChildStepReleased), outcome
+            assert outcome.reason.child == children[label].id
 
         # effects_once and bodies_bounded: announce once, the two kept waves, one hook record per released step; the
         # cancelled children applied nothing past their gate.

@@ -140,8 +140,14 @@ async def test_sig_04_replies_across_a_crash_with_no_reply_for_a_signal_nobody_t
         await check_fresh_app_reads(prog.definitions, url, completed_ends)
 
         # signals_once for the three sellers whose history is readable; unasked stays in the history bug test.
-        await inv.check_signals_once(app, crash_seller, [horsies.SignalDelivery.BUFFERED, horsies.SignalDelivery.DELIVERED])
-        await inv.check_signals_once(app, two, [horsies.SignalDelivery.BUFFERED, horsies.SignalDelivery.DELIVERED])
+        consumed = inv.SignalResolution.CONSUMED
+        await inv.check_signals_once(
+            app, crash_seller,
+            [(horsies.SignalDelivery.BUFFERED, consumed), (horsies.SignalDelivery.DELIVERED, consumed)],
+        )
+        await inv.check_signals_once(
+            app, two, [(horsies.SignalDelivery.BUFFERED, consumed), (horsies.SignalDelivery.DELIVERED, consumed)]
+        )
         # full's history is blocked by the untaken reply-signal history defect (the strict xfail test below).
 
         # The held and priced task runs each have one completed attempt.

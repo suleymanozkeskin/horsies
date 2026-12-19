@@ -98,10 +98,15 @@ async def check_children_cancelled(app: horsies.AsyncHorsies, tree: Tree) -> Non
         )
 
 
-async def check_publish_never_ran(app: horsies.AsyncHorsies, tree: Tree) -> None:
-    """The unstarted node `publish` of an ended run reads SKIPPED and made no run."""
+async def check_publish_never_ran(app: horsies.AsyncHorsies, prog: pipeline.Program, tree: Tree) -> None:
+    """The unstarted node `publish` of an ended run reads SKIPPED, has no run, and made no task run."""
     skipped = [s for s in await inv.steps(app, tree.root) if getattr(s, 'node', None) == 'publish']
     assert len(skipped) == 1 and isinstance(skipped[0], horsies.StepSkipped), f'{tree.label}: publish node {skipped}'
+    assert await inv.step_run_id(app, tree.root, 'publish', prog.publish) is None, f'{tree.label}: publish made a run'
+    found = await app.step(tree.root, 'publish', prog.publish)
+    assert isinstance(found, horsies.Found) and isinstance(found.value.outcome, horsies.NotCompleted) and isinstance(
+        found.value.outcome.reason, horsies.NodeSkipped
+    ), found
 
 
 async def check_lineage(app: horsies.AsyncHorsies, prog: pipeline.Program, tree: Tree) -> None:
@@ -244,7 +249,7 @@ async def test_ctl_01_pipeline_graphs_with_child_graphs_and_a_child_durable_func
         )
         for tree in (p2, p3, p4, p5):
             await check_children_cancelled(app, tree)
-            await check_publish_never_ran(app, tree)
+            await check_publish_never_ran(app, prog, tree)
         for run, step, definition in (
             (p2.root, 'extract', prog.extract),
             (p2.transform, 'clean', prog.clean),
@@ -269,6 +274,9 @@ async def test_ctl_01_pipeline_graphs_with_child_graphs_and_a_child_durable_func
         for tree in (p2, p3, p4, p5):
             causes = await inv.state_causes(app, tree.root)
             assert not any(c in pause_cycle for c in causes), f'{tree.label}: paused without a command: {causes}'
+
+        # Pause and resume change state: no CommandAppliedEvent is written for a state-changing command.
+        assert inv.events_of(await inv.history(app, p1.root), horsies.CommandAppliedEvent) == [], 'P1 command events'
 
         # The publish node of P1 recorded no start before the resume.
         publish_step = await app.step(p1.root, 'publish', prog.publish)
@@ -503,6 +511,13 @@ async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_sta
         assert all(kind in first_record for kind in order), first_record
         assert [first_record[kind] for kind in order] == sorted(first_record[kind] for kind in order), first_record
         assert first_record[horsies.StepKind.CHILD] < paused_at, first_record
+        assert first_record[horsies.StepKind.WAIT_FOR_FIRST] > resumed_at, first_record
+        child_succeeded = [
+            i for i, (_, e) in enumerate(events)
+            if isinstance(e, horsies.StepRecordedEvent) and e.kind is horsies.StepKind.CHILD
+            and e.state is horsies.StepStateCode.SUCCEEDED
+        ]
+        assert child_succeeded and all(i > resumed_at for i in child_succeeded), f'C1: child records {child_succeeded}, resumed {resumed_at}'
         verify_id = await inv.step_run_id(app, c1, 2, prog.verify)
         assert verify_id is not None
         verify_events = await inv.history(app, prog.verify.ref(verify_id))
@@ -517,8 +532,11 @@ async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_sta
         events = await inv.history(app, c2)
         paused_at = cause_position(events, horsies.StateChangeCause.PAUSED_BY_OPERATOR)
         deadline_at = cause_position(events, horsies.StateChangeCause.ENDING_BY_DEADLINE)
+        accepted_at = position_of(events, horsies.SignalAcceptedEvent)
         consumed_at = position_of(events, horsies.SignalConsumedEvent)
-        assert paused_at < consumed_at < deadline_at, f'C2: paused {paused_at}, Evidence consumed {consumed_at}, deadline {deadline_at}'
+        assert paused_at < accepted_at < consumed_at < deadline_at, (
+            f'C2: paused {paused_at}, Evidence accepted {accepted_at}, consumed {consumed_at}, deadline {deadline_at}'
+        )
         assert horsies.StateChangeCause.RESUMED_BY_OPERATOR not in await inv.state_causes(app, c2)
 
         # C3 history: cancelled while paused, with its wait cancelled; no signal was taken.
@@ -544,8 +562,8 @@ async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_sta
             )
 
         # signals_once, effects_once, bodies_bounded, history_matches_effects, lineage, no_stuck_run.
-        await inv.check_signals_once(app, c1, [horsies.SignalDelivery.BUFFERED])
-        await inv.check_signals_once(app, c2, [horsies.SignalDelivery.DELIVERED])
+        await inv.check_signals_once(app, c1, [(horsies.SignalDelivery.BUFFERED, inv.SignalResolution.CONSUMED)])
+        await inv.check_signals_once(app, c2, [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
         await inv.check_signals_once(app, c3, [])
         inv.check_effects_once(url, {'assess': {'C1', 'C2', 'C3'}, 'verify': {'C1'}, 'settle': {'C1'}})
         starts = {(stage, label): 1 for stage in ('assess', 'verify') for label in ('C1', 'C2', 'C3')}

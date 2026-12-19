@@ -12,6 +12,7 @@ import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta
+from enum import Enum
 from typing import Any, Final
 
 import horsies
@@ -158,28 +159,62 @@ async def draining_children(app: horsies.AsyncHorsies) -> list[horsies.ChildProc
     ]
 
 
-async def check_signals_once(app: horsies.AsyncHorsies, run: Any, expected: list[horsies.SignalDelivery]) -> None:
-    """signals_once: the accepted signals of a run, in order, each consumed or not-consumed exactly once after its
-    acceptance, in event order and per signal name."""
+class SignalResolution(Enum):
+    """How one accepted signal resolves: consumed by a wait, or left in the buffer at the end."""
+
+    CONSUMED = 'CONSUMED'
+    NOT_CONSUMED_AT_END = 'NOT_CONSUMED_AT_END'
+
+
+async def check_signals_once(
+    app: horsies.AsyncHorsies, run: Any, expected: list[tuple[horsies.SignalDelivery, SignalResolution]]
+) -> None:
+    """signals_once: the accepted signals of a run, in order, each with its delivery and its expected resolution,
+    resolved exactly once after its acceptance, in event order and per signal name."""
     events = await history(app, run)
-    accepted = [e.delivery for e in events_of(events, horsies.SignalAcceptedEvent)]
-    assert accepted == expected, f'{run.id}: accepted {accepted}, expected {expected}'
+    accepted_events = events_of(events, horsies.SignalAcceptedEvent)
+    accepted = [e.delivery for e in accepted_events]
+    expected_deliveries = [delivery for delivery, _ in expected]
+    assert accepted == expected_deliveries, f'{run.id}: accepted {accepted}, expected {expected_deliveries}'
+    expected_consumed: Counter[str] = Counter()
+    expected_left: Counter[str] = Counter()
+    for (_, resolution), event in zip(expected, accepted_events, strict=True):
+        match resolution:
+            case SignalResolution.CONSUMED:
+                expected_consumed[event.signal] += 1
+            case SignalResolution.NOT_CONSUMED_AT_END:
+                expected_left[event.signal] += 1
     accepted_by_name: Counter[str] = Counter()
-    resolved_by_name: Counter[str] = Counter()
-    consumed = events_of(events, horsies.SignalConsumedEvent)
+    consumed_by_name: Counter[str] = Counter()
+    left_by_name: Counter[str] = Counter()
+    consumed: list[horsies.SignalConsumedEvent] = []
     for _, event in events:
         match event:
             case horsies.SignalAcceptedEvent():
                 accepted_by_name[event.signal] += 1
-            case horsies.SignalConsumedEvent() | horsies.SignalNotConsumedAtEndEvent():
-                assert accepted_by_name[event.signal] > resolved_by_name[event.signal], (
-                    f'{run.id}: {type(event).__name__} for signal {event.signal!r} has no earlier accepted signal: '
+            case horsies.SignalConsumedEvent():
+                assert accepted_by_name[event.signal] > consumed_by_name[event.signal] + left_by_name[event.signal], (
+                    f'{run.id}: SignalConsumed for signal {event.signal!r} has no earlier accepted signal: {event}'
+                )
+                consumed_by_name[event.signal] += 1
+                consumed.append(event)
+            case horsies.SignalNotConsumedAtEndEvent():
+                assert accepted_by_name[event.signal] > consumed_by_name[event.signal] + left_by_name[event.signal], (
+                    f'{run.id}: SignalNotConsumedAtEnd for signal {event.signal!r} has no earlier accepted signal: '
                     f'{event}'
                 )
-                resolved_by_name[event.signal] += 1
-    assert resolved_by_name == accepted_by_name, (
-        f'{run.id}: accepted {dict(accepted_by_name)} but resolved {dict(resolved_by_name)}'
+                left_by_name[event.signal] += 1
+    assert consumed_by_name == expected_consumed, (
+        f'{run.id}: consumed {dict(consumed_by_name)}, expected {dict(expected_consumed)}'
     )
+    assert left_by_name == expected_left, (
+        f'{run.id}: left at end {dict(left_by_name)}, expected {dict(expected_left)}'
+    )
+    for name, count in accepted_by_name.items():
+        assert consumed_by_name[name] + left_by_name[name] == count, (
+            f'{run.id}: {count} accepted {name!r} signals, '
+            f'{consumed_by_name[name] + left_by_name[name]} resolved'
+        )
     assert len({e.step for e in consumed}) == len(consumed), f'{run.id}: one step consumed two signals: {consumed}'
 
 
@@ -364,10 +399,13 @@ def check_attempt_sequence(facts: tuple[Any, ...], *, subject: str) -> None:
         previous_end = ended
 
 
-def check_lost_then_retried(facts: tuple[Any, ...], *, worker: horsies.WorkerId, subject: str) -> int:
+def check_lost_then_retried(
+    facts: tuple[Any, ...], *, worker: horsies.WorkerId, subject: str, last_completed: bool = True
+) -> int:
     """crash_traceable: every attempt that the kill ended reads ATTEMPT_LOST_WITH_WORKER, ended by recovery, on the
-    killed worker; the last attempt is not a loss. Gives the number of lost attempts. Also checks the attempt
-    order and no_overlap facts."""
+    killed worker; the last attempt is not a loss. It is AttemptCompleted when `last_completed` is true (the
+    default), and a failure end otherwise. Gives the number of lost attempts. Also checks the attempt order and
+    no_overlap facts."""
     assert facts, f'{subject}: no attempts'
     check_attempt_sequence(facts, subject=subject)
     lost = 0
@@ -383,6 +421,12 @@ def check_lost_then_retried(facts: tuple[Any, ...], *, worker: horsies.WorkerId,
     assert not (
         isinstance(last.end, horsies.AttemptEndedByHorsies) and last.end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
     ), f'{subject}: the last attempt is a loss: {last}'
+    if last_completed:
+        assert isinstance(last.end, horsies.AttemptCompleted), f'{subject}: the last attempt did not complete: {last}'
+    else:
+        assert not isinstance(last.end, horsies.AttemptCompleted), (
+            f'{subject}: the last attempt completed, expected a failure end: {last}'
+        )
     return lost
 
 

@@ -21,6 +21,7 @@ from tests.e2e.scenarios.helpers_j import (
     attempts_of_run,
     helper_pids,
     starts_of,
+    wait_child_modes,
     wait_process_gone,
 )
 from tests.e2e.scenarios.mix import STEP_BOUND, lost_wake_up_codes, send_task, start_run, task_step_run, wait_body_starts
@@ -146,6 +147,10 @@ async def test_mod_01_a_page_that_kills_its_child_process_costs_its_neighbours_o
         retry_pids = {key: starts_of(scenario.url, *key)[-1].pid for key in lost}
         assert len(set(retry_pids.values())) == len(retry_pids), f'retries share a process: {retry_pids}'
         assert not set(retry_pids.values()) & set(first_pids.values()), 'a retry ran in the child that died'
+        await wait_child_modes(
+            app, worker.pid, set(retry_pids.values()), horsies.ExecutionKind.ISOLATED,
+            what=f'{mode.value}: the retries run on isolated seats',
+        )
 
         ledger.open_gate(scenario.url, RELEASE_GATE)
         rendered = await app.wait(job, max_wait=DEATH_BOUND)

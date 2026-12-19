@@ -100,7 +100,7 @@ async def test_ver_03_workers_serve_the_versions_they_register_a_move_replays_fi
         # restarts on version 2. The parent stays on version 1.
         worker_a.terminate()
         worker_a2 = worker('worker-a2', (1, 2))
-        await live_worker_id(app, worker_a2.pid)
+        a2_id = await live_worker_id(app, worker_a2.pid)
         started = await app.start(everything.price_family, Label(label='F'))
         assert isinstance(started, horsies.Started), started
         f_run = started.run
@@ -111,6 +111,12 @@ async def test_ver_03_workers_serve_the_versions_they_register_a_move_replays_fi
         child = await child_run(app, f_run, child_number, everything.price_runs[2], what='the child of F')
         child_ref = everything.price_runs[2].ref(child.id)
         await wait_suspended_in(app, child_ref, horsies.StepKind.WAIT_FOR_FIRST, what='the child of F waiting for Go')
+        child_wake_workers = {
+            e.worker for e in inv.events_of(await inv.history(app, child_ref), horsies.WakeUpEndedEvent)
+        }
+        assert child_wake_workers and child_wake_workers <= {b_id, a2_id}, (
+            f'the v2 child wake-ups ran on {child_wake_workers}, expected workers serving v2: B {b_id} or A2 {a2_id}'
+        )
         child_state = await app.state(child_ref)
         f_state = await app.state(f_run)
         assert isinstance(child_state, horsies.Found) and isinstance(f_state, horsies.Found), (child_state, f_state)
@@ -121,7 +127,9 @@ async def test_ver_03_workers_serve_the_versions_they_register_a_move_replays_fi
         assert f_end == horsies.Completed(Priced(label='F-child', code_version=2)), f_end
 
         # Version 3 is registered by worker B's replacement: the move of Q is recorded, and the replay on version 3
-        # (another first step) refuses it; Q goes on and ends on version 1.
+        # (another first step) refuses it; Q goes on and ends on version 1. Worker A2 is stopped first: it also serves
+        # version 1 and could claim Q's continuation, while the assertion expects worker B2 only.
+        worker_a2.terminate()
         worker_b.terminate()
         worker_b2 = worker('worker-b2', (1, 2, 3))
         b2_id = await live_worker_id(app, worker_b2.pid)
@@ -178,7 +186,7 @@ async def test_ver_03_workers_serve_the_versions_they_register_a_move_replays_fi
 
         # signals_once and lineage.
         for run in (p_run, v2_run, q_run, r_run, child_ref, f_run):
-            await inv.check_signals_once(app, run, [horsies.SignalDelivery.DELIVERED])
+            await inv.check_signals_once(app, run, [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
         for run in (p_run, v2_run, q_run, r_run, f_run):
             await inv.check_origin(app, run, horsies.SentByCaller())
         await inv.check_origin(app, child_ref, horsies.SentByRun(run=f_run.id, step=child_number))

@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import replace
+from dataclasses import fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Final
+
+from pydantic import BaseModel
 
 import pytest
 
@@ -169,8 +171,30 @@ NEAR_LIMIT_BLOB: Final = blob_of(LIMIT - NEAR_LIMIT_MARGIN_BYTES)
 
 
 def types_equal(read: object, expected: object) -> bool:
-    """Equality that also needs the same type: a float 3.5 is not an int, a frozenset is not a list."""
-    return read == expected and type(read) is type(expected)
+    """Equality that also needs the same type at every level: a float 3.5 is not an int, a frozenset is not a list, and
+    collections, dataclasses and pydantic models are compared element by element and field by field."""
+    if type(read) is not type(expected):
+        return False
+    if isinstance(expected, dict):
+        if not isinstance(read, dict) or list(read.keys()) != list(expected.keys()):
+            return False
+        return all(types_equal(read[key], value) for key, value in expected.items())
+    if isinstance(expected, (list, tuple)):
+        if not isinstance(read, (list, tuple)) or len(read) != len(expected):
+            return False
+        return all(types_equal(a, b) for a, b in zip(read, expected, strict=True))
+    if isinstance(expected, (set, frozenset)):
+        if not isinstance(read, (set, frozenset)) or len(read) != len(expected):
+            return False
+        return all(types_equal(a, b) for a, b in zip(sorted(read, key=repr), sorted(expected, key=repr), strict=True))
+    if is_dataclass(expected) and not isinstance(expected, type):
+        return all(types_equal(getattr(read, field.name), getattr(expected, field.name)) for field in fields(expected))
+    if isinstance(expected, BaseModel):
+        return all(
+            types_equal(getattr(read, name), getattr(expected, name))
+            for name in type(expected).model_fields
+        )
+    return read == expected
 
 
 def check_echo_types(echo: EchoOut) -> None:

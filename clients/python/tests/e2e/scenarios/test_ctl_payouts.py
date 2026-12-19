@@ -350,6 +350,8 @@ async def test_ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_ope
                 app, batch.root, horsies.RunEndKind.FAILED, horsies.SystemFailure,
                 horsies.WorkflowFailureCause.FAILED_BY_OPERATOR,
             )
+            event = await inv.end_event(app, batch.root)
+            assert event.cause is horsies.WorkflowFailureCause.FAILED_BY_OPERATOR, event
             causes = await inv.state_causes(app, batch.root)
             assert horsies.StateChangeCause.ENDING_BY_OPERATOR_FAIL in causes, f'{batch.label}: {causes}'
         for batch in late:
@@ -357,6 +359,8 @@ async def test_ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_ope
                 app, batch.root, horsies.RunEndKind.DEADLINE_PASSED, horsies.DeadlinePassed,
                 horsies.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED,
             )
+            event = await inv.end_event(app, batch.root)
+            assert event.cause is horsies.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED, event
             causes = await inv.state_causes(app, batch.root)
             assert horsies.StateChangeCause.ENDING_BY_DEADLINE in causes, f'{batch.label}: {causes}'
         for batch in (*failed, *late):

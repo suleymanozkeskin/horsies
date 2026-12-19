@@ -58,6 +58,15 @@ async def test_mod_03_the_wake_up_time_limit_stops_an_inline_step_and_the_body_h
         # outcome_everywhere
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
         await check_fresh_app_reads(prog.definitions, scenario.url, [(root, end)])
+        inline_steps = [s for s in await inv.steps(app, root) if s.kind is horsies.StepKind.INLINE_TASK]
+        assert len(inline_steps) == 2, inline_steps
+        long_step = await app.step(root, inline_steps[1].number, prog.nap)
+        assert isinstance(long_step, horsies.Found), long_step
+        long_outcome = long_step.value.outcome
+        assert isinstance(long_outcome, horsies.NotCompleted) and isinstance(
+            long_outcome.reason, horsies.SystemFailure
+        ), long_outcome
+        assert long_outcome.reason.code is horsies.BuiltInCode.INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT, long_outcome
         # effects_once, bodies_bounded: the long nap started once, never ended, applied nothing; no nap ran twice.
         inv.check_effects_once(scenario.url, {'nap': {nap_key(KEY, 'warm')}})
         inv.check_body_starts(scenario.url, {('nap', nap_key(KEY, 'warm')): 1, ('nap', nap_key(KEY, 'long')): 1})

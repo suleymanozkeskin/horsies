@@ -72,12 +72,23 @@ async def test_mod_04_a_lingering_wake_up_gives_its_only_seat_to_its_step_and_no
             assert attempt.began_at is not None
             worked = (attempt.end.ended_at - attempt.began_at).total_seconds()
             assert worked < STEP_TIMEOUT.total_seconds(), f'{key}: the step ran {worked:.2f} s from its own start'
+            assert attempt.claimed_at <= attempt.began_at, f'{key}: the attempt began before its claim: {attempt}'
+            assert attempt.began_at <= attempt.end.ended_at, f'{key}: the attempt ended before it began: {attempt}'
         # history_matches_effects: every wake-up of both runs ended as a suspend or a clean end, none as a loss; the
-        # lingering wake-ups released their seat by suspending.
+        # lingering wake-ups released their seat by suspending: each runs' suspended wake-up exists, has valid times
+        # and ended at or before the run's end event.
         suspended = 0
         for run, root in roots.items():
-            codes = [e.ended_how for e in inv.events_of(await inv.history(app, root), horsies.WakeUpEndedEvent)]
+            events = await inv.history(app, root)
+            wake_ups = inv.events_of(events, horsies.WakeUpEndedEvent)
+            assert wake_ups, f'{run}: no wake-up ended'
+            assert all(w.began_at <= w.ended_at for w in wake_ups), f'{run}: a wake-up ended before it began: {wake_ups}'
+            codes = [e.ended_how for e in wake_ups]
             assert all(code in ENDINGS_THAT_ARE_NOT_LOSSES for code in codes), f'{run}: {codes}'
-            suspended += codes.count(horsies.WakeUpEndCode.SUSPENDED)
+            suspended_events = [e for e in wake_ups if e.ended_how is horsies.WakeUpEndCode.SUSPENDED]
+            assert suspended_events, f'{run}: no wake-up ended SUSPENDED: no wake-up gave its seat to its step'
+            ended_at = next(at for at, e in events if isinstance(e, horsies.WorkflowRunEndedEvent))
+            assert all(e.ended_at <= ended_at for e in suspended_events), f'{run}: {suspended_events}'
+            suspended += len(suspended_events)
         assert suspended >= 1, 'no wake-up ended SUSPENDED: no wake-up gave its seat to its step'
         await inv.check_no_stuck_run(app)

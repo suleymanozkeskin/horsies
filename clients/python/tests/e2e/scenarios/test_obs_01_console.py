@@ -4,6 +4,7 @@ two notice handlers, every list filter, and ids that no run has."""
 
 from __future__ import annotations
 
+import dataclasses
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any, Final
@@ -100,9 +101,17 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         check_positions_dense(whole)
         runs_in_feed = check_one_start_and_one_end_per_run(whole)
         assert len(runs_in_feed) == 7 + 17, f'{len(runs_in_feed)} runs in the feed'
+        forbidden_payload_fields = {
+            'input', 'output', 'payload', 'value', 'text', 'data', 'error_data', 'result', 'args', 'details',
+        }
         for e in whole:
             text = repr(e.event)
-            assert 'b1' not in text and 'ops' not in text, f'an event carries a payload: {text}'
+            assert "'b1'" not in text and "'ops'" not in text, f'an event carries a payload: {text}'
+            if dataclasses.is_dataclass(e.event):
+                names = {field.name for field in dataclasses.fields(e.event)}
+                assert not (names & forbidden_payload_fields), f'an event carries payload fields: {names}'
+        positions = [e.position.to_text() for e in whole]
+        assert len(positions) == len(set(positions)), 'two feed events share one position'
 
         # Notices: the handler that raises did not stop the handler that records, and the worker went on. Each run that
         # the worker ended has its ended event in the notices, and no notice is an event that the feed lacks.

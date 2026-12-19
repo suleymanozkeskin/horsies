@@ -56,6 +56,12 @@ async def check_attempts(
     facts = await inv.attempts(app, run)
     assert len(facts) == ATTEMPTS[case], f'{case}: {len(facts)} attempts: {facts}'
     assert all(isinstance(a, horsies.AttemptEnded) for a in facts), facts
+    # The body reads the fencing token twice in each attempt and raises if the two reads differ; no attempt may end
+    # with the UNHANDLED_EXCEPTION that such a mismatch would cause.
+    assert not any(
+        isinstance(a.end, horsies.AttemptEndedByHorsies) and a.end.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
+        for a in facts
+    ), f'{case}: an attempt ended with an unhandled exception: {facts}'
     for number, attempt in enumerate(facts[:busy_attempts], start=1):
         assert isinstance(attempt.end, horsies.AttemptFailed) and attempt.end.error.code == BUSY_CODE, (case, number, attempt)
     for number in range(2, len(facts) + 1):
@@ -147,7 +153,12 @@ async def test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output
         assert ends['outlives'] == horsies.Completed(Captured(ref='outlives', attempt=1)), ends['outlives']
         late_end = await app.wait(late.run, max_wait=STEP_BOUND)
         assert isinstance(late_end, horsies.NotCompleted), late_end
-        assert str(late_end.reason.code.value) == 'DEADLINE_PASSED_BEFORE_ATTEMPT', late_end
+        assert isinstance(late_end.reason, horsies.DeadlinePassed), late_end.reason
+        assert late_end.reason.code is horsies.DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, late_end
+        late_state = await app.state(late.run)
+        assert isinstance(late_state, horsies.Found) and late_state.value.state == horsies.RunEnded(
+            end=horsies.RunEndKind.DEADLINE_PASSED
+        ), late_state
         assert await inv.attempts(app, late.run) == (), 'an attempt began after the deadline'
         assert await app.wait(slow.run, max_wait=STEP_BOUND) == horsies.Completed(Held(ref='slow'))
 

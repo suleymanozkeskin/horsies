@@ -75,6 +75,30 @@ def end_text(outcome: object) -> str:
             raise AssertionError(f'an outcome that no child of the audit has: {outcome!r}')
 
 
+def outcome_signature(outcome: object) -> str:
+    """The exact outcome form: Completed, or NotCompleted with its reason class and code."""
+    match outcome:
+        case horsies.Completed():
+            return 'Completed'
+        case horsies.NotCompleted(reason):
+            return f'NotCompleted({type(reason).__name__}, {reason.code.value})'
+        case _:
+            raise AssertionError(f'an outcome that no child of the audit has: {outcome!r}')
+
+
+def end_event_cause(outcome: object) -> object:
+    """The cause that the run's WorkflowRunEndedEvent carries for this outcome."""
+    match outcome:
+        case horsies.Completed():
+            return None
+        case horsies.NotCompleted(horsies.EndJoinNotMet()):
+            return horsies.WorkflowFailureCause.END_JOIN_NOT_MET
+        case horsies.NotCompleted(reason):
+            return reason.code
+        case _:
+            raise AssertionError(f'an outcome that no child of the audit has: {outcome!r}')
+
+
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODE_PARAMS)
@@ -133,9 +157,13 @@ async def test_cmp_03_audit_graph_reads_every_end_of_child_graphs_and_child_dura
             assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(end=kind), f'{name}: {state}'
             event = await inv.end_event(app, child)
             assert event.end is kind, f'{name}: end event {event}'
+            assert event.cause == end_event_cause(waited), f'{name}: end event cause {event.cause!r}, wait {waited}'
             node = await app.step(root, name, definition_of(prog, name))
             assert isinstance(node, horsies.Found), node
             assert end_text(node.value.outcome) == text, f'{name}: node outcome {node.value.outcome}'
+            assert outcome_signature(node.value.outcome) == outcome_signature(waited), (
+                f'{name}: node outcome {node.value.outcome}, wait {waited}'
+            )
             assert isinstance(node.value.facts, horsies.StepEnded) and node.value.facts.end is kind, f'{name}: {node.value.facts}'
             child_outcomes.append((child, waited))
         join_node = await app.step(root, 'g_join', prog.join_graph)

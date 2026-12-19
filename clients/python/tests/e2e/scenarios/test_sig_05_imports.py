@@ -16,7 +16,7 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers
 from tests.e2e.scenarios.helpers_a import check_fresh_app_reads
-from tests.e2e.scenarios.helpers_f import check_cancelled_by_reads, child_ref, start_workflow, wait_body_started, wait_end
+from tests.e2e.scenarios.helpers_f import child_ref, start_workflow, wait_body_started, wait_end
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.gated import Done, gate_name
 from tests.e2e.scenarios.programs.imports import (
@@ -83,15 +83,14 @@ async def test_sig_05_end_requests_reach_durable_parents_with_every_kind_of_open
             await wait_end(app, kids[job]['keep'])
 
         for job, root in roots.items():
-            cancel_code, _ = END_OF[job]
-            await check_cancelled_by_reads(app, root, cancel_code)
-            if job == 'JA':  # (the history of a run that the window ended is the bug test below)
-                await inv.check_workflow_not_completed(
-                    app, root, horsies.RunEndKind.CANCELLED, horsies.Cancelled, cancel_code
-                )
-                events = await inv.history(app, root)
-                assert len(inv.events_of(events, horsies.EndRequestedEvent)) == 1, f'{job}: end requests recorded'
-                assert (await inv.state_causes(app, root)).count(END_OF[job][1]) == 1, job
+            cancel_code, ending_cause = END_OF[job]
+            await inv.check_workflow_not_completed(
+                app, root, horsies.RunEndKind.CANCELLED, horsies.Cancelled, cancel_code
+            )
+            events = await inv.history(app, root)
+            assert len(inv.events_of(events, horsies.EndRequestedEvent)) == 1, f'{job}: end requests recorded'
+            assert (await inv.state_causes(app, root)).count(ending_cause) == 1, job
+            if job == 'JA':
                 flush_steps = [
                     s for s in await inv.steps(app, root)
                     if isinstance(s, horsies.StepEnded) and s.kind is horsies.StepKind.TASK

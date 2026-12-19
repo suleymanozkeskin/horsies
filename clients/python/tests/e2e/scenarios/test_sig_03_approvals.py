@@ -110,7 +110,7 @@ async def test_sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_t
         assert [a.delivery for a in accepted] == [buffered, buffered], accepted
         assert len(inv.events_of(events, horsies.SignalConsumedEvent)) == 1
         assert len(inv.events_of(events, horsies.SignalNotConsumedAtEndEvent)) == 1
-        await inv.check_signals_once(app, second, [buffered])
+        await inv.check_signals_once(app, second, [(buffered, inv.SignalResolution.NOT_CONSUMED_AT_END)])
         assert len(inv.events_of(await inv.history(app, second), horsies.SignalNotConsumedAtEndEvent)) == 1
 
         # outcome_everywhere, effects_once, bodies_bounded, no_stuck_run.

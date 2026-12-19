@@ -162,28 +162,34 @@ async def check_dag_nodes(app: horsies.AsyncHorsies, prog: Program, run: Any) ->
     return runs
 
 
-def check_join_order(url: str) -> None:
-    """A node began only after every parent that it waits for ended: after the effect of a completed parent, and,
-    for the review, after the last body start of each failed parent; rate_lookup started three times, one retry
-    delay apart."""
+async def check_join_order(app: horsies.AsyncHorsies, url: str, run: Any) -> None:
+    """A node began only after every parent that it waits for ended: after the parent step's end time, and after the
+    effect of a completed parent; for the review, after the step ends of the failed parents too; rate_lookup started
+    three times, one retry delay apart."""
     starts = ledger.start_times(url, 'node')
     applied = ledger.effect_times(url, 'node')
+    ended_steps = {
+        s.node: s.recorded_at for s in await inv.steps(app, run)
+        if isinstance(s, horsies.StepEnded) and s.node is not None
+    }
     for node, (_, parents) in VALUE_SPEC.items():
         first_start = starts[key_of(DAG, node)][0]
         for parent in parents:
             parent_done = applied[key_of(DAG, parent)]
             assert first_start >= parent_done, f'{node} began before its parent {parent} completed'
+            assert first_start >= ended_steps[parent], f'{node} began before its parent {parent} step ended'
     review_start = starts[key_of(DAG, 'review')][0]
     assert review_start >= applied[key_of(DAG, 'merge')], 'review began before merge completed'
+    assert review_start >= ended_steps['merge'], 'review began before merge step ended'
     for failed in FAILED_NODES:
-        assert review_start >= starts[key_of(DAG, failed)][-1], f'review began before {failed} ended'
+        assert review_start >= ended_steps[failed], f'review began before {failed} step ended'
+        assert review_start >= starts[key_of(DAG, failed)][-1], f'review began before {failed} started its last body'
     rate_starts = starts[key_of(DAG, 'rate_lookup')]
     assert len(rate_starts) == RATE_ATTEMPTS, rate_starts
     for earlier, later in zip(rate_starts, rate_starts[1:], strict=False):
         assert later - earlier >= RETRY_DELAY, f'rate_lookup retried after {later - earlier}, the delay is {RETRY_DELAY}'
     for chain_node in ('post_tax', 'ledger_tax'):
         assert key_of(DAG, chain_node) not in starts, f'skipped node {chain_node} started a body'
-    assert review_start >= starts[key_of(DAG, 'bad_tax')][-1]
 
 
 async def check_attempts(app: horsies.AsyncHorsies, url: str, runs: dict[str, Any]) -> None:
@@ -272,7 +278,7 @@ async def test_grf_01_invoice_graphs_run_every_shape_and_every_node_reads_back_i
         starts[('node', key_of(CHAIN, 'c1'))] = 1
         starts[('node', key_of(CHAIN, 'c2'))] = 1
         inv.check_body_starts(scenario.url, starts)
-        check_join_order(scenario.url)
+        await check_join_order(app, scenario.url, dag)
 
         # history_matches_effects.
         await check_attempts(app, scenario.url, dag_runs)
