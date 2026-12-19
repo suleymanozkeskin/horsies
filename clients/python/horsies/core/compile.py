@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, TypedDict, cast
 
 import horsies._core as _core
 from horsies.core.bridge_dict import BridgeDict
-from horsies._class_markers import signal_buffer_limit_of
+from horsies._class_markers import error_code_of, signal_buffer_limit_of
 from horsies._outcome_support import (
     BodyEndClean,
     FailedOutcomeReturned,
@@ -37,6 +37,7 @@ from horsies.core.codec_failures import DecodeFailure
 from horsies.core.exception_text import exception_end_text
 from horsies.core.codec import (
     ValueCodecBridgeAdapter,
+    declared_error_classes,
     decode_bytes,
     encode_value,
     extract_declared_error_payload,
@@ -203,8 +204,10 @@ def compile_app_definitions(
 
     ret_seen: set[tuple[str, str, int | None]] = set()
     retention_classes: list[BridgeDict] = []
-    error_codes_seen: set[str] = set()
-    run_limits_seen: dict[str, BridgeDict] = {}
+    error_codes: list[str] = []
+    error_class_of_code: dict[str, type] = {}
+    run_limits: list[BridgeDict] = []
+    run_limit_ids: set[int] = set()
     tasks_list: list[BridgeDict] = []
     task_checks: list[BridgeDict] = []
     workflows_by_name: dict[str, BridgeDict] = {}
@@ -221,6 +224,18 @@ def compile_app_definitions(
             entry['family'] = family
             retention_classes.append(entry)
 
+    def _add_error_codes(err_type: object) -> None:
+        for cls in declared_error_classes(err_type):
+            code = error_code_of(cls)
+            if code is None:
+                continue
+            known = error_class_of_code.get(code)
+            if known is None:
+                error_class_of_code[code] = cls
+                error_codes.append(code)
+            elif known is not cls:
+                error_codes.append(code)
+
     def _add_run_limit(rl: RunLimit | KeyedRunLimit | None) -> None:
         if rl is None:
             return
@@ -228,8 +243,11 @@ def compile_app_definitions(
             base, scope, key_field = rl, 'WHOLE_LIMIT', None
         else:
             base, scope, key_field = rl._limit, rl._scope, rl._field
-        if base._name not in run_limits_seen:
-            run_limits_seen[base._name] = {
+        if id(base) in run_limit_ids:
+            return
+        run_limit_ids.add(id(base))
+        run_limits.append(
+            {
                 'name': base._name,
                 'initial_max_open': base._initial_max_open,
                 'place_reuse_after_us': None if base._place_reuse_delay is None else td_us(base._place_reuse_delay),
@@ -237,6 +255,7 @@ def compile_app_definitions(
                 'key_field': key_field,
                 'scope': scope,
             }
+        )
 
     for t in definitions._tasks:
         if isinstance(t, Task):
@@ -244,7 +263,7 @@ def compile_app_definitions(
             _add_ret('TASK', retention_of(cast('Task[Any, Any, Any]', t)))
             _add_run_limit(t._run_limit)
             decl_codes = sorted(t._error_map.keys())
-            error_codes_seen.update(decl_codes)
+            _add_error_codes(t._err_type)
             tasks_list.append(
                 {
                     'kind': 'QUEUED',
@@ -269,7 +288,7 @@ def compile_app_definitions(
             )
         elif isinstance(t, DatabaseStepTask):
             decl_codes = sorted(t._error_map.keys())
-            error_codes_seen.update(decl_codes)
+            _add_error_codes(t._err_type)
             tasks_list.append(
                 {
                     'kind': 'DATABASE_STEP',
@@ -294,7 +313,7 @@ def compile_app_definitions(
         wf_impl = cast('WorkflowDefinition', wf)
         _add_ret('WORKFLOW', retention_of(wf_impl))
         _add_run_limit(wf_impl._run_limit)
-        error_codes_seen.update(wf_impl._error_map.keys())
+        _add_error_codes(wf_impl._err_type)
         form = 'DURABLE_FUNCTION' if isinstance(wf, DurableFunction) else 'GRAPH'
         sig_entries: list[BridgeDict] = []
         sig_names: list[str] = []
@@ -350,8 +369,8 @@ def compile_app_definitions(
     app_defs: BridgeDict = {
         'queues': _collect_queue_declarations(definitions),
         'retention_classes': retention_classes,
-        'error_codes': sorted(error_codes_seen),
-        'run_limits': list(run_limits_seen.values()),
+        'error_codes': sorted(error_codes),
+        'run_limits': run_limits,
         'tasks': tasks_list,
         'workflows': list(workflows_by_name.values()),
         'workflow_versions': workflow_versions,
