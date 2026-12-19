@@ -729,7 +729,7 @@ pub enum EncodedWorkflowRunRef {
 
 /// A run ref of any kind, with its values left encoded: a task run, a durable-function run or a graph run. The
 /// variant says which kind the run has.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AnyRunRef {
     Task(EncodedTaskRunRef),
     DurableFunction(EncodedDurableRunRef),
