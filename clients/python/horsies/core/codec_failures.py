@@ -173,7 +173,7 @@ class NoUnionBranch:
         return f'no union branch matched {self.found}: {"; ".join(self.tried)}'
 
 
-type DecodeFailure = BytesNotJson | WrongJsonKind | MemberMissing | ValueRefused | NoUnionBranch
+type DecodeFailure = BytesNotJson | WrongJsonKind | MemberMissing | ValueRefused | NoUnionBranch | MemberNotInType
 
 
 def decode_failure_of_encode(failure: EncodeFailure) -> ValueRefused:

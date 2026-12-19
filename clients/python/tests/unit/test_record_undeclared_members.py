@@ -1,6 +1,6 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
-"""A record with a member that its type does not name is refused at encode with the path of the member. It is never
-dropped. Decoding of stored values is not covered here: it is unchanged."""
+"""A record with a member that its type does not name is refused at encode with the path of the member, and at decode
+with the same failure. A union therefore picks the record whose fields the value has."""
 
 from __future__ import annotations
 
@@ -10,8 +10,19 @@ import pydantic
 import pytest
 
 from horsies import Err, Ok
-from horsies.core.codec import encode_value
+from horsies.core.codec import decode_parsed, encode_value
 from horsies.core.codec_failures import MemberNotInType
+
+
+@dataclass
+class WorkOut:
+    path: str
+
+
+@dataclass
+class RunSummary:
+    path: str
+    entries: tuple[str, ...]
 
 
 @dataclass
@@ -87,3 +98,44 @@ def test_a_pydantic_model_with_an_attribute_set_around_its_fields_is_refused_wit
     model = LineModel(quantity=1)
     object.__setattr__(model, 'note', 'x')
     assert _refused_path(model) == 'note'
+
+
+def test_a_union_of_two_records_decodes_to_the_member_that_names_every_key() -> None:
+    decoded = decode_parsed({'path': 'a', 'entries': ['x']}, WorkOut | RunSummary)
+    assert isinstance(decoded, Ok), decoded
+    assert decoded.value == RunSummary(path='a', entries=('x',))
+    decoded_small = decode_parsed({'path': 'a'}, WorkOut | RunSummary)
+    assert isinstance(decoded_small, Ok), decoded_small
+    assert decoded_small.value == WorkOut(path='a')
+
+
+@pytest.mark.parametrize(
+    ('value', 'tp', 'member'),
+    [
+        pytest.param({'path': 'a', 'entries': ['x']}, WorkOut, 'entries', id='dataclass'),
+        pytest.param({'quantity': 1, 'note': 'x'}, LineModel, 'note', id='pydantic'),
+    ],
+)
+def test_a_record_decoder_refuses_a_key_that_its_type_does_not_name(value: object, tp: object, member: str) -> None:
+    decoded = decode_parsed(value, tp)
+    assert isinstance(decoded, Err), decoded
+    assert isinstance(decoded.error, MemberNotInType), decoded.error
+    assert decoded.error.path == member
+
+
+def test_an_open_mapping_decoder_still_accepts_any_key() -> None:
+    decoded = decode_parsed({'anything': 1}, dict[str, int])
+    assert isinstance(decoded, Ok), decoded
+    assert decoded.value == {'anything': 1}
+
+
+def test_a_typed_dict_decoder_refuses_a_key_that_its_type_does_not_name() -> None:
+    from typing import TypedDict
+
+    class Ticket(TypedDict):
+        seat: int
+
+    decoded = decode_parsed({'seat': 1, 'extra': 2}, Ticket)
+    assert isinstance(decoded, Err), decoded
+    assert isinstance(decoded.error, MemberNotInType), decoded.error
+    assert decoded.error.path == 'extra'

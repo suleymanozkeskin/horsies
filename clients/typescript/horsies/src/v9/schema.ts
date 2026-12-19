@@ -628,6 +628,12 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
         out[key] = revived.value;
       }
 
+      for (const key of Object.keys(record)) {
+        if (!Object.hasOwn(kind.fields, key)) {
+          return doesNotFit(`${path}.${key}`, `no member: the schema names ${Object.keys(kind.fields).join(", ") || "no members"}`);
+        }
+      }
+
       // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
       return schemaOk(out as T);
     }

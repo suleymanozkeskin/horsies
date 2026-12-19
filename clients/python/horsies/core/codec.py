@@ -922,8 +922,15 @@ def _decode_structured_type(
     if dataclasses.is_dataclass(tp):
         return _decode_dataclass(value, tp, error_map=error_map)
     if _is_pydantic_model_class(tp):
+        if isinstance(value, dict):
+            # SAFETY: `isinstance(value, dict)` above; every key of a JSON object is a string, and `model_fields` declares the names that the model accepts.
+            raw = cast('dict[str, object]', value)
+            declared = set(cast('Mapping[str, object]', getattr(tp, 'model_fields')).keys())
+            for key in raw:
+                if key not in declared:
+                    return Err(MemberNotInType(str(key)))
         try:
-            return Ok(tp.model_validate(value))
+            return Ok(tp.model_validate(cast('object', value)))
         except ValueError as err:  # pydantic `ValidationError` is a `ValueError`: the model refuses the content
             return Err(ValueRefused(tp.__name__, f'{tp.__name__} validation failed: {model_problems(err)}'))
     raise HorsiesDefect('codec.decode', f'cannot decode into unsupported type {tp.__name__}: registration did not check it')
@@ -998,6 +1005,9 @@ def _decode_typed_dict(
     d = cast('dict[str, object]', value)
     hints = _safe_type_hints(tp)
     required_keys: frozenset[str] = getattr(tp, '__required_keys__', frozenset())
+    for key in d:
+        if key not in hints:
+            return Err(MemberNotInType(str(key)))
     # SAFETY: the values are decoded user values: the field types of a TypedDict are known only at run time.
     out: dict[str, object] = {}
     for key in required_keys:
@@ -1025,10 +1035,15 @@ def _decode_dataclass(
     # SAFETY: `isinstance(value, dict)` above; every key read is a dataclass field name and each value goes to `decode_parsed`.
     d = cast('dict[str, object]', value)
     hints = _safe_type_hints(tp)
+    # SAFETY: every caller passes a dataclass class (`dataclasses.is_dataclass` is checked first, or the class is a declared error class); `dataclasses.fields` raises `TypeError` for any other class.
+    fields = dataclasses.fields(cast('Any', tp))
+    declared = {field.name for field in fields}
+    for key in d:
+        if key not in declared:
+            return Err(MemberNotInType(str(key)))
     # SAFETY: the values are decoded user values: the field types of a dataclass are known only at run time.
     kwargs: dict[str, object] = {}
-    # SAFETY: every caller passes a dataclass class (`dataclasses.is_dataclass` is checked first, or the class is a declared error class); `dataclasses.fields` raises `TypeError` for any other class.
-    for field in dataclasses.fields(cast('Any', tp)):
+    for field in fields:
         if not field.init:
             continue
         if field.name in d:

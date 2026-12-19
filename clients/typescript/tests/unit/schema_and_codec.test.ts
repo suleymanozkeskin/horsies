@@ -648,4 +648,16 @@ describe("h.object refuses an input member that its schema does not name", () =>
 
     assert.ok(!result.ok && result.error.message.startsWith("$.inner.m: "));
   });
+
+  it("a decoded value with an unnamed member does not fit, and names the member", () => {
+    const result = fromWireJsonValueResult(schema, { a: 1, extra: 2 });
+
+    assert.equal(result.ok, false);
+    assert.ok(!result.ok && result.error.kind === "VALUE_DOES_NOT_FIT" && result.error.message.startsWith("$.extra: "));
+  });
+
+  it("a decoded value with exactly the named members fits", () => {
+    assert.deepEqual(fromWireJsonValueResult(schema, { a: 1 }), { ok: true, value: { a: 1 } });
+    assert.deepEqual(fromWireJsonValueResult(schema, { a: 1, note: "x" }), { ok: true, value: { a: 1, note: "x" } });
+  });
 });
