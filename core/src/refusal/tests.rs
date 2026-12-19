@@ -331,10 +331,11 @@ fn domain_classes_4() -> Vec<ClassSample> {
                 cause: CallerStatementCause::Transient(TransientCode::DatabaseTransactionConflict),
             },
         ),
+        ("COMMAND_ID_REUSED", RefusalKind::CommandIdReused),
     ]
 }
 
-/// One value of each of the 55 domain and recovery classes, with its v9 code.
+/// One value of each of the 56 domain and recovery classes, with its v9 code.
 pub(crate) fn one_of_each_domain_class() -> Vec<ClassSample> {
     [
         domain_classes_1(),
@@ -476,7 +477,7 @@ fn the_classes_are_the_three_groups_and_the_55_domain_classes() {
     every_code.sort_unstable();
     expected.sort_unstable();
     assert_eq!(every_code, expected);
-    assert_eq!(V9_DOMAIN_CLASSES.len() + 3, 61);
+    assert_eq!(V9_DOMAIN_CLASSES.len() + 3, 62);
 }
 
 #[test]

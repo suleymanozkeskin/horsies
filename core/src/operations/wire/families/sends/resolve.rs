@@ -271,7 +271,7 @@ pub(crate) struct TaskRerunSource {
 /// The name and the scope of a run limit.
 static RUN_LIMIT_BINDING: TypedStatement = TypedStatement::new(
     "wire_task_rerun_run_limit",
-    "SELECT name, scope FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
+    "SELECT name, scope, key_field FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
     &[ParameterType::Int4],
 );
 
@@ -330,7 +330,15 @@ pub(crate) async fn task_rerun_source(
                 column(&row, &RUN_LIMIT_BINDING, "name").map_err(|error| error.failure(&site))?;
             let scope: i16 =
                 column(&row, &RUN_LIMIT_BINDING, "scope").map_err(|error| error.failure(&site))?;
-            Some(rerun_limit_of(name, scope, run.limit_key_digest, &site)?)
+            let key_field: Option<String> = column(&row, &RUN_LIMIT_BINDING, "key_field")
+                .map_err(|error| error.failure(&site))?;
+            Some(rerun_limit_of(
+                name,
+                scope,
+                key_field,
+                run.limit_key_digest,
+                &site,
+            )?)
         }
     };
     Ok(TaskRerunSource {
@@ -371,13 +379,16 @@ pub(crate) async fn rerun_limit_in(
         column(&row, &RUN_LIMIT_BINDING, "name").map_err(|error| error.failure(site))?;
     let scope: i16 =
         column(&row, &RUN_LIMIT_BINDING, "scope").map_err(|error| error.failure(site))?;
-    rerun_limit_of(name, scope, source_key, site).map(Some)
+    let key_field: Option<String> =
+        column(&row, &RUN_LIMIT_BINDING, "key_field").map_err(|error| error.failure(site))?;
+    rerun_limit_of(name, scope, key_field, source_key, site).map(Some)
 }
 
 /// The run limit that a rerun declares, from the binding of its source.
 fn rerun_limit_of(
     name: String,
     scope: i16,
+    key_field: Option<String>,
     source_key: Option<Uuid>,
     site: &CallSite,
 ) -> Result<DeclaredRunLimit, Failure> {
@@ -389,6 +400,7 @@ fn rerun_limit_of(
             limit_name: name,
             scope,
             limit_key_digest,
+            key_field,
         }),
         (RunLimitScope::InputField, None) => Err(Failure::refused(
             RefusalKind::Deploy(DeployCode::RunValueUnreadable),

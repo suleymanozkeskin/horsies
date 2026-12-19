@@ -281,6 +281,7 @@ import type {
   Definitions,
   Duration,
   EncodedError,
+  ErrorDataErased,
   EncodedValue,
   EndHooksStarted,
   FeedEvent,
@@ -375,11 +376,13 @@ function makeEncodedValueV9(bytes: Uint8Array): EncodedValue {
   });
 }
 
-function makeEncodedErrorV9(code: string, dataBytes: Uint8Array | null): EncodedError {
+function makeEncodedErrorV9(code: string, data: Uint8Array | ErrorDataErased | null): EncodedError {
   return Object.freeze({
     kind: "ENCODED_ERROR" as const,
     code,
-    ...(dataBytes !== null && dataBytes.byteLength > 0 ? { data: makeEncodedValueV9(dataBytes) } : {}),
+    ...(data instanceof Uint8Array
+      ? data.byteLength > 0 ? { data: makeEncodedValueV9(data) } : {}
+      : data !== null ? { data } : {}),
   });
 }
 
@@ -1762,7 +1765,7 @@ function decodeWorkflowWaitEnd(
   }
 }
 
-function decodeAttemptEnd(
+export function decodeAttemptEnd(
   item: ReadAttemptsAnsAttemptsItem,
 ): AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled {
   if (item.endedAt === null) {
@@ -1777,9 +1780,14 @@ function decodeAttemptEnd(
   }
 
   if (cause.kind === "declared_error") {
-    const rawData = item.errorData !== null && item.errorData.kind === "decoded" ? item.errorData.value : null;
+    const data =
+      item.errorData === null
+        ? null
+        : item.errorData.kind === "decoded"
+          ? item.errorData.value
+          : Object.freeze({ kind: "ERROR_DATA_ERASED" as const });
 
-    return { kind: "ATTEMPT_FAILED", error: makeEncodedErrorV9(cause.error.code, rawData), endedAt };
+    return { kind: "ATTEMPT_FAILED", error: makeEncodedErrorV9(cause.error.code, data), endedAt };
   }
 
   if (cause.kind === "cancel" || cause.kind === "stopped_at_stop_request") {
@@ -3180,20 +3188,7 @@ export function createHorsiesApp(
       return notWritten(spec, "PAYLOAD_REFUSED", "SIGNAL", err, "payload");
     }
 
-    let workflowName = knownWorkflowName(run) ?? getWorkflowRefMeta(run).expected;
-
-    if (workflowName === null || workflowName === undefined) {
-      // A ref from an id alone has no name; the signal names the workflow of the run, so the call reads it first.
-      const read = encodeReadWorkflowState({ run: workflowRunIdToUuid(run.id), expected: null });
-      const readReply = await unwrapAsync(subject, () => client.runWire(read.meta, read.values));
-
-      if (!readReply.answered) {
-        return failedWrite(refusalFromWireMeta(readReply.meta), spec);
-      }
-
-      workflowName = decodeReadWorkflowStateAnswer(readReply.meta, readReply.values).run.workflowName;
-    }
-
+    const workflowName = knownWorkflowName(run) ?? getWorkflowRefMeta(run).expected;
     const call = encodeSignalWorkflow({
       run: workflowRunIdToUuid(run.id),
       workflow: workflowName,

@@ -278,6 +278,7 @@ enum SourceRunLimit {
         limit_name: String,
         scope: RunLimitScope,
         limit_key_digest: Uuid,
+        key_field: Option<String>,
     },
 }
 
@@ -439,7 +440,8 @@ async fn read_source_row_in(
     let sql = format!(
         "SELECT w.origin, w.state, w.root_workflow_run_id, w.rerun_root_workflow_run_id, \
                 w.input, w.segment, w.limit_key_digest, wv.version, wf.name AS workflow_name, \
-                rl.name AS run_limit_name, wv.run_limit_scope, sn.name AS schedule_name \
+                rl.name AS run_limit_name, rl.key_field AS run_limit_key_field, \
+                wv.run_limit_scope, sn.name AS schedule_name \
          FROM horsies.{run_leaf} w \
          JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
          JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
@@ -480,19 +482,23 @@ fn decode_source(row: &Row, location: WorkflowRunLocation) -> Result<RerunSource
     let origin_code: i16 = source_value(row, "origin")?;
     let state_code: i16 = source_value(row, "state")?;
     let limit_name: Option<String> = source_value(row, "run_limit_name")?;
+    let key_field: Option<String> = source_value(row, "run_limit_key_field")?;
     let scope: Option<i16> = source_value(row, "run_limit_scope")?;
     let key: Option<Uuid> = source_value(row, "limit_key_digest")?;
-    let run_limit = match (limit_name, scope, key) {
-        (None, None, None) => SourceRunLimit::Unlimited,
-        (Some(limit_name), Some(scope), Some(limit_key_digest)) => SourceRunLimit::Limited {
-            limit_name,
-            scope: RunLimitScope::from_i16(scope)
-                .unwrap_or_else(|cause| panic!("workflow run {run}: run limit scope: {cause}")),
-            limit_key_digest,
-        },
-        (name, scope, key) => panic!(
-            "workflow run {run}: run limit {name:?}, scope {scope:?} and key {key:?} break the \
-             run limit CHECKs"
+    let run_limit = match (limit_name, key_field, scope, key) {
+        (None, None, None, None) => SourceRunLimit::Unlimited,
+        (Some(limit_name), key_field, Some(scope), Some(limit_key_digest)) => {
+            SourceRunLimit::Limited {
+                limit_name,
+                scope: RunLimitScope::from_i16(scope)
+                    .unwrap_or_else(|cause| panic!("workflow run {run}: run limit scope: {cause}")),
+                limit_key_digest,
+                key_field,
+            }
+        }
+        (name, key_field, scope, key) => panic!(
+            "workflow run {run}: run limit {name:?}, field {key_field:?}, scope {scope:?} and \
+             key {key:?} break the run limit CHECKs"
         ),
     };
     Ok(RerunSource {
@@ -571,10 +577,12 @@ fn prepare_rerun_start(
             limit_name,
             scope,
             limit_key_digest,
+            key_field,
         } => Some(DeclaredRunLimit {
             limit_name: limit_name.clone(),
             scope: *scope,
             limit_key_digest: rerun_limit_key(*scope, *limit_key_digest),
+            key_field: key_field.clone(),
         }),
     };
     let item = WorkflowStartItem {

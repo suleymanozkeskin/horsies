@@ -387,6 +387,8 @@ pub enum RefusalCode {
     /// transaction was aborted before this call, by an earlier failed call or
     /// by a failed statement of the caller.
     TransactionAlreadyAborted,
+    /// The code of a domain or recovery class of refusal.
+    CommandIdReused,
 }
 
 impl From<TransientCode> for RefusalCode {

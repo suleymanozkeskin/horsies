@@ -149,6 +149,7 @@ from horsies._runs import (
     ChildProcessFacts,
     CreatedByNoRun,
     EncodedError,
+    ErrorDataErased,
     EncodedValue,
     EndedBy,
     EndHookOf,
@@ -626,11 +627,12 @@ def _decode_attempt_end(
     if isinstance(cause, wo.ReadAttemptsAnsAttemptsItemCauseNoCause):
         return AttemptCompleted(ended_at=ended_at)
     if isinstance(cause, wo.ReadAttemptsAnsAttemptsItemCauseDeclaredError):
-        data = (
-            make_encoded_value(item.error_data.value)
-            if isinstance(item.error_data, wo.ReadAttemptsAnsAttemptsItemErrorDataDecoded)
-            else None
-        )
+        if isinstance(item.error_data, wo.ReadAttemptsAnsAttemptsItemErrorDataErased):
+            data: EncodedValue | ErrorDataErased | None = ErrorDataErased()
+        elif isinstance(item.error_data, wo.ReadAttemptsAnsAttemptsItemErrorDataDecoded):
+            data = make_encoded_value(item.error_data.value)
+        else:
+            data = None
         return AttemptFailed(error=EncodedError(code=cause.error.code, data=data), ended_at=ended_at)
     if isinstance(cause, wo.ReadAttemptsAnsAttemptsItemCauseCancel):
         return AttemptCancelled(cause=CancelCause(cause.cause), ended_at=ended_at)

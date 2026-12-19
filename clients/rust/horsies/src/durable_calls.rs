@@ -299,7 +299,7 @@ fn end_wire_of_failed(
     match crate::error_codec::failure_cause_from_str(error_code) {
         Some(cause) => EndWire::SystemFailure {
             cause,
-            detail: error_message.unwrap_or_default(),
+            detail: error_message,
             ended_at: need_ended_at(subject, ended_at),
         },
         None => crate::link::defect(
@@ -1117,9 +1117,27 @@ mod tests {
             Err(StepError::NotCompleted(NotCompleted {
                 reason: StepEndReason::SystemFailure(found),
             })) => {
-                assert_eq!(found.detail, "boom");
+                assert_eq!(found.detail.as_deref(), Some("boom"));
                 assert_eq!(found.ended_at, at());
             }
+            other => panic!("another end: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_system_failure_with_no_message_keeps_no_detail() {
+        register_error::<Declined>();
+        let outcome = DurableStepOutcome::Failed {
+            error_code: "TASK_TIMEOUT".to_owned(),
+            error_message: None,
+            error_data: None,
+            ended_at: Some(at()),
+            deadline_cause: None,
+        };
+        match decode_step_end::<u32, Declined, StepEndReason>(outcome) {
+            Err(StepError::NotCompleted(NotCompleted {
+                reason: StepEndReason::SystemFailure(found),
+            })) => assert_eq!(found.detail, None),
             other => panic!("another end: {other:?}"),
         }
     }

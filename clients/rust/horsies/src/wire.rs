@@ -811,7 +811,10 @@ pub(crate) fn signal_workflow_request<P: Value, R, K>(
     signal: SignalCall<P, R, K>,
 ) -> Result<SignalWorkflowRequest, InvalidCall> {
     let call = CallName::Signal;
-    let workflow = registered_name(call, "run", workflow_name)?;
+    let workflow = match workflow_name.is_empty() {
+        true => None,
+        false => Some(registered_name(call, "run", workflow_name)?),
+    };
     let signal = signal_wire(call, signal)?;
     Ok(SignalWorkflowRequest {
         run: run.to_core(),
@@ -1231,6 +1234,16 @@ mod tests {
     }
 
     #[test]
+    fn a_signal_request_of_an_id_only_ref_carries_no_workflow_name() {
+        const PAID: Signal<Payment, std::convert::Infallible> = Signal::new("paid", 8);
+        let run = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
+            uuid::Uuid::from_u128(9),
+        ));
+        let request = signal_workflow_request(&run, "", PAID.with(payment())).expect("built");
+        assert!(request.workflow.is_none());
+    }
+
+    #[test]
     fn a_signal_or_start_request_holds_the_start_and_the_signal() {
         const PAID: Signal<Payment, std::convert::Infallible> = Signal::new("paid", 8);
         let key = Once::forever("order-1");
@@ -1259,5 +1272,47 @@ mod tests {
             code_of(rerun_task_request(&task, None, &long).map(|_| ())),
             InvalidCallCode::TextSizeOutOfRange
         );
+    }
+
+    #[test]
+    fn every_canonical_key_text_vector_writes_its_bytes() {
+        use std::any::Any;
+        use std::sync::Arc;
+
+        use crate::registry::KeyFn;
+
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../core/tests/fixtures/key_text/vectors.json"
+        ))
+        .expect("the key text fixture is JSON");
+        let vectors = fixture["vectors"].as_array().expect("vectors");
+        let mut accepted = 0usize;
+        for vector in vectors {
+            if vector["refused"].as_bool() == Some(true) {
+                continue;
+            }
+            let name = vector["name"].as_str().expect("a vector name");
+            let expected = vector["key_text"]
+                .as_str()
+                .expect("a key text vector has its key text")
+                .as_bytes();
+            let value = &vector["value"];
+            let bytes = match value {
+                serde_json::Value::String(text) => {
+                    let text = text.clone();
+                    let key = KeyFn::Text(Arc::new(move |_: &dyn Any| Some(text.clone())));
+                    limit_key_json_of(CallName::Send, &key, &()).expect("a text key")
+                }
+                serde_json::Value::Number(number) => {
+                    let number = number.as_i64().expect("an integer key vector");
+                    let key = KeyFn::Int(Arc::new(move |_: &dyn Any| Some(number)));
+                    limit_key_json_of(CallName::Send, &key, &()).expect("an integer key")
+                }
+                other => panic!("{name}: the fixture has an unlisted key value {other:?}"),
+            };
+            assert_eq!(bytes, expected, "{name}");
+            accepted += 1;
+        }
+        assert_eq!(accepted, 6, "the fixture lists six accepted key vectors");
     }
 }

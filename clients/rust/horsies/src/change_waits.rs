@@ -620,8 +620,8 @@ fn failed_read(
             Some(cause) => EndRead::Other(EndWire::SystemFailure {
                 cause,
                 detail: match failure.message {
-                    horsies_core::host::FailureMessage::Given(text) => text,
-                    horsies_core::host::FailureMessage::NotGiven => String::new(),
+                    horsies_core::host::FailureMessage::Given(text) => Some(text),
+                    horsies_core::host::FailureMessage::NotGiven => None,
                 },
                 ended_at,
             }),

@@ -92,7 +92,7 @@ pub(super) fn request(
 ) -> SignalSendRequest {
     SignalSendRequest {
         target: at(h, run),
-        expected_workflow_name: workflow.to_owned(),
+        expected_workflow_name: Some(workflow.to_owned()),
         signal_name: name.to_owned(),
         payload: payload.to_vec(),
         match_key: SignalMatchKey::NoKey,
@@ -1045,7 +1045,7 @@ async fn sender_asks(
 ) -> Result<DurableBodyResult, DurableBodyError> {
     let ask = SignalSendRequest {
         target: peer_at,
-        expected_workflow_name: "dur.peer".to_owned(),
+        expected_workflow_name: Some("dur.peer".to_owned()),
         signal_name: "ask".to_owned(),
         payload: b"\"ping\"".to_vec(),
         match_key: SignalMatchKey::NoKey,

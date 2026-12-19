@@ -8,10 +8,10 @@ use tokio::sync::Barrier;
 use super::*;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
 use crate::broker::history_reads::read_task_run_input;
-use crate::broker::partition_maintenance::close_eligible_ranges;
+use crate::broker::partition_maintenance::{close_eligible_ranges, ensure_partition_coverage};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::core::config::{DailySchedule, HourlySchedule, IntervalSchedule};
-use crate::core::history::commands::CloseOptions;
+use crate::core::history::commands::{CloseOptions, CoverageOptions};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::history::reads::{DecodedValue, TaskListCursor, TaskReadOutcome};
@@ -1371,8 +1371,9 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
         other => panic!("expected FireTimeHeldByAnotherRun, got {other:?}"),
     }
 
-    // --- Cause 1: IdRangeClosed ---
-    // Advance clock 5 days without provisioning new leaves, close eligible ranges, then fire -> IdRangeClosed.
+    // --- Deferred: IdRangeClosed ---
+    // Advance clock 5 days without provisioning new leaves, close eligible ranges,
+    // then fire -> Deferred at the fire time, with no refused-fire row.
     fx.advance_clock(Duration::from_secs(5 * 86_400)).await;
     let _closed = close_eligible_ranges(&fx.core, StatementLog::Off, &CloseOptions::default())
         .await
@@ -1380,21 +1381,40 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
     let out_c1 = fire_schedule_slot(&fx.core, StatementLog::Off, None, sched_id, 32)
         .await
         .unwrap();
-    match out_c1 {
-        FireScheduleSlotOutcome::Processed { slots, .. } => {
-            assert_eq!(slots.len(), 1);
-            assert!(matches!(
-                slots[0],
-                FireSlotOutcome::Refused {
-                    cause: ScheduleRefusalCause::IdRangeClosed,
-                    ..
-                }
-            ));
+    let deferred_time = match out_c1 {
+        FireScheduleSlotOutcome::Processed {
+            slots,
+            has_more_due,
+            ..
+        } => {
+            assert!(!has_more_due, "a deferred fire does not spin");
+            match slots.as_slice() {
+                [FireSlotOutcome::Deferred { fire_time }] => *fire_time,
+                other => panic!("expected one deferred fire, got {other:?}"),
+            }
         }
-        other => panic!("expected IdRangeClosed, got {other:?}"),
+        other => panic!("expected Deferred, got {other:?}"),
+    };
+    let after_deferred = get_schedule(&fx.core, StatementLog::Off, "refusal.multi")
+        .await
+        .unwrap();
+    assert_eq!(after_deferred.next_fire_at, deferred_time);
+    let _covered =
+        ensure_partition_coverage(&fx.core, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .expect("open the id range");
+    let out_c1_open = fire_schedule_slot(&fx.core, StatementLog::Off, None, sched_id, 32)
+        .await
+        .unwrap();
+    match out_c1_open {
+        FireScheduleSlotOutcome::Processed { slots, .. } => match slots.as_slice() {
+            [FireSlotOutcome::Fired { fire_time, .. }] if *fire_time == deferred_time => {}
+            other => panic!("expected the deferred fire time fired, got {other:?}"),
+        },
+        other => panic!("expected Fired after the range opened, got {other:?}"),
     }
 
-    // Verify all 5 causes exist in horsies_schedule_fire_refusals.
+    // Verify the 4 refused causes exist in horsies_schedule_fire_refusals.
     let db_causes: Vec<i16> = sql::query_scalar(
         "SELECT refusal_cause FROM horsies.horsies_schedule_fire_refusals \
          WHERE schedule_name_id = $1 ORDER BY refusal_cause ASC",
@@ -1403,9 +1423,9 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
     .fetch_all(&fx.pool)
     .await
     .unwrap();
-    assert_eq!(db_causes, vec![1, 2, 3, 4, 5]);
+    assert_eq!(db_causes, vec![2, 3, 4, 5]);
 
-    // Verify packed feed event kind 10 rows were written for all 5 refused fires.
+    // Verify packed feed event kind 10 rows were written for the 4 refused fires.
     let feed_rows: Vec<Vec<u8>> = sql::query_scalar(
         "SELECT events FROM horsies.horsies_feed_pending WHERE substring(events FROM 1 FOR 2) = $1",
     )
@@ -1415,7 +1435,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
     .unwrap();
     assert_eq!(
         feed_rows.len(),
-        5,
+        4,
         "every refused fire must emit a feed event kind 10"
     );
     for raw in &feed_rows {
@@ -1449,7 +1469,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
     assert_eq!(
         all_entries.len(),
         7,
-        "expected 5 refused fires + 2 manual fired runs across pages, got {all_entries:?}"
+        "expected 4 refused fires + 2 manual fired runs + 1 deferred fired run across pages, got {all_entries:?}"
     );
     // Verify strictly descending fire_time order, with FiredRun before Refused on shared slots.
     for pair in all_entries.windows(2) {
@@ -1473,12 +1493,21 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
             | ScheduleFireEntryKind::FiredWorkflowRun { .. } => None,
         })
         .collect();
-    for expected in ScheduleRefusalCause::ALL {
+    for expected in [
+        ScheduleRefusalCause::RunLimitFull,
+        ScheduleRefusalCause::QueueNotServedForTaskMode,
+        ScheduleRefusalCause::ValueOverRegisteredLimit,
+        ScheduleRefusalCause::FireTimeHeldByAnotherRun,
+    ] {
         assert!(
             listed_causes.contains(&expected),
             "list_fires missing refusal cause {expected}"
         );
     }
+    assert!(
+        !listed_causes.contains(&ScheduleRefusalCause::IdRangeClosed),
+        "a deferred fire writes no refusal row"
+    );
 
     // Verify list_fires continues working even AFTER the schedule is removed!
     let rem_cmd = fx.mint_id_at_db_now().await;
@@ -1717,4 +1746,158 @@ fn a_fire_time_with_a_part_below_one_microsecond_is_refused() {
         ScheduleFireTime::new(split),
         Err(ScheduleFireTimeRefused::NotWholeMicroseconds { fire_time: split })
     );
+}
+
+/// A task with an input-field run limit keyed by `tenant` takes the key from
+/// the stored schedule input, decoded with the app codec under the schedule
+/// root.
+#[tokio::test]
+async fn a_scheduler_fire_of_a_task_with_an_input_field_limit_takes_the_key_from_the_stored_input()
+{
+    let fx = TaskSendFixture::new().await;
+    let codec = RootKeyedXorCodec::new();
+    let cmd = fx.mint_id_at_db_now().await;
+    let input = br#"{"tenant":"acme","n":1}"#;
+    let created = create_data_schedule(
+        &fx.core,
+        StatementLog::Off,
+        &CreateDataScheduleRequest {
+            name: "task.keyed.limit".to_owned(),
+            command_id: cmd,
+            operator_reason: "task with input-field limit".to_owned(),
+            pattern: interval_pattern(60),
+            timezone: "UTC".to_owned(),
+            target: task_target("wait_per_field_task"),
+            plain_input: input.to_vec(),
+            retention_class_id: fx.period_14d_class,
+            catch_up: 1,
+        },
+        Some(&codec),
+    )
+    .await
+    .unwrap();
+    let schedule = match created {
+        CreateDataScheduleOutcome::Applied {
+            schedule_name_id, ..
+        } => schedule_name_id,
+        other => panic!("unexpected {other:?}"),
+    };
+    fx.advance_clock(Duration::from_secs(65)).await;
+    let fired = fire_schedule_slot_with_codec(
+        &fx.core,
+        StatementLog::Off,
+        None,
+        schedule,
+        32,
+        Some(&codec),
+    )
+    .await
+    .expect("fire the keyed task");
+    let FireScheduleSlotOutcome::Processed { slots, .. } = fired else {
+        panic!("expected a processed fire, got {fired:?}");
+    };
+    let [FireSlotOutcome::Fired {
+        run: FiredRun::Task { task_run_id },
+        ..
+    }] = slots.as_slice()
+    else {
+        panic!("expected one fired task run, got {slots:?}");
+    };
+    let stored: Option<Uuid> =
+        sql::query_scalar("SELECT limit_key_digest FROM horsies.horsies_task_runs WHERE id = $1")
+            .bind(task_run_id)
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        stored,
+        Some(
+            DeclaredRunLimit::input_field("wait_per_field", "tenant", br#""acme""#)
+                .limit_key_digest
+        )
+    );
+}
+
+/// A fire whose id range is not open stays due at its fire time with no
+/// refused-fire row, and fires that same time once the range opens.
+#[tokio::test]
+async fn a_deferred_schedule_fire_is_retried_when_the_id_range_opens() {
+    let fx = TaskSendFixture::new().await;
+    let cmd = fx.mint_id_at_db_now().await;
+    let created = create_data_schedule(
+        &fx.core,
+        StatementLog::Off,
+        &CreateDataScheduleRequest {
+            name: "deferred.range".to_owned(),
+            command_id: cmd,
+            operator_reason: "deferred fire test".to_owned(),
+            pattern: interval_pattern(60),
+            timezone: "UTC".to_owned(),
+            target: task_target("plain_task"),
+            plain_input: b"{}".to_vec(),
+            retention_class_id: fx.period_14d_class,
+            catch_up: 1,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let schedule = match created {
+        CreateDataScheduleOutcome::Applied {
+            schedule_name_id, ..
+        } => schedule_name_id,
+        other => panic!("unexpected {other:?}"),
+    };
+    fx.advance_clock(Duration::from_secs(5 * 86_400)).await;
+    let _closed = close_eligible_ranges(&fx.core, StatementLog::Off, &CloseOptions::default())
+        .await
+        .expect("close old ranges");
+    let deferred = fire_schedule_slot(&fx.core, StatementLog::Off, None, schedule, 32)
+        .await
+        .expect("the deferred fire");
+    let FireScheduleSlotOutcome::Processed {
+        slots,
+        has_more_due,
+        next_fire_at,
+        ..
+    } = deferred
+    else {
+        panic!("expected a processed fire, got {deferred:?}");
+    };
+    assert!(!has_more_due, "a deferred fire does not spin");
+    let [FireSlotOutcome::Deferred { fire_time }] = slots.as_slice() else {
+        panic!("expected one deferred fire, got {slots:?}");
+    };
+    assert_eq!(next_fire_at, *fire_time);
+    let refusals: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_schedule_fire_refusals WHERE schedule_name_id = $1",
+    )
+    .bind(schedule)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(refusals, 0, "a deferred fire writes no refused-fire row");
+
+    let _covered =
+        ensure_partition_coverage(&fx.core, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .expect("open the id range");
+    let retried = fire_schedule_slot(&fx.core, StatementLog::Off, None, schedule, 32)
+        .await
+        .expect("the retry");
+    let FireScheduleSlotOutcome::Processed { slots, .. } = retried else {
+        panic!("expected a processed retry, got {retried:?}");
+    };
+    assert!(matches!(
+        slots.as_slice(),
+        [FireSlotOutcome::Fired { fire_time: fired_at, .. }] if fired_at == fire_time
+    ));
+    let refusals: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_schedule_fire_refusals WHERE schedule_name_id = $1",
+    )
+    .bind(schedule)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(refusals, 0);
 }

@@ -17,10 +17,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::*;
-use crate::broker::registries::WorkflowForm;
+use crate::broker::registries::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkflowForm,
+};
 use crate::broker::workflow_reads::{read_workflow_run_input, WorkflowReadOutcome};
 use crate::catalog::{RunEndKind, WorkflowOrigin, WorkflowRunStateCode};
 use crate::core::config::IntervalSchedule;
+use crate::core::history::enqueue::DeclaredRunLimit;
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::history::reads::DecodedValue;
 use crate::workflow_engine::durable::{
@@ -675,6 +678,63 @@ async fn a_workflow_schedule_of_a_version_that_is_not_registered_is_refused() {
                 if target_name == "wf.sched version 9"
         ),
         "{refused:?}"
+    );
+    h.teardown().await;
+}
+
+/// A fixture with one workflow whose version has an input-field run limit
+/// keyed by `tenant`.
+async fn keyed_fixture() -> GraphTestHarness {
+    let cfg = HarnessConfig::default()
+        .with_run_limit(RunLimitDeclaration {
+            name: "wf.tenant".to_owned(),
+            initial_max_open: 1,
+            place_reuse_after: None,
+            when_full: RunLimitWhenFull::Wait,
+            key_field: Some("tenant".to_owned()),
+            scope: RunLimitScope::InputField,
+        })
+        .with_workflow(
+            WorkflowSpecConfig::graph("wf.keyed").with_run_limit(RunLimitBinding {
+                limit_name: "wf.tenant".to_owned(),
+                scope: RunLimitScope::InputField,
+            }),
+        );
+    GraphTestHarness::new(cfg).await
+}
+
+/// Fires a workflow schedule whose target has an input-field run limit: the
+/// key comes from the stored schedule input decoded with the app codec.
+#[tokio::test]
+async fn a_scheduler_fire_of_a_workflow_with_an_input_field_limit_takes_the_key_from_the_stored_input(
+) {
+    let h = keyed_fixture().await;
+    let input = br#"{"tenant":"acme"}"#;
+    let (schedule, next_fire_at) = create(&h, "keyed.wf.sched", "wf.keyed", input).await;
+    make_due(&h, schedule, past_fire_time(next_fire_at)).await;
+    let fired = fire_schedule_slot_with_codec(
+        &h.pool,
+        StatementLog::Off,
+        None,
+        schedule,
+        32,
+        Some(&ContextKeyedCodec),
+    )
+    .await
+    .expect("fire the keyed workflow");
+    let (_fire_time, run) = the_fired_run(&fired);
+    let client = crate::test_support::connect(h.db.url()).await;
+    let stored: Option<Uuid> = client
+        .query_one(
+            "SELECT limit_key_digest FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the workflow run")
+        .get(0);
+    assert_eq!(
+        stored,
+        Some(DeclaredRunLimit::input_field("wf.tenant", "tenant", br#""acme""#).limit_key_digest)
     );
     h.teardown().await;
 }

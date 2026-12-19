@@ -73,6 +73,7 @@ impl SchedulerRun {
         pools: &Arc<OpenPools>,
         log: StatementLog,
         telemetry: &WorkerTelemetry,
+        codec: Option<Arc<dyn crate::core::value_codec::ValueCodec>>,
     ) -> Result<Self, SchedulerConfigError> {
         match plan {
             SchedulerPlan::NoScheduler => Ok(Self::NoScheduler),
@@ -83,7 +84,9 @@ impl SchedulerRun {
                 config,
                 SchedulerStop::new(),
             )
-            .map(|service| Self::Scheduler(service.with_telemetry(telemetry.clone()))),
+            .map(|service| {
+                Self::Scheduler(service.with_telemetry(telemetry.clone()).with_codec(codec))
+            }),
         }
     }
 

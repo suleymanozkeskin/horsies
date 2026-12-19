@@ -37,6 +37,7 @@ pub(crate) struct RegisteredTaskMeta {
     pub(crate) run_limit_id: Option<i32>,
     pub(crate) run_limit_scope: Option<i16>,
     pub(crate) run_limit_name: Option<String>,
+    pub(crate) run_limit_key_field: Option<String>,
 }
 
 /// The due time and the deadline of one item.
@@ -335,6 +336,42 @@ pub(crate) fn range_not_open(
 ///
 /// Errors: the [`SendTaskError`] of the first item whose task or queue is not
 /// registered or whose run limit differs from the registered one.
+/// The bound run limit: its registry id, its name and its key digest.
+type BoundRunLimit = (Option<i32>, Option<String>, Option<Uuid>);
+
+/// The run limit id, name and key digest of `item` when it matches the limit that `meta` registers.
+///
+/// Errors: [`SendTaskError::RunLimitOfDefinitionDiffers`] for a missing, extra or different limit.
+fn bound_run_limit(
+    index: usize,
+    item: &PreparedTaskSend,
+    meta: &RegisteredTaskMeta,
+) -> Result<BoundRunLimit, SendTaskError> {
+    match (
+        &item.declared_run_limit,
+        meta.run_limit_id,
+        meta.run_limit_scope,
+        &meta.run_limit_name,
+    ) {
+        (None, None, None, None) => Ok((None, None, None)),
+        (Some(decl), Some(reg_id), Some(reg_scope), Some(reg_name))
+            if decl.limit_name == *reg_name
+                && decl.scope.as_i16() == reg_scope
+                && decl.key_field == meta.run_limit_key_field =>
+        {
+            Ok((
+                Some(reg_id),
+                Some(reg_name.clone()),
+                Some(decl.limit_key_digest),
+            ))
+        }
+        _ => Err(SendTaskError::RunLimitOfDefinitionDiffers {
+            item_index: index,
+            task_name: item.task_name.clone(),
+        }),
+    }
+}
+
 pub(crate) fn bind_registrations(
     items: &[PreparedTaskSend],
     task_map: &HashMap<String, RegisteredTaskMeta>,
@@ -364,30 +401,8 @@ pub(crate) fn bind_registrations(
             });
         };
 
-        // Verify caller's declared run limit against registered task row.
-        let (resolved_limit_id, resolved_limit_name, resolved_limit_key) = match (
-            &item.declared_run_limit,
-            meta.run_limit_id,
-            meta.run_limit_scope,
-            &meta.run_limit_name,
-        ) {
-            (None, None, None, None) => (None, None, None),
-            (Some(decl), Some(reg_id), Some(reg_scope), Some(reg_name))
-                if decl.limit_name == *reg_name && decl.scope.as_i16() == reg_scope =>
-            {
-                (
-                    Some(reg_id),
-                    Some(reg_name.clone()),
-                    Some(decl.limit_key_digest),
-                )
-            }
-            _ => {
-                return Err(SendTaskError::RunLimitOfDefinitionDiffers {
-                    item_index: idx,
-                    task_name: item.task_name.clone(),
-                });
-            }
-        };
+        let (resolved_limit_id, resolved_limit_name, resolved_limit_key) =
+            bound_run_limit(idx, item, meta)?;
 
         let effective_queue_id = match &item.queue_override {
             None => default_queue_id,
@@ -455,4 +470,53 @@ pub(crate) fn bind_routes(
     }
 
     Ok(resolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::history::enqueue::{
+        prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendItem,
+    };
+
+    fn registration(key_field: Option<&str>) -> RegisteredTaskMeta {
+        RegisteredTaskMeta {
+            task_name_id: 1,
+            kind: 1,
+            queue_id: Some(1),
+            execution_mode: Some(1),
+            options_id: 1,
+            run_limit_id: Some(7),
+            run_limit_scope: Some(2),
+            run_limit_name: Some("per_tenant".to_owned()),
+            run_limit_key_field: key_field.map(str::to_owned),
+        }
+    }
+
+    fn bind_one(
+        declared_key_field: Option<String>,
+    ) -> Result<Vec<PrelimTaskBinding>, SendTaskError> {
+        let mut item = TaskSendItem::new("t.keyed", 1, b"{}".to_vec());
+        let mut limit = DeclaredRunLimit::input_field("per_tenant", "tenant", br#""acme""#);
+        limit.key_field = declared_key_field;
+        item.declared_run_limit = Some(limit);
+        let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+        let mut task_map = HashMap::new();
+        task_map.insert("t.keyed".to_owned(), registration(Some("tenant")));
+        bind_registrations(&[prepared], &task_map, &HashMap::new()).map(|(prelim, _)| prelim)
+    }
+
+    #[test]
+    fn a_task_send_keys_by_the_key_field_that_the_registered_limit_stores() {
+        let bound = bind_one(Some("tenant".to_owned())).expect("the matching key field");
+        assert_eq!(bound.len(), 1);
+        let declared = DeclaredRunLimit::input_field("per_tenant", "tenant", br#""acme""#);
+        assert_eq!(bound[0].limit_key_digest, Some(declared.limit_key_digest));
+        let Err(SendTaskError::RunLimitOfDefinitionDiffers { task_name, .. }) =
+            bind_one(Some("other".to_owned()))
+        else {
+            panic!("another key field must not bind");
+        };
+        assert_eq!(task_name, "t.keyed");
+    }
 }

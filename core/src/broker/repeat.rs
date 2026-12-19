@@ -1003,6 +1003,13 @@ pub(crate) fn write_prepared_workflow_start(
             write_len_prefixed(buf, limit.limit_name.as_bytes())?;
             buf.extend_from_slice(&limit.scope.as_i16().to_be_bytes());
             buf.extend_from_slice(limit.limit_key_digest.as_bytes());
+            match &limit.key_field {
+                None => buf.push(0),
+                Some(field) => {
+                    buf.push(1);
+                    write_len_prefixed(buf, field.as_bytes())?;
+                }
+            }
         }
     }
     match &item.trace {
@@ -1113,10 +1120,21 @@ pub(crate) fn read_prepared_workflow_start(
                 }
             };
             let limit_key_digest = reader.read_uuid()?;
+            let key_field = match reader.read_u8()? {
+                0 => None,
+                1 => Some(reader.read_string()?),
+                _ => {
+                    return Err(TextFormError::Malformed {
+                        expected: TextFormKind::OutcomeUnknown,
+                        reason: "invalid run limit key field tag",
+                    });
+                }
+            };
             Some(DeclaredRunLimit {
                 limit_name,
                 scope,
                 limit_key_digest,
+                key_field,
             })
         }
         _ => {
@@ -1259,6 +1277,13 @@ pub(crate) fn write_declared_limit(
             write_len_prefixed(buf, limit.limit_name.as_bytes())?;
             buf.extend_from_slice(&limit.scope.as_i16().to_be_bytes());
             buf.extend_from_slice(limit.limit_key_digest.as_bytes());
+            match &limit.key_field {
+                None => buf.push(0),
+                Some(field) => {
+                    buf.push(1);
+                    write_len_prefixed(buf, field.as_bytes())?;
+                }
+            }
         }
     }
     Ok(())
@@ -1462,10 +1487,16 @@ pub(crate) fn read_declared_limit(
                 _ => return Err(malformed("invalid run limit scope code")),
             };
             let limit_key_digest = reader.read_uuid()?;
+            let key_field = match reader.read_u8()? {
+                0 => None,
+                1 => Some(reader.read_string()?),
+                _ => return Err(malformed("invalid run limit key field tag")),
+            };
             Ok(Some(DeclaredRunLimit {
                 limit_name,
                 scope,
                 limit_key_digest,
+                key_field,
             }))
         }
         _ => Err(malformed("invalid declared_run_limit tag")),

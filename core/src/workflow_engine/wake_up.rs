@@ -3065,6 +3065,7 @@ mod tests {
             limit_name: "wu.wait_one".to_owned(),
             scope: RunLimitScope::WholeLimit,
             limit_key_digest: Uuid::nil(),
+            key_field: None,
         };
 
         // Holder fills the single `wu.wait_one` place (`max_open = 1`).

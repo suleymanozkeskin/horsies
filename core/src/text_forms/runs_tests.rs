@@ -141,7 +141,7 @@ fn signal_to(target: Uuid) -> crate::workflow_engine::signals::PreparedSignal {
                 workflow_run_id: target,
                 retention_class_id: 3,
             },
-            expected_workflow_name: "wf.runs".to_owned(),
+            expected_workflow_name: Some("wf.runs".to_owned()),
             signal_name: "ask".to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,

@@ -868,7 +868,7 @@ impl Patch {
 pub struct DefinitionRef<R> {
     name: &'static str,
     version: Option<u16>,
-    make_ref: fn(uuid::Uuid, &'static str, u16) -> R,
+    make_ref: fn(uuid::Uuid, &'static str, Option<u16>) -> R,
     runs: PhantomData<fn() -> R>,
 }
 
@@ -2629,7 +2629,7 @@ impl<In: Value, T: Value, E: HorsiesError> DefinitionRef<TaskRunRef<In, T, E>> {
         fn make<In: Value, T: Value, E: HorsiesError>(
             id: uuid::Uuid,
             name: &'static str,
-            _version: u16,
+            _version: Option<u16>,
         ) -> TaskRunRef<In, T, E> {
             TaskRunRef::of_parts(
                 TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(id)),
@@ -2653,8 +2653,14 @@ impl<In: Value, T: Value, E: HorsiesError> DefinitionRef<DurableRunRef<In, T, E>
         fn make<In: Value, T: Value, E: HorsiesError>(
             id: uuid::Uuid,
             name: &'static str,
-            version: u16,
+            version: Option<u16>,
         ) -> DurableRunRef<In, T, E> {
+            let Some(version) = version else {
+                crate::link::defect(
+                    "definition ref".to_owned(),
+                    format!("workflow definition {name:?} has no version"),
+                )
+            };
             DurableRunRef::of_parts(
                 WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id)),
                 name.to_owned(),
@@ -2675,8 +2681,14 @@ impl<In: Value, T: Value> DefinitionRef<GraphRunRef<In, T>> {
         fn make<In: Value, T: Value>(
             id: uuid::Uuid,
             name: &'static str,
-            version: u16,
+            version: Option<u16>,
         ) -> GraphRunRef<In, T> {
+            let Some(version) = version else {
+                crate::link::defect(
+                    "definition ref".to_owned(),
+                    format!("workflow definition {name:?} has no version"),
+                )
+            };
             GraphRunRef::of_parts(
                 WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id)),
                 name.to_owned(),
@@ -2703,7 +2715,7 @@ impl<R> DefinitionRef<R> {
     }
     /// A ref of this definition for the run `id`.
     pub(crate) fn make_ref(&self, id: uuid::Uuid) -> R {
-        (self.make_ref)(id, self.name, self.version.unwrap_or(0))
+        (self.make_ref)(id, self.name, self.version)
     }
 }
 

@@ -3,12 +3,12 @@
 //! ([`RefusalKind`] with its detail). One exhaustive match maps each
 //! refusal class to one status and one [`ApiCode`]; one cause keeps one code.
 //!
-//! A defect is never an answer. Two causes of a defect have an answer that
-//! the web has always given, because an HTTP caller can make them: a stored
-//! row that does not read back (500 `STORED_ROW_REFUSED`) and a command id
-//! that the caller reused for another command (409 `COMMAND_ID_REUSED`).
-//! [`answer_of_panic`] separates those from every other payload, which
-//! unwinds on.
+//! A defect is never an answer. One cause of a defect has an answer that the
+//! web has always given, because an HTTP caller can make it: a stored row
+//! that does not read back (500 `STORED_ROW_REFUSED`). [`answer_of_panic`]
+//! separates that from every other payload, which unwinds on. A command id
+//! that the caller reused for another command is the refusal
+//! `COMMAND_ID_REUSED` (409), never a defect.
 
 #![deny(
     clippy::too_many_lines,
@@ -81,6 +81,7 @@ fn status_and_code(kind: &RefusalKind) -> (StatusCode, ApiCode) {
             (CONFLICT, ApiCode::TaskRunIsStepOfWorkflowRun)
         }
         RefusalKind::CommandOnOwnRun => (CONFLICT, ApiCode::CommandOnOwnRun),
+        RefusalKind::CommandIdReused => (CONFLICT, ApiCode::CommandIdReused),
         RefusalKind::NotQuarantined => (CONFLICT, ApiCode::NotQuarantined),
         RefusalKind::QuarantineNotCurrent { .. } => (CONFLICT, ApiCode::QuarantineNotCurrent),
         RefusalKind::VersionMoveOfGraphRun => (CONFLICT, ApiCode::VersionMoveOfGraphRun),
@@ -255,35 +256,25 @@ pub(crate) enum DefectSite {
 /// The answer for the panic payload `payload` that a call of the web raised.
 ///
 /// A stored row that does not read back answers 500 (`DATABASE_SCHEMA_ROW_UNREADABLE`
-/// at the gate, `STORED_ROW_REFUSED` in a call). A command id that the caller
-/// used for another command answers 409 `COMMAND_ID_REUSED`. Every other
-/// payload is a defect of the program: this function unwinds with it.
+/// at the gate, `STORED_ROW_REFUSED` in a call). Every other payload is a
+/// defect of the program: this function unwinds with it.
 pub(crate) fn answer_of_panic(payload: Box<dyn Any + Send>, site: DefectSite) -> ApiError {
     let defect = match payload.downcast::<HorsiesDefect>() {
         Ok(defect) => *defect,
         Err(other) => std::panic::resume_unwind(other),
     };
     let stored_value_corrupt = matches!(defect.cause, DefectCause::StoredValueCorrupt { .. });
-    let command_id_reused = matches!(
-        defect.cause,
-        DefectCause::ContractBroken {
-            what: ContractDefect::CommandIdReused
-        }
-    );
-    match (stored_value_corrupt, command_id_reused, site) {
-        (true, _, DefectSite::Gate) => ApiError::new(
+    match (stored_value_corrupt, site) {
+        (true, DefectSite::Gate) => ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             ApiCode::DatabaseSchemaRowUnreadable,
             defect.to_string(),
         ),
-        (true, _, DefectSite::Call) => ApiError::new(
+        (true, DefectSite::Call) => ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             ApiCode::StoredRowRefused,
             defect.to_string(),
         ),
-        (false, true, DefectSite::Gate | DefectSite::Call) => {
-            ApiError::conflict(ApiCode::CommandIdReused, defect.to_string())
-        }
-        (false, false, DefectSite::Gate | DefectSite::Call) => defect.raise(),
+        (false, DefectSite::Gate | DefectSite::Call) => defect.raise(),
     }
 }

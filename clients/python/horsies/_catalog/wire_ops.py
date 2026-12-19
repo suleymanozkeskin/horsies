@@ -3949,8 +3949,8 @@ class SignalWorkflowReqSignal:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SignalWorkflowReq:
     run: uuid.UUID
-    workflow: str
     signal: SignalWorkflowReqSignal
+    workflow: str | None = None
     request: uuid.UUID | None = None
 
 
@@ -8165,8 +8165,8 @@ class SignalWorkflowInCallerReqCallSignal:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SignalWorkflowInCallerReqCall:
     run: uuid.UUID
-    workflow: str
     signal: SignalWorkflowInCallerReqCallSignal
+    workflow: str | None = None
     request: uuid.UUID | None = None
 
 
@@ -16405,7 +16405,8 @@ def _enc_SignalWorkflowReqSignal(val: SignalWorkflowReqSignal, enc: WireEncoder)
 def _enc_SignalWorkflowReq(val: SignalWorkflowReq, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['run'] = str(val.run)
-    obj['workflow'] = val.workflow
+    if (v := val.workflow) is not None:
+        obj['workflow'] = v
     obj['signal'] = _enc_SignalWorkflowReqSignal(val.signal, enc)
     if (v := val.request) is not None:
         obj['request'] = str(v)
@@ -24834,7 +24835,8 @@ def _enc_SignalWorkflowInCallerReqCallSignal(val: SignalWorkflowInCallerReqCallS
 def _enc_SignalWorkflowInCallerReqCall(val: SignalWorkflowInCallerReqCall, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['run'] = str(val.run)
-    obj['workflow'] = val.workflow
+    if (v := val.workflow) is not None:
+        obj['workflow'] = v
     obj['signal'] = _enc_SignalWorkflowInCallerReqCallSignal(val.signal, enc)
     if (v := val.request) is not None:
         obj['request'] = str(v)

@@ -75,6 +75,7 @@ static TASK_COLUMNS: &[CallerColumn] = &[
     column("run_limit_id", CallerType::Int4),
     column("run_limit_scope", CallerType::Int2),
     column("run_limit_name", CallerType::Text),
+    column("run_limit_key_field", CallerType::Text),
 ];
 static QUEUE_COLUMNS: &[CallerColumn] = &[
     column("name", CallerType::Text),
@@ -391,6 +392,7 @@ async fn load_task_map<T: CallerTransaction>(
                 run_limit_id: read_opt(row, &statement, "run_limit_id")?,
                 run_limit_scope: read_opt(row, &statement, "run_limit_scope")?,
                 run_limit_name: read_opt(row, &statement, "run_limit_name")?,
+                run_limit_key_field: read_opt(row, &statement, "run_limit_key_field")?,
             },
         );
     }

@@ -71,7 +71,7 @@ fn request(
 ) -> SignalSendRequest {
     SignalSendRequest {
         target: location(h, run),
-        expected_workflow_name: workflow.to_owned(),
+        expected_workflow_name: Some(workflow.to_owned()),
         signal_name: name.to_owned(),
         payload: payload.to_vec(),
         match_key: SignalMatchKey::NoKey,
@@ -396,7 +396,7 @@ fn the_bounds_of_a_signal_request_refuse_it_at_prepare_with_the_subject_of_the_c
     };
     let base = SignalSendRequest {
         target: location,
-        expected_workflow_name: "dur.sig".to_owned(),
+        expected_workflow_name: Some("dur.sig".to_owned()),
         signal_name: "approval".to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,
@@ -441,7 +441,7 @@ fn the_lost_reply_of_a_signal_with_a_dedup_key_repeats_the_same_call_and_without
                 workflow_run_id: Uuid::from_u128(1),
                 retention_class_id: 1,
             },
-            expected_workflow_name: "dur.sig".to_owned(),
+            expected_workflow_name: Some("dur.sig".to_owned()),
             signal_name: "approval".to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,
@@ -472,7 +472,7 @@ fn the_lost_reply_of_a_signal_is_a_repeat_record_with_no_new_run_and_its_text_fo
     };
     let request = SignalSendRequest {
         target: location,
-        expected_workflow_name: "dur.sig".to_owned(),
+        expected_workflow_name: Some("dur.sig".to_owned()),
         signal_name: "approval".to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::Key("eu".to_owned()),

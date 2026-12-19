@@ -1168,9 +1168,8 @@ impl<T> CallerCommit<T> {
     }
 
     /// The answer of a call on a transaction that the core commits itself
-    /// (the transaction of a database step). No caller's commit is watched:
-    /// the owed notices go out with the drain that the durable body pokes at
-    /// its end.
+    /// (the transaction of a database step). No caller's commit is watched;
+    /// the commit of the database step pokes the notice pump at once.
     pub(crate) fn committed_by_the_core(self) -> T {
         self.answer
     }

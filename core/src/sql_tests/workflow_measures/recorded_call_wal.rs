@@ -83,7 +83,7 @@ fn keyed_start(h: &GraphTestHarness, input: &[u8]) -> WorkflowStartItem {
 fn signal_to(target: WorkflowRunLocation) -> SignalSendRequest {
     SignalSendRequest {
         target,
-        expected_workflow_name: STARTED.to_owned(),
+        expected_workflow_name: Some(STARTED.to_owned()),
         signal_name: SIGNAL.to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,

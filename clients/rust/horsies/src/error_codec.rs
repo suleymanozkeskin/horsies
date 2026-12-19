@@ -195,7 +195,7 @@ pub(crate) fn deadline_cause_from_str(code: &str) -> Option<DeadlineCause> {
 pub enum EndWire {
     SystemFailure {
         cause: FailureCause,
-        detail: String,
+        detail: Option<String>,
         ended_at: Timestampz,
     },
     Cancelled {
@@ -473,7 +473,7 @@ pub(crate) fn deserialize_end<'de, N: EndReasonWire, D: Deserializer<'de>>(
 fn end_wire_of_raw<T, Er: de::Error>(raw: RawStepOutcome<T>) -> Result<EndWire, Er> {
     match raw.kind.as_str() {
         "skipped" => Ok(EndWire::NodeSkipped {
-            node: raw.node_id.unwrap_or_default(),
+            node: raw.node_id.ok_or_else(|| Er::missing_field("node_id"))?,
         }),
         "err" => {
             let code = raw
@@ -623,7 +623,7 @@ pub(crate) fn end_wire_of_err<Er: de::Error>(
     if let Some(cause) = failure_cause_from_str(code) {
         return Ok(EndWire::SystemFailure {
             cause,
-            detail: message.unwrap_or_default(),
+            detail: message,
             ended_at: need(ended_at, "ended_at")?,
         });
     }
@@ -1015,7 +1015,7 @@ fn decode_hook_end<T, E: Send + Sync + 'static, N: EndReasonWire, Er: de::Error>
                 .ok_or_else(|| Er::custom(format!("unknown workflow failure cause `{text}`")))?;
             not_completed(EndWire::SystemFailure {
                 cause,
-                detail: end_cause.reason.unwrap_or_default(),
+                detail: end_cause.reason,
                 ended_at,
             })
         }
@@ -1181,7 +1181,7 @@ mod tests {
             code: cause,
             ended_at: at(),
             subject: wire_subject(),
-            detail: "boom".into(),
+            detail: Some("boom".into()),
         })
     }
 
@@ -1220,7 +1220,7 @@ mod tests {
                 reason: StepEndReason::SystemFailure(found),
             })) => {
                 assert_eq!(found.code, StepEndFailure::ALL[0]);
-                assert_eq!(found.detail, "boom");
+                assert_eq!(found.detail.as_deref(), Some("boom"));
                 assert_eq!(found.ended_at, at());
             }
             other => panic!("another outcome: {other:?}"),
@@ -1397,14 +1397,17 @@ mod tests {
                 code: *code,
                 ended_at: at(),
                 subject: wire_subject(),
-                detail: "boom".into(),
+                detail: Some("boom".into()),
             });
             match run_round_trip(&run_hook(not_completed(reason))).end {
                 Err(StepError::NotCompleted(NotCompleted {
                     reason: DurableRunEndReason::SystemFailure(found),
                 })) => {
                     assert_eq!(ReasonCode::from(found.code), ReasonCode::from(*code));
-                    assert_eq!((found.detail.as_str(), found.ended_at), ("boom", at()));
+                    assert_eq!(
+                        (found.detail.as_deref(), found.ended_at),
+                        (Some("boom"), at())
+                    );
                 }
                 other => panic!("{code:?} came back as {other:?}"),
             }

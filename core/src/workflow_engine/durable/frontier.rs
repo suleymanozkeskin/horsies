@@ -4147,6 +4147,10 @@ impl DurableContext {
             cancel: &self.cancel,
         };
         let out = execute_database_step(&call, body).await?;
+        // The core committed the attempt's transaction (or rolled it back): a
+        // drain sends the relay notices that its commit owes, as a watched
+        // caller commit does.
+        NoticePump::poke(&self.notice_pump);
 
         match out {
             DatabaseStepOutcome::Succeeded {

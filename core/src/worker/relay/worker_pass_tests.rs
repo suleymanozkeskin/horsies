@@ -308,7 +308,7 @@ fn signal_to(h: &GraphTestHarness, run: Uuid) -> crate::workflow_engine::signals
             workflow_run_id: run,
             retention_class_id: h.workflow_class_id,
         },
-        expected_workflow_name: "wf.sig".to_owned(),
+        expected_workflow_name: Some("wf.sig".to_owned()),
         signal_name: "ask".to_owned(),
         payload: b"\"now\"".to_vec(),
         match_key: SignalMatchKey::NoKey,

@@ -40,3 +40,69 @@ fn a_request_that_names_a_creating_run_is_refused_as_a_shape_failure() {
     let read = RunLimitWire::read(&Reader::root(&value, ValueArea::new(&[])));
     assert!(matches!(read, Err(ReadFailure::Shape(_))), "{read:?}");
 }
+
+#[test]
+fn every_golden_key_text_vector_is_accepted_with_its_canonical_bytes_and_other_kinds_are_refused() {
+    use crate::catalog::InvalidCallCode;
+    use crate::core::history::enqueue::DeclaredRunLimit;
+
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/key_text/vectors.json"
+    ))
+    .expect("the key text fixture is JSON");
+    let vectors = fixture["vectors"].as_array().expect("vectors");
+    let mut accepted = 0usize;
+    let mut refused = 0usize;
+    for vector in vectors {
+        let name = vector["name"].as_str().expect("a vector name");
+        if vector["refused"].as_bool() == Some(true) {
+            let bytes = serde_json::to_vec(&vector["value"]).expect("JSON bytes");
+            let length = u64::try_from(bytes.len()).expect("a small vector");
+            let value = json!({
+                "kind": "input_field",
+                "limit": "lim",
+                "field": "tenant",
+                "value": {"offset": 0, "length": length},
+            });
+            let area = ValueArea::new(&bytes);
+            let read = RunLimitWire::read(&Reader::root(&value, area));
+            assert!(
+                matches!(
+                    read,
+                    Err(ReadFailure::Value(ref refused)) if refused.code == InvalidCallCode::InputRefused
+                ),
+                "{name}: expected INPUT_REFUSED, got {read:?}"
+            );
+            refused += 1;
+        } else {
+            let key_text = vector["key_text"].as_str().expect("key text");
+            let bytes = key_text.as_bytes();
+            let length = u64::try_from(bytes.len()).expect("a small vector");
+            let value = json!({
+                "kind": "input_field",
+                "limit": "lim",
+                "field": "tenant",
+                "value": {"offset": 0, "length": length},
+            });
+            let area = ValueArea::new(bytes);
+            let read = RunLimitWire::read(&Reader::root(&value, area))
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            assert_eq!(
+                read.declared(None),
+                DeclaredRunLimit::input_field("lim", "tenant", bytes),
+                "{name}"
+            );
+            match read {
+                RunLimitWire::InputField { value, .. } => {
+                    assert_eq!(value.as_bytes(), bytes, "{name}");
+                }
+                other @ (RunLimitWire::Whole { .. } | RunLimitWire::CreatingRun { .. }) => {
+                    panic!("{name}: expected an input-field limit, got {other:?}");
+                }
+            }
+            accepted += 1;
+        }
+    }
+    assert_eq!(accepted, 6, "six accepted vectors");
+    assert_eq!(refused, 5, "five refused vectors");
+}

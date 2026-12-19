@@ -10,12 +10,28 @@ use crate::broker::schedules::{
     CreateDataScheduleRequest, PauseScheduleRequest, ScheduleFiresPageRequest, ScheduleTarget,
 };
 use crate::core::config::{IntervalSchedule, SchedulePattern};
+use crate::core::history::enqueue::DeclaredRunLimit;
+use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::scheduler::service::{
     run_scheduler_tick, SchedulerConfig, SchedulerConfigError, SchedulerService, SchedulerStop,
 };
 use crate::worker::scheduler::state::read_due_schedules;
+
+/// A value codec that XORs every byte with one mask: it hides the plain input
+/// and fails to decode without the codec.
+struct XorMaskCodec;
+
+impl ValueCodec for XorMaskCodec {
+    fn encode(&self, data: &[u8], _ctx: &CodecContext) -> Vec<u8> {
+        data.iter().map(|byte| byte ^ 0x5a).collect()
+    }
+
+    fn decode(&self, data: &[u8], _ctx: &CodecContext) -> Option<Vec<u8>> {
+        Some(data.iter().map(|byte| byte ^ 0x5a).collect())
+    }
+}
 
 fn interval_pattern(secs: u64) -> SchedulePattern {
     SchedulePattern::Interval(IntervalSchedule {
@@ -853,4 +869,64 @@ async fn a_schedule_config_change_recomputes_next_fire_and_keeps_the_run_record(
     assert_eq!(after.fire_count, before.fire_count);
     assert_eq!(after.last_fire_at, before.last_fire_at);
     assert_eq!(after.last_fire_subject_id, before.last_fire_subject_id);
+}
+
+/// The scheduler service decodes the stored schedule input with its codec and
+/// keys an input-field run limit from the target field.
+#[tokio::test]
+async fn a_scheduler_service_with_a_codec_fires_a_task_with_an_input_field_run_limit() {
+    let fx = TaskSendFixture::new().await;
+    let cmd = fx.mint_id_at_db_now().await;
+    let created = create_data_schedule(
+        &fx.core,
+        StatementLog::Off,
+        &CreateDataScheduleRequest {
+            name: "service.keyed.limit".to_owned(),
+            command_id: cmd,
+            operator_reason: "task with input-field limit".to_owned(),
+            pattern: interval_pattern(60),
+            timezone: "UTC".to_owned(),
+            target: task_target("wait_per_field_task"),
+            plain_input: br#"{"tenant":"acme"}"#.to_vec(),
+            retention_class_id: fx.period_14d_class,
+            catch_up: 1,
+        },
+        Some(&XorMaskCodec),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        created,
+        crate::broker::schedules::CreateDataScheduleOutcome::Applied { .. }
+    ));
+    fx.advance_clock(Duration::from_secs(65)).await;
+    let service = SchedulerService::new(
+        Arc::new(session_core_pool_for_test_url(fx.pool.url(), 4)),
+        StatementLog::Off,
+        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        SchedulerConfig::default(),
+        SchedulerStop::new(),
+    )
+    .expect("service")
+    .with_codec(Some(Arc::new(XorMaskCodec) as Arc<dyn ValueCodec>));
+    let report = service.tick().await.expect("tick");
+    assert_eq!(report.slots_fired, 1);
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    let run_id: uuid::Uuid = sql::query_scalar("SELECT id FROM horsies.horsies_task_runs LIMIT 1")
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+    let stored: Option<uuid::Uuid> =
+        sql::query_scalar("SELECT limit_key_digest FROM horsies.horsies_task_runs WHERE id = $1")
+            .bind(run_id)
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        stored,
+        Some(
+            DeclaredRunLimit::input_field("wait_per_field", "tenant", br#""acme""#)
+                .limit_key_digest
+        )
+    );
 }

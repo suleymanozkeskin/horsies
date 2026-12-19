@@ -357,6 +357,7 @@ fn version_row(row: &tokio_postgres::Row) -> Result<VersionRow, StartWorkflowErr
             run_limit_id: column(row, statement, "run_limit_id").map_err(broker)?,
             run_limit_scope: column(row, statement, "run_limit_scope").map_err(broker)?,
             run_limit_name: column(row, statement, "run_limit_name").map_err(broker)?,
+            run_limit_key_field: column(row, statement, "run_limit_key_field").map_err(broker)?,
             route_id: column(row, statement, "route_id").map_err(broker)?,
             run_deadline,
         },

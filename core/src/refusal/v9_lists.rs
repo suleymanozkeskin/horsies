@@ -12,7 +12,7 @@
 )]
 
 /// The members of the v9 `RefusalCode`, in the order of the stub.
-pub(crate) const V9_REFUSAL_CODES: [&str; 174] = [
+pub(crate) const V9_REFUSAL_CODES: [&str; 175] = [
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -187,6 +187,7 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 174] = [
     "OUTCOME_UNKNOWABLE",
     "CALLER_TRANSACTION_FAILED",
     "TRANSACTION_ALREADY_ABORTED",
+    "COMMAND_ID_REUSED",
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
@@ -412,7 +413,7 @@ pub(crate) const V9_RETRY_CONDITIONS: [&str; 9] = [
 ];
 
 /// The domain and recovery classes of v9: the code and the retry condition of each class, in the order of the `RefusalCode` stub.
-pub(crate) const V9_DOMAIN_CLASSES: [(&str, &str); 58] = [
+pub(crate) const V9_DOMAIN_CLASSES: [(&str, &str); 59] = [
     ("KEY_CONFLICT", "AFTER_CALL_CHANGE"),
     ("RUN_LIMIT_FULL", "AFTER_TARGET_STATE_CHANGE"),
     ("RUN_OF_ANOTHER_DEFINITION", "AFTER_CALL_CHANGE"),
@@ -480,6 +481,7 @@ pub(crate) const V9_DOMAIN_CLASSES: [(&str, &str); 58] = [
         "CALLER_TRANSACTION_FAILED",
         "AFTER_CALLER_TRANSACTION_RESTART",
     ),
+    ("COMMAND_ID_REUSED", "AFTER_CALL_CHANGE"),
 ];
 
 /// The `TransientError` codes of the v9 `RefusalCode`.

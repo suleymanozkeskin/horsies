@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { makeInvalidCall } from "../../horsies/src/v9/results.ts";
-import { makeEncodedError } from "../../horsies/src/v9/ids.ts";
+import { makeEncodedError, makeErrorDataErased } from "../../horsies/src/v9/ids.ts";
 import { endReason } from "../../horsies/src/v9/schema.ts";
 import { convertWorkflowRunNotice } from "../../horsies/src/v9/subsurfaces.ts";
 
@@ -20,6 +20,12 @@ describe("an absent fact of the core", () => {
     const error = makeEncodedError("CARD_DECLINED", new TextEncoder().encode('{"cents":5}'));
 
     assert.deepEqual(error.data, { text: '{"cents":5}', sizeBytes: 11 });
+  });
+
+  it("a declared error with erased data keeps the erased state beside the no-data state", () => {
+    const error = makeEncodedError("CARD_DECLINED", makeErrorDataErased());
+
+    assert.deepEqual(error.data, { kind: "ERROR_DATA_ERASED" });
   });
 
   it("a failure with no message has no detail, and a failure with an empty message keeps it", () => {

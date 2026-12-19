@@ -58,12 +58,9 @@ impl RefusalOf for QueuePauseError {
             QueuePauseError::QueueNotRegistered { .. } => {
                 Failure::refused(RefusalKind::Deploy(DeployCode::QueueNotRegistered), &detail)
             }
-            QueuePauseError::CommandIdReused { .. } => defect(
-                DefectCause::ContractBroken {
-                    what: ContractDefect::CommandIdReused,
-                },
-                CoreComponent::Conversion,
-            ),
+            QueuePauseError::CommandIdReused { .. } => {
+                Failure::refused(RefusalKind::CommandIdReused, &detail)
+            }
             QueuePauseError::RequestRecordLostToRetention { .. } => {
                 record_lost_to_retention(None, &detail)
             }
@@ -169,7 +166,8 @@ impl sealed::Sealed for PauseQueue {}
 
 impl CoreOperation for PauseQueue {
     const CALL: CallName = CallName::PauseQueue;
-    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES; OutcomeUnknown);
+    const REFUSALS: &'static [RefusalCode] =
+        refusal_set!(INFRASTRUCTURE_CODES; OutcomeUnknown, CommandIdReused);
     type Answer = CommandApplied;
 
     fn target(&self) -> SubjectTarget {
@@ -223,7 +221,8 @@ impl sealed::Sealed for ResumeQueue {}
 
 impl CoreOperation for ResumeQueue {
     const CALL: CallName = CallName::ResumeQueue;
-    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES; OutcomeUnknown);
+    const REFUSALS: &'static [RefusalCode] =
+        refusal_set!(INFRASTRUCTURE_CODES; OutcomeUnknown, CommandIdReused);
     type Answer = CommandApplied;
 
     fn target(&self) -> SubjectTarget {

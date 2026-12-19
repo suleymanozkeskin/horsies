@@ -725,10 +725,12 @@ pub(crate) struct HeldRecord {
 pub(crate) fn held_record_of(record: &DeferredCallRecord) -> HeldRecord {
     use horsies_core::operations::wire::write::{WireOut, WriteWire};
     let written = record.verb.write(&mut WireOut::new());
-    let code = written
-        .get("kind")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
+    let Some(code) = written.get("kind").and_then(serde_json::Value::as_str) else {
+        crate::link::defect(
+            "call_answer".to_owned(),
+            format!("the core wrote the held verb {written}, which has no kind text"),
+        )
+    };
     let Some(verb) = HeldVerb::of_wire_code(code) else {
         crate::link::defect(
             "call_answer".to_owned(),

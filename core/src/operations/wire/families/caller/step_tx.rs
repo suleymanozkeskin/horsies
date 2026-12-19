@@ -362,7 +362,7 @@ async fn holding_class_in(
 }
 
 fn build_err<O: CallerOperation>(failure: BuildFailure) -> Refusal {
-    refusal_of_build(O::CALL, failure, O::REFUSALS)
+    refusal_of_build(O::CALL, SubjectTarget::NoTarget, failure, O::REFUSALS)
 }
 
 pub(crate) async fn run_send(
@@ -633,7 +633,11 @@ pub(crate) async fn run_signal(
     let (match_key, dedup) = signal_keys(&request.call.signal);
     let signal = SignalSendRequest {
         target: location,
-        expected_workflow_name: request.call.workflow.as_str().to_owned(),
+        expected_workflow_name: request
+            .call
+            .workflow
+            .as_ref()
+            .map(|name| name.as_str().to_owned()),
         signal_name: request.call.signal.name.0,
         payload: request.call.signal.payload.0,
         match_key,

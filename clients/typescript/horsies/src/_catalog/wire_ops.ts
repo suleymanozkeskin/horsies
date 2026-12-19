@@ -1629,8 +1629,8 @@ export interface SignalWorkflowReqSignal {
 
 export interface SignalWorkflowReq {
   readonly run: string;
-  readonly workflow: string;
   readonly signal: SignalWorkflowReqSignal;
+  readonly workflow?: string | null | undefined;
   readonly request?: string | null | undefined;
 }
 
@@ -5782,8 +5782,8 @@ export interface SignalWorkflowInCallerReqCallSignal {
 
 export interface SignalWorkflowInCallerReqCall {
   readonly run: string;
-  readonly workflow: string;
   readonly signal: SignalWorkflowInCallerReqCallSignal;
+  readonly workflow?: string | null | undefined;
   readonly request?: string | null | undefined;
 }
 
@@ -14527,7 +14527,10 @@ function encSignalWorkflowReqSignal(val: SignalWorkflowReqSignal, enc: WireEncod
 function encSignalWorkflowReq(val: SignalWorkflowReq, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["run"] = val.run;
-  obj["workflow"] = val.workflow;
+  if (val.workflow !== undefined && val.workflow !== null) {
+    const vWorkflow = val.workflow;
+    obj["workflow"] = vWorkflow;
+  }
   obj["signal"] = encSignalWorkflowReqSignal(val.signal, enc);
 
   if (val.request !== undefined && val.request !== null) {
@@ -25483,7 +25486,10 @@ function encSignalWorkflowInCallerReqCallSignal(val: SignalWorkflowInCallerReqCa
 function encSignalWorkflowInCallerReqCall(val: SignalWorkflowInCallerReqCall, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["run"] = val.run;
-  obj["workflow"] = val.workflow;
+  if (val.workflow !== undefined && val.workflow !== null) {
+    const vWorkflow = val.workflow;
+    obj["workflow"] = vWorkflow;
+  }
   obj["signal"] = encSignalWorkflowInCallerReqCallSignal(val.signal, enc);
 
   if (val.request !== undefined && val.request !== null) {

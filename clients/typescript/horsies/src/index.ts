@@ -182,6 +182,7 @@ export type {
   EarlierEndRequestKept,
   Eighth,
   EncodedError,
+  ErrorDataErased,
   EncodedValue,
   EncodedWorkflowRunRef,
   EndHookNotStartedEvent,

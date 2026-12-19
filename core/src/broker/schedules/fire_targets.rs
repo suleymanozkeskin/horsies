@@ -61,7 +61,7 @@ use crate::workflow_engine::start_statement::{
 static LOAD_WORKFLOW_FIRE_TARGET: TypedStatement = TypedStatement::new(
     "schedules_load_workflow_fire_target",
     "SELECT w.name AS workflow_name, wv.version, wv.run_limit_scope, \
-            rl.name AS run_limit_name \
+            rl.name AS run_limit_name, rl.key_field AS run_limit_key_field \
      FROM horsies.horsies_workflows w \
      JOIN horsies.horsies_workflow_versions wv ON wv.workflow_id = w.workflow_id \
      LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
@@ -121,6 +121,9 @@ pub(super) enum SlotFired {
     AlreadyFired { run: FiredRun },
     /// The fire time is refused: the caller writes its refused-fire row.
     Refused(ScheduleRefusalCause),
+    /// The id range is not open yet: no row is written and the caller leaves
+    /// the schedule due at this fire time.
+    Deferred,
 }
 
 /// What a ‹fire_slot› fire of one fire time did.
@@ -257,10 +260,11 @@ pub(super) async fn load_fire_target_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     def: &StoredScheduleDefRow,
+    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<FireTarget, ScheduleError> {
     let scope = load_probe_scope_in_tx(tx, log, def, deadline).await?;
-    let runs = load_target_runs_in_tx(tx, log, def, scope.kind, deadline).await?;
+    let runs = load_target_runs_in_tx(tx, log, def, scope.kind, codec, deadline).await?;
     Ok(FireTarget { scope, runs })
 }
 
@@ -295,6 +299,7 @@ async fn load_target_runs_in_tx(
     log: StatementLog,
     def: &StoredScheduleDefRow,
     kind: FireTargetKind,
+    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<TargetRuns, ScheduleError> {
     let runs = match (
@@ -302,11 +307,21 @@ async fn load_target_runs_in_tx(
         def.task_name_id,
         def.workflow_id.zip(def.workflow_version),
     ) {
-        (FireTargetKind::Task, Some(task_name_id), None) => {
-            TargetRuns::Task(load_task_fire_metadata_in_tx(tx, log, task_name_id, deadline).await?)
-        }
+        (FireTargetKind::Task, Some(task_name_id), None) => TargetRuns::Task(
+            load_task_fire_metadata_in_tx(
+                tx,
+                log,
+                task_name_id,
+                &def.name,
+                &def.input,
+                codec,
+                deadline,
+            )
+            .await?,
+        ),
         (FireTargetKind::Workflow, None, Some((workflow_id, version))) => TargetRuns::Workflow(
-            load_workflow_fire_target_in_tx(tx, log, (workflow_id, version), deadline).await?,
+            load_workflow_fire_target_in_tx(tx, log, def, (workflow_id, version), codec, deadline)
+                .await?,
         ),
         (FireTargetKind::Task | FireTargetKind::Workflow, task, workflow) => panic!(
             "schedule {:?}: target kind {kind:?} with task {task:?} and workflow and version \
@@ -320,7 +335,9 @@ async fn load_target_runs_in_tx(
 async fn load_workflow_fire_target_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
+    def: &StoredScheduleDefRow,
     (workflow_id, declared_version): (i32, i16),
+    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<WorkflowFireTarget, ScheduleError> {
     let statement = LOAD_WORKFLOW_FIRE_TARGET
@@ -346,7 +363,16 @@ async fn load_workflow_fire_target_in_tx(
     let scope: Option<i16> =
         column(&row, &LOAD_WORKFLOW_FIRE_TARGET, "run_limit_scope").map_err(BrokerError::from)?;
     let limit_name = read("run_limit_name")?;
-    let declared_run_limit = declared_fire_limit(&workflow_name, version, scope, limit_name)?;
+    let key_field = read("run_limit_key_field")?;
+    let declared_run_limit = declared_fire_limit(
+        &workflow_name,
+        version,
+        scope,
+        limit_name,
+        key_field.as_deref(),
+        (&def.name, &def.input),
+        codec,
+    )?;
     Ok(WorkflowFireTarget {
         workflow_name,
         version,
@@ -365,6 +391,9 @@ fn declared_fire_limit(
     version: i16,
     scope: Option<i16>,
     limit_name: Option<String>,
+    key_field: Option<&str>,
+    (schedule_name, stored_input): (&str, &[u8]),
+    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
 ) -> Result<Option<DeclaredRunLimit>, ScheduleError> {
     let (scope, limit_name) = match (scope, limit_name) {
         (None, None) => return Ok(None),
@@ -380,10 +409,54 @@ fn declared_fire_limit(
     match scope {
         RunLimitScope::WholeLimit => Ok(Some(DeclaredRunLimit::whole(limit_name))),
         RunLimitScope::CreatingRun => Ok(Some(DeclaredRunLimit::creating_run(limit_name, None))),
-        RunLimitScope::InputField => Err(ScheduleError::InputFieldRunLimitNotSupported {
-            target_name: workflow_name.to_owned(),
-        }),
+        RunLimitScope::InputField => {
+            let Some(field) = key_field else {
+                panic!(
+                    "version {version} of workflow {workflow_name:?}: run limit {limit_name:?} \
+                     has scope InputField and no key field"
+                );
+            };
+            let key_json =
+                schedule_input_field_key_json(codec, schedule_name, stored_input, field)?;
+            Ok(Some(DeclaredRunLimit::input_field(
+                limit_name, field, &key_json,
+            )))
+        }
     }
+}
+
+/// The plain canonical JSON bytes of the top-level field `field` of the
+/// stored schedule input, decoded with the app codec under the schedule's
+/// synthetic root. Pure.
+pub(super) fn schedule_input_field_key_json(
+    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    schedule_name: &str,
+    stored_input: &[u8],
+    field: &str,
+) -> Result<Vec<u8>, ScheduleError> {
+    use crate::core::history::identity::fingerprint::schedule_codec_root;
+    use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole};
+    let context = CodecContext::new(
+        CodecRole::StoredScheduleInput,
+        schedule_codec_root(schedule_name),
+    );
+    let plain = decode_stored_bytes(codec, stored_input, &context).map_err(ScheduleError::Codec)?;
+    let value: serde_json::Value = serde_json::from_slice(&plain).map_err(|error| {
+        ScheduleError::Broker(BrokerError::HistoryReadContract(format!(
+            "the stored input of schedule {schedule_name:?} is not JSON: {error}"
+        )))
+    })?;
+    let Some(field_value) = value.get(field) else {
+        return Err(ScheduleError::InputFieldRunLimitKeyMissing {
+            schedule_name: schedule_name.to_owned(),
+            field: field.to_owned(),
+        });
+    };
+    serde_json::to_vec(field_value).map_err(|error| {
+        ScheduleError::Broker(BrokerError::HistoryReadContract(format!(
+            "the field {field:?} of the stored input of schedule {schedule_name:?} does not write as JSON: {error}"
+        )))
+    })
 }
 
 /// The root start of a workflow fire: the fixed fire id, the pinned version,
@@ -742,6 +815,7 @@ pub(super) async fn fire_slot_of_scheduler_in_tx(
         .map_err(BrokerError::from)?;
     run_script(tx, log, &RELEASE_SAVEPOINT_FIRE_SLOT, deadline).await?;
     match failure {
+        FireFailure::Refused(FireRefusal::IdRangeClosed) => Ok(SlotFired::Deferred),
         FireFailure::Refused(refusal) => Ok(SlotFired::Refused(refusal.cause())),
         FireFailure::RunIdTaken => {
             match probe_holder_in_tx(tx, log, def, &target.scope, slot, deadline).await? {
@@ -769,6 +843,7 @@ pub(super) async fn fire_slot_of_command_in_tx(
     log: StatementLog,
     def: &StoredScheduleDefRow,
     slot: &SlotToFire,
+    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<CommandFired, ScheduleError> {
     let scope = load_probe_scope_in_tx(tx, log, def, deadline).await?;
@@ -783,7 +858,7 @@ pub(super) async fn fire_slot_of_command_in_tx(
         FireHolder::ThisFire => return Ok(CommandFired::AlreadyFired { run }),
         FireHolder::AnotherRun(holder) => return Err(held(holder)),
     }
-    let runs = load_target_runs_in_tx(tx, log, def, scope.kind, deadline).await?;
+    let runs = load_target_runs_in_tx(tx, log, def, scope.kind, codec, deadline).await?;
     match write_fire_run_in_tx(tx, log, def, &runs, slot, deadline).await {
         Ok(written) => Ok(CommandFired::Fired {
             run,
@@ -848,19 +923,66 @@ mod pure_tests {
     }
 
     #[test]
-    fn a_fire_declares_the_whole_or_the_creating_run_limit_and_refuses_an_input_field_limit() {
-        assert!(matches!(declared_fire_limit("wf", 1, None, None), Ok(None)));
-        let whole = declared_fire_limit("wf", 1, Some(1), Some("lim".to_owned()))
-            .expect("whole")
-            .expect("a limit");
-        assert_eq!(whole, DeclaredRunLimit::whole("lim"));
-        let creating = declared_fire_limit("wf", 1, Some(3), Some("lim".to_owned()))
-            .expect("creating run")
-            .expect("a limit");
-        assert_eq!(creating, DeclaredRunLimit::creating_run("lim", None));
+    fn a_fire_declares_the_whole_or_creating_run_limit_and_keys_an_input_field_limit_from_the_stored_input(
+    ) {
+        use crate::core::value_codec::CODEC_HEADER_PLAIN;
+        let mut stored = vec![CODEC_HEADER_PLAIN];
+        stored.extend_from_slice(br#"{"tenant":"acme","amount":2}"#);
         assert!(matches!(
-            declared_fire_limit("wf", 1, Some(2), Some("lim".to_owned())),
-            Err(ScheduleError::InputFieldRunLimitNotSupported { target_name }) if target_name == "wf"
+            declared_fire_limit("wf", 1, None, None, None, ("sched", b""), None),
+            Ok(None)
+        ));
+        let whole = declared_fire_limit(
+            "wf",
+            1,
+            Some(1),
+            Some("lim".to_owned()),
+            None,
+            ("sched", &stored),
+            None,
+        )
+        .expect("whole")
+        .expect("a limit");
+        assert_eq!(whole, DeclaredRunLimit::whole("lim"));
+        let creating = declared_fire_limit(
+            "wf",
+            1,
+            Some(3),
+            Some("lim".to_owned()),
+            None,
+            ("sched", &stored),
+            None,
+        )
+        .expect("creating run")
+        .expect("a limit");
+        assert_eq!(creating, DeclaredRunLimit::creating_run("lim", None));
+        let input_field = declared_fire_limit(
+            "wf",
+            1,
+            Some(2),
+            Some("lim".to_owned()),
+            Some("tenant"),
+            ("sched", &stored),
+            None,
+        )
+        .expect("input field")
+        .expect("a limit");
+        assert_eq!(
+            input_field,
+            DeclaredRunLimit::input_field("lim", "tenant", br#""acme""#)
+        );
+        assert!(matches!(
+            declared_fire_limit(
+                "wf",
+                1,
+                Some(2),
+                Some("lim".to_owned()),
+                Some("missing"),
+                ("sched", &stored),
+                None,
+            ),
+            Err(ScheduleError::InputFieldRunLimitKeyMissing { schedule_name, field })
+                if schedule_name == "sched" && field == "missing"
         ));
     }
 

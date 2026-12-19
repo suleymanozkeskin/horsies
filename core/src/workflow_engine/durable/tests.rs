@@ -4022,7 +4022,7 @@ async fn make_every_recorded_call(
     let _ = ctx
         .signal(SignalSendRequest {
             target: child_at,
-            expected_workflow_name: "dur.child".to_owned(),
+            expected_workflow_name: Some("dur.child".to_owned()),
             signal_name: "approval".to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,

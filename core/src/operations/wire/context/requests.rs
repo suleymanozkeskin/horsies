@@ -384,7 +384,7 @@ context_record! {
     /// A recorded signal to another run (`signal`): [`SignalSendRequest`].
     pub struct SignalCall {
         target: RunLocationWire => Run,
-        expected_workflow_name: NameText => Workflow,
+        expected_workflow_name: Option<NameText> => Workflow,
         signal_name: SignalNameText => Name,
         payload: UserJson => Payload,
         match_key: MatchKeyWire => MatchKey,
@@ -399,7 +399,7 @@ impl SignalCall {
     pub fn into_request(self, target: WorkflowRunLocation) -> SignalSendRequest {
         SignalSendRequest {
             target,
-            expected_workflow_name: self.expected_workflow_name.0,
+            expected_workflow_name: self.expected_workflow_name.map(|name| name.0),
             signal_name: self.signal_name.0,
             payload: self.payload.0,
             match_key: self.match_key.into(),

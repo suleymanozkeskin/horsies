@@ -114,7 +114,8 @@ pub(crate) static LOAD_TASK_REGISTRATIONS: TypedStatement = TypedStatement::new(
          t.options_id, \
          t.run_limit_id, \
          t.run_limit_scope, \
-         l.name AS run_limit_name \
+         l.name AS run_limit_name, \
+         l.key_field AS run_limit_key_field \
      FROM horsies.horsies_task_names t \
      LEFT JOIN horsies.horsies_run_limits l ON l.run_limit_id = t.run_limit_id \
      WHERE t.name = ANY($1::text[])",
@@ -859,6 +860,9 @@ fn decode_task_registrations(
             column(row, &LOAD_TASK_REGISTRATIONS, "run_limit_scope").map_err(BrokerError::from)?;
         let run_limit_name: Option<String> =
             column(row, &LOAD_TASK_REGISTRATIONS, "run_limit_name").map_err(BrokerError::from)?;
+        let run_limit_key_field: Option<String> =
+            column(row, &LOAD_TASK_REGISTRATIONS, "run_limit_key_field")
+                .map_err(BrokerError::from)?;
         task_map.insert(
             name,
             RegisteredTaskMeta {
@@ -870,6 +874,7 @@ fn decode_task_registrations(
                 run_limit_id,
                 run_limit_scope,
                 run_limit_name,
+                run_limit_key_field,
             },
         );
     }
@@ -1400,6 +1405,9 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
             column(row, &LOAD_TASK_REGISTRATIONS, "run_limit_scope").map_err(BrokerError::from)?;
         let run_limit_name: Option<String> =
             column(row, &LOAD_TASK_REGISTRATIONS, "run_limit_name").map_err(BrokerError::from)?;
+        let run_limit_key_field: Option<String> =
+            column(row, &LOAD_TASK_REGISTRATIONS, "run_limit_key_field")
+                .map_err(BrokerError::from)?;
         task_map.insert(
             name,
             RegisteredTaskMeta {
@@ -1411,6 +1419,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
                 run_limit_id,
                 run_limit_scope,
                 run_limit_name,
+                run_limit_key_field,
             },
         );
     }

@@ -277,14 +277,15 @@ wire_request!(SignalWire {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignalWorkflowRequest {
     pub run: WorkflowRunId,
-    pub workflow: RegisteredName,
+    /// The workflow that the caller's ref names, or `None` when the ref was made from an id alone.
+    pub workflow: Option<RegisteredName>,
     pub signal: SignalWire,
     pub request: Option<Uuid>,
 }
 
 wire_request!(SignalWorkflowRequest {
     run: WorkflowRunId => CallField::Run,
-    workflow: RegisteredName => CallField::Run,
+    workflow: Option<RegisteredName> => CallField::Run,
     signal: SignalWire => CallField::Payload,
     request: Option<Uuid> => CallField::Run,
 });

@@ -476,12 +476,16 @@ export interface EncodedValue {
   readonly text: string;
   readonly sizeBytes: number;
 }
+/** The declared error's data existed and was erased by retention. */
+export interface ErrorDataErased {
+  readonly kind: "ERROR_DATA_ERASED";
+}
 /** A declared error left encoded (a read by id): its code and its data. */
 export interface EncodedError {
   readonly kind: "ENCODED_ERROR";
   readonly code: string;
-  /** The encoded data (absent: the error carries no data). */
-  readonly data?: EncodedValue | undefined;
+  /** The encoded data (absent: the error carries no data; `ErrorDataErased`: its data was erased by retention). */
+  readonly data?: EncodedValue | ErrorDataErased | undefined;
 }
 
 // =====================================================================================================================

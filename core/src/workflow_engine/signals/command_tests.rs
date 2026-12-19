@@ -233,7 +233,7 @@ async fn asks_and_waits_for_the_reply(
 ) -> Result<DurableBodyResult, DurableBodyError> {
     let ask = SignalSendRequest {
         target: receiver,
-        expected_workflow_name: receiver_name.to_owned(),
+        expected_workflow_name: Some(receiver_name.to_owned()),
         signal_name: "ask".to_owned(),
         payload: b"\"ping\"".to_vec(),
         match_key: SignalMatchKey::NoKey,

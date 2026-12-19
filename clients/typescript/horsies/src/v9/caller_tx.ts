@@ -159,7 +159,7 @@ function isWorkflowRunRef(run: AnyRunRef): run is AnyWorkflowRunRef {
 
 type AnySignalDefinition = SignalDefinition<string, unknown, unknown>;
 
-function expectedWorkflowNameOfRef(run: WorkflowRunRef<unknown, unknown, unknown>): string {
+function expectedWorkflowNameOfRef(run: WorkflowRunRef<unknown, unknown, unknown>): string | null {
   const known = knownWorkflowName(run);
 
   if (known !== undefined) {
@@ -171,11 +171,7 @@ function expectedWorkflowNameOfRef(run: WorkflowRunRef<unknown, unknown, unknown
     | { readonly name?: string }
     | undefined;
 
-  if (def?.name === undefined) {
-    throw new HorsiesDefect("caller_tx", "core fact missing: a workflow run reference has neither a workflow name nor a definition");
-  }
-
-  return def.name;
+  return def?.name ?? null;
 }
 
 function makeRerunTaskRef<I, O, E>(source: TaskRunRef<I, O, E>, newRunUuid: string): TaskRunRef<I, O, E> {

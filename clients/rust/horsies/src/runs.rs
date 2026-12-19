@@ -219,21 +219,49 @@ impl<'de> serde::Deserialize<'de> for EncodedValue {
     }
 }
 
-/// A declared error left encoded: its code and its data.
+/// The declared error's data existed and was erased by retention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ErrorDataErased;
+
+/// The data of a declared error left encoded: no data, encoded data, or data erased by retention.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EncodedErrorData {
+    NoData,
+    Encoded(EncodedValue),
+    Erased(ErrorDataErased),
+}
+
+/// A declared error left encoded: its code and its data state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncodedError {
     pub code: String,
-    pub data: EncodedValue,
+    pub data: EncodedErrorData,
 }
 
-/// The wire form of an encoded error: `{"code": .., "data": ..}`.
+/// The wire form of an encoded error: `{"code": .., "data": ..}`, with `data` absent for no data
+/// and `{"kind": "ERROR_DATA_ERASED"}` for erased data.
 impl serde::Serialize for EncodedError {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut state = serializer.serialize_struct("EncodedError", 2)?;
-        state.serialize_field("code", &self.code)?;
-        state.serialize_field("data", &self.data)?;
-        state.end()
+        match &self.data {
+            EncodedErrorData::NoData => {
+                let mut state = serializer.serialize_struct("EncodedError", 1)?;
+                state.serialize_field("code", &self.code)?;
+                state.end()
+            }
+            EncodedErrorData::Encoded(value) => {
+                let mut state = serializer.serialize_struct("EncodedError", 2)?;
+                state.serialize_field("code", &self.code)?;
+                state.serialize_field("data", value)?;
+                state.end()
+            }
+            EncodedErrorData::Erased(_) => {
+                let mut state = serializer.serialize_struct("EncodedError", 2)?;
+                state.serialize_field("code", &self.code)?;
+                state.serialize_field("data", &serde_json::json!({"kind": "ERROR_DATA_ERASED"}))?;
+                state.end()
+            }
+        }
     }
 }
 impl<'de> serde::Deserialize<'de> for EncodedError {
@@ -241,12 +269,24 @@ impl<'de> serde::Deserialize<'de> for EncodedError {
         #[derive(serde::Deserialize)]
         struct Parts {
             code: String,
-            data: EncodedValue,
+            data: Option<serde_json::Value>,
         }
         let parts = Parts::deserialize(deserializer)?;
+        let data = match parts.data {
+            None => EncodedErrorData::NoData,
+            Some(value)
+                if value.get("kind").and_then(serde_json::Value::as_str)
+                    == Some("ERROR_DATA_ERASED") =>
+            {
+                EncodedErrorData::Erased(ErrorDataErased)
+            }
+            Some(value) => EncodedErrorData::Encoded(
+                serde_json::from_value(value).map_err(serde::de::Error::custom)?,
+            ),
+        };
         Ok(EncodedError {
             code: parts.code,
-            data: parts.data,
+            data,
         })
     }
 }

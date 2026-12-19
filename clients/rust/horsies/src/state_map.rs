@@ -287,7 +287,7 @@ pub(crate) fn task_end_read(end: &PublicTaskRunEnd) -> EndRead {
             },
             CoreEndCause::BuiltIn(code) => EndRead::Other(EndWire::SystemFailure {
                 cause: FailureCause::from(built_in_code_of_core(*code)),
-                detail: end.error_message.clone().unwrap_or_default(),
+                detail: end.error_message.clone(),
                 ended_at: end.ended_at,
             }),
             other => defect(
@@ -355,7 +355,7 @@ pub(crate) fn workflow_end_read(end: &PublicWorkflowRunEnd) -> EndRead {
             ended_at,
         } => EndRead::Other(EndWire::SystemFailure {
             cause: failure_cause_of(code),
-            detail: message.clone().unwrap_or_default(),
+            detail: message.clone(),
             ended_at: *ended_at,
         }),
         PublicWorkflowRunEnd::Cancelled { cause, ended_at } => EndRead::Other(EndWire::Cancelled {
@@ -410,7 +410,7 @@ pub(crate) fn step_end_read(
         PublicStepOutcome::SystemFailure { code, message } => {
             EndRead::Other(EndWire::SystemFailure {
                 cause: failure_cause_of(code),
-                detail: message.clone().unwrap_or_default(),
+                detail: message.clone(),
                 ended_at,
             })
         }
@@ -503,26 +503,35 @@ fn ended_by_of(ended_by: Option<horsies_core::catalog::EndedBy>) -> EndedBy {
     }
 }
 
+/// The data state of a declared error in an attempt: no data, encoded data, or data erased by retention.
+fn attempt_error_data_of(error_data: &Option<DecodedValue>) -> EncodedErrorData {
+    match error_data {
+        None => EncodedErrorData::NoData,
+        Some(DecodedValue::Erased(_)) => EncodedErrorData::Erased(ErrorDataErased),
+        Some(DecodedValue::Decoded(bytes)) => match String::from_utf8(bytes.clone()) {
+            Ok(text) => EncodedErrorData::Encoded(EncodedValue {
+                size_bytes: bytes.len() as u64,
+                text,
+            }),
+            Err(_) => defect(
+                "attempts".to_owned(),
+                "the stored data of a declared error is not UTF-8 text".to_owned(),
+            ),
+        },
+    }
+}
+
 fn attempt_end_of(entry: &PublicTaskAttempt, ended_at: Timestamp) -> AttemptEnd {
     let ended_how = entry.ended_how.map(built_in_code_of_core);
     match &entry.cause {
         CoreEndCause::NoCause => AttemptEnd::Completed { ended_at },
-        CoreEndCause::DeclaredError(code) => {
-            let bytes = match &entry.error_data {
-                Some(DecodedValue::Decoded(bytes)) => bytes.clone(),
-                Some(DecodedValue::Erased(_)) | None => Vec::new(),
-            };
-            AttemptEnd::Failed {
-                error: EncodedError {
-                    code: code.code.as_str().to_owned(),
-                    data: EncodedValue {
-                        size_bytes: bytes.len() as u64,
-                        text: String::from_utf8_lossy(&bytes).into_owned(),
-                    },
-                },
-                ended_at,
-            }
-        }
+        CoreEndCause::DeclaredError(code) => AttemptEnd::Failed {
+            error: EncodedError {
+                code: code.code.as_str().to_owned(),
+                data: attempt_error_data_of(&entry.error_data),
+            },
+            ended_at,
+        },
         CoreEndCause::BuiltIn(code) => AttemptEnd::EndedByHorsies {
             code: built_in_code_of_core(*code),
             ended_by: ended_by_of(entry.ended_by),
@@ -847,5 +856,24 @@ mod attempt_tests {
         let mut no_begin = row(TaskAttemptEntryStatus::ReleasedAtDrain);
         no_begin.began_at = None;
         assert!(defect_of(no_begin).cause.contains("begin time"));
+    }
+    #[test]
+    fn a_failed_attempt_keeps_its_error_data_state_encoded_erased_or_absent() {
+        assert_eq!(attempt_error_data_of(&None), EncodedErrorData::NoData);
+        assert_eq!(
+            attempt_error_data_of(&Some(DecodedValue::Decoded(br#"{"cents":5}"#.to_vec()))),
+            EncodedErrorData::Encoded(EncodedValue {
+                text: r#"{"cents":5}"#.to_owned(),
+                size_bytes: 11,
+            })
+        );
+        let erased = DecodedValue::Erased(horsies_core::values::ValueErased {
+            role: horsies_core::values::CodecRole::ErrorData,
+            root: horsies_core::values::CodecRoot::task_run(uuid::Uuid::nil()),
+        });
+        assert_eq!(
+            attempt_error_data_of(&Some(erased)),
+            EncodedErrorData::Erased(ErrorDataErased)
+        );
     }
 }

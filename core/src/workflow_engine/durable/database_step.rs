@@ -388,7 +388,9 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         &mut self,
         request: O::Request,
     ) -> Result<O::Answer, crate::refusal::Refusal> {
-        let request = crate::operations::wire::run::read_back(O::CALL, O::REFUSALS, &request)?;
+        let target = O::target_of(&request);
+        let request =
+            crate::operations::wire::run::read_back(O::CALL, target, O::REFUSALS, &request)?;
         O::run_in_database_step(request, self).await
     }
 

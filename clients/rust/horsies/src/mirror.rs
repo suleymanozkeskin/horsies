@@ -3205,5 +3205,6 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::TransactionAlreadyAborted => {
             Some(ReasonCode::TransactionAlreadyAborted)
         }
+        horsies_core::refusal::RefusalCode::CommandIdReused => None,
     }
 }

@@ -113,7 +113,8 @@ impl CoreOperation for CancelTaskRun {
     const REFUSALS: &'static [RefusalCode] = refusal_set!(
         INFRASTRUCTURE_CODES;
         RunAlreadyEnded, CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, OutcomeUnknown,
-        RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition,
+        CommandIdReused, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit,
+        RunOfAnotherDefinition,
     );
     type Answer = CommandApplied;
 
@@ -143,7 +144,8 @@ impl RunCommand for CancelTaskRun {
     const NO_WAIT_REFUSALS: &'static [RefusalCode] = refusal_set!(
         INFRASTRUCTURE_CODES;
         RunAlreadyEnded, CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, OutcomeUnknown,
-        RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition,
+        CommandIdReused, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit,
+        RunOfAnotherDefinition,
         CommandOnOwnRun,
     );
 }

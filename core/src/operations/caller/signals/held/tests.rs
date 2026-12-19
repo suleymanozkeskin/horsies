@@ -51,7 +51,7 @@ fn request(h: &GraphTestHarness, run: Uuid, class: Option<i16>) -> SignalSendReq
             workflow_run_id: run,
             retention_class_id: class.unwrap_or(h.workflow_class_id),
         },
-        expected_workflow_name: "dur.sig".to_owned(),
+        expected_workflow_name: Some("dur.sig".to_owned()),
         signal_name: "approval".to_owned(),
         payload: b"\"yes\"".to_vec(),
         match_key: SignalMatchKey::Key("eu".to_owned()),

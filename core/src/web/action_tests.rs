@@ -366,14 +366,11 @@ async fn a_stored_row_that_does_not_decode_in_a_call_answers_500() {
 async fn a_command_id_that_the_database_holds_for_another_command_answers_409() {
     let database = TestDatabase::create().await;
     let state = state_on(database.url());
-    let reused = DefectCause::ContractBroken {
-        what: ContractDefect::CommandIdReused,
-    };
 
     let error = state
-        .run(ScriptedCall(Script::MeetsDefect(reused)))
+        .run(ScriptedCall(Script::Refuses(RefusalKind::CommandIdReused)))
         .await
-        .expect_err("the call meets a defect that the web answers");
+        .expect_err("the call refuses");
 
     assert_eq!(error.status(), StatusCode::CONFLICT);
     assert_eq!(error.code(), ApiCode::CommandIdReused);

@@ -40,6 +40,7 @@ from horsies._runs import (
     AttemptFailed,
     CommandAppliedEvent,
     EncodedError,
+    ErrorDataErased,
     EncodedValue,
     RanOnTestRuntime,
     TaskRunId,
@@ -183,6 +184,23 @@ def test_an_attempt_failed_with_a_declared_error_and_no_data_has_no_data() -> No
     end = _decode_attempt_end(item, _ENDED_AT)
     assert isinstance(end, AttemptFailed)
     assert end.error.data is None
+
+
+def test_an_attempt_failed_with_a_declared_error_and_erased_data_keeps_the_erased_state() -> None:
+    cause = wo.ReadAttemptsAnsAttemptsItemCauseDeclaredError(
+        error=wo.ReadAttemptsAnsAttemptsItemCauseDeclaredErrorError(code=_USER_ERROR_CODE)
+    )
+    erased = wo.ReadAttemptsAnsAttemptsItemErrorDataErased(
+        erased=wo.ReadAttemptsAnsAttemptsItemErrorDataErasedErased(
+            role='ERROR_DATA',
+            root=wo.ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootTaskRun(id=uuid.uuid4()),
+        )
+    )
+    item = cast('Any', SimpleNamespace(cause=cause, error_data=erased, ended_by='WORKER'))
+    end = _decode_attempt_end(item, _ENDED_AT)
+    assert isinstance(end, AttemptFailed)
+    assert end.error.code == _USER_ERROR_CODE
+    assert end.error.data == ErrorDataErased()
 
 
 def test_a_failure_with_no_message_has_no_detail() -> None:

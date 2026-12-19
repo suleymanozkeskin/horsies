@@ -1496,7 +1496,7 @@ macro_rules! call_failure {
             fn code(&self) -> ReasonCode { match self { $(Self::$variant(reason) => reason.code(),)* } }
             fn retry(&self) -> RetryCondition { match self { $(Self::$variant(reason) => reason.retry(),)* } }
             fn subject(&self) -> &ReasonSubject { match self { $(Self::$variant(reason) => reason.subject(),)* } }
-            fn detail(&self) -> &str { match self { $(Self::$variant(reason) => reason.detail(),)* } }
+            fn detail(&self) -> Option<&str> { match self { $(Self::$variant(reason) => reason.detail(),)* } }
         }
         impl CallFailure {
             /// The name of the call family that gave the failed outcome.
@@ -1506,7 +1506,10 @@ macro_rules! call_failure {
         }
         impl fmt::Display for CallFailure {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, "{}: {}", self.code(), self.detail())
+                match self.detail() {
+                    Some(detail) => write!(f, "{}: {}", self.code(), detail),
+                    None => write!(f, "{}", self.code()),
+                }
             }
         }
         $(
@@ -1594,7 +1597,7 @@ pub struct ReasonFacts {
     pub code: ReasonCode,
     pub retry: RetryCondition,
     pub subject: ReasonSubject,
-    pub detail: String,
+    pub detail: Option<String>,
 }
 
 impl<E: HorsiesError> From<E> for AttemptStop<E> {
@@ -1610,7 +1613,7 @@ impl ReasonFacts {
             code: reason.code(),
             retry: reason.retry(),
             subject: reason.subject().clone(),
-            detail: reason.detail().to_owned(),
+            detail: reason.detail().map(str::to_owned),
         }
     }
 }
@@ -2492,7 +2495,7 @@ mod end_kind_tests {
     fn a_run_end_hook_input_names_how_the_run_ended() {
         let failure = EndWire::SystemFailure {
             cause: WorkflowRunEndFailure::ALL[0].into(),
-            detail: String::new(),
+            detail: None,
             ended_at: at(),
         };
         let cancel = EndWire::Cancelled {

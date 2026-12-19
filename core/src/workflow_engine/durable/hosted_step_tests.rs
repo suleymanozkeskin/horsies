@@ -777,7 +777,9 @@ fn caller_signal_request(
         database: crate::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
         call: SignalWorkflowRequest {
             run: WorkflowRunId::new(target_run),
-            workflow: RegisteredName::new(workflow_name.to_owned()).expect("valid workflow name"),
+            workflow: Some(
+                RegisteredName::new(workflow_name.to_owned()).expect("valid workflow name"),
+            ),
             signal: SignalWire {
                 name: Text(signal_name.to_owned()),
                 payload: crate::operations::wire::families::sends::values::PayloadWire(

@@ -101,6 +101,7 @@ macro_rules! workflow_version_select {
                  wv.run_limit_id, \
                  wv.run_limit_scope, \
                  l.name AS run_limit_name, \
+                 l.key_field AS run_limit_key_field, \
                  r.route_id, \
                  wv.run_deadline_kind, \
                  (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000)::int8 AS run_deadline_micros \

@@ -611,7 +611,7 @@ def build_signal_call(
         return raw_payload
     req = wo.SignalWorkflowReq(
         run=run.id._uuid,
-        workflow=run.workflow_name,
+        workflow=run.workflow_name or None,
         signal=wo.SignalWorkflowReqSignal(
             name=sig_name,
             payload=raw_payload,
@@ -1180,7 +1180,7 @@ def build_signal_in_caller_call(
         database=_encode_db(database, wo.SignalWorkflowInCallerReqDatabaseHorsies, wo.SignalWorkflowInCallerReqDatabaseApp),
         call=wo.SignalWorkflowInCallerReqCall(
             run=run.id._uuid,
-            workflow=run.workflow_name,
+            workflow=run.workflow_name or None,
             signal=wo.SignalWorkflowInCallerReqCallSignal(
                 name=sig_name, payload=raw_payload, match_key=match_key, dedup_key=dedup_key
             ),

@@ -730,7 +730,7 @@ async fn a_signal_with_a_dedup_key_whose_reply_is_lost_after_the_commit_is_calle
             workflow_run_id: run,
             retention_class_id: h.workflow_class_id,
         },
-        expected_workflow_name: "dur.repair".to_owned(),
+        expected_workflow_name: Some("dur.repair".to_owned()),
         signal_name: "approval".to_owned(),
         payload: b"\"yes\"".to_vec(),
         match_key: SignalMatchKey::NoKey,

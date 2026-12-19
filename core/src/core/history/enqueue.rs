@@ -81,6 +81,9 @@ pub struct DeclaredRunLimit {
     pub limit_name: String,
     pub scope: RunLimitScope,
     pub limit_key_digest: Uuid,
+    /// The key field of an input-field limit (1 to 255 bytes); `None` for a
+    /// whole or creating-run limit.
+    pub key_field: Option<String>,
 }
 
 impl DeclaredRunLimit {
@@ -92,6 +95,7 @@ impl DeclaredRunLimit {
             limit_name,
             scope: RunLimitScope::WholeLimit,
             limit_key_digest,
+            key_field: None,
         }
     }
 
@@ -109,6 +113,7 @@ impl DeclaredRunLimit {
             limit_name,
             scope: RunLimitScope::InputField,
             limit_key_digest,
+            key_field: Some(field_name.to_owned()),
         }
     }
 
@@ -123,6 +128,7 @@ impl DeclaredRunLimit {
             limit_name,
             scope: RunLimitScope::CreatingRun,
             limit_key_digest,
+            key_field: None,
         }
     }
 }
