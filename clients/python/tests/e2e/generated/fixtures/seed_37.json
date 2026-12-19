@@ -133,6 +133,9 @@
   "t": "Case"
  },
  "observation": {
+  "begin_ranks": {
+   "r.n0": 0
+  },
   "drive": {
    "ended_all": true,
    "started_how": "started",

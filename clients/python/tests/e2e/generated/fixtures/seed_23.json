@@ -126,6 +126,10 @@
   "t": "Case"
  },
  "observation": {
+  "begin_ranks": {
+   "r.s2": 0,
+   "r.s5": 1
+  },
   "drive": {
    "ended_all": true,
    "started_how": "started",

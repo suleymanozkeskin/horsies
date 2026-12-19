@@ -271,11 +271,14 @@ class Choices:
 
     - `lost_attempts[path][n]`: the end code of attempt `n` of the work at `path`, for each attempt that a fault took. The
       code must be one that a crash point gives in the case's mode (`loss_code_of_crash_point`).
-    - `picks[key]`: the option the engine took at a pick point (the keys are in `Expectation.choice_points`).
+    - `picks[key]`: the option the engine took at a pick point (the keys are in `Expectation.choice_points`). The key
+      `run_exists:<path>` says `exists` or `never_existed` for a run that the model lists as `possible`.
     - `ended_sets[key]`: the node ids that had ended when a node behind an any-of or quorum join started.
-    - `start_ranks[path]`: the position of the first start of the task run at `path` among all body starts of the case, in
-      the order that the engine took. The model queues the nodes that become ready in one wake-up in this order; a node
-      with no rank (it never started) goes after the ranked ones, in node order.
+    - `start_ranks[path]`: the position of the first begin of the task run at `path` among all first begins of the case, in
+      the order that the engine took (a begin whose body never ran, because a fault took the attempt, has a rank). Sibling
+      task nodes are queued in this order; sibling child runs (graph child nodes, started children) begin in the order of
+      the lowest rank inside each child. A task run or child run with no rank (nothing in it began) goes after the ranked
+      ones, in creation order. No sort rule fills a missing rank: the order of siblings is the engine's pick.
     """
 
     lost_attempts: Mapping[str, Mapping[int, str]] = field(default_factory=lambda: {})
@@ -794,7 +797,7 @@ class _World:
     def settle(self) -> None:
         while True:
             progressed = False
-            for run in list(self.runs):
+            for run in self.in_start_order([r for r in self.runs if r.end is None]):
                 if run.end is None:
                     progressed = self.advance(run) or progressed
             if progressed:
@@ -802,6 +805,20 @@ class _World:
             if self.resolve_waits():
                 continue
             return
+
+    def in_start_order(self, runs: list[_Run]) -> list[_Run]:
+        """The runs in the order in which the engine began them: sibling child runs begin in the order of the lowest begin
+        rank inside each (`Choices.start_ranks`); a run with no begin inside goes after the ranked ones, in creation order."""
+        ranks = self.choices.start_ranks
+        if not ranks:
+            return runs
+        after_every_rank = max(ranks.values()) + 1
+
+        def lowest_rank(run: _Run) -> int:
+            prefix = f'{run.path}.'
+            return min((rank for path, rank in ranks.items() if path.startswith(prefix)), default=after_every_rank)
+
+        return sorted(runs, key=lowest_rank)
 
     def advance(self, run: _Run) -> bool:
         match run.spec:
@@ -823,6 +840,8 @@ class _World:
         self.facts[index] = fact
         if run is None:
             return
+        if run.possible and self.pick(f'run_exists:{run.path}', frozenset({'exists', 'never_existed'})) == 'never_existed':
+            return  # the start was refused in a cancel window: no run existed, so nothing ended and nothing can be signalled
         scope = kind.dedup_key
         if scope is not None and scope in run.dedup_seen:
             if run.end is not None:
@@ -1319,22 +1338,16 @@ class _World:
 
     def order_batch(self, run: _Run, tasks: list[TaskNode]) -> list[TaskNode]:
         """The order in which the task nodes of one wake-up were queued: the engine's order (`start_ranks`), a node that
-        never started after the ones that did, node order among equals."""
+        never began after the ones that did, node order among equals."""
         if len(tasks) < 2:
             return tasks
         ranks = self.choices.start_ranks
         after_every_rank = max(ranks.values(), default=-1) + 1
         position = {node.id: index for index, node in enumerate(tasks)}
-        lost = self.choices.lost_attempts
 
         def rank_of(node: TaskNode) -> int:
-            """The ledger position of the first body start. A node whose first attempt was lost at its begin has no ledger
-            start (its body never ran) but it began: it sorts before every ranked node (an assumption of this model: the
-            observation has no order for it; the fault that takes an attempt at its begin is armed early in the
-            cases that the generator makes, so the lost node began first). A node that never began sorts last."""
-            if node.work.path in ranks:
-                return ranks[node.work.path]
-            return -1 if 1 in lost.get(node.work.path, {}) else after_every_rank
+            """The begin rank of the node's first attempt; a node that never began has none and sorts after every ranked one."""
+            return ranks.get(node.work.path, after_every_rank)
 
         ordered = sorted(tasks, key=lambda node: (rank_of(node), position[node.id]))
         members = tuple(node.id for node in tasks)

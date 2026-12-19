@@ -12,6 +12,7 @@ Observation schema (all keys are text, all values JSON; no id, no time and no pr
   `{'end': 'OPEN'}`), `state`, `history` (event kinds with their facts), `steps` (what `app.steps` lists)
 - `works`: by path, a task run: `name`, `maker`, `view` (the form of `model.view_json`), `state`, `attempts`
 - `ledger`: `starts` (in start order), `effects`, `repeats`, `db_rows`
+- `begin_ranks`: by task run path, the position of the first attempt's begin among all first begins (the start order of siblings)
 - `open_runs`: the paths of the runs that have not ended
 - `read_defects`: every read that raised a `HorsiesDefect`: `call`, `subject`, `text` (the read gives `null`)
 """
@@ -210,7 +211,9 @@ async def _observe_workflow(app: horsies.AsyncHorsies, handle: RunHandle, defect
     }
 
 
-async def _observe_task(app: horsies.AsyncHorsies, handle: RunHandle, defects: ReadDefects) -> JsonObject | EngineFailure:
+async def _observe_task(
+    app: horsies.AsyncHorsies, handle: RunHandle, defects: ReadDefects, first_begins: dict[str, datetime]
+) -> JsonObject | EngineFailure:
     ref = handle.task_ref
     assert ref is not None
     ended = await _read(defects, 'app.wait', handle.path, lambda: app.wait(ref, max_wait=NO_WAIT))
@@ -218,6 +221,10 @@ async def _observe_task(app: horsies.AsyncHorsies, handle: RunHandle, defects: R
     state = await _read(defects, 'app.state', handle.path, lambda: app.state(ref))
     if attempts is not None and not isinstance(attempts, horsies.Found):
         return EngineFailure('app.attempts', repr(attempts))
+    if attempts is not None:
+        for attempt in attempts.value:
+            if attempt.number == 1 and attempt.began_at is not None:
+                first_begins[handle.path] = attempt.began_at
     return {
         'name': handle.name,
         'maker': handle.maker,
@@ -228,6 +235,15 @@ async def _observe_task(app: horsies.AsyncHorsies, handle: RunHandle, defects: R
         'state': None if state is None else _state_json(state),
         'attempts': None if attempts is None else [_attempt_json(a) for a in attempts.value],
     }
+
+
+def begin_ranks_of(first_begins: dict[str, datetime]) -> dict[str, int]:
+    """The position of the first attempt's begin of each task run among all first begins, by the time the engine wrote it.
+    Two task runs that began at one instant share a rank. A task run that never began has no rank. A begin that lost its
+    attempt (no body start) has a rank: the order of begins is the engine's pick that the model follows."""
+    instants = sorted(set(first_begins.values()))
+    position = {instant: index for index, instant in enumerate(instants)}
+    return {path: position[instant] for path, instant in sorted(first_begins.items())}
 
 
 def _db_rows(url: str) -> dict[str, int]:
@@ -302,9 +318,12 @@ async def observe(
     runs: dict[str, JsonObject] = {}
     works: dict[str, JsonObject] = {}
     defects: ReadDefects = []
+    first_begins: dict[str, datetime] = {}
     for path, handle in sorted(indexed.items()):
         observed = await (
-            _observe_task(app, handle, defects) if handle.kind == 'task' else _observe_workflow(app, handle, defects)
+            _observe_task(app, handle, defects, first_begins)
+            if handle.kind == 'task'
+            else _observe_workflow(app, handle, defects)
         )
         if isinstance(observed, EngineFailure):
             return observed
@@ -335,6 +354,7 @@ async def observe(
         'runs': runs,
         'works': works,
         'ledger': ledger_json(url),
+        'begin_ranks': begin_ranks_of(first_begins),
         'open_runs': open_runs,
         'read_defects': defects,
     }

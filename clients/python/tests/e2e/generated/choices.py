@@ -5,8 +5,9 @@ Where the promises allow more than one result, the model takes the engine's pick
 that the pick is allowed. This module reads the picks from the observation, never from the model:
 
 - lost attempts: the attempts of a task run that ended by a loss code, with that code;
-- start ranks: the position of the first start of each task run in the ledger (the start order of siblings is a pick);
+- start ranks: the position of the first begin of each task run (the start order of siblings, task nodes and child runs, is a pick);
 - `wait_first:<path>:<statement>`: the winner that the body recorded in its summary entry;
+- `run_exists:<path>`: `never_existed` when the run of the case is not in the observation (its start was refused in a cancel window);
 - `cancel_race:<path>`: `cancelled` when the step or run ended cancelled, else `natural`;
 - `signal_wait:<run>.<node>`: `signal` when the signal-wait node completed, else `timeout`;
 - `ended_set:<run>:<node>`: the join members that had ended when a node started, when every member is a bound outcome.
@@ -61,13 +62,10 @@ def lost_attempts_of(works: JsonObject) -> dict[str, dict[int, str]]:
 
 
 def start_ranks_of(observation: JsonObject) -> dict[str, int]:
-    """The position of the first body start of each path in the ledger (`starts` are in start order)."""
-    starts = _object(observation['ledger'])['starts']
-    assert isinstance(starts, list)
-    ranks: dict[str, int] = {}
-    for position, start in enumerate(starts):
-        ranks.setdefault(str(start['path']), position)
-    return ranks
+    """The position of the first begin of each task run among all first begins (`begin_ranks` of the observation). A task
+    run whose first attempt was lost at its begin has a rank; one that never began has none."""
+    ranks = _object(observation['begin_ranks'])
+    return {path: int(rank) for path, rank in ranks.items()}
 
 
 def entries_of(run: JsonObject) -> list[JsonObject]:
@@ -92,6 +90,13 @@ def _cancel_races(runs: JsonObject, works: JsonObject) -> dict[str, str]:
         end = _object(_object(run)['end'])
         picks[f'cancel_race:{path}'] = 'cancelled' if end.get('end') == 'CANCELLED' else 'natural'
     return picks
+
+
+def _existence(case: Case, runs: JsonObject) -> dict[str, str]:
+    """`exists` for each run of the case that the observation lists, else `never_existed` (a start refused in a cancel window)."""
+    return {
+        f'run_exists:{spec.path}': 'exists' if spec.path in runs else 'never_existed' for spec, _ in iter_runs(case.program)
+    }
 
 
 def _waits(runs: JsonObject) -> dict[str, str]:
@@ -139,7 +144,7 @@ def choices_of(case: Case, observation: JsonObject) -> Choices:
     """The engine's picks of a case, read from its observation."""
     runs = _object(observation['runs'])
     works = _object(observation['works'])
-    picks = {**_cancel_races(runs, works), **_waits(runs), **_signal_nodes(runs)}
+    picks = {**_cancel_races(runs, works), **_waits(runs), **_signal_nodes(runs), **_existence(case, runs)}
     return Choices(
         lost_attempts=lost_attempts_of(works),
         picks=picks,

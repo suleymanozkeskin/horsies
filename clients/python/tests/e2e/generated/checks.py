@@ -506,18 +506,11 @@ def signals_once(case: Case, expectation: Expectation, observation: JsonObject) 
     seen = {int(e['index']): e['outcome'] for e in map(_object, _list(observation['events']))}
     for facts in expectation.signals.values():
         for fact in facts:
-            if seen.get(fact.event_index) == 'not_sent' and fact.outcome == 'run_ended' and _possible_run(expectation, case, fact.event_index):
-                continue  # a run made in the window of a cancel may never have existed: no run, nothing to refuse
             if seen.get(fact.event_index) != fact.outcome:
                 window = case.events[fact.event_index].window
                 found.append(Finding('signals_once', f'event {fact.event_index}', fact.outcome, seen.get(fact.event_index), window))
     found.extend(_signal_counts(case, expectation, observation))
     return found
-
-
-def _possible_run(expectation: Expectation, case: Case, event_index: int) -> bool:
-    run = expectation.runs.get(case.events[event_index].kind.path)
-    return run is not None and run.possible
 
 
 def _signal_counts(case: Case, expectation: Expectation, observation: JsonObject) -> list[Finding]:

@@ -177,6 +177,17 @@
   "t": "Case"
  },
  "observation": {
+  "begin_ranks": {
+   "r.s0.m0": 0,
+   "r.s0.m1": 1,
+   "r.s1": 2,
+   "r.s3.m0": 3,
+   "r.s3.m1": 4,
+   "r.s4.m0": 5,
+   "r.s4.m1": 6,
+   "r.s4.m2": 7,
+   "r.s4.m3": 8
+  },
   "drive": {
    "ended_all": true,
    "started_how": "started",

@@ -306,6 +306,7 @@ def test_two_runs_that_differ_only_in_the_start_order_of_siblings_agree() -> Non
     start = observation['ledger']['starts'][0]
     assert start['path'] == 'r.n0'
     other['ledger']['starts'] = [{**start, 'path': 'r.n2', 'operation': 7}, start]
+    other['begin_ranks'] = {'r.n2': 0, 'r.n0': 1}
     other['works']['r.n2']['attempts'] = [{'end': 'failed', 'error_code': 'ERR_C', 'n': 1}]
     first, second = judge(case, observation), judge(case, other)
     assert first.passed, format_report(first)
