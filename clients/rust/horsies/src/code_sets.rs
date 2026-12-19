@@ -90,6 +90,20 @@ pub enum ReasonCode {
     KeyMovedDuringCall,
     AppDatabaseUnreachable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
     DatabaseServerDiskFull,
     DatabaseAuthenticationRefused,
     DatabasePermissionDenied,
@@ -147,6 +161,14 @@ pub enum ReasonCode {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    WorkerStoppedDuringCheck,
     InputRefused,
     PayloadRefused,
     ValueTooLarge,
@@ -216,6 +238,41 @@ pub enum ReasonCode {
     UnhandledFailedOutcome,
     FailedOutcomeReturned,
     UnhandledMaybeOutcome,
+    TaskException,
+    WorkerCrashed,
+    DatabaseError,
+    WorkerResolutionError,
+    WorkerSerializationError,
+    ResultDeserializationError,
+    RunEnqueueFailed,
+    ChildGraphLoadFailed,
+    RunRecoveryLimitReached,
+    ChildGraphDepthLimitReached,
+    TaskBlockedLoop,
+    RunStartIncomplete,
+    StartRefused,
+    GraphContextMissingId,
+    NodeNotInContext,
+    NoTypeAvailable,
+    WaitTimeout,
+    TaskNotFound,
+    NodeNotFound,
+    ResultNotAvailable,
+    ResultNotReady,
+    AsyncContext,
+    InvalidInput,
+    WaitInsideTask,
+    UnknownCustomCode,
+    TaskCancelled,
+    TaskExpired,
+    RunExpired,
+    RunFailed,
+    RunCancelled,
+    ChildRunFailed,
+    RunSuccessCaseNotMet,
+    RunOutputSkipped,
+    ValueTooLargeToRecord,
+    ValueTooLargeToPublish,
     FailedByOperator,
     FailedByRun,
     TaskRunCancelledByOperator,
@@ -306,6 +363,20 @@ impl ReasonCode {
         ReasonCode::KeyMovedDuringCall,
         ReasonCode::AppDatabaseUnreachable,
         ReasonCode::DatabaseServerInternalError,
+        ReasonCode::DatabaseConnectionException,
+        ReasonCode::DatabaseConnectionRejected,
+        ReasonCode::DatabaseConnectionClosed,
+        ReasonCode::DatabaseConnectionDiscarded,
+        ReasonCode::DatabaseProtocolViolation,
+        ReasonCode::DatabaseIdleInTransactionSessionTimeout,
+        ReasonCode::DatabaseTransactionResolutionUnknown,
+        ReasonCode::DatabaseDeadlockDetected,
+        ReasonCode::DatabaseTransactionIntegrityViolation,
+        ReasonCode::DatabaseServerAdminShutdown,
+        ReasonCode::DatabaseServerCrashShutdown,
+        ReasonCode::DatabaseObjectNotInPrerequisiteState,
+        ReasonCode::DatabaseObjectInUse,
+        ReasonCode::DatabaseStorageFailed,
         ReasonCode::DatabaseServerDiskFull,
         ReasonCode::DatabaseAuthenticationRefused,
         ReasonCode::DatabasePermissionDenied,
@@ -363,6 +434,14 @@ impl ReasonCode {
         ReasonCode::AppDatabaseRelayListenNotDelivered,
         ReasonCode::ListenerSubscriptionLimitReached,
         ReasonCode::DatabaseDataCorrupted,
+        ReasonCode::DatabaseAuthorizationSpecificationInvalid,
+        ReasonCode::DatabaseTableMissing,
+        ReasonCode::DatabaseColumnMissing,
+        ReasonCode::DatabaseFunctionMissing,
+        ReasonCode::DatabaseSchemaMissing,
+        ReasonCode::DatabaseInstallationNotRecorded,
+        ReasonCode::DatabaseInstallationTableMissing,
+        ReasonCode::WorkerStoppedDuringCheck,
         ReasonCode::InputRefused,
         ReasonCode::PayloadRefused,
         ReasonCode::ValueTooLarge,
@@ -432,6 +511,41 @@ impl ReasonCode {
         ReasonCode::UnhandledFailedOutcome,
         ReasonCode::FailedOutcomeReturned,
         ReasonCode::UnhandledMaybeOutcome,
+        ReasonCode::TaskException,
+        ReasonCode::WorkerCrashed,
+        ReasonCode::DatabaseError,
+        ReasonCode::WorkerResolutionError,
+        ReasonCode::WorkerSerializationError,
+        ReasonCode::ResultDeserializationError,
+        ReasonCode::RunEnqueueFailed,
+        ReasonCode::ChildGraphLoadFailed,
+        ReasonCode::RunRecoveryLimitReached,
+        ReasonCode::ChildGraphDepthLimitReached,
+        ReasonCode::TaskBlockedLoop,
+        ReasonCode::RunStartIncomplete,
+        ReasonCode::StartRefused,
+        ReasonCode::GraphContextMissingId,
+        ReasonCode::NodeNotInContext,
+        ReasonCode::NoTypeAvailable,
+        ReasonCode::WaitTimeout,
+        ReasonCode::TaskNotFound,
+        ReasonCode::NodeNotFound,
+        ReasonCode::ResultNotAvailable,
+        ReasonCode::ResultNotReady,
+        ReasonCode::AsyncContext,
+        ReasonCode::InvalidInput,
+        ReasonCode::WaitInsideTask,
+        ReasonCode::UnknownCustomCode,
+        ReasonCode::TaskCancelled,
+        ReasonCode::TaskExpired,
+        ReasonCode::RunExpired,
+        ReasonCode::RunFailed,
+        ReasonCode::RunCancelled,
+        ReasonCode::ChildRunFailed,
+        ReasonCode::RunSuccessCaseNotMet,
+        ReasonCode::RunOutputSkipped,
+        ReasonCode::ValueTooLargeToRecord,
+        ReasonCode::ValueTooLargeToPublish,
         ReasonCode::FailedByOperator,
         ReasonCode::FailedByRun,
         ReasonCode::TaskRunCancelledByOperator,
@@ -526,6 +640,28 @@ impl ReasonCode {
             ReasonCode::KeyMovedDuringCall => "KEY_MOVED_DURING_CALL",
             ReasonCode::AppDatabaseUnreachable => "APP_DATABASE_UNREACHABLE",
             ReasonCode::DatabaseServerInternalError => "DATABASE_SERVER_INTERNAL_ERROR",
+            ReasonCode::DatabaseConnectionException => "DATABASE_CONNECTION_EXCEPTION",
+            ReasonCode::DatabaseConnectionRejected => "DATABASE_CONNECTION_REJECTED",
+            ReasonCode::DatabaseConnectionClosed => "DATABASE_CONNECTION_CLOSED",
+            ReasonCode::DatabaseConnectionDiscarded => "DATABASE_CONNECTION_DISCARDED",
+            ReasonCode::DatabaseProtocolViolation => "DATABASE_PROTOCOL_VIOLATION",
+            ReasonCode::DatabaseIdleInTransactionSessionTimeout => {
+                "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
+            }
+            ReasonCode::DatabaseTransactionResolutionUnknown => {
+                "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN"
+            }
+            ReasonCode::DatabaseDeadlockDetected => "DATABASE_DEADLOCK_DETECTED",
+            ReasonCode::DatabaseTransactionIntegrityViolation => {
+                "DATABASE_TRANSACTION_INTEGRITY_VIOLATION"
+            }
+            ReasonCode::DatabaseServerAdminShutdown => "DATABASE_SERVER_ADMIN_SHUTDOWN",
+            ReasonCode::DatabaseServerCrashShutdown => "DATABASE_SERVER_CRASH_SHUTDOWN",
+            ReasonCode::DatabaseObjectNotInPrerequisiteState => {
+                "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE"
+            }
+            ReasonCode::DatabaseObjectInUse => "DATABASE_OBJECT_IN_USE",
+            ReasonCode::DatabaseStorageFailed => "DATABASE_STORAGE_FAILED",
             ReasonCode::DatabaseServerDiskFull => "DATABASE_SERVER_DISK_FULL",
             ReasonCode::DatabaseAuthenticationRefused => "DATABASE_AUTHENTICATION_REFUSED",
             ReasonCode::DatabasePermissionDenied => "DATABASE_PERMISSION_DENIED",
@@ -591,6 +727,16 @@ impl ReasonCode {
             }
             ReasonCode::ListenerSubscriptionLimitReached => "LISTENER_SUBSCRIPTION_LIMIT_REACHED",
             ReasonCode::DatabaseDataCorrupted => "DATABASE_DATA_CORRUPTED",
+            ReasonCode::DatabaseAuthorizationSpecificationInvalid => {
+                "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID"
+            }
+            ReasonCode::DatabaseTableMissing => "DATABASE_TABLE_MISSING",
+            ReasonCode::DatabaseColumnMissing => "DATABASE_COLUMN_MISSING",
+            ReasonCode::DatabaseFunctionMissing => "DATABASE_FUNCTION_MISSING",
+            ReasonCode::DatabaseSchemaMissing => "DATABASE_SCHEMA_MISSING",
+            ReasonCode::DatabaseInstallationNotRecorded => "DATABASE_INSTALLATION_NOT_RECORDED",
+            ReasonCode::DatabaseInstallationTableMissing => "DATABASE_INSTALLATION_TABLE_MISSING",
+            ReasonCode::WorkerStoppedDuringCheck => "WORKER_STOPPED_DURING_CHECK",
             ReasonCode::InputRefused => "INPUT_REFUSED",
             ReasonCode::PayloadRefused => "PAYLOAD_REFUSED",
             ReasonCode::ValueTooLarge => "VALUE_TOO_LARGE",
@@ -668,6 +814,41 @@ impl ReasonCode {
             ReasonCode::UnhandledFailedOutcome => "UNHANDLED_FAILED_OUTCOME",
             ReasonCode::FailedOutcomeReturned => "FAILED_OUTCOME_RETURNED",
             ReasonCode::UnhandledMaybeOutcome => "UNHANDLED_MAYBE_OUTCOME",
+            ReasonCode::TaskException => "TASK_EXCEPTION",
+            ReasonCode::WorkerCrashed => "WORKER_CRASHED",
+            ReasonCode::DatabaseError => "DATABASE_ERROR",
+            ReasonCode::WorkerResolutionError => "WORKER_RESOLUTION_ERROR",
+            ReasonCode::WorkerSerializationError => "WORKER_SERIALIZATION_ERROR",
+            ReasonCode::ResultDeserializationError => "RESULT_DESERIALIZATION_ERROR",
+            ReasonCode::RunEnqueueFailed => "RUN_ENQUEUE_FAILED",
+            ReasonCode::ChildGraphLoadFailed => "CHILD_GRAPH_LOAD_FAILED",
+            ReasonCode::RunRecoveryLimitReached => "RUN_RECOVERY_LIMIT_REACHED",
+            ReasonCode::ChildGraphDepthLimitReached => "CHILD_GRAPH_DEPTH_LIMIT_REACHED",
+            ReasonCode::TaskBlockedLoop => "TASK_BLOCKED_LOOP",
+            ReasonCode::RunStartIncomplete => "RUN_START_INCOMPLETE",
+            ReasonCode::StartRefused => "START_REFUSED",
+            ReasonCode::GraphContextMissingId => "GRAPH_CONTEXT_MISSING_ID",
+            ReasonCode::NodeNotInContext => "NODE_NOT_IN_CONTEXT",
+            ReasonCode::NoTypeAvailable => "NO_TYPE_AVAILABLE",
+            ReasonCode::WaitTimeout => "WAIT_TIMEOUT",
+            ReasonCode::TaskNotFound => "TASK_NOT_FOUND",
+            ReasonCode::NodeNotFound => "NODE_NOT_FOUND",
+            ReasonCode::ResultNotAvailable => "RESULT_NOT_AVAILABLE",
+            ReasonCode::ResultNotReady => "RESULT_NOT_READY",
+            ReasonCode::AsyncContext => "ASYNC_CONTEXT",
+            ReasonCode::InvalidInput => "INVALID_INPUT",
+            ReasonCode::WaitInsideTask => "WAIT_INSIDE_TASK",
+            ReasonCode::UnknownCustomCode => "UNKNOWN_CUSTOM_CODE",
+            ReasonCode::TaskCancelled => "TASK_CANCELLED",
+            ReasonCode::TaskExpired => "TASK_EXPIRED",
+            ReasonCode::RunExpired => "RUN_EXPIRED",
+            ReasonCode::RunFailed => "RUN_FAILED",
+            ReasonCode::RunCancelled => "RUN_CANCELLED",
+            ReasonCode::ChildRunFailed => "CHILD_RUN_FAILED",
+            ReasonCode::RunSuccessCaseNotMet => "RUN_SUCCESS_CASE_NOT_MET",
+            ReasonCode::RunOutputSkipped => "RUN_OUTPUT_SKIPPED",
+            ReasonCode::ValueTooLargeToRecord => "VALUE_TOO_LARGE_TO_RECORD",
+            ReasonCode::ValueTooLargeToPublish => "VALUE_TOO_LARGE_TO_PUBLISH",
             ReasonCode::FailedByOperator => "FAILED_BY_OPERATOR",
             ReasonCode::FailedByRun => "FAILED_BY_RUN",
             ReasonCode::TaskRunCancelledByOperator => "TASK_RUN_CANCELLED_BY_OPERATOR",
@@ -732,6 +913,42 @@ pub enum FailureCause {
     UnhandledFailedOutcome,
     FailedOutcomeReturned,
     UnhandledMaybeOutcome,
+    TaskException,
+    WorkerCrashed,
+    DatabaseError,
+    WorkerResolutionError,
+    WorkerSerializationError,
+    ResultDeserializationError,
+    RunEnqueueFailed,
+    ChildGraphLoadFailed,
+    RunRecoveryLimitReached,
+    ChildGraphDepthLimitReached,
+    TaskBlockedLoop,
+    RunStartIncomplete,
+    StartRefused,
+    GraphContextMissingId,
+    NodeNotInContext,
+    NoTypeAvailable,
+    WaitTimeout,
+    TaskNotFound,
+    RunNotFound,
+    NodeNotFound,
+    ResultNotAvailable,
+    ResultNotReady,
+    AsyncContext,
+    InvalidInput,
+    WaitInsideTask,
+    UnknownCustomCode,
+    TaskCancelled,
+    TaskExpired,
+    RunExpired,
+    RunFailed,
+    RunCancelled,
+    ChildRunFailed,
+    RunSuccessCaseNotMet,
+    RunOutputSkipped,
+    ValueTooLargeToRecord,
+    ValueTooLargeToPublish,
     FailedByOperator,
     FailedByRun,
     EndJoinNotMet,
@@ -766,6 +983,20 @@ pub enum CallerStatementCause {
     KeyMovedDuringCall,
     AppDatabaseUnreachable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
     DatabaseServerDiskFull,
     DatabaseAuthenticationRefused,
     DatabasePermissionDenied,
@@ -823,6 +1054,14 @@ pub enum CallerStatementCause {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    WorkerStoppedDuringCheck,
     TransactionAlreadyAborted,
 }
 
@@ -845,6 +1084,20 @@ into_reason_code!(TransientCode {
     KeyMovedDuringCall,
     AppDatabaseUnreachable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 });
 into_reason_code!(DeployCode {
     DatabaseServerDiskFull,
@@ -904,6 +1157,14 @@ into_reason_code!(DeployCode {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    WorkerStoppedDuringCheck,
 });
 into_reason_code!(InvalidCallCode {
     InputRefused,
@@ -978,6 +1239,42 @@ into_reason_code!(BuiltInCode {
     UnhandledFailedOutcome,
     FailedOutcomeReturned,
     UnhandledMaybeOutcome,
+    TaskException,
+    WorkerCrashed,
+    DatabaseError,
+    WorkerResolutionError,
+    WorkerSerializationError,
+    ResultDeserializationError,
+    RunEnqueueFailed,
+    ChildGraphLoadFailed,
+    RunRecoveryLimitReached,
+    ChildGraphDepthLimitReached,
+    TaskBlockedLoop,
+    RunStartIncomplete,
+    StartRefused,
+    GraphContextMissingId,
+    NodeNotInContext,
+    NoTypeAvailable,
+    WaitTimeout,
+    TaskNotFound,
+    RunNotFound,
+    NodeNotFound,
+    ResultNotAvailable,
+    ResultNotReady,
+    AsyncContext,
+    InvalidInput,
+    WaitInsideTask,
+    UnknownCustomCode,
+    TaskCancelled,
+    TaskExpired,
+    RunExpired,
+    RunFailed,
+    RunCancelled,
+    ChildRunFailed,
+    RunSuccessCaseNotMet,
+    RunOutputSkipped,
+    ValueTooLargeToRecord,
+    ValueTooLargeToPublish,
 });
 into_reason_code!(WorkflowFailureCause {
     FailedByOperator,
@@ -1013,6 +1310,42 @@ into_reason_code!(FailureCause {
     UnhandledFailedOutcome,
     FailedOutcomeReturned,
     UnhandledMaybeOutcome,
+    TaskException,
+    WorkerCrashed,
+    DatabaseError,
+    WorkerResolutionError,
+    WorkerSerializationError,
+    ResultDeserializationError,
+    RunEnqueueFailed,
+    ChildGraphLoadFailed,
+    RunRecoveryLimitReached,
+    ChildGraphDepthLimitReached,
+    TaskBlockedLoop,
+    RunStartIncomplete,
+    StartRefused,
+    GraphContextMissingId,
+    NodeNotInContext,
+    NoTypeAvailable,
+    WaitTimeout,
+    TaskNotFound,
+    RunNotFound,
+    NodeNotFound,
+    ResultNotAvailable,
+    ResultNotReady,
+    AsyncContext,
+    InvalidInput,
+    WaitInsideTask,
+    UnknownCustomCode,
+    TaskCancelled,
+    TaskExpired,
+    RunExpired,
+    RunFailed,
+    RunCancelled,
+    ChildRunFailed,
+    RunSuccessCaseNotMet,
+    RunOutputSkipped,
+    ValueTooLargeToRecord,
+    ValueTooLargeToPublish,
     FailedByOperator,
     FailedByRun,
     EndJoinNotMet,
@@ -1037,6 +1370,20 @@ into_reason_code!(CallerStatementCause {
     KeyMovedDuringCall,
     AppDatabaseUnreachable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
     DatabaseServerDiskFull,
     DatabaseAuthenticationRefused,
     DatabasePermissionDenied,
@@ -1094,6 +1441,14 @@ into_reason_code!(CallerStatementCause {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    WorkerStoppedDuringCheck,
     TransactionAlreadyAborted,
 });
 into_reason_code!(CancelCause {
@@ -1170,7 +1525,13 @@ code_parts!(BuiltInCode => FailureCause {
     AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
     DeadlinePassedBeforeAttempt, DeadlinePassedWaitingForLimitPlace, DeadlinePassedWhileQueuePaused, StepInputRefused,
     RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome, FailedOutcomeReturned,
-    UnhandledMaybeOutcome,
+    UnhandledMaybeOutcome, TaskException, WorkerCrashed, DatabaseError, WorkerResolutionError, WorkerSerializationError,
+    ResultDeserializationError, RunEnqueueFailed, ChildGraphLoadFailed, RunRecoveryLimitReached,
+    ChildGraphDepthLimitReached, TaskBlockedLoop, RunStartIncomplete, StartRefused, GraphContextMissingId,
+    NodeNotInContext, NoTypeAvailable, WaitTimeout, TaskNotFound, RunNotFound, NodeNotFound, ResultNotAvailable,
+    ResultNotReady, AsyncContext, InvalidInput, WaitInsideTask, UnknownCustomCode, TaskCancelled, TaskExpired,
+    RunExpired, RunFailed, RunCancelled, ChildRunFailed, RunSuccessCaseNotMet, RunOutputSkipped, ValueTooLargeToRecord,
+    ValueTooLargeToPublish,
 });
 code_parts!(WorkflowFailureCause => FailureCause {
     FailedByOperator, FailedByRun, EndJoinNotMet,
@@ -1180,7 +1541,11 @@ code_parts!(TransientCode => CallerStatementCause {
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown, IdRangeNotOpen, KeyMovedDuringCall, AppDatabaseUnreachable,
-    DatabaseServerInternalError,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
 });
 code_parts!(DeployCode => CallerStatementCause {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
@@ -1197,7 +1562,9 @@ code_parts!(DeployCode => CallerStatementCause {
     WorkerTooFewCoresForOwnCore, WorkerCpuTopologyUnreadable, WorkerThreadsUnlisted, WorkerThreadsAboveMaximum,
     WorkerThreadCpusRefused, ChildStartHookFailed, ChildBootAttemptsExhausted, ChildSlotDefectsRepeated,
     ChildBaselineOverLimit, SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered,
-    ListenerSubscriptionLimitReached, DatabaseDataCorrupted,
+    ListenerSubscriptionLimitReached, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WorkerStoppedDuringCheck,
 });
 code_parts!(CallerTransactionCode => CallerStatementCause {
     TransactionAlreadyAborted,
@@ -1264,6 +1631,13 @@ pub enum CallAnswerDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(CallAnswerDeploy => DeployCode {
@@ -1271,7 +1645,9 @@ code_set!(CallAnswerDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, AppDatabaseReadRefused, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `call_answer`.
@@ -1301,6 +1677,20 @@ pub enum CallAnswerTransient {
     DatabaseStatementCompletionUnknown,
     AppDatabaseUnreachable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(CallAnswerTransient => TransientCode {
@@ -1308,6 +1698,10 @@ code_set!(CallAnswerTransient => TransientCode {
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown, AppDatabaseUnreachable, DatabaseServerInternalError,
+    DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `Cancelled` codes of the calls of profile `child_end`.
@@ -1376,6 +1770,13 @@ pub enum CommandDeploy {
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(CommandDeploy => DeployCode {
@@ -1383,6 +1784,8 @@ code_set!(CommandDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `command`.
@@ -1414,6 +1817,13 @@ pub enum CommandMoveVersionDeploy {
     WorkflowVersionNotRegistered,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(CommandMoveVersionDeploy => DeployCode {
@@ -1421,7 +1831,9 @@ code_set!(CommandMoveVersionDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `command_move_version`.
@@ -1452,13 +1864,31 @@ pub enum CommandMoveVersionTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(CommandMoveVersionTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `command_request_end`.
@@ -1478,6 +1908,13 @@ pub enum CommandRequestEndDeploy {
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(CommandRequestEndDeploy => DeployCode {
@@ -1485,6 +1922,8 @@ code_set!(CommandRequestEndDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `command_request_end`.
@@ -1517,13 +1956,31 @@ pub enum CommandRequestEndTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(CommandRequestEndTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `TransientError` codes of the calls of profile `command`.
@@ -1542,13 +1999,31 @@ pub enum CommandTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(CommandTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `feed_read`.
@@ -1568,6 +2043,13 @@ pub enum FeedReadDeploy {
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(FeedReadDeploy => DeployCode {
@@ -1575,6 +2057,8 @@ code_set!(FeedReadDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `feed_read`.
@@ -1605,13 +2089,31 @@ pub enum FeedReadTransient {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(FeedReadTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `feed_register`.
@@ -1631,6 +2133,13 @@ pub enum FeedRegisterDeploy {
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(FeedRegisterDeploy => DeployCode {
@@ -1638,6 +2147,8 @@ code_set!(FeedRegisterDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `feed_register`.
@@ -1669,13 +2180,31 @@ pub enum FeedRegisterTransient {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(FeedRegisterTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `feed_unregister`.
@@ -1695,6 +2224,13 @@ pub enum FeedUnregisterDeploy {
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(FeedUnregisterDeploy => DeployCode {
@@ -1702,6 +2238,8 @@ code_set!(FeedUnregisterDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `feed_unregister`.
@@ -1729,13 +2267,31 @@ pub enum FeedUnregisterTransient {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(FeedUnregisterTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
 });
 
 /// The `InvalidCall` codes of the calls of profile `fire_times`.
@@ -1773,6 +2329,13 @@ pub enum LimitCommandDeploy {
     RunLimitNotRegistered,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(LimitCommandDeploy => DeployCode {
@@ -1780,7 +2343,8 @@ code_set!(LimitCommandDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, RunLimitNotRegistered, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `limit_command`.
@@ -1810,13 +2374,31 @@ pub enum LimitCommandTransient {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(LimitCommandTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `limit_list`.
@@ -1836,6 +2418,13 @@ pub enum LimitListDeploy {
     RunLimitNotRegistered,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(LimitListDeploy => DeployCode {
@@ -1843,6 +2432,8 @@ code_set!(LimitListDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunLimitNotRegistered, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `limit_list`.
@@ -1877,13 +2468,31 @@ pub enum LimitListTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(LimitListTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `limit_read`.
@@ -1903,6 +2512,13 @@ pub enum LimitReadDeploy {
     RunLimitNotRegistered,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(LimitReadDeploy => DeployCode {
@@ -1910,6 +2526,8 @@ code_set!(LimitReadDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunLimitNotRegistered, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `limit_read`.
@@ -1938,13 +2556,31 @@ pub enum LimitReadTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(LimitReadTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `list_runs`.
@@ -1963,6 +2599,13 @@ pub enum ListRunsDeploy {
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(ListRunsDeploy => DeployCode {
@@ -1970,6 +2613,8 @@ code_set!(ListRunsDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `list_runs`.
@@ -2003,13 +2648,31 @@ pub enum ListRunsTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(ListRunsTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `Cancelled` codes of the calls of profile `node_end`.
@@ -2107,6 +2770,13 @@ pub enum OpsDrainDeploy {
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(OpsDrainDeploy => DeployCode {
@@ -2114,6 +2784,8 @@ code_set!(OpsDrainDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `ops_drain`.
@@ -2141,13 +2813,31 @@ pub enum OpsDrainTransient {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(OpsDrainTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `ops_read`.
@@ -2166,6 +2856,13 @@ pub enum OpsReadDeploy {
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(OpsReadDeploy => DeployCode {
@@ -2173,6 +2870,8 @@ code_set!(OpsReadDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `ops_read`.
@@ -2191,13 +2890,31 @@ pub enum OpsReadTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(OpsReadTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `ops_registered_workflow`.
@@ -2218,6 +2935,13 @@ pub enum OpsRegisteredWorkflowDeploy {
     NameNeverRegistered,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(OpsRegisteredWorkflowDeploy => DeployCode {
@@ -2225,7 +2949,8 @@ code_set!(OpsRegisteredWorkflowDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, WorkflowVersionNotRegistered, NameNeverRegistered, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `ops_registered_workflow`.
@@ -2255,13 +2980,31 @@ pub enum OpsRegisteredWorkflowTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(OpsRegisteredWorkflowTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `outbox_call`.
@@ -2280,6 +3023,20 @@ pub enum OutboxCallCallerCause {
     DatabaseServerUnavailable,
     AppDatabaseUnreachable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
     DatabaseServerDiskFull,
     DatabasePermissionDenied,
     DatabaseSchemaObjectMissing,
@@ -2288,6 +3045,11 @@ pub enum OutboxCallCallerCause {
     DatabaseDropped,
     AppDatabaseReadRefused,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
     TransactionAlreadyAborted,
 }
 
@@ -2295,9 +3057,15 @@ code_set!(OutboxCallCallerCause => CallerStatementCause {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    AppDatabaseUnreachable, DatabaseServerInternalError, DatabaseServerDiskFull, DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    AppDatabaseReadRefused, DatabaseDataCorrupted, TransactionAlreadyAborted,
+    AppDatabaseUnreachable, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
+    DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseReadOnly, DatabaseConfigurationLimitReached,
+    DatabaseDropped, AppDatabaseReadRefused, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `outbox_call`.
@@ -2399,6 +3167,13 @@ pub enum QueueCommandDeploy {
     QueueNotRegistered,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(QueueCommandDeploy => DeployCode {
@@ -2406,7 +3181,8 @@ code_set!(QueueCommandDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotRegistered, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `queue_command`.
@@ -2435,13 +3211,31 @@ pub enum QueueCommandTransient {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(QueueCommandTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `queue_read`.
@@ -2461,6 +3255,13 @@ pub enum QueueReadDeploy {
     QueueNotRegistered,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(QueueReadDeploy => DeployCode {
@@ -2468,6 +3269,8 @@ code_set!(QueueReadDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, QueueNotRegistered, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `queue_read`.
@@ -2496,13 +3299,31 @@ pub enum QueueReadTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(QueueReadTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `read_by_id`.
@@ -2521,6 +3342,13 @@ pub enum ReadByIdDeploy {
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(ReadByIdDeploy => DeployCode {
@@ -2528,6 +3356,8 @@ code_set!(ReadByIdDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `read_by_id`.
@@ -2546,13 +3376,31 @@ pub enum ReadByIdTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(ReadByIdTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `read_end_hooks`.
@@ -2574,6 +3422,13 @@ pub enum ReadEndHooksDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(ReadEndHooksDeploy => DeployCode {
@@ -2581,7 +3436,8 @@ code_set!(ReadEndHooksDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `read_end_hooks`.
@@ -2612,13 +3468,31 @@ pub enum ReadEndHooksTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(ReadEndHooksTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `read_pages`.
@@ -2640,6 +3514,13 @@ pub enum ReadPagesDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(ReadPagesDeploy => DeployCode {
@@ -2647,7 +3528,8 @@ code_set!(ReadPagesDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `read_pages`.
@@ -2678,13 +3560,31 @@ pub enum ReadPagesTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(ReadPagesTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `read_published`.
@@ -2706,6 +3606,13 @@ pub enum ReadPublishedDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(ReadPublishedDeploy => DeployCode {
@@ -2713,7 +3620,8 @@ code_set!(ReadPublishedDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `read_published`.
@@ -2743,13 +3651,31 @@ pub enum ReadPublishedTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(ReadPublishedTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `read_state`.
@@ -2771,6 +3697,13 @@ pub enum ReadStateDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(ReadStateDeploy => DeployCode {
@@ -2778,7 +3711,8 @@ code_set!(ReadStateDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `read_state`.
@@ -2807,13 +3741,31 @@ pub enum ReadStateTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(ReadStateTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `read_step`.
@@ -2835,6 +3787,13 @@ pub enum ReadStepDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(ReadStepDeploy => DeployCode {
@@ -2842,7 +3801,8 @@ code_set!(ReadStepDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `read_step`.
@@ -2873,13 +3833,31 @@ pub enum ReadStepTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(ReadStepTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `read_value`.
@@ -2901,6 +3879,13 @@ pub enum ReadValueDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(ReadValueDeploy => DeployCode {
@@ -2908,7 +3893,8 @@ code_set!(ReadValueDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `read_value`.
@@ -2937,13 +3923,31 @@ pub enum ReadValueTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(ReadValueTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_command`.
@@ -3121,6 +4125,13 @@ pub enum RepeatRerunTaskDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(RepeatRerunTaskDeploy => DeployCode {
@@ -3131,6 +4142,8 @@ code_set!(RepeatRerunTaskDeploy => DeployCode {
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
     ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `repeat_rerun_task`.
@@ -3149,13 +4162,31 @@ pub enum RepeatRerunTaskTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(RepeatRerunTaskTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `repeat_rerun_workflow`.
@@ -3184,6 +4215,13 @@ pub enum RepeatRerunWorkflowDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(RepeatRerunWorkflowDeploy => DeployCode {
@@ -3193,7 +4231,8 @@ code_set!(RepeatRerunWorkflowDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `repeat_rerun_workflow`.
@@ -3212,13 +4251,31 @@ pub enum RepeatRerunWorkflowTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(RepeatRerunWorkflowTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `repeat_send_batch`.
@@ -3250,6 +4307,13 @@ pub enum RepeatSendBatchDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(RepeatSendBatchDeploy => DeployCode {
@@ -3260,6 +4324,8 @@ code_set!(RepeatSendBatchDeploy => DeployCode {
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
     BatchTooLarge, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `repeat_send_batch`.
@@ -3278,13 +4344,31 @@ pub enum RepeatSendBatchTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(RepeatSendBatchTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `repeat_send`.
@@ -3315,6 +4399,13 @@ pub enum RepeatSendDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(RepeatSendDeploy => DeployCode {
@@ -3325,6 +4416,8 @@ code_set!(RepeatSendDeploy => DeployCode {
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
     ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `repeat_send`.
@@ -3343,13 +4436,31 @@ pub enum RepeatSendTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(RepeatSendTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `repeat_signal`.
@@ -3374,6 +4485,13 @@ pub enum RepeatSignalDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(RepeatSignalDeploy => DeployCode {
@@ -3382,7 +4500,8 @@ code_set!(RepeatSignalDeploy => DeployCode {
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, ClusterSettingsNotRegistered, ClientClockSkewTooLarge,
     ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `repeat_signal`.
@@ -3401,13 +4520,31 @@ pub enum RepeatSignalTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(RepeatSignalTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `repeat_start_batch`.
@@ -3437,6 +4574,13 @@ pub enum RepeatStartBatchDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(RepeatStartBatchDeploy => DeployCode {
@@ -3446,7 +4590,9 @@ code_set!(RepeatStartBatchDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `repeat_start_batch`.
@@ -3465,13 +4611,31 @@ pub enum RepeatStartBatchTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(RepeatStartBatchTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `repeat_start`.
@@ -3500,6 +4664,13 @@ pub enum RepeatStartDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(RepeatStartDeploy => DeployCode {
@@ -3509,7 +4680,8 @@ code_set!(RepeatStartDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `repeat_start`.
@@ -3528,13 +4700,31 @@ pub enum RepeatStartTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(RepeatStartTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `replay_test`.
@@ -3553,6 +4743,13 @@ pub enum ReplayTestDeploy {
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(ReplayTestDeploy => DeployCode {
@@ -3560,6 +4757,8 @@ code_set!(ReplayTestDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `replay_test`.
@@ -3588,13 +4787,31 @@ pub enum ReplayTestTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(ReplayTestTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `rerun_task`.
@@ -3625,6 +4842,13 @@ pub enum RerunTaskDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(RerunTaskDeploy => DeployCode {
@@ -3635,6 +4859,8 @@ code_set!(RerunTaskDeploy => DeployCode {
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
     ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `rerun_task`.
@@ -3677,6 +4903,13 @@ pub enum RerunTaskKeyedDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(RerunTaskKeyedDeploy => DeployCode {
@@ -3687,6 +4920,8 @@ code_set!(RerunTaskKeyedDeploy => DeployCode {
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
     RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `rerun_task_keyed`.
@@ -3719,13 +4954,31 @@ pub enum RerunTaskKeyedTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(RerunTaskKeyedTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `TransientError` codes of the calls of profile `rerun_task`.
@@ -3744,13 +4997,31 @@ pub enum RerunTaskTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(RerunTaskTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `rerun_workflow`.
@@ -3779,6 +5050,13 @@ pub enum RerunWorkflowDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(RerunWorkflowDeploy => DeployCode {
@@ -3788,7 +5066,8 @@ code_set!(RerunWorkflowDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `rerun_workflow`.
@@ -3829,6 +5108,13 @@ pub enum RerunWorkflowKeyedDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(RerunWorkflowKeyedDeploy => DeployCode {
@@ -3838,7 +5124,9 @@ code_set!(RerunWorkflowKeyedDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `rerun_workflow_keyed`.
@@ -3871,13 +5159,31 @@ pub enum RerunWorkflowKeyedTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(RerunWorkflowKeyedTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `TransientError` codes of the calls of profile `rerun_workflow`.
@@ -3896,13 +5202,31 @@ pub enum RerunWorkflowTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(RerunWorkflowTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `run_for_key`.
@@ -3924,6 +5248,13 @@ pub enum RunForKeyDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(RunForKeyDeploy => DeployCode {
@@ -3931,7 +5262,8 @@ code_set!(RunForKeyDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `run_for_key`.
@@ -3961,13 +5293,31 @@ pub enum RunForKeyTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(RunForKeyTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `schedule_change`.
@@ -3993,6 +5343,13 @@ pub enum ScheduleChangeDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(ScheduleChangeDeploy => DeployCode {
@@ -4001,7 +5358,9 @@ code_set!(ScheduleChangeDeploy => DeployCode {
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotServedForTaskMode, RetentionClassNotRegistered,
     ScheduleNotRegistered, ScheduleTargetNotRegistered, ValueOverRegisteredLimit, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_change`.
@@ -4038,13 +5397,31 @@ pub enum ScheduleChangeTransient {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(ScheduleChangeTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `schedule_command`.
@@ -4066,6 +5443,13 @@ pub enum ScheduleCommandDeploy {
     ScheduleTargetNotRegistered,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(ScheduleCommandDeploy => DeployCode {
@@ -4073,7 +5457,9 @@ code_set!(ScheduleCommandDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, ScheduleNotRegistered, ScheduleTargetNotRegistered,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_command`.
@@ -4102,13 +5488,31 @@ pub enum ScheduleCommandTransient {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(ScheduleCommandTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `schedule_create`.
@@ -4133,6 +5537,13 @@ pub enum ScheduleCreateDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(ScheduleCreateDeploy => DeployCode {
@@ -4141,7 +5552,8 @@ code_set!(ScheduleCreateDeploy => DeployCode {
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotServedForTaskMode, RetentionClassNotRegistered,
     ScheduleTargetNotRegistered, ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_create`.
@@ -4178,13 +5590,31 @@ pub enum ScheduleCreateTransient {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(ScheduleCreateTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `schedule_fire`.
@@ -4210,6 +5640,13 @@ pub enum ScheduleFireDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(ScheduleFireDeploy => DeployCode {
@@ -4218,7 +5655,9 @@ code_set!(ScheduleFireDeploy => DeployCode {
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotServedForTaskMode, RetentionClassNotRegistered,
     ScheduleNotRegistered, ScheduleTargetNotRegistered, ValueOverRegisteredLimit, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_fire`.
@@ -4253,13 +5692,31 @@ pub enum ScheduleFireTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(ScheduleFireTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `schedule_fires`.
@@ -4280,6 +5737,13 @@ pub enum ScheduleFiresDeploy {
     ScheduleTargetNotRegistered,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(ScheduleFiresDeploy => DeployCode {
@@ -4287,7 +5751,8 @@ code_set!(ScheduleFiresDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, ScheduleNotRegistered, ScheduleTargetNotRegistered, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_fires`.
@@ -4321,13 +5786,31 @@ pub enum ScheduleFiresTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(ScheduleFiresTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `schedule_read`.
@@ -4348,6 +5831,13 @@ pub enum ScheduleReadDeploy {
     ScheduleTargetNotRegistered,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(ScheduleReadDeploy => DeployCode {
@@ -4355,7 +5845,8 @@ code_set!(ScheduleReadDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, ScheduleNotRegistered, ScheduleTargetNotRegistered, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_read`.
@@ -4384,13 +5875,31 @@ pub enum ScheduleReadTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(ScheduleReadTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `send_batch`.
@@ -4422,6 +5931,13 @@ pub enum SendBatchDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(SendBatchDeploy => DeployCode {
@@ -4432,6 +5948,8 @@ code_set!(SendBatchDeploy => DeployCode {
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
     BatchTooLarge, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `send_batch`.
@@ -4488,6 +6006,13 @@ pub enum SendBatchKeyedDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(SendBatchKeyedDeploy => DeployCode {
@@ -4498,6 +6023,8 @@ code_set!(SendBatchKeyedDeploy => DeployCode {
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
     BatchTooLarge, RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `send_batch_keyed`.
@@ -4541,13 +6068,31 @@ pub enum SendBatchKeyedTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(SendBatchKeyedTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `TransientError` codes of the calls of profile `send_batch`.
@@ -4566,13 +6111,31 @@ pub enum SendBatchTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(SendBatchTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `send`.
@@ -4603,6 +6166,13 @@ pub enum SendDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(SendDeploy => DeployCode {
@@ -4613,6 +6183,8 @@ code_set!(SendDeploy => DeployCode {
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
     ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `send`.
@@ -4665,6 +6237,13 @@ pub enum SendKeyedDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(SendKeyedDeploy => DeployCode {
@@ -4675,6 +6254,8 @@ code_set!(SendKeyedDeploy => DeployCode {
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
     RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `send_keyed`.
@@ -4716,13 +6297,31 @@ pub enum SendKeyedTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(SendKeyedTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `TransientError` codes of the calls of profile `send`.
@@ -4741,13 +6340,31 @@ pub enum SendTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(SendTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `serve`.
@@ -4791,6 +6408,14 @@ pub enum ServeDeploy {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    WorkerStoppedDuringCheck,
 }
 
 code_set!(ServeDeploy => DeployCode {
@@ -4804,6 +6429,8 @@ code_set!(ServeDeploy => DeployCode {
     WorkerThreadsUnlisted, WorkerThreadsAboveMaximum, WorkerThreadCpusRefused, ChildStartHookFailed,
     ChildBootAttemptsExhausted, ChildSlotDefectsRepeated, ChildBaselineOverLimit, SessionUrlKeepsNoSessionState,
     AppDatabaseRelayListenNotDelivered, ListenerSubscriptionLimitReached, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WorkerStoppedDuringCheck,
 });
 
 /// The `InvalidCall` codes of the calls of profile `serve`.
@@ -4832,13 +6459,31 @@ pub enum ServeTransient {
     DatabaseServerUnavailable,
     AppDatabaseUnreachable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(ServeTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    AppDatabaseUnreachable, DatabaseServerInternalError,
+    AppDatabaseUnreachable, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `signal`.
@@ -4863,6 +6508,13 @@ pub enum SignalDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(SignalDeploy => DeployCode {
@@ -4871,7 +6523,8 @@ code_set!(SignalDeploy => DeployCode {
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, ClusterSettingsNotRegistered, ClientClockSkewTooLarge,
     ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `signal`.
@@ -4915,6 +6568,13 @@ pub enum SignalOrStartDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(SignalOrStartDeploy => DeployCode {
@@ -4924,7 +6584,9 @@ code_set!(SignalOrStartDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `signal_or_start`.
@@ -4965,13 +6627,31 @@ pub enum SignalOrStartTransient {
     IdRangeNotOpen,
     KeyMovedDuringCall,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(SignalOrStartTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, KeyMovedDuringCall, DatabaseServerInternalError,
+    IdRangeNotOpen, KeyMovedDuringCall, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `TransientError` codes of the calls of profile `signal`.
@@ -4990,13 +6670,31 @@ pub enum SignalTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(SignalTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `start_batch`.
@@ -5026,6 +6724,13 @@ pub enum StartBatchDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(StartBatchDeploy => DeployCode {
@@ -5035,7 +6740,9 @@ code_set!(StartBatchDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `start_batch`.
@@ -5090,6 +6797,13 @@ pub enum StartBatchKeyedDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(StartBatchKeyedDeploy => DeployCode {
@@ -5099,7 +6813,9 @@ code_set!(StartBatchKeyedDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `start_batch_keyed`.
@@ -5143,13 +6859,31 @@ pub enum StartBatchKeyedTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(StartBatchKeyedTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `TransientError` codes of the calls of profile `start_batch`.
@@ -5168,13 +6902,31 @@ pub enum StartBatchTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(StartBatchTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `start`.
@@ -5203,6 +6955,13 @@ pub enum StartDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(StartDeploy => DeployCode {
@@ -5212,7 +6971,8 @@ code_set!(StartDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `start`.
@@ -5263,6 +7023,13 @@ pub enum StartKeyedDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(StartKeyedDeploy => DeployCode {
@@ -5272,7 +7039,9 @@ code_set!(StartKeyedDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `start_keyed`.
@@ -5314,13 +7083,31 @@ pub enum StartKeyedTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(StartKeyedTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `TransientError` codes of the calls of profile `start`.
@@ -5339,13 +7126,31 @@ pub enum StartTransient {
     DatabaseServerUnavailable,
     IdRangeNotOpen,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(StartTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `Cancelled` codes of the calls of profile `step_end`.
@@ -5485,6 +7290,13 @@ pub enum TestClockAdvanceDeploy {
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(TestClockAdvanceDeploy => DeployCode {
@@ -5492,6 +7304,8 @@ code_set!(TestClockAdvanceDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_clock_advance`.
@@ -5521,13 +7335,31 @@ pub enum TestClockAdvanceTransient {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(TestClockAdvanceTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `test_clock_now`.
@@ -5546,6 +7378,13 @@ pub enum TestClockNowDeploy {
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(TestClockNowDeploy => DeployCode {
@@ -5553,6 +7392,8 @@ code_set!(TestClockNowDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `test_clock_now`.
@@ -5571,13 +7412,31 @@ pub enum TestClockNowTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(TestClockNowTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `test_create`.
@@ -5605,6 +7464,13 @@ pub enum TestCreateDeploy {
     ScheduleNameOwnedByData,
     RegistryIdRangeExhausted,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(TestCreateDeploy => DeployCode {
@@ -5614,6 +7480,8 @@ code_set!(TestCreateDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, EndHookTargetMaximumReached,
     DatabaseConnectionSettingsUnreadable, RunLimitDefinitionConflict, TaskRunLimitConflict, WorkflowFormConflict,
     VersionDefinitionConflict, ScheduleNameOwnedByData, RegistryIdRangeExhausted, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_create`.
@@ -5643,13 +7511,31 @@ pub enum TestCreateTransient {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(TestCreateTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `test_run`.
@@ -5669,6 +7555,13 @@ pub enum TestRunDeploy {
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(TestRunDeploy => DeployCode {
@@ -5676,6 +7569,8 @@ code_set!(TestRunDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `test_run`.
@@ -5693,13 +7588,31 @@ pub enum TestRunTransient {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(TestRunTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `test_run_until_idle`.
@@ -5719,6 +7632,13 @@ pub enum TestRunUntilIdleDeploy {
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(TestRunUntilIdleDeploy => DeployCode {
@@ -5726,6 +7646,8 @@ code_set!(TestRunUntilIdleDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_run_until_idle`.
@@ -5753,13 +7675,31 @@ pub enum TestRunUntilIdleTransient {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(TestRunUntilIdleTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_rerun`.
@@ -5777,6 +7717,20 @@ pub enum TxRerunCallerCause {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
     DatabaseServerDiskFull,
     DatabasePermissionDenied,
     DatabaseSchemaObjectMissing,
@@ -5784,6 +7738,11 @@ pub enum TxRerunCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
     TransactionAlreadyAborted,
 }
 
@@ -5791,9 +7750,14 @@ code_set!(TxRerunCallerCause => CallerStatementCause {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseDataCorrupted,
-    TransactionAlreadyAborted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_rerun`.
@@ -5812,6 +7776,8 @@ pub enum TxRerunDeploy {
     CallerConnectionOtherDatabase,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(TxRerunDeploy => DeployCode {
@@ -5819,6 +7785,7 @@ code_set!(TxRerunDeploy => DeployCode {
     DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
     CallerConnectionOtherDatabase, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `tx_rerun`.
@@ -5847,6 +7814,20 @@ pub enum TxRerunKeyedCallerCause {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
     DatabaseServerDiskFull,
     DatabasePermissionDenied,
     DatabaseSchemaObjectMissing,
@@ -5854,6 +7835,11 @@ pub enum TxRerunKeyedCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
     TransactionAlreadyAborted,
 }
 
@@ -5861,9 +7847,14 @@ code_set!(TxRerunKeyedCallerCause => CallerStatementCause {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseDataCorrupted,
-    TransactionAlreadyAborted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_rerun_keyed`.
@@ -5883,6 +7874,8 @@ pub enum TxRerunKeyedDeploy {
     RunValueUnreadable,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(TxRerunKeyedDeploy => DeployCode {
@@ -5890,6 +7883,7 @@ code_set!(TxRerunKeyedDeploy => DeployCode {
     DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
     CallerConnectionOtherDatabase, RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `tx_rerun_keyed`.
@@ -5921,6 +7915,20 @@ pub enum TxSendBatchCallerCause {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
     DatabaseServerDiskFull,
     DatabasePermissionDenied,
     DatabaseSchemaObjectMissing,
@@ -5928,6 +7936,11 @@ pub enum TxSendBatchCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
     TransactionAlreadyAborted,
 }
 
@@ -5935,9 +7948,14 @@ code_set!(TxSendBatchCallerCause => CallerStatementCause {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseDataCorrupted,
-    TransactionAlreadyAborted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_send_batch`.
@@ -5963,6 +7981,8 @@ pub enum TxSendBatchDeploy {
     CallerConnectionOtherDatabase,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(TxSendBatchDeploy => DeployCode {
@@ -5971,7 +7991,7 @@ code_set!(TxSendBatchDeploy => DeployCode {
     QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge,
     ValueOverRegisteredLimit, BatchTooLarge, CallerConnectionOtherDatabase, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
+    DatabaseConnectionSettingsUnreadable, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `tx_send_batch`.
@@ -6013,6 +8033,20 @@ pub enum TxSendBatchKeyedCallerCause {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
     DatabaseServerDiskFull,
     DatabasePermissionDenied,
     DatabaseSchemaObjectMissing,
@@ -6020,6 +8054,11 @@ pub enum TxSendBatchKeyedCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
     TransactionAlreadyAborted,
 }
 
@@ -6027,9 +8066,14 @@ code_set!(TxSendBatchKeyedCallerCause => CallerStatementCause {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseDataCorrupted,
-    TransactionAlreadyAborted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_send_batch_keyed`.
@@ -6056,6 +8100,8 @@ pub enum TxSendBatchKeyedDeploy {
     RunValueUnreadable,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(TxSendBatchKeyedDeploy => DeployCode {
@@ -6064,7 +8110,7 @@ code_set!(TxSendBatchKeyedDeploy => DeployCode {
     QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge,
     ValueOverRegisteredLimit, BatchTooLarge, CallerConnectionOtherDatabase, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
+    DatabaseConnectionSettingsUnreadable, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `tx_send_batch_keyed`.
@@ -6107,6 +8153,20 @@ pub enum TxSendCallerCause {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
     DatabaseServerDiskFull,
     DatabasePermissionDenied,
     DatabaseSchemaObjectMissing,
@@ -6114,6 +8174,11 @@ pub enum TxSendCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
     TransactionAlreadyAborted,
 }
 
@@ -6121,9 +8186,14 @@ code_set!(TxSendCallerCause => CallerStatementCause {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseDataCorrupted,
-    TransactionAlreadyAborted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_send`.
@@ -6148,6 +8218,8 @@ pub enum TxSendDeploy {
     CallerConnectionOtherDatabase,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(TxSendDeploy => DeployCode {
@@ -6156,6 +8228,7 @@ code_set!(TxSendDeploy => DeployCode {
     QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge,
     ValueOverRegisteredLimit, CallerConnectionOtherDatabase, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `tx_send`.
@@ -6194,6 +8267,20 @@ pub enum TxSendKeyedCallerCause {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
     DatabaseServerDiskFull,
     DatabasePermissionDenied,
     DatabaseSchemaObjectMissing,
@@ -6201,6 +8288,11 @@ pub enum TxSendKeyedCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
     TransactionAlreadyAborted,
 }
 
@@ -6208,9 +8300,14 @@ code_set!(TxSendKeyedCallerCause => CallerStatementCause {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseDataCorrupted,
-    TransactionAlreadyAborted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_send_keyed`.
@@ -6236,6 +8333,8 @@ pub enum TxSendKeyedDeploy {
     RunValueUnreadable,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(TxSendKeyedDeploy => DeployCode {
@@ -6244,7 +8343,7 @@ code_set!(TxSendKeyedDeploy => DeployCode {
     QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge,
     ValueOverRegisteredLimit, CallerConnectionOtherDatabase, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
+    DatabaseConnectionSettingsUnreadable, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `tx_send_keyed`.
@@ -6285,6 +8384,20 @@ pub enum TxSignalCallerCause {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
     DatabaseServerDiskFull,
     DatabasePermissionDenied,
     DatabaseSchemaObjectMissing,
@@ -6292,6 +8405,11 @@ pub enum TxSignalCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
     TransactionAlreadyAborted,
 }
 
@@ -6299,9 +8417,14 @@ code_set!(TxSignalCallerCause => CallerStatementCause {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseDataCorrupted,
-    TransactionAlreadyAborted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_signal`.
@@ -6319,13 +8442,16 @@ pub enum TxSignalDeploy {
     CallerConnectionOtherDatabase,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(TxSignalDeploy => DeployCode {
     DatabaseAuthenticationRefused, DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
     ClusterSettingsNotRegistered, ClientClockSkewTooLarge, ValueOverRegisteredLimit, CallerConnectionOtherDatabase,
-    ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `tx_signal`.
@@ -6357,6 +8483,20 @@ pub enum TxSignalOrStartCallerCause {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
     DatabaseServerDiskFull,
     DatabasePermissionDenied,
     DatabaseSchemaObjectMissing,
@@ -6364,6 +8504,11 @@ pub enum TxSignalOrStartCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
     TransactionAlreadyAborted,
 }
 
@@ -6371,9 +8516,14 @@ code_set!(TxSignalOrStartCallerCause => CallerStatementCause {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseDataCorrupted,
-    TransactionAlreadyAborted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_signal_or_start`.
@@ -6396,6 +8546,8 @@ pub enum TxSignalOrStartDeploy {
     CallerConnectionOtherDatabase,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(TxSignalOrStartDeploy => DeployCode {
@@ -6404,6 +8556,7 @@ code_set!(TxSignalOrStartDeploy => DeployCode {
     WorkflowVersionNotRegistered, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
     CallerConnectionOtherDatabase, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `tx_signal_or_start`.
@@ -6442,6 +8595,20 @@ pub enum TxStartBatchCallerCause {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
     DatabaseServerDiskFull,
     DatabasePermissionDenied,
     DatabaseSchemaObjectMissing,
@@ -6449,6 +8616,11 @@ pub enum TxStartBatchCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
     TransactionAlreadyAborted,
 }
 
@@ -6456,9 +8628,14 @@ code_set!(TxStartBatchCallerCause => CallerStatementCause {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseDataCorrupted,
-    TransactionAlreadyAborted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_start_batch`.
@@ -6482,6 +8659,8 @@ pub enum TxStartBatchDeploy {
     CallerConnectionOtherDatabase,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(TxStartBatchDeploy => DeployCode {
@@ -6490,6 +8669,7 @@ code_set!(TxStartBatchDeploy => DeployCode {
     WorkflowVersionNotRegistered, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
     BatchTooLarge, CallerConnectionOtherDatabase, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `tx_start_batch`.
@@ -6532,6 +8712,20 @@ pub enum TxStartCallerCause {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
     DatabaseServerDiskFull,
     DatabasePermissionDenied,
     DatabaseSchemaObjectMissing,
@@ -6539,6 +8733,11 @@ pub enum TxStartCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
     TransactionAlreadyAborted,
 }
 
@@ -6546,9 +8745,14 @@ code_set!(TxStartCallerCause => CallerStatementCause {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseDataCorrupted,
-    TransactionAlreadyAborted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_start`.
@@ -6571,6 +8775,8 @@ pub enum TxStartDeploy {
     CallerConnectionOtherDatabase,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(TxStartDeploy => DeployCode {
@@ -6579,6 +8785,7 @@ code_set!(TxStartDeploy => DeployCode {
     WorkflowVersionNotRegistered, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
     CallerConnectionOtherDatabase, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `tx_start`.
@@ -6617,6 +8824,20 @@ pub enum TxStartKeyedCallerCause {
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
     DatabaseServerDiskFull,
     DatabasePermissionDenied,
     DatabaseSchemaObjectMissing,
@@ -6624,6 +8845,11 @@ pub enum TxStartKeyedCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
     TransactionAlreadyAborted,
 }
 
@@ -6631,9 +8857,14 @@ code_set!(TxStartKeyedCallerCause => CallerStatementCause {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed, DatabaseServerDiskFull, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseDataCorrupted,
-    TransactionAlreadyAborted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_start_keyed`.
@@ -6657,6 +8888,8 @@ pub enum TxStartKeyedDeploy {
     RunValueUnreadable,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(TxStartKeyedDeploy => DeployCode {
@@ -6665,6 +8898,7 @@ code_set!(TxStartKeyedDeploy => DeployCode {
     WorkflowVersionNotRegistered, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
     CallerConnectionOtherDatabase, RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `tx_start_keyed`.
@@ -6709,6 +8943,13 @@ pub enum WaitChangeDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(WaitChangeDeploy => DeployCode {
@@ -6716,7 +8957,8 @@ code_set!(WaitChangeDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `wait_change`.
@@ -6748,13 +8990,31 @@ pub enum WaitChangeTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(WaitChangeTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `wait_output`.
@@ -6776,6 +9036,13 @@ pub enum WaitOutputDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(WaitOutputDeploy => DeployCode {
@@ -6783,7 +9050,8 @@ code_set!(WaitOutputDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `wait_output`.
@@ -6815,13 +9083,31 @@ pub enum WaitOutputTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(WaitOutputTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `wait_published`.
@@ -6843,6 +9129,13 @@ pub enum WaitPublishedDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(WaitPublishedDeploy => DeployCode {
@@ -6850,7 +9143,8 @@ code_set!(WaitPublishedDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `wait_published`.
@@ -6883,13 +9177,31 @@ pub enum WaitPublishedTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(WaitPublishedTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `wait_reply`.
@@ -6911,6 +9223,13 @@ pub enum WaitReplyDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(WaitReplyDeploy => DeployCode {
@@ -6918,7 +9237,8 @@ code_set!(WaitReplyDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `wait_reply`.
@@ -6949,13 +9269,31 @@ pub enum WaitReplyTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(WaitReplyTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `wait_run`.
@@ -6977,6 +9315,13 @@ pub enum WaitRunDeploy {
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 }
 
 code_set!(WaitRunDeploy => DeployCode {
@@ -6984,7 +9329,8 @@ code_set!(WaitRunDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `wait_run`.
@@ -7016,13 +9362,31 @@ pub enum WaitRunTransient {
     DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
 }
 
 code_set!(WaitRunTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `Cancelled` codes of the calls of profile `workflow_run_end`.

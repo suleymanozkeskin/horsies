@@ -828,7 +828,7 @@ ALTER TABLE horsies_worker_states
     -- readable: AND array_position(child_pids, NULL) IS NULL AND array_position(child_modes, NULL) IS NULL
     -- readable: AND array_position(child_states, NULL) IS NULL AND array_position(child_occupants, NULL) IS NULL
     -- readable: AND array_position(child_stuck, NULL) IS NULL
-    -- readable: AND child_modes <@ ARRAY[1, 2, 3]::smallint[] AND child_states <@ ARRAY[1, 2, 3]::smallint[]
+    -- readable: AND child_modes <@ ARRAY[1, 2, 3]::smallint[] AND child_states <@ ARRAY[1, 2, 3, 4]::smallint[]
     -- readable: AND 0 <= ALL (child_occupants) AND 1000 >= ALL (child_occupants) AND 0 <= ALL (child_stuck)
     ADD CONSTRAINT horsies_worker_states_child_list CHECK (array_ndims(child_pids) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_pids) = 0 THEN NULL ELSE 1 END)
         AND cardinality(child_pids) <= 64 AND cardinality(child_pids) <= child_process_count
@@ -837,9 +837,9 @@ ALTER TABLE horsies_worker_states
         AND array_position(child_pids, NULL) IS NULL AND array_position(child_modes, NULL) IS NULL
         AND array_position(child_states, NULL) IS NULL AND array_position(child_occupants, NULL) IS NULL
         AND array_position(child_stuck, NULL) IS NULL
-        AND child_modes <@ '{1,2,3}'::smallint[] AND child_states <@ '{1,2,3}'::smallint[]
+        AND child_modes <@ '{1,2,3}'::smallint[] AND child_states <@ '{1,2,3,4}'::smallint[]
         AND 0 <= ALL (child_occupants) AND 1000 >= ALL (child_occupants) AND 0 <= ALL (child_stuck));
-COMMENT ON CONSTRAINT horsies_worker_states_child_list ON horsies_worker_states IS 'readable form: array_ndims(child_pids) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_pids) = 0 THEN NULL ELSE 1 END) AND cardinality(child_pids) <= 64 AND cardinality(child_pids) <= child_process_count AND cardinality(child_modes) = cardinality(child_pids) AND cardinality(child_states) = cardinality(child_pids) AND cardinality(child_occupants) = cardinality(child_pids) AND cardinality(child_stuck) = cardinality(child_pids) AND array_position(child_pids, NULL) IS NULL AND array_position(child_modes, NULL) IS NULL AND array_position(child_states, NULL) IS NULL AND array_position(child_occupants, NULL) IS NULL AND array_position(child_stuck, NULL) IS NULL AND child_modes <@ ARRAY[1, 2, 3]::smallint[] AND child_states <@ ARRAY[1, 2, 3]::smallint[] AND 0 <= ALL (child_occupants) AND 1000 >= ALL (child_occupants) AND 0 <= ALL (child_stuck)';
+COMMENT ON CONSTRAINT horsies_worker_states_child_list ON horsies_worker_states IS 'readable form: array_ndims(child_pids) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_pids) = 0 THEN NULL ELSE 1 END) AND cardinality(child_pids) <= 64 AND cardinality(child_pids) <= child_process_count AND cardinality(child_modes) = cardinality(child_pids) AND cardinality(child_states) = cardinality(child_pids) AND cardinality(child_occupants) = cardinality(child_pids) AND cardinality(child_stuck) = cardinality(child_pids) AND array_position(child_pids, NULL) IS NULL AND array_position(child_modes, NULL) IS NULL AND array_position(child_states, NULL) IS NULL AND array_position(child_occupants, NULL) IS NULL AND array_position(child_stuck, NULL) IS NULL AND child_modes <@ ARRAY[1, 2, 3]::smallint[] AND child_states <@ ARRAY[1, 2, 3, 4]::smallint[] AND 0 <= ALL (child_occupants) AND 1000 >= ALL (child_occupants) AND 0 <= ALL (child_stuck)';
 
 -- horsies_schedule_state: 1 of 5 CHECKs in form A
 ALTER TABLE horsies_schedule_state

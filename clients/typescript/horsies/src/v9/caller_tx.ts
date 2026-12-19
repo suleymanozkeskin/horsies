@@ -1781,8 +1781,11 @@ function transientCodeOfDriverError(err: unknown): TxBeginCommitTransient | unde
     case null:
       return undefined;
     case "40001":
-    case "40P01":
       return "DATABASE_TRANSACTION_CONFLICT";
+    case "40P01":
+      return "DATABASE_DEADLOCK_DETECTED";
+    case "40002":
+      return "DATABASE_TRANSACTION_INTEGRITY_VIOLATION";
     case "57014":
       return "DATABASE_STATEMENT_TIMED_OUT";
     case "55P03":
@@ -1791,14 +1794,18 @@ function transientCodeOfDriverError(err: unknown): TxBeginCommitTransient | unde
       return "DATABASE_CONNECTION_LIMIT_REACHED";
     case "53200":
       return "DATABASE_SERVER_OUT_OF_MEMORY";
+    case "53000":
+      return "DATABASE_SERVER_RESOURCES_EXHAUSTED";
     case "57P01":
+      return "DATABASE_SERVER_ADMIN_SHUTDOWN";
     case "57P02":
+      return "DATABASE_SERVER_CRASH_SHUTDOWN";
     case "57P03":
       return "DATABASE_SERVER_UNAVAILABLE";
     case "XX000":
       return "DATABASE_SERVER_INTERNAL_ERROR";
     default:
-      return info.sqlstate?.startsWith("53") === true ? "DATABASE_SERVER_RESOURCES_EXHAUSTED" : undefined;
+      return undefined;
   }
 }
 

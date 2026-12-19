@@ -2348,6 +2348,36 @@ pub fn held_caller_command_statement(
     Ok(stmt)
 }
 
+#[cfg(test)]
+/// The caller statements of the held caller command and the separate app
+/// database outbox, for the declared-column check of the test adapter.
+pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
+    use crate::core::history::rerun::RowShape;
+    let build = |statement: &TypedStatement, columns: &'static [CallerColumn], shape: RowShape| {
+        crate::core::history::rerun::caller::with_ignored_parameters(statement, columns, shape)
+            .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()))
+    };
+    let database =
+        crate::core::config::app_databases::AppDatabaseName::parse("caller_column_check")
+            .expect("a valid app database name");
+    let schema = crate::core::config::app_databases::OutboxSchema::public();
+    let mut statements = vec![build(
+        &HELD_CALLER_COMMAND_INSERT,
+        HELD_CALLER_COMMAND_COLUMNS,
+        RowShape::One,
+    )];
+    for notice in [OutboxNotice::NoNotice, OutboxNotice::NotifyAtCommit] {
+        let outbox = AppOutbox::new(database.clone(), schema.clone(), notice);
+        statements.push(build(
+            &outbox.statements().insert,
+            APP_OUTBOX_INSERT_COLUMNS,
+            RowShape::One,
+        ));
+    }
+    statements.extend(held_workflow_calls::caller_statements_for_column_check());
+    statements
+}
+
 fn format_range_ids_csv(range_ids: &[i32]) -> Option<String> {
     let sorted: BTreeSet<i32> = range_ids.iter().copied().collect();
     if sorted.is_empty() {

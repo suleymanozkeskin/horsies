@@ -853,10 +853,12 @@ struct QueuedRunParts {
     log: AttemptLog,
 }
 
-/// The isolated children of a worker.
+/// The isolated children of a worker. Clones share the slots of the pool;
+/// the worker stops it once every loop that dispatches through it ended.
+#[derive(Clone)]
 pub struct IsolatedPool {
     shared: Arc<PoolShared>,
-    slots: JoinSet<()>,
+    slots: Arc<tokio::sync::Mutex<JoinSet<()>>>,
 }
 
 impl IsolatedPool {
@@ -930,7 +932,10 @@ impl IsolatedPool {
             slots.spawn(run_slot(Arc::clone(&shared), index));
         }
         slots.spawn(answer_at_failure(Arc::clone(&shared)));
-        Self { shared, slots }
+        Self {
+            shared,
+            slots: Arc::new(tokio::sync::Mutex::new(slots)),
+        }
     }
 
     /// Queue one task for the next idle slot, with no kill for an operator
@@ -1124,11 +1129,12 @@ impl IsolatedPool {
     /// 30 s more before they are aborted. The stop and the drain deadline
     /// are those of the board, so every pool of the worker stops with them.
     /// The report names the tasks whose children the deadline killed.
-    pub async fn stop(mut self, drain_timeout: Duration) -> PoolStopReport {
+    pub async fn stop(self, drain_timeout: Duration) -> PoolStopReport {
         self.shared.board.begin_stop();
         self.shared.answer_waiting(NotRunCause::PoolStopping);
+        let mut slots = self.slots.lock().await;
         stop_slots(
-            &mut self.slots,
+            &mut slots,
             &self.shared.board,
             &self.shared.drain_kills,
             drain_timeout,

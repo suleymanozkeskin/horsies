@@ -26,41 +26,16 @@ use crate::core::task::{OperationalCode, TaskError};
 /// names the refused code: a body cannot claim an end that the core gives.
 /// Pure.
 pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResult {
-    match code {
-        BuiltInCode::ReturnTypeMismatch
-        | BuiltInCode::ReturnNotATaskResult
-        | BuiltInCode::StoredInputUnreadable => {
-            RawTaskResult::Err(TaskError::from_built_in_code(code, message))
-        }
-        BuiltInCode::UnhandledException
-        | BuiltInCode::ResultTooLarge
-        | BuiltInCode::TaskTimeout
-        | BuiltInCode::TaskStuck
-        | BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
-        | BuiltInCode::AttemptCrashedItsChildProcess
-        | BuiltInCode::AttemptLostWithSharedChildProcess
-        | BuiltInCode::AttemptLostWhenReusedChildProcessDied
-        | BuiltInCode::AttemptLostWithWorker
-        | BuiltInCode::AttemptLostAtWorkerShutdown
-        | BuiltInCode::AttemptLostSeatLeaseExpired
-        | BuiltInCode::AttemptLostSeatDefect
-        | BuiltInCode::NeighbourBlockedLoop
-        | BuiltInCode::NeighbourStuck
-        | BuiltInCode::TaskBlockedEventLoop
-        | BuiltInCode::DeadlinePassedBeforeAttempt
-        | BuiltInCode::DeadlinePassedWaitingForLimitPlace
-        | BuiltInCode::DeadlinePassedWhileQueuePaused
-        | BuiltInCode::StepInputRefused
-        | BuiltInCode::RunLimitFull
-        | BuiltInCode::ChildDepthLimitReached
-        | BuiltInCode::SignalWaitTimedOut
-        | BuiltInCode::UnhandledFailedOutcome
-        | BuiltInCode::FailedOutcomeReturned
-        | BuiltInCode::UnhandledMaybeOutcome => RawTaskResult::Err(TaskError::built_in(
-            OperationalCode::UnhandledException,
-            format!("a body cannot end with the built-in code {}", code.as_str()),
-        )),
+    if code == BuiltInCode::ReturnTypeMismatch
+        || code == BuiltInCode::ReturnNotATaskResult
+        || code == BuiltInCode::StoredInputUnreadable
+    {
+        return RawTaskResult::Err(TaskError::from_built_in_code(code, message));
     }
+    RawTaskResult::Err(TaskError::built_in(
+        OperationalCode::UnhandledException,
+        format!("a body cannot end with the built-in code {}", code.as_str()),
+    ))
 }
 
 #[cfg(test)]

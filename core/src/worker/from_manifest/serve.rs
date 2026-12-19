@@ -112,39 +112,41 @@ use crate::worker::worker::{
 /// stuck. Provisional: the overhead measurement of the endpoint sets it.
 const CLAIM_STEP_ALLOWANCE: Duration = Duration::from_secs(60);
 
-/// What the serve loops share.
-struct Serving<'a> {
-    coordinator: &'a Arc<WorkerCoordinator>,
-    writer: &'a OutcomeWriter,
-    children: &'a WorkerChildren,
-    held_ends: &'a HeldEnds,
-    queue_names: &'a QueueNames,
+/// What the serve loops share. A claim step clones it onto its own task; the
+/// clones share the children, the held ends and the dispatched occupants.
+#[derive(Clone)]
+struct Serving {
+    coordinator: Arc<WorkerCoordinator>,
+    writer: OutcomeWriter,
+    children: WorkerChildren,
+    held_ends: HeldEnds,
+    queue_names: QueueNames,
     claim_plan: ClaimPlan,
     /// The attempts that the worker claims ahead of its free seats (the
     /// profile's claim-ahead option); they wait claimed, not begun, in
     /// `ahead`.
     claim_ahead: u32,
     /// The claim-ahead attempts that wait for a seat, claimed and not begun.
-    ahead: &'a ClaimedAhead,
+    ahead: Arc<ClaimedAhead>,
     /// The dispatch of the begun wake-ups to the children.
-    wake_ups: &'a WakeUpService,
+    wake_ups: WakeUpService,
     /// The task of each dispatched attempt and wake-up, until its end was
     /// written.
-    attempts: &'a TaskTracker,
+    attempts: TaskTracker,
     /// The dispatched attempts and wake-ups, until each end is written: the
     /// facts of the occupants of a child exit.
-    dispatched: &'a Arc<Dispatched>,
+    dispatched: Arc<Dispatched>,
     /// Notified when the end of an attempt came back from its pool: a seat
     /// may be free.
-    freed: &'a Arc<Notify>,
+    freed: Arc<Notify>,
     /// The wake-ups that the children hold, by the budget of their seat.
-    live_wake_ups: &'a LiveWakeUps,
+    live_wake_ups: LiveWakeUps,
     /// Where a loop that lost its listener reports its death.
-    deaths: &'a ServiceDeaths,
+    deaths: Arc<ServiceDeaths>,
     /// The telemetry of the worker: its points, the metrics endpoint whose
     /// probes the claim loop feeds, and where the facts of the spans of the
     /// attempts that the worker ended go.
-    telemetry: &'a WorkerTelemetryParts,
+    telemetry: WorkerTelemetryParts,
 }
 
 /// How the services beside the claim loop ended.
@@ -169,8 +171,8 @@ pub(super) async fn serve_until_stopped(
     let attempts = TaskTracker::new();
     let dispatched = Arc::new(Dispatched::default());
     let freed = Arc::new(Notify::new());
-    let deaths = ServiceDeaths::default();
-    let ahead = ClaimedAhead::default();
+    let deaths = Arc::new(ServiceDeaths::default());
+    let ahead = Arc::new(ClaimedAhead::default());
     let wake_ups = WakeUpService::of(
         booted.serving.children.wake_up_seats(),
         WakeUpServiceParts {
@@ -200,7 +202,15 @@ pub(super) async fn serve_until_stopped(
         (None, None) => OwnStopPolicy::WriteWhenHoldingNothing,
         (Some(_), _) | (_, Some(_)) => OwnStopPolicy::LeaveToTheReaper,
     };
-    let stopped = stop_serving(booted, attempts, services, &wake_ups, &ahead, own_stop).await;
+    let stopped = stop_serving(
+        booted,
+        attempts,
+        services,
+        &wake_ups,
+        ahead.as_ref(),
+        own_stop,
+    )
+    .await;
     endpoint_thread.stop().await;
     match (schema_stop, death) {
         (Some(stop), _) => WorkerRunEnd::SchemaStopped { stop, stopped },
@@ -229,8 +239,33 @@ struct ServeShared<'a> {
     dispatched: &'a Arc<Dispatched>,
     freed: &'a Arc<Notify>,
     wake_ups: &'a WakeUpService,
-    ahead: &'a ClaimedAhead,
-    deaths: &'a ServiceDeaths,
+    ahead: &'a Arc<ClaimedAhead>,
+    deaths: &'a Arc<ServiceDeaths>,
+}
+
+/// The serving state that the claim loop and the loops beside it share.
+fn serving_of(
+    parts: &ServingParts,
+    shared: &ServeShared<'_>,
+    live_wake_ups: &LiveWakeUps,
+) -> Serving {
+    Serving {
+        coordinator: Arc::clone(&parts.coordinator),
+        writer: parts.writer.clone(),
+        children: parts.children.clone(),
+        held_ends: parts.held_ends.clone(),
+        queue_names: parts.queue_names.clone(),
+        claim_plan: parts.claim_plan,
+        claim_ahead: parts.claim_ahead,
+        ahead: Arc::clone(shared.ahead),
+        wake_ups: shared.wake_ups.clone(),
+        attempts: shared.attempts.clone(),
+        dispatched: Arc::clone(shared.dispatched),
+        freed: Arc::clone(shared.freed),
+        live_wake_ups: live_wake_ups.clone(),
+        deaths: Arc::clone(shared.deaths),
+        telemetry: parts.telemetry.clone(),
+    }
 }
 
 /// Runs the service loops of `booted` beside each other, each under
@@ -254,29 +289,15 @@ async fn run_services(
         serve_stop: &serve_stop,
         fault,
     };
+    let serving = serving_of(parts, shared, &booted.beats.wake_ups);
     let (claim_wakes, notices) = notice_services_of(
         &parts.coordinator,
         &mut parts.notices,
         &mut parts.router,
         &booted.beats.wake_ups,
     );
-    let serving = Serving {
-        coordinator: &parts.coordinator,
-        writer: &parts.writer,
-        children: &parts.children,
-        held_ends: &parts.held_ends,
-        queue_names: &parts.queue_names,
-        claim_plan: parts.claim_plan,
-        claim_ahead: parts.claim_ahead,
-        ahead: shared.ahead,
-        wake_ups: shared.wake_ups,
-        attempts: shared.attempts,
-        dispatched: shared.dispatched,
-        freed: shared.freed,
-        live_wake_ups: &booted.beats.wake_ups,
-        deaths: shared.deaths,
-        telemetry: &parts.telemetry,
-    };
+    let registry_refresh = parts.registry_refresh.clone();
+    let registry_refresh_stop = serve_stop.clone();
     let joined = tokio::join!(
         raise_serve_stop(stop, liveness, shared.deaths, &serve_stop),
         supervision.run(
@@ -293,7 +314,9 @@ async fn run_services(
         ),
         supervision.run(
             ServiceLoop::RegistryRefresh,
-            run_registry_refresh(&parts.registry_refresh, &serve_stop)
+            on_own_task(async move {
+                run_registry_refresh(&registry_refresh, &registry_refresh_stop).await;
+            })
         ),
         supervision.run(
             ServiceLoop::Scheduler,
@@ -469,7 +492,7 @@ async fn watch_notice_pump(coordinator: &WorkerCoordinator, supervision: &Superv
 /// turn pokes the notice pump of the worker: a drain sends every committed
 /// owed notice of any process, so a notice that no other drain sent waits
 /// at most one claim poll.
-async fn claim_loop(serving: &Serving<'_>, wakes: &mut ClaimWakes, stop: &CancellationToken) {
+async fn claim_loop(serving: &Serving, wakes: &mut ClaimWakes, stop: &CancellationToken) {
     let mut rung = RungBudgets::default();
     while !stop.is_cancelled() {
         serving
@@ -477,12 +500,24 @@ async fn claim_loop(serving: &Serving<'_>, wakes: &mut ClaimWakes, stop: &Cancel
             .endpoint
             .claim_turn_within(CLAIM_POLL_INTERVAL.saturating_add(CLAIM_STEP_ALLOWANCE));
         serving.coordinator.poke_owed_notices();
-        match claim_once(serving, &std::mem::take(&mut rung), stop).await {
+        let rung_now = std::mem::take(&mut rung);
+        let step_serving = serving.clone();
+        let step_stop = stop.clone();
+        let step =
+            on_own_task(async move { claim_once(&step_serving, &rung_now, &step_stop).await })
+                .await;
+        match step {
             ClaimStep::ClaimAgain => {}
             ClaimStep::WaitForWork => {
                 let taken = wait_for_work(serving, wakes, stop).await;
                 match taken.gap {
-                    ListenerGap::Reconnected => reconcile_claimed_wake_ups(serving).await,
+                    ListenerGap::Reconnected => {
+                        let reconcile_serving = serving.clone();
+                        on_own_task(
+                            async move { reconcile_claimed_wake_ups(&reconcile_serving).await },
+                        )
+                        .await;
+                    }
                     ListenerGap::NoGap => {}
                 }
                 rung = taken.rung;
@@ -498,7 +533,7 @@ async fn claim_loop(serving: &Serving<'_>, wakes: &mut ClaimWakes, stop: &Cancel
 /// worker is declared dead; the release puts it back to waiting, due at
 /// once. Runs between claim steps, so no claim turn is in flight. A failed
 /// reconcile is logged with its cause; the next reconnect runs it again.
-async fn reconcile_claimed_wake_ups(serving: &Serving<'_>) {
+async fn reconcile_claimed_wake_ups(serving: &Serving) {
     let held = serving.dispatched.wake_ups.held_runs();
     match serving
         .coordinator
@@ -533,11 +568,7 @@ enum ClaimStep {
 /// that no waiting wake-up holds and the claim-ahead room, the dispatch of
 /// each attempt, and the linger preemption of the budgets that need a seat
 /// (`rung`: the budgets whose task route doorbells rang before this step).
-async fn claim_once(
-    serving: &Serving<'_>,
-    rung: &RungBudgets,
-    stop: &CancellationToken,
-) -> ClaimStep {
+async fn claim_once(serving: &Serving, rung: &RungBudgets, stop: &CancellationToken) -> ClaimStep {
     match serving.coordinator.claim_gate() {
         ClaimGate::Open => {}
         ClaimGate::LivenessClosed
@@ -562,7 +593,7 @@ async fn claim_once(
 /// its mode takes is begun and dispatched; the others are kept claimed
 /// ([`ClaimedAhead`]). Returns how many it dispatched or kept. A failed turn
 /// is logged; the next step claims again.
-async fn claim_tasks(serving: &Serving<'_>, stop: &CancellationToken) -> usize {
+async fn claim_tasks(serving: &Serving, stop: &CancellationToken) -> usize {
     let mut free = serving.children.free_capacity();
     let mut dispatched = 0_usize;
     for budget in serving.claim_plan.budgets() {
@@ -602,7 +633,7 @@ struct TaskTurnEnd {
 /// `modes` names, begun into `begin_room`. A failed turn is logged and ends
 /// with nothing taken.
 async fn claim_turn(
-    serving: &Serving<'_>,
+    serving: &Serving,
     stop: &CancellationToken,
     modes: ClaimedModes<'_>,
     room: NonZeroUsize,
@@ -683,7 +714,7 @@ async fn release_unbeginnable_ahead(
 /// through `serving.claim_plan`), oldest first, and dispatches each begun
 /// attempt. Unservable or over-age entries are released unstarted instead of
 /// held forever. Returns how many it took to begin or released.
-async fn begin_claimed_ahead(serving: &Serving<'_>) -> usize {
+async fn begin_claimed_ahead(serving: &Serving) -> usize {
     let taken = serving.ahead.take_for(
         serving.children.free_capacity(),
         serving.claim_plan,
@@ -692,7 +723,7 @@ async fn begin_claimed_ahead(serving: &Serving<'_>) -> usize {
     );
     let released = taken.to_release.len();
     if !taken.to_release.is_empty() {
-        release_unbeginnable_ahead(serving.coordinator, taken.to_release).await;
+        release_unbeginnable_ahead(&serving.coordinator, taken.to_release).await;
     }
     if taken.to_begin.is_empty() {
         return released;
@@ -730,7 +761,7 @@ async fn begin_claimed_ahead(serving: &Serving<'_>) -> usize {
 /// past its free seats, or when it had no free seat (`free`, read before
 /// the claims of this step) and a doorbell of one of its task routes rang
 /// (`rung`): the claim of that route found no seat.
-fn preempt_lingering_wake_ups(serving: &Serving<'_>, free: FreeCapacity, rung: &RungBudgets) {
+fn preempt_lingering_wake_ups(serving: &Serving, free: FreeCapacity, rung: &RungBudgets) {
     for budget in serving.claim_plan.budgets() {
         let demand = SeatDemand {
             waiting_past_free: serving
@@ -798,7 +829,7 @@ fn open_seats(free: FreeCapacity, budget: ExecutionMode) -> usize {
 /// The claim-ahead room of the task claim: the claim-ahead option less the
 /// tasks that already wait in the pools past their free seats and the
 /// attempts held in `ahead`.
-fn ahead_room(serving: &Serving<'_>) -> usize {
+fn ahead_room(serving: &Serving) -> usize {
     let waiting = serving
         .children
         .tasks_claimed_ahead()
@@ -818,12 +849,8 @@ pub(super) fn claim_ahead_room(claim_ahead: u32, waiting: u32) -> usize {
 /// prefetch), and dispatches each to the pool of the budget; a claimed
 /// fresh-process confirmation goes to the isolated pool not begun. Returns
 /// how many it claimed for a seat.
-async fn claim_wake_ups(
-    serving: &Serving<'_>,
-    free: FreeCapacity,
-    stop: &CancellationToken,
-) -> usize {
-    let dispatch = match serving.wake_ups {
+async fn claim_wake_ups(serving: &Serving, free: FreeCapacity, stop: &CancellationToken) -> usize {
+    let dispatch = match &serving.wake_ups {
         WakeUpService::Dispatching(dispatch) => dispatch,
         WakeUpService::NotServed => return 0,
     };
@@ -849,7 +876,7 @@ async fn claim_wake_ups(
 /// [`DispatchedWakeUps::keep`](super::child_exits::DispatchedWakeUps::keep)
 /// never meets a second wake-up of one run.
 async fn claim_wake_ups_of(
-    serving: &Serving<'_>,
+    serving: &Serving,
     dispatch: &WakeUpDispatch,
     budget: ExecutionMode,
     free: FreeCapacity,
@@ -897,7 +924,7 @@ async fn claim_wake_ups_of(
 /// confirmation to the isolated pool not begun, and keeps each attempt
 /// claimed ahead of the seats, held for the claim renewal; returns how many
 /// it dispatched, submitted or kept.
-fn dispatch_turn(serving: &Serving<'_>, turn: WorkerClaimTurn) -> usize {
+fn dispatch_turn(serving: &Serving, turn: WorkerClaimTurn) -> usize {
     let dispatched = turn
         .ready_to_dispatch
         .len()
@@ -915,14 +942,14 @@ fn dispatch_turn(serving: &Serving<'_>, turn: WorkerClaimTurn) -> usize {
     }
     for confirmation in turn.confirmations {
         let parts = ConfirmationServing {
-            coordinator: serving.coordinator,
-            writer: serving.writer,
-            children: serving.children,
-            held_ends: serving.held_ends,
-            queue_names: serving.queue_names,
-            attempts: serving.attempts,
-            dispatched: serving.dispatched,
-            freed: serving.freed,
+            coordinator: &serving.coordinator,
+            writer: &serving.writer,
+            children: &serving.children,
+            held_ends: &serving.held_ends,
+            queue_names: &serving.queue_names,
+            attempts: &serving.attempts,
+            dispatched: &serving.dispatched,
+            freed: &serving.freed,
             ended_spans: &serving.telemetry.ended_spans,
         };
         dispatch_attempt_confirmation(&parts, confirmation);
@@ -938,7 +965,7 @@ fn dispatch_turn(serving: &Serving<'_>, turn: WorkerClaimTurn) -> usize {
 ///
 /// When a dispatchable attempt has no decoded input: the claim pass gives
 /// only attempts with an input to dispatch.
-fn dispatch(serving: &Serving<'_>, dispatchable: DispatchableAttempt) {
+fn dispatch(serving: &Serving, dispatchable: DispatchableAttempt) {
     let attempt = &dispatchable.attempt;
     let Some(input) = attempt.decoded_input.as_deref() else {
         panic!(
@@ -946,7 +973,7 @@ fn dispatch(serving: &Serving<'_>, dispatchable: DispatchableAttempt) {
             attempt.task_run_id
         );
     };
-    match child_run_of(attempt, input, serving.queue_names) {
+    match child_run_of(attempt, input, &serving.queue_names) {
         ChildRun::Ready(claimed) => {
             let task = claimed.task.clone();
             serving.telemetry.telemetry.claimed(&QueueWaitFacts {
@@ -960,7 +987,7 @@ fn dispatch(serving: &Serving<'_>, dispatchable: DispatchableAttempt) {
                 task: task.clone(),
             });
             let claim_read = ClaimRead::now();
-            let (watch, receipt) = watched_placement(serving.held_ends);
+            let (watch, receipt) = watched_placement(&serving.held_ends);
             let child = match dispatchable.requires_fresh_isolated_process {
                 true => ChildOfRun::FreshChild,
                 false => ChildOfRun::AnyChild,
@@ -968,9 +995,9 @@ fn dispatch(serving: &Serving<'_>, dispatchable: DispatchableAttempt) {
             let submitted = serving.children.submit_watched(*claimed, child, watch);
             let paths = EndPaths {
                 writer: serving.writer.clone(),
-                coordinator: Arc::clone(serving.coordinator),
-                dispatched: Arc::clone(serving.dispatched),
-                freed: Arc::clone(serving.freed),
+                coordinator: Arc::clone(&serving.coordinator),
+                dispatched: Arc::clone(&serving.dispatched),
+                freed: Arc::clone(&serving.freed),
                 telemetry: serving.telemetry.telemetry.clone(),
                 ended_spans: serving.telemetry.ended_spans.clone(),
                 claim_read,
@@ -980,7 +1007,7 @@ fn dispatch(serving: &Serving<'_>, dispatchable: DispatchableAttempt) {
                 .spawn(settle_attempt(paths, task, submitted, receipt));
         }
         ChildRun::InputNotText => {
-            let coordinator = Arc::clone(serving.coordinator);
+            let coordinator = Arc::clone(&serving.coordinator);
             let attempt = dispatchable.attempt;
             let _task = serving.attempts.spawn(async move {
                 if let Err(error) = coordinator.settle_input_not_text(&attempt).await {
@@ -1011,6 +1038,13 @@ struct EndPaths {
     ended_spans: WorkerEndedSpans,
     /// When the worker read the claim result of the attempt.
     claim_read: ClaimRead,
+}
+
+/// Forgets the dispatched attempt before the freed seat wakes the claim loop:
+/// a claim that wakes on the seat sees no attempt of the worker.
+pub(super) fn forget_attempt_then_notify(forget: impl FnOnce(), notify: impl FnOnce()) {
+    forget();
+    notify();
 }
 
 /// Waits for the end of one submitted attempt and writes it: the exit of
@@ -1068,8 +1102,10 @@ async fn settle_attempt(
         }
     };
     drop(placement);
-    paths.freed.notify_one();
-    paths.dispatched.attempts.forget(task.task_id);
+    forget_attempt_then_notify(
+        || paths.dispatched.attempts.forget(task.task_id),
+        || paths.freed.notify_one(),
+    );
     log_settlement(&task, settlement);
 }
 
@@ -1210,13 +1246,13 @@ async fn select_work_wake(
 /// claim wake listener ([`ServiceLoop::ClaimWakeListener`]). Gives the budgets whose task
 /// route doorbells rang, and whether a gap of a reconnect was taken.
 async fn wait_for_work(
-    serving: &Serving<'_>,
+    serving: &Serving,
     wakes: &mut ClaimWakes,
     stop: &CancellationToken,
 ) -> TakenWakes {
     let woke = select_work_wake(
         stop,
-        serving.freed,
+        &serving.freed,
         serving.children.board(),
         wakes,
         CLAIM_POLL_INTERVAL,
@@ -1296,14 +1332,17 @@ async fn recovery_loop(
 /// holds (the fresh-process confirmations that wait for their fresh
 /// child), at the renewal interval of the coordinator, until `stop` is
 /// cancelled. A failed renewal is logged; the next turn renews again.
-async fn renew_claims_loop(coordinator: &WorkerCoordinator, stop: &CancellationToken) {
+async fn renew_claims_loop(coordinator: &Arc<WorkerCoordinator>, stop: &CancellationToken) {
     let every = coordinator.claim_renewal_interval();
     loop {
         tokio::select! {
             () = stop.cancelled() => return,
             () = tokio::time::sleep(every) => {}
         }
-        match coordinator.renew_held_claims(Instant::now()).await {
+        let turn_coordinator = Arc::clone(coordinator);
+        match on_own_task(async move { turn_coordinator.renew_held_claims(Instant::now()).await })
+            .await
+        {
             Ok(report) => {
                 if report.renewed < report.asked {
                     tracing::info!(
@@ -1434,6 +1473,22 @@ pub(super) async fn stop_worker(booted: BootedWorker) -> WorkerStopped {
         OwnStopPolicy::WriteWhenHoldingNothing,
     )
     .await
+}
+
+#[cfg(test)]
+mod forget_order_tests {
+    use super::*;
+
+    /// The forgotten attempt leaves the worker before the freed seat wakes its claim loop.
+    #[test]
+    fn an_attempt_is_forgotten_before_its_freed_seat_is_notified() {
+        let order = std::cell::RefCell::new(Vec::new());
+        forget_attempt_then_notify(
+            || order.borrow_mut().push("forget"),
+            || order.borrow_mut().push("notify"),
+        );
+        assert_eq!(*order.borrow(), ["forget", "notify"]);
+    }
 }
 
 #[cfg(test)]

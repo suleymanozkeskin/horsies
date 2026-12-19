@@ -1837,6 +1837,7 @@ pub enum TelemetryState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChildProcessState {
     Serving,
+    Closing,
     Draining,
     KilledExitNotSeen,
 }

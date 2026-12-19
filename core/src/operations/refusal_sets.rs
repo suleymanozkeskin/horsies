@@ -35,6 +35,20 @@ pub const TRANSIENT_CODES: &[RefusalCode] = &[
     RefusalCode::KeyMovedDuringCall,
     RefusalCode::AppDatabaseUnreachable,
     RefusalCode::DatabaseServerInternalError,
+    RefusalCode::DatabaseConnectionException,
+    RefusalCode::DatabaseConnectionRejected,
+    RefusalCode::DatabaseConnectionClosed,
+    RefusalCode::DatabaseConnectionDiscarded,
+    RefusalCode::DatabaseProtocolViolation,
+    RefusalCode::DatabaseIdleInTransactionSessionTimeout,
+    RefusalCode::DatabaseTransactionResolutionUnknown,
+    RefusalCode::DatabaseDeadlockDetected,
+    RefusalCode::DatabaseTransactionIntegrityViolation,
+    RefusalCode::DatabaseServerAdminShutdown,
+    RefusalCode::DatabaseServerCrashShutdown,
+    RefusalCode::DatabaseObjectNotInPrerequisiteState,
+    RefusalCode::DatabaseObjectInUse,
+    RefusalCode::DatabaseStorageFailed,
 ];
 
 /// The codes of the class `DeployError`.
@@ -96,6 +110,14 @@ pub const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::AppDatabaseRelayListenNotDelivered,
     RefusalCode::ListenerSubscriptionLimitReached,
     RefusalCode::DatabaseDataCorrupted,
+    RefusalCode::DatabaseAuthorizationSpecificationInvalid,
+    RefusalCode::DatabaseTableMissing,
+    RefusalCode::DatabaseColumnMissing,
+    RefusalCode::DatabaseFunctionMissing,
+    RefusalCode::DatabaseSchemaMissing,
+    RefusalCode::DatabaseInstallationNotRecorded,
+    RefusalCode::DatabaseInstallationTableMissing,
+    RefusalCode::WorkerStoppedDuringCheck,
 ];
 
 /// The codes of the class `InvalidCall`.

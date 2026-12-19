@@ -34,6 +34,7 @@ use crate::broker::registries::{
 use crate::db::{CheckoutClass, CheckoutFailure, CorePool};
 
 /// What the registry refresh of one worker writes again.
+#[derive(Clone)]
 pub(super) struct RegistryRefresh {
     pub(super) main: Arc<CorePool>,
     pub(super) worker_id: i32,

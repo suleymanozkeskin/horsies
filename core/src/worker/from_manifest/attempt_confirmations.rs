@@ -243,9 +243,11 @@ async fn settle_confirmation(
         ),
     }
     drop(placement);
-    paths.freed.notify_one();
     paths.coordinator.release_held_claim(id);
-    paths.dispatched.attempts.forget(id);
+    super::serve::forget_attempt_then_notify(
+        || paths.dispatched.attempts.forget(id),
+        || paths.freed.notify_one(),
+    );
 }
 
 /// Releases the claim of `confirmation`, never begun, that no child took

@@ -22,7 +22,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::{
-    lose_child, run_backstops, serve_step, Backstop, Beats, ChildLost, DrainSeat, Flow, Generation,
+    lose_child, run_backstops, serve_step, Backstop, Beats, ChildLost, Flow, Generation,
     GenerationExit, GenerationRole, KillReason, KillSent, RunHold, RunRef, RunStopReport, RunWork,
     SeatRun, SeatRuns,
 };
@@ -285,7 +285,7 @@ impl Slot {
 
     /// One step of the slot loop of the generation.
     async fn step(&mut self) -> Flow {
-        let role = GenerationRole::Serving(DrainSeat::Free);
+        let role = GenerationRole::Serving;
         serve_step(&self.pool, 0, &role, &mut self.generation).await
     }
 

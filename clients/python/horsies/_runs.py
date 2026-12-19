@@ -1477,7 +1477,7 @@ class ChildProcessFacts:
 
     pid: int
     mode: ExecutionKind
-    state: Literal['SERVING', 'DRAINING', 'KILLED_EXIT_NOT_SEEN']
+    state: Literal['SERVING', 'CLOSING', 'DRAINING', 'KILLED_EXIT_NOT_SEEN']
     occupants: int
     stuck: int
 

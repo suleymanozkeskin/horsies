@@ -296,6 +296,26 @@ async fn admit_ranges<T: CallerTransaction>(
     }
 }
 
+#[cfg(test)]
+/// The caller statements of the inline workflow start, for the
+/// declared-column check of the test adapter.
+pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
+    let build = |statement: &crate::db::TypedStatement,
+                 columns: &'static [CallerColumn],
+                 shape: RowShape| {
+        crate::core::history::rerun::caller::with_ignored_parameters(statement, columns, shape)
+            .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()))
+    };
+    let one_row = RowShape::AtMost(RowBound::new(1).expect("the one row bound"));
+    vec![
+        build(&READ_CLOCK_AND_SETTINGS, CLOCK_COLUMNS, RowShape::One),
+        build(&LOAD_RETENTION_CLASSES, CLASS_COLUMNS, one_row),
+        build(&RESOLVE_PERIOD_RANGES, RANGE_COLUMNS, one_row),
+        build(&LOAD_WORKFLOW_VERSION, VERSION_COLUMNS, one_row),
+        build(&ADMIT_ID_RANGES, ADMIT_COLUMNS, RowShape::One),
+    ]
+}
+
 /// The row of the run: free when it has no run limit, state 7 (arrives when
 /// due) when it has one.
 fn inline_rows(resolved: &[ResolvedWorkflowItem], db_now: DateTime<Utc>) -> Vec<PreparedInsertRow> {

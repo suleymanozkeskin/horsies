@@ -1446,7 +1446,7 @@ export type WorkerStateCode = "LIVE" | "DRAIN_REQUESTED" | "STOPPED" | "DECLARED
 export interface ChildProcessFacts {
   readonly pid: number;
   readonly mode: ExecutionKind;
-  readonly state: "SERVING" | "DRAINING" | "KILLED_EXIT_NOT_SEEN";
+  readonly state: "SERVING" | "CLOSING" | "DRAINING" | "KILLED_EXIT_NOT_SEEN";
   readonly occupants: number;
   /** The number of occupants that are stuck. */
   readonly stuck: number;

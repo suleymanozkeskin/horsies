@@ -1105,6 +1105,7 @@ fn child_state_of(state: horsies_core::operations::ops::ChildState) -> ChildProc
     use horsies_core::operations::ops::ChildState;
     match state {
         ChildState::Serving => ChildProcessState::Serving,
+        ChildState::Closing => ChildProcessState::Closing,
         ChildState::Draining => ChildProcessState::Draining,
         ChildState::Killed => ChildProcessState::KilledExitNotSeen,
     }

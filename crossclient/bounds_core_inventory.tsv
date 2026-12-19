@@ -423,7 +423,7 @@ core/src/db/failure.rs	29	TRANSIENT_SQLSTATE_CLASSES	[&str; 5]	["08", "40", "53"
 core/src/db/failure.rs	35	INTERNAL_ERROR_SQLSTATE	&str	"XX000"	no
 core/src/db/failure.rs	41	IN_FAILED_SQL_TRANSACTION	&str	"25P02"	no
 core/src/db/failure.rs	99	MAX_ERROR_CHAIN_DEPTH	usize	8	no
-core/src/db/failure.rs	595	MISSING_OBJECT_SQLSTATES	[&str; 3]	["42883", "42P01", "3F000"]	no
+core/src/db/failure.rs	600	MISSING_OBJECT_SQLSTATES	[&str; 3]	["42883", "42P01", "3F000"]	no
 core/src/db/feed_tap.rs	37	TAP_GROUPS_MAXIMUM	usize	1_024	no
 core/src/db/feed_tap.rs	42	TAP_BYTES_MAXIMUM	usize	16 * 1024 * 1024	no
 core/src/db/listener.rs	51	MAX_CHANNEL_NAME_BYTES	usize	63	no
@@ -539,8 +539,8 @@ core/src/process_exit.rs	42	EXIT_DRAIN_BOUND	Duration	Duration::from_secs(2)	no
 core/src/process_exit.rs	46	LATER_EXIT_MARGIN	Duration	Duration::from_secs(1)	no
 core/src/process_runtime.rs	33	PRODUCER_WORKER_THREADS	NonZeroUsize	match NonZeroUsize::new(2) {	no
 core/src/process_runtime.rs	40	PRODUCER_MAX_BLOCKING_THREADS	NonZeroUsize	match NonZeroUsize::new(16) {	yes
-core/src/refusal/convert/database.rs	191	STATEMENT_COMPLETION_UNKNOWN	&str	"40003"	no
-core/src/refusal/convert/database.rs	193	TRANSACTION_RESOLUTION_UNKNOWN	&str	"08007"	no
+core/src/refusal/convert/database.rs	194	STATEMENT_COMPLETION_UNKNOWN	&str	"40003"	no
+core/src/refusal/convert/database.rs	196	TRANSACTION_RESOLUTION_UNKNOWN	&str	"08007"	no
 core/src/refusal/text.rs	16	REFUSAL_DETAIL_MAXIMUM_BYTES	usize	1_024	no
 core/src/scheduler_manifest.rs	43	SCHEDULER_MANIFEST_VERSION	u32	1	no
 core/src/scheduler_manifest.rs	47	MIN_CHECK_INTERVAL_SECONDS	u32	1	no
@@ -706,8 +706,8 @@ core/src/worker/executor/slots/scripted.rs	64	NO_TICKET_EXIT_CODE	i32	97	no
 core/src/worker/executor/slots/scripted.rs	634	HELD_RUN_LEASE_FRAMES	usize	600	no
 core/src/worker/executor/slots/scripted.rs	674	ANSWERING_CHILD_FRAMES	usize	600	no
 core/src/worker/executor/slots/scripted.rs	677	PLACEHOLDER_TASK_ID	&str	"00000000-0000-0000-0000-000000000000"	no
-core/src/worker/executor/slots/scripted.rs	1425	CONCURRENT_TAKERS	usize	32	no
-core/src/worker/executor/slots/scripted.rs	1431	TAKERS_WAIT	Duration	Duration::from_secs(30)	no
+core/src/worker/executor/slots/scripted.rs	1429	CONCURRENT_TAKERS	usize	32	no
+core/src/worker/executor/slots/scripted.rs	1435	TAKERS_WAIT	Duration	Duration::from_secs(30)	no
 core/src/worker/executor/slots/seat_runs.rs	77	LOOP_BLOCK_REPORT_WAIT	Duration	Duration::from_secs(5)	no
 core/src/worker/executor/slots/start.rs	23	BASELINE_WARN_SHARE	f64	0.8	no
 core/src/worker/executor/supervisor/boot.rs	19	CHILD_BOOT_ATTEMPTS	u32	3	no
@@ -759,8 +759,8 @@ core/src/worker/executor/wake_up_host.rs	83	PHASE_FINAL_COMMIT	u8	4	no
 core/src/worker/finalize_batch/statement.rs	27	SQLSTATE_OUT_OF_MEMORY	&str	"53200"	no
 core/src/worker/from_manifest/boot.rs	110	SPAWNER_STOP_BOUND	Duration	Duration::from_secs(10)	no
 core/src/worker/from_manifest/boot.rs	113	END_BATCH_FLUSHERS	NonZeroUsize	match NonZeroUsize::new(4) {	no
-core/src/worker/from_manifest/feed_sequencer.rs	53	PASSES_PER_TURN	u32	32	no
-core/src/worker/from_manifest/feed_sequencer.rs	57	PENDING_READ_INTERVAL	Duration	Duration::from_secs(1)	no
+core/src/worker/from_manifest/feed_sequencer.rs	54	PASSES_PER_TURN	u32	32	no
+core/src/worker/from_manifest/feed_sequencer.rs	58	PENDING_READ_INTERVAL	Duration	Duration::from_secs(1)	no
 core/src/worker/from_manifest/serve.rs	113	CLAIM_STEP_ALLOWANCE	Duration	Duration::from_secs(60)	no
 core/src/worker/from_manifest/snapshots.rs	64	PINNED_READ_INTERVAL	Duration	Duration::from_secs(60)	no
 core/src/worker/from_manifest/test_child/app_relay_bodies.rs	41	DELAY_MICROS	i64	3_600_000_000	no
@@ -871,8 +871,8 @@ clients/rust/horsies/src/caller_adapter.rs	180	HEX	&[u8; 16]	b"0123456789abcdef"
 clients/rust/horsies/src/child.rs	21	CHILD_REFUSED_EXIT_CODE	i32	2	no
 clients/rust/horsies/src/client.rs	155	DAY	Duration	Duration::from_secs(24 * 60 * 60)	no
 clients/rust/horsies/src/compile.rs	962	DAY	u64	24 * 60 * 60	no
-clients/rust/horsies/src/definitions.rs	2136	DEFAULT_CANCEL_GRACE	Duration	Duration::from_secs(5)	yes
-clients/rust/horsies/src/definitions.rs	2139	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
+clients/rust/horsies/src/definitions.rs	2208	DEFAULT_CANCEL_GRACE	Duration	Duration::from_secs(5)	yes
+clients/rust/horsies/src/definitions.rs	2211	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
 clients/rust/horsies/src/error_codec.rs	698	END_HOOK_INPUT_VERSION	u8	2	no
 clients/rust/horsies/src/graph_build.rs	39	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no
 clients/rust/horsies/src/step_connection.rs	23	CONNECTION_FAILURE_SQLSTATE	&str	"08006"	no

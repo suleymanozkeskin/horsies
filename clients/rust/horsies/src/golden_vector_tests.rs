@@ -46,23 +46,7 @@ const VECTORS_THAT_DRIFT: [(&str, &str); 2] = [
 ];
 
 /// The built-in codes that the core writes for an engine failure and that the client has no member for.
-const CODES_WITHOUT_CLIENT_MEMBER: [&str; 15] = [
-    "DATABASE_ERROR",
-    "WORKER_CRASHED",
-    "START_REFUSED",
-    "RESULT_DESERIALIZATION_ERROR",
-    "RUN_OUTPUT_SKIPPED",
-    "RUN_ENQUEUE_FAILED",
-    "CHILD_GRAPH_DEPTH_LIMIT_REACHED",
-    "CHILD_GRAPH_LOAD_FAILED",
-    "RUN_RECOVERY_LIMIT_REACHED",
-    "RUN_START_INCOMPLETE",
-    "RUN_EXPIRED",
-    "WORKER_SERIALIZATION_ERROR",
-    "CHILD_RUN_FAILED",
-    "VALUE_TOO_LARGE_TO_RECORD",
-    "VALUE_TOO_LARGE_TO_PUBLISH",
-];
+const CODES_WITHOUT_CLIENT_MEMBER: [&str; 0] = [];
 
 /// The codes of `result_envelope_v57.json` that a workflow declares: the core's own test names them
 /// (`core/src/stored_form_vectors/workflow_ends.rs`).

@@ -29,7 +29,15 @@ use crate::refusal::{
 fn driver_failure(sqlstate: &SqlStateOf, detail: &str) -> Failure {
     let sqlstate_text = match sqlstate {
         SqlStateOf::Database(code) => Some(code.as_str()),
-        SqlStateOf::DatabaseCodeAbsent | SqlStateOf::ConnectionLost => None,
+        SqlStateOf::ConnectionLost => None,
+        SqlStateOf::DatabaseCodeAbsent => {
+            return defect(
+                DefectCause::UnrecognizedSqlState {
+                    sqlstate: UnclassifiedSqlState::NoCode,
+                },
+                CoreComponent::Conversion,
+            )
+        }
         SqlStateOf::DatabaseCodeMalformed => {
             return defect(
                 DefectCause::UnrecognizedSqlState {
@@ -70,10 +78,11 @@ fn driver_failure(sqlstate: &SqlStateOf, detail: &str) -> Failure {
             DefectCause::UnrecognizedSqlState {
                 sqlstate: match sqlstate {
                     SqlStateOf::Database(code) => UnclassifiedSqlState::Code(*code),
-                    SqlStateOf::DatabaseCodeAbsent
-                    | SqlStateOf::DatabaseCodeMalformed
-                    | SqlStateOf::ConnectionLost
-                    | SqlStateOf::NotADatabaseError => UnclassifiedSqlState::CodeMalformed,
+                    SqlStateOf::DatabaseCodeAbsent | SqlStateOf::ConnectionLost => {
+                        UnclassifiedSqlState::NoCode
+                    }
+                    SqlStateOf::DatabaseCodeMalformed => UnclassifiedSqlState::CodeMalformed,
+                    SqlStateOf::NotADatabaseError => UnclassifiedSqlState::NoCode,
                 },
             },
             CoreComponent::Conversion,
@@ -107,6 +116,20 @@ fn horsies_database_fault(kind: &RefusalKind) -> Option<CallerStatementCause> {
             | TransientCode::DatabaseServerUnavailable
             | TransientCode::DatabaseServerInternalError
             | TransientCode::DatabaseStatementCompletionUnknown
+            | TransientCode::DatabaseConnectionException
+            | TransientCode::DatabaseConnectionRejected
+            | TransientCode::DatabaseConnectionClosed
+            | TransientCode::DatabaseConnectionDiscarded
+            | TransientCode::DatabaseProtocolViolation
+            | TransientCode::DatabaseIdleInTransactionSessionTimeout
+            | TransientCode::DatabaseTransactionResolutionUnknown
+            | TransientCode::DatabaseDeadlockDetected
+            | TransientCode::DatabaseTransactionIntegrityViolation
+            | TransientCode::DatabaseServerAdminShutdown
+            | TransientCode::DatabaseServerCrashShutdown
+            | TransientCode::DatabaseObjectNotInPrerequisiteState
+            | TransientCode::DatabaseObjectInUse
+            | TransientCode::DatabaseStorageFailed
             | TransientCode::IdRangeNotOpen => Some(CallerStatementCause::Transient(*code)),
             TransientCode::KeyMovedDuringCall | TransientCode::AppDatabaseUnreachable => None,
         };
@@ -118,8 +141,15 @@ fn horsies_database_fault(kind: &RefusalKind) -> Option<CallerStatementCause> {
         code,
         DeployCode::DatabaseServerDiskFull
             | DeployCode::DatabaseAuthenticationRefused
+            | DeployCode::DatabaseAuthorizationSpecificationInvalid
             | DeployCode::DatabasePermissionDenied
             | DeployCode::DatabaseSchemaObjectMissing
+            | DeployCode::DatabaseTableMissing
+            | DeployCode::DatabaseColumnMissing
+            | DeployCode::DatabaseFunctionMissing
+            | DeployCode::DatabaseSchemaMissing
+            | DeployCode::DatabaseInstallationNotRecorded
+            | DeployCode::DatabaseInstallationTableMissing
             | DeployCode::DatabaseSchemaNewerThanClient
             | DeployCode::DatabaseSchemaOlderThanClient
             | DeployCode::DatabaseSchemaNotOwnChain
@@ -195,5 +225,38 @@ impl RefusalOf for CallerTxError {
                 CoreComponent::Conversion,
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::refusal::HorsiesDefect;
+
+    fn defect_cause_of(sqlstate: SqlStateOf) -> DefectCause {
+        match driver_failure(&sqlstate, "the driver failed the statement") {
+            Failure::Defect(HorsiesDefect { cause, .. }) => cause,
+            Failure::Refused { kind, .. } => panic!("expected a defect, met {kind:?}"),
+        }
+    }
+
+    #[test]
+    fn an_absent_sqlstate_and_a_malformed_one_are_two_defect_states() {
+        assert_eq!(
+            defect_cause_of(SqlStateOf::DatabaseCodeAbsent),
+            DefectCause::UnrecognizedSqlState {
+                sqlstate: UnclassifiedSqlState::NoCode
+            }
+        );
+        assert_eq!(
+            defect_cause_of(SqlStateOf::DatabaseCodeMalformed),
+            DefectCause::UnrecognizedSqlState {
+                sqlstate: UnclassifiedSqlState::CodeMalformed
+            }
+        );
+        assert_ne!(
+            UnclassifiedSqlState::NoCode.to_string(),
+            UnclassifiedSqlState::CodeMalformed.to_string()
+        );
     }
 }

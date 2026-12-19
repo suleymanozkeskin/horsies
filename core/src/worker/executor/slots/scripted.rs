@@ -1227,11 +1227,15 @@ fn board_lines(board: &PoolBoard) -> Vec<String> {
             SlotPhase::Booting | SlotPhase::Retiring | SlotPhase::Down(_) => {}
         }
         match board.draining_child(index) {
-            DrainingChild::Draining { pid, runs } => lines.push(format!(
-                "    draining beside it with {runs} runs: {}",
+            DrainingChild::Closing { pid, runs } => lines.push(format!(
+                "    closing beside it with {runs} runs: {}",
                 process_line(pid.as_pid_t())
             )),
-            DrainingChild::NoDrainingChild => {}
+            DrainingChild::Draining { pid, runs, stuck } => lines.push(format!(
+                "    draining beside it with {runs} runs and {stuck} stuck: {}",
+                process_line(pid.as_pid_t())
+            )),
+            DrainingChild::NoChild => {}
         }
     }
     lines

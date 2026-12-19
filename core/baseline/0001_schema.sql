@@ -2601,7 +2601,8 @@ CREATE INDEX horsies_child_process_incidents_at ON horsies_child_process_inciden
 -- separately and, like the notice functions, is not repeated here. A list holds its first MONITORING_LIST_CAP items
 -- (64 here) and its total count. The child process list has one element per child process, in parallel arrays: its
 -- pid, its execution mode, its state (1 serving, 2 draining with stuck seat occupants, 3 killed with its exit not
--- seen), its seat occupants and its stuck seat occupants. No primary key constraint: the unique index
+-- seen, 4 closing with healthy occupants), its seat occupants and its stuck seat occupants. No primary key constraint:
+-- the unique index
 -- horsies_worker_states_identity is the identity.
 CREATE TABLE horsies_worker_states (
     worker_id integer NOT NULL,           -- horsies_workers.worker_id
@@ -2626,7 +2627,7 @@ CREATE TABLE horsies_worker_states (
     queue_ids smallint[] NOT NULL,        -- the queues that it serves (horsies_queues)
     child_pids integer[] NOT NULL,        -- the child process list, by position (at most MONITORING_LIST_CAP)
     child_modes smallint[] NOT NULL,      -- 2 shared async, 3 shared thread (1 isolated)
-    child_states smallint[] NOT NULL,     -- 1 serving, 2 draining, 3 killed, exit not seen
+    child_states smallint[] NOT NULL,     -- 1 serving, 2 draining, 3 killed exit not seen, 4 closing
     child_occupants smallint[] NOT NULL,  -- seat occupants in it
     child_stuck smallint[] NOT NULL,      -- stuck seat occupants in it
     tasks_without_body integer[] NOT NULL, -- the task names whose entries it claimed and released since its start
@@ -2667,7 +2668,7 @@ CREATE TABLE horsies_worker_states (
         AND array_position(child_pids, NULL) IS NULL AND array_position(child_modes, NULL) IS NULL
         AND array_position(child_states, NULL) IS NULL AND array_position(child_occupants, NULL) IS NULL
         AND array_position(child_stuck, NULL) IS NULL
-        AND child_modes <@ ARRAY[1, 2, 3]::smallint[] AND child_states <@ ARRAY[1, 2, 3]::smallint[]
+        AND child_modes <@ ARRAY[1, 2, 3]::smallint[] AND child_states <@ ARRAY[1, 2, 3, 4]::smallint[]
         AND 0 <= ALL (child_occupants) AND 1000 >= ALL (child_occupants) AND 0 <= ALL (child_stuck)
     )
 );

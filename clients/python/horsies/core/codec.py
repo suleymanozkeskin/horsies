@@ -1544,12 +1544,9 @@ def decode_error_outcome(
         if data_bytes is not None:
             return decode_bytes(data_bytes, err_cls)
         return _decode_dataclass({}, err_cls, error_map=None)
-    return Ok(
-        system_failure_end(
-            BuiltInCode.UNHANDLED_EXCEPTION,
-            message or f'undeclared error code {code}',
-            require_ended_at(ended_at, subject, code),
-        )
+    raise HorsiesDefect(
+        subject,
+        f'core fact unknown: the failure code {code!r} is not in the catalog and no error class declares it',
     )
 
 

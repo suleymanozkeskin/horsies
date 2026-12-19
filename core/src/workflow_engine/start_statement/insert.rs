@@ -564,6 +564,25 @@ pub(super) fn insert_statements(
     Ok(InsertStatements { runs, wake_ups })
 }
 
+#[cfg(test)]
+/// The caller statements of the workflow start's rows and notices, for the
+/// declared-column check of the test adapter.
+pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
+    let build = |statement: &TypedStatement, columns: &'static [CallerColumn], shape: RowShape| {
+        crate::core::history::rerun::caller::with_ignored_parameters(statement, columns, shape)
+            .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()))
+    };
+    vec![
+        build(&INSERT_WORKFLOW_RUNS_AND_FEED, NO_COLUMNS, RowShape::NoRows),
+        build(&INSERT_WAKE_UP_QUEUE, NO_COLUMNS, RowShape::NoRows),
+        build(
+            &OWE_ROUTE_NOTICES,
+            &OWE_ROUTE_NOTICES_COLUMNS,
+            RowShape::One,
+        ),
+    ]
+}
+
 /// The statement that owes the wake-up notice of each route in `routes`: one
 /// row with the count of notices owed.
 ///

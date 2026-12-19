@@ -37,6 +37,7 @@ use crate::core::history::reads::detail::TaskRunEndRecord;
 use crate::db::CorePool;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::TestDir;
+use crate::worker::worker_state::ChildState;
 
 /// The stored options of the task that gets stuck: a thread seat cannot
 /// stop a body, so a body past its one-second timeout is stuck, and its
@@ -92,6 +93,7 @@ impl DrainWorker {
         let mut document = manifest_document_of(database.url(), &command, &children, &tasks);
         document["profiles"]["one_isolated"]["shared_thread"]["max_drain_time_micros"] =
             json!(max_drain_time_micros);
+        document["recovery"]["worker_state_snapshot_interval_micros"] = json!(1_000_000);
         let worker = RunningWorker::start(parsed(&document), definitions);
         let class = registered_class(&database).await;
         let pool = session_core_pool_for_test_url(database.url(), 2);
@@ -208,6 +210,13 @@ async fn a_task_sent_while_a_shared_child_drains_runs_on_its_replacement_before_
     let worker = DrainWorker::start(DRAIN_PAST_THE_NEIGHBOUR_MICROS).await;
     let (stuck, neighbour) = worker.drain_a_child(NEIGHBOUR_PAUSE_MICROS).await;
     worker.until_children(2).await;
+    let (occupants, stuck_occupants) =
+        super::closing_drain_tests::until_health_child(&worker.pool, ChildState::Draining, 1).await;
+    assert_eq!(
+        (occupants, stuck_occupants),
+        (2, 1),
+        "the drained child shows DRAINING"
+    );
     let new = worker
         .send(NEIGHBOUR_BLOCKING_TASK, SHORT_PAUSE_MICROS)
         .await;

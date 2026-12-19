@@ -74,6 +74,9 @@ impl From<ops::WorkerStateOfRow> for WorkerLiveness {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub(crate) enum ChildState {
     Serving,
+    /// Closed with healthy occupants finishing; no drain clock runs.
+    Closing,
+    /// Closed with a stuck occupant; the drain clock runs to its deadline.
     Draining,
     /// Killed; its exit is not seen yet.
     Killed,
@@ -83,6 +86,7 @@ impl From<stored::ChildState> for ChildState {
     fn from(state: stored::ChildState) -> Self {
         match state {
             stored::ChildState::Serving => Self::Serving,
+            stored::ChildState::Closing => Self::Closing,
             stored::ChildState::Draining => Self::Draining,
             stored::ChildState::Killed => Self::Killed,
         }

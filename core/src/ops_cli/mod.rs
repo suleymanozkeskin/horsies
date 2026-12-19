@@ -72,10 +72,14 @@ impl ResetInstallationError {
                 | ProcessConnectError::SchemaNotOwnChain { .. } => {
                     Some(DeployCode::DatabaseSchemaNotOwnChain.as_str())
                 }
-                ProcessConnectError::SchemaMissing
-                | ProcessConnectError::InstallationNotRecorded
-                | ProcessConnectError::NoInstallationTable => {
+                ProcessConnectError::SchemaMissing => {
                     Some(DeployCode::DatabaseSchemaObjectMissing.as_str())
+                }
+                ProcessConnectError::InstallationNotRecorded => {
+                    Some(DeployCode::DatabaseInstallationNotRecorded.as_str())
+                }
+                ProcessConnectError::NoInstallationTable => {
+                    Some(DeployCode::DatabaseInstallationTableMissing.as_str())
                 }
                 ProcessConnectError::SchemaOlder { .. } => {
                     Some(DeployCode::DatabaseSchemaOlderThanClient.as_str())

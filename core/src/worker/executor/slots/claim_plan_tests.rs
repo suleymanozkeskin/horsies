@@ -48,7 +48,7 @@ fn service_of(board: &PoolBoard, async_seats: u32, thread_seats: u32) -> PoolSer
             .map(|children| SharedSlotService {
                 service: children.phase.service(),
                 seats,
-                draining: children.draining.seats(),
+                draining: children.draining_seats(),
             })
             .collect()
     };

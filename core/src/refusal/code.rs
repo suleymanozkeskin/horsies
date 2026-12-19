@@ -53,6 +53,34 @@ pub enum RefusalCode {
     /// The code of a `TransientError` refusal: the database could not serve the call.
     AppDatabaseUnreachable,
     DatabaseServerInternalError,
+    /// The code of a `TransientError` refusal: the database could not serve the call.
+    DatabaseConnectionException,
+    /// The code of a `TransientError` refusal: the database could not serve the call.
+    DatabaseConnectionRejected,
+    /// The code of a `TransientError` refusal: the database could not serve the call.
+    DatabaseConnectionClosed,
+    /// The code of a `TransientError` refusal: the database could not serve the call.
+    DatabaseConnectionDiscarded,
+    /// The code of a `TransientError` refusal: the database could not serve the call.
+    DatabaseProtocolViolation,
+    /// The code of a `TransientError` refusal: the database could not serve the call.
+    DatabaseIdleInTransactionSessionTimeout,
+    /// The code of a `TransientError` refusal: the database could not serve the call.
+    DatabaseTransactionResolutionUnknown,
+    /// The code of a `TransientError` refusal: the database could not serve the call.
+    DatabaseDeadlockDetected,
+    /// The code of a `TransientError` refusal: the database could not serve the call.
+    DatabaseTransactionIntegrityViolation,
+    /// The code of a `TransientError` refusal: the database could not serve the call.
+    DatabaseServerAdminShutdown,
+    /// The code of a `TransientError` refusal: the database could not serve the call.
+    DatabaseServerCrashShutdown,
+    /// The code of a `TransientError` refusal: the database could not serve the call.
+    DatabaseObjectNotInPrerequisiteState,
+    /// The code of a `TransientError` refusal: the database could not serve the call.
+    DatabaseObjectInUse,
+    /// The code of a `TransientError` refusal: the database could not serve the call.
+    DatabaseStorageFailed,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     DatabaseServerDiskFull,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
@@ -182,6 +210,22 @@ pub enum RefusalCode {
     /// The process listener holds the most subscriptions it takes, so the worker cannot subscribe the channels of its served routes.
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
+    DatabaseAuthorizationSpecificationInvalid,
+    /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
+    DatabaseTableMissing,
+    /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
+    DatabaseColumnMissing,
+    /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
+    DatabaseFunctionMissing,
+    /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
+    DatabaseSchemaMissing,
+    /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
+    DatabaseInstallationNotRecorded,
+    /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
+    DatabaseInstallationTableMissing,
+    /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
+    WorkerStoppedDuringCheck,
     /// Two workflow declarations have the same name. A workflow is declared once.
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     InputRefused,
@@ -413,14 +457,35 @@ impl From<TransientCode> for RefusalCode {
             TransientCode::KeyMovedDuringCall => Self::KeyMovedDuringCall,
             TransientCode::AppDatabaseUnreachable => Self::AppDatabaseUnreachable,
             TransientCode::DatabaseServerInternalError => Self::DatabaseServerInternalError,
+            TransientCode::DatabaseConnectionException => Self::DatabaseConnectionException,
+            TransientCode::DatabaseConnectionRejected => Self::DatabaseConnectionRejected,
+            TransientCode::DatabaseConnectionClosed => Self::DatabaseConnectionClosed,
+            TransientCode::DatabaseConnectionDiscarded => Self::DatabaseConnectionDiscarded,
+            TransientCode::DatabaseProtocolViolation => Self::DatabaseProtocolViolation,
+            TransientCode::DatabaseIdleInTransactionSessionTimeout => {
+                Self::DatabaseIdleInTransactionSessionTimeout
+            }
+            TransientCode::DatabaseTransactionResolutionUnknown => {
+                Self::DatabaseTransactionResolutionUnknown
+            }
+            TransientCode::DatabaseDeadlockDetected => Self::DatabaseDeadlockDetected,
+            TransientCode::DatabaseTransactionIntegrityViolation => {
+                Self::DatabaseTransactionIntegrityViolation
+            }
+            TransientCode::DatabaseServerAdminShutdown => Self::DatabaseServerAdminShutdown,
+            TransientCode::DatabaseServerCrashShutdown => Self::DatabaseServerCrashShutdown,
+            TransientCode::DatabaseObjectNotInPrerequisiteState => {
+                Self::DatabaseObjectNotInPrerequisiteState
+            }
+            TransientCode::DatabaseObjectInUse => Self::DatabaseObjectInUse,
+            TransientCode::DatabaseStorageFailed => Self::DatabaseStorageFailed,
         }
     }
 }
 
-impl From<DeployCode> for RefusalCode {
-    /// The code of `code` in the flat catalog. Pure.
-    fn from(code: DeployCode) -> Self {
-        match code {
+macro_rules! deploy_code_arms {
+    ($code:expr) => {
+        match $code {
             DeployCode::DatabaseServerDiskFull => Self::DatabaseServerDiskFull,
             DeployCode::DatabaseAuthenticationRefused => Self::DatabaseAuthenticationRefused,
             DeployCode::DatabasePermissionDenied => Self::DatabasePermissionDenied,
@@ -488,7 +553,24 @@ impl From<DeployCode> for RefusalCode {
             }
             DeployCode::ListenerSubscriptionLimitReached => Self::ListenerSubscriptionLimitReached,
             DeployCode::DatabaseDataCorrupted => Self::DatabaseDataCorrupted,
+            DeployCode::DatabaseAuthorizationSpecificationInvalid => {
+                Self::DatabaseAuthorizationSpecificationInvalid
+            }
+            DeployCode::DatabaseTableMissing => Self::DatabaseTableMissing,
+            DeployCode::DatabaseColumnMissing => Self::DatabaseColumnMissing,
+            DeployCode::DatabaseFunctionMissing => Self::DatabaseFunctionMissing,
+            DeployCode::DatabaseSchemaMissing => Self::DatabaseSchemaMissing,
+            DeployCode::DatabaseInstallationNotRecorded => Self::DatabaseInstallationNotRecorded,
+            DeployCode::DatabaseInstallationTableMissing => Self::DatabaseInstallationTableMissing,
+            DeployCode::WorkerStoppedDuringCheck => Self::WorkerStoppedDuringCheck,
         }
+    };
+}
+
+impl From<DeployCode> for RefusalCode {
+    /// The code of `code` in the flat catalog. Pure.
+    fn from(code: DeployCode) -> Self {
+        deploy_code_arms!(code)
     }
 }
 

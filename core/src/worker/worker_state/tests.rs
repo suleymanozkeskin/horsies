@@ -174,6 +174,23 @@ fn validation_rejects_invalid_snapshot_fields() {
 }
 
 #[test]
+fn the_two_drain_states_have_their_own_stored_codes() {
+    assert_eq!(ChildState::Serving.as_i16(), 1);
+    assert_eq!(ChildState::Draining.as_i16(), 2);
+    assert_eq!(ChildState::Killed.as_i16(), 3);
+    assert_eq!(ChildState::Closing.as_i16(), 4);
+    for (code, state) in [
+        (1, ChildState::Serving),
+        (2, ChildState::Draining),
+        (3, ChildState::Killed),
+        (4, ChildState::Closing),
+    ] {
+        assert_eq!(ChildState::from_i16(code).ok(), Some(state));
+    }
+    assert!(ChildState::from_i16(5).is_err());
+}
+
+#[test]
 fn normalization_caps_lists_at_64_preserving_true_uncapped_totals() {
     let mut snap = base_snapshot(7);
     snap.children = (0..75)
@@ -338,7 +355,11 @@ async fn write_and_read_latest_worker_states_round_trips_all_27_columns_and_caps
         }
     );
     let states = child_counts_by_state(&row1.children);
-    assert_eq!(states.serving + states.draining + states.killed, 64);
+    assert_eq!(
+        states.serving + states.closing + states.draining + states.killed,
+        64
+    );
+    assert_eq!(states.closing, 0);
     assert_eq!(states.serving, 22);
     assert_eq!(states.draining, 21);
     assert_eq!(states.killed, 21);

@@ -634,6 +634,29 @@ async fn owe_notices<T: CallerTransaction>(
     )))
 }
 
+#[cfg(test)]
+/// Every caller statement of the inline task send, for the declared-column
+/// check of the test adapter.
+pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
+    let at_most = at_most_batch().expect("the batch bound of the statements");
+    let build = |statement: &TypedStatement, columns: &'static [CallerColumn], shape: RowShape| {
+        crate::core::history::rerun::caller::with_ignored_parameters(statement, columns, shape)
+            .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()))
+    };
+    vec![
+        build(&READ_CLOCK_AND_SETTINGS, CLOCK_COLUMNS, RowShape::One),
+        build(&LOAD_RETENTION_CLASSES, CLASS_COLUMNS, at_most),
+        build(&RESOLVE_PERIOD_RANGES, RANGE_COLUMNS, at_most),
+        build(&ADMIT_ID_RANGES, ADMIT_COLUMNS, RowShape::One),
+        build(&LOAD_TASK_REGISTRATIONS, TASK_COLUMNS, at_most),
+        build(&LOAD_QUEUES_BY_NAME, QUEUE_COLUMNS, at_most),
+        build(&LOAD_ATTEMPT_ROUTES, ROUTE_COLUMNS, at_most),
+        build(&CALLER_INSERT_TASK_RUNS_AND_FEED, &[], RowShape::NoRows),
+        build(&CALLER_INSERT_ATTEMPT_QUEUE, &[], RowShape::NoRows),
+        build(&CALLER_OWE_ROUTE_NOTICES, OWED_COLUMNS, RowShape::One),
+    ]
+}
+
 /// The outcome of each item and the routes that need a notice.
 fn outcomes_of(
     items: &[PreparedTaskSend],

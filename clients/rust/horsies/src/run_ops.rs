@@ -328,7 +328,7 @@ mod tests {
             target_workflow_run_id: None,
             due_at: None,
             started_at: None,
-            ended_at: None,
+            ended_at: Some(chrono::Utc::now()),
             recorded_at: chrono::Utc::now(),
             end: Some(horsies_core::catalog::RunEndKind::Completed),
             ended_rank: None,
