@@ -1990,3 +1990,42 @@ fn a_cluster_number_outside_its_bound_is_one_core_problem_at_create() {
         assert_eq!(listed(&err), expected);
     }
 }
+
+/// A segment limit above 10,000 (the spec's bound of `max_steps_per_segment` is 1..10,000).
+struct SegmentLimitAboveBoundWf;
+impl DurableFunction for SegmentLimitAboveBoundWf {
+    const NAME: &'static str = "segment_limit_above_bound";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(60)),
+        )
+        .queue(Q_DEFAULT)
+        .retention(Retention::days(7))
+        .max_steps_per_segment(10_001)
+    }
+    async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
+        Ok(())
+    }
+}
+
+#[test]
+#[ignore = "known gap of the core: the code registry holds a segment limit only as a SegmentStepLimit, so the client registers no body for a limit outside 1..10,000 and the check lists the version as IMPLEMENTATION_NOT_LISTED beside its VALUE_OUT_OF_BOUND"]
+fn a_segment_limit_outside_its_bound_is_one_core_problem_at_check_and_create() {
+    let (at_check, at_create) = refused_at_check_and_create(|| {
+        Definitions::new().durable_function::<SegmentLimitAboveBoundWf>()
+    });
+    let expected = one_out_of_bound(
+        "workflow segment_limit_above_bound version 1",
+        "max_steps_per_segment",
+        "10001",
+        "1..=10000",
+    );
+    assert_eq!(at_check, expected, "check");
+    assert_eq!(at_create, expected, "create");
+}
