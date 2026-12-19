@@ -16,6 +16,14 @@ name = "horsies_e2e"
 name = "e2e-worker"
 path = "src/bin/e2e_worker.rs"
 
+[[bin]]
+name = "generated-driver"
+path = "src/bin/generated_driver.rs"
+
+[[bin]]
+name = "generated-worker"
+path = "src/bin/generated_worker.rs"
+
 [dependencies]
 horsies = { path = "../../horsies", features = ["tokio-postgres"] }
 # The scratch databases of the scenarios (one database per scenario, dropped with its value).

@@ -12,6 +12,7 @@
 //! - [`programs`]: the definitions of each scenario.
 
 pub mod flt_helpers;
+pub mod generated;
 pub mod harness;
 pub mod helpers;
 pub mod invariants;
