@@ -3231,3 +3231,35 @@ fn a_queue_declared_twice_is_repeated_in_the_definitions_alone() {
         .collect();
     assert_eq!(codes, vec![CheckProblemCode::QueueNameRepeated]);
 }
+
+/// One run limit name declared twice with two scopes is one
+/// `RUN_LIMIT_NAME_REPEATED`: a binding to that name is not compared with
+/// one of the two declarations as if it were the limit.
+#[test]
+fn a_run_limit_declared_twice_with_two_scopes_is_one_run_limit_name_repeated() {
+    let mut fixture = Fixture::clean();
+    fixture.declared_edits.push(Box::new(|d| {
+        let declared = |scope: RunLimitScope, key_field: Option<&str>| DeclaredRunLimit {
+            name: "lim".to_owned(),
+            initial_max_open: 2.into(),
+            place_reuse_after_micros: None,
+            when_full: RunLimitWhenFull::Refuse,
+            key_field: key_field.map(str::to_owned),
+            scope,
+        };
+        d.run_limits = vec![
+            declared(RunLimitScope::WholeLimit, None),
+            declared(RunLimitScope::InputField, Some("k")),
+        ];
+        if let DeclaredTaskPlacement::Queued { run_limit, .. } = &mut d.tasks[1].placement {
+            *run_limit = Some(RunLimitBinding {
+                limit_name: "lim".to_owned(),
+                scope: RunLimitScope::WholeLimit,
+            });
+        }
+    }));
+    assert_eq!(
+        codes_of(fixture),
+        vec![CheckProblemCode::RunLimitNameRepeated]
+    );
+}

@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use super::found::Found;
+use super::found::{repeated, Found};
 use super::names::name_is_in_bounds;
 use super::parse::{segment_limit, version_number};
 use super::scans::body_kind_mismatch;
@@ -256,9 +256,17 @@ pub(crate) fn signal_problems(defs: &DeclaredDefinitions, found: &mut Found) {
 
 /// `RUN_LIMIT_SCOPE_INVALID` and `RUN_LIMIT_KEY_ON_END_HOOK_TARGET`.
 pub(crate) fn run_limit_scope_problems(defs: &DeclaredDefinitions, found: &mut Found) {
+    // A binding to a name declared more than once is not compared: the
+    // repeat rule (`RUN_LIMIT_NAME_REPEATED`) names that cause, and no one
+    // declaration is the limit of the binding.
+    let declared_twice: HashSet<&str> =
+        repeated(defs.run_limits.iter().map(|limit| limit.name.as_str()))
+            .into_iter()
+            .collect();
     let scopes: HashMap<&str, RunLimitScope> = defs
         .run_limits
         .iter()
+        .filter(|limit| !declared_twice.contains(limit.name.as_str()))
         .map(|limit| (limit.name.as_str(), limit.scope))
         .collect();
     for limit in &defs.run_limits {
