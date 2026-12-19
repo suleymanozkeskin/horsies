@@ -456,6 +456,7 @@ pub(crate) fn schedule_error(what: &str, error: &ScheduleError) -> ApiError {
         | ScheduleError::ScheduleNameTaken { .. }
         | ScheduleError::ScheduleTargetNotRegistered { .. }
         | ScheduleError::RetentionClassNotRegistered { .. }
+        | ScheduleError::ClusterSettingsNotRegistered
         | ScheduleError::ValueOverRegisteredLimit { .. }
         | ScheduleError::NotAFireTimeOfPattern { .. }
         | ScheduleError::FireTimeHeldByAnotherRun { .. }

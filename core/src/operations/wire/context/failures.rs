@@ -347,13 +347,22 @@ impl From<DurableBodyError> for BodyErrorWire {
     fn from(error: DurableBodyError) -> Self {
         let detail = HostText::of(&error.to_string());
         match error {
-            DurableBodyError::Suspend(signal) => Self::Suspend {
-                detail,
-                step_seq: Int32(signal.step_seq),
-                wake_up_generation: Decimal(signal.wake_up_generation),
-                reason: signal.reason.into(),
-                next_due_at: signal.next_due_at,
-            },
+            DurableBodyError::Suspend(signal) => {
+                let Some(wake_up_generation) = signal.wake_up_generation else {
+                    panic!(
+                        "defect: a suspend signal with no wake-up claim (step {}) crossed as a \
+                         context failure",
+                        signal.step_seq
+                    );
+                };
+                Self::Suspend {
+                    detail,
+                    step_seq: Int32(signal.step_seq),
+                    wake_up_generation: Decimal(wake_up_generation),
+                    reason: signal.reason.into(),
+                    next_due_at: signal.next_due_at,
+                }
+            }
             DurableBodyError::Quarantine(quarantine) => Self::Quarantine {
                 detail: HostText::of(&render_quarantine_detail(&quarantine)),
                 reason: QuarantineReasonWire(quarantine.reason()),

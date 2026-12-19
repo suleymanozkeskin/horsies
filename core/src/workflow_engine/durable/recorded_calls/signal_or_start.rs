@@ -199,7 +199,7 @@ impl DurableContext {
             dedup: request.dedup,
         };
         let sender = SignalSender::DurableRun {
-            workflow_run_id: self.begun.workflow_run_id,
+            workflow_run_id: self.wake_up.workflow_run_id(),
             step_seq,
         };
         let prepared = match prepare_signal_or_start(call, sender) {

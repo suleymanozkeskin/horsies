@@ -14,7 +14,7 @@ use crate::workflow_engine::wake_up::is_transient_wake_up_db_error;
 fn signal() -> DurableSuspendSignal {
     DurableSuspendSignal {
         step_seq: 4,
-        wake_up_generation: 9,
+        wake_up_generation: Some(9),
         reason: DurableSuspendReason::WaitingOnStep,
         next_due_at: None,
     }

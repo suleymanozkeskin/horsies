@@ -105,6 +105,18 @@ fn the_cascade_cancel_policy_is_the_widest_of_the_cancels_and_none_without_one()
     );
 }
 
+/// A node with more dependencies than a stored smallint holds is a contract
+/// error, never clamped to `i16::MAX`.
+#[test]
+fn a_dependency_count_above_the_smallint_range_is_a_defect() {
+    assert_eq!(dependency_count_i16(1, 2).expect("two deps"), 2);
+    let text = contract_text(
+        dependency_count_i16(7, usize::from(i16::MAX as u16) + 1).expect_err("above i16"),
+    );
+    assert!(text.contains("graph node 7"), "{text}");
+    assert!(text.contains("32768"), "{text}");
+}
+
 /// The engine once ended such a child with the `IncludeRunning` policy.
 #[test]
 fn a_cascade_cancel_without_its_policy_is_a_defect() {

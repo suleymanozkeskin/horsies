@@ -464,16 +464,17 @@ pub(in crate::workflow_engine::durable) async fn end_wake_up_of_unsettled_move(
             }
         }
     };
+    let claim = ctx.wake_up.claimed_facts("yield an unsettled version move");
     let request = YieldWakeUpRequest {
-        workflow_run_id: ctx.begun.workflow_run_id,
-        retention_class_id: ctx.begun.retention_class_id,
-        worker_id: ctx.begun.worker_id,
-        claim_generation: ctx.begun.claim_generation,
+        workflow_run_id: ctx.wake_up.workflow_run_id(),
+        retention_class_id: ctx.wake_up.retention_class_id(),
+        worker_id: claim.begun.worker_id,
+        claim_generation: claim.begun.claim_generation,
         steps_recorded,
         next_route_id,
     };
     let released = yield_wake_up(&ctx.pool, ctx.log, &request).await?;
-    turn_outcome_of_release(&ctx.begun, released, outcome)
+    turn_outcome_of_release(claim.begun, released, outcome)
 }
 
 /// What the refusal's transaction wrote.

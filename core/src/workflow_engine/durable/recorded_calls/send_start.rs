@@ -502,7 +502,7 @@ impl DurableContext {
         let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
         let lineage = [Some(SendTaskLineage::SentByDurableRun(
             DurableSendLineage {
-                sent_by_workflow_run_id: self.begun.workflow_run_id,
+                sent_by_workflow_run_id: self.wake_up.workflow_run_id(),
                 sent_by_step_seq: step.step_seq,
             },
         ))];
@@ -571,7 +571,7 @@ impl DurableContext {
         let _run = self.fence_with_run_locks(&mut tx, &[], deadline).await?;
         let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
         let lineage = StartLineage::StartedByDurableRun {
-            started_by_workflow_run_id: self.begun.workflow_run_id,
+            started_by_workflow_run_id: self.wake_up.workflow_run_id(),
             started_by_step_seq: step.step_seq,
         };
         open_call_savepoint(&mut tx, self, deadline).await?;

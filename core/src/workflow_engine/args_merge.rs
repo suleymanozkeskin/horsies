@@ -799,7 +799,7 @@ pub fn assemble_step_input(
     outcomes: &HashMap<i32, UpstreamStepOutcome>,
     max_stored_bytes: usize,
 ) -> Result<Vec<u8>, ArgsMergeError> {
-    let effective_limit = max_stored_bytes.min(STORED_VALUE_MAXIMUM as usize);
+    let effective_limit = max_stored_bytes.min(STORED_VALUE_MAXIMUM);
 
     // No dynamic bindings: return static_input verbatim (or empty plain JSON object).
     if bindings.is_empty() {

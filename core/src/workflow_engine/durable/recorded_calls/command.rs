@@ -186,7 +186,7 @@ impl DurableContext {
             command_id: self.recorded_command_id(step_seq),
             operator_reason: reason.to_owned(),
             issuer: CommandIssuer::DurableRun {
-                workflow_run_id: self.begun.workflow_run_id,
+                workflow_run_id: self.wake_up.workflow_run_id(),
                 step_seq,
             },
             action,
@@ -405,7 +405,7 @@ impl DurableContext {
             command_id: self.recorded_command_id(step_seq),
             operator_reason: reason.to_owned(),
             issuer: CommandIssuer::DurableRun {
-                workflow_run_id: self.begun.workflow_run_id,
+                workflow_run_id: self.wake_up.workflow_run_id(),
                 step_seq,
             },
         };

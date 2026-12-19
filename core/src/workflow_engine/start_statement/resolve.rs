@@ -171,8 +171,9 @@ pub(super) fn stored_limit_of(registered: Option<i64>) -> Result<usize, StartWor
     let Some(limit) = registered else {
         return Err(StartWorkflowError::ClusterSettingsNotRegistered);
     };
-    let maximum = usize::try_from(STORED_VALUE_MAXIMUM).unwrap_or(usize::MAX);
-    Ok(usize::try_from(limit).unwrap_or(maximum).min(maximum))
+    Ok(usize::try_from(limit)
+        .unwrap_or(STORED_VALUE_MAXIMUM)
+        .min(STORED_VALUE_MAXIMUM))
 }
 
 /// The sizes and the run id clock of the items of a fresh call, at the

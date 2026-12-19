@@ -41,6 +41,8 @@ pub(crate) mod linger;
 pub(crate) mod observed_definitions;
 pub(crate) mod origin;
 #[cfg(test)]
+mod part4_facts_tests;
+#[cfg(test)]
 mod paused_queue_timer_tests;
 pub mod recorded_calls;
 pub(crate) mod registry_cache;
@@ -193,6 +195,60 @@ impl DurableStepKind {
             | Self::SignalOrStart
             | Self::WaitFirst
             | Self::WaitAll
+            | Self::Signal
+            | Self::JoinNode
+            | Self::Send
+            | Self::Start => false,
+        }
+    }
+
+    /// Whether the step row holds its [`DurableStepMetadata`] `"HDS1"` record
+    /// in `static_input`. The wait steps hold their stored members there
+    /// instead, and the sleeps and the stop hold none. Pure.
+    pub const fn carries_metadata(self) -> bool {
+        match self {
+            Self::QueuedTask
+            | Self::InlineTask
+            | Self::DatabaseTask
+            | Self::ChildWorkflow
+            | Self::RecordedCommand
+            | Self::PublishedValue
+            | Self::RecordedValue
+            | Self::SignalReply
+            | Self::RecordedRead
+            | Self::SignalOrStart
+            | Self::Signal
+            | Self::Send
+            | Self::Start => true,
+            Self::Sleep
+            | Self::SignalWait
+            | Self::WaitFirst
+            | Self::WaitAll
+            | Self::StopSteps
+            | Self::JoinNode => false,
+        }
+    }
+
+    /// Whether a cancelled step of this kind always names its cancel cause:
+    /// the kinds whose work ended cancelled with a stopper, or a sleep stopped
+    /// by workflow code. The other kinds carry none by design. Pure.
+    pub const fn carries_cancel_cause(self) -> bool {
+        match self {
+            Self::QueuedTask
+            | Self::InlineTask
+            | Self::DatabaseTask
+            | Self::ChildWorkflow
+            | Self::Sleep => true,
+            Self::SignalWait
+            | Self::RecordedCommand
+            | Self::PublishedValue
+            | Self::RecordedValue
+            | Self::SignalReply
+            | Self::RecordedRead
+            | Self::SignalOrStart
+            | Self::WaitFirst
+            | Self::WaitAll
+            | Self::StopSteps
             | Self::Signal
             | Self::JoinNode
             | Self::Send
@@ -495,7 +551,9 @@ pub enum DurableSuspendReason {
 #[error("durable function suspended at step {step_seq} ({reason:?})")]
 pub struct DurableSuspendSignal {
     pub step_seq: i32,
-    pub wake_up_generation: i64,
+    /// The claim generation of the wake-up that suspended; `None` for a dry
+    /// replay, which holds no wake-up claim.
+    pub wake_up_generation: Option<i64>,
     pub reason: DurableSuspendReason,
     pub next_due_at: Option<DateTime<Utc>>,
 }

@@ -99,5 +99,5 @@ pub type StartHookMicros = BoundedCount<1, { u64::MAX }>;
 /// of `horsies_cluster_settings.stored_value_limit`.
 pub type StoredValueLimitBytes = BoundedCount<
     { crate::broker::registries::STORED_VALUE_MIN_BYTES.unsigned_abs() },
-    { crate::broker::registries::STORED_VALUE_MAXIMUM.unsigned_abs() },
+    { crate::core::defaults::STORED_VALUE_MAXIMUM as u64 },
 >;

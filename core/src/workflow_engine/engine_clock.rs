@@ -67,7 +67,7 @@ pub(crate) fn stored_value_limit_bytes(
     stored: i64,
 ) -> Result<usize, RowDecodeError> {
     let in_range = u64::try_from(stored)
-        .is_ok_and(|bytes| (STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM).contains(&bytes));
+        .is_ok_and(|bytes| (STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM as u64).contains(&bytes));
     match (in_range, usize::try_from(stored)) {
         (true, Ok(bytes)) => Ok(bytes),
         (true, Err(_)) | (false, _) => Err(RowDecodeError::Shape {

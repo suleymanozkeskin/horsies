@@ -5,12 +5,15 @@
 use chrono::{TimeDelta, Utc};
 use serde_json::json;
 
+use crate::broker::core_rows::StatementLog;
+use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunEventRecord;
 use crate::catalog::{WorkflowEventKind, WorkflowRunState};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
 };
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
+use crate::workflow_engine::steps::execute_graph_wake_up;
 
 /// The events of `kind` among `events`.
 fn events_of(
@@ -133,4 +136,71 @@ async fn an_inbox_item_for_a_step_that_already_ended_is_dropped_with_an_event() 
     assert_eq!(dropped[0].step_seq, Some(1));
     assert_eq!(dropped[0].code, Some(1), "the inbox kind 'step ended'");
     h.teardown().await;
+}
+
+/// An inbox item of kind 1 or kind 3 that names a step of the graph run with
+/// no step row is a history contract error, not an item that the wake-up
+/// skips.
+#[tokio::test]
+async fn an_inbox_item_of_either_end_kind_for_an_unknown_step_fails_loud() {
+    for kind in [1_i16, 3_i16] {
+        let mut h = GraphTestHarness::default_harness().await;
+        h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!({"v": 1})));
+        h.register_builder("wf.main", 1, |_| {
+            Ok(GraphBlueprint {
+                nodes: vec![GraphNodeSpec::task(
+                    1,
+                    "only_step",
+                    GraphTaskNodeSpec::new("t.a"),
+                    vec![],
+                )],
+                end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            })
+        });
+        let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+        let _ = h.pump_one_wake_up(None).await.expect("build wake-up");
+        let running = h
+            .claim_and_begin_one_task()
+            .await
+            .expect("claimed step task");
+        h.finish_running_attempt(
+            &running,
+            TaskHandlerOutcome::ok_json(&json!({"v": 1})),
+            None,
+        )
+        .await;
+        let client = crate::test_support::connect(h.db.url()).await;
+        client
+            .execute(
+                "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+                     workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
+                     kind, outcome_kind, command, fact_kind, ending_task_policy \
+                 ) VALUES ( \
+                     $1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, NULL, 999, \
+                     $2::smallint, 1::smallint, NULL, NULL, NULL \
+                 )",
+                &[&run_id, &kind],
+            )
+            .await
+            .expect("write the inbox item of an unknown step");
+        let begun = h.begin_next_wake_up_of("wf.main").await;
+        let result = Box::pin(execute_graph_wake_up(
+            &h.pool,
+            StatementLog::Off,
+            None,
+            &begun,
+            &h.builders,
+            h.wake_up_options.clone(),
+            None,
+        ))
+        .await;
+        match result {
+            Err(BrokerError::HistoryReadContract(text)) => {
+                assert!(text.contains("999"), "{text}");
+                assert!(text.contains(&format!("kind {kind}")), "{text}");
+            }
+            other => panic!("expected a history read contract error, got {other:?}"),
+        }
+        h.teardown().await;
+    }
 }

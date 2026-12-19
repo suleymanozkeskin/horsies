@@ -113,6 +113,42 @@ fn schedule_cursors_round_trip_and_reject_cross_list_cursors() {
     );
 }
 
+/// A schedule write with no cluster settings row is refused as
+/// `ClusterSettingsNotRegistered`; it once took the schema maximum as an
+/// unlimited value.
+#[tokio::test]
+async fn a_schedule_write_with_no_cluster_settings_row_is_refused() {
+    let fx = TaskSendFixture::new().await;
+    sql::query("DELETE FROM horsies.horsies_cluster_settings")
+        .execute(&fx.pool)
+        .await
+        .expect("remove the cluster settings row");
+    let error = create_data_schedule(
+        &fx.core,
+        StatementLog::Off,
+        &CreateDataScheduleRequest {
+            name: "sched.no.settings".to_owned(),
+            command_id: fx.mint_id_at_db_now().await,
+            operator_reason: "no cluster settings".to_owned(),
+            pattern: interval_pattern(60),
+            timezone: "UTC".to_owned(),
+            target: task_target("plain_task"),
+            plain_input: b"{}".to_vec(),
+            retention_class_id: fx.period_14d_class,
+            catch_up: 1,
+        },
+        None,
+    )
+    .await
+    .expect_err("no settings row refuses the write");
+    assert!(matches!(error, ScheduleError::ClusterSettingsNotRegistered));
+    let schedules: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_schedule_state")
+        .fetch_one(&fx.pool)
+        .await
+        .expect("count schedules");
+    assert_eq!(schedules, 0);
+}
+
 #[tokio::test]
 async fn code_owned_sync_digest_update_ownership_rules_and_pause_resume() {
     let fx = TaskSendFixture::new().await;

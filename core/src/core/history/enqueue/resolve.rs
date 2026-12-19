@@ -92,8 +92,8 @@ pub(crate) fn stored_limit_of(stored_value_limit: Option<i64>) -> Result<usize, 
         return Err(SendTaskError::ClusterSettingsNotRegistered);
     };
     Ok(usize::try_from(limit)
-        .unwrap_or(STORED_VALUE_MAXIMUM as usize)
-        .min(STORED_VALUE_MAXIMUM as usize))
+        .unwrap_or(STORED_VALUE_MAXIMUM)
+        .min(STORED_VALUE_MAXIMUM))
 }
 
 /// Checks the stored size, the combined stored size and the clock skew of the

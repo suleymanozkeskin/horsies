@@ -160,6 +160,10 @@ impl RefusalOf for ScheduleError {
                 RefusalKind::Deploy(DeployCode::RetentionClassNotRegistered),
                 &detail,
             ),
+            ScheduleError::ClusterSettingsNotRegistered => Failure::refused(
+                RefusalKind::Deploy(DeployCode::ClusterSettingsNotRegistered),
+                &detail,
+            ),
             ScheduleError::ValueOverRegisteredLimit { .. } => Failure::refused(
                 RefusalKind::Deploy(DeployCode::ValueOverRegisteredLimit),
                 &detail,

@@ -539,7 +539,7 @@ pub fn prepare_task_rerun_from_source(
     };
 
     // Re-encode plain input under the codec root of the rerun tree.
-    let effective_limit = config.stored_value_limit.min(STORED_VALUE_MAXIMUM as usize);
+    let effective_limit = config.stored_value_limit.min(STORED_VALUE_MAXIMUM);
     let input_ctx = CodecContext::new(CodecRole::Input, codec_root);
     let encoded_input = encode_stored_bytes(
         config.codec,

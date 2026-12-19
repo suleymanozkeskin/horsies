@@ -274,6 +274,65 @@ async fn a_graph_child_of_a_parent_on_an_older_version_runs_the_called_or_the_ne
     h.teardown().await;
 }
 
+/// A child node that names no version pins the newest version registered at
+/// the build: a later version registered before the step dispatches does not
+/// change the child run's version.
+#[tokio::test]
+async fn a_child_node_with_no_version_pins_the_version_of_its_build() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!(1)));
+    for version in [1, 2] {
+        h.register_builder("wf.child", version, |_| {
+            Ok(GraphBlueprint {
+                nodes: vec![GraphNodeSpec::task(
+                    1,
+                    "leaf",
+                    GraphTaskNodeSpec::new("t.a"),
+                    vec![],
+                )],
+                end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            })
+        });
+    }
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(1, "up", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::child(
+                    2,
+                    "call",
+                    GraphChildNodeSpec::new("wf.child"),
+                    vec![GraphEdge::succeeded(1)],
+                ),
+            ],
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+        })
+    });
+    let run = h.start_graph("wf.main", 1, b"{}").await;
+    let _ = h.pump_one_wake_up(None).await.expect("build wake-up");
+    let later = HarnessConfig {
+        workflows: vec![WorkflowSpecConfig {
+            version: 2,
+            ..WorkflowSpecConfig::graph("wf.child")
+        }],
+        ..HarnessConfig::default()
+    };
+    h.register(later)
+        .await
+        .expect("register version 2 of child");
+    let _ = h.drive_until_quiescent(None, 80).await;
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Completed
+    );
+    assert_eq!(
+        child_versions_of(&h, run).await,
+        vec![1],
+        "the build pinned version 1 before version 2 was registered"
+    );
+    h.teardown().await;
+}
+
 /// Starts `workflow` version 1 of the harness with `started_at` as its start
 /// call time.
 async fn start_at(h: &GraphTestHarness, started_at: chrono::DateTime<chrono::Utc>) -> uuid::Uuid {

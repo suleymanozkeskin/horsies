@@ -265,7 +265,7 @@ fn cursor_after(replayed: usize) -> ReplayCursor {
 fn suspend() -> DurableBodyError {
     DurableBodyError::Suspend(DurableSuspendSignal {
         step_seq: 1,
-        wake_up_generation: 1,
+        wake_up_generation: Some(1),
         reason: DurableSuspendReason::WaitingOnStep,
         next_due_at: None,
     })

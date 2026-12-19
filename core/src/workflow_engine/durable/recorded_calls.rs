@@ -328,9 +328,9 @@ impl DurableContext {
                 ParameterType::Uuid,
             ],
             &[
-                &self.begun.workflow_run_id,
+                &self.wake_up.workflow_run_id(),
                 &write.step_seq,
-                &self.begun.retention_class_id,
+                &self.wake_up.retention_class_id(),
                 &write.kind.to_db_code(),
                 &state.to_db_code(),
                 &self.cursor.segment(),
@@ -379,12 +379,12 @@ impl DurableContext {
                 ParameterType::Bytea,
             ],
             &[
-                &self.begun.workflow_run_id,
+                &self.wake_up.workflow_run_id(),
                 &write.now,
                 &write.step_seq,
                 &error_code_id,
                 &outcome_kind,
-                &self.begun.retention_class_id,
+                &self.wake_up.retention_class_id(),
                 &envelope,
             ],
             deadline,
@@ -424,8 +424,8 @@ impl DurableContext {
                 ParameterType::Int4,
             ],
             &[
-                &self.begun.workflow_run_id,
-                &self.begun.retention_class_id,
+                &self.wake_up.workflow_run_id(),
+                &self.wake_up.retention_class_id(),
                 &(rank + 1),
                 &failed_steps,
             ],
@@ -519,7 +519,7 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
         let sender = SignalSender::DurableRun {
-            workflow_run_id: self.begun.workflow_run_id,
+            workflow_run_id: self.wake_up.workflow_run_id(),
             step_seq,
         };
         let prepared = prepare_signal(request, sender)
@@ -783,9 +783,9 @@ impl DurableContext {
                 ParameterType::Int2,
             ],
             &[
-                &self.begun.workflow_run_id,
+                &self.wake_up.workflow_run_id(),
                 &signal_seq,
-                &self.begun.retention_class_id,
+                &self.wake_up.retention_class_id(),
             ],
             deadline,
         )
@@ -845,12 +845,12 @@ impl DurableContext {
                 ParameterType::Int2,
             ],
             &[
-                &self.begun.workflow_run_id,
+                &self.wake_up.workflow_run_id(),
                 &received.dedup_digest,
                 &received.signal_seq,
                 &now,
                 &step_seq,
-                &self.begun.retention_class_id,
+                &self.wake_up.retention_class_id(),
             ],
             deadline,
         )
@@ -920,10 +920,11 @@ impl DurableContext {
         if ended {
             return Ok(());
         }
+        let workflow_run_id = self.wake_up.workflow_run_id();
         let item = REPLY_ITEM
             .bind()
             .value(&requester.workflow_run_id)
-            .value(&self.begun.workflow_run_id)
+            .value(&workflow_run_id)
             .value(&signal_seq)
             .finish();
         let _inserted = query_in(tx, self.log, &item, deadline)
@@ -985,7 +986,7 @@ impl DurableContext {
             command_id: self.recorded_command_id(step_seq),
             operator_reason: reason.to_owned(),
             issuer: EndRequestIssuer::DurableRun {
-                workflow_run_id: self.begun.workflow_run_id,
+                workflow_run_id: self.wake_up.workflow_run_id(),
                 step_seq,
             },
         };
@@ -1032,12 +1033,12 @@ impl DurableContext {
 
     fn recorded_command_id(&self, step_seq: i32) -> Uuid {
         let birth_ms =
-            uuid7_birth_at(self.begun.workflow_run_id).map_or(0, |at| at.timestamp_millis());
+            uuid7_birth_at(self.wake_up.workflow_run_id()).map_or(0, |at| at.timestamp_millis());
         mint_engine_v8_id(
             birth_ms,
             DOMAIN_RECORDED_COMMAND_ID,
             &[
-                self.begun.workflow_run_id.as_bytes(),
+                self.wake_up.workflow_run_id().as_bytes(),
                 &step_seq.to_be_bytes(),
             ],
         )

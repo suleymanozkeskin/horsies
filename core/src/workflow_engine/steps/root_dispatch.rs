@@ -584,7 +584,9 @@ async fn load_bound_cancelled_causes_in(
     rank_bound: i32,
     bindings: &[NodeInputBinding],
 ) -> Result<HashMap<i32, CancelCause>, BrokerError> {
-    use crate::workflow_engine::durable::frontier::resolve_step_cancel_cause_in;
+    use crate::workflow_engine::durable::frontier::{
+        resolve_step_cancel_cause_in, CancelledStepSubject,
+    };
     use crate::workflow_engine::durable::DurableStepKind;
 
     let mut causes = HashMap::new();
@@ -595,21 +597,33 @@ async fn load_bound_cancelled_causes_in(
                 continue;
             }
             let Some(step) = steps.get(&step_seq) else {
-                continue;
+                return Err(BrokerError::HistoryReadContract(format!(
+                    "graph workflow run {}: binding {:?} names source step {step_seq}, which has \
+                     no step row",
+                    ctx.begun.workflow_run_id,
+                    binding.field()
+                )));
             };
             if step.state != 7 || step.ended_rank.is_none_or(|r| r >= rank_bound) {
                 continue;
             }
             let Some(kind) = DurableStepKind::from_db_code(step.kind) else {
-                continue;
+                return Err(BrokerError::HistoryReadContract(format!(
+                    "graph workflow run {}: step {step_seq} has kind {}, outside 1..=19",
+                    ctx.begun.workflow_run_id, step.kind
+                )));
             };
             if let Some(cause) = resolve_step_cancel_cause_in(
                 tx,
                 ctx.log,
-                ctx.begun.retention_class_id,
-                kind,
-                step.task_run_id,
-                step.child_workflow_run_id,
+                CancelledStepSubject {
+                    workflow_run_id: ctx.begun.workflow_run_id,
+                    retention_class_id: ctx.begun.retention_class_id,
+                    step_seq,
+                    kind,
+                    task_run_id: step.task_run_id,
+                    child_workflow_run_id: step.child_workflow_run_id,
+                },
                 ctx.deadline,
             )
             .await?

@@ -148,10 +148,10 @@ use crate::workflow_engine::wake_up::{
 
 pub(crate) mod dry_replay;
 mod phase1;
-pub(crate) use phase1::resolve_step_cancel_cause_in;
 use phase1::{
     phase1_reconcile_in_tx, start_phase1_step_hooks_in, Phase1Input, Phase1Output, Phase1Result,
 };
+pub(crate) use phase1::{resolve_step_cancel_cause_in, CancelledStepSubject};
 
 // ---------------------------------------------------------------------------
 // Prepared SQL Statements
@@ -1152,13 +1152,110 @@ fn unreadable_segment_refusal(step_seq: i32) -> DurableBodyError {
     ))
 }
 
+/// The wake-up facts of a context: a begun wake-up under its claim, or a dry
+/// replay, which holds no wake-up and writes nothing.
+#[derive(Debug, Clone)]
+pub(super) enum ContextWakeUp {
+    /// A begun wake-up under its claim, with the time it was claimed.
+    Claimed {
+        begun: BegunWakeUp,
+        claimed_at: DateTime<Utc>,
+    },
+    /// A dry replay of `run`.
+    DryReplay { run: WorkflowRunLocation },
+}
+
+/// The claim facts of a claimed wake-up that a context method uses.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ClaimedContextWakeUp<'a> {
+    pub(super) begun: &'a BegunWakeUp,
+    pub(super) claimed_at: DateTime<Utc>,
+}
+
+impl ContextWakeUp {
+    /// The run that the context serves.
+    pub(super) fn location(&self) -> WorkflowRunLocation {
+        match self {
+            Self::Claimed { begun, .. } => WorkflowRunLocation {
+                workflow_run_id: begun.workflow_run_id,
+                retention_class_id: begun.retention_class_id,
+            },
+            Self::DryReplay { run } => *run,
+        }
+    }
+
+    pub(super) fn workflow_run_id(&self) -> Uuid {
+        self.location().workflow_run_id
+    }
+
+    pub(super) fn retention_class_id(&self) -> i16 {
+        self.location().retention_class_id
+    }
+
+    /// Whether this context is a dry replay: it holds no claim and writes
+    /// nothing.
+    pub(super) fn is_dry_replay(&self) -> bool {
+        matches!(self, Self::DryReplay { .. })
+    }
+
+    /// The claim of the wake-up; `None` for a dry replay.
+    pub(super) fn claimed(&self) -> Option<ClaimedContextWakeUp<'_>> {
+        match self {
+            Self::Claimed { begun, claimed_at } => Some(ClaimedContextWakeUp {
+                begun,
+                claimed_at: *claimed_at,
+            }),
+            Self::DryReplay { .. } => None,
+        }
+    }
+
+    /// The fence of the wake-up's claim; `None` for a dry replay.
+    pub(super) fn fence(&self) -> Option<WakeUpFence> {
+        self.claimed().map(|claim| WakeUpFence {
+            worker_id: claim.begun.worker_id,
+            claim_generation: claim.begun.claim_generation,
+        })
+    }
+
+    /// The generation of the wake-up's claim; `None` for a dry replay.
+    pub(super) fn generation(&self) -> Option<i64> {
+        self.claimed().map(|claim| claim.begun.claim_generation)
+    }
+
+    /// The begun wake-up; panics for a dry replay, which holds no wake-up.
+    pub(super) fn begun(&self) -> &BegunWakeUp {
+        match self {
+            Self::Claimed { begun, .. } => begun,
+            Self::DryReplay { run } => panic!(
+                "defect: dry replay of workflow run {} read its wake-up, which it has none",
+                run.workflow_run_id
+            ),
+        }
+    }
+
+    /// The claim facts; panics for a dry replay, which holds no claim.
+    pub(super) fn claimed_facts(&self, what: &str) -> ClaimedContextWakeUp<'_> {
+        self.claimed().unwrap_or_else(|| {
+            panic!(
+                "defect: dry replay of workflow run {} tried to {what}, which needs a wake-up \
+                 claim",
+                self.workflow_run_id()
+            )
+        })
+    }
+
+    /// The claim generation for a write; panics for a dry replay.
+    pub(super) fn claimed_generation(&self, what: &str) -> i64 {
+        self.claimed_facts(what).begun.claim_generation
+    }
+}
+
 pub struct DurableContext {
     pub(super) pool: Arc<CorePool>,
     pub(super) log: StatementLog,
     pub(super) codec: Arc<dyn ValueCodec>,
     pub(super) leaves: LeafNames,
-    pub(super) begun: BegunWakeUp,
-    pub(super) wake_up_claimed_at: DateTime<Utc>,
+    pub(super) wake_up: ContextWakeUp,
     pub(super) version_meta: VersionMeta,
     pub(super) root_workflow_run_id: Uuid,
     pub(super) depth: i16,
@@ -1177,10 +1274,6 @@ pub struct DurableContext {
     pub(super) registry_cache: Arc<DurableRegistryCache>,
     /// The version move that this wake-up replays, if any.
     pub(super) version_move: MoveReplay,
-    /// A replay test: the body runs over the recorded journal only. The
-    /// first call that would write a new step ends the replay (a suspend),
-    /// and nothing is written.
-    pub(super) dry_replay: bool,
     /// The step of a `record_begin` that awaits its `record_finish`.
     pub(super) pending_record: Option<i32>,
     /// The refusals of `new_segment` whose records are not written yet, in the
@@ -1245,8 +1338,13 @@ impl DurableContext {
         &self.decoded_input
     }
 
-    pub const fn workflow_run_id(&self) -> Uuid {
-        self.begun.workflow_run_id
+    pub fn workflow_run_id(&self) -> Uuid {
+        self.wake_up.workflow_run_id()
+    }
+
+    /// The claim generation of the wake-up, or `None` for a dry replay.
+    pub(super) fn wake_up_generation(&self) -> Option<i64> {
+        self.wake_up.generation()
     }
 
     pub const fn root_workflow_run_id(&self) -> Uuid {
@@ -1344,7 +1442,7 @@ impl DurableContext {
         let max_attempts = req.max_attempts.clamp(1, 32_767);
         let task_run_id = mint_step_task_run_id(
             self.root_workflow_run_id,
-            self.begun.workflow_run_id,
+            self.wake_up.workflow_run_id(),
             step_seq,
         )?;
         let meta = DurableStepMetadata::for_target(&req.task_name);
@@ -1487,7 +1585,7 @@ impl DurableContext {
                 let lim_name = target_limit.limit_name;
                 let digest = step_limit_key_digest(
                     target_limit,
-                    self.begun.workflow_run_id,
+                    self.wake_up.workflow_run_id(),
                     req.limit_key_json.as_deref(),
                 )?;
                 limit_key_digest = Some(digest);
@@ -1512,7 +1610,7 @@ impl DurableContext {
                         .value(&digest)
                         .value(&task_run_id)
                         .value(&1_i16)
-                        .value(&self.begun.retention_class_id)
+                        .value(&self.wake_up.retention_class_id())
                         .finish(),
                     deadline,
                 )
@@ -1623,7 +1721,7 @@ impl DurableContext {
                 &INSERT_STEP_TASK_RUN_WITH_FEED
                     .bind()
                     .value(&task_run_id)
-                    .value(&self.begun.workflow_run_id)
+                    .value(&self.wake_up.workflow_run_id())
                     .value(&limit_key_digest)
                     .value(&db_now)
                     .value(&due_at)
@@ -1634,7 +1732,7 @@ impl DurableContext {
                     .value(&run_limit_id)
                     .value(&priority)
                     .value(&max_attempts)
-                    .value(&self.begun.retention_class_id)
+                    .value(&self.wake_up.retention_class_id())
                     .value(&encoded_input)
                     .value(&step_deadline)
                     .value(&deadline_scope)
@@ -1649,7 +1747,7 @@ impl DurableContext {
                 &INSERT_STEP_ATTEMPT_QUEUE
                     .bind()
                     .value(&task_run_id)
-                    .value(&self.begun.workflow_run_id)
+                    .value(&self.wake_up.workflow_run_id())
                     .value(&limit_key_digest)
                     .value(&due_at)
                     .value(&parked_at)
@@ -1659,7 +1757,7 @@ impl DurableContext {
                     .value(&run_limit_id)
                     .value(&priority)
                     .value(&queue_state)
-                    .value(&self.begun.retention_class_id)
+                    .value(&self.wake_up.retention_class_id())
                     .value(&step_deadline)
                     .finish(),
                 deadline,
@@ -1696,13 +1794,13 @@ impl DurableContext {
                     ParameterType::Int4Array,
                 ],
                 &[
-                    &self.begun.workflow_run_id,
+                    &self.wake_up.workflow_run_id(),
                     &task_run_id,
                     &input_digest,
                     &db_now,
                     &step_seq,
                     &self.cursor.segment(),
-                    &self.begun.retention_class_id,
+                    &self.wake_up.retention_class_id(),
                     &meta_bytes,
                     &hook_target_ids,
                 ],
@@ -1721,7 +1819,7 @@ impl DurableContext {
                 "durable_task_bump_open_steps",
                 &bump_sql,
                 &[ParameterType::Uuid, ParameterType::Int2],
-                &[&self.begun.workflow_run_id, &self.begun.retention_class_id],
+                &[&self.wake_up.workflow_run_id(), &self.wake_up.retention_class_id()],
                 deadline,
             )
             .await?;
@@ -1926,7 +2024,7 @@ impl DurableContext {
         };
         let signal = DurableSuspendSignal {
             step_seq: handle.step_seq,
-            wake_up_generation: self.begun.claim_generation,
+            wake_up_generation: self.wake_up.generation(),
             reason,
             next_due_at: step.due_at,
         };
@@ -2116,7 +2214,7 @@ impl DurableContext {
 
             let child_run_id = mint_child_workflow_run_id(
                 self.root_workflow_run_id,
-                self.begun.workflow_run_id,
+                self.wake_up.workflow_run_id(),
                 step_seq,
             )?;
 
@@ -2144,7 +2242,7 @@ impl DurableContext {
                 let lim_name = target_limit.limit_name;
                 let digest = step_limit_key_digest(
                     target_limit,
-                    self.begun.workflow_run_id,
+                    self.wake_up.workflow_run_id(),
                     req.limit_key_json.as_deref(),
                 )?;
                 limit_key_digest = Some(digest);
@@ -2169,7 +2267,7 @@ impl DurableContext {
                         .value(&digest)
                         .value(&child_run_id)
                         .value(&2_i16)
-                        .value(&self.begun.retention_class_id)
+                        .value(&self.wake_up.retention_class_id())
                         .finish(),
                     deadline,
                 )
@@ -2297,7 +2395,7 @@ impl DurableContext {
                     .bind()
                     .value(&child_run_id)
                     .value(&self.root_workflow_run_id)
-                    .value(&self.begun.workflow_run_id)
+                    .value(&self.wake_up.workflow_run_id())
                     .value(&req_digest)
                     .value(&limit_key_digest)
                     .value(&db_now)
@@ -2310,7 +2408,7 @@ impl DurableContext {
                     .value(&child_form)
                     .value(&child_depth)
                     .value(&child_build_stage)
-                    .value(&self.begun.retention_class_id)
+                    .value(&self.wake_up.retention_class_id())
                     .value(&encoded_input)
                     .value(&resolved_deadline)
                     .finish(),
@@ -2332,7 +2430,7 @@ impl DurableContext {
                     .value(&run_limit_id)
                     .value(&priority)
                     .value(&queue_state)
-                    .value(&self.begun.retention_class_id)
+                    .value(&self.wake_up.retention_class_id())
                     .value(&child_entry_deadline(queue_state, resolved_deadline))
                     .finish(),
                 deadline,
@@ -2369,13 +2467,13 @@ impl DurableContext {
                     ParameterType::Int4Array,
                 ],
                 &[
-                    &self.begun.workflow_run_id,
+                    &self.wake_up.workflow_run_id(),
                     &child_run_id,
                     &input_digest,
                     &db_now,
                     &step_seq,
                     &self.cursor.segment(),
-                    &self.begun.retention_class_id,
+                    &self.wake_up.retention_class_id(),
                     &meta_bytes,
                     &hook_target_ids,
                 ],
@@ -2394,7 +2492,10 @@ impl DurableContext {
                 "durable_child_bump_open_steps",
                 &bump_sql,
                 &[ParameterType::Uuid, ParameterType::Int2],
-                &[&self.begun.workflow_run_id, &self.begun.retention_class_id],
+                &[
+                    &self.wake_up.workflow_run_id(),
+                    &self.wake_up.retention_class_id(),
+                ],
                 deadline,
             )
             .await?;
@@ -2508,7 +2609,7 @@ impl DurableContext {
                 }
                 let signal = DurableSuspendSignal {
                     step_seq: row.step_seq,
-                    wake_up_generation: self.begun.claim_generation,
+                    wake_up_generation: self.wake_up.generation(),
                     reason: DurableSuspendReason::WaitingOnSleep,
                     next_due_at: row.due_at,
                 };
@@ -2561,14 +2662,14 @@ impl DurableContext {
                         ParameterType::Int2,
                     ],
                     &[
-                        &self.begun.workflow_run_id,
+                        &self.wake_up.workflow_run_id(),
                         &input_digest,
                         &due_at,
                         &db_now,
                         &step_seq,
                         &rank,
                         &self.cursor.segment(),
-                        &self.begun.retention_class_id,
+                        &self.wake_up.retention_class_id(),
                     ],
                     deadline,
                 )
@@ -2584,7 +2685,10 @@ impl DurableContext {
                     "durable_sleep_bump_rank",
                     &upd_sql,
                     &[ParameterType::Uuid, ParameterType::Int2],
-                    &[&self.begun.workflow_run_id, &self.begun.retention_class_id],
+                    &[
+                        &self.wake_up.workflow_run_id(),
+                        &self.wake_up.retention_class_id(),
+                    ],
                     deadline,
                 )
                 .await?;
@@ -2645,13 +2749,13 @@ impl DurableContext {
                     ParameterType::Int2,
                 ],
                 &[
-                    &self.begun.workflow_run_id,
+                    &self.wake_up.workflow_run_id(),
                     &input_digest,
                     &due_at,
                     &db_now,
                     &step_seq,
                     &self.cursor.segment(),
-                    &self.begun.retention_class_id,
+                    &self.wake_up.retention_class_id(),
                 ],
                 deadline,
             )
@@ -2662,7 +2766,7 @@ impl DurableContext {
                 self.log,
                 &INSERT_OPEN_WAIT
                     .bind()
-                    .value(&self.begun.workflow_run_id)
+                    .value(&self.wake_up.workflow_run_id())
                     .value(&Some(due_at))
                     .value(&step_seq)
                     .value(&5_i16)
@@ -2682,7 +2786,10 @@ impl DurableContext {
                 "durable_sleep_bump_open_steps",
                 &bump_sql,
                 &[ParameterType::Uuid, ParameterType::Int2],
-                &[&self.begun.workflow_run_id, &self.begun.retention_class_id],
+                &[
+                    &self.wake_up.workflow_run_id(),
+                    &self.wake_up.retention_class_id(),
+                ],
                 deadline,
             )
             .await?;
@@ -2732,7 +2839,7 @@ impl DurableContext {
                     self.open_steps += 1;
                     let signal = DurableSuspendSignal {
                         step_seq,
-                        wake_up_generation: self.begun.claim_generation,
+                        wake_up_generation: self.wake_up.generation(),
                         reason: DurableSuspendReason::WaitingOnSleep,
                         next_due_at: due_at,
                     };
@@ -2782,7 +2889,7 @@ impl DurableContext {
                 }
                 let signal = DurableSuspendSignal {
                     step_seq: row.step_seq,
-                    wake_up_generation: self.begun.claim_generation,
+                    wake_up_generation: self.wake_up.generation(),
                     reason: DurableSuspendReason::WaitingOnStopSteps,
                     next_due_at: None,
                 };
@@ -2828,7 +2935,7 @@ impl DurableContext {
                     DurableStepKind::QueuedTask => {
                         let Some(tid) = mstep.task_run_id else {
                             return Err(started_step_without_work(
-                                self.begun.workflow_run_id,
+                                self.wake_up.workflow_run_id(),
                                 mstep,
                                 "task_run_id",
                             )
@@ -2839,7 +2946,7 @@ impl DurableContext {
                     DurableStepKind::ChildWorkflow => {
                         let Some(cid) = mstep.child_workflow_run_id else {
                             return Err(started_step_without_work(
-                                self.begun.workflow_run_id,
+                                self.wake_up.workflow_run_id(),
                                 mstep,
                                 "child_workflow_run_id",
                             )
@@ -2873,8 +2980,8 @@ impl DurableContext {
             // The task members that this transaction may end, with their hooks.
             let stop_open: BTreeSet<i32> = open_task_members.iter().map(|(seq, _)| *seq).collect();
             let own_run = WorkflowRunLocation {
-                workflow_run_id: self.begun.workflow_run_id,
-                retention_class_id: self.begun.retention_class_id,
+                workflow_run_id: self.wake_up.workflow_run_id(),
+                retention_class_id: self.wake_up.retention_class_id(),
             };
             let stop_hooks = read_step_hook_plan_in(
                 &mut tx,
@@ -2896,7 +3003,7 @@ impl DurableContext {
                     self.log,
                     &DELETE_OPEN_WAITS
                         .bind()
-                        .value(&self.begun.workflow_run_id)
+                        .value(&self.wake_up.workflow_run_id())
                         .value(&open_sleep_members)
                         .finish(),
                     deadline,
@@ -2925,9 +3032,9 @@ impl DurableContext {
                             ParameterType::Int4,
                         ],
                         &[
-                            &self.begun.workflow_run_id,
+                            &self.wake_up.workflow_run_id(),
                             &sseq,
-                            &self.begun.retention_class_id,
+                            &self.wake_up.retention_class_id(),
                             &db_now,
                             &rank,
                         ],
@@ -2987,7 +3094,7 @@ impl DurableContext {
                         cancel_items.push(
                             EndTaskRunItem::cancelled(
                                 tid,
-                                self.begun.retention_class_id,
+                                self.wake_up.retention_class_id(),
                                 AttemptEndedBy::StoppedByWorkflowCode,
                                 stop_code,
                             )
@@ -3058,7 +3165,7 @@ impl DurableContext {
                             self.log,
                             &DELETE_INBOX_BY_STEPS
                                 .bind()
-                                .value(&self.begun.workflow_run_id)
+                                .value(&self.wake_up.workflow_run_id())
                                 .value(&applied_seqs)
                                 .finish(),
                             deadline,
@@ -3088,9 +3195,9 @@ impl DurableContext {
                                     ParameterType::Int4,
                                 ],
                                 &[
-                                    &self.begun.workflow_run_id,
+                                    &self.wake_up.workflow_run_id(),
                                     &mseq,
-                                    &self.begun.retention_class_id,
+                                    &self.wake_up.retention_class_id(),
                                     &db_now,
                                     &rank,
                                 ],
@@ -3159,12 +3266,12 @@ impl DurableContext {
                         ParameterType::Int4Array,
                     ],
                     &[
-                        &self.begun.workflow_run_id,
+                        &self.wake_up.workflow_run_id(),
                         &db_now,
                         &step_seq,
                         &rank,
                         &self.cursor.segment(),
-                        &self.begun.retention_class_id,
+                        &self.wake_up.retention_class_id(),
                         &member_seqs,
                     ],
                     deadline,
@@ -3196,8 +3303,8 @@ impl DurableContext {
                         ParameterType::Int4,
                     ],
                     &[
-                        &self.begun.workflow_run_id,
-                        &self.begun.retention_class_id,
+                        &self.wake_up.workflow_run_id(),
+                        &self.wake_up.retention_class_id(),
                         &run.open_steps,
                         &run.next_ended_rank,
                     ],
@@ -3257,12 +3364,12 @@ impl DurableContext {
                         ParameterType::Int4Array,
                     ],
                     &[
-                        &self.begun.workflow_run_id,
+                        &self.wake_up.workflow_run_id(),
                         &db_now,
                         &step_seq,
                         &self.cursor.segment(),
                         &remaining_members,
-                        &self.begun.retention_class_id,
+                        &self.wake_up.retention_class_id(),
                         &member_seqs,
                     ],
                     deadline,
@@ -3282,7 +3389,7 @@ impl DurableContext {
                     self.log,
                     &INSERT_OPEN_WAIT
                         .bind()
-                        .value(&self.begun.workflow_run_id)
+                        .value(&self.wake_up.workflow_run_id())
                         .value(&None::<DateTime<Utc>>)
                         .value(&step_seq)
                         .value(&15_i16)
@@ -3308,8 +3415,8 @@ impl DurableContext {
                         ParameterType::Int4,
                     ],
                     &[
-                        &self.begun.workflow_run_id,
-                        &self.begun.retention_class_id,
+                        &self.wake_up.workflow_run_id(),
+                        &self.wake_up.retention_class_id(),
                         &run.open_steps,
                         &run.next_ended_rank,
                     ],
@@ -3353,7 +3460,7 @@ impl DurableContext {
                         &mut conn,
                         self.log,
                         &self.leaves.run_leaf,
-                        self.begun.retention_class_id,
+                        self.wake_up.retention_class_id(),
                         &cascades,
                         deadline,
                     )
@@ -3382,7 +3489,7 @@ impl DurableContext {
                 } else {
                     let signal = DurableSuspendSignal {
                         step_seq,
-                        wake_up_generation: self.begun.claim_generation,
+                        wake_up_generation: self.wake_up.generation(),
                         reason: DurableSuspendReason::WaitingOnStopSteps,
                         next_due_at: None,
                     };
@@ -3682,10 +3789,10 @@ impl DurableContext {
             let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
             let rank = run.next_ended_rank;
             let write = DurablePublishWrite {
-                workflow_run_id: self.begun.workflow_run_id,
+                workflow_run_id: self.wake_up.workflow_run_id(),
                 root_workflow_run_id: self.root_workflow_run_id,
                 workflow_id: self.version_meta.workflow_id,
-                retention_class_id: self.begun.retention_class_id,
+                retention_class_id: self.wake_up.retention_class_id(),
                 segment: self.cursor.segment(),
                 step_seq,
                 ended_rank: rank,
@@ -3697,7 +3804,7 @@ impl DurableContext {
                 outcomes_leaf: &self.leaves.outcomes_leaf,
                 published_leaf: &self.leaves.published_leaf,
                 events_leaf: &self.leaves.events_leaf,
-                wake_up_generation: self.begun.claim_generation,
+                wake_up_generation: self.wake_up.claimed_generation("publish a value"),
                 now: db_now,
                 codec: self.codec.as_ref(),
             };
@@ -3734,7 +3841,7 @@ impl DurableContext {
                 "durable_publish_update_run",
                 &upd_sql,
                 &[ParameterType::Uuid, ParameterType::Int2],
-                &[&self.begun.workflow_run_id, &self.begun.retention_class_id],
+                &[&self.wake_up.workflow_run_id(), &self.wake_up.retention_class_id()],
                 deadline,
             )
             .await?;
@@ -3870,14 +3977,15 @@ impl DurableContext {
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunInlineStep, end_hooks)
             .await?;
+        let claim = self.wake_up.claimed_facts("run an inline step");
         let req = InlineStepRequest {
-            workflow_run_id: self.begun.workflow_run_id,
+            workflow_run_id: self.wake_up.workflow_run_id(),
             workflow_version_id: self.version_meta.workflow_version_id,
             root_workflow_run_id: self.root_workflow_run_id,
-            retention_class_id: self.begun.retention_class_id,
-            worker_id: self.begun.worker_id,
-            claim_generation: self.begun.claim_generation,
-            wake_up_claimed_at: self.wake_up_claimed_at,
+            retention_class_id: self.wake_up.retention_class_id(),
+            worker_id: claim.begun.worker_id,
+            claim_generation: claim.begun.claim_generation,
+            wake_up_claimed_at: claim.claimed_at,
             segment: self.cursor.segment(),
             step_seq,
             task_name: task_name.to_owned(),
@@ -4047,7 +4155,7 @@ impl DurableContext {
             } => {
                 let signal = DurableSuspendSignal {
                     step_seq,
-                    wake_up_generation: self.begun.claim_generation,
+                    wake_up_generation: self.wake_up.generation(),
                     reason: DurableSuspendReason::WaitingOnInlineRetry,
                     next_due_at: Some(retry_due_at),
                 };
@@ -4109,14 +4217,15 @@ impl DurableContext {
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunDatabaseStep, end_hooks)
             .await?;
+        let claim = self.wake_up.claimed_facts("run a database step");
         let req = DatabaseStepRequest {
-            workflow_run_id: self.begun.workflow_run_id,
+            workflow_run_id: self.wake_up.workflow_run_id(),
             workflow_version_id: self.version_meta.workflow_version_id,
             root_workflow_run_id: self.root_workflow_run_id,
-            retention_class_id: self.begun.retention_class_id,
-            worker_id: self.begun.worker_id,
-            claim_generation: self.begun.claim_generation,
-            wake_up_claimed_at: self.wake_up_claimed_at,
+            retention_class_id: self.wake_up.retention_class_id(),
+            worker_id: claim.begun.worker_id,
+            claim_generation: claim.begun.claim_generation,
+            wake_up_claimed_at: claim.claimed_at,
             segment: self.cursor.segment(),
             step_seq,
             task_name: task_name.to_owned(),
@@ -4240,7 +4349,7 @@ impl DurableContext {
             } => {
                 let signal = DurableSuspendSignal {
                     step_seq,
-                    wake_up_generation: self.begun.claim_generation,
+                    wake_up_generation: self.wake_up.generation(),
                     reason: DurableSuspendReason::WaitingOnDatabaseStepRetry,
                     next_due_at: Some(retry_due_at),
                 };
@@ -4298,7 +4407,7 @@ impl DurableContext {
     /// Errors: a journal that holds another step at the cursor, or a full
     /// segment, quarantines the run.
     fn stage_segment_refusal(&mut self, open_steps: i32) -> Result<(), DurableBodyError> {
-        let recorded = !self.dry_replay
+        let recorded = !self.wake_up.is_dry_replay()
             && match self.version_move {
                 MoveReplay::OwnVersion | MoveReplay::Moved => true,
                 MoveReplay::Replaying(_) => false,
@@ -4394,7 +4503,11 @@ impl DurableContext {
         record_durable_step_change_in(
             tx,
             self.log,
-            self.leaves.step_event_scope(&self.begun),
+            self.leaves.step_event_scope_of(
+                self.wake_up.location(),
+                self.wake_up
+                    .claimed_generation("record a step change event"),
+            ),
             kind,
             step_seq,
             state_after,
@@ -4412,7 +4525,7 @@ impl DurableContext {
             return Err(crate::host::CallWhileAnotherRuns.body_error());
         }
         let advanced = self.cursor.advance(op);
-        if self.dry_replay {
+        if self.wake_up.is_dry_replay() {
             return self.advance_dry_replay(advanced);
         }
         match self.version_move {
@@ -4437,10 +4550,11 @@ impl DurableContext {
         };
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &READ_STOP_ACCEPTED, deadline).await?;
+        let location = self.wake_up.location();
         let statement = READ_STOP_ACCEPTED
             .bind()
-            .value(&self.begun.workflow_run_id)
-            .value(&self.begun.retention_class_id)
+            .value(&location.workflow_run_id)
+            .value(&location.retention_class_id)
             .finish();
         let rows = query_on(&mut conn, self.log, &statement, deadline).await?;
         let row = one_row(rows, &READ_STOP_ACCEPTED).map_err(BrokerError::from)?;
@@ -4450,7 +4564,7 @@ impl DurableContext {
             true => {
                 let signal = DurableSuspendSignal {
                     step_seq,
-                    wake_up_generation: self.begun.claim_generation,
+                    wake_up_generation: self.wake_up.generation(),
                     reason: DurableSuspendReason::WaitingOnStep,
                     next_due_at: None,
                 };
@@ -4472,7 +4586,7 @@ impl DurableContext {
             Ok(ReplayDecision::NewStep { step_seq }) => {
                 let signal = DurableSuspendSignal {
                     step_seq,
-                    wake_up_generation: self.begun.claim_generation,
+                    wake_up_generation: self.wake_up.generation(),
                     reason: DurableSuspendReason::WaitingOnStep,
                     next_due_at: None,
                 };
@@ -4498,8 +4612,8 @@ impl DurableContext {
             tx,
             self.log,
             &self.leaves.run_leaf,
-            self.begun.workflow_run_id,
-            self.begun.retention_class_id,
+            self.wake_up.workflow_run_id(),
+            self.wake_up.retention_class_id(),
             true,
             deadline,
         )
@@ -4513,14 +4627,17 @@ impl DurableContext {
             &LOCK_WORKFLOW_RUN_EXCL
                 .bind()
                 .value(&LOCK_NS_WORKFLOW_RUN)
-                .value(&self.begun.workflow_run_id)
+                .value(&self.wake_up.workflow_run_id())
                 .finish(),
             deadline,
         )
         .await?;
+        let Some(fence) = self.wake_up.fence() else {
+            return Err(DurableBodyError::LostClaim);
+        };
         if run.wake_up_state != 2
-            || run.wake_up_worker_id != Some(self.begun.worker_id)
-            || run.wake_up_generation != Some(self.begun.claim_generation)
+            || run.wake_up_worker_id != Some(fence.worker_id)
+            || run.wake_up_generation != Some(fence.claim_generation)
             || run.state != 1
         {
             return Err(DurableBodyError::LostClaim);
@@ -4575,7 +4692,7 @@ impl DurableContext {
                 ParameterType::Bytea,
             ],
             &[
-                &self.begun.workflow_run_id,
+                &self.wake_up.workflow_run_id(),
                 &task_run_id,
                 &child_workflow_run_id,
                 &input_digest,
@@ -4584,7 +4701,7 @@ impl DurableContext {
                 &ended_rank,
                 &self.cursor.segment(),
                 &kind.to_db_code(),
-                &self.begun.retention_class_id,
+                &self.wake_up.retention_class_id(),
                 &meta_bytes,
             ],
             deadline,
@@ -4612,11 +4729,11 @@ impl DurableContext {
                 ParameterType::Bytea,
             ],
             &[
-                &self.begun.workflow_run_id,
+                &self.wake_up.workflow_run_id(),
                 &now,
                 &step_seq,
                 &error_code_id,
-                &self.begun.retention_class_id,
+                &self.wake_up.retention_class_id(),
                 &envelope,
             ],
             deadline,
@@ -4634,7 +4751,10 @@ impl DurableContext {
             "durable_failed_step_update_run",
             &upd_run_sql,
             &[ParameterType::Uuid, ParameterType::Int2],
-            &[&self.begun.workflow_run_id, &self.begun.retention_class_id],
+            &[
+                &self.wake_up.workflow_run_id(),
+                &self.wake_up.retention_class_id(),
+            ],
             deadline,
         )
         .await?;
@@ -4702,12 +4822,12 @@ impl DurableContext {
                             ParameterType::Bytea,
                         ],
                         &[
-                            &self.begun.workflow_run_id,
+                            &self.wake_up.workflow_run_id(),
                             &db_now,
                             &step_seq,
                             &rank,
                             &self.cursor.segment(),
-                            &self.begun.retention_class_id,
+                            &self.wake_up.retention_class_id(),
                             &meta_bytes,
                         ],
                         deadline,
@@ -4734,10 +4854,10 @@ impl DurableContext {
                             ParameterType::Bytea,
                         ],
                         &[
-                            &self.begun.workflow_run_id,
+                            &self.wake_up.workflow_run_id(),
                             &db_now,
                             &step_seq,
-                            &self.begun.retention_class_id,
+                            &self.wake_up.retention_class_id(),
                             &stored_bytes,
                         ],
                         deadline,
@@ -4755,7 +4875,10 @@ impl DurableContext {
                         "durable_recorded_value_bump_rank",
                         &upd_run_sql,
                         &[ParameterType::Uuid, ParameterType::Int2],
-                        &[&self.begun.workflow_run_id, &self.begun.retention_class_id],
+                        &[
+                            &self.wake_up.workflow_run_id(),
+                            &self.wake_up.retention_class_id(),
+                        ],
                         deadline,
                     )
                     .await?;
@@ -5306,8 +5429,10 @@ where
         log,
         codec: Arc::clone(&options.codec),
         leaves: leaves.clone(),
-        begun: begun.clone(),
-        wake_up_claimed_at,
+        wake_up: ContextWakeUp::Claimed {
+            begun: begun.clone(),
+            claimed_at: wake_up_claimed_at,
+        },
         version_meta,
         root_workflow_run_id: run.root_workflow_run_id,
         depth: run.depth,
@@ -5325,7 +5450,6 @@ where
         hook_targets: Arc::clone(&options.hook_targets),
         registry_cache: Arc::clone(&options.registry_cache),
         version_move: MoveReplay::of_begun(begun),
-        dry_replay: false,
         pending_record: None,
         staged_segment_refusals: Vec::new(),
         origin,
@@ -7222,7 +7346,32 @@ async fn load_active_segment_steps_in(
             .into());
         };
         let raw_meta: Option<Vec<u8>> = get_col(row, LOAD_ACTIVE_SEGMENT_STEPS, "static_input")?;
-        let metadata = raw_meta.as_deref().and_then(DurableStepMetadata::decode);
+        let metadata = if kind.carries_metadata() {
+            let Some(raw) = raw_meta.as_deref() else {
+                return Err(RowDecodeError::Shape {
+                    statement: LOAD_ACTIVE_SEGMENT_STEPS,
+                    reason: format!(
+                        "{} step {step_seq} of durable run {workflow_run_id} has no step metadata",
+                        kind.label()
+                    ),
+                }
+                .into());
+            };
+            let Some(metadata) = DurableStepMetadata::decode(raw) else {
+                return Err(RowDecodeError::Shape {
+                    statement: LOAD_ACTIVE_SEGMENT_STEPS,
+                    reason: format!(
+                        "{} step {step_seq} of durable run {workflow_run_id} has step metadata \
+                         that does not decode",
+                        kind.label()
+                    ),
+                }
+                .into());
+            };
+            Some(metadata)
+        } else {
+            None
+        };
         out.push(RecordedStepRow {
             step_seq,
             kind,
