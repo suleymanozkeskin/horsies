@@ -29,6 +29,9 @@ if TYPE_CHECKING:
 
 _MAX_HELPER_SCAN_DEPTH: Final[int] = 8
 """How many plain functions deep the body scan follows a function that is given the context of the body."""
+_INPUT_POSITION: Final[int] = 1
+"""The position of the run input: the second parameter of a durable body (the first is its context) and the second
+argument of a child call (the first is the workflow)."""
 
 CLOCK_CALLS: Final[frozenset[str]] = frozenset(
     {
@@ -213,9 +216,9 @@ class _DurableBodyScanner:
         # kein-slop: ignore[no-swallowed-failure] -- `None` is the named state "no readable input parameter": a builtin or extension function has no signature
         except (TypeError, ValueError):
             return None
-        if len(params) < 2:
+        if len(params) <= _INPUT_POSITION:
             return None
-        input_name = params[1]
+        input_name = params[_INPUT_POSITION]
         for node in ast.walk(function_tree):
             match node:
                 case ast.Name(id=name, ctx=ast.Store() | ast.Del()) if name == input_name:
@@ -226,9 +229,9 @@ class _DurableBodyScanner:
 
     def _passes_fixed_input(self, node: ast.Call) -> bool:
         """`True` when the input argument of a child call is the input of this run, unchanged."""
-        if self._fixed_input_name is None or len(node.args) < 2:
+        if self._fixed_input_name is None or len(node.args) <= _INPUT_POSITION:
             return False
-        input_argument = node.args[1]
+        input_argument = node.args[_INPUT_POSITION]
         return isinstance(input_argument, ast.Name) and input_argument.id == self._fixed_input_name
 
     def _path_text(self, dotted: str) -> str | None:
