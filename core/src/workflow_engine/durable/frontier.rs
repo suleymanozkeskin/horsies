@@ -4440,12 +4440,7 @@ impl DurableContext {
             column(&row, &READ_STOP_ACCEPTED, "stop_accepted").map_err(BrokerError::from)?;
         match accepted {
             true => {
-                let signal = DurableSuspendSignal {
-                    step_seq,
-                    wake_up_generation: self.begun.claim_generation,
-                    reason: DurableSuspendReason::WaitingOnStep,
-                    next_due_at: None,
-                };
+                let signal = stop_pending_signal(step_seq, self.begun.claim_generation);
                 self.cursor.arm_suspend(signal.clone());
                 Err(DurableBodyError::Suspend(signal))
             }
@@ -4888,6 +4883,18 @@ impl DurableContext {
                 Err(err)
             }
         }
+    }
+}
+
+/// The suspend signal of a new recorded call of a run that accepted a stop:
+/// the body suspends with [`DurableSuspendReason::StopPending`], and the next
+/// wake-up (due at once: the stop is in the inbox) applies the stop. Pure.
+pub(super) fn stop_pending_signal(step_seq: i32, wake_up_generation: i64) -> DurableSuspendSignal {
+    DurableSuspendSignal {
+        step_seq,
+        wake_up_generation,
+        reason: DurableSuspendReason::WaitingOnStep,
+        next_due_at: None,
     }
 }
 

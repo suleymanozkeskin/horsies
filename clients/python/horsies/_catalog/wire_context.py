@@ -5548,7 +5548,7 @@ class CtxUnansweredReplyFailedErrorSuspend:
     detail: str
     step_seq: int
     wake_up_generation: int
-    reason: Literal['WAITING_ON_STEP', 'WAITING_ON_CHILD', 'WAITING_ON_SLEEP', 'WAITING_ON_STOP_STEPS', 'WAITING_ON_INLINE_RETRY', 'WAITING_ON_DATABASE_STEP_RETRY', 'WAITING_ON_OPEN_WAIT']
+    reason: Literal['WAITING_ON_STEP', 'WAITING_ON_CHILD', 'WAITING_ON_SLEEP', 'WAITING_ON_STOP_STEPS', 'WAITING_ON_INLINE_RETRY', 'WAITING_ON_DATABASE_STEP_RETRY', 'WAITING_ON_OPEN_WAIT', 'STOP_PENDING']
     next_due_at: datetime | None = None
 
 
@@ -16251,7 +16251,7 @@ def _dec_CtxUnansweredReplyFailedErrorSuspend(raw: object, dec: WireDecoder) -> 
     if 'reason' not in obj:
         raise WireDecodeError(f'missing member CtxUnansweredReplyFailedErrorSuspend.reason')
     raw_v = obj['reason']
-    f_reason = cast('Literal[\'WAITING_ON_STEP\', \'WAITING_ON_CHILD\', \'WAITING_ON_SLEEP\', \'WAITING_ON_STOP_STEPS\', \'WAITING_ON_INLINE_RETRY\', \'WAITING_ON_DATABASE_STEP_RETRY\', \'WAITING_ON_OPEN_WAIT\']', dec.expect_choice(raw_v, ('WAITING_ON_STEP', 'WAITING_ON_CHILD', 'WAITING_ON_SLEEP', 'WAITING_ON_STOP_STEPS', 'WAITING_ON_INLINE_RETRY', 'WAITING_ON_DATABASE_STEP_RETRY', 'WAITING_ON_OPEN_WAIT',), 'CtxUnansweredReplyFailedErrorSuspend.reason'))
+    f_reason = cast('Literal[\'WAITING_ON_STEP\', \'WAITING_ON_CHILD\', \'WAITING_ON_SLEEP\', \'WAITING_ON_STOP_STEPS\', \'WAITING_ON_INLINE_RETRY\', \'WAITING_ON_DATABASE_STEP_RETRY\', \'WAITING_ON_OPEN_WAIT\', \'STOP_PENDING\']', dec.expect_choice(raw_v, ('WAITING_ON_STEP', 'WAITING_ON_CHILD', 'WAITING_ON_SLEEP', 'WAITING_ON_STOP_STEPS', 'WAITING_ON_INLINE_RETRY', 'WAITING_ON_DATABASE_STEP_RETRY', 'WAITING_ON_OPEN_WAIT', 'STOP_PENDING',), 'CtxUnansweredReplyFailedErrorSuspend.reason'))
     raw_v = obj.get('next_due_at')
     f_next_due_at = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'CtxUnansweredReplyFailedErrorSuspend.next_due_at')
     return CtxUnansweredReplyFailedErrorSuspend(

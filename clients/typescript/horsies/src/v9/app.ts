@@ -225,7 +225,6 @@ import {
   createSchedules,
   decodeWorkflowRunEventRaw,
   isTaskRunRefValue,
-  type WebUiHost,
 } from "./subsurfaces.ts";
 import { firstTextNotUtf8, hasLoneSurrogate, onceKeyText, type TextNotUtf8 } from "./text_utf8.ts";
 import {
@@ -2731,7 +2730,6 @@ export function createHorsiesApp(
       | ((maxRuns: number) => Promise<ReplayTestOutcome>)
       | undefined;
     /** `TEST_RUNTIME`: the web UI of the app refuses every request (it has no standalone client). Absent: standalone. */
-    readonly webUiHost?: WebUiHost | undefined;
   },
 ): HorsiesApp {
   const ledger: LedgerSlot = options.ledger;
@@ -2742,7 +2740,6 @@ export function createHorsiesApp(
   const feed = createFeed(client);
 
   const ops = createOps(client, definitions, {
-    webUiHost: options.webUiHost,
     valueCodec: options.valueCodec,
     replayTestFn: options.replayTestFn,
     onNoticeRegister: (name, handler) => {

@@ -481,6 +481,9 @@ pub enum DurableSuspendReason {
     WaitingOnInlineRetry,
     WaitingOnDatabaseStepRetry,
     WaitingOnOpenWait,
+    /// A new recorded call of a run whose cancel, fail or deadline it accepted:
+    /// the body suspends, and the next wake-up applies the stop.
+    StopPending,
 }
 
 /// Internal suspension signal returned when a durable function awaits an

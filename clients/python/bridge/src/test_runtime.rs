@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use horsies_core::catalog::CodeEnum;
-use horsies_core::client::ClientFamily;
+use horsies_core::client::{ClientCore, ClientFamily};
 use horsies_core::operations::ops::replay_test::{
     ReplayCouldNotTestGroup, ReplayCouldNotTestReason, ReplayQuarantineGroup, ReplayReachedStep,
     ReplayReport,
@@ -51,6 +51,7 @@ use crate::process_core::core_for_call;
 pub struct CoreTestRuntime {
     slot: Arc<RwLock<Option<TestRuntime>>>,
     loop_slot: EventLoopSlot,
+    web_client: Arc<ClientCore>,
 }
 
 fn runtime_closed_defect() -> ! {
@@ -76,11 +77,13 @@ impl<'py> IntoPyObject<'py> for PyCreateOutcome {
         match self.result {
             Ok(rt) => {
                 d.set_item("ok", true)?;
+                let web_client = rt.app_arc();
                 let py_rt = Py::new(
                     py,
                     CoreTestRuntime {
                         slot: Arc::new(RwLock::new(Some(rt))),
                         loop_slot: self.loop_slot,
+                        web_client,
                     },
                 )?;
                 d.set_item("runtime", py_rt)?;
@@ -251,7 +254,11 @@ impl CoreTestRuntime {
     }
 
     fn app(&self) -> CoreClient {
-        CoreClient::from_test_runtime(Arc::clone(&self.slot), self.loop_slot.clone())
+        CoreClient::from_test_runtime(
+            Arc::clone(&self.slot),
+            Arc::clone(&self.web_client),
+            self.loop_slot.clone(),
+        )
     }
 
     fn run_wire_async<'py>(

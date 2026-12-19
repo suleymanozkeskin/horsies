@@ -227,7 +227,7 @@ from horsies.core.codec_failures import DecodeFailure
 from horsies.core.events_conv import decode_feed_event_raw, decode_workflow_run_event_raw
 from horsies.core.end_kind import run_end_kind_of
 from horsies.core.outcome_map import WriteVerb, failed_write, not_read, reason_of, value_unreadable
-from horsies.core.refusals import LostWriteWire, ScheduleNameTakenWire, decode_refusal
+from horsies.core.refusals import CallAgainWire, LostWriteWire, ScheduleNameTakenWire, decode_refusal
 
 from horsies._definitions import retention_of
 from horsies._outcome_support import is_instance_of_class_without_marking
@@ -725,9 +725,11 @@ def _step_facts_from_wire(item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns) -> St
         case StepStateCode.SUCCEEDED | StepStateCode.FAILED | StepStateCode.CANCELLED:
             if item.end is None:
                 raise HorsiesDefect('wire.step', f'core fact missing: a step in state {state.value} has no end')
+            if item.ended_at is None:
+                raise HorsiesDefect('wire.step', f'core fact missing: a step in state {state.value} has no end time')
             return StepEnded(
                 number=number, node=node, kind=kind, run=_ended_step_run(kind, number, run_id), recorded_at=recorded_at,
-                end=run_end_kind_of(item.end, 'wire.step'),
+                ended_at=item.ended_at, end=run_end_kind_of(item.end, 'wire.step'),
             )
         case StepStateCode.SKIPPED:
             return StepSkipped(number=number, node=node, kind=kind, state=state, recorded_at=recorded_at)
@@ -1578,7 +1580,7 @@ def decode_unregister_feed_reply(answered: bool, meta: bytes, values: bytes) -> 
 def decode_read_feed_reply(answered: bool, meta: bytes, values: bytes) -> FeedReadOutcome:
     if not answered:
         refusal = decode_refusal(meta)
-        if isinstance(refusal, LostWriteWire):
+        if isinstance(refusal, (LostWriteWire, CallAgainWire)):
             # SAFETY: the call's own decoder gives the narrow reason union of this call.
             return cast('FeedReadOutcome', failed_write(refusal, WriteVerb.FEED_READ, decoder=lambda r: r))
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
@@ -1740,14 +1742,14 @@ def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> LiveC
         return cast('LiveCheckOutcome', NotChecked(reason_of(decode_refusal(meta), CallName.CHECK_LIVE)))
     ans = wo.decode_check_live_answer(meta, values)
     if isinstance(ans, wo.CheckLiveAnsPassed):
-        return LiveCheckPassed()
+        return LiveCheckPassed(installation=ans.installation)
     probs = tuple(
         ConfigProblem(code=CheckProblemCode(p.code), severity=p.severity, subject=CheckSubject(text=p.subject), detail=p.detail)
         for p in ans.problems
     )
     if not probs:
-        return LiveCheckPassed()
-    return LiveCheckFoundProblems(problems=(probs[0], *probs[1:]))
+        return LiveCheckPassed(installation=ans.installation)
+    return LiveCheckFoundProblems(problems=(probs[0], *probs[1:]), installation=ans.installation)
 
 
 def decode_replay_test_reply(answered: bool, meta: bytes, values: bytes) -> ReplayTestOutcome:

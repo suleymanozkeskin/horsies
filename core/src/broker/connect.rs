@@ -388,7 +388,7 @@ fn chain_error(refusal: ChainRefusal) -> ProcessConnectError {
 }
 
 /// The connect error of a failed family admission. Pure.
-fn family_error(error: FamilyCheckError) -> ProcessConnectError {
+pub(crate) fn family_error(error: FamilyCheckError) -> ProcessConnectError {
     match error {
         FamilyCheckError::ChainRefused(refusal) => chain_error(refusal),
         FamilyCheckError::Mismatch(mismatch) => ProcessConnectError::FamilyRefused(mismatch),

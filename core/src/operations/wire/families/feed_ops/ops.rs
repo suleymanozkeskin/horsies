@@ -350,13 +350,15 @@ wire_answer!(CheckProblem {
 });
 
 wire_union!(LiveCheck, "kind", {
-    LiveCheck::Passed(passed) => "passed" {
+    LiveCheck::Passed(passed, installation) => "passed" {
         definitions: UnsignedCount = count(passed.definitions),
         builders_run: UnsignedCount = count(passed.builders_run),
+        installation: Text<CHECK_TEXT_MAXIMUM_BYTES> = bounded_text(&installation.to_string()),
     },
-    LiveCheck::Problems(found) => "problems" {
+    LiveCheck::Problems(found, installation) => "problems" {
         problems: Items<CheckProblem, CHECK_PROBLEM_LIST_MAXIMUM> = {
             Items(found.problems.problems().to_vec())
         },
+        installation: Text<CHECK_TEXT_MAXIMUM_BYTES> = bounded_text(&installation.to_string()),
     },
 });

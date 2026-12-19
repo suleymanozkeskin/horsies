@@ -1152,8 +1152,8 @@ pub async fn ops(app: Client, worker: WorkerId, at: DateTime<Utc>) {
     }
     let _ = ops.database_time().await;
     match ops.check_live().await {
-        Ok(LiveCheck::Passed(passed)) => {}
-        Ok(LiveCheck::Problems(problems)) => {}
+        Ok(LiveCheck::Passed(passed, _installation)) => {}
+        Ok(LiveCheck::Problems(problems, _installation)) => {}
         Err(refusal) => refusals!(refusal, ServiceRefusal::{DeployError, TransientError}),
     }
     if let Ok(report) = ops.replay_test(1_000).await {

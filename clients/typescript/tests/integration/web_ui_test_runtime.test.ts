@@ -8,7 +8,7 @@ const TASK = defineTask({ name: "web_rt_task", input: h.int(), output: h.int(), 
 const DEFINITIONS = Definitions({ tasks: [implement(TASK, async (_attempt, input) => ok(input))] });
 
 describe("the web UI of a test runtime app", () => {
-  test("refuses each request with status 501 and a closed code, never a throw", async () => {
+  test("serves the normal app routes on the test runtime", async () => {
     await withTempDatabase("web_rt", async (databaseUrl) => {
       const created = await TestRuntime.create(DEFINITIONS, { url: databaseUrl });
 
@@ -16,10 +16,15 @@ describe("the web UI of a test runtime app", () => {
 
       try {
         const webUi = created.value.app.ops.webUi({ allowCommands: false });
-        const response = await webUi.handle({ method: "GET", path: "/", headers: new Map(), body: new Uint8Array() });
+        const response = await webUi.handle({
+          method: "GET",
+          path: "/api/meta",
+          headers: new Map(),
+          body: new Uint8Array(),
+        });
 
-        assert.equal(response.status, 501);
-        assert.equal(JSON.parse(new TextDecoder().decode(response.body)).code, "WEB_UI_NOT_ON_TEST_RUNTIME");
+        assert.equal(response.status, 200);
+        assert.ok(response.body.byteLength > 0);
       } finally {
         await created.value.close();
       }

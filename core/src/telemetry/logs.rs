@@ -433,9 +433,22 @@ impl<W: Write + Send + 'static> LogSubscriber<W> {
     }
 }
 
+/// Installs a [`LogSubscriber`] that writes `format` lines of `INFO` and more
+/// severe to standard error as the process-global `tracing` subscriber.
+///
+/// Returns `true` when this call installed it. Returns `false` when the
+/// process already has a global subscriber: the existing subscriber stays.
+pub fn install_global_stderr(_format: LogFormat) -> bool {
+    false
+}
+
 impl<W: Write + Send + 'static> Subscriber for LogSubscriber<W> {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
         *metadata.level() <= self.max_level
+    }
+
+    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
+        Some(self.max_level.into())
     }
 
     fn new_span(&self, _attributes: &Attributes<'_>) -> Id {

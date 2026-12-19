@@ -1249,9 +1249,9 @@ export type StepRun = StepHasRun | StepHasNoRun;
  * the run is not made yet. */
 export type OpenStepRun = StepHasRun | StepHasNoRun | StepRunNotMadeYet;
 /** A step whose run ended. `state` is the one value `"ENDED"`: it tells this step from the other `StepFacts` (`StepFacts`
- * is discriminated by `state` because `kind` is the kind of the step). `end` is the only statement of how it ended: the
- * state word of the step is derived from it (`COMPLETED` is `SUCCEEDED`, `CANCELLED` is `CANCELLED`, every other end is
- * `FAILED`). */
+ * is discriminated by `state` because `kind` is the kind of the step). `endedAt` is when the step ended; `recordedAt`
+ * is when its row was first written. `end` is the only statement of how it ended: the state word of the step is derived
+ * from it (`COMPLETED` is `SUCCEEDED`, `CANCELLED` is `CANCELLED`, every other end is `FAILED`). */
 export interface StepEnded {
   readonly number: number;
   readonly node?: string | undefined;
@@ -1259,6 +1259,7 @@ export interface StepEnded {
   readonly state: "ENDED";
   readonly run: StepRun;
   readonly recordedAt: Date;
+  readonly endedAt: Date;
   readonly end: RunEndKind;
   /** The text form: `ENDED`, the state word derived from the end, and the end (`ENDED SUCCEEDED COMPLETED`). */
   readonly text: string;
@@ -2379,11 +2380,14 @@ export interface ReplayIncomplete extends Outcome<"REPLAY_INCOMPLETE"> {
 export interface NotTested<Why extends Reason = ReplayTestReason> extends Outcome<"NOT_TESTED"> {
   readonly reason: Why;
 }
-/** The live check found no problem. */
-export interface LiveCheckPassed extends Outcome<"LIVE_CHECK_PASSED"> {}
-/** The live check found problems (`severity: "PROBLEM"`) or findings (`"FINDING"`). */
+/** The live check found no problem. `installation` is the installation id line of the database. */
+export interface LiveCheckPassed extends Outcome<"LIVE_CHECK_PASSED"> {
+  readonly installation: string;
+}
+/** The live check found problems (`severity: "PROBLEM"`) or findings (`"FINDING"`). `installation` is the installation id line of the database. */
 export interface LiveCheckFoundProblems extends Outcome<"LIVE_CHECK_FOUND_PROBLEMS"> {
   readonly problems: readonly [ConfigProblem, ...ConfigProblem[]];
+  readonly installation: string;
 }
 /** The live check did not run. */
 export interface NotChecked<Why extends Reason = CheckLiveReason> extends Outcome<"NOT_CHECKED"> {

@@ -837,7 +837,15 @@ fn step_outcome_of<T, E, N: EndReasonWire>(
     let Some(outcome) = step.outcome.as_ref() else {
         return Ok(None);
     };
-    let ended_at = step.ended_at.unwrap_or(step.recorded_at);
+    let ended_at = step.ended_at.unwrap_or_else(|| {
+        crate::link::defect(
+            "steps".to_owned(),
+            format!(
+                "the step {} ended with an outcome and has no end time",
+                step.step_seq
+            ),
+        )
+    });
     match end_result_of::<T, E, N>(
         "step",
         step_end_read(outcome, ended_at),

@@ -103,14 +103,16 @@ class MaybeSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=Maybe
     __match_args__ = ('reason',)
     reason: M
     run: R
-    _text: str = field(default='', repr=False, compare=False)
+    _text: str | None = field(default=None, repr=False, compare=False)
     _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
-    def __init__(self, reason: M, run: R, _text: str = '', _decoder: Callable[[object, bool], Any] | None = None) -> None:
+    def __init__(self, reason: M, run: R, _text: str | None = None, _decoder: Callable[[object, bool], Any] | None = None) -> None:
         object.__setattr__(self, 'reason', reason)
         object.__setattr__(self, 'run', run)
         object.__setattr__(self, '_text', _text)
         object.__setattr__(self, '_decoder', _decoder)
     def to_text(self) -> str:
+        if self._text is None:
+            raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
         return self._text
 
 @final
@@ -138,14 +140,16 @@ class MaybeBatchSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=
     __match_args__ = ('reason',)
     reason: M
     runs: tuple[R, ...]
-    _text: str = field(default='', repr=False, compare=False)
+    _text: str | None = field(default=None, repr=False, compare=False)
     _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
-    def __init__(self, reason: M, runs: tuple[R, ...], _text: str = '', _decoder: Callable[[object, bool], Any] | None = None) -> None:
+    def __init__(self, reason: M, runs: tuple[R, ...], _text: str | None = None, _decoder: Callable[[object, bool], Any] | None = None) -> None:
         object.__setattr__(self, 'reason', reason)
         object.__setattr__(self, 'runs', runs)
         object.__setattr__(self, '_text', _text)
         object.__setattr__(self, '_decoder', _decoder)
     def to_text(self) -> str:
+        if self._text is None:
+            raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
         return self._text
 
 @final
@@ -175,14 +179,16 @@ class MaybeStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](metaclas
     __match_args__ = ('reason',)
     reason: M
     run: R
-    _text: str = field(default='', repr=False, compare=False)
+    _text: str | None = field(default=None, repr=False, compare=False)
     _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
-    def __init__(self, reason: M, run: R, _text: str = '', _decoder: Callable[[object, bool], Any] | None = None) -> None:
+    def __init__(self, reason: M, run: R, _text: str | None = None, _decoder: Callable[[object, bool], Any] | None = None) -> None:
         object.__setattr__(self, 'reason', reason)
         object.__setattr__(self, 'run', run)
         object.__setattr__(self, '_text', _text)
         object.__setattr__(self, '_decoder', _decoder)
     def to_text(self) -> str:
+        if self._text is None:
+            raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
         return self._text
 
 @final
@@ -201,14 +207,16 @@ class MaybeBatchStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](met
     __match_args__ = ('reason',)
     reason: M
     runs: tuple[R, ...]
-    _text: str = field(default='', repr=False, compare=False)
+    _text: str | None = field(default=None, repr=False, compare=False)
     _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
-    def __init__(self, reason: M, runs: tuple[R, ...], _text: str = '', _decoder: Callable[[object, bool], Any] | None = None) -> None:
+    def __init__(self, reason: M, runs: tuple[R, ...], _text: str | None = None, _decoder: Callable[[object, bool], Any] | None = None) -> None:
         object.__setattr__(self, 'reason', reason)
         object.__setattr__(self, 'runs', runs)
         object.__setattr__(self, '_text', _text)
         object.__setattr__(self, '_decoder', _decoder)
     def to_text(self) -> str:
+        if self._text is None:
+            raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
         return self._text
 
 @final
@@ -235,13 +243,15 @@ class MaybeSignaled[S = SignalSent, M: MaybeReason = MaybeReason](metaclass=Mayb
     """The signal may have committed. `retry` is `SAME_CALL_AGAIN` with a dedup key, else `ONLY_AS_REPEAT`."""
     __match_args__ = ('reason',)
     reason: M
-    _text: str = field(default='', repr=False, compare=False)
+    _text: str | None = field(default=None, repr=False, compare=False)
     _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
-    def __init__(self, reason: M, _text: str = '', _decoder: Callable[[object, bool], Any] | None = None) -> None:
+    def __init__(self, reason: M, _text: str | None = None, _decoder: Callable[[object, bool], Any] | None = None) -> None:
         object.__setattr__(self, 'reason', reason)
         object.__setattr__(self, '_text', _text)
         object.__setattr__(self, '_decoder', _decoder)
     def to_text(self) -> str:
+        if self._text is None:
+            raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
         return self._text
     def _sent_type(self) -> S:
         raise HorsiesDefect('_sent_type', 'a marker for the type checker; it has no value to give')
@@ -317,14 +327,16 @@ class MaybeRerun[R = AnyRunRef, M: MaybeReason = MaybeReason]:
     __match_args__ = ('reason',)
     reason: M
     run: R
-    _text: str = field(default='', repr=False, compare=False)
+    _text: str | None = field(default=None, repr=False, compare=False)
     _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
-    def __init__(self, reason: M, run: R, _text: str = '', _decoder: Callable[[object, bool], Any] | None = None) -> None:
+    def __init__(self, reason: M, run: R, _text: str | None = None, _decoder: Callable[[object, bool], Any] | None = None) -> None:
         object.__setattr__(self, 'reason', reason)
         object.__setattr__(self, 'run', run)
         object.__setattr__(self, '_text', _text)
         object.__setattr__(self, '_decoder', _decoder)
     def to_text(self) -> str:
+        if self._text is None:
+            raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
         return self._text
 
 @final
@@ -966,15 +978,17 @@ class NotTested[R: Reason = Reason]:
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
 class LiveCheckPassed:
-    """The live check found no problem."""
+    """The live check found no problem. `installation` is the installation id line of the database."""
     __match_args__ = ()
+    installation: str
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
 class LiveCheckFoundProblems:
-    """The live check found problems or findings."""
+    """The live check found problems or findings. `installation` is the installation id line of the database."""
     __match_args__ = ('problems',)
     problems: tuple[ConfigProblem, *tuple[ConfigProblem, ...]]
+    installation: str
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)

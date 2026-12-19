@@ -4713,7 +4713,7 @@ export interface CtxUnansweredReplyFailedErrorSuspend {
   readonly detail: string;
   readonly stepSeq: number;
   readonly wakeUpGeneration: bigint;
-  readonly reason: "WAITING_ON_STEP" | "WAITING_ON_CHILD" | "WAITING_ON_SLEEP" | "WAITING_ON_STOP_STEPS" | "WAITING_ON_INLINE_RETRY" | "WAITING_ON_DATABASE_STEP_RETRY" | "WAITING_ON_OPEN_WAIT";
+  readonly reason: "WAITING_ON_STEP" | "WAITING_ON_CHILD" | "WAITING_ON_SLEEP" | "WAITING_ON_STOP_STEPS" | "WAITING_ON_INLINE_RETRY" | "WAITING_ON_DATABASE_STEP_RETRY" | "WAITING_ON_OPEN_WAIT" | "STOP_PENDING";
   readonly nextDueAt: number | null;
 }
 
@@ -18339,7 +18339,7 @@ function decCtxUnansweredReplyFailedErrorSuspend(raw: WireJson | undefined, dec:
   }
 
   const rawReason = obj["reason"];
-  const fReason = dec.expectChoice(rawReason, ["WAITING_ON_STEP", "WAITING_ON_CHILD", "WAITING_ON_SLEEP", "WAITING_ON_STOP_STEPS", "WAITING_ON_INLINE_RETRY", "WAITING_ON_DATABASE_STEP_RETRY", "WAITING_ON_OPEN_WAIT"] as const, "CtxUnansweredReplyFailedErrorSuspend.reason");
+  const fReason = dec.expectChoice(rawReason, ["WAITING_ON_STEP", "WAITING_ON_CHILD", "WAITING_ON_SLEEP", "WAITING_ON_STOP_STEPS", "WAITING_ON_INLINE_RETRY", "WAITING_ON_DATABASE_STEP_RETRY", "WAITING_ON_OPEN_WAIT", "STOP_PENDING"] as const, "CtxUnansweredReplyFailedErrorSuspend.reason");
   const rawNextDueAt = obj["next_due_at"];
   const fNextDueAt = rawNextDueAt === undefined || rawNextDueAt === null ? null : dec.expectEpochMicros(rawNextDueAt, "CtxUnansweredReplyFailedErrorSuspend.next_due_at");
 

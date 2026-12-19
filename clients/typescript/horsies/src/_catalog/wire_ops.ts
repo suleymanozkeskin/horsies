@@ -10900,6 +10900,7 @@ export interface CheckLiveAnsPassed {
   readonly kind: "passed";
   readonly definitions: number;
   readonly buildersRun: number;
+  readonly installation: string;
 }
 
 export interface CheckLiveAnsProblemsProblemsItem {
@@ -10912,6 +10913,7 @@ export interface CheckLiveAnsProblemsProblemsItem {
 export interface CheckLiveAnsProblems {
   readonly kind: "problems";
   readonly problems: ReadonlyArray<CheckLiveAnsProblemsProblemsItem>;
+  readonly installation: string;
 }
 
 export type CheckLiveAns =
@@ -41963,10 +41965,18 @@ function decCheckLiveAnsPassed(raw: WireJson | undefined, dec: WireDecoder): Che
   const rawBuildersRun = obj["builders_run"];
   const fBuildersRun = dec.expectInt(rawBuildersRun, "CheckLiveAnsPassed.builders_run");
 
+  if (!Object.hasOwn(obj, "installation")) {
+    throw new WireDecodeError("missing member CheckLiveAnsPassed.installation");
+  }
+
+  const rawInstallation = obj["installation"];
+  const fInstallation = dec.expectStr(rawInstallation, "CheckLiveAnsPassed.installation");
+
   return {
     kind: "passed",
     definitions: fDefinitions,
     buildersRun: fBuildersRun,
+    installation: fInstallation,
   };
 }
 
@@ -42019,9 +42029,17 @@ function decCheckLiveAnsProblems(raw: WireJson | undefined, dec: WireDecoder): C
   const rawProblems = obj["problems"];
   const fProblems = dec.expectArray(rawProblems, "CheckLiveAnsProblems.problems").map((item0) => decCheckLiveAnsProblemsProblemsItem(item0, dec));
 
+  if (!Object.hasOwn(obj, "installation")) {
+    throw new WireDecodeError("missing member CheckLiveAnsProblems.installation");
+  }
+
+  const rawInstallation = obj["installation"];
+  const fInstallation = dec.expectStr(rawInstallation, "CheckLiveAnsProblems.installation");
+
   return {
     kind: "problems",
     problems: fProblems,
+    installation: fInstallation,
   };
 }
 

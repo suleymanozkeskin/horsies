@@ -19,6 +19,7 @@ interface RowOptions {
   readonly childWorkflowRunId?: string;
   readonly targetWorkflowRunId?: string;
   readonly end?: RunEndKind;
+  readonly endedAt?: number | null;
 }
 
 function row(kind: ReadStepsAnsItemsItem["kind"], state: ReadStepsAnsItemsItem["state"], options: RowOptions = {}): ReadStepsAnsItemsItem {
@@ -33,7 +34,7 @@ function row(kind: ReadStepsAnsItemsItem["kind"], state: ReadStepsAnsItemsItem["
     targetWorkflowRunId: options.targetWorkflowRunId ?? null,
     dueAt: null,
     startedAt: null,
-    endedAt: null,
+    endedAt: options.endedAt === undefined ? (options.end === undefined ? null : 1_800_000_000_007_000) : options.endedAt,
     recordedAt: 1_800_000_000_000_000,
     end: options.end ?? null,
     endedRank: null,
@@ -97,6 +98,21 @@ describe("the run of a step read", () => {
     assert.ok(facts.state === "ENDED");
     assert.equal(facts.run.kind, "RUN");
     assert.equal(facts.text, "ENDED FAILED FAILED");
+  });
+
+  it("an ended step fact carries its end time apart from recordedAt", () => {
+    const facts = decodeStepFacts(row("TASK", "SUCCEEDED", { taskRunId: RUN_UUID, end: "COMPLETED", endedAt: 1_800_000_000_123_000 }));
+
+    assert.ok(facts.state === "ENDED");
+    assert.equal(facts.recordedAt.getTime(), 1_800_000_000_000);
+    assert.equal(facts.endedAt.getTime(), 1_800_000_000_123);
+  });
+
+  it("an ended step without an end time is a defect that names the step", () => {
+    assert.throws(
+      () => decodeStepFacts(row("TASK", "SUCCEEDED", { taskRunId: RUN_UUID, end: "COMPLETED", endedAt: null })),
+      (error: unknown) => error instanceof HorsiesDefect && /step 3 in SUCCEEDED and named no end time/.test(error.message),
+    );
   });
 
   for (const kind of ["TASK", "INLINE_TASK", "DATABASE_STEP", "CHILD"] as const) {

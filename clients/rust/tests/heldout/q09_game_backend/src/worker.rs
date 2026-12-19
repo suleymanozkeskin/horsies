@@ -59,8 +59,8 @@ pub async fn validate_and_run_worker(database_url: &str, profile_label: &str, wo
     };
 
     match app.ops().check_live().await {
-        Ok(LiveCheckAnswer::LiveCheckPassed) => {}
-        Ok(LiveCheckAnswer::LiveCheckFoundProblems { problems }) => {
+        Ok(LiveCheckAnswer::LiveCheckPassed { .. }) => {}
+        Ok(LiveCheckAnswer::LiveCheckFoundProblems { problems, .. }) => {
             app.close().await;
             return WorkerStartupOutcome {
                 exit_code_number: exit_code_number(WorkerExitCode::DeploymentProblem),

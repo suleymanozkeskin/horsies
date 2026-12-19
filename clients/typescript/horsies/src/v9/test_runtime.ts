@@ -175,7 +175,7 @@ function buildTestRuntimeInstance(
   };
 
   const nativeApp = unwrapSync("CoreTestRuntime.app", () => nativeRt.app());
-  const app = createHorsiesApp(nativeApp, definitions, { replayTestFn, webUiHost: "TEST_RUNTIME" });
+  const app = createHorsiesApp(nativeApp, definitions, { replayTestFn });
 
   const clock: TestClock = {
     async advance(by: Duration): Promise<Ok<Date> | Err<TestClockAdvanceFaults>> {

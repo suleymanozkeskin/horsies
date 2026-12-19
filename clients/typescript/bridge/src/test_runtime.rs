@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use horsies_core::catalog::CodeEnum;
+use horsies_core::client::ClientCore;
 use horsies_core::client::ClientFamily;
 use horsies_core::operations::ops::replay_test::{
     ReplayCouldNotTestGroup, ReplayCouldNotTestReason, ReplayQuarantineGroup, ReplayReachedStep,
@@ -110,6 +111,7 @@ fn runtime_closed_defect() -> ! {
 #[napi]
 pub struct CoreTestRuntime {
     slot: Arc<RwLock<Option<TestRuntime>>>,
+    web_client: Arc<ClientCore>,
 }
 
 #[napi]
@@ -117,7 +119,10 @@ impl CoreTestRuntime {
     #[napi(ts_return_type = "NativeEnvelope<CoreClient>")]
     pub fn app(&self) -> Envelope<CoreClient> {
         sync_call("CoreTestRuntime.app", || {
-            Envelope::Value(CoreClient::from_test_runtime(Arc::clone(&self.slot)))
+            Envelope::Value(CoreClient::from_test_runtime(
+                Arc::clone(&self.slot),
+                Arc::clone(&self.web_client),
+            ))
         })
     }
 
@@ -461,15 +466,19 @@ fn convert_create_outcome(
     result: Result<TestRuntime, TestRuntimeError>,
 ) -> NativeTestRuntimeCreateOutcome {
     match result {
-        Ok(rt) => NativeTestRuntimeCreateOutcome {
-            ok: true,
-            runtime: Some(CoreTestRuntime {
-                slot: Arc::new(RwLock::new(Some(rt))),
-            }),
-            kind: None,
-            problems: None,
-            refusal_meta: None,
-        },
+        Ok(rt) => {
+            let web_client = rt.app_arc();
+            NativeTestRuntimeCreateOutcome {
+                ok: true,
+                runtime: Some(CoreTestRuntime {
+                    slot: Arc::new(RwLock::new(Some(rt))),
+                    web_client,
+                }),
+                kind: None,
+                problems: None,
+                refusal_meta: None,
+            }
+        }
         Err(err) => match err.into_refusal() {
             CreateRefusal::InvalidConfig(invalid) => NativeTestRuntimeCreateOutcome {
                 ok: false,

@@ -13237,6 +13237,7 @@ class CheckLiveReq:
 class CheckLiveAnsPassed:
     definitions: int
     builders_run: int
+    installation: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -13250,6 +13251,7 @@ class CheckLiveAnsProblemsProblemsItem:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CheckLiveAnsProblems:
     problems: tuple[CheckLiveAnsProblemsProblemsItem, ...]
+    installation: str
 
 
 type CheckLiveAns = CheckLiveAnsPassed | CheckLiveAnsProblems
@@ -36902,9 +36904,14 @@ def _dec_CheckLiveAnsPassed(raw: object, dec: WireDecoder) -> CheckLiveAnsPassed
         raise WireDecodeError(f'missing member CheckLiveAnsPassed.builders_run')
     raw_v = obj['builders_run']
     f_builders_run = dec.expect_int(raw_v, 'CheckLiveAnsPassed.builders_run')
+    if 'installation' not in obj:
+        raise WireDecodeError(f'missing member CheckLiveAnsPassed.installation')
+    raw_v = obj['installation']
+    f_installation = dec.expect_str(raw_v, 'CheckLiveAnsPassed.installation')
     return CheckLiveAnsPassed(
         definitions=f_definitions,
         builders_run=f_builders_run,
+        installation=f_installation,
     )
 
 
@@ -36940,8 +36947,13 @@ def _dec_CheckLiveAnsProblems(raw: object, dec: WireDecoder) -> CheckLiveAnsProb
         raise WireDecodeError(f'missing member CheckLiveAnsProblems.problems')
     raw_v = obj['problems']
     f_problems = tuple(_dec_CheckLiveAnsProblemsProblemsItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'CheckLiveAnsProblems.problems'))
+    if 'installation' not in obj:
+        raise WireDecodeError(f'missing member CheckLiveAnsProblems.installation')
+    raw_v = obj['installation']
+    f_installation = dec.expect_str(raw_v, 'CheckLiveAnsProblems.installation')
     return CheckLiveAnsProblems(
         problems=f_problems,
+        installation=f_installation,
     )
 
 

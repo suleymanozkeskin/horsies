@@ -243,8 +243,8 @@ pub async fn watch_fleet_health(app: &Client) -> Result<FleetHealthSnapshot, Fle
     let mut other_live_problems = Vec::new();
 
     match app.ops().check_live().await.map_err(|err| to_ops_error(&err))? {
-        LiveCheckAnswer::LiveCheckPassed => {}
-        LiveCheckAnswer::LiveCheckFoundProblems { problems } => {
+        LiveCheckAnswer::LiveCheckPassed { .. } => {}
+        LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => {
             for problem in problems {
                 let entry = format!("{} on {}: {}", problem.code.text(), problem.subject, problem.detail);
                 match is_mode_disagreement(problem.code) {

@@ -725,6 +725,12 @@ pub(crate) fn step_facts_of(step: &PublicWorkflowStep) -> StepFacts {
             kind,
             run: ended_step_run_of(step, kind),
             recorded_at,
+            ended_at: step.ended_at.unwrap_or_else(|| {
+                defect(
+                    "steps".to_owned(),
+                    format!("the step {number} is ended and has no end time"),
+                )
+            }),
             end: mirror::run_end_kind_of_core(end),
         }),
         None => defect(

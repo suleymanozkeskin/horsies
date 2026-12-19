@@ -73,10 +73,12 @@ def _report_live_check(res: LiveCheckOutcome) -> int:
     """Prints the result of the live check; the exit code says problems (2), findings only (1), none (0) or a transient
     fault (3)."""
     match res:
-        case LiveCheckPassed():
+        case LiveCheckPassed(installation=installation):
+            sys.stdout.write(f'installation id: {installation}\n')
             sys.stdout.write('live check passed\n')
             return EXIT_OK
-        case LiveCheckFoundProblems(problems=problems):
+        case LiveCheckFoundProblems(problems=problems, installation=installation):
+            sys.stdout.write(f'installation id: {installation}\n')
             _print_problems(problems)
             return EXIT_REFUSED if any(p.severity == 'PROBLEM' for p in problems) else EXIT_FINDINGS
         case NotChecked(reason=TransientError() as reason):
@@ -203,7 +205,12 @@ def _cmd_installation_reset(locator: str, current_text: str) -> int:
             sys.stderr.write(f"installation reset outcome unknown: {required_field(out, 'message', 'cli.installation_reset')}\n")
             return EXIT_TRANSIENT
         case 'FAILED':
-            sys.stderr.write(f"installation reset failed: {required_field(out, 'message', 'cli.installation_reset')}\n")
+            message = required_field(out, 'message', 'cli.installation_reset')
+            code = out.get('code')
+            if code is not None:
+                sys.stderr.write(f'installation reset refused ({code}): {message}\n')
+                return EXIT_REFUSED
+            sys.stderr.write(f'installation reset failed: {message}\n')
             return EXIT_TRANSIENT
         case _:
             raise HorsiesDefect('cli.installation_reset', f'the core named the reset outcome {kind!r}')

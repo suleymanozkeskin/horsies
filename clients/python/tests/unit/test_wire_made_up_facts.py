@@ -61,10 +61,6 @@ ALLOWED: dict[Key, str] = {
         'The hook input of a step end holds `end_cause` for the end kinds that have a cause and `outcome` for the others; '
         'each branch reads only the member of its kind.'
     ),
-    ('core/refusals.py', 'decode_refusal_from_record', SiteKind.EMPTY_KEYWORD, "LostWriteWire(new_runs=(), text='', retry=RetryCondition.SAME_CALL_AGAIN, subject=subject, detail=detail, decoder=None)"): (
-        'OPEN: a lost write read from a stored refusal record has no run ids and no text form until the core gives a '
-        'function of the text form (the same open point as `core/lost_calls.py`).'
-    ),
     ('core/outcome_map.py', 'failed_write', SiteKind.IF_EXPRESSION, 'refs_of(lost.new_runs) if refs_of is not None else ()'): (
         'A lost write that names runs and has no `refs_of` is a defect (the line before). With no runs named, the empty '
         'tuple is the true value.'

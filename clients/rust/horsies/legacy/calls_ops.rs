@@ -594,11 +594,11 @@ pub(crate) async fn check_live(link: &Link) -> Result<LiveCheck, ServiceRefusal>
     use horsies_core::operations::wire::families::feed_ops::NoArguments;
 
     match link.run::<CheckLive>(NoArguments {}).await {
-        Ok(CoreLiveCheck::Passed(passed)) => Ok(LiveCheck::Passed(CheckPassed {
+        Ok(CoreLiveCheck::Passed(passed, _installation)) => Ok(LiveCheck::Passed(CheckPassed {
             definitions: passed.definitions,
             builders_run: passed.builders_run,
         })),
-        Ok(CoreLiveCheck::Problems(problems)) => Ok(LiveCheck::Problems(
+        Ok(CoreLiveCheck::Problems(problems, _installation)) => Ok(LiveCheck::Problems(
             problems
                 .problems
                 .problems()
