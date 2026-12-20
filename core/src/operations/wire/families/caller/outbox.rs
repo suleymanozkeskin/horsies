@@ -23,8 +23,9 @@ use crate::broker::outbox::call_names::{
     OutboxWorkflowRerun,
 };
 use crate::broker::outbox::{
-    encode_held_values, encode_outbox_signal_payload, AppOutbox, CallerCommandKind, DeferredVerb,
-    Keying, OutboxError, PayloadBound, RunDefinition,
+    encode_held_values, encode_outbox_signal_payload, signal_target_not_yet_located, AppOutbox,
+    CallerCommandKind, DeferredVerb, HeldCallOrigin, Keying, OutboxError, PayloadBound,
+    RunDefinition,
 };
 use crate::broker::registries::{
     QueueDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind,
@@ -830,10 +831,16 @@ pub(crate) fn signal(
         bound,
     )
     .map_err(|error| BuildFailure::Failed(error.failure(&build_site(CallName::Signal))))?;
-    let payload = encode_outbox_signal_payload(request.run.uuid(), workflow.as_str(), &values)
-        .map_err(|error| {
-            BuildFailure::Failed(OutboxError::from(error).failure(&build_site(CallName::Signal)))
-        })?;
+    let target = signal_target_not_yet_located(request.run.uuid());
+    let payload = encode_outbox_signal_payload(
+        target,
+        Some(workflow.as_str()),
+        &values,
+        HeldCallOrigin::Caller,
+    )
+    .map_err(|error| {
+        BuildFailure::Failed(OutboxError::from(error).failure(&build_site(CallName::Signal)))
+    })?;
     Ok(OutboxRow {
         outbox: outbox.clone(),
         command_id,

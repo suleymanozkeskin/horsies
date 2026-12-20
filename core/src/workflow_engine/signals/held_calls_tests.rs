@@ -684,6 +684,29 @@ async fn a_held_signal_or_start_starts_one_run_then_signals_the_open_run_and_a_d
     assert_eq!(count(&h, runs, third.command_id).await, 0);
 }
 
+/// The apply of a held signal-or-start (the start of its run with the signal, the deepest call
+/// path of the relay in a debug build) runs on threads of half the stack bound of the process
+/// runtime.
+#[tokio::test]
+async fn a_held_signal_or_start_is_applied_on_threads_of_half_the_runtime_stack() {
+    let h = held_fixture().await;
+    let item = keyed_item(&h, "dur.peer", "peer-stack");
+    let call = signal_or_start_call(&item, b"1", SignalDedup::ByRequestId);
+    let held = hold_signal_or_start(&h, None, &call).await;
+    let report = crate::test_support::stack::block_on_with_stack(
+        crate::test_support::stack::HALF_RUNTIME_STACK_BYTES,
+        relay(&h, None),
+    );
+    assert_eq!(report.applied, 1, "{report:?}");
+    assert!(
+        matches!(
+            answer_of(&h, &held).await,
+            CallAnswerOutcome::Applied(AppliedCommandOutcome::RunStartedWithSignal { .. })
+        ),
+        "the held call was applied"
+    );
+}
+
 #[tokio::test]
 async fn a_held_signal_or_start_stores_key_run_ending_and_key_run_ended_inside_its_window() {
     let h = held_fixture().await;

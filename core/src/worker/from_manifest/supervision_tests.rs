@@ -27,6 +27,7 @@ use super::tests::{
 use super::*;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::catalog::RunEndKind;
+use crate::process_runtime::RUNTIME_THREAD_STACK_BYTES;
 use crate::test_support::TestDatabase;
 use crate::worker::error::WorkerError;
 use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
@@ -119,11 +120,9 @@ async fn a_stop_of_the_worker_ends_every_loop_with_no_death() {
     database.drop().await;
 }
 
-/// The stack of a thread of the worker's runtime: tokio's default.
-const RUNTIME_THREAD_STACK_BYTES: usize = 2 * 1024 * 1024;
 /// The stack that the loop holds while it waits for its unit of work: five
-/// eighths of a runtime thread's stack, as the serve frames of a debug build
-/// hold about half of it.
+/// eighths of a runtime thread's stack ([`RUNTIME_THREAD_STACK_BYTES`]), a
+/// model of the serve frames that a worker holds under its service loops.
 const LOOP_STACK_BYTES: usize = RUNTIME_THREAD_STACK_BYTES / 8 * 5;
 /// The stack that the unit of work needs: half of a runtime thread's stack.
 /// Under the loop's stack it overflows the thread; alone it fits.

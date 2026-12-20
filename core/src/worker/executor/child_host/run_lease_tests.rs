@@ -85,6 +85,12 @@ const PROBE_RUNTIME_THREADS: usize = 2;
 const PROBE_TEST: &str = "worker::executor::child_host::run_lease_tests::run_lease_probe";
 /// The descriptor number of the child's socket in the `child-host` probe.
 const PROBE_SOCKET_FD_ENV: &str = "HORSIES_TEST_RUN_LEASE_PROBE_SOCKET_FD";
+/// The stack, in bytes, of the thread that runs the real child host in the `child-host` probe. Not set:
+/// the host runs on the main thread of the probe process.
+const PROBE_HOST_STACK_ENV: &str = "HORSIES_TEST_RUN_LEASE_PROBE_HOST_STACK_BYTES";
+/// The stack of the thread that the Rust client and the TypeScript package start their child host on:
+/// the default stack of a Rust thread (`std::thread::Builder` with no size).
+const CLIENT_HOST_THREAD_STACK_BYTES: usize = 2 * 1024 * 1024;
 /// The most child frames a test reads before the frame it waits for.
 const MAX_CHILD_FRAMES: usize = 64;
 /// The time between two checks of a probe process that may have ended.
@@ -584,7 +590,16 @@ fn child_host_probe(fast_return: bool) {
         socket_fd: fd,
         worker_pid: ProcessId::new(parent_pid).expect("a parent pid in bounds"),
     };
-    let end = run_child_host(app, args);
+    let end = match std::env::var(PROBE_HOST_STACK_ENV) {
+        Err(_) => run_child_host(app, args),
+        Ok(bytes) => std::thread::Builder::new()
+            .name("horsies-child-host".to_owned())
+            .stack_size(bytes.parse().expect("a stack size in bytes"))
+            .spawn(move || run_child_host(app, args))
+            .expect("the host thread starts")
+            .join()
+            .expect("the child host ends without a panic"),
+    };
     if fast_return {
         std::process::exit(end.exit_code());
     }
@@ -659,7 +674,11 @@ fn exit_code_within(process: &mut std::process::Child, bound: Duration) -> Optio
 /// the init frame on the test database `url`, the wait for the ready
 /// frame, then the run frame of the claimed row `task_id` with the lease of
 /// [`SHORT_LEASE_MICROS`] and no renewal. The time counts from that send.
-fn run_child_host_probe(task_id: Uuid, begun_at: DateTime<Utc>) -> ProbeRun {
+fn run_child_host_probe(
+    task_id: Uuid,
+    begun_at: DateTime<Utc>,
+    host_stack_bytes: Option<usize>,
+) -> ProbeRun {
     let (parent, child_end) = UnixStream::pair().expect("a socket pair");
     let child_fd = child_end.as_raw_fd();
     let mut command = std::process::Command::new(std::env::current_exe().expect("the test binary"));
@@ -670,6 +689,9 @@ fn run_child_host_probe(task_id: Uuid, begun_at: DateTime<Utc>) -> ProbeRun {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+    if let Some(bytes) = host_stack_bytes {
+        let _command = command.env(PROBE_HOST_STACK_ENV, bytes.to_string());
+    }
     // SAFETY: the closure runs in the forked child before exec and calls
     // only fcntl, which is async-signal-safe, on a descriptor the child
     // inherited: it clears close-on-exec, so the probe keeps the socket.
@@ -1112,11 +1134,29 @@ async fn a_run_of_the_shared_thread_serve_loop_ends_the_child_at_its_lease() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_child_host_counts_its_runs_for_its_lease_watch() {
     let (task_id, begun_at) = begun_attempt();
-    let run = tokio::task::spawn_blocking(move || run_child_host_probe(task_id, begun_at))
+    let run = tokio::task::spawn_blocking(move || run_child_host_probe(task_id, begun_at, None))
         .await
         .expect("the probe runner does not panic");
     assert_ended_at_lease(
         "child-host",
+        &run,
+        Duration::from_micros(SHORT_LEASE_MICROS),
+    );
+}
+
+/// The real child host runs on the thread that the Rust client and the TypeScript package start it on
+/// (the default stack of a Rust thread, in a debug build): it boots, serves a run, and ends at the lease.
+/// A stack that is too small ends the probe by a signal, not by the lease code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_child_host_serves_a_run_on_the_thread_that_the_clients_start_it_on() {
+    let (task_id, begun_at) = begun_attempt();
+    let run = tokio::task::spawn_blocking(move || {
+        run_child_host_probe(task_id, begun_at, Some(CLIENT_HOST_THREAD_STACK_BYTES))
+    })
+    .await
+    .expect("the probe runner does not panic");
+    assert_ended_at_lease(
+        "child-host-on-a-client-thread",
         &run,
         Duration::from_micros(SHORT_LEASE_MICROS),
     );

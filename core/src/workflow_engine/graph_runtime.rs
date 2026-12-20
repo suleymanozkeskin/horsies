@@ -46,7 +46,7 @@ use crate::workflow_engine::hooks::target_ids::{
     check_end_hook_declaration, EndHookDeclarationRefusal,
 };
 use crate::workflow_engine::join_tree::{
-    required_succeeded_nodes_in_tree, validate_end_join_tree, validate_node_join_tree,
+    validate_end_join_tree, validate_node_join_tree, StepGuarantee, StepGuarantees,
 };
 pub use crate::workflow_engine::join_tree::{GraphJoinMember, GraphJoinTree};
 use crate::workflow_engine::start::WorkflowStartDeadline;
@@ -1205,6 +1205,7 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
     }
 
     // Validate per-node dataflow bindings, static input collisions, and run-limit fields.
+    let mut guarantees = StepGuarantees::new(&node_by_seq);
     if is_acyclic {
         for node in &bp.nodes {
             let bindings = node.kind.input_bindings();
@@ -1230,10 +1231,11 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                 .waits_for
                 .as_ref()
                 .map_or_else(HashSet::new, GraphJoinTree::leaf_step_seqs);
-            let expanded_join_deps = expanded_join_members(&direct_deps, &node_by_seq);
-            let guaranteed_succeeded = node.waits_for.as_ref().map_or_else(BTreeSet::new, |tree| {
-                required_succeeded_nodes_in_tree(tree, &node_by_seq, &mut HashSet::new())
-            });
+            // The expansion walks every Join node below the node: only a node with bindings reads it.
+            let expanded_join_deps = match bindings.is_empty() {
+                true => HashSet::new(),
+                false => expanded_join_members(&direct_deps, &node_by_seq),
+            };
 
             let mut seen_fields: HashSet<&str> = HashSet::with_capacity(bindings.len());
             for binding in bindings {
@@ -1264,6 +1266,10 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                         let produces = source.kind.produces_value();
                         let is_dependency =
                             direct_deps.contains(&src) || expanded_join_deps.contains(&src);
+                        let guarantee = match (produces, is_dependency) {
+                            (true, true) => Some(node_guarantees_step(&mut guarantees, node, src)),
+                            (false, _) | (true, false) => None,
+                        };
                         let problem = match (produces, is_dependency) {
                             (false, _) => {
                                 Some(GraphValidationProblem::ValueBindingOfNodeWithoutValue {
@@ -1279,7 +1285,7 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                                     source_step_seq: src,
                                 })
                             }
-                            (true, true) if !guaranteed_succeeded.contains(&src) => {
+                            (true, true) if guarantee == Some(StepGuarantee::NotGuaranteed) => {
                                 Some(GraphValidationProblem::ValueBindingNotGuaranteedSucceeded {
                                     step_seq: node.step_seq,
                                     field: field.to_owned(),
@@ -1346,12 +1352,8 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                 }
                 Some(_) => {
                     if is_acyclic {
-                        let required = required_succeeded_nodes_in_tree(
-                            &bp.end.completes_when,
-                            &node_by_seq,
-                            &mut HashSet::new(),
-                        );
-                        if !required.contains(&out_seq) {
+                        let required = guarantees.tree_guarantees(&bp.end.completes_when, out_seq);
+                        if required == StepGuarantee::NotGuaranteed {
                             problems.push(GraphValidationProblem::OutputNodeNotRequiredByEndJoin {
                                 output_step_seq: out_seq,
                             });
@@ -1366,6 +1368,19 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
         Ok(())
     } else {
         Err(problems)
+    }
+}
+
+/// Whether the `waits_for` tree of `node` guarantees that step `source` has
+/// `Succeeded`. A node with no tree guarantees nothing. Pure.
+fn node_guarantees_step(
+    guarantees: &mut StepGuarantees<'_, '_>,
+    node: &GraphNodeSpec,
+    source: i32,
+) -> StepGuarantee {
+    match &node.waits_for {
+        Some(tree) => guarantees.tree_guarantees(tree, source),
+        None => StepGuarantee::NotGuaranteed,
     }
 }
 
