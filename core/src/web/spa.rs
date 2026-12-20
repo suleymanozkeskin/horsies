@@ -125,6 +125,10 @@ pub(crate) fn escape_html_attribute(text: &str) -> String {
     escaped
 }
 
+/// The page with its base element first in `<head>`, so that every relative
+/// reference of the page (the `./assets/` script and style) resolves against
+/// the base; the runtime config and the custom stylesheet link come last in
+/// `<head>`. A page with no `<head>` element gets the three at its end. Pure.
 pub(crate) fn inject(index_html: &str, base_path: &str, custom_css_url: Option<&str>) -> String {
     let base_path = normalize_base_path(base_path);
     let api_base = if base_path == "/" {
@@ -133,10 +137,11 @@ pub(crate) fn inject(index_html: &str, base_path: &str, custom_css_url: Option<&
         format!("{base_path}/api")
     };
     let runtime = runtime_config_json(&base_path, &api_base);
-    let mut block = format!(
-        "<base href=\"{}\"><script>window.__HORSIES_UI__ = {runtime}</script>",
+    let base = format!(
+        "<base href=\"{}\">",
         escape_html_attribute(&base_href(&base_path)),
     );
+    let mut block = format!("<script>window.__HORSIES_UI__ = {runtime}</script>");
     if let Some(url) = custom_css_url {
         block.push_str(&format!(
             "<link rel=\"stylesheet\" href=\"{}\">",
@@ -144,14 +149,17 @@ pub(crate) fn inject(index_html: &str, base_path: &str, custom_css_url: Option<&
         ));
     }
 
-    if let Some(position) = head_close_position(index_html) {
-        let mut injected = String::with_capacity(index_html.len() + block.len());
-        injected.push_str(&index_html[..position]);
-        injected.push_str(&block);
-        injected.push_str(&index_html[position..]);
-        injected
-    } else {
-        format!("{index_html}{block}")
+    match head_positions(index_html) {
+        HeadPositions::Found { opened, closing } => {
+            let mut injected = String::with_capacity(index_html.len() + base.len() + block.len());
+            injected.push_str(&index_html[..opened]);
+            injected.push_str(&base);
+            injected.push_str(&index_html[opened..closing]);
+            injected.push_str(&block);
+            injected.push_str(&index_html[closing..]);
+            injected
+        }
+        HeadPositions::NoHead => format!("{index_html}{base}{block}"),
     }
 }
 
@@ -195,8 +203,55 @@ pub(crate) fn ascii_json_text(text: &str) -> String {
     written
 }
 
-fn head_close_position(index_html: &str) -> Option<usize> {
+/// Where the `<head>` element of a page is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeadPositions {
+    /// `opened` is the offset just after the opening tag, `closing` the
+    /// offset of the closing tag; `opened` is not above `closing`.
+    Found { opened: usize, closing: usize },
+    /// The page has no opening tag of a head followed by a closing tag.
+    NoHead,
+}
+
+/// The positions of the first `<head ...>` opening tag and of the closing
+/// tag that follows it. The tag names are read without regard to case; a
+/// `<header>` element is not a head. Pure.
+fn head_positions(index_html: &str) -> HeadPositions {
     let lower = index_html.to_ascii_lowercase();
+    let Some(opened) = head_open_end(&lower) else {
+        return HeadPositions::NoHead;
+    };
+    match head_close_position(&lower[opened..]) {
+        Some(relative) => HeadPositions::Found {
+            opened,
+            closing: opened + relative,
+        },
+        None => HeadPositions::NoHead,
+    }
+}
+
+/// The offset just after the first `<head` opening tag of `lower` (a page in
+/// lower case), or none. The name must end at whitespace, `/` or `>`. Pure.
+fn head_open_end(lower: &str) -> Option<usize> {
+    let mut offset = 0;
+    while let Some(relative) = lower[offset..].find("<head") {
+        let name_end = offset + relative + "<head".len();
+        let ends_name = matches!(
+            lower.as_bytes().get(name_end),
+            Some(b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c')
+        );
+        if ends_name {
+            let close = lower[name_end..].find('>')?;
+            return Some(name_end + close + 1);
+        }
+        offset = name_end;
+    }
+    None
+}
+
+/// The offset of the first `</head>` of `lower` (a page in lower case), or
+/// none. Pure.
+fn head_close_position(lower: &str) -> Option<usize> {
     let mut offset = 0;
     while let Some(relative) = lower[offset..].find("</head") {
         let position = offset + relative;
@@ -233,6 +288,58 @@ mod tests {
     use super::{ascii_json_text, inject, runtime_config_json, safe_asset_path};
 
     const EMPTY_PAGE: &str = "<html><head></head><body></body></html>";
+
+    /// The page that a build of the web UI writes: the script and the style
+    /// are named in `<head>` as `./assets/...`.
+    const BUILT_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"UTF-8\" />\
+        <script type=\"module\" crossorigin src=\"./assets/index-1a2b.js\"></script>\
+        <link rel=\"stylesheet\" crossorigin href=\"./assets/index-3c4d.css\">\
+        </head><body><div id=\"root\"></div></body></html>";
+
+    #[test]
+    fn the_base_element_comes_before_every_reference_to_an_asset() {
+        for (base_path, custom_css) in [("/", None), ("/ops", Some("/brand.css"))] {
+            let page = inject(BUILT_PAGE, base_path, custom_css);
+            let base_at = page.find("<base href=").expect("the base is injected");
+            let first_asset_at = page.find("./assets/").expect("the page names its assets");
+            let head_open_at = page.find("<head>").expect("the page keeps its head");
+            assert_eq!(base_at, head_open_at + "<head>".len(), "{page}");
+            assert!(base_at < first_asset_at, "{page}");
+        }
+    }
+
+    #[test]
+    fn the_config_and_the_link_stay_last_in_the_head_after_the_assets() {
+        let page = inject(BUILT_PAGE, "/", Some("/brand.css"));
+        let last_asset_at = page.rfind("./assets/").expect("the page names its assets");
+        let config_at = page.find("window.__HORSIES_UI__").expect("the config");
+        let link_at = page.find("/brand.css").expect("the link");
+        let head_close_at = page.find("</head>").expect("the page keeps its head");
+        assert!(last_asset_at < config_at && config_at < link_at, "{page}");
+        assert!(link_at < head_close_at, "{page}");
+    }
+
+    #[test]
+    fn a_head_tag_with_attributes_and_capitals_gets_the_base_after_its_opening_tag() {
+        let page = inject(
+            "<HTML><HEAD lang=\"en\"><script src=\"./assets/a.js\"></script></HEAD></HTML>",
+            "/",
+            None,
+        );
+        assert!(
+            page.starts_with("<HTML><HEAD lang=\"en\"><base href=\"/\"><script src="),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn a_header_element_is_not_the_head_and_a_page_without_a_head_gets_everything_at_its_end() {
+        let page = inject("<header>top</header>", "/", None);
+        assert!(
+            page.starts_with("<header>top</header><base href=\"/\"><script>"),
+            "{page}"
+        );
+    }
 
     #[test]
     fn custom_css_url_is_escaped_in_the_link_attribute() {
