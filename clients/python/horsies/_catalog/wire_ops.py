@@ -3078,7 +3078,7 @@ class SendTaskReqItem:
     input: bytes
     priority: int | None = None
     queue: str | None = None
-    retention: SendTaskReqItemRetention
+    retention: SendTaskReqItemRetention | None = None
     due: SendTaskReqItemDue
     deadline: SendTaskReqItemDeadline | None = None
     key: SendTaskReqItemKey | None = None
@@ -3245,7 +3245,7 @@ class SendTaskBatchReqItemsItem:
     input: bytes
     priority: int | None = None
     queue: str | None = None
-    retention: SendTaskBatchReqItemsItemRetention
+    retention: SendTaskBatchReqItemsItemRetention | None = None
     due: SendTaskBatchReqItemsItemDue
     deadline: SendTaskBatchReqItemsItemDeadline | None = None
     key: SendTaskBatchReqItemsItemKey | None = None
@@ -4894,7 +4894,7 @@ class SendTaskInCallerReqCallItem:
     input: bytes
     priority: int | None = None
     queue: str | None = None
-    retention: SendTaskInCallerReqCallItemRetention
+    retention: SendTaskInCallerReqCallItemRetention | None = None
     due: SendTaskInCallerReqCallItemDue
     deadline: SendTaskInCallerReqCallItemDeadline | None = None
     key: SendTaskInCallerReqCallItemKey | None = None
@@ -5553,7 +5553,7 @@ class SendTaskBatchInCallerReqCallItemsItem:
     input: bytes
     priority: int | None = None
     queue: str | None = None
-    retention: SendTaskBatchInCallerReqCallItemsItemRetention
+    retention: SendTaskBatchInCallerReqCallItemsItemRetention | None = None
     due: SendTaskBatchInCallerReqCallItemsItemDue
     deadline: SendTaskBatchInCallerReqCallItemsItemDeadline | None = None
     key: SendTaskBatchInCallerReqCallItemsItemKey | None = None
@@ -14674,7 +14674,8 @@ def _enc_SendTaskReqItem(val: SendTaskReqItem, enc: WireEncoder) -> dict[str, ob
         obj['priority'] = v
     if (v := val.queue) is not None:
         obj['queue'] = v
-    obj['retention'] = _enc_SendTaskReqItemRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_SendTaskReqItemRetention(v, enc)
     obj['due'] = _enc_SendTaskReqItemDue(val.due, enc)
     if (v := val.deadline) is not None:
         obj['deadline'] = _enc_SendTaskReqItemDeadline(v, enc)
@@ -15010,7 +15011,8 @@ def _enc_SendTaskBatchReqItemsItem(val: SendTaskBatchReqItemsItem, enc: WireEnco
         obj['priority'] = v
     if (v := val.queue) is not None:
         obj['queue'] = v
-    obj['retention'] = _enc_SendTaskBatchReqItemsItemRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_SendTaskBatchReqItemsItemRetention(v, enc)
     obj['due'] = _enc_SendTaskBatchReqItemsItemDue(val.due, enc)
     if (v := val.deadline) is not None:
         obj['deadline'] = _enc_SendTaskBatchReqItemsItemDeadline(v, enc)
@@ -18603,7 +18605,8 @@ def _enc_SendTaskInCallerReqCallItem(val: SendTaskInCallerReqCallItem, enc: Wire
         obj['priority'] = v
     if (v := val.queue) is not None:
         obj['queue'] = v
-    obj['retention'] = _enc_SendTaskInCallerReqCallItemRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_SendTaskInCallerReqCallItemRetention(v, enc)
     obj['due'] = _enc_SendTaskInCallerReqCallItemDue(val.due, enc)
     if (v := val.deadline) is not None:
         obj['deadline'] = _enc_SendTaskInCallerReqCallItemDeadline(v, enc)
@@ -19883,7 +19886,8 @@ def _enc_SendTaskBatchInCallerReqCallItemsItem(val: SendTaskBatchInCallerReqCall
         obj['priority'] = v
     if (v := val.queue) is not None:
         obj['queue'] = v
-    obj['retention'] = _enc_SendTaskBatchInCallerReqCallItemsItemRetention(val.retention, enc)
+    if (v := val.retention) is not None:
+        obj['retention'] = _enc_SendTaskBatchInCallerReqCallItemsItemRetention(v, enc)
     obj['due'] = _enc_SendTaskBatchInCallerReqCallItemsItemDue(val.due, enc)
     if (v := val.deadline) is not None:
         obj['deadline'] = _enc_SendTaskBatchInCallerReqCallItemsItemDeadline(v, enc)

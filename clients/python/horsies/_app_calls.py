@@ -232,8 +232,11 @@ async def _run(core: _AsyncWire, built: tuple[bytes, bytes] | InvalidCall[Any], 
 
 
 def _queue_name_for_task(task: Task[Any, Any, Any], queue: Queue | None) -> str:
-    # SAFETY: `_execution` holds the resolved queue of the task definition; no public property exposes it.
-    return queue.name if queue is not None else task._execution.queue.name  # pyright: ignore[reportPrivateUsage]
+    if queue is not None:
+        return queue.name
+    # SAFETY: `_execution` holds the resolved queue of a queued task; a database step task has none.
+    execution: Any = getattr(task, '_execution', None)
+    return execution.queue.name if execution is not None else '(unknown)'
 
 
 def _queue_name_for_batch(task: Task[Any, Any, Any], items: Sequence[SendItem[Any] | KeyedSendItem[Any]]) -> str:
