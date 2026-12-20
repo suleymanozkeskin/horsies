@@ -1,9 +1,9 @@
 """Fault Row L10: Poison task (``os._exit(1)``) with ``max_retries=20``.
 
 Verifies that a task whose body kills its child process on every attempt ends
-``FAILED`` (``WORKER_CRASHED``) after exactly 21 dense attempts (``1..=21``),
-and that the worker parent stays alive and healthy enough to run a follow-up
-healthcheck task immediately afterward.
+``FAILED`` (``ATTEMPT_CRASHED_ITS_CHILD_PROCESS``) after exactly 21 dense attempts
+(``1..=21``), and that the worker parent stays alive and healthy enough to run a
+follow-up healthcheck task immediately afterward.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from typing import Final
 
 import pytest
 
-from horsies import is_ok
+from faults.tier1.harness.compat_api import is_ok, send_task
 
 from faults.tier1.app import instance
 from faults.tier1.app.instance import fault_l10_poison
@@ -35,7 +35,7 @@ async def test_l10_poison_task(fault_env: FaultEnv) -> None:
     run_id = fault_env.new_run_id('l10')
     await fault_env.start_worker_ready()
 
-    sent = await fault_l10_poison.send_async(run_id=run_id)
+    sent = await send_task(fault_l10_poison, run_id=run_id)
     assert is_ok(sent), sent
     handle = sent.ok_value
     poison_id = str(handle.task_id)
@@ -75,9 +75,9 @@ async def test_l10_poison_task(fault_env: FaultEnv) -> None:
     record = RowRecord(
         row='L10',
         fault='Poison task calling os._exit(1) with max_retries=20',
-        invariant=f'Ends FAILED (WORKER_CRASHED) after {EXPECTED_ATTEMPTS} dense attempts; worker survives and runs follow-up task',
+        invariant=f'Ends FAILED (ATTEMPT_CRASHED_ITS_CHILD_PROCESS) after {EXPECTED_ATTEMPTS} dense attempts; worker survives and runs follow-up task',
         clients='Python',
-        precondition='ISOLATED execution mode with retry_for=[OperationalCode.WORKER_CRASHED]',
+        precondition='ISOLATED execution mode with Retry.on=(BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS,)',
         verdict=decision.verdict,
         calibrated=False,
         summary=summary,
