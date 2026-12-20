@@ -729,10 +729,17 @@ mod widened_for_tests {
     /// limit of the test workers, so an inline step of it is allowed.
     const WIDENED_TIMEOUT_MICROS: i64 = 30_000_000;
 
-    /// The default retention of a widened fixture: 7 days, the default of
-    /// the definitions.
-    fn widened_default_retention() -> DeclaredRetention {
-        DeclaredRetention::Days(7.into())
+    /// The retention that a widened fixture names for the runs of `family`:
+    /// the retention of the first class of that family that the app declares
+    /// (the check refuses a retention that no class lists), and 7 days, the
+    /// default of the definitions, for an app that declares none.
+    fn widened_retention(defs: &AppDefinitions, family: RetentionFamily) -> DeclaredRetention {
+        defs.retention_classes
+            .iter()
+            .find(|class| class.family == family)
+            .map_or(DeclaredRetention::Days(7.into()), |class| {
+                retention_of(class.kind)
+            })
     }
 
     fn retention_of(kind: RetentionKind) -> DeclaredRetention {
@@ -763,7 +770,10 @@ mod widened_for_tests {
         }
     }
 
-    fn task_of(task: &crate::broker::registries::TaskDeclaration) -> DeclaredTask {
+    fn task_of(
+        retention: &DeclaredRetention,
+        task: &crate::broker::registries::TaskDeclaration,
+    ) -> DeclaredTask {
         let placement = match &task.placement {
             TaskPlacement::Queued {
                 queue_name,
@@ -775,7 +785,7 @@ mod widened_for_tests {
                 run_limit: run_limit.clone(),
                 cancel_grace: DeclaredCancelGrace::NotSet,
                 on_stop_request: DeclaredOnStopRequest::NotSet,
-                retention: Some(widened_default_retention()),
+                retention: Some(retention.clone()),
             },
             TaskPlacement::DatabaseStep => DeclaredTaskPlacement::DatabaseStep,
         };
@@ -790,6 +800,7 @@ mod widened_for_tests {
     }
 
     fn version_of(
+        retention: &DeclaredRetention,
         version: &crate::broker::registries::WorkflowVersionDeclaration,
     ) -> DeclaredWorkflowVersion {
         let body = match &version.body {
@@ -811,7 +822,7 @@ mod widened_for_tests {
             wake_up_priority: Some(version.wake_up_priority.into()),
             execution_mode: version.execution_mode,
             run_limit: version.run_limit.clone(),
-            retention: Some(widened_default_retention()),
+            retention: Some(retention.clone()),
             run_deadline: match version.run_deadline {
                 crate::broker::registries::WorkflowRunDeadline::AfterDue(length) => {
                     DeclaredRunDeadline::AfterDueMicros(DeclaredNumber::microseconds_of(length))
@@ -873,6 +884,8 @@ mod widened_for_tests {
         /// a timeout of 30 seconds, no retry, no cancel grace and no error code
         /// (the narrow form holds only the stored text of its options).
         pub(crate) fn widened_for_test(defs: &AppDefinitions) -> Self {
+            let task_retention = widened_retention(defs, RetentionFamily::Task);
+            let workflow_retention = widened_retention(defs, RetentionFamily::Workflow);
             let cluster = &defs.cluster_settings;
             let (cap_limit, cap_stripes) = match cluster.cluster_cap {
                 Some(ClusterCapDeclaration { limit, stripes }) => (Some(limit), stripes),
@@ -896,7 +909,7 @@ mod widened_for_tests {
                         retention: retention_of(class.kind),
                     })
                     .collect(),
-                default_retention: Some(widened_default_retention()),
+                default_retention: Some(task_retention.clone()),
                 error_codes: defs.error_codes.clone(),
                 run_limits: defs
                     .run_limits
@@ -912,7 +925,11 @@ mod widened_for_tests {
                         scope: limit.scope,
                     })
                     .collect(),
-                tasks: defs.tasks.iter().map(task_of).collect(),
+                tasks: defs
+                    .tasks
+                    .iter()
+                    .map(|task| task_of(&task_retention, task))
+                    .collect(),
                 workflows: defs
                     .workflows
                     .iter()
@@ -930,7 +947,11 @@ mod widened_for_tests {
                         published_value_names: workflow.published_value_names.clone(),
                     })
                     .collect(),
-                workflow_versions: defs.workflow_versions.iter().map(version_of).collect(),
+                workflow_versions: defs
+                    .workflow_versions
+                    .iter()
+                    .map(|version| version_of(&workflow_retention, version))
+                    .collect(),
                 code_schedules: defs.code_schedules.iter().map(schedule_of).collect(),
                 cluster_settings: DeclaredClusterSettings {
                     stored_value_limit: cluster.stored_value_limit.into(),
