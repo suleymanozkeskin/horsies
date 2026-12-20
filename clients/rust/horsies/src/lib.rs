@@ -311,6 +311,7 @@ pub use runs::*;
 pub use testing::*;
 
 mod panics;
+mod producer_metrics;
 mod trace_context;
 
 /// The panic payload of a programmer defect or a catastrophic failure. It is never returned. Examples: a second

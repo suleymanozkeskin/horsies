@@ -136,12 +136,14 @@ class ProducerMetrics:
 
     __slots__ = (
         '_enabled',
+        '_provider',
         '_task_sent',
         '_task_send_duration',
         '_workflow_started',
         '_workflow_start_duration',
     )
     _enabled: bool
+    _provider: object
     _task_sent: Any
     _task_send_duration: Any
     _workflow_started: Any
@@ -149,12 +151,20 @@ class ProducerMetrics:
 
     def __init__(self) -> None:
         self._enabled = False
+        self._provider = None
         self._task_sent = None
         self._task_send_duration = None
         self._workflow_started = None
         self._workflow_start_duration = None
+        _ = self._ensure_instruments()
+
+    def _ensure_instruments(self) -> bool:
         try:
             metrics: Any = importlib.import_module('opentelemetry.metrics')
+            get_provider: Any = getattr(metrics, 'get_meter_provider', None)
+            provider: object = get_provider() if callable(get_provider) else None
+            if self._enabled and (provider is None or provider is self._provider):
+                return True
 
             meter: Any = metrics.get_meter('horsies')
             self._task_sent = meter.create_counter(
@@ -179,42 +189,62 @@ class ProducerMetrics:
                 description=pm.WORKFLOW_START_DURATION_DESCRIPTION,
                 explicit_bucket_boundaries_advisory=list(pm.WORKFLOW_START_DURATION_BUCKET_BOUNDS_SECONDS),
             )
+            self._provider = provider
             self._enabled = True
+            return True
         except Exception:
             self._enabled = False
+            self._provider = None
+            return False
 
     def start_timer(self) -> float:
         return time.perf_counter()
 
     # SAFETY: `outcome` is the result of a send, in any of its variants; `_result_label` tests each variant.
     def record_task_send(self, task_name: str, queue_name: str, outcome: object, started_at: float) -> None:
-        if not self._enabled:
+        if not self._ensure_instruments():
             return
-        attrs = {
+        counter_attrs = {
             pm.TASK_ATTRIBUTE: task_name,
             pm.QUEUE_ATTRIBUTE: queue_name,
             pm.RESULT_ATTRIBUTE: _result_label(outcome),
         }
+        duration_attrs = {
+            pm.QUEUE_ATTRIBUTE: queue_name,
+        }
         elapsed = max(0.0, time.perf_counter() - started_at)
         try:
-            self._task_sent.add(1, attrs)
-            self._task_send_duration.record(elapsed, attrs)
+            self._task_sent.add(1, counter_attrs)
+            self._task_send_duration.record(elapsed, duration_attrs)
         # kein-slop: ignore[no-swallowed-failure] -- the OpenTelemetry SDK of the user must never fail a send; the instruments belong to the user's exporter
         except Exception:  # noqa: S110 -- the reason is on the kein-slop suppression line above
             pass
 
     # SAFETY: `outcome` is the result of a start, in any of its variants; `_result_label` tests each variant.
     def record_workflow_start(self, workflow_name: str, outcome: object, started_at: float) -> None:
-        if not self._enabled:
+        if not self._ensure_instruments():
             return
-        attrs = {
+        counter_attrs = {
             pm.WORKFLOW_ATTRIBUTE: workflow_name,
             pm.RESULT_ATTRIBUTE: _result_label(outcome),
         }
+        duration_attrs = {
+            pm.WORKFLOW_ATTRIBUTE: workflow_name,
+        }
         elapsed = max(0.0, time.perf_counter() - started_at)
         try:
-            self._workflow_started.add(1, attrs)
-            self._workflow_start_duration.record(elapsed, attrs)
+            self._workflow_started.add(1, counter_attrs)
+            self._workflow_start_duration.record(elapsed, duration_attrs)
         # kein-slop: ignore[no-swallowed-failure] -- the OpenTelemetry SDK of the user must never fail a workflow start; the instruments belong to the user's exporter
         except Exception:  # noqa: S110 -- the reason is on the kein-slop suppression line above
             pass
+
+
+_producer_metrics_slot: list[ProducerMetrics] = []
+
+
+def get_producer_metrics() -> ProducerMetrics:
+    """Returns the process-wide lazy producer metrics recorder."""
+    if not _producer_metrics_slot:
+        _producer_metrics_slot.append(ProducerMetrics())
+    return _producer_metrics_slot[0]
