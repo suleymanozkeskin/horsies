@@ -11,7 +11,7 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use uuid::Uuid;
 
@@ -30,7 +30,7 @@ use crate::refusal::RegisteredName;
 use crate::workflow_engine::durable::origin::{OriginFacts, RunLineage};
 use crate::workflow_engine::graph_runtime::GraphBuilder;
 use crate::workflow_engine::graph_runtime::{
-    encode_graph_shape, GraphBlueprint, GraphBuildContext, ShapeNodeMeta,
+    encode_graph_shape, GraphBlueprint, GraphBuildContext, GraphNodeKind, ShapeNodeMeta,
 };
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 
@@ -319,9 +319,11 @@ async fn schedule_input_findings(
     Ok(findings)
 }
 
-/// The shape of `blueprint` and the stored shape, compared without the hook
-/// target ids (a registry fact that the blueprint does not hold). `true`: the
-/// shapes are equal.
+/// The shape of `blueprint` and the stored shape, compared without two
+/// registry facts that the blueprint does not hold: the hook target ids, and
+/// the version that the build pinned into a child node that names no version
+/// (the newest registered version at the build). A child node that names its
+/// version compares that version. `true`: the shapes are equal.
 fn shape_equals_blueprint(
     blueprint: &GraphBlueprint,
     stored: (&[u8], &[u8], &[u8]),
@@ -330,13 +332,42 @@ fn shape_equals_blueprint(
     let mut nodes: Vec<ShapeNodeMeta> = serde_json::from_slice(stored.0).map_err(|cause| {
         BrokerError::HistoryReadContract(format!("a stored graph shape does not decode: {cause}"))
     })?;
+    let children_with_no_version = children_with_no_version(blueprint);
     for node in &mut nodes {
         node.hook_target_ids.clear();
+        match &mut node.kind {
+            GraphNodeKind::ChildWorkflow(spec)
+                if children_with_no_version.contains(&node.step_seq) =>
+            {
+                spec.version = None;
+            }
+            GraphNodeKind::Task(_)
+            | GraphNodeKind::ChildWorkflow(_)
+            | GraphNodeKind::Sleep(_)
+            | GraphNodeKind::SignalWait(_)
+            | GraphNodeKind::Join => {}
+        }
     }
     let stored_nodes = serde_json::to_vec(&nodes).map_err(|cause| {
         BrokerError::HistoryReadContract(format!("a stored graph shape does not encode: {cause}"))
     })?;
     Ok(rebuilt.nodes == stored_nodes && rebuilt.edges == stored.1 && rebuilt.policy == stored.2)
+}
+
+/// The step numbers of the child nodes of `blueprint` that name no version.
+fn children_with_no_version(blueprint: &GraphBlueprint) -> BTreeSet<i32> {
+    blueprint
+        .nodes
+        .iter()
+        .filter_map(|node| match &node.kind {
+            GraphNodeKind::ChildWorkflow(spec) if spec.version.is_none() => Some(node.step_seq),
+            GraphNodeKind::Task(_)
+            | GraphNodeKind::ChildWorkflow(_)
+            | GraphNodeKind::Sleep(_)
+            | GraphNodeKind::SignalWait(_)
+            | GraphNodeKind::Join => None,
+        })
+        .collect()
 }
 
 /// Resolves the typed root origin from the joined root columns of

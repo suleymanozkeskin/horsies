@@ -1681,13 +1681,16 @@ async fn a_stored_data_schedule_input_that_the_target_type_rejects_is_schedule_s
 
 fn child_graph(task: &str) -> GraphBlueprint {
     let _ = task;
+    child_graph_of_version(None)
+}
+
+/// One child node of `wf.child`: `version` `None` starts the newest
+/// registered version (the build pins it into the stored shape).
+fn child_graph_of_version(version: Option<i16>) -> GraphBlueprint {
+    let mut child = GraphChildNodeSpec::new("wf.child");
+    child.version = version;
     GraphBlueprint {
-        nodes: vec![GraphNodeSpec::child(
-            1,
-            "call",
-            GraphChildNodeSpec::new("wf.child"),
-            vec![],
-        )],
+        nodes: vec![GraphNodeSpec::child(1, "call", child, vec![])],
         end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
     }
 }
@@ -1710,7 +1713,18 @@ async fn a_builder_that_gives_another_shape_for_a_pending_child_is_builder_with_
         Arc::new(|_ctx: &GraphBuildContext| Ok(child_graph("same")));
     let other_builder: Arc<dyn GraphBuilder> =
         Arc::new(|_ctx: &GraphBuildContext| Ok(one_task_graph()));
-    for (builder, expected) in [(same_builder, false), (other_builder, true)] {
+    // The build pinned version 1 (the newest registered) into the child node:
+    // naming version 1 gives the same shape, naming version 2 another one.
+    let same_version_builder: Arc<dyn GraphBuilder> =
+        Arc::new(|_ctx: &GraphBuildContext| Ok(child_graph_of_version(Some(1))));
+    let other_version_builder: Arc<dyn GraphBuilder> =
+        Arc::new(|_ctx: &GraphBuildContext| Ok(child_graph_of_version(Some(2))));
+    for (builder, expected) in [
+        (same_builder, false),
+        (other_builder, true),
+        (same_version_builder, false),
+        (other_version_builder, true),
+    ] {
         let host = host_with(
             StoredValueOwner::TaskOutcome(name("unused")),
             vec![(key.clone(), builder)],
