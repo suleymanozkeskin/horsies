@@ -25,8 +25,7 @@ mod walk;
 mod tests;
 
 use horsies_core::frame_protocol::MAX_BODY_BYTES;
-use horsies_core::values::STORED_VALUE_MAXIMUM;
-use horsies_core::MAX_VALUE_JSON_DEPTH;
+use horsies_core::values::{MAX_VALUE_JSON_DEPTH, STORED_VALUE_MAXIMUM};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};

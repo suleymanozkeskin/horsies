@@ -61,6 +61,9 @@ use LiveCheckProblems
 use OmittedProblems
 use ProblemList
 use ProblemListRefused
+use RecordLiteralField
+use RecordMemberShape
+use RecordUnionDeclaration
 use RetryCodeDeclaration
 use WakeUpTimeLimit
 use check_client

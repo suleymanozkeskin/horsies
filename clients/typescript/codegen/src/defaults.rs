@@ -22,10 +22,9 @@ use horsies_core::testing::{
     DEFAULT_WAKE_UP_CRASH_LIMIT, RUN_UNTIL_IDLE_STEPS_MAXIMUM, RUN_UNTIL_IDLE_STEPS_MINIMUM,
 };
 use horsies_core::values::{
-    KEY_TEXT_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM, OUTPUT_CHUNK_BYTES_MAXIMUM,
-    RECORDED_VALUE_MAXIMUM, STORED_VALUE_MAXIMUM,
+    KEY_TEXT_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM, MAX_VALUE_JSON_DEPTH,
+    OUTPUT_CHUNK_BYTES_MAXIMUM, RECORDED_VALUE_MAXIMUM, STORED_VALUE_MAXIMUM,
 };
-use horsies_core::MAX_VALUE_JSON_DEPTH;
 
 use crate::output::{catalog_file, GeneratedFile};
 use crate::ts_text::{bigint_literal, integer_literal, is_safe_integer, module_text};

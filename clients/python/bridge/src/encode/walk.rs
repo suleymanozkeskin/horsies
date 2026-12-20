@@ -24,7 +24,7 @@
 //! from the stack when it ends the step: the walk keeps no path on the way
 //! down, so the position costs nothing for a value that is written.
 
-use horsies_core::MAX_VALUE_JSON_DEPTH;
+use horsies_core::values::MAX_VALUE_JSON_DEPTH;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::ffi;
 use pyo3::prelude::*;
