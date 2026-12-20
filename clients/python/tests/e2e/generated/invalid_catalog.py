@@ -148,6 +148,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     'OBSERVED_RUN_NOT_IN_DEFINITIONS': 'tried: the unlisted run of a child (`start_child`, `run_child`) gives `STEP_CALL_NOT_IN_DEFINITIONS`; the observed-run code needs a read of another run that the client scan does not name',
     'RUN_LIMIT_KEY_IS_NODE_REFERENCE': GRAMMAR_HAS_NONE + 'a graph task keyed by an input field (the palette has no field-keyed limit)',
     'RUN_LIMIT_WAIT_CYCLE': NOT_BUILT + '; limits that wait for each other through runs',
+    'SCHEDULE_LIMIT_KEY_INVALID': GRAMMAR_HAS_NONE + 'a schedule of a task keyed by an input field (the palette has no field-keyed run limit)',
     'SCHEDULE_INPUT_TOO_LARGE': NOT_BUILT + '; a schedule input above the stored value limit',
     'WORKFLOW_NAME_REPEATED': PYTHON_CANNOT + 'the client merges the versions of one name into one declaration; a name under two forms gives `WORKFLOW_FORM_MISMATCH`',
     'APP_IMPORT_RAISED': 'raised by `horsies check <locator>` when the import of the app module raises; it needs a module file, not a definitions object',

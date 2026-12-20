@@ -287,7 +287,7 @@ def test_every_check_problem_code_is_met_by_a_mutation_or_listed_with_a_reason()
     met = check_codes_met()
     live = frozenset(code for code in codes if origins[code] == 'Live')
     listed = frozenset(NOT_MET_CHECK_CODES)
-    assert len(codes) == 146, 'the Python list of codes changed: update the reasons'
+    assert len(codes) == 147, 'the Python list of codes changed: update the reasons'
     assert set(origins) - codes == set(RUST_ONLY_CODES), 'the codes of the core that the Python enum lacks'
     assert codes <= set(origins), f'a code with no origin: {sorted(codes - set(origins))}'
     assert met & listed == frozenset(), f'met and listed: {sorted(met & listed)}'
