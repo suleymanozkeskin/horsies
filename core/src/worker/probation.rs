@@ -496,10 +496,7 @@ fn classify_unexplained_death(
     occupants: &[ChildOccupantFacts],
 ) -> ChildExitClassification {
     let non_stuck: Vec<&ChildOccupantFacts> = occupants.iter().filter(|o| !o.is_stuck).collect();
-    let is_shared_mode = matches!(
-        execution_mode,
-        ExecutionMode::SharedAsync | ExecutionMode::SharedThread
-    );
+    let is_shared_mode = execution_mode.is_shared();
 
     if scope.non_stuck >= MIN_INCIDENT_SUSPECTS && is_shared_mode {
         let verdicts = occupants
@@ -677,10 +674,7 @@ pub async fn record_child_process_incident(
     worker_id: i32,
     draft: &ChildProcessIncidentDraft,
 ) -> Result<RecordedIncident, ProbationError> {
-    if !matches!(
-        draft.execution_mode,
-        ExecutionMode::SharedAsync | ExecutionMode::SharedThread
-    ) {
+    if !draft.execution_mode.is_shared() {
         return Err(ProbationError::NotSharedMode {
             mode: draft.execution_mode,
         });
@@ -1021,10 +1015,7 @@ fn classify_unexplained_wake_up_death(
     occupants: &[WakeUpOccupantFacts],
 ) -> WakeUpExitClassification {
     let non_stuck: Vec<&WakeUpOccupantFacts> = occupants.iter().filter(|o| !o.is_stuck).collect();
-    let is_shared_mode = matches!(
-        execution_mode,
-        ExecutionMode::SharedAsync | ExecutionMode::SharedThread
-    );
+    let is_shared_mode = execution_mode.is_shared();
 
     if scope.non_stuck >= MIN_INCIDENT_SUSPECTS && is_shared_mode {
         let verdicts = occupants

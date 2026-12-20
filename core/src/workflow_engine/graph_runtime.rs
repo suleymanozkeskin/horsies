@@ -437,10 +437,10 @@ impl GraphNodeKind {
 
     /// Whether this node produces a user value readable by `node.value()` or `g.end(output=...)`.
     pub const fn produces_value(&self) -> bool {
-        matches!(
-            self,
-            Self::Task(_) | Self::ChildWorkflow(_) | Self::SignalWait(_)
-        )
+        match self {
+            Self::Task(_) | Self::ChildWorkflow(_) | Self::SignalWait(_) => true,
+            Self::Sleep(_) | Self::Join => false,
+        }
     }
 
     /// Dataflow input bindings declared on this node (empty for Sleep/SignalWait/Join).
@@ -1300,7 +1300,10 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                             NodeInputBinding::JoinOutcomesOf { .. } => {
                                 direct_deps.contains(&src) || expanded_join_deps.contains(&src)
                             }
-                            _ => direct_deps.contains(&src),
+                            NodeInputBinding::NodeValue { .. }
+                            | NodeInputBinding::ValuesOf { .. }
+                            | NodeInputBinding::NodeOutcome { .. }
+                            | NodeInputBinding::OutcomesOf { .. } => direct_deps.contains(&src),
                         };
                         if !allowed {
                             problems.push(GraphValidationProblem::OutcomeBindingNotDependency {

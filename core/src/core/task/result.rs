@@ -5,9 +5,7 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
-use super::error::{
-    BuiltInTaskCode, OperationalCode, StoredErrorRefused, TaskError, TaskErrorCode,
-};
+use super::error::{StoredErrorRefused, TaskError, TaskErrorCode};
 use crate::core::codec::user_value::{check_user_value_text, MAX_VALUE_JSON_DEPTH};
 use crate::core::codec::{JsonText, StrictJsonError};
 
@@ -243,13 +241,10 @@ impl TaskError {
     ///
     /// Transient errors: `RetrievalCode::*` and `OperationalCode::DatabaseError`.
     pub fn is_transient(&self) -> bool {
-        matches!(
-            &self.error_code,
-            TaskErrorCode::BuiltIn(BuiltInTaskCode::Retrieval(_))
-                | TaskErrorCode::BuiltIn(BuiltInTaskCode::Operational(
-                    OperationalCode::DatabaseError,
-                ))
-        )
+        match &self.error_code {
+            TaskErrorCode::BuiltIn(code) => code.is_transient(),
+            TaskErrorCode::Custom(_) => false,
+        }
     }
 }
 
@@ -265,7 +260,9 @@ impl<T: std::fmt::Display> std::fmt::Display for TaskResult<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::task::error::{OperationalCode, RetrievalCode, TaskErrorCode};
+    use crate::core::task::error::{
+        BuiltInTaskCode, OperationalCode, RetrievalCode, TaskErrorCode,
+    };
 
     #[test]
     fn ok_predicates() {

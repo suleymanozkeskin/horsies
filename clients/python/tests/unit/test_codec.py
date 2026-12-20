@@ -694,6 +694,51 @@ def test_codec_decodes_a_returned_outcome_whose_reason_is_an_invalid_call() -> N
     assert cause.detail == 'priority 1000 is out of range'
 
 
+CODES_OF_SPLIT_CAUSES: list[Any] = [
+    pytest.param('NotSent', horsies.DeployCode.WAKE_UP_ROUTE_NOT_REGISTERED, id='wake-up-route-not-registered'),
+    pytest.param('NotSent', horsies.DeployCode.TASK_NOT_QUEUED, id='task-not-queued'),
+    pytest.param('NotSent', InvalidCallCode.SIGNAL_NAME_RESERVED, id='signal-name-reserved'),
+    pytest.param('NotSent', InvalidCallCode.WINDOW_ENDS_BEFORE_START, id='window-ends-before-start'),
+    pytest.param('NotSent', InvalidCallCode.BATCH_EMPTY, id='batch-empty'),
+    pytest.param('NotSent', InvalidCallCode.QUEUE_NAME_INVALID, id='queue-name-invalid'),
+    pytest.param('NotSent', InvalidCallCode.CALL_STORAGE_MISMATCH, id='call-storage-mismatch'),
+    pytest.param('NotSent', InvalidCallCode.INPUT_NOT_JSON, id='input-not-json'),
+    pytest.param('NotSent', InvalidCallCode.ID_GENERATION_FAILED, id='id-generation-failed'),
+]
+
+
+@pytest.mark.parametrize(('outcome_name', 'code'), CODES_OF_SPLIT_CAUSES)
+def test_codec_decodes_a_returned_outcome_whose_code_is_one_of_the_codes_that_split_a_merged_cause(
+    outcome_name: str, code: horsies.DeployCode | InvalidCallCode
+) -> None:
+    """Each code that the core now gives to its own cause is a member of the public enum, and a stored returned
+    outcome that carries it decodes to that member."""
+    envelope = {
+        'v': 1,
+        'kind': 'FAILED_OUTCOME',
+        'outcome': outcome_name,
+        'code': code.value,
+        'message': 'the cause of the refusal',
+        'data_text': None,
+        'ended_at_micros': None,
+        'cause': None,
+    }
+    outcome = _outcome(
+        BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+        f'the code returned the failed outcome {outcome_name} ({code.value}) of the call SEND',
+        json.dumps(envelope).encode(),
+        {},
+        ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+    )
+    assert isinstance(outcome, NotCompleted)
+    reason = outcome.reason
+    assert isinstance(reason, horsies.FailedOutcomeReturned)
+    cause = reason.cause
+    assert isinstance(cause, horsies.FailedOutcome)
+    assert cause.code is code
+    assert cause.detail == 'the cause of the refusal'
+
+
 def test_codec_decode_error_outcome_unknown_code_is_a_defect() -> None:
     """An error code outside the catalog and with no declaring class is a core fact defect, not a fallback."""
     with pytest.raises(HorsiesDefect, match='UNKNOWN_CODE_FALLBACK'):

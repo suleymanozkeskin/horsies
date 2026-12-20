@@ -649,3 +649,71 @@ fn every_caller_refusal_set_holds_the_transient_codes_of_the_prelude_and_the_sta
         assert!(set.contains(&crate::refusal::RefusalCode::SendsAndStartsTurnedOff));
     }
 }
+
+/// A call of another app database and a call whose storage is not the storage
+/// of its `call_answer` path answer two codes. The three causes that were one
+/// stored-record defect are three defect causes.
+#[test]
+fn each_cause_of_a_refused_outbox_call_answers_its_own_code_or_defect() {
+    use crate::broker::outbox::{DeferredCallStorage, OutboxError};
+    use crate::catalog::InvalidCallCode;
+    use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
+    use crate::refusal::{CallField, ContractDefect, DefectCause, Failure, RefusalOf, StoredWhat};
+
+    let site = CallSite {
+        call: CallName::Send,
+        access: StatementAccess::Writes,
+        lost_reply: LostReplyRepair::ReadOnly,
+    };
+    let invalid = |error: OutboxError| match error.failure(&site) {
+        Failure::Refused { kind, .. } => kind,
+        Failure::Defect(defect) => panic!("a defect, not a refusal: {defect:?}"),
+    };
+    let cause = |error: OutboxError| match error.failure(&site) {
+        Failure::Defect(defect) => defect.cause,
+        Failure::Refused { kind, .. } => panic!("a refusal, not a defect: {kind:?}"),
+    };
+    assert_eq!(
+        invalid(OutboxError::CallOfAnotherDatabase {
+            expected: name(),
+            actual: name(),
+        }),
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::CallOfAnotherDatabase,
+            field: CallField::Call
+        }
+    );
+    assert_eq!(
+        invalid(OutboxError::CallStorageMismatch {
+            expected: DeferredCallStorage::SameDbInline,
+            actual: DeferredCallStorage::SameDbHeld,
+        }),
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::CallStorageMismatch,
+            field: CallField::Call
+        }
+    );
+    assert_eq!(
+        cause(OutboxError::MalformedPayload { reason: "x" }),
+        DefectCause::ContractBroken {
+            what: ContractDefect::HeldCommandPayloadMalformed
+        }
+    );
+    assert_eq!(
+        cause(OutboxError::CorruptCommandRecord {
+            reason: "x".to_owned()
+        }),
+        DefectCause::StoredValueCorrupt {
+            what: StoredWhat::CommandRecord
+        }
+    );
+    assert_eq!(
+        cause(OutboxError::AnswerDetailOverMaximum {
+            actual_bytes: 2,
+            limit_bytes: 1
+        }),
+        DefectCause::ContractBroken {
+            what: ContractDefect::AnswerDetailOverMaximum
+        }
+    );
+}

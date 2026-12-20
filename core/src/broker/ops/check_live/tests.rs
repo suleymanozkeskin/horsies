@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use super::registry::task_reference_of;
 use super::{
     check_live, DecodeSample, LiveCheckAnswer, LiveCheckInputs, LiveFinding, RegistryConflict,
     SeparateAppDatabaseConnection, TaskReference, WakeUpTimeLimit, DECODE_SAMPLE_MAXIMUM,
@@ -1913,4 +1914,16 @@ async fn the_live_check_answer_carries_the_recorded_installation_id() {
     };
     assert_eq!(installation, RecordedInstallation::Recorded(stored_id));
     harness.teardown().await;
+}
+
+/// Tag 1 is a wait edge and tag 2 a hook; any other tag is a shape error
+/// text, never a hook.
+#[test]
+fn a_task_reference_tag_other_than_wait_edge_or_hook_is_refused_and_never_a_hook() {
+    assert_eq!(task_reference_of(1), Ok(TaskReference::WaitEdge));
+    assert_eq!(task_reference_of(2), Ok(TaskReference::Hook));
+    for tag in [0, 3, -1] {
+        let refused = task_reference_of(tag).expect_err("a tag outside 1 and 2");
+        assert!(refused.contains(&format!("reference {tag}")), "{refused}");
+    }
 }

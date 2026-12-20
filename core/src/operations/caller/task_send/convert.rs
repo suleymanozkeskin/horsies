@@ -17,15 +17,22 @@ use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::operations::CallSite;
 use crate::refusal::convert::database::defect;
 use crate::refusal::{
-    CallField, CoreComponent, DefectCause, Failure, RefusalKind, RefusalOf, StoredWhat,
+    CallField, ContractDefect, CoreComponent, DefectCause, Failure, RefusalKind, RefusalOf,
+    StoredWhat,
 };
 
-/// The defect of a stored record that does not read.
-fn stored_record_defect() -> Failure {
+/// The defect of a stored record of the kind `what` that does not read.
+fn stored_defect(what: StoredWhat) -> Failure {
     defect(
-        DefectCause::StoredValueCorrupt {
-            what: StoredWhat::RowShape,
-        },
+        DefectCause::StoredValueCorrupt { what },
+        CoreComponent::Conversion,
+    )
+}
+
+/// The defect of a core invariant `what` that a caller command broke.
+fn contract_defect(what: ContractDefect) -> Failure {
+    defect(
+        DefectCause::ContractBroken { what },
         CoreComponent::Conversion,
     )
 }
@@ -68,16 +75,23 @@ impl RefusalOf for OutboxError {
                 RefusalKind::Deploy(DeployCode::AppDatabaseOutboxSchemaOld),
                 &detail,
             ),
-            OutboxError::CallOfAnotherDatabase { .. } | OutboxError::CallStorageMismatch { .. } => {
-                invalid_call(
-                    InvalidCallCode::CallOfAnotherDatabase,
-                    CallField::Call,
-                    &detail,
-                )
+            OutboxError::CallOfAnotherDatabase { .. } => invalid_call(
+                InvalidCallCode::CallOfAnotherDatabase,
+                CallField::Call,
+                &detail,
+            ),
+            OutboxError::CallStorageMismatch { .. } => invalid_call(
+                InvalidCallCode::CallStorageMismatch,
+                CallField::Call,
+                &detail,
+            ),
+            OutboxError::MalformedPayload { .. } => {
+                contract_defect(ContractDefect::HeldCommandPayloadMalformed)
             }
-            OutboxError::AnswerDetailOverMaximum { .. }
-            | OutboxError::MalformedPayload { .. }
-            | OutboxError::CorruptCommandRecord { .. } => stored_record_defect(),
+            OutboxError::CorruptCommandRecord { .. } => stored_defect(StoredWhat::CommandRecord),
+            OutboxError::AnswerDetailOverMaximum { .. } => {
+                contract_defect(ContractDefect::AnswerDetailOverMaximum)
+            }
         }
     }
 }

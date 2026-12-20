@@ -36,7 +36,8 @@ use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
     begin_claimed_ahead, run_claim_and_begin_pass, run_wake_up_claim_and_begin_pass,
     AttemptConfirmation, BeginRoom, ClaimPassOutcome, ClaimPassScope, ClaimedAheadAttempt,
-    PreparedBegunAttempt, PreparedBegunWakeUp, RegisteredTaskBodies, RegisteredWorkflowVersions,
+    DroppedClaim, PreparedBegunAttempt, PreparedBegunWakeUp, RegisteredTaskBodies,
+    RegisteredWorkflowVersions,
 };
 use crate::worker::claim_skips::LearnedSkips;
 use crate::worker::end_write_span::{write_held_end, HeldEndWrite};
@@ -709,6 +710,20 @@ impl WorkerCoordinator {
         Ok(released)
     }
 
+    /// Logs and counts one claim that the worker dropped at its begin: the
+    /// log line and the `reason` label of `horsies.task.claims.released`
+    /// carry the same name. Effects: one log line and one count; no
+    /// database write (the end statement wrote nothing).
+    fn note_dropped_claim(&self, claim: &DroppedClaim) {
+        tracing::warn!(
+            task_run_id = %claim.task_run_id,
+            cause = claim.cause.reason().as_str(),
+            "the claim of the task run is dropped at its begin: the end statement answered {}",
+            claim.cause.reason().as_str()
+        );
+        self.held_ends.telemetry().claim_dropped(claim.cause);
+    }
+
     /// Finishes a claim pass: learns the missing bodies, ends the erased
     /// inputs and the stops before launch, and tags each attempt to
     /// dispatch.
@@ -716,6 +731,9 @@ impl WorkerCoordinator {
         &self,
         pass: ClaimPassOutcome,
     ) -> Result<WorkerClaimTurn, WorkerCoordinatorError> {
+        for dropped in &pass.dropped_claims {
+            self.note_dropped_claim(dropped);
+        }
         if !pass.missing_body_task_name_ids.is_empty() {
             let mut skips = self
                 .learned_skips

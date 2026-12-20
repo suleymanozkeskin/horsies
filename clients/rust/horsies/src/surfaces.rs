@@ -1330,14 +1330,30 @@ pub(crate) async fn install_outbox(shared: &ClientShared, database: &str) -> Out
     }
 }
 
+/// The public reason of a report group that the core could not test. Pure.
+fn could_not_test_reason_of(
+    reason: horsies_core::operations::ops::replay_test::ReplayCouldNotTestReason,
+) -> ReplayCouldNotTestReason {
+    use horsies_core::operations::ops::replay_test::ReplayCouldNotTestReason as CoreReason;
+    match reason {
+        CoreReason::NoBodyInThisBuild => ReplayCouldNotTestReason::NoBodyInThisBuild,
+        CoreReason::ReadFailed => ReplayCouldNotTestReason::ReadFailed,
+        CoreReason::RunEndedDuringTest => ReplayCouldNotTestReason::RunEndedDuringTest,
+        CoreReason::BodyNewSegmentRefused => ReplayCouldNotTestReason::BodyNewSegmentRefused,
+        CoreReason::BodyWorkflowFailed => ReplayCouldNotTestReason::BodyWorkflowFailed,
+        CoreReason::BodyCallInvalid => ReplayCouldNotTestReason::BodyCallInvalid,
+        CoreReason::BodyCallDeferred => ReplayCouldNotTestReason::BodyCallDeferred,
+        CoreReason::RecordUnreadable => ReplayCouldNotTestReason::RecordUnreadable,
+    }
+}
+
 /// `Ops::replay_test`.
 pub(crate) async fn replay_test(
     shared: &ClientShared,
     max_runs: u32,
 ) -> Result<ReplayAnswer, ReplayTestReason> {
     use horsies_core::operations::ops::replay_test::{
-        REPLAY_RUNS_MAXIMUM, REPLAY_RUNS_MINIMUM, ReplayCouldNotTestReason as CoreReason,
-        ReplayReachedStep, ReplayTest,
+        REPLAY_RUNS_MAXIMUM, REPLAY_RUNS_MINIMUM, ReplayReachedStep, ReplayTest,
     };
     use horsies_core::operations::wire::families::feed_ops::ReplayTestRequest;
     let max_runs_wire =
@@ -1383,17 +1399,7 @@ pub(crate) async fn replay_test(
                         ReplayReachedStep::NoStepReached => ReplayStopStep::NoStepReached,
                         ReplayReachedStep::Step(number) => ReplayStopStep::Step(number),
                     },
-                    reason: match group.reason {
-                        CoreReason::NoBodyInThisBuild => {
-                            ReplayCouldNotTestReason::NoBodyInThisBuild
-                        }
-                        CoreReason::ReadFailed => ReplayCouldNotTestReason::ReadFailed,
-                        CoreReason::RunEndedDuringTest => {
-                            ReplayCouldNotTestReason::RunEndedDuringTest
-                        }
-                        CoreReason::BodyCallRefused => ReplayCouldNotTestReason::BodyCallRefused,
-                        CoreReason::RecordUnreadable => ReplayCouldNotTestReason::RecordUnreadable,
-                    },
+                    reason: could_not_test_reason_of(group.reason),
                     runs: group.runs.into_iter().map(workflow_run_of).collect(),
                     total: group.total,
                 })
@@ -1516,4 +1522,51 @@ pub(crate) async fn web_ui_handle(
         response.status.as_u16(),
         String::from_utf8_lossy(&response.body).into_owned(),
     )
+}
+
+#[cfg(test)]
+mod replay_reason_tests {
+    use super::*;
+    use horsies_core::operations::ops::replay_test::ReplayCouldNotTestReason as CoreReason;
+
+    /// Each reason of the core has its own public reason; no two share one.
+    #[test]
+    fn each_core_reason_of_a_replay_group_is_its_own_public_reason() {
+        let cases = [
+            (
+                CoreReason::NoBodyInThisBuild,
+                ReplayCouldNotTestReason::NoBodyInThisBuild,
+            ),
+            (CoreReason::ReadFailed, ReplayCouldNotTestReason::ReadFailed),
+            (
+                CoreReason::RunEndedDuringTest,
+                ReplayCouldNotTestReason::RunEndedDuringTest,
+            ),
+            (
+                CoreReason::BodyNewSegmentRefused,
+                ReplayCouldNotTestReason::BodyNewSegmentRefused,
+            ),
+            (
+                CoreReason::BodyWorkflowFailed,
+                ReplayCouldNotTestReason::BodyWorkflowFailed,
+            ),
+            (
+                CoreReason::BodyCallInvalid,
+                ReplayCouldNotTestReason::BodyCallInvalid,
+            ),
+            (
+                CoreReason::BodyCallDeferred,
+                ReplayCouldNotTestReason::BodyCallDeferred,
+            ),
+            (
+                CoreReason::RecordUnreadable,
+                ReplayCouldNotTestReason::RecordUnreadable,
+            ),
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for (core, public) in cases {
+            assert_eq!(could_not_test_reason_of(core), public, "{core:?}");
+            assert!(seen.insert(public), "{public:?} answers two core reasons");
+        }
+    }
 }

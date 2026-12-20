@@ -549,7 +549,7 @@ static TASK_CLAIMS_RELEASED: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Claimed tasks that the worker released before they ran, by reason.",
+    help: "Claimed tasks that the worker released or dropped before they ran, by reason.",
     labels: &[LabelSpec {
         name: LabelName::Reason,
         values: <ClaimReleaseReason as LabelValue>::VALUES,

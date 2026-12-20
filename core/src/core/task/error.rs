@@ -58,6 +58,28 @@ pub enum OperationalCode {
 }
 
 impl OperationalCode {
+    /// Whether an error of this code may clear on a retry. Only a database
+    /// error does.
+    pub const fn is_transient(&self) -> bool {
+        match self {
+            Self::DatabaseError => true,
+            Self::UnhandledException
+            | Self::TaskException
+            | Self::WorkerCrashed
+            | Self::WorkerResolutionError
+            | Self::WorkerSerializationError
+            | Self::ResultDeserializationError
+            | Self::RunEnqueueFailed
+            | Self::ChildGraphLoadFailed
+            | Self::RunRecoveryLimitReached
+            | Self::ChildGraphDepthLimitReached
+            | Self::TaskBlockedLoop
+            | Self::NeighbourBlockedLoop
+            | Self::RunStartIncomplete
+            | Self::StartRefused => false,
+        }
+    }
+
     pub const ALL: [Self; 15] = [
         Self::UnhandledException,
         Self::TaskException,
@@ -100,6 +122,16 @@ pub enum ContractCode {
 }
 
 impl ContractCode {
+    /// Whether an error of this code may clear on a retry. No contract error does.
+    pub const fn is_transient(&self) -> bool {
+        match self {
+            Self::ReturnTypeMismatch
+            | Self::GraphContextMissingId
+            | Self::NodeNotInContext
+            | Self::NoTypeAvailable => false,
+        }
+    }
+
     pub const ALL: [Self; 4] = [
         Self::ReturnTypeMismatch,
         Self::GraphContextMissingId,
@@ -145,6 +177,23 @@ pub enum RetrievalCode {
 }
 
 impl RetrievalCode {
+    /// Whether an error of this code may clear on a retry. Every retrieval
+    /// error does: the run or its result may exist or be ready later.
+    pub const fn is_transient(&self) -> bool {
+        match self {
+            Self::WaitTimeout
+            | Self::TaskNotFound
+            | Self::RunNotFound
+            | Self::NodeNotFound
+            | Self::ResultNotAvailable
+            | Self::ResultNotReady
+            | Self::AsyncContext
+            | Self::InvalidInput
+            | Self::WaitInsideTask
+            | Self::UnknownCustomCode => true,
+        }
+    }
+
     pub const ALL: [Self; 10] = [
         Self::WaitTimeout,
         Self::TaskNotFound,
@@ -181,6 +230,22 @@ pub enum OutcomeCode {
 }
 
 impl OutcomeCode {
+    /// Whether an error of this code may clear on a retry. No outcome code
+    /// does: each names the end of a run.
+    pub const fn is_transient(&self) -> bool {
+        match self {
+            Self::TaskCancelled
+            | Self::TaskExpired
+            | Self::TaskTimeout
+            | Self::RunExpired
+            | Self::RunFailed
+            | Self::RunCancelled
+            | Self::ChildRunFailed
+            | Self::RunSuccessCaseNotMet
+            | Self::RunOutputSkipped => false,
+        }
+    }
+
     pub const ALL: [Self; 9] = [
         Self::TaskCancelled,
         Self::TaskExpired,
@@ -291,6 +356,18 @@ pub enum BuiltInTaskCode {
 }
 
 impl BuiltInTaskCode {
+    /// Whether an error of this code may clear on a retry. A family states
+    /// its own answer; a catalog-only code is not transient.
+    pub const fn is_transient(&self) -> bool {
+        match self {
+            Self::Operational(code) => code.is_transient(),
+            Self::Contract(code) => code.is_transient(),
+            Self::Retrieval(code) => code.is_transient(),
+            Self::Outcome(code) => code.is_transient(),
+            Self::Catalog(_) => false,
+        }
+    }
+
     /// The stored text of the code (for example `"DATABASE_ERROR"`): the wire value of its catalog member.
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -1701,5 +1778,26 @@ mod tests {
             ..TaskError::built_in(OperationalCode::DatabaseError, "")
         };
         assert_eq!(no_message.to_string(), "[DATABASE_ERROR]");
+    }
+
+    /// Each family states its own transience: a database error and every
+    /// retrieval error are transient; no other operational, contract or outcome
+    /// code, no catalog-only code and no custom code is.
+    #[test]
+    fn a_task_error_is_transient_by_the_answer_of_its_family() {
+        let transient: Vec<&str> = OperationalCode::ALL
+            .iter()
+            .filter(|code| code.is_transient())
+            .map(OperationalCode::wire_value)
+            .collect();
+        assert_eq!(transient, vec!["DATABASE_ERROR"]);
+        assert!(RetrievalCode::ALL.iter().all(RetrievalCode::is_transient));
+        assert!(!ContractCode::ALL.iter().any(ContractCode::is_transient));
+        assert!(!OutcomeCode::ALL.iter().any(OutcomeCode::is_transient));
+        let catalog_only = BuiltInTaskCode::parse("STEP_INPUT_REFUSED").expect("a built-in code");
+        assert!(!catalog_only.is_transient());
+        assert!(!TaskError::custom("MY_CODE", "x")
+            .expect("a custom code")
+            .is_transient());
     }
 }

@@ -205,7 +205,9 @@ macro_rules! deploy_answer_arms {
             DeployCode::QueueNotRegistered
             | DeployCode::ScheduleNotRegistered
             | DeployCode::RunLimitNotRegistered => (NOT_FOUND, ApiCode::ObjectNotFound),
-            DeployCode::WorkflowVersionNotRegistered => (CONFLICT, ApiCode::VersionNotRegistered),
+            DeployCode::WorkflowVersionNotRegistered | DeployCode::WakeUpRouteNotRegistered => {
+                (CONFLICT, ApiCode::VersionNotRegistered)
+            }
             DeployCode::DatabaseServerDiskFull
             | DeployCode::DatabaseAuthenticationRefused
             | DeployCode::DatabaseAuthorizationSpecificationInvalid
@@ -224,6 +226,7 @@ macro_rules! deploy_answer_arms {
             | DeployCode::AppDatabaseOutboxSchemaOld
             | DeployCode::ListenerSubscriptionLimitReached => (SERVER_ERROR, ApiCode::ReadFailed),
             DeployCode::TaskNotRegistered
+            | DeployCode::TaskNotQueued
             | DeployCode::NameNeverRegistered
             | DeployCode::QueueNotServedForTaskMode
             | DeployCode::RetentionClassNotRegistered

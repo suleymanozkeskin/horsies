@@ -119,21 +119,21 @@ pub struct DeclaredTaskOptions {
 pub enum DeclaredOptionRefusal {
     /// The retry policy breaks a rule of [`RetryPolicy`] (`HRS-102`).
     RetryPolicy(RetryPolicyError),
-    /// A retry policy names no code that retries the task (`HRS-102`).
+    /// A retry policy names no code that retries the task (`HRS-114`).
     NoRetryCode,
-    /// A retry code breaks the text rule of retry matching (`HRS-102`).
+    /// A retry code breaks the text rule of retry matching (`HRS-115`).
     RetryCodeText {
         code: String,
         refusal: CodeTextRefusal,
     },
-    /// A retry code is neither a built-in code nor a custom code (`HRS-102`).
+    /// A retry code is neither a built-in code nor a custom code (`HRS-116`).
     RetryCodeNotCustomCode { refused: CustomCodeRefused },
     /// A custom retry code that the task's declared list does not hold
-    /// (`HRS-102`).
+    /// (`HRS-117`).
     RetryCodeNotDeclared { retry_code: String },
-    /// A timeout below [`MIN_TASK_TIMEOUT_MICROS`] (`HRS-102`).
+    /// A timeout below [`MIN_TASK_TIMEOUT_MICROS`] (`HRS-118`).
     TimeoutBelowMinimum,
-    /// A timeout above [`MAX_TASK_TIMEOUT_MICROS`] (`HRS-102`).
+    /// A timeout above [`MAX_TASK_TIMEOUT_MICROS`] (`HRS-119`).
     TimeoutAboveMaximum,
     /// A class that needs a timeout, with none (`HRS-109`).
     SharedClassWithoutTimeout { execution: ExecutionMode },
@@ -147,13 +147,13 @@ impl DeclaredOptionRefusal {
     /// The catalog code of the refusal.
     pub(crate) fn error_code(&self) -> HorsiesErrorCode {
         match self {
-            Self::RetryPolicy(_)
-            | Self::NoRetryCode
-            | Self::RetryCodeText { .. }
-            | Self::RetryCodeNotCustomCode { .. }
-            | Self::RetryCodeNotDeclared { .. }
-            | Self::TimeoutBelowMinimum
-            | Self::TimeoutAboveMaximum => HorsiesErrorCode::TaskInvalidOptions,
+            Self::RetryPolicy(_) => HorsiesErrorCode::TaskInvalidOptions,
+            Self::NoRetryCode => HorsiesErrorCode::TaskRetryWithoutCode,
+            Self::RetryCodeText { .. } => HorsiesErrorCode::TaskRetryCodeTextInvalid,
+            Self::RetryCodeNotCustomCode { .. } => HorsiesErrorCode::TaskRetryCodeNotCustomCode,
+            Self::RetryCodeNotDeclared { .. } => HorsiesErrorCode::TaskRetryCodeNotDeclared,
+            Self::TimeoutBelowMinimum => HorsiesErrorCode::TaskTimeoutBelowMinimum,
+            Self::TimeoutAboveMaximum => HorsiesErrorCode::TaskTimeoutAboveMaximum,
             Self::SharedClassWithoutTimeout { .. } => {
                 HorsiesErrorCode::TaskSharedExecutionRequiresTimeout
             }
@@ -629,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn a_policy_with_no_retry_code_is_hrs_102() {
+    fn a_policy_with_no_retry_code_is_hrs_114() {
         let refusals = refusals_of(DeclaredTaskOptions {
             retry: fixed_retry(&[]),
             ..declared()
@@ -641,7 +641,7 @@ mod tests {
     }
 
     #[test]
-    fn a_retry_code_that_breaks_the_text_rule_is_hrs_102_with_the_code() {
+    fn a_retry_code_that_breaks_the_text_rule_is_hrs_115_with_the_code() {
         let refusals = refusals_of(DeclaredTaskOptions {
             retry: fixed_retry(&["CardDeclinedError", "WORKFLOW_STOPPED"]),
             ..declared()
@@ -662,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn a_user_retry_code_outside_the_declared_list_is_hrs_102() {
+    fn a_user_retry_code_outside_the_declared_list_is_hrs_117() {
         let retry = fixed_retry(&["PROVIDER_DOWN", "TASK_TIMEOUT"]);
         let refusals = refusals_of(DeclaredTaskOptions {
             retry: retry.clone(),
@@ -707,21 +707,21 @@ mod tests {
     }
 
     #[test]
-    fn a_timeout_below_the_minimum_is_hrs_102() {
+    fn a_timeout_outside_its_bounds_is_hrs_118_below_and_hrs_119_above() {
         let below = MIN_TASK_TIMEOUT_MICROS - 1;
         assert_eq!(
             codes_of(DeclaredTaskOptions {
                 timeout_micros: DeclaredMicroseconds::Set(below),
                 ..declared()
             }),
-            vec!["HRS-102"]
+            vec!["HRS-118"]
         );
         assert_eq!(
             codes_of(DeclaredTaskOptions {
                 timeout_micros: DeclaredMicroseconds::Set(MAX_TASK_TIMEOUT_MICROS + 1),
                 ..declared()
             }),
-            vec!["HRS-102"]
+            vec!["HRS-119"]
         );
         assert_eq!(
             accepted(DeclaredTaskOptions {
@@ -865,7 +865,39 @@ mod tests {
                 },
                 ..declared()
             }),
-            vec!["HRS-102", "HRS-102", "HRS-109", "HRS-110"]
+            vec!["HRS-102", "HRS-115", "HRS-109", "HRS-110"]
+        );
+    }
+
+    /// Each cause of a refused retry or timeout has its own code: no two of
+    /// the seven causes share one.
+    #[test]
+    fn each_retry_and_timeout_refusal_has_its_own_catalog_code() {
+        let not_custom =
+            CustomCode::parse("lower_case").expect_err("a code that is no custom code");
+        let refusals = [
+            DeclaredOptionRefusal::RetryPolicy(RetryPolicyError::NonPositiveMaxDelay),
+            DeclaredOptionRefusal::NoRetryCode,
+            DeclaredOptionRefusal::RetryCodeText {
+                code: "x".to_owned(),
+                refusal: CodeTextRefusal::ReservedName,
+            },
+            DeclaredOptionRefusal::RetryCodeNotCustomCode {
+                refused: not_custom,
+            },
+            DeclaredOptionRefusal::RetryCodeNotDeclared {
+                retry_code: "X_CODE".to_owned(),
+            },
+            DeclaredOptionRefusal::TimeoutBelowMinimum,
+            DeclaredOptionRefusal::TimeoutAboveMaximum,
+        ];
+        let codes: Vec<&str> = refusals
+            .iter()
+            .map(|refusal| refusal.error_code().as_code_str())
+            .collect();
+        assert_eq!(
+            codes,
+            vec!["HRS-102", "HRS-114", "HRS-115", "HRS-116", "HRS-117", "HRS-118", "HRS-119"]
         );
     }
 }

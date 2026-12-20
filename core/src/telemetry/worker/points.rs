@@ -6,6 +6,7 @@
 //! |---|---|
 //! | [`WorkerTelemetry::claimed`] | `horsies.task.queue.duration` |
 //! | [`WorkerTelemetry::released`] | `horsies.task.claims.released` |
+//! | [`WorkerTelemetry::claim_dropped`] | `horsies.task.claims.released` |
 //! | [`WorkerTelemetry::claim_pass`] | `horsies.worker.claim.passes` |
 //! | [`WorkerTelemetry::attempt_placed`] | `horsies.task.slot_wait.duration` |
 //! | [`WorkerTelemetry::beats_failed_read`] | `horsies.worker.beats.failed` |
@@ -29,6 +30,7 @@ use crate::core::lifecycle::SlotWait;
 #[cfg(test)]
 use crate::telemetry::labels::ClaimReleaseReason;
 use crate::telemetry::labels::{ClaimPassResult, ListenerEvent};
+use crate::worker::claim_pass::DroppedClaimCause;
 use crate::worker::executor::slots::{
     ChildPlacement, ClaimRead, ClaimedTask, ExecutionMode, Placed,
 };
@@ -61,6 +63,16 @@ impl WorkerTelemetry {
             Self::Off => {}
             Self::On(on) => {
                 let _recorded = on.metrics.claims_released.add((reason,), 1);
+            }
+        }
+    }
+
+    /// The worker dropped a claim at its begin, for `cause`.
+    pub(crate) fn claim_dropped(&self, cause: DroppedClaimCause) {
+        match self {
+            Self::Off => {}
+            Self::On(on) => {
+                let _recorded = on.metrics.claims_released.add((cause.reason(),), 1);
             }
         }
     }

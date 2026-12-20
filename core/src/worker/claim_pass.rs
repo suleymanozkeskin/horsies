@@ -49,6 +49,7 @@ use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::CorePool;
+use crate::telemetry::labels::ClaimReleaseReason;
 use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::slots::route::{ClaimPlan, ClaimRoute};
 use crate::worker::probation::needs_fresh_isolated_process;
@@ -294,6 +295,54 @@ pub(crate) struct ClaimPassScope<'a> {
     pub(crate) begin_room: BeginRoom,
 }
 
+/// Why the worker dropped a claim at its begin without a child. Each cause
+/// is an answer of the end statement that no claim fence loss explains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DroppedClaimCause {
+    /// The task run is in a state that forbids the end that the begin owed.
+    SourceStateConflict,
+    /// No task run and no end row exist for the id.
+    TaskAbsent,
+}
+
+impl DroppedClaimCause {
+    /// The cause that `outcome` names; `None` for an outcome that is not a
+    /// dropped claim of this kind. Pure.
+    pub fn of(outcome: &BeginAttemptOutcome) -> Option<Self> {
+        match outcome {
+            BeginAttemptOutcome::SourceStateConflict => Some(Self::SourceStateConflict),
+            BeginAttemptOutcome::TaskAbsent => Some(Self::TaskAbsent),
+            BeginAttemptOutcome::Begun { .. }
+            | BeginAttemptOutcome::AlreadyBegun { .. }
+            | BeginAttemptOutcome::LostClaim
+            | BeginAttemptOutcome::AlreadyEnded { .. }
+            | BeginAttemptOutcome::MissingLeaf { .. }
+            | BeginAttemptOutcome::LeaseExpired
+            | BeginAttemptOutcome::NotDue { .. }
+            | BeginAttemptOutcome::DeadlinePassed { .. }
+            | BeginAttemptOutcome::RunPaused
+            | BeginAttemptOutcome::RunQuarantined
+            | BeginAttemptOutcome::RunEnding { .. } => None,
+        }
+    }
+
+    /// The value of the `reason` label of `horsies.task.claims.released`, and
+    /// the name that the log line of the drop carries.
+    pub const fn reason(self) -> ClaimReleaseReason {
+        match self {
+            Self::SourceStateConflict => ClaimReleaseReason::SourceStateConflict,
+            Self::TaskAbsent => ClaimReleaseReason::TaskAbsent,
+        }
+    }
+}
+
+/// One claim that the worker dropped at its begin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DroppedClaim {
+    pub task_run_id: Uuid,
+    pub cause: DroppedClaimCause,
+}
+
 /// Complete outcome of one [`run_claim_and_begin_pass`] call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClaimPassOutcome {
@@ -320,6 +369,10 @@ pub struct ClaimPassOutcome {
     pub missing_leaf_task_run_ids: Vec<(Uuid, String)>,
     /// Entries reconciled cleanly without dispatch (lost claim, expired, paused, etc.).
     pub reconciled_without_dispatch: usize,
+    /// The claims that the worker dropped at their begin because the end
+    /// statement answered a state conflict or an absent task run. Each is
+    /// also counted in `reconciled_without_dispatch`.
+    pub dropped_claims: Vec<DroppedClaim>,
     /// Attempts whose begin batch begun others but failed to classify them
     /// (the failure is logged). They stay claimed and not begun, and their
     /// claims expire without a spent attempt.
@@ -576,58 +629,112 @@ async fn begin_and_route(
     };
     for item in ready {
         let id = item.read.claimed.task_run_id;
-        match begun_batch.outcomes.get(&id) {
-            Some(BeginAttemptOutcome::Begun {
-                begun_at,
-                effective_deadline,
-            }) => {
-                let begin = BeginFacts {
-                    begun_at: *begun_at,
-                    effective_deadline: *effective_deadline,
-                    stop_requested_before_launch: None,
-                };
-                let prepared = build_prepared(worker_id, item.read, begin, item.decoded_input);
-                if prepared.decoded_input.is_some() {
-                    outcome.ready_to_dispatch.push(prepared);
-                } else {
-                    outcome.erased_input_begun.push(prepared);
-                }
-            }
-            Some(BeginAttemptOutcome::AlreadyBegun {
-                begun_at,
-                effective_deadline,
-                stop_requested,
-            }) => {
-                let begin = BeginFacts {
-                    begun_at: *begun_at,
-                    effective_deadline: *effective_deadline,
-                    stop_requested_before_launch: *stop_requested,
-                };
-                let prepared = build_prepared(worker_id, item.read, begin, item.decoded_input);
-                if prepared.stop_requested_before_launch.is_some() {
-                    outcome.stopped_before_launch.push(prepared);
-                } else if prepared.decoded_input.is_some() {
-                    outcome.ready_to_dispatch.push(prepared);
-                } else {
-                    outcome.erased_input_begun.push(prepared);
-                }
-            }
-            Some(BeginAttemptOutcome::MissingLeaf { leaf_name }) => {
-                outcome
-                    .missing_leaf_task_run_ids
-                    .push((id, leaf_name.clone()));
-                outcome.reconciled_without_dispatch += 1;
-            }
-            Some(_) => {
-                outcome.reconciled_without_dispatch += 1;
-            }
-            None if failed_ids.contains(&id) => {}
-            None => {
-                outcome.reconciled_without_dispatch += 1;
-            }
-        }
+        let answer = match begun_batch.outcomes.get(&id) {
+            Some(begin) => BeginAnswer::Answered(begin),
+            None if failed_ids.contains(&id) => BeginAnswer::NotClassified,
+            None => BeginAnswer::Unanswered,
+        };
+        route_begin_answer(worker_id, item, answer, outcome);
     }
     Ok(())
+}
+
+/// What the begin batch said of one item.
+#[derive(Debug, Clone, Copy)]
+enum BeginAnswer<'a> {
+    /// The batch gave the item an outcome.
+    Answered(&'a BeginAttemptOutcome),
+    /// The batch left the item without an outcome and said so in its
+    /// failure (logged by the caller): the item stays claimed and not begun.
+    NotClassified,
+    /// The batch gave no outcome and no failure names the item.
+    Unanswered,
+}
+
+/// Routes the answer `answer` of the begin batch for `item` into `outcome`:
+/// a begun attempt to dispatch (or to an immediate end), a missing leaf and a
+/// dropped claim to their lists, every other case to the reconciled count.
+/// It does no I/O.
+fn route_begin_answer(
+    worker_id: i32,
+    item: ReadyForBegin,
+    answer: BeginAnswer<'_>,
+    outcome: &mut ClaimPassOutcome,
+) {
+    let id = item.read.claimed.task_run_id;
+    match answer {
+        BeginAnswer::Answered(BeginAttemptOutcome::Begun {
+            begun_at,
+            effective_deadline,
+        }) => {
+            let begin = BeginFacts {
+                begun_at: *begun_at,
+                effective_deadline: *effective_deadline,
+                stop_requested_before_launch: None,
+            };
+            let prepared = build_prepared(worker_id, item.read, begin, item.decoded_input);
+            if prepared.decoded_input.is_some() {
+                outcome.ready_to_dispatch.push(prepared);
+            } else {
+                outcome.erased_input_begun.push(prepared);
+            }
+        }
+        BeginAnswer::Answered(BeginAttemptOutcome::AlreadyBegun {
+            begun_at,
+            effective_deadline,
+            stop_requested,
+        }) => {
+            let begin = BeginFacts {
+                begun_at: *begun_at,
+                effective_deadline: *effective_deadline,
+                stop_requested_before_launch: *stop_requested,
+            };
+            let prepared = build_prepared(worker_id, item.read, begin, item.decoded_input);
+            if prepared.stop_requested_before_launch.is_some() {
+                outcome.stopped_before_launch.push(prepared);
+            } else if prepared.decoded_input.is_some() {
+                outcome.ready_to_dispatch.push(prepared);
+            } else {
+                outcome.erased_input_begun.push(prepared);
+            }
+        }
+        BeginAnswer::Answered(BeginAttemptOutcome::MissingLeaf { leaf_name }) => {
+            outcome
+                .missing_leaf_task_run_ids
+                .push((id, leaf_name.clone()));
+            outcome.reconciled_without_dispatch += 1;
+        }
+        BeginAnswer::Answered(BeginAttemptOutcome::SourceStateConflict) => {
+            outcome.dropped_claims.push(DroppedClaim {
+                task_run_id: id,
+                cause: DroppedClaimCause::SourceStateConflict,
+            });
+            outcome.reconciled_without_dispatch += 1;
+        }
+        BeginAnswer::Answered(BeginAttemptOutcome::TaskAbsent) => {
+            outcome.dropped_claims.push(DroppedClaim {
+                task_run_id: id,
+                cause: DroppedClaimCause::TaskAbsent,
+            });
+            outcome.reconciled_without_dispatch += 1;
+        }
+        BeginAnswer::Answered(
+            BeginAttemptOutcome::LostClaim
+            | BeginAttemptOutcome::AlreadyEnded { .. }
+            | BeginAttemptOutcome::LeaseExpired
+            | BeginAttemptOutcome::NotDue { .. }
+            | BeginAttemptOutcome::DeadlinePassed { .. }
+            | BeginAttemptOutcome::RunPaused
+            | BeginAttemptOutcome::RunQuarantined
+            | BeginAttemptOutcome::RunEnding { .. },
+        ) => {
+            outcome.reconciled_without_dispatch += 1;
+        }
+        BeginAnswer::NotClassified => {}
+        BeginAnswer::Unanswered => {
+            outcome.reconciled_without_dispatch += 1;
+        }
+    }
 }
 
 /// Begins the attempts `attempts` that were claimed ahead of the free
@@ -895,6 +1002,8 @@ pub(crate) async fn begin_attempt_confirmation(
             stop_requested_before_launch: *stop,
         })),
         other @ (BeginAttemptOutcome::LostClaim
+        | BeginAttemptOutcome::SourceStateConflict
+        | BeginAttemptOutcome::TaskAbsent
         | BeginAttemptOutcome::AlreadyEnded { .. }
         | BeginAttemptOutcome::MissingLeaf { .. }
         | BeginAttemptOutcome::LeaseExpired

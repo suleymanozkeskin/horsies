@@ -3455,6 +3455,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_window_that_ends_before_it_starts_is_refused_with_its_own_code() {
+        let start = chrono::Utc
+            .with_ymd_and_hms(2030, 1, 4, 0, 0, 0)
+            .single()
+            .expect("start");
+        let end = chrono::Utc
+            .with_ymd_and_hms(2030, 1, 1, 0, 0, 0)
+            .single()
+            .expect("end");
+        let refused = SchedulePattern::daily(9, 0)
+            .fire_times(chrono_tz::UTC, start, end, 5)
+            .expect_err("end before start");
+        assert_eq!(
+            (refused.code, refused.field.as_str()),
+            (FireTimesInvalid::WindowEndsBeforeStart, "end")
+        );
+    }
+
     // ---- Definition refs
 
     #[test]

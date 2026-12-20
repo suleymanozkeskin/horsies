@@ -424,10 +424,12 @@ impl WorkflowStepState {
     }
 
     pub const fn is_terminal(self) -> bool {
-        matches!(
-            self,
-            Self::Succeeded | Self::Failed | Self::Skipped | Self::Cancelled | Self::Released
-        )
+        match self {
+            Self::Succeeded | Self::Failed | Self::Skipped | Self::Cancelled | Self::Released => {
+                true
+            }
+            Self::Pending | Self::Ready | Self::Started => false,
+        }
     }
 }
 
@@ -1168,14 +1170,22 @@ pub async fn read_workflow_run(
             )
         }
         Some(bytes) => {
+            let ends_failed = run.intended_end == Some(WorkflowRunState::Failed);
             let role = match run.state {
                 WorkflowRunState::Failed => CodecRole::ErrorData,
-                WorkflowRunState::Ending | WorkflowRunState::QuarantinedWhileEnding
-                    if run.intended_end == Some(WorkflowRunState::Failed) =>
-                {
-                    CodecRole::ErrorData
+                WorkflowRunState::Ending | WorkflowRunState::QuarantinedWhileEnding => {
+                    match ends_failed {
+                        true => CodecRole::ErrorData,
+                        false => CodecRole::Output,
+                    }
                 }
-                _ => CodecRole::Output,
+                WorkflowRunState::Active
+                | WorkflowRunState::Paused
+                | WorkflowRunState::Quarantined
+                | WorkflowRunState::QuarantinedWhilePaused
+                | WorkflowRunState::Completed
+                | WorkflowRunState::Cancelled
+                | WorkflowRunState::Expired => CodecRole::Output,
             };
             let ctx = CodecContext::new(role, CodecRoot::workflow_run(run.root_workflow_run_id));
             (Some(decode_value_with_erasure(codec, &bytes, &ctx)?), None)

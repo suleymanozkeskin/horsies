@@ -395,41 +395,65 @@ pub const fn decide_solo_probation(
         current_suspect_count
     };
 
-    if matches!(seat_end, SeatEndCode::LostInReusedChildProcess) {
-        return SoloProbationDecision::IsolatedFreshConfirmation {
-            next_suspect_count: clamped,
-        };
-    }
-
     if seat_end.is_blamed_attempt() {
         return SoloProbationDecision::IsolatedForLife {
             next_suspect_count: clamped,
         };
     }
 
-    if matches!(seat_end, SeatEndCode::LostWithSharedChildProcess) {
-        let next = if clamped >= MAX_SUSPECT_COUNT {
-            MAX_SUSPECT_COUNT
-        } else {
-            clamped + 1
-        };
-        return match next {
-            1 => SoloProbationDecision::IsolatedOnce {
-                next_suspect_count: 1,
-            },
-            _ => SoloProbationDecision::IsolatedForLife {
-                next_suspect_count: MAX_SUSPECT_COUNT,
-            },
-        };
-    }
-
-    if clamped >= MAX_SUSPECT_COUNT {
-        SoloProbationDecision::IsolatedForLife {
-            next_suspect_count: MAX_SUSPECT_COUNT,
-        }
-    } else {
-        SoloProbationDecision::DeclaredRoute {
+    // A seat end that no arm below routes keeps the declared route until the
+    // suspect count reaches its bound. A new seat end names its routing here.
+    match seat_end {
+        SeatEndCode::LostInReusedChildProcess => SoloProbationDecision::IsolatedFreshConfirmation {
             next_suspect_count: clamped,
+        },
+        SeatEndCode::LostWithSharedChildProcess => {
+            let next = if clamped >= MAX_SUSPECT_COUNT {
+                MAX_SUSPECT_COUNT
+            } else {
+                clamped + 1
+            };
+            match next {
+                1 => SoloProbationDecision::IsolatedOnce {
+                    next_suspect_count: 1,
+                },
+                _ => SoloProbationDecision::IsolatedForLife {
+                    next_suspect_count: MAX_SUSPECT_COUNT,
+                },
+            }
+        }
+        SeatEndCode::Suspended
+        | SeatEndCode::ReArmed
+        | SeatEndCode::Yielded
+        | SeatEndCode::WorkflowRunEnded
+        | SeatEndCode::QuarantinedWorkflowRun
+        | SeatEndCode::NewSegment
+        | SeatEndCode::WorkerShutdownDrainBound
+        | SeatEndCode::CrashedAloneInFreshChildProcess
+        | SeatEndCode::TimeLimitAloneInOwnCode
+        | SeatEndCode::WorkerLost
+        | SeatEndCode::KilledAsNeighbourOfBlockedLoop
+        | SeatEndCode::BlockedSharedEventLoop
+        | SeatEndCode::StuckChildKilled
+        | SeatEndCode::EndNotRecorded
+        | SeatEndCode::TimeLimitOnSharedSeat
+        | SeatEndCode::TimeLimitInDatabaseCall
+        | SeatEndCode::BodyEnded
+        | SeatEndCode::StoppedAtStopRequest
+        | SeatEndCode::KilledAsNeighbourOfStuckOccupant
+        | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
+        | SeatEndCode::StoredInputUnreadable
+        | SeatEndCode::SeatOccupantLeaseExpired
+        | SeatEndCode::SeatDefect => {
+            if clamped >= MAX_SUSPECT_COUNT {
+                SoloProbationDecision::IsolatedForLife {
+                    next_suspect_count: MAX_SUSPECT_COUNT,
+                }
+            } else {
+                SoloProbationDecision::DeclaredRoute {
+                    next_suspect_count: clamped,
+                }
+            }
         }
     }
 }

@@ -13,8 +13,8 @@
 use uuid::Uuid;
 
 use super::limits::{
-    list_limit_runs, LimitKeyFilter, LimitKeyValue, LimitRole, LimitRunsRead, LimitRunsRequest,
-    LimitStanding,
+    limit_standing_of, list_limit_runs, LimitKeyFilter, LimitKeyValue, LimitRole, LimitRunsRead,
+    LimitRunsRequest, LimitStanding,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
@@ -350,5 +350,23 @@ async fn every_key_reads_a_page_of_a_limit_of_each_scope() {
     for limit in ["wait_whole", "wait_per_field", "wait_per_creating_run"] {
         let read = read_with_key(&fixture, limit, LimitKeyFilter::EveryKey).await;
         assert!(matches!(read, LimitRunsRead::Page(_)), "{limit}: {read:?}");
+    }
+}
+
+/// Role 1 holds a place and role 2 waits for one; any other role is a shape
+/// error text, never a waiter.
+#[test]
+fn a_limit_member_role_other_than_holder_or_waiter_is_refused_and_never_a_waiter() {
+    assert_eq!(
+        limit_standing_of(1, 7),
+        Ok(LimitStanding::HoldsPlace { place: 7 })
+    );
+    assert_eq!(
+        limit_standing_of(2, 9),
+        Ok(LimitStanding::WaitsForPlace { arrival_seq: 9 })
+    );
+    for role in [0, 3, -1] {
+        let refused = limit_standing_of(role, 1).expect_err("a role outside 1 and 2");
+        assert!(refused.contains(&format!("role {role}")), "{refused}");
     }
 }

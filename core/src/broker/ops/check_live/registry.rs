@@ -252,6 +252,19 @@ async fn awaited_signals(
     Ok(findings)
 }
 
+/// The kind of reference from its stored tag (1 a wait edge, 2 a hook). Pure.
+///
+/// Errors: the text of the shape error for a tag that is neither.
+pub(super) fn task_reference_of(tag: i16) -> Result<TaskReference, String> {
+    match tag {
+        1 => Ok(TaskReference::WaitEdge),
+        2 => Ok(TaskReference::Hook),
+        other => Err(format!(
+            "a referenced task has the reference {other}, which is not 1 (wait edge) or 2 (hook)"
+        )),
+    }
+}
+
 async fn referenced_tasks(
     conn: &mut PooledConnection,
     log: StatementLog,
@@ -269,10 +282,10 @@ async fn referenced_tasks(
     let mut findings = Vec::with_capacity(rows.len());
     for row in &rows {
         let reference: i16 = column(row, &REFERENCED_TASKS, "reference")?;
-        let reference = match reference {
-            1 => TaskReference::WaitEdge,
-            _ => TaskReference::Hook,
-        };
+        let reference = task_reference_of(reference).map_err(|reason| RowDecodeError::Shape {
+            statement: REFERENCED_TASKS.name(),
+            reason,
+        })?;
         findings.push(LiveFinding::TaskRemovedWhileReferenced {
             task: column(row, &REFERENCED_TASKS, "task")?,
             workflow: column(row, &REFERENCED_TASKS, "workflow")?,

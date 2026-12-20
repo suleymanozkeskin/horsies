@@ -244,7 +244,7 @@ fn a_user_value_slot_that_is_not_json_is_a_value_refusal() {
     let failure = read_record::<PublishCall>(&members, &out.into_values())
         .expect_err("a value that is not JSON is refused");
     match failure {
-        ReadFailure::Value(value) => assert_eq!(value.code, InvalidCallCode::InputRefused),
+        ReadFailure::Value(value) => assert_eq!(value.code, InvalidCallCode::InputNotJson),
         ReadFailure::Shape(shape) => panic!("a value refusal was expected, got {shape:?}"),
     }
 }

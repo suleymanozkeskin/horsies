@@ -146,7 +146,7 @@ async fn the_input_of_a_schedule_is_read_from_its_slot_as_a_user_value() {
     let mut args = definition("wire.input");
     args["input"] = json!({"offset": 0, "length": not_json.len()});
     let record = refused(fixture.call("create_schedule", args, not_json).await);
-    assert_eq!(invalid_call_of(&record), ("INPUT_REFUSED", "input"));
+    assert_eq!(invalid_call_of(&record), ("INPUT_NOT_JSON", "input"));
     let padded = [b"xx".as_slice(), INPUT].concat();
     let mut args = definition("wire.input");
     args["input"] = json!({"offset": 2, "length": INPUT.len()});

@@ -251,6 +251,26 @@ pub enum HorsiesErrorCode {
     /// A task declares one error code more than once.
     #[code_catalog(value = "HRS-113")]
     TaskDuplicateErrorCode,
+    /// A retry policy names no code that retries the task. A policy that
+    /// breaks another rule is HRS-102.
+    #[code_catalog(value = "HRS-114")]
+    TaskRetryWithoutCode,
+    /// A retry code of a task fails the text rule of retry matching.
+    #[code_catalog(value = "HRS-115")]
+    TaskRetryCodeTextInvalid,
+    /// A retry code of a task is neither a built-in code nor a custom code.
+    #[code_catalog(value = "HRS-116")]
+    TaskRetryCodeNotCustomCode,
+    /// A custom retry code of a task is not in the list of codes that the
+    /// task declares.
+    #[code_catalog(value = "HRS-117")]
+    TaskRetryCodeNotDeclared,
+    /// The timeout of a task is below the least timeout.
+    #[code_catalog(value = "HRS-118")]
+    TaskTimeoutBelowMinimum,
+    /// The timeout of a task is above the greatest timeout.
+    #[code_catalog(value = "HRS-119")]
+    TaskTimeoutAboveMaximum,
 
     // Config/broker (HRS-200-HRS-299)
     /// The queue mode or the custom queue list is not valid.
@@ -446,7 +466,13 @@ impl HorsiesErrorCode {
             | Self::TaskCancelGraceRequiresSharedAsync
             | Self::TaskCancelGraceOutOfRange
             | Self::TaskInvalidErrorCode
-            | Self::TaskDuplicateErrorCode => HorsiesErrorCategory::Task,
+            | Self::TaskDuplicateErrorCode
+            | Self::TaskRetryWithoutCode
+            | Self::TaskRetryCodeTextInvalid
+            | Self::TaskRetryCodeNotCustomCode
+            | Self::TaskRetryCodeNotDeclared
+            | Self::TaskTimeoutBelowMinimum
+            | Self::TaskTimeoutAboveMaximum => HorsiesErrorCategory::Task,
 
             Self::ConfigInvalidQueueMode
             | Self::ConfigInvalidClusterCap

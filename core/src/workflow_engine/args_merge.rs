@@ -389,7 +389,12 @@ impl NodeInputBinding {
 
     /// Whether this binding requires every referenced source to have succeeded.
     pub const fn requires_succeeded(&self) -> bool {
-        matches!(self, Self::NodeValue { .. } | Self::ValuesOf { .. })
+        match self {
+            Self::NodeValue { .. } | Self::ValuesOf { .. } => true,
+            Self::NodeOutcome { .. } | Self::OutcomesOf { .. } | Self::JoinOutcomesOf { .. } => {
+                false
+            }
+        }
     }
 }
 

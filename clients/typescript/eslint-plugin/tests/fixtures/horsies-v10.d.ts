@@ -2364,8 +2364,14 @@ export type ReplayCouldNotTestReason =
   | "READ_FAILED"
   /** The run ended while the replay ran. */
   | "RUN_ENDED_DURING_TEST"
-  /** A call of the body was refused during the replay. */
-  | "BODY_CALL_REFUSED"
+  /** The body called `new_segment` and the call was refused during the replay (open steps remain, or the carried value is too large or does not encode). */
+  | "BODY_NEW_SEGMENT_REFUSED"
+  /** The body returned a declared workflow failure during the replay. */
+  | "BODY_WORKFLOW_FAILED"
+  /** The body called a context method with an argument that the call refuses. */
+  | "BODY_CALL_INVALID"
+  /** The body made a recorded call that the next wake-up makes again. */
+  | "BODY_CALL_DEFERRED"
   /** A recorded step of the run could not be decoded. */
   | "RECORD_UNREADABLE";
 /** (`ReplayCouldNotTestGroup.step`) The replay stopped before it reached any step. */

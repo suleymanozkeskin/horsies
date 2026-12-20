@@ -600,7 +600,7 @@ async fn a_bad_slot_and_a_shape_error_answer_their_records_and_record_nothing() 
     );
     let seen = seen.lock().expect("lock").clone();
     let failures = [
-        (1, InvalidCallCode::InputRefused.as_str()),
+        (1, InvalidCallCode::InputNotJson.as_str()),
         (5, InvalidCallCode::TextSizeOutOfRange.as_str()),
     ];
     for (at, (reply, text)) in seen.iter().enumerate() {

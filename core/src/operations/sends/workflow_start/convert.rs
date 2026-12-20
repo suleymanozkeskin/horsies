@@ -139,11 +139,14 @@ impl RefusalOf for WorkflowStartValidationError {
             Self::InvalidWorkflowName { .. } => {
                 invalid(InvalidCallCode::NameInvalid, CallField::Workflow, detail)
             }
-            Self::VersionOutOfRange { .. } | Self::IdGenerationFailed(_) => invalid(
+            Self::VersionOutOfRange { .. } => invalid(
                 InvalidCallCode::CountOutOfRange,
                 CallField::Workflow,
                 detail,
             ),
+            Self::IdGenerationFailed(_) => {
+                invalid(InvalidCallCode::IdGenerationFailed, CallField::Id, detail)
+            }
             Self::PriorityOutOfRange { .. } => invalid(
                 InvalidCallCode::CountOutOfRange,
                 CallField::Priority,
@@ -157,7 +160,8 @@ impl RefusalOf for WorkflowStartValidationError {
             Self::InvalidWorkflowRunId { .. } => {
                 invalid(InvalidCallCode::TextFormMalformed, CallField::Run, detail)
             }
-            Self::BatchEmpty | Self::BatchOverMaximum { .. } => {
+            Self::BatchEmpty => invalid(InvalidCallCode::BatchEmpty, CallField::Items, detail),
+            Self::BatchOverMaximum { .. } => {
                 invalid(InvalidCallCode::CountOutOfRange, CallField::Items, detail)
             }
             Self::KeyRepeatedInBatch { .. } => invalid(
@@ -227,8 +231,11 @@ impl RefusalOf for StartWorkflowError {
                 RefusalKind::Transient(TransientCode::IdRangeNotOpen),
                 detail,
             ),
-            Self::WorkflowVersionNotRegistered { .. } | Self::WakeUpRouteNotRegistered { .. } => {
+            Self::WorkflowVersionNotRegistered { .. } => {
                 deploy(DeployCode::WorkflowVersionNotRegistered, detail)
+            }
+            Self::WakeUpRouteNotRegistered { .. } => {
+                deploy(DeployCode::WakeUpRouteNotRegistered, detail)
             }
             Self::RunLimitOfDefinitionDiffers { .. } => {
                 deploy(DeployCode::RunLimitOfDefinitionDiffers, detail)

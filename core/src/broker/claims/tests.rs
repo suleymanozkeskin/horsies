@@ -2364,3 +2364,64 @@ async fn a_begin_that_waits_on_a_row_lock_ends_at_its_bound_and_leaves_the_claim
     assert_eq!(begun_at, None);
     short_pool.close();
 }
+
+/// Each answer of `horsies_end_task_run` to a begin that owes an end has its
+/// own reading: a lost claim, a state conflict and an absent task run are three
+/// answers, and none of them is another one.
+#[test]
+fn each_write_status_of_an_owed_end_is_read_as_its_own_answer() {
+    let ended_at = Utc::now();
+    let read = |status: &str, at: Option<DateTime<Utc>>| {
+        begin_end_write_of("claims_end_begin_deadline_passed", status, at)
+    };
+    assert_eq!(
+        read("APPLIED", Some(ended_at)).expect("applied"),
+        BeginEndWrite::Ended { ended_at }
+    );
+    assert_eq!(
+        read("ALREADY_APPLIED", Some(ended_at)).expect("already applied"),
+        BeginEndWrite::Ended { ended_at }
+    );
+    assert_eq!(
+        read("LOST_CLAIM", None).expect("lost claim"),
+        BeginEndWrite::LostClaim
+    );
+    assert_eq!(
+        read("SOURCE_STATE_CONFLICT", None).expect("state conflict"),
+        BeginEndWrite::SourceStateConflict
+    );
+    assert_eq!(
+        read("TASK_ABSENT", None).expect("task absent"),
+        BeginEndWrite::TaskAbsent
+    );
+    assert_eq!(
+        BeginEndWrite::SourceStateConflict
+            .into_outcome(|ended_at| BeginAttemptOutcome::RunEnding { ended_at }),
+        BeginAttemptOutcome::SourceStateConflict
+    );
+    assert_eq!(
+        BeginEndWrite::TaskAbsent
+            .into_outcome(|ended_at| BeginAttemptOutcome::RunEnding { ended_at }),
+        BeginAttemptOutcome::TaskAbsent
+    );
+}
+
+/// A status outside the five, and an applied status with no `ended_at`, break
+/// the contract of the statement: a shape error that names the statement, never
+/// a lost claim.
+#[test]
+fn an_unknown_write_status_and_an_applied_status_without_an_end_time_are_shape_errors() {
+    for (status, ended_at) in [
+        ("APPLIED", None),
+        ("ALREADY_APPLIED", None),
+        ("BOGUS", None),
+    ] {
+        match begin_end_write_of("claims_end_begin_run_ending", status, ended_at) {
+            Err(RowDecodeError::Shape { statement, reason }) => {
+                assert_eq!(statement, "claims_end_begin_run_ending");
+                assert!(reason.contains(status), "{reason}");
+            }
+            other => panic!("status {status} is a shape error, not {other:?}"),
+        }
+    }
+}
