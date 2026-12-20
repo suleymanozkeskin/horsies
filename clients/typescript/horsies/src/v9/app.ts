@@ -2349,6 +2349,25 @@ function refsOfHeldCall(call: DeferredCallInternal): WriteRefs {
         workflow: () => failWrite("a held signal makes no run ref"),
         replySchema,
       };
+    case "TASK_BY_ID":
+      return {
+        task: (id) => makeTaskRunRef(id.kind === "TASK_RUN_ID" ? id : failWrite("a task run id is due"), undefined, true),
+        workflow: () => failWrite("a held call of task runs names a workflow run"),
+        replySchema,
+      };
+    case "WORKFLOW_BY_ID":
+      return {
+        task: () => failWrite("a held call of workflow runs names a task run"),
+        workflow: (id) =>
+          // SAFETY: the form names which run ref the workflow run has.
+          makeWorkflowRunRef(
+            id.kind === "WORKFLOW_RUN_ID" ? id : failWrite("a workflow run id is due"),
+            undefined,
+            true,
+            runsOf.form,
+          ) as AnyWorkflowRunRef,
+        replySchema,
+      };
   }
 }
 

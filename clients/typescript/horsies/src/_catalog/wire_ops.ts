@@ -1563,6 +1563,18 @@ export interface RerunWorkflowRunReqWorkflow {
   readonly form: RerunWorkflowRunReqWorkflowForm;
 }
 
+export interface RerunWorkflowRunReqFormGraph {
+  readonly kind: "graph";
+}
+
+export interface RerunWorkflowRunReqFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type RerunWorkflowRunReqForm =
+  | RerunWorkflowRunReqFormGraph
+  | RerunWorkflowRunReqFormDurableFunction;
+
 export interface RerunWorkflowRunReq {
   readonly source: string;
   readonly reason: string;
@@ -1570,6 +1582,7 @@ export interface RerunWorkflowRunReq {
   readonly trace?: RerunWorkflowRunReqTrace | null | undefined;
   readonly run?: string | null | undefined;
   readonly workflow?: RerunWorkflowRunReqWorkflow | null | undefined;
+  readonly form?: RerunWorkflowRunReqForm | null | undefined;
 }
 
 export interface RerunWorkflowRunAnsAnswerStartedLimitUnlimited {
@@ -2719,10 +2732,33 @@ export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTar
   readonly kind: "signal_target";
 }
 
+export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm =
+  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph
+  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm;
+}
+
 export type SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition =
   | SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTask
   | SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow
-  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget;
+  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget
+  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById
+  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById;
 
 export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCall {
   readonly text: string;
@@ -2873,10 +2909,33 @@ export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTa
   readonly kind: "signal_target";
 }
 
+export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm =
+  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph
+  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm;
+}
+
 export type SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinition =
   | SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionTask
   | SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflow
-  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget;
+  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget
+  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById
+  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById;
 
 export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCall {
   readonly text: string;
@@ -3036,10 +3095,33 @@ export interface SendTaskInCallerAnsQueuedCallDefinitionSignalTarget {
   readonly kind: "signal_target";
 }
 
+export interface SendTaskInCallerAnsQueuedCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdForm =
+  | SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph
+  | SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface SendTaskInCallerAnsQueuedCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdForm;
+}
+
 export type SendTaskInCallerAnsQueuedCallDefinition =
   | SendTaskInCallerAnsQueuedCallDefinitionTask
   | SendTaskInCallerAnsQueuedCallDefinitionWorkflow
-  | SendTaskInCallerAnsQueuedCallDefinitionSignalTarget;
+  | SendTaskInCallerAnsQueuedCallDefinitionSignalTarget
+  | SendTaskInCallerAnsQueuedCallDefinitionTaskById
+  | SendTaskInCallerAnsQueuedCallDefinitionWorkflowById;
 
 export interface SendTaskInCallerAnsQueuedCall {
   readonly text: string;
@@ -3379,10 +3461,33 @@ export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionSign
   readonly kind: "signal_target";
 }
 
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm =
+  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph
+  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm;
+}
+
 export type SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinition =
   | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionTask
   | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow
-  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget;
+  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget
+  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById
+  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById;
 
 export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCall {
   readonly text: string;
@@ -3533,10 +3638,33 @@ export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionSig
   readonly kind: "signal_target";
 }
 
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm =
+  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph
+  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm;
+}
+
 export type SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinition =
   | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionTask
   | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflow
-  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget;
+  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget
+  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById
+  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById;
 
 export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall {
   readonly text: string;
@@ -3696,10 +3824,33 @@ export interface SendTaskBatchInCallerAnsQueuedCallDefinitionSignalTarget {
   readonly kind: "signal_target";
 }
 
+export interface SendTaskBatchInCallerAnsQueuedCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdForm =
+  | SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph
+  | SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdForm;
+}
+
 export type SendTaskBatchInCallerAnsQueuedCallDefinition =
   | SendTaskBatchInCallerAnsQueuedCallDefinitionTask
   | SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflow
-  | SendTaskBatchInCallerAnsQueuedCallDefinitionSignalTarget;
+  | SendTaskBatchInCallerAnsQueuedCallDefinitionSignalTarget
+  | SendTaskBatchInCallerAnsQueuedCallDefinitionTaskById
+  | SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowById;
 
 export interface SendTaskBatchInCallerAnsQueuedCall {
   readonly text: string;
@@ -3956,10 +4107,33 @@ export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionSigna
   readonly kind: "signal_target";
 }
 
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm =
+  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph
+  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm;
+}
+
 export type RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinition =
   | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionTask
   | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow
-  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget;
+  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget
+  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById
+  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById;
 
 export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCall {
   readonly text: string;
@@ -4116,10 +4290,33 @@ export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionSign
   readonly kind: "signal_target";
 }
 
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm =
+  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph
+  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm;
+}
+
 export type RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinition =
   | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionTask
   | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflow
-  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget;
+  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget
+  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById
+  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById;
 
 export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall {
   readonly text: string;
@@ -4285,10 +4482,33 @@ export interface RerunTaskRunInCallerAnsQueuedCallDefinitionSignalTarget {
   readonly kind: "signal_target";
 }
 
+export interface RerunTaskRunInCallerAnsQueuedCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdForm =
+  | RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph
+  | RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdForm;
+}
+
 export type RerunTaskRunInCallerAnsQueuedCallDefinition =
   | RerunTaskRunInCallerAnsQueuedCallDefinitionTask
   | RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflow
-  | RerunTaskRunInCallerAnsQueuedCallDefinitionSignalTarget;
+  | RerunTaskRunInCallerAnsQueuedCallDefinitionSignalTarget
+  | RerunTaskRunInCallerAnsQueuedCallDefinitionTaskById
+  | RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowById;
 
 export interface RerunTaskRunInCallerAnsQueuedCall {
   readonly text: string;
@@ -4598,10 +4818,33 @@ export interface StartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget 
   readonly kind: "signal_target";
 }
 
+export interface StartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm =
+  | StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph
+  | StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm;
+}
+
 export type StartWorkflowInCallerAnsSameDatabaseCallDefinition =
   | StartWorkflowInCallerAnsSameDatabaseCallDefinitionTask
   | StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflow
-  | StartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget;
+  | StartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget
+  | StartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById
+  | StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById;
 
 export interface StartWorkflowInCallerAnsSameDatabaseCall {
   readonly text: string;
@@ -4752,10 +4995,33 @@ export interface StartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget {
   readonly kind: "signal_target";
 }
 
+export interface StartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm =
+  | StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph
+  | StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm;
+}
+
 export type StartWorkflowInCallerAnsAppOutboxCallDefinition =
   | StartWorkflowInCallerAnsAppOutboxCallDefinitionTask
   | StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflow
-  | StartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget;
+  | StartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget
+  | StartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById
+  | StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById;
 
 export interface StartWorkflowInCallerAnsAppOutboxCall {
   readonly text: string;
@@ -5064,10 +5330,33 @@ export interface StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionSignalTa
   readonly kind: "signal_target";
 }
 
+export interface StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm =
+  | StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph
+  | StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm;
+}
+
 export type StartWorkflowBatchInCallerAnsSameDatabaseCallDefinition =
   | StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionTask
   | StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflow
-  | StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionSignalTarget;
+  | StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionSignalTarget
+  | StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionTaskById
+  | StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowById;
 
 export interface StartWorkflowBatchInCallerAnsSameDatabaseCall {
   readonly text: string;
@@ -5218,10 +5507,33 @@ export interface StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionSignalTarge
   readonly kind: "signal_target";
 }
 
+export interface StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm =
+  | StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph
+  | StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm;
+}
+
 export type StartWorkflowBatchInCallerAnsAppOutboxCallDefinition =
   | StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionTask
   | StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflow
-  | StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionSignalTarget;
+  | StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionSignalTarget
+  | StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionTaskById
+  | StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowById;
 
 export interface StartWorkflowBatchInCallerAnsAppOutboxCall {
   readonly text: string;
@@ -5297,6 +5609,18 @@ export interface RerunWorkflowRunInCallerReqCallWorkflow {
   readonly form: RerunWorkflowRunInCallerReqCallWorkflowForm;
 }
 
+export interface RerunWorkflowRunInCallerReqCallFormGraph {
+  readonly kind: "graph";
+}
+
+export interface RerunWorkflowRunInCallerReqCallFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type RerunWorkflowRunInCallerReqCallForm =
+  | RerunWorkflowRunInCallerReqCallFormGraph
+  | RerunWorkflowRunInCallerReqCallFormDurableFunction;
+
 export interface RerunWorkflowRunInCallerReqCall {
   readonly source: string;
   readonly reason: string;
@@ -5304,6 +5628,7 @@ export interface RerunWorkflowRunInCallerReqCall {
   readonly trace?: RerunWorkflowRunInCallerReqCallTrace | null | undefined;
   readonly run?: string | null | undefined;
   readonly workflow?: RerunWorkflowRunInCallerReqCallWorkflow | null | undefined;
+  readonly form?: RerunWorkflowRunInCallerReqCallForm | null | undefined;
 }
 
 export interface RerunWorkflowRunInCallerReq {
@@ -5471,10 +5796,33 @@ export interface RerunWorkflowRunInCallerAnsWrittenCallDefinitionSignalTarget {
   readonly kind: "signal_target";
 }
 
+export interface RerunWorkflowRunInCallerAnsWrittenCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdForm =
+  | RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormGraph
+  | RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdForm;
+}
+
 export type RerunWorkflowRunInCallerAnsWrittenCallDefinition =
   | RerunWorkflowRunInCallerAnsWrittenCallDefinitionTask
   | RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflow
-  | RerunWorkflowRunInCallerAnsWrittenCallDefinitionSignalTarget;
+  | RerunWorkflowRunInCallerAnsWrittenCallDefinitionSignalTarget
+  | RerunWorkflowRunInCallerAnsWrittenCallDefinitionTaskById
+  | RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowById;
 
 export interface RerunWorkflowRunInCallerAnsWrittenCall {
   readonly text: string;
@@ -5628,10 +5976,33 @@ export interface RerunWorkflowRunInCallerAnsHeldCallDefinitionSignalTarget {
   readonly kind: "signal_target";
 }
 
+export interface RerunWorkflowRunInCallerAnsHeldCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdForm =
+  | RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph
+  | RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdForm;
+}
+
 export type RerunWorkflowRunInCallerAnsHeldCallDefinition =
   | RerunWorkflowRunInCallerAnsHeldCallDefinitionTask
   | RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflow
-  | RerunWorkflowRunInCallerAnsHeldCallDefinitionSignalTarget;
+  | RerunWorkflowRunInCallerAnsHeldCallDefinitionSignalTarget
+  | RerunWorkflowRunInCallerAnsHeldCallDefinitionTaskById
+  | RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowById;
 
 export interface RerunWorkflowRunInCallerAnsHeldCall {
   readonly text: string;
@@ -5782,10 +6153,33 @@ export interface RerunWorkflowRunInCallerAnsDeferredCallDefinitionSignalTarget {
   readonly kind: "signal_target";
 }
 
+export interface RerunWorkflowRunInCallerAnsDeferredCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdForm =
+  | RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormGraph
+  | RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdForm;
+}
+
 export type RerunWorkflowRunInCallerAnsDeferredCallDefinition =
   | RerunWorkflowRunInCallerAnsDeferredCallDefinitionTask
   | RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflow
-  | RerunWorkflowRunInCallerAnsDeferredCallDefinitionSignalTarget;
+  | RerunWorkflowRunInCallerAnsDeferredCallDefinitionSignalTarget
+  | RerunWorkflowRunInCallerAnsDeferredCallDefinitionTaskById
+  | RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowById;
 
 export interface RerunWorkflowRunInCallerAnsDeferredCall {
   readonly text: string;
@@ -5972,10 +6366,33 @@ export interface SignalWorkflowInCallerAnsHeldCallDefinitionSignalTarget {
   readonly kind: "signal_target";
 }
 
+export interface SignalWorkflowInCallerAnsHeldCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdForm =
+  | SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph
+  | SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdForm;
+}
+
 export type SignalWorkflowInCallerAnsHeldCallDefinition =
   | SignalWorkflowInCallerAnsHeldCallDefinitionTask
   | SignalWorkflowInCallerAnsHeldCallDefinitionWorkflow
-  | SignalWorkflowInCallerAnsHeldCallDefinitionSignalTarget;
+  | SignalWorkflowInCallerAnsHeldCallDefinitionSignalTarget
+  | SignalWorkflowInCallerAnsHeldCallDefinitionTaskById
+  | SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowById;
 
 export interface SignalWorkflowInCallerAnsHeldCall {
   readonly text: string;
@@ -6125,10 +6542,33 @@ export interface SignalWorkflowInCallerAnsOutboxedCallDefinitionSignalTarget {
   readonly kind: "signal_target";
 }
 
+export interface SignalWorkflowInCallerAnsOutboxedCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdForm =
+  | SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormGraph
+  | SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdForm;
+}
+
 export type SignalWorkflowInCallerAnsOutboxedCallDefinition =
   | SignalWorkflowInCallerAnsOutboxedCallDefinitionTask
   | SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflow
-  | SignalWorkflowInCallerAnsOutboxedCallDefinitionSignalTarget;
+  | SignalWorkflowInCallerAnsOutboxedCallDefinitionSignalTarget
+  | SignalWorkflowInCallerAnsOutboxedCallDefinitionTaskById
+  | SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowById;
 
 export interface SignalWorkflowInCallerAnsOutboxedCall {
   readonly text: string;
@@ -6444,10 +6884,33 @@ export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionSigna
   readonly kind: "signal_target";
 }
 
+export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm =
+  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph
+  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm;
+}
+
 export type SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinition =
   | SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionTask
   | SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflow
-  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget;
+  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget
+  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById
+  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById;
 
 export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCall {
   readonly text: string;
@@ -6598,10 +7061,33 @@ export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTa
   readonly kind: "signal_target";
 }
 
+export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById {
+  readonly kind: "task_by_id";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph {
+  readonly kind: "graph";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction {
+  readonly kind: "durable_function";
+}
+
+export type SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm =
+  | SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph
+  | SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction;
+
+export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById {
+  readonly kind: "workflow_by_id";
+  readonly form: SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm;
+}
+
 export type SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinition =
   | SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionTask
   | SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflow
-  | SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget;
+  | SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget
+  | SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById
+  | SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById;
 
 export interface SignalOrStartWorkflowInCallerAnsAppOutboxCall {
   readonly text: string;
@@ -14386,6 +14872,23 @@ function encRerunWorkflowRunReqWorkflow(val: RerunWorkflowRunReqWorkflow, enc: W
   return obj;
 }
 
+function encRerunWorkflowRunReqFormGraph(_val: RerunWorkflowRunReqFormGraph, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encRerunWorkflowRunReqFormDurableFunction(_val: RerunWorkflowRunReqFormDurableFunction, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encRerunWorkflowRunReqForm(val: RerunWorkflowRunReqForm, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "graph":
+      return { kind: "graph", ...encRerunWorkflowRunReqFormGraph(val, enc) };
+    case "durable_function":
+      return { kind: "durable_function", ...encRerunWorkflowRunReqFormDurableFunction(val, enc) };
+  }
+}
+
 function encRerunWorkflowRunReq(val: RerunWorkflowRunReq, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["source"] = val.source;
@@ -14409,6 +14912,11 @@ function encRerunWorkflowRunReq(val: RerunWorkflowRunReq, enc: WireEncoder): Rec
   if (val.workflow !== undefined && val.workflow !== null) {
     const vWorkflow = val.workflow;
     obj["workflow"] = encRerunWorkflowRunReqWorkflow(vWorkflow, enc);
+  }
+
+  if (val.form !== undefined && val.form !== null) {
+    const vForm = val.form;
+    obj["form"] = encRerunWorkflowRunReqForm(vForm, enc);
   }
 
   return obj;
@@ -17850,6 +18358,54 @@ function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget(r
   return { kind: "signal_target" };
 }
 
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decSendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition {
   const obj = dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition.kind");
@@ -17861,6 +18417,10 @@ function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition(raw: WireJson
       return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition`);
   }
@@ -18251,6 +18811,54 @@ function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget(
   return { kind: "signal_target" };
 }
 
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decSendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinition(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinition {
   const obj = dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinition.kind");
@@ -18262,6 +18870,10 @@ function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinition(raw: WireJso
       return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskInCallerAnsHorsiesOutcomeDeferredCallDefinition`);
   }
@@ -18682,6 +19294,54 @@ function decSendTaskInCallerAnsQueuedCallDefinitionSignalTarget(raw: WireJson | 
   return { kind: "signal_target" };
 }
 
+function decSendTaskInCallerAnsQueuedCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallDefinitionTaskById {
+  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decSendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decSendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decSendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decSendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decSendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decSendTaskInCallerAnsQueuedCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member SendTaskInCallerAnsQueuedCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decSendTaskInCallerAnsQueuedCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decSendTaskInCallerAnsQueuedCallDefinition(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallDefinition {
   const obj = dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "SendTaskInCallerAnsQueuedCallDefinition.kind");
@@ -18693,6 +19353,10 @@ function decSendTaskInCallerAnsQueuedCallDefinition(raw: WireJson | undefined, d
       return decSendTaskInCallerAnsQueuedCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decSendTaskInCallerAnsQueuedCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decSendTaskInCallerAnsQueuedCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decSendTaskInCallerAnsQueuedCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskInCallerAnsQueuedCallDefinition`);
   }
@@ -19517,6 +20181,54 @@ function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTar
   return { kind: "signal_target" };
 }
 
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinition(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinition {
   const obj = dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinition.kind");
@@ -19528,6 +20240,10 @@ function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinition(raw: Wir
       return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallDefinition`);
   }
@@ -19918,6 +20634,54 @@ function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTa
   return { kind: "signal_target" };
 }
 
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinition(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinition {
   const obj = dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinition.kind");
@@ -19929,6 +20693,10 @@ function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinition(raw: Wi
       return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallDefinition`);
   }
@@ -20349,6 +21117,54 @@ function decSendTaskBatchInCallerAnsQueuedCallDefinitionSignalTarget(raw: WireJs
   return { kind: "signal_target" };
 }
 
+function decSendTaskBatchInCallerAnsQueuedCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallDefinitionTaskById {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decSendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decSendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decSendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decSendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decSendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decSendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member SendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decSendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decSendTaskBatchInCallerAnsQueuedCallDefinition(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallDefinition {
   const obj = dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "SendTaskBatchInCallerAnsQueuedCallDefinition.kind");
@@ -20360,6 +21176,10 @@ function decSendTaskBatchInCallerAnsQueuedCallDefinition(raw: WireJson | undefin
       return decSendTaskBatchInCallerAnsQueuedCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decSendTaskBatchInCallerAnsQueuedCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decSendTaskBatchInCallerAnsQueuedCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decSendTaskBatchInCallerAnsQueuedCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskBatchInCallerAnsQueuedCallDefinition`);
   }
@@ -21046,6 +21866,54 @@ function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarg
   return { kind: "signal_target" };
 }
 
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinition(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinition {
   const obj = dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinition.kind");
@@ -21057,6 +21925,10 @@ function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinition(raw: Wire
       return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallDefinition`);
   }
@@ -21478,6 +22350,54 @@ function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTar
   return { kind: "signal_target" };
 }
 
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinition(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinition {
   const obj = dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinition.kind");
@@ -21489,6 +22409,10 @@ function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinition(raw: Wir
       return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallDefinition`);
   }
@@ -21940,6 +22864,54 @@ function decRerunTaskRunInCallerAnsQueuedCallDefinitionSignalTarget(raw: WireJso
   return { kind: "signal_target" };
 }
 
+function decRerunTaskRunInCallerAnsQueuedCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallDefinitionTaskById {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decRerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decRerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decRerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decRerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decRerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decRerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member RerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decRerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decRerunTaskRunInCallerAnsQueuedCallDefinition(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallDefinition {
   const obj = dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "RerunTaskRunInCallerAnsQueuedCallDefinition.kind");
@@ -21951,6 +22923,10 @@ function decRerunTaskRunInCallerAnsQueuedCallDefinition(raw: WireJson | undefine
       return decRerunTaskRunInCallerAnsQueuedCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decRerunTaskRunInCallerAnsQueuedCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decRerunTaskRunInCallerAnsQueuedCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decRerunTaskRunInCallerAnsQueuedCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunTaskRunInCallerAnsQueuedCallDefinition`);
   }
@@ -22613,6 +23589,54 @@ function decStartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget(raw: 
   return { kind: "signal_target" };
 }
 
+function decStartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member StartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decStartWorkflowInCallerAnsSameDatabaseCallDefinition(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallDefinition {
   const obj = dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "StartWorkflowInCallerAnsSameDatabaseCallDefinition.kind");
@@ -22624,6 +23648,10 @@ function decStartWorkflowInCallerAnsSameDatabaseCallDefinition(raw: WireJson | u
       return decStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decStartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decStartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for StartWorkflowInCallerAnsSameDatabaseCallDefinition`);
   }
@@ -23014,6 +24042,54 @@ function decStartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget(raw: Wir
   return { kind: "signal_target" };
 }
 
+function decStartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member StartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decStartWorkflowInCallerAnsAppOutboxCallDefinition(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallDefinition {
   const obj = dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "StartWorkflowInCallerAnsAppOutboxCallDefinition.kind");
@@ -23025,6 +24101,10 @@ function decStartWorkflowInCallerAnsAppOutboxCallDefinition(raw: WireJson | unde
       return decStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decStartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decStartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for StartWorkflowInCallerAnsAppOutboxCallDefinition`);
   }
@@ -23679,6 +24759,54 @@ function decStartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionSignalTarget(
   return { kind: "signal_target" };
 }
 
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionTaskById {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decStartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decStartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member StartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decStartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decStartWorkflowBatchInCallerAnsSameDatabaseCallDefinition(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallDefinition {
   const obj = dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "StartWorkflowBatchInCallerAnsSameDatabaseCallDefinition.kind");
@@ -23690,6 +24818,10 @@ function decStartWorkflowBatchInCallerAnsSameDatabaseCallDefinition(raw: WireJso
       return decStartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decStartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decStartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decStartWorkflowBatchInCallerAnsSameDatabaseCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for StartWorkflowBatchInCallerAnsSameDatabaseCallDefinition`);
   }
@@ -24080,6 +25212,54 @@ function decStartWorkflowBatchInCallerAnsAppOutboxCallDefinitionSignalTarget(raw
   return { kind: "signal_target" };
 }
 
+function decStartWorkflowBatchInCallerAnsAppOutboxCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionTaskById {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decStartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decStartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decStartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decStartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decStartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decStartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member StartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decStartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decStartWorkflowBatchInCallerAnsAppOutboxCallDefinition(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallDefinition {
   const obj = dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "StartWorkflowBatchInCallerAnsAppOutboxCallDefinition.kind");
@@ -24091,6 +25271,10 @@ function decStartWorkflowBatchInCallerAnsAppOutboxCallDefinition(raw: WireJson |
       return decStartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decStartWorkflowBatchInCallerAnsAppOutboxCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decStartWorkflowBatchInCallerAnsAppOutboxCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decStartWorkflowBatchInCallerAnsAppOutboxCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for StartWorkflowBatchInCallerAnsAppOutboxCallDefinition`);
   }
@@ -24279,6 +25463,23 @@ function encRerunWorkflowRunInCallerReqCallWorkflow(val: RerunWorkflowRunInCalle
   return obj;
 }
 
+function encRerunWorkflowRunInCallerReqCallFormGraph(_val: RerunWorkflowRunInCallerReqCallFormGraph, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encRerunWorkflowRunInCallerReqCallFormDurableFunction(_val: RerunWorkflowRunInCallerReqCallFormDurableFunction, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encRerunWorkflowRunInCallerReqCallForm(val: RerunWorkflowRunInCallerReqCallForm, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "graph":
+      return { kind: "graph", ...encRerunWorkflowRunInCallerReqCallFormGraph(val, enc) };
+    case "durable_function":
+      return { kind: "durable_function", ...encRerunWorkflowRunInCallerReqCallFormDurableFunction(val, enc) };
+  }
+}
+
 function encRerunWorkflowRunInCallerReqCall(val: RerunWorkflowRunInCallerReqCall, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["source"] = val.source;
@@ -24302,6 +25503,11 @@ function encRerunWorkflowRunInCallerReqCall(val: RerunWorkflowRunInCallerReqCall
   if (val.workflow !== undefined && val.workflow !== null) {
     const vWorkflow = val.workflow;
     obj["workflow"] = encRerunWorkflowRunInCallerReqCallWorkflow(vWorkflow, enc);
+  }
+
+  if (val.form !== undefined && val.form !== null) {
+    const vForm = val.form;
+    obj["form"] = encRerunWorkflowRunInCallerReqCallForm(vForm, enc);
   }
 
   return obj;
@@ -24701,6 +25907,54 @@ function decRerunWorkflowRunInCallerAnsWrittenCallDefinitionSignalTarget(raw: Wi
   return { kind: "signal_target" };
 }
 
+function decRerunWorkflowRunInCallerAnsWrittenCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallDefinitionTaskById {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decRerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decRerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decRerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decRerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decRerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decRerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member RerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decRerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decRerunWorkflowRunInCallerAnsWrittenCallDefinition(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallDefinition {
   const obj = dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "RerunWorkflowRunInCallerAnsWrittenCallDefinition.kind");
@@ -24712,6 +25966,10 @@ function decRerunWorkflowRunInCallerAnsWrittenCallDefinition(raw: WireJson | und
       return decRerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decRerunWorkflowRunInCallerAnsWrittenCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decRerunWorkflowRunInCallerAnsWrittenCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decRerunWorkflowRunInCallerAnsWrittenCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunWorkflowRunInCallerAnsWrittenCallDefinition`);
   }
@@ -25126,6 +26384,54 @@ function decRerunWorkflowRunInCallerAnsHeldCallDefinitionSignalTarget(raw: WireJ
   return { kind: "signal_target" };
 }
 
+function decRerunWorkflowRunInCallerAnsHeldCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallDefinitionTaskById {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decRerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decRerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decRerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decRerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decRerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decRerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member RerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decRerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decRerunWorkflowRunInCallerAnsHeldCallDefinition(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallDefinition {
   const obj = dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "RerunWorkflowRunInCallerAnsHeldCallDefinition.kind");
@@ -25137,6 +26443,10 @@ function decRerunWorkflowRunInCallerAnsHeldCallDefinition(raw: WireJson | undefi
       return decRerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decRerunWorkflowRunInCallerAnsHeldCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decRerunWorkflowRunInCallerAnsHeldCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decRerunWorkflowRunInCallerAnsHeldCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunWorkflowRunInCallerAnsHeldCallDefinition`);
   }
@@ -25527,6 +26837,54 @@ function decRerunWorkflowRunInCallerAnsDeferredCallDefinitionSignalTarget(raw: W
   return { kind: "signal_target" };
 }
 
+function decRerunWorkflowRunInCallerAnsDeferredCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallDefinitionTaskById {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decRerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decRerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decRerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decRerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decRerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decRerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member RerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decRerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decRerunWorkflowRunInCallerAnsDeferredCallDefinition(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallDefinition {
   const obj = dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "RerunWorkflowRunInCallerAnsDeferredCallDefinition.kind");
@@ -25538,6 +26896,10 @@ function decRerunWorkflowRunInCallerAnsDeferredCallDefinition(raw: WireJson | un
       return decRerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decRerunWorkflowRunInCallerAnsDeferredCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decRerunWorkflowRunInCallerAnsDeferredCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decRerunWorkflowRunInCallerAnsDeferredCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunWorkflowRunInCallerAnsDeferredCallDefinition`);
   }
@@ -26001,6 +27363,54 @@ function decSignalWorkflowInCallerAnsHeldCallDefinitionSignalTarget(raw: WireJso
   return { kind: "signal_target" };
 }
 
+function decSignalWorkflowInCallerAnsHeldCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallDefinitionTaskById {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decSignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decSignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decSignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decSignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decSignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decSignalWorkflowInCallerAnsHeldCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member SignalWorkflowInCallerAnsHeldCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decSignalWorkflowInCallerAnsHeldCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decSignalWorkflowInCallerAnsHeldCallDefinition(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallDefinition {
   const obj = dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "SignalWorkflowInCallerAnsHeldCallDefinition.kind");
@@ -26012,6 +27422,10 @@ function decSignalWorkflowInCallerAnsHeldCallDefinition(raw: WireJson | undefine
       return decSignalWorkflowInCallerAnsHeldCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decSignalWorkflowInCallerAnsHeldCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decSignalWorkflowInCallerAnsHeldCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decSignalWorkflowInCallerAnsHeldCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SignalWorkflowInCallerAnsHeldCallDefinition`);
   }
@@ -26394,6 +27808,54 @@ function decSignalWorkflowInCallerAnsOutboxedCallDefinitionSignalTarget(raw: Wir
   return { kind: "signal_target" };
 }
 
+function decSignalWorkflowInCallerAnsOutboxedCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallDefinitionTaskById {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decSignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decSignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decSignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decSignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decSignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decSignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member SignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decSignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decSignalWorkflowInCallerAnsOutboxedCallDefinition(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallDefinition {
   const obj = dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "SignalWorkflowInCallerAnsOutboxedCallDefinition.kind");
@@ -26405,6 +27867,10 @@ function decSignalWorkflowInCallerAnsOutboxedCallDefinition(raw: WireJson | unde
       return decSignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decSignalWorkflowInCallerAnsOutboxedCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decSignalWorkflowInCallerAnsOutboxedCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decSignalWorkflowInCallerAnsOutboxedCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SignalWorkflowInCallerAnsOutboxedCallDefinition`);
   }
@@ -27070,6 +28536,54 @@ function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarg
   return { kind: "signal_target" };
 }
 
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decSignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinition(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinition {
   const obj = dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinition.kind");
@@ -27081,6 +28595,10 @@ function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinition(raw: Wire
       return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SignalOrStartWorkflowInCallerAnsSameDatabaseCallDefinition`);
   }
@@ -27471,6 +28989,54 @@ function decSignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget(
   return { kind: "signal_target" };
 }
 
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById");
+
+  return { kind: "task_by_id" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph");
+
+  return { kind: "graph" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction");
+
+  return { kind: "durable_function" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm {
+  const obj = dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm");
+  const tagVal = dec.expectStr(obj["kind"], "SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm.kind");
+
+  switch (tagVal) {
+    case "graph":
+      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormGraph(obj, dec);
+    case "durable_function":
+      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdFormDurableFunction(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm`);
+  }
+}
+
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById {
+  const obj = dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById");
+
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = decSignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowByIdForm(rawForm, dec);
+
+  return {
+    kind: "workflow_by_id",
+    form: fForm,
+  };
+}
+
 function decSignalOrStartWorkflowInCallerAnsAppOutboxCallDefinition(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinition {
   const obj = dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinition");
   const tagVal = dec.expectStr(obj["kind"], "SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinition.kind");
@@ -27482,6 +29048,10 @@ function decSignalOrStartWorkflowInCallerAnsAppOutboxCallDefinition(raw: WireJso
       return decSignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflow(obj, dec);
     case "signal_target":
       return decSignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionSignalTarget(obj, dec);
+    case "task_by_id":
+      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionTaskById(obj, dec);
+    case "workflow_by_id":
+      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallDefinitionWorkflowById(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SignalOrStartWorkflowInCallerAnsAppOutboxCallDefinition`);
   }

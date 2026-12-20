@@ -16,12 +16,13 @@ import { Client } from "pg";
 
 import {
   DeferredCall,
+  DurableRunRef,
   Duration,
   Horsies,
   ignore,
   Once,
+  TaskRunRef,
   type CallerTransaction,
-  type TaskRunRef,
 } from "../../horsies/src/index.ts";
 import {
   APP_DATABASE_NAME,
@@ -947,6 +948,49 @@ describe("caller transactions on a live worker", () => {
         });
       }
     }
+  }
+
+  for (const workflow of [false, true]) {
+    test(`rerun of an id-only ${workflow ? "workflow" : "task"} ref in an app-outbox transaction locates by id and applies at the relay`, { timeout: TEST_TIMEOUT_MS }, async () => {
+      const app = newApp(liveEnv());
+
+      try {
+        const label = `rerun-outbox-by-id-${workflow ? "workflow" : "task"}`;
+        const source = asOutcome(workflow ? await app.start(TX_FLOW_FAIL, effect(label)) : await app.send(TX_FAIL, effect(label)));
+
+        assert.ok(source.kind === "STARTED" || source.kind === "SENT", JSON.stringify(source));
+        assert.equal(asOutcome(await app.wait(source["run"], { maxWait: RUN_WAIT })).kind, "TX_FAILURE");
+
+        const byId = workflow ? DurableRunRef.ofId(source["run"].id) : TaskRunRef.ofId(source["run"].id);
+        const before = markers(label).length;
+
+        assert.equal(before, 1);
+
+        const outcome = asOutcome(
+          await inTransaction(app, "outbox", true, (tx): Promise<unknown> => tx.rerun(byId, { reason: "id-only-outbox" })),
+        );
+
+        assert.equal(outcome.kind, "RERUN_HELD", JSON.stringify(outcome));
+        assert.equal(outcome["call"].kind, "RERUN");
+
+        const newRun = outcome["run"];
+        const answer = asOutcome(await answerOf(() => app.callAnswer(outcome["call"]), `callAnswer of ${label}`));
+
+        assert.equal(answer.kind, "RERUN");
+        assert.equal(answer["alreadyRerun"], false);
+        assert.equal(answer["run"].id.toText(), newRun.id.toText());
+
+        const rows = workflow
+          ? await workflowRunRows(workflowRunIdToUuid(newRun.id))
+          : await taskRunRows(taskRunIdToUuid(newRun.id));
+
+        assert.equal(rows, 1);
+        await app.wait(newRun, { maxWait: RUN_WAIT });
+        await until(() => markers(label).length, before + 1, `markers of ${label}`);
+      } finally {
+        await app.close();
+      }
+    });
   }
 
   for (const form of FORMS) {

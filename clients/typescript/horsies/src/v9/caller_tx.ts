@@ -1414,12 +1414,15 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       const wfName = knownWorkflowName(source);
       const wfVersion = knownWorkflowVersion(source);
 
+      const workflowForm =
+        source.form === "GRAPH" ? ({ kind: "graph" } as const) : ({ kind: "durable_function" } as const);
+
       const workflow =
         wfName !== undefined && wfVersion !== undefined
           ? {
               name: wfName,
               version: wfVersion,
-              form: source.form === "GRAPH" ? ({ kind: "graph" } as const) : ({ kind: "durable_function" } as const),
+              form: workflowForm,
             }
           : null;
 
@@ -1433,6 +1436,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
             trace: sendTrace(),
             run: null,
             workflow,
+            form: workflowForm,
           },
         }),
       );
