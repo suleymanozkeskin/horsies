@@ -1329,6 +1329,7 @@ mod tests {
             state: ChildState::Serving,
             occupants,
             stuck_occupants: 0,
+            drain: crate::worker::worker_state::ChildDrainClock::NoDrainClock,
         };
         assert_eq!(
             occupants_of(&[
@@ -1377,6 +1378,7 @@ mod tests {
             state: crate::worker::worker_state::ChildState::Serving,
             occupants: -1,
             stuck_occupants: 0,
+            drain: crate::worker::worker_state::ChildDrainClock::NoDrainClock,
         }];
         live.snapshot.child_process_count = 1;
         let mut sample = reading();
